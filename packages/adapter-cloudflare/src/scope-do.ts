@@ -88,6 +88,7 @@ import {
   SCOPE_GATE_REASONS,
   errorCodeOf,
   assertReplayableDump,
+  assertStorableCells,
   DUMP_OBJECTS_QUERY,
   dumpObjectsOf,
   dumpObjectsPlan,
@@ -106,6 +107,7 @@ import {
   type ScopeQueryParams,
   SUBJECT_SCAN_ROWS_DEFAULT,
 } from '@substrat-run/contracts';
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import {
   ulid,
   DO_SQL_LIMITS,
@@ -432,6 +434,7 @@ import {
   ancestorsWithin,
   type ScheduleStateKind,
 } from '@substrat-run/kernel';
+import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, withViewsLeftOut, type AcceptSchemaLoss, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
 import type {
   PeerCoverage,
   OfferSpec,
@@ -876,6 +879,7 @@ import {
 import { uniqueIndexParts } from './unique-index-sql.js';
 import { cutRowsInsert } from './capture-cut-sql.js';
 import { GENERATED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
+import { exactIntegerColumns, exactIntegers, largeRowidMessage, withBigIntsAsText } from '@substrat-run/contracts';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
@@ -1077,8 +1081,8 @@ export interface ScopeDoEnv {
   /**
    * #4361 row 6 (RFC live-client §4): `on` opens the signal socket of `GET /api/reads` on this scope,
    * and the passes behind it. Unset (the default), the socket answers `501` and pages poll. Bound by
-   * the uploader for the apps the control plane's `VERTICAL_READ_SIGNALS` names (`READ_SIGNALS_BINDING`),
-   * which only TEST's control plane sets.
+   * the uploader on every app's script unless the control plane's `VERTICAL_READ_SIGNALS` leaves it out
+   * (`READ_SIGNALS_BINDING`, K-78); a platform worker's own scopes are not bound.
    */
   SUBSTRAT_READ_SIGNALS?: string;
   /**
@@ -1391,6 +1395,8 @@ const tenantRefusals = new WeakSet<Error>();
 const fenceRefusals = new WeakSet<Error>();
 /** #2531: a role set refused inside the unit writing it (`refuseRoleSetInUnit`), told apart by identity. */
 const roleRefusals = new WeakSet<Error>();
+/** A load the schema guard refused (`assertNoSchemaLoss`): thrown on with its sentence, never read as a store that moved. */
+const schemaRefusals = new WeakSet<Error>();
 
 /**
  * #2531: what a unit that writes a role set judges it with, beyond what this scope holds: the
@@ -1993,6 +1999,15 @@ type ImportDumpOptions = {
   /** #2820: told what the load did with the dump's own indexes and triggers, so its answer can say.
    *  Set by the methods in this object, never sent over the wire. */
   onObjects?: (plan: DumpObjectsPlan) => void;
+  /** A person's way past the schema guard in an emergency (`loadSchemaLoss`), never a default. */
+  acceptSchemaLoss?: AcceptSchemaLoss;
+  /**
+   * The load makes a copy for trying (a fork, a preview), never the only data: it goes ahead past a
+   * trigger that writes, and its answer and admin row name it. A load `markCopy` marks is one too.
+   */
+  copy?: boolean;
+  /** Called with what the schema guard records of a load (`assertNoSchemaLoss`), for the admin row. */
+  onSchemaLoss?: (loss: LoadSchemaLoss & { reason?: string }) => void;
   /**
    * D-83: a scope class move only (`copyAndSeal`). The peer cap the source held when the move read
    * it, as the move's own state and never a dump's row: the load writes it in place of this store's
@@ -2105,7 +2120,7 @@ const PERMISSION_FLAG_KEYS = ['permission_source', 'entitlements_enforced'] as c
 type CheckedLoad =
   | { refused: 'changed' | 'kept' | 'lapsed' }
   | { refused: 'tenant' | 'roles'; message: string }
-  | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord; erasuresReapplied?: number; erasureIncomplete?: true; erasureFailure?: string };
+  | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord; erasuresReapplied?: number; erasureIncomplete?: true; erasureFailure?: string };
 
 /** #2450: a commit or a page naming a stage this store no longer holds. */
 const STAGE_GONE = 'the staged load is not here any more (another carry replaced it, or it was already loaded); nothing was loaded';
@@ -2118,9 +2133,23 @@ const STAGE_IN_PROGRESS = 'a different staged load is in progress; retry after i
 // two-lease finish claim. At the default lease, the stage is reclaimable after 7.5 hours, when
 // no job can still load it.
 const STAGE_MAX_AGE_MS = 6 * 3_600_000 + 3 * SCOPE_COPY_LEASE_MS;
+/**
+ * How long a stage opened with no transition fence (a restore's, a copy's) may take no part before a
+ * new load may replace it. A live stager takes its parts back to back, and a copy job steps without
+ * pause under its lease, so a stage this quiet is one whose stager stopped. Replaced, every later part,
+ * commit or discard naming it meets `STAGE_GONE`: nothing of it is mixed into the new one.
+ */
+export const STAGE_IDLE_MS = 10 * 60_000;
+/**
+ * When the stage last took a part (`stagePage`, `stageChanges`), beside the stage it names. Key-value
+ * storage, so no table changes; dropped with the stage. A stage staged before it was kept has none,
+ * and keeps the age-out rule (`STAGE_MAX_AGE_MS`), since nothing says it went quiet.
+ */
+const STAGE_TOUCHED_KEY = 'substrat:stage-touched';
+type StageTouched = { stageId: string; at: number };
 
 /** A table a load replays (#2450): its schema, and its rows, read when the load reaches them. */
-type LoadTable = { name: string; ddl: string; columns: string[]; objects?: ScopeDumpObject[]; rows: () => Iterable<unknown[]> };
+type LoadTable = { name: string; ddl: string; columns: string[]; objects?: ScopeDumpObject[]; objectKinds?: string[]; rows: () => Iterable<unknown[]> };
 
 /**
  * A staged load's own tables (#2450): `_substrat_stage` (which load, and the next page it takes),
@@ -2139,6 +2168,11 @@ const STAGE_TABLES_DDL = [
  * by every page if missing, so a stage opened before it existed still takes pages, and commits with
  * none: as a dump written before objects were carried.
  */
+/** A staged table's objects: the bare list a stage wrote before it kept the kinds a dump looked for, or both. */
+function stagedObjectsOf(text: string): { objects: ScopeDumpObject[]; objectKinds?: string[] } {
+  const held = JSON.parse(text) as ScopeDumpObject[] | { objects: ScopeDumpObject[]; kinds: string[] };
+  return Array.isArray(held) ? { objects: held } : { objects: held.objects, objectKinds: held.kinds };
+}
 const STAGE_OBJECTS_DDL = `CREATE TABLE IF NOT EXISTS _substrat_stage_objects (name TEXT PRIMARY KEY, objects TEXT NOT NULL)`;
 const stageRowsTable = (ord: number): string => `_substrat_stage_rows_${ord}`;
 /** How many staged rows a commit reads at a time. */
@@ -2152,6 +2186,8 @@ type LoadOpened = {
   parentBefore: string | null;
   capBefore: string | null;
   flagsBefore: readonly (readonly [string, string | null])[];
+  /** What the guard recorded at the open, which the close adds a view it left out to. */
+  schemaLoss?: LoadSchemaLoss & { reason?: string };
 };
 
 /**
@@ -2169,6 +2205,8 @@ const STAGED_LOAD_KEY = 'substrat:staged-load';
 const STAGE_FENCE_KEY = 'substrat:stage-fence';
 /** The revision the stage's last page or change batch ended at, as its stager named it: where a round of changes starts. */
 const STAGE_REVISION_KEY = 'substrat:stage-revision';
+/** The staged tables, by number, whose rows hold an integer carried as a `bigint`: the ones whose reads ask for it exactly. */
+const STAGE_INTEGERS_KEY = 'substrat:stage-integers';
 type StagedLoadState = {
   /** The stage the rows come from: a step naming another begins again. */
   stageId: string;
@@ -2399,6 +2437,13 @@ export function rowBytes(row: readonly unknown[]): number {
     else if (cell instanceof ArrayBuffer || ArrayBuffer.isView(cell)) n += (cell as ArrayBuffer).byteLength * 4 + 2;
     else n += 24;
   }
+  return n;
+}
+
+/** A row's rowid as a dump's page or change names it: refused past 2^53, where a number would name another row. */
+function copiedRowid(table: string, rowid: unknown): number {
+  const n = Number(rowid);
+  if (!Number.isSafeInteger(n)) throw substratError('conflict', largeRowidMessage(table));
   return n;
 }
 
@@ -6420,7 +6465,7 @@ function scopeClass(
     // -- #4361 row 6: signals on the scope (RFC live-client §4, §5, §8) --------------------------------
 
     /**
-     * Whether signals for reads are on here: `SUBSTRAT_READ_SIGNALS=on`, bound in TEST only. A facet,
+     * Whether signals for reads are on here: `SUBSTRAT_READ_SIGNALS=on`, bound on an app's script by default. A facet,
      * whose env is empty, reads it off the supervised call it is inside (#4361 row 9).
      */
     private signalsOn(): boolean {
@@ -7649,7 +7694,9 @@ function scopeClass(
       }
       // A stuck one is set again, as an unset one is: either way the alarm is then due now, so the visit
       // re-arms what it found lost. A pass's arm only, so a scope with every due switch off never gets here.
-      if (current === null || current > at || stuck) await this.ctx.storage.setAlarm(at);
+      // A request's due time is set exactly, so it fires at once (the K-69 counts read what it did); one made
+      // while this scope's own alarm runs, interleaved or inside it, is set after the time that run is for.
+      if (current === null || current > at || stuck) await setAlarmAfterRunning(this.ctx.storage, at, { exact: this.#alarmRuns === 0 });
       // Noted after the alarm is set, so nothing waits between reading the alarm and setting it.
       if (missing) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
     }
@@ -7660,7 +7707,12 @@ function scopeClass(
      * broker handoff retries (K-74), and the purge alarm (#3540) asks for the purges its bins have
      * made due. Each re-arms for what it has next, earliest wins.
      */
-    async alarm(info?: { isRetry?: boolean }): Promise<void> {
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+    async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm(info));
+    }
+
+    async #alarm(info?: AlarmInvocationInfo): Promise<void> {
       // The runtime runs an alarm again when its run did not finish (the object was reset inside it, or its isolate was
       // ended where no catch sees it, as at the CPU limit), and drops it after a few retries. A retry arms the next look
       // first, so a scope whose alarm ends that way again and again is never left to the runtime's cap: the alarm it sets
@@ -14694,21 +14746,23 @@ function scopeClass(
      * with the scope's identity after the K-3 check (host.ts admin.exportScope).
      */
     exportDump(): ScopeDumpTable[] {
-      const objects = this.dumpObjects();
-      return this.dumpTableDefs().map(({ name, sql }) => {
+      const defs = this.dumpTableDefs();
+      const objects = this.dumpObjects(defs);
+      return defs.map(({ name, sql }) => {
         // Raw positional rows, cells as-is (blobs kept as bytes, not nulled like a UI
         // read) so the dump reloads faithfully. The name is from the live schema.
         const { where, bindings } = dumpRowFilter(name);
         const { columns } = this.tableShape(name, sql);
-        const cursor = this.sql.exec(`SELECT ${quotedColumnList(columns)} FROM "${name}" WHERE ${where}`, ...bindings);
-        const rows = Array.from(cursor.raw(), (row) => row as unknown[]);
+        const read = (select: string) =>
+          Array.from(this.sql.exec(`SELECT ${select} FROM "${name}" WHERE ${where}`, ...bindings).raw(), (row) => row as unknown[]);
+        const rows = exactIntegers(read(quotedColumnList(columns)), () => read(exactIntegerColumns(columns)));
         return { name, ddl: sql, columns, rows, ...objects(name) };
       });
     }
 
     /** #2820: each module table's own indexes and triggers, as a dump carries them beside the table. */
-    private dumpObjects(): (table: string) => { objects?: ScopeDumpObject[] } {
-      return dumpObjectsOf(this.sql.exec(DUMP_OBJECTS_QUERY).toArray() as unknown as DumpObjectRow[]);
+    private dumpObjects(defs: readonly { name: string }[]): (table: string) => { objects?: ScopeDumpObject[]; objectKinds?: string[] } {
+      return dumpObjectsOf(this.sql.exec(DUMP_OBJECTS_QUERY).toArray() as unknown as DumpObjectRow[], defs.map((d) => d.name));
     }
 
     /**
@@ -14773,7 +14827,7 @@ function scopeClass(
         this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, LOAD_STAMP_KEY, loadStamp);
       }
       const defs = this.dumpTableDefs();
-      const objects = this.dumpObjects();
+      const objects = this.dumpObjects(defs);
       if (capture !== undefined) {
         if (cursor === null) this.openCapture(capture, this.captureDefsOf(defs));
         else this.heldCapture(capture, this.captureDefsOf(defs));
@@ -14791,10 +14845,9 @@ function scopeClass(
         const after = at && name === at.table ? at.after : null;
         const { where, bindings } = sampledRowFilter(name, sampling?.filters);
         const { columns, byRowid } = this.tableShape(name, sql);
-        const select = quotedColumnList(columns);
         // In batches, each read to its end: a cursor left part-read keeps its table locked, and
         // the next statement that drops or alters it fails with SQLITE_LOCKED.
-        const batch = (from: number | null): unknown[][] =>
+        const readBatch = (from: number | null, select: string): unknown[][] =>
           Array.from(
             !byRowid
               ? this.sql.exec(`SELECT ${select} FROM "${name}" WHERE ${where} LIMIT ? OFFSET ?`, ...bindings, DUMP_READ_BATCH, from ?? 0).raw()
@@ -14805,6 +14858,8 @@ function scopeClass(
                     .raw(),
             (raw) => raw as unknown[],
           );
+        const batch = (from: number | null): unknown[][] =>
+          exactIntegers(readBatch(from, quotedColumnList(columns)), () => readBatch(from, exactIntegerColumns(columns)), byRowid ? 1 : 0);
         const rows: unknown[][] = [];
         const rowids: number[] = [];
         let last: number | null = after;
@@ -14813,8 +14868,8 @@ function scopeClass(
           const read = batch(last);
           for (const cells of read) {
             rows.push(byRowid ? cells.slice(1) : cells);
-            if (byRowid) rowids.push(Number(cells[0]));
-            last = byRowid ? Number(cells[0]) : (last ?? 0) + 1;
+            last = byRowid ? copiedRowid(name, cells[0]) : (last ?? 0) + 1;
+            if (byRowid) rowids.push(last);
             bytes += rowBytes(rows[rows.length - 1]!);
             if (bytes >= maxBytes) {
               full = true;
@@ -15023,8 +15078,8 @@ function scopeClass(
     }
 
     /**
-     * What a capture's pages read the schema as (#2450): the dumped tables, their explicit indexes and
-     * (#2820) their triggers, which the pages carry as the tables' own objects. The capture's own
+     * What a capture's pages read the schema as (#2450): the dumped tables, their explicit indexes,
+     * (#2820) their triggers and the scope's views, which the pages carry as the tables' own objects. The capture's own
      * triggers are not part of it: they come and go with captures.
      */
     private captureSchema(defs: { name: string; sql: string }[]): string {
@@ -15038,9 +15093,16 @@ function scopeClass(
           .toArray() as { type: string; tbl_name: string; name: string; sql: string }[]
       ).filter((o) => names.has(o.tbl_name));
       const of = (type: string) => objects.filter((o) => o.type === type).map((o) => [o.name, o.sql]);
-      // Named only when there are some, so a capture opened before triggers were part of it still reads alike.
+      // The scope's views, which the pages carry under one table: a view made or dropped under an open
+      // capture would otherwise load as the first page saw it, without a word.
+      const views = (
+        this.sql.exec(`SELECT name, sql FROM sqlite_master WHERE type = 'view' AND sql IS NOT NULL ORDER BY name`).toArray() as { name: string; sql: string }[]
+      )
+        .filter((v) => !v.name.toLowerCase().startsWith('_substrat_') && !v.name.toLowerCase().startsWith('sqlite_') && !isRuntimeTable(v.name))
+        .map((v) => [v.name, v.sql]);
+      // Each named only when there are some, so a capture opened before triggers or views were part of it still reads alike.
       const triggers = of('trigger');
-      return JSON.stringify({ tables: defs, indexes: of('index'), ...(triggers.length ? { triggers } : {}) });
+      return JSON.stringify({ tables: defs, indexes: of('index'), ...(triggers.length ? { triggers } : {}), ...(views.length ? { views } : {}) });
     }
 
     /**
@@ -15162,7 +15224,7 @@ function scopeClass(
         const byTable = new Map<string, number[]>();
         for (const { tbl, rid } of logged) {
           const rids = byTable.get(tbl) ?? [];
-          rids.push(Number(rid));
+          rids.push(copiedRowid(tbl, rid));
           byTable.set(tbl, rids);
         }
         const tables: ScopeDumpChange[] = [];
@@ -15211,9 +15273,12 @@ function scopeClass(
           const { from, where, bindings } = readFrom(name);
           // A cut's rows were set aside as the stored columns alone (`cutCapture`), under the names c0, c1, …
           const selected = cut ? '*' : quotedColumnList(columns);
+          const exactly = exactIntegerColumns(cut ? columns.map((_, i) => `c${i}`) : columns);
           const served: number[] = [];
           if (!byRowid) {
-            const rows = Array.from(this.sql.exec(`SELECT ${selected} FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
+            const read = (select: string) =>
+              Array.from(this.sql.exec(`SELECT ${select} FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
+            const rows = exactIntegers(read(selected), () => read(exactly));
             for (const row of rows) bytes += rowBytes(row);
             tables.push({ name, ddl, columns, rows, deleted: [] });
             served.push(...rids);
@@ -15222,14 +15287,17 @@ function scopeClass(
             for (let i = 0; i < rids.length && bytes < maxBytes; i += CAPTURE_IN_CHUNK) {
               const chunk = rids.slice(i, i + CAPTURE_IN_CHUNK);
               const found = new Map<number, unknown[]>();
-              for (const cells of this.sql
-                .exec(
-                  `SELECT rowid, ${selected} FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
-                  ...bindings, ...chunk,
-                )
-                .raw()) {
-                found.set(Number((cells as unknown[])[0]), (cells as unknown[]).slice(1));
-              }
+              const read = (select: string) =>
+                Array.from(
+                  this.sql
+                    .exec(
+                      `SELECT rowid, ${select} FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')}) ORDER BY rowid`,
+                      ...bindings, ...chunk,
+                    )
+                    .raw(),
+                  (r) => r as unknown[],
+                );
+              for (const cells of exactIntegers(read(selected), () => read(exactly), 1)) found.set(Number(cells[0]), cells.slice(1));
               for (const rid of chunk) {
                 if (bytes >= maxBytes) break;
                 const row = found.get(rid);
@@ -15693,8 +15761,10 @@ function scopeClass(
       destScopeId?: ScopeId,
       opts: ImportDumpOptions = {},
     ): Promise<SwitchedOff[]> {
+      // The load below reads its rows lazily, so they are judged here; a staged load's were as each page was staged.
+      assertStorableCells(tables);
       return this.loadTables(
-        tables.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, objects: t.objects, rows: () => t.rows })),
+        tables.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, objects: t.objects, ...(t.objectKinds !== undefined ? { objectKinds: t.objectKinds } : {}), rows: () => t.rows })),
         destScopeId,
         opts,
       );
@@ -15730,6 +15800,9 @@ function scopeClass(
         owedErasures,
         owedStage,
         onErasures,
+        acceptSchemaLoss,
+        onSchemaLoss,
+        copy,
       }: ImportDumpOptions = {},
       stageId?: string,
     ): Promise<SwitchedOff[]> {
@@ -15790,7 +15863,7 @@ function scopeClass(
           // tombstone's load (a carry's or a move's wipe): the store it leaves serves nothing and takes no write, so an
           // owed pass there could only fail, and with it every call the object still answers.
           if (!isCarriedAwayDump(replayable)) this.oweErasures(this.lateErasures(Date.now()), undefined);
-          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap }, stageId);
+          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, onSchemaLoss, copy, markCopy }, stageId, objects);
           // A whole load replaces a load begun in pieces and never finished (`loadStagedStep`).
           this.dropUnfinishedLoad(stageId);
           this.loadRows(replayable);
@@ -15798,7 +15871,7 @@ function scopeClass(
             objects,
             destScopeId,
             opened,
-            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, ...(movedPeerCap !== undefined ? { movedPeerCap } : {}) },
+            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, acceptSchemaLoss, onSchemaLoss, ...(movedPeerCap !== undefined ? { movedPeerCap } : {}) },
             repair,
             directory,
             stageId,
@@ -15827,6 +15900,20 @@ function scopeClass(
       return switched;
     }
 
+    /** What a load of `replayable` would leave this scope without (`loadSchemaLoss`), judged from the dump alone. */
+    private schemaLossOf(replayable: readonly LoadTable[], plan: DumpObjectsPlan): LoadSchemaLoss {
+      const before = this.sql.exec(SCHEMA_OBJECTS_QUERY).toArray() as unknown as DumpObjectRow[];
+      // The views the migrations the dump's journal names make: a dump with no journal names none.
+      const journal = replayable.find((t) => t.name.toLowerCase() === '_substrat_migrations');
+      const applied = new Set<string>();
+      if (journal) {
+        const [m, v] = [journal.columns.indexOf('module_id'), journal.columns.indexOf('version')];
+        for (const row of journal.rows()) applied.add(`${String(row[m])}@${String(row[v])}`);
+      }
+      const viewsMade = viewsMadeBy([...this.modules.values()].flatMap((mod) => mod.migrations.filter((x) => applied.has(`${mod.id}@${x.version}`)).map((x) => x.sql)));
+      return loadSchemaLoss({ before, tables: replayable.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, ...(t.objects !== undefined ? { objects: t.objects } : {}), ...(t.objectKinds !== undefined ? { objectKinds: t.objectKinds } : {}) })), plan, viewsMade });
+    }
+
     /**
      * A load's first part (`loadTables`, `loadStagedStep`), inside its transaction: every refusal
      * before the first drop, then the drops and the schema the rows go into. Leaves the write
@@ -15834,8 +15921,9 @@ function scopeClass(
      */
     private loadOpen(
       replayable: LoadTable[],
-      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap }: ImportDumpOptions,
+      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, onSchemaLoss, copy, markCopy }: ImportDumpOptions,
       stageId: string | undefined,
+      objects: DumpObjectsPlan,
     ): LoadOpened {
       // #1722: first, before any read: a store a reap has since emptied must refuse the late load
       // too, and the check is against this store's clock, inside the load's own transaction.
@@ -15910,9 +15998,27 @@ function scopeClass(
           throw substratError('precondition_failed', 'scope store changed since it was read; nothing was loaded');
         }
       }
+      // A dump that cannot say what a module table had, or names what the load cannot put back, is
+      // refused here, before the first drop: a staged load drops in this step and closes in a later
+      // one, so its close is too late.
+      // A carried-away tombstone is the one load meant to leave nothing (#1722).
+      let schemaLoss: ReturnType<typeof assertNoSchemaLoss> = null;
+      try {
+        schemaLoss = isCarriedAwayDump(replayable) ? null : assertNoSchemaLoss(this.schemaLossOf(replayable, objects), acceptSchemaLoss, { copy: copy === true || markCopy === true });
+      } catch (e) {
+        if (e instanceof Error) schemaRefusals.add(e);
+        throw e;
+      }
+      if (schemaLoss !== null) onSchemaLoss?.(schemaLoss);
       // #1722: the drops take `_substrat_meta` with them; the revision is written back below.
       this.revisionSuspended = true;
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
+      // Views first: a view left over a table the load does not bring back would fail every later
+      // ALTER TABLE. The dump's own views are made again after the rows (`replayDumpObjects`).
+      const views = this.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'view'`).toArray() as unknown as { name: string }[];
+      for (const { name } of views) {
+        if (!isRuntimeTable(name) && !name.toLowerCase().startsWith('_substrat_')) this.sql.exec(`DROP VIEW IF EXISTS ${quoteIdent(name)}`);
+      }
       // Real tables only; `sqlite_*` internals are auto-managed and un-droppable.
       const existing = this.sql
         // Nor a staged load's own tables (#2450): this commit reads its rows from them below.
@@ -15964,7 +16070,7 @@ function scopeClass(
       for (const t of replayable) {
         if (isSpineTable(t.name)) for (const alter of spineColumnAdditions(t, columnsOf(t.name))) this.sql.exec(alter);
       }
-      return { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore };
+      return { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore, ...(schemaLoss !== null ? { schemaLoss } : {}) };
     }
 
     /** A load's rows, every table's, from the dump or the stage. Inside the load's transaction. */
@@ -16045,8 +16151,14 @@ function scopeClass(
         // dumps left them out) loads without it: the table is built by now, and says which they are.
         const { table, pick } = this.insertShape(t);
         const insert = dumpRowsInsert(table, columnsOf);
-        for (const row of t.rows()) this.sql.exec(insert, ...(pick ? pick(row) : row));
+        for (const row of t.rows()) this.execCells(insert, pick ? pick(row) : row);
       }
+    }
+
+    /** Run `sql` over cells of a dump: this driver binds no `bigint`, so an integer carried as one goes in as text and a cast. */
+    private execCells(sql: string, cells: readonly unknown[]): void {
+      const { sql: statement, bindings } = withBigIntsAsText(sql, cells);
+      this.sql.exec(statement, ...bindings);
     }
 
     /**
@@ -16057,8 +16169,8 @@ function scopeClass(
     private loadClose(
       objects: DumpObjectsPlan,
       destScopeId: ScopeId | undefined,
-      { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore }: LoadOpened,
-      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, movedPeerCap }: ImportDumpOptions,
+      { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore, schemaLoss }: LoadOpened,
+      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, movedPeerCap, acceptSchemaLoss, onSchemaLoss }: ImportDumpOptions,
       repair: LoadRoleRepair | undefined,
       directory: LoadProjection | undefined,
       stageId: string | undefined,
@@ -16155,7 +16267,9 @@ function scopeClass(
       // #2820: a module's own indexes and triggers went with the dropped tables, and its journal
       // says the migrations that made them ran. Put back from the dump, after the rows they judge
       // and before the kernel derives its own.
-      replayDumpObjects(objects, (ddl) => this.sql.exec(blankSqlComments(ddl)));
+      // Under a person's reason, a view the source had already broken is left out and recorded.
+      const viewsLeftOut = replayDumpObjects(objects, (ddl) => this.sql.exec(blankSqlComments(ddl)), { leaveOutUnreadableViews: acceptSchemaLoss !== undefined });
+      if (viewsLeftOut.length > 0) onSchemaLoss?.(withViewsLeftOut(schemaLoss ?? null, viewsLeftOut, acceptSchemaLoss?.reason ?? '')!);
       repairDerivedObjects(doSpineSql(this.sql), (ddl) => this.runScript(ddl), this.derivedPlans(), {
         after: 'the restored dump',
         absentTable: 'skip',
@@ -16256,7 +16370,7 @@ function scopeClass(
       destScopeId: ScopeId,
       opts: ImportDumpOptions,
     ): Promise<CheckedLoad> {
-      return this.checkedLoad((onObjects, onErasures) => this.importDump(tables, destScopeId, { ...opts, onObjects, onErasures }));
+      return this.checkedLoad((onObjects, onErasures, onSchemaLoss) => this.importDump(tables, destScopeId, { ...opts, onObjects, onErasures, onSchemaLoss }));
     }
 
     /**
@@ -16273,7 +16387,7 @@ function scopeClass(
       roleRepair: LoadRoleRepair,
     ): Promise<CheckedLoad> {
       return this.judgedLoad((onRolesProjected) =>
-        this.checkedLoad((onObjects, onErasures) => this.importDump(tables, destScopeId, { ...opts, roleRepair, onRolesProjected, onObjects, onErasures })),
+        this.checkedLoad((onObjects, onErasures, onSchemaLoss) => this.importDump(tables, destScopeId, { ...opts, roleRepair, onRolesProjected, onObjects, onErasures, onSchemaLoss })),
       );
     }
 
@@ -16289,13 +16403,14 @@ function scopeClass(
     importDumpProjected(
       tables: ScopeDumpTable[],
       destScopeId: ScopeId,
-      opts: Pick<ImportDumpOptions, 'switchOff' | 'sourceScopeId' | 'exact' | 'owedErasures' | 'owedStage'>,
+      opts: Pick<ImportDumpOptions, 'switchOff' | 'sourceScopeId' | 'exact' | 'owedErasures' | 'owedStage' | 'acceptSchemaLoss' | 'copy'>,
       projection: LoadProjection | null,
-    ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>> {
+    ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>> {
       return replyOf(async () => {
         try {
           let plan: DumpObjectsPlan | undefined;
           let erasures: ErasureReapply | undefined;
+          let recorded: LoadSchemaRecord | undefined;
           const switchedOff = await this.importDump(tables, destScopeId, {
             switchOff: opts.switchOff,
             sourceScopeId: opts.sourceScopeId,
@@ -16304,10 +16419,13 @@ function scopeClass(
             ...(projection ? { projection } : {}),
             ...(opts.owedErasures ? { owedErasures: opts.owedErasures } : {}),
             ...(opts.owedStage ? { owedStage: opts.owedStage } : {}),
+            ...(opts.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
+            ...(opts.copy ? { copy: true } : {}),
+            onSchemaLoss: (loss) => (recorded = loadSchemaRecord(loss)),
             onObjects: (judged) => (plan = judged),
             onErasures: (reapply) => (erasures = reapply),
           });
-          return { switchedOff, ...(plan ? { moduleObjects: dumpObjectsAudit(plan) } : {}), ...(erasures ?? {}) };
+          return { switchedOff, ...(plan ? { moduleObjects: dumpObjectsAudit(plan) } : {}), ...(recorded ? { schemaRecord: recorded } : {}), ...(erasures ?? {}) };
         } catch (e) {
           if (e instanceof Error && roleRefusals.has(e)) return { refusedRoles: e.message };
           throw e;
@@ -16375,17 +16493,7 @@ function scopeClass(
           const held = this.stageHead();
           // A page 0 that already opened this stage is a retry, answered below as one.
           if (seq === 0 && held?.stageId !== stageId) {
-            if (held && !this.supersededStage(held.stageId, transitionFence)) {
-              // beginTransfer mints stage IDs as ULIDs. A stage from an older caller with a
-              // non-ULID ID cannot prove it has expired, so only its owner may discard it.
-              let openedAt: number;
-              try {
-                openedAt = ulidTime(held.stageId);
-              } catch {
-                throw substratError('conflict', STAGE_IN_PROGRESS);
-              }
-              if (Date.now() - openedAt <= STAGE_MAX_AGE_MS) throw substratError('conflict', STAGE_IN_PROGRESS);
-            }
+            if (held && !this.supersededStage(held.stageId, transitionFence)) this.refuseUnlessReplaceable(held.stageId);
             this.dropStage();
             for (const ddl of STAGE_TABLES_DDL) this.sql.exec(ddl);
             this.sql.exec(`INSERT INTO _substrat_stage (stage_id, next_seq) VALUES (?, 0)`, stageId);
@@ -16402,12 +16510,15 @@ function scopeClass(
           if (seq > head.nextSeq) {
             throw substratError('precondition_failed', `stage page ${seq} arrived before page ${head.nextSeq}`);
           }
+          this.touchStage(stageId);
           // A stage opened before objects were staged takes their table now: its earlier pages
           // staged none, so a later page that carries them reads as the table having changed.
           this.sql.exec(STAGE_OBJECTS_DDL);
           for (const t of tables) {
             const columns = JSON.stringify(t.columns);
-            const objects = t.objects === undefined ? null : JSON.stringify(t.objects);
+            // The kinds a dump looked for ride in the same JSON as its objects; a stage written before
+            // they did holds the bare list.
+            const objects = t.objects === undefined ? null : JSON.stringify(t.objectKinds === undefined ? t.objects : { objects: t.objects, kinds: t.objectKinds });
             let held = this.sql
               .exec(
                 `SELECT s.ord, s.ddl, s.columns, o.objects FROM _substrat_stage_tables s
@@ -16464,8 +16575,11 @@ function scopeClass(
         if (row.length !== t.columns.length) {
           throw substratError('validation_failed', `a row of ${t.name} has ${row.length} cells for ${t.columns.length} columns`);
         }
-        if (t.rowids) this.sql.exec(insert, t.rowids[i], ...row);
-        else this.sql.exec(insert, ...row);
+        this.execCells(insert, t.rowids ? [t.rowids[i], ...row] : row);
+      }
+      if (t.rows.some((row) => row.some((cell) => typeof cell === 'bigint'))) {
+        const exact = this.ctx.storage.kv.get<number[]>(STAGE_INTEGERS_KEY) ?? [];
+        if (!exact.includes(ord)) this.ctx.storage.kv.put(STAGE_INTEGERS_KEY, [...exact, ord]);
       }
     }
 
@@ -16508,6 +16622,7 @@ function scopeClass(
             throw substratError('precondition_failed', STAGE_LOADING);
           }
           if (seq > head.nextSeq) throw substratError('precondition_failed', `stage page ${seq} arrived before page ${head.nextSeq}`);
+          this.touchStage(stageId);
           for (const t of tables) {
             const held = this.sql
               .exec(`SELECT ord, ddl, columns FROM _substrat_stage_tables WHERE name = ?`, t.name)
@@ -16641,7 +16756,7 @@ function scopeClass(
             if (!t.rowids || !hasRowid(held)) {
               this.sql.exec(`DELETE FROM ${table}`);
               const insert = dumpRowsInsert(shape, columnsOf);
-              for (const row of t.rows) this.sql.exec(insert, ...cellsOf(row));
+              for (const row of t.rows) this.execCells(insert, cellsOf(row));
               continue;
             }
             for (let i = 0; i < t.deleted.length; i += CAPTURE_IN_CHUNK) {
@@ -16660,8 +16775,8 @@ function scopeClass(
               const rowid = t.rowids[n]!;
               const cells = cellsOf(row);
               this.sql.exec(`DELETE FROM ${table} WHERE rowid = ?`, rowid);
-              for (const key of keys) this.sql.exec(key.sql, ...cells.slice(0, key.cells));
-              this.sql.exec(insert, rowid, ...cells);
+              for (const key of keys) this.execCells(key.sql, cells.slice(0, key.cells));
+              this.execCells(insert, [rowid, ...cells]);
             }
           }
           // S5: the source's AUTOINCREMENT counters at the round's revision, for the load's tables alone.
@@ -16704,12 +16819,12 @@ function scopeClass(
       opts: ImportDumpOptions,
     ): Promise<CheckedLoad & { tables?: number }> {
       let count = 0;
-      const out = await this.checkedLoad((onObjects, onErasures) => {
+      const out = await this.checkedLoad((onObjects, onErasures, onSchemaLoss) => {
         const head = this.stageHead();
         if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
         const tables = this.stagedTableDefs().map((d) => d.table);
         count = tables.length;
-        return this.loadTables(tables, destScopeId, { ...opts, onObjects, onErasures }, stageId);
+        return this.loadTables(tables, destScopeId, { ...opts, onObjects, onErasures, onSchemaLoss }, stageId);
       });
       return out.refused === false ? { ...out, tables: count } : out;
     }
@@ -16791,7 +16906,7 @@ function scopeClass(
         this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope is being loaded; open another');
         await this.revision.transaction(async () => {
           try {
-            const opened = this.loadOpen(replayable, { transitionFence, expect, provisionedFor, movedPeerCap }, stageId);
+            const opened = this.loadOpen(replayable, { transitionFence, expect, provisionedFor, movedPeerCap, markCopy }, stageId, objects);
             // Indexes before the rows, so each piece keeps them. The dump's triggers are guards over its
             // rows and the kernel's state triggers refuse a row inserted archived: those wait for the
             // last step, after the rows, as a whole load puts them back.
@@ -16854,7 +16969,7 @@ function scopeClass(
               const insert = dumpRowsInsert(shape, columnsOf, { rowid: keep });
               for (const row of rows) {
                 const cells = pick ? pick(row.slice(1)) : row.slice(1);
-                this.sql.exec(insert, ...(keep ? [row[0], ...cells] : cells));
+                this.execCells(insert, keep ? [row[0], ...cells] : cells);
               }
               left -= rows.length;
               if (rows.length > 0) after = Number(rows[rows.length - 1]![0]);
@@ -16997,7 +17112,7 @@ function scopeClass(
           name: t.name,
           ddl: t.ddl,
           columns: JSON.parse(t.columns) as string[],
-          ...(t.objects === null ? {} : { objects: JSON.parse(t.objects) as ScopeDumpObject[] }),
+          ...(t.objects === null ? {} : stagedObjectsOf(t.objects)),
           rows: () => this.stagedRows(t.ord),
         },
       }));
@@ -17006,13 +17121,18 @@ function scopeClass(
     /** At most `limit` of one staged table's rows after stage rowid `after`, each led by its rowid. */
     private stagedRowsAfter(ord: number, after: number | null, limit: number): unknown[][] {
       const table = `"${stageRowsTable(ord)}"`;
-      return Array.from(
-        (after === null
-          ? this.sql.exec(`SELECT rowid, * FROM ${table} ORDER BY rowid LIMIT ?`, limit)
-          : this.sql.exec(`SELECT rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, limit)
-        ).raw(),
-        (row) => row as unknown[],
-      );
+      const read = (select: string): unknown[][] =>
+        Array.from(
+          (after === null
+            ? this.sql.exec(`SELECT rowid, ${select} FROM ${table} ORDER BY rowid LIMIT ?`, limit)
+            : this.sql.exec(`SELECT rowid, ${select} FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, limit)
+          ).raw(),
+          (row) => row as unknown[],
+        );
+      const rows = read('*');
+      if (rows.length === 0 || !this.ctx.storage.kv.get<number[]>(STAGE_INTEGERS_KEY)?.includes(ord)) return rows;
+      const columns = rows[0]!.slice(1).map((_, i) => `c${i}`);
+      return exactIntegers(rows, () => read(exactIntegerColumns(columns)), 1);
     }
 
     /** One staged table's rows, in the order they were staged, a batch at a time. */
@@ -17021,14 +17141,7 @@ function scopeClass(
       // or below.
       let after: number | null = null;
       for (;;) {
-        const table = `"${stageRowsTable(ord)}"`;
-        const batch: unknown[][] = Array.from(
-          (after === null
-            ? this.sql.exec(`SELECT rowid, * FROM ${table} ORDER BY rowid LIMIT ?`, STAGE_READ_BATCH)
-            : this.sql.exec(`SELECT rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, STAGE_READ_BATCH)
-          ).raw(),
-          (row) => row as unknown[],
-        );
+        const batch = this.stagedRowsAfter(ord, after, STAGE_READ_BATCH);
         for (const row of batch) yield row.slice(1);
         if (batch.length < STAGE_READ_BATCH) return;
         after = Number(batch[batch.length - 1]![0]);
@@ -17081,10 +17194,42 @@ function scopeClass(
       return kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId !== stageId;
     }
 
+    /** Records that the stage `stageId` took a part now. Inside the caller's transaction, so a refused part records nothing. */
+    private touchStage(stageId: string): void {
+      this.ctx.storage.kv.put(STAGE_TOUCHED_KEY, { stageId, at: Date.now() } satisfies StageTouched);
+    }
+
+    /**
+     * A page 0 under another stage id meets the stage `held`: refused, unless that stage may be replaced.
+     * One opened with no transition fence, whose load has not begun, may be once it has taken no part for
+     * `STAGE_IDLE_MS`; any may be once it is older than `STAGE_MAX_AGE_MS` (a backstop for a lost job). A
+     * refusal says how long the stage has been quiet and from when it may be replaced.
+     */
+    private refuseUnlessReplaceable(held: string): void {
+      const kv = this.ctx.storage.kv;
+      const now = Date.now();
+      // beginTransfer mints stage IDs as ULIDs. A stage from an older caller with a non-ULID ID cannot
+      // prove its age, so only its owner may discard it.
+      let openedAt: number;
+      try {
+        openedAt = ulidTime(held);
+      } catch {
+        throw substratError('conflict', STAGE_IN_PROGRESS);
+      }
+      const touched = kv.get<StageTouched>(STAGE_TOUCHED_KEY);
+      const idleRule = touched?.stageId === held && kv.get(STAGE_FENCE_KEY) === undefined && kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId !== held;
+      const replaceableAt = Math.min(openedAt + STAGE_MAX_AGE_MS, idleRule ? touched.at + STAGE_IDLE_MS : Infinity);
+      if (now > replaceableAt) return;
+      const quiet = idleRule ? `; it last took a part ${Math.max(0, Math.round((now - touched.at) / 1000))} s ago` : '';
+      throw substratError('conflict', `${STAGE_IN_PROGRESS}${quiet}; a new load may replace it from ${new Date(replaceableAt + 1).toISOString()}`);
+    }
+
     /** Drop every staging table (#2450), and the token its stage was opened under. Inside the caller's transaction. */
     private dropStage(): void {
       this.ctx.storage.kv.delete(STAGE_FENCE_KEY);
+      this.ctx.storage.kv.delete(STAGE_TOUCHED_KEY);
       this.ctx.storage.kv.delete(STAGE_REVISION_KEY);
+      this.ctx.storage.kv.delete(STAGE_INTEGERS_KEY);
       const names = this.sql
         .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '${STAGE_GLOB}'`)
         .toArray() as unknown as { name: string }[];
@@ -17093,21 +17238,28 @@ function scopeClass(
 
     /** A load's refusals answered as values (#1722): across the RPC a throw carries only its message. */
     private async checkedLoad(
-      run: (onObjects: (plan: DumpObjectsPlan) => void, onErasures: (reapply: ErasureReapply) => void) => Promise<SwitchedOff[]>,
+      run: (
+        onObjects: (plan: DumpObjectsPlan) => void,
+        onErasures: (reapply: ErasureReapply) => void,
+        onSchemaLoss: (loss: LoadSchemaLoss & { reason?: string }) => void,
+      ) => Promise<SwitchedOff[]>,
     ): Promise<CheckedLoad> {
       try {
         let plan: DumpObjectsPlan | undefined;
         let erasures: ErasureReapply | undefined;
-        const switchedOff = await run((judged) => (plan = judged), (reapply) => (erasures = reapply));
+        let recorded: LoadSchemaRecord | undefined;
+        const switchedOff = await run((judged) => (plan = judged), (reapply) => (erasures = reapply), (loss) => (recorded = loadSchemaRecord(loss)));
         return {
           refused: false,
           switchedOff,
           ...(plan ? { moduleObjects: dumpObjectsAudit(plan) } : {}),
+          ...(recorded ? { schemaRecord: recorded } : {}),
           ...(erasures ? { erasuresReapplied: erasures.erasuresReapplied, ...(erasures.erasureIncomplete ? { erasureIncomplete: true as const, ...(erasures.erasureFailure ? { erasureFailure: erasures.erasureFailure } : {}) } : {}) } : {}),
         };
       } catch (e) {
         if (e instanceof Error && fenceRefusals.has(e)) return { refused: 'lapsed' };
         if (e instanceof Error && roleRefusals.has(e)) return { refused: 'roles', message: e.message };
+        if (e instanceof Error && schemaRefusals.has(e)) throw toRpcError(e);
         const code = errorCodeOf(e);
         if (code === 'precondition_failed') return { refused: 'changed' };
         if (e instanceof Error && tenantRefusals.has(e)) return { refused: 'tenant', message: e.message };
@@ -17406,7 +17558,7 @@ function scopeClass(
      * is said too (`objectsRefused`, the plan's own words), so the move refuses it before it copies as well.
      */
     private objectsALoadDrops(defs: { name: string; sql: string }[]): { dropsObjects: FacetMoveDroppedObject[]; objectsRefused?: string } {
-      const objects = this.dumpObjects();
+      const objects = this.dumpObjects(defs);
       const tables = defs.map(({ name, sql }) => ({ name, ddl: sql, ...objects(name) }));
       let skipped: readonly string[];
       try {
@@ -17415,6 +17567,18 @@ function scopeClass(
         return { dropsObjects: [], objectsRefused: err instanceof Error ? err.message : String(err) };
       }
       const named = new Map(tables.flatMap((t) => (t.objects ?? []).map((o) => [o.name, { type: o.type, name: o.name, table: t.name }] as const)));
+      // A view already broken here (its table dropped) would refuse the move's last step, after the whole copy:
+      // said now, before it copies, and the scope stays where it is and serves.
+      for (const view of tables.flatMap((t) => (t.objects ?? []).filter((o) => o.type === 'view'))) {
+        try {
+          this.sql.exec(`SELECT * FROM ${quoteIdent(view.name)} LIMIT 0`);
+        } catch (err) {
+          return {
+            dropsObjects: [],
+            objectsRefused: `refusing this dump: the view ${JSON.stringify(view.name)} could not be put back over the tables the load holds (${err instanceof Error ? err.message : String(err)}). Nothing was changed.`,
+          };
+        }
+      }
       return { dropsObjects: skipped.map((name) => named.get(name) ?? { type: UNKNOWN_DROPPED_OBJECT, name, table: '' }) };
     }
 

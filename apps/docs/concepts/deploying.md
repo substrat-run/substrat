@@ -368,6 +368,45 @@ a push whose own digest is another one before anything is uploaded. What the rev
 from the declarations the control plane stored, never inferred from the digest, so a client that
 hashed something else cannot hide a declared discard from the review.
 
+### Indexes and triggers go with their table
+
+SQLite drops a table's indexes and triggers with the table. A create-copy-drop-rename rebuild
+therefore has to make them again, or a `UNIQUE` index stops refusing duplicates while every row is
+still there. `CREATE INDEX IF NOT EXISTS` before the old table is dropped does not help: the old
+table still holds the name, so nothing is made.
+
+This is not refused when a scope applies the migration, since no data is lost. `substrat push` and
+`substrat push --check` warn about each index or trigger a migration loses, naming the migration.
+A unique index made again without its `UNIQUE`, or on other columns, counts as lost.
+
+If the migration has not been promoted yet, answer the warning in it. Make the index again after the
+rename, or drop it by name to give it up on purpose:
+
+```sql
+CREATE UNIQUE INDEX notes_slug ON notes (slug);
+-- or, before the rebuild
+DROP INDEX notes_slug;
+```
+
+If it has been promoted, answer in a new migration. **For a unique index, look for duplicates first.**
+Scopes have run without the index and may hold rows it refuses. `CREATE UNIQUE INDEX` then fails, and
+a failed migration closes the scope. Neither the push nor the replay can see this, because the rows
+are in your scopes. Settle the duplicates in the same migration, before the index:
+
+```sql
+-- every row but the first of a slug gets one of its own
+UPDATE notes SET slug = slug || '-' || id
+  WHERE rowid NOT IN (SELECT MIN(rowid) FROM notes GROUP BY slug);
+CREATE UNIQUE INDEX IF NOT EXISTS notes_slug ON notes (slug);
+```
+
+Removing the extra rows instead is a loss of data, so it needs a `discards` entry. To give the index up
+after the fact, use `DROP INDEX IF EXISTS notes_slug`. If you made another index under that name, make
+that one again after the drop.
+
+The warning needs an app whose `@substrat-run/kernel` can look for it. An older kernel finds none
+and says nothing.
+
 ## Previews: run a version against a copy of the data
 
 Before a promotion whose *migrations* changed, you often want to see the new version run against
@@ -413,6 +452,10 @@ environment-wide runbook — one tenant's rewind is a clean, self-contained blas
   the old script is **deleted once the move is confirmed**: it is not a backout. To keep a way
   back, take a snapshot or backup of the scope first and restore from that. An old copy that
   took a write after the move read it is kept for review instead of deleted.
+
+A restore that is refused has changed nothing, and the refusal names what in the backup it would not
+load: a table and a column, an index, or a statement. There is no option to load the rest of such a
+backup: restore an earlier or a later one.
 
 ## The whole shape
 

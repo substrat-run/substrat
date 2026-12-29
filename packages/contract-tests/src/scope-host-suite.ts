@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { connectorCalls, connectorTestFetch, resetConnectorCalls } from './connector-fixture.js';
 import {
+  DUMP_OBJECT_KINDS,
   MARKUP_SEED,
   markupPercentFor,
   connectionId,
@@ -4733,6 +4734,8 @@ export function scopeHostContractSuite(
                   name: 'quoted_semi',
                   ddl: "CREATE TABLE quoted_semi (id TEXT, note TEXT DEFAULT 'a;b')",
                   columns: ['id', 'note'],
+                  objects: [],
+                  objectKinds: [...DUMP_OBJECT_KINDS],
                   rows: [['1', 'ok']],
                 },
               ],
@@ -5148,6 +5151,8 @@ export function scopeHostContractSuite(
               name: 'aaa_child',
               ddl: `CREATE TABLE aaa_child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES zzz_parent(id))`,
               columns: ['id', 'parent_id'],
+              objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['c1', 'p1']] as unknown[][],
             },
             ...backup.tables,
@@ -5155,6 +5160,8 @@ export function scopeHostContractSuite(
               name: 'zzz_parent',
               ddl: `CREATE TABLE zzz_parent (id TEXT PRIMARY KEY)`,
               columns: ['id'],
+              objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['p1']] as unknown[][],
             },
           ],
@@ -5199,12 +5206,16 @@ export function scopeHostContractSuite(
               name: 'aaa_parent',
               ddl: `CREATE TABLE aaa_parent (id TEXT PRIMARY KEY)`,
               columns: ['id'],
+              objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['p1']] as unknown[][],
             },
             {
               name: 'zzz_child',
               ddl: `CREATE TABLE zzz_child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES aaa_parent(id))`,
               columns: ['id', 'parent_id'],
+              objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['c1', 'p1']] as unknown[][],
             },
           ],
@@ -8990,9 +9001,11 @@ export function scopeHostContractSuite(
         const recorded = async () => (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(c));
         expect(await recorded()).toEqual([]);
         // The promote itself is judged again, and records what it was given.
-        await host.admin.promoteVersion(staff, slug, 'prod', c, ack);
+        const safetyCopies = [{ kind: 'backup' as const, scopeId: scopeId.parse(ulid()), capturedAt: '2026-12-11T10:00:00.000Z', expiresAt: instant.parse('2027-01-10T10:00:00.000Z'), leftOut: ['t_upper'] }];
+        await host.admin.promoteVersion(staff, slug, 'prod', c, ack, { safetyCopies });
         expect(await prodOf(slug)).toBe(c);
-        expect((await recorded()).map((e) => (e.after as { acknowledged?: unknown }).acknowledged)).toEqual([ack]);
+        // With the copies it was handed, as they were handed to it.
+        expect((await recorded()).map((e) => e.after)).toMatchObject([{ acknowledged: ack, safetyCopies }]);
       });
 
       it('a permission change needs a bound review', async () => {

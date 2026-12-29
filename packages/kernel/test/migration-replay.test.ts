@@ -220,4 +220,90 @@ describe('replayMigrations', () => {
     expect(out.refused).toMatchObject({ key: 'tags@0002' });
     expect(out).toMatchObject({ authored: 3, passed: 2 });
   });
+
+  describe('an index or a trigger a migration loses', () => {
+    const HELD: SqlMigration = {
+      version: '0001',
+      sql: `CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT, slug TEXT UNIQUE);
+        CREATE UNIQUE INDEX notes_body ON notes (body);
+        CREATE TRIGGER notes_kept BEFORE DELETE ON notes BEGIN SELECT RAISE(ABORT, 'kept'); END;`,
+    };
+    const COPY = 'CREATE TABLE notes_new (id TEXT PRIMARY KEY, body TEXT, slug TEXT UNIQUE); INSERT INTO notes_new SELECT * FROM notes;';
+    const SWAP = 'DROP TABLE notes; ALTER TABLE notes_new RENAME TO notes;';
+    const TRIGGER = "CREATE TRIGGER notes_kept BEFORE DELETE ON notes BEGIN SELECT RAISE(ABORT, 'kept'); END;";
+    const INDEX = 'CREATE UNIQUE INDEX notes_body ON notes (body);';
+    const lostIndex = { key: 'notes@0002', type: 'index', unique: true, name: 'notes_body', table: 'notes' };
+    const lostTrigger = { key: 'notes@0002', type: 'trigger', unique: false, name: 'notes_kept', table: 'notes' };
+    const lostBy = (...sql: string[]) =>
+      replay([HELD, ...sql.map((text, i) => ({ version: `000${i + 2}`, sql: text }))]);
+
+    it('is listed when a rebuild keeps every row and does not make it again, and the fence still passes it', () => {
+      const out = lostBy(`${COPY} ${SWAP}`);
+      expect(out).toMatchObject({ authored: 2, passed: 2 });
+      expect(out.lostObjects).toEqual([lostIndex, lostTrigger]);
+    });
+
+    it('is listed when IF NOT EXISTS skipped it, the name still being held by the table renamed away', () => {
+      const out = lostBy(`ALTER TABLE notes RENAME TO notes_old; ${COPY.replaceAll('notes_new', 'notes').replace('FROM notes', 'FROM notes_old')}
+        CREATE UNIQUE INDEX IF NOT EXISTS notes_body ON notes (body); DROP TABLE notes_old; ${TRIGGER}`);
+      expect(out.lostObjects).toEqual([lostIndex]);
+    });
+
+    it.each([
+      ['made again in the rebuild', [`${COPY} ${SWAP} ${INDEX} ${TRIGGER}`]],
+      ['made again under another name', [`${COPY} ${SWAP} CREATE UNIQUE INDEX "notes_body_2" ON "notes"(body); ${TRIGGER}`]],
+      ['made again by a later migration', [`${COPY} ${SWAP} ${TRIGGER}`, INDEX]],
+      ['dropped by name in the rebuild', [`drop index if exists main."notes_body"; -- not used\n DROP TRIGGER [Notes_Kept]; ${COPY} ${SWAP}`]],
+      ['dropped by name in a later migration', [`${COPY} ${SWAP} ${TRIGGER}`, 'DROP INDEX IF EXISTS notes_body;']],
+      ['on a table that was renamed', ['ALTER TABLE notes RENAME TO memos;']],
+    ])('is not listed when %s', (_, sql) => {
+      const out = lostBy(...sql);
+      expect(out.passed).toBe(sql.length + 1);
+      expect(out).not.toHaveProperty('lostObjects');
+    });
+
+    it('is still a loss when the name comes back on another table, or another name without its UNIQUE', () => {
+      expect(lostBy(`${COPY} ${SWAP} ${TRIGGER} CREATE TABLE other (body TEXT); CREATE UNIQUE INDEX notes_body ON other (body);`).lostObjects).toEqual([lostIndex]);
+      expect(lostBy(`${COPY} ${SWAP} ${TRIGGER} CREATE INDEX notes_text ON notes (body);`).lostObjects).toEqual([lostIndex]);
+    });
+
+    it.each([
+      ['is not UNIQUE any more', 'CREATE INDEX notes_body ON notes (body);'],
+      ['is UNIQUE on another column', 'CREATE UNIQUE INDEX notes_body ON notes (slug);'],
+    ])('is still a loss when the index made again under its name %s', (_, index) => {
+      expect(lostBy(`${COPY} ${SWAP} ${TRIGGER} ${index}`).lostObjects).toEqual([lostIndex]);
+      expect(lostBy(`DROP INDEX notes_body; ${COPY} ${SWAP} ${TRIGGER} ${index}`)).not.toHaveProperty('lostObjects');
+    });
+
+    it('is listed when dropped by name and made again on the old table, before the rebuild drops it', () => {
+      expect(lostBy(`DROP INDEX notes_body; ${INDEX} ${COPY} ${SWAP} ${TRIGGER}`).lostObjects).toEqual([lostIndex]);
+    });
+
+    it('is listed when the rebuild is split over two migrations, by the one that dropped the table', () => {
+      const split = (second: string) =>
+        replay([
+          HELD,
+          { version: '0002', sql: `${COPY} DROP TABLE notes;`, moves: { notes: 'notes_new' } },
+          { version: '0003', sql: `ALTER TABLE notes_new RENAME TO notes; ${TRIGGER} ${second}` },
+        ]);
+      expect(split('')).toMatchObject({ passed: 3, lostObjects: [lostIndex] });
+      expect(split(INDEX)).not.toHaveProperty('lostObjects');
+    });
+
+    it('is not owed by a later table of the same name, once its own was discarded', () => {
+      const out = replay([
+        HELD,
+        { version: '0002', sql: 'DROP TABLE notes;', discards: { notes: 'retired' } },
+        { version: '0003', sql: 'CREATE TABLE notes (id TEXT PRIMARY KEY);' },
+      ]);
+      expect(out.passed).toBe(3);
+      expect(out).not.toHaveProperty('lostObjects');
+    });
+
+    it('is listed for a migration that was skipped, and not at all by a replay that stopped', () => {
+      const skipped = lostBy(`${COPY} ${SWAP} ${TRIGGER} UPDATE notes SET body = json_extract(body, '$.text');`);
+      expect(skipped).toMatchObject({ skipped: [{ key: 'notes@0002' }], lostObjects: [lostIndex] });
+      expect(lostBy(`${COPY} ${SWAP}`, 'DROP TABLE notes;')).not.toHaveProperty('lostObjects');
+    });
+  });
 });

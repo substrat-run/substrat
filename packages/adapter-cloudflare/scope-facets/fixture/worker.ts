@@ -136,7 +136,7 @@ export class AlarmLogScopeDO extends ScopeDO {
 
 export class ScratchDO extends DurableObject {}
 
-/** #4361 row 9: the same supervised scope with signals for reads on, as `SUBSTRAT_READ_SIGNALS=on` binds it in TEST. */
+/** #4361 row 9: the same supervised scope with signals for reads on, as the uploader binds `SUBSTRAT_READ_SIGNALS=on` on an app's script. */
 export class SignalsScopeDO extends ScopeDO {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_READ_SIGNALS: 'on' });

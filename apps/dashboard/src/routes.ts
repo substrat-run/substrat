@@ -84,6 +84,7 @@ import {
   PREVIEW_MODES,
   REBIND_REVIEW_REASONS,
   scopeDump,
+  scopeDumpJson,
   scopeQueryResult,
   scopeTable,
   scopeTablePage,
@@ -1865,7 +1866,8 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/export-installed-app': {
     summary: 'Export this app’s data as a dump',
     input: z.object({ scopeId: z.string().min(1) }),
-    output: scopeDump.extend({ masked: z.boolean() }),
+    // The dump as JSON: a parse that read its cells back would answer them untagged.
+    output: scopeDumpJson.extend({ masked: z.boolean() }),
     http: { method: 'GET', path: '/apps/{scopeId}/export' },
   },
   'dashboard/subject-access': {
@@ -1884,7 +1886,9 @@ export const dashboardRoutes = defineRoutes({
     input: scopeDump.pick({ tables: true, stores: true }).extend({
       scopeId: z.string().min(1), tables: scopeDump.shape.tables.min(1), sourceScopeId: z.unknown().optional(),
     }),
-    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string() }),
+    // What the app held that the load did not put back, as the load records it: a file that names none
+    // of the app's indexes, triggers and views loads without them.
+    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string(), notPutBack: z.array(z.string()).optional() }),
     http: { method: 'POST', path: '/apps/{scopeId}/restore' },
   },
 
