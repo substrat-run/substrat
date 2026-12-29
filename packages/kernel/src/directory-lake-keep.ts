@@ -238,7 +238,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   // `by` names the scope's own alarm where it, not the pass, deleted (#3540 (c)); `at` is when its last run did.
   pruneEvents: after('pruned', 'drainedBefore', 'by', 'at', 'upTo'),
   redrainEvents: after('intent', 'drainedBefore', 'delegated', 'redrained'),
-  drainAccessLog: after('drained', 'upToId', 'drainedAt'),
+  drainAccessLog: after('drained', 'upToId', 'drainedAt', 'ref', 'rows'),
   pruneAccessLog: after('pruned'),
   setDirectoryLakeCapture: after('enabled', 'disabled', 'capturing', 'archive'),
   drainDirectoryOutbox: after('acked', 'upToSeq', 'ref'),
