@@ -399,11 +399,19 @@ A source is the address a call comes from, an IPv6 one counted by its /64. Calls
 one of 120 places of its source at that connection when it arrives and
 gives it back once its signature verifies; one that is refused, throws or hangs up first keeps it until the minute is over.
 No limit holds a source across connections: a provider may send for many customers from one address, and a wrong secret at one of
-them stops no other. A connection's own limit, 600 a minute from any source, counts the calls that verified; refused
-calls are held per address. The directory is asked about one id at most 600 times a minute; with those
+them stops no other. A connection's own limit, 600 a minute from any source, counts the calls that verified, in each copy of the worker; refused
+calls are held per address and connection. The directory is asked about one id at most 600 times a minute; with those
 used up, a version that starts to declare a webhook is seen once that minute is over, and until then the answer is 429. The counts and the
 connections remembered are bounded in number, the oldest forgotten first: with no room left a call is judged, never refused for that.
-Over a limit the answer is 429, and one over its source's limits writes no log line.
+Over a limit the answer is 429 with `Retry-After: 60`, and one over its source's limits writes no log line. A provider that never sends again
+(GitHub does not) loses that event unless the connector declares a sweep.
+
+These counts are each copy's own. One is shared: after the answer, a refusal that was the caller's own fault (no right signature, too large a
+body, a connection gone for good) is counted by address and connection in the rate-limit binding `CONNECTOR_WEBHOOK_FAULTS`, 120 a minute. It is not asked
+for a call that verified, for a credential the platform could not open, or for a refusal a promote can cure. Once it says the limit is passed, a copy refuses that address
+at that connection for 30 seconds, unread, and logs one line. A copy that verified a call of theirs in the last ten minutes goes on judging them, under its own 120. So a good call is
+refused where one address sends both good and bad calls to one connection: in a copy that has not verified one lately, or that has seen 120 bad ones. The binding counts
+approximately and within a Cloudflare location. Absent or failing, it refuses nothing, and each copy's own limits hold.
 
 The comparison is Web Crypto's `verify`, in constant time. A delivery is remembered by what is signed,
 never by an unsigned header; one already remembered is answered and runs nothing. The memory is one row

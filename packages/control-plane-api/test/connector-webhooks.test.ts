@@ -78,13 +78,14 @@ describe('verifyConnectorWebhook (#4806)', () => {
   });
 
   it.each([
-    ['a GitHub body changed after signing', 'github', async () => github('{"a":2}'), /signature/],
-    ['a GitHub signature by another secret', 'github', async () => headersOf({ 'x-hub-signature-256': `sha256=${await hmac('other', '{"a":1}')}`, 'x-github-delivery': 'd-1' }), /signature/],
-    ['a Slack timestamp over five minutes old', 'slack-v0', async () => slack('{"a":1}', NOW_S - 301), /age/],
-    ['a Slack call with no signature', 'slack-v0', async () => headersOf({ 'x-slack-request-timestamp': String(NOW_S) }), /signature/],
-  ] as const)('refuses %s', async (_what, scheme, headers, reason) => {
+    ['a GitHub body changed after signing', 'github', async () => github('{"a":2}'), /signature/, true],
+    ['a GitHub signature by another secret', 'github', async () => headersOf({ 'x-hub-signature-256': `sha256=${await hmac('other', '{"a":1}')}`, 'x-github-delivery': 'd-1' }), /signature/, true],
+    // Signed right, so it is not among the refusals the shared limit counts.
+    ['a Slack timestamp over five minutes old', 'slack-v0', async () => slack('{"a":1}', NOW_S - 301), /age/, false],
+    ['a Slack call with no signature', 'slack-v0', async () => headersOf({ 'x-slack-request-timestamp': String(NOW_S) }), /signature/, true],
+  ] as const)('refuses %s', async (_what, scheme, headers, reason, unsigned) => {
     const verdict = await verifyConnectorWebhook({ scheme, secret: SECRET, body, headers: await headers(), now });
-    expect(verdict).toEqual({ ok: false, reason: expect.stringMatching(reason) });
+    expect(verdict).toEqual({ ok: false, reason: expect.stringMatching(reason), ...(unsigned ? { unsigned } : {}) });
   });
 
   it('reads no body past the size bound, by its declared length or by what arrives', async () => {

@@ -966,8 +966,8 @@ export {
 } from './vertical-connectors.js';
 export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared, WebhookRunReport } from './vertical-connectors.js';
 // #4806: webhook ingress for an app-defined connector, verified by the platform before the app runs.
-export { connectorWebhookAddress, connectorWebhookResponse, enterConnectorWebhook, readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
-export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
+export { connectorWebhookAddress, connectorWebhookResponse, countWebhookFault, enterConnectorWebhook, readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
+export type { ConnectorWebhookIngress, WebhookFaultCounter, WebhookVerdict } from './connector-webhooks.js';
 export { failureFacts, type FailureFacts } from './failure-facts.js';
 export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
 export type { WebhookAdmissionOptions, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';

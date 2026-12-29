@@ -52,6 +52,9 @@
 	// set CF_SAAS_SSL_METHOD=txt for the two-record flow. The CF_API_TOKEN also needs
 	// SSL / custom-hostname write on that zone. Unset ⇒ a custom bind stays `pending`.
 	"triggers": { "crons": ["*/15 * * * *", "*/3 * * * *"] },
+	// #4806: the count of refused webhook calls, per caller and connection, that this worker's copies share.
+	// Asked only behind CONNECTOR_WEBHOOKS. The limit is WEBHOOK_ADMISSION_DEFAULTS' (a test holds the two to agree).
+	"ratelimits": [{ "name": "CONNECTOR_WEBHOOK_FAULTS", "namespace_id": "1501", "simple": { "limit": 120, "period": 60 } }],
 	// Which base domains ride the platform wildcard cert: a hostname at or under one is
 	// a PLATFORM MINT — born `active`, no Cloudflare-for-SaaS object, no DNS to publish
 	// (#423). Everything else is a custom domain that walks §4.7 issuance. This MUST be
@@ -551,6 +554,8 @@
 			// deploys with NO cron and its scheduled pass — the platform-intent drain included —
 			// never runs (#444). Same schedule as prod.
 			"triggers": { "crons": ["*/15 * * * *", "*/3 * * * *"] },
+			// Its own namespace, so test traffic never shares a count with prod's.
+			"ratelimits": [{ "name": "CONNECTOR_WEBHOOK_FAULTS", "namespace_id": "1511", "simple": { "limit": 120, "period": 60 } }], // differs: namespace
 			// Repeated like `triggers`: #444 proved a named env does not inherit keys we
 			// assumed it would, and a silently log-less TEST control plane is exactly the
 			// blindness #559 removes. Same setting as prod.

@@ -11,6 +11,7 @@ import { DEV_ACTOR_HEADER, PLATFORM_SWEEP_ACTOR, WEBHOOK_ADMISSION_DEFAULTS } fr
 import { ulid } from '@substrat-run/kernel';
 import { secretBoxFor } from '../src/secret-box.js';
 import worker from '../src/worker.js';
+import config from '../wrangler.jsonc?raw';
 import { warmControlPlane } from './do-warmup.js';
 
 const staff = platformActorId.parse(ulid());
@@ -151,4 +152,36 @@ it('holds the calls without a right mark of one address to their limit, an IPv6 
   expect(lines).toEqual(Array(WEBHOOK_ADMISSION_DEFAULTS.perUnmarkedSourcePerMinute).fill(['[connector-webhook] an address without a right mark']));
   expect(await call('2001:db8:1:3::1')).toBe(404);
   await deliver(nothing, { from: '2001:db8:1:2::1' });
+});
+
+it('counts a call that does not verify in the binding the worker\'s copies share, after the answer, and refuses its caller there once it is over', async () => {
+  const from = '203.0.113.40';
+  const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  const asked: string[] = [];
+  let answer = (_: { success: boolean }): void => undefined;
+  const counter = { limit: ({ key }: { key: string }) => (asked.push(key), new Promise<{ success: boolean }>((r) => { answer = r; })) };
+  const forged = async () => {
+    const ctx = createExecutionContext();
+    const request = new Request(address, { method: 'POST', body: '{}', headers: { 'cf-connecting-ip': from, 'x-hub-signature-256': `sha256=${'0'.repeat(64)}` } });
+    const res = await worker.fetch(request, { ...env, CONNECTOR_WEBHOOKS: 'on', CONNECTOR_WEBHOOK_FAULTS: counter } as never, ctx);
+    return { res, ctx };
+  };
+  const first = await forged();
+  expect(first.res.status).toBe(404); // answered, and the counter has not
+  expect(asked).toEqual([`ip:${from} ${conn}`]);
+  answer({ success: false });
+  await waitOnExecutionContext(first.ctx);
+  expect(warned.mock.calls).toEqual([[expect.stringMatching(new RegExp(`^\\[connector-webhook\\] ${conn}: .*shared limit`))]]);
+  expect(shown(warned.mock.calls)).not.toContain(from);
+  const second = await forged();
+  expect([second.res.status, second.res.headers.get('retry-after')]).toEqual([429, '60']);
+  await waitOnExecutionContext(second.ctx);
+  expect(asked).toHaveLength(1);
+});
+
+it('gives the binding, in each environment, the limit each copy holds, and a count of its own', () => {
+  const declared = [...config.matchAll(/"name": "CONNECTOR_WEBHOOK_FAULTS", "namespace_id": "(\d+)", "simple": (\{[^}]*\})/g)];
+  expect(declared.map(([, , rule]) => JSON.parse(rule!))).toEqual(Array(2).fill({ limit: WEBHOOK_ADMISSION_DEFAULTS.perSourceAndConnectionPerMinute, period: 60 }));
+  expect(new Set(declared.map(([, id]) => id)).size).toBe(2);
 });

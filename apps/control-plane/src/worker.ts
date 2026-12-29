@@ -537,7 +537,7 @@ import {
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { connectionStateOf as connectionStateOfHost } from '@substrat-run/control-plane-api';
-import { connectorWebhookAddress, connectorWebhookResponse, enterConnectorWebhook, readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
+import { connectorWebhookAddress, connectorWebhookResponse, countWebhookFault, enterConnectorWebhook, readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
 import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
@@ -2796,6 +2796,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * route answers 404 and reads nothing.
    */
   CONNECTOR_WEBHOOKS?: string;
+  /** #4806: the count of refused webhook calls that this worker's copies share. Unset, each copy has its own limits alone. */
+  CONNECTOR_WEBHOOK_FAULTS?: RateLimit;
   /**
    * #4315: `on` serves `/internal/connections/upload/{start,parts,status,complete,abort}`, an upload
    * straight to a customer's own storage, and the clean-up of expired uploads from each connection's
@@ -10843,6 +10845,12 @@ export default {
         const body = () => readConnectorWebhookBody(c.req.raw);
         const ingress = await receiveConnectorWebhook(deps, { connectionId, body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION, place });
         console.log(`[connector-webhook] ${ingress.log}`);
+        // After the answer, so no caller waits for the count.
+        c.executionCtx.waitUntil(
+          countWebhookFault(WEBHOOK_ADMISSION, c.env.CONNECTOR_WEBHOOK_FAULTS, { ...call, connectionId }, ingress).then((line) => {
+            if (line !== null) console.warn(`[connector-webhook] ${line}`);
+          }),
+        );
         if (ingress.run) {
           c.executionCtx.waitUntil(
             ingress
