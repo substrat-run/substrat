@@ -1,4 +1,8 @@
 import { env } from 'cloudflare:test';
+import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
+import { connectionId, platformActorId, tenantId } from '@substrat-run/contracts';
+import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { warmControlPlane } from './do-warmup.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { ConnectorCallTransportResult } from '@substrat-run/contracts';
 import { ICS_SCRIPT_ROLES } from '@substrat-run/connector-ics';
@@ -64,5 +68,39 @@ describe("the iCal connector's placement (D-73)", () => {
     expect(call!.request).toMatchObject({ role: 'probe-candidate', provider: 'ics', credentialBinding: { url: { hosts: ['calendar.google.com'], methods: ['GET'] } } });
     // The binding is shown and logged, so it names no path; the address rides only in the secret.
     expect(JSON.stringify(call!.request.credentialBinding)).not.toContain(TOKEN);
+  });
+
+  it("places a stored connection's probe on the script for that connection's tenant, and records the script's use on that connection", async () => {
+    await warmControlPlane(env.CONTROL_PLANE);
+    const host = new CloudflareScopeHost({
+      scope: env.SCOPE,
+      controlPlane: env.CONTROL_PLANE,
+      secretBox: webCryptoSecretBox('sb1', Uint8Array.from(atob(env.SECRET_BOX_KEY!), (ch) => ch.charCodeAt(0))),
+    });
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const id = connectionId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
+    await host.admin.createConnection(staff, { id, tenantId: t, vertical: 'acme-crm', provider: 'ics', label: 'Calendar', secret: { url: ADDRESS }, externalAccountRef: 'team@example.com' });
+    const recorded = vi.spyOn(host.admin, 'recordConnectionUse');
+    const calls: { target: { tenantId: string | null; script: string }; request: { role: string; connection?: { id: string } } }[] = [];
+    const use = { ok: true, durationMs: 5, status: 200 };
+    const inspectors = connectionInspectorsFor({
+      ...(env as unknown as ConnectorEnv),
+      REMOTE_CONNECTORS: 'ics',
+      CONNECTOR_CALLS: {
+        callScript: async (target: unknown, request: unknown) => (calls.push({ target, request } as never), { status: 200, body: { ok: true, result: PROBE, state: [], uses: [use] } }),
+        describeScript: DECLARED,
+      },
+    });
+    const probe = await inspectors['ics']!.probe!(host, { id, tenantId: t, vertical: 'acme-crm', externalAccountRef: 'team@example.com', ownerScopeId: null } as never);
+    expect(probe).toEqual(PROBE);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.target).toMatchObject({ tenantId: t, script: 'substrat-connector-ics' });
+    expect(calls[0]!.request).toMatchObject({ role: 'probe', connection: { id } });
+    expect(recorded).toHaveBeenCalledTimes(1);
+    expect(recorded.mock.calls[0]![0]).toBe(id);
+    expect(recorded.mock.calls[0]![1]).toMatchObject(use);
+    expect(egress).not.toHaveBeenCalled();
   });
 });

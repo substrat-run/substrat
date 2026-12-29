@@ -188,6 +188,11 @@ async function fetchFeed(fetch: FetchLike, feed: IcsFeedUrl, validators: { etag:
   if (validators?.lastModified) headers['if-modified-since'] = validators.lastModified;
   const res = await fetch(feed.url, { method: 'GET', headers });
   if (res.status === 304 && validators !== null) return { notModified: true };
+  // The platform's egress stopped a hop to another host than the one the address names (a calendar that moved).
+  // That is this call's reach, not the address being reset: it still reads in process, where redirects are followed.
+  if (res.status === 403 && header(res, 'x-substrat-egress') === 'refused') {
+    throw new IcsFeedError('the calendar sent the request on to another host, which is not reached from here; the address itself is not refused', res.status);
+  }
   if ([401, 403, 404, 410].includes(res.status)) throw new IcsFeedRefusal(res.status);
   if (!res.ok) throw new IcsFeedError(`the calendar's server answered ${res.status}`, res.status);
   const length = Number(header(res, 'content-length'));
