@@ -722,6 +722,7 @@ import {
   platformKernelScopeDecision,
   kernelScopeRunning,
   kernelFreeMoveRefusal,
+  versionNeedsDrain,
   SCOPE_STATUSES_WITH_ROWS,
   INSTALLS_READ,
   platformLakePruneHandOffDecision,
@@ -1344,6 +1345,8 @@ export interface ControlPlaneApiOptions {
    * give its delivery broker, or whose scopes do not hand a sweeper's report to it
    * (`brokerHandOffRefusal`). An issuer is never refused here. Absent ⇒ off: such a version is accepted
    * and keeps the drain, as before. A version accepted while it was off is never refused at a later upload.
+   * A suspended or archived install on such a version's own script, which no promote reaches, is moved onto the
+   * serving script as it is brought back, or stays held (`heldOnOldDelivery`).
    */
   brokerHandOffRequired?: boolean;
   /**
@@ -3223,6 +3226,8 @@ export const CONNECTOR_DEAD_LETTER_CAP = 200;
  */
 const PLATFORM_REQUEST_BACKLOG_WINDOW_DAYS = CONNECTOR_DEAD_LETTER_WINDOW_DAYS;
 const PLATFORM_REQUEST_BACKLOG_CAP = CONNECTOR_DEAD_LETTER_CAP;
+/** How many of the newest passes are looked through for one that counted, some five hours of them. */
+const PASS_ROWS_READ = 20;
 
 // The issues read (#1233). No cursor by design: grouping IS the compression —
 // cardinality is the number of distinct failure shapes — and `limit` bounds it.
@@ -6822,7 +6827,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...providers.map(connectorDispatchKind),
     ];
     // The drain's newest pass is independent of the failure counts, so it rides alongside them.
-    const [counts, [lastPass]] = await Promise.all([
+    const [counts, passes] = await Promise.all([
       Promise.all(
         kinds.map(async (kind) => {
           const found = await c.var.admin.listOpsFailures(c.get('actor'), {
@@ -6836,15 +6841,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           };
         }),
       ),
-      c.var.admin.listSweepRuns(c.get('actor'), { kind: 'platform-request', unit: 'fleet', limit: 1 }),
+      c.var.admin.listSweepRuns(c.get('actor'), { kind: 'platform-request', unit: 'fleet', limit: PASS_ROWS_READ }),
     ]);
+    // A pass that threw has a row without totals: the count is the newest pass's that has one, and `asOf` says how old.
+    const lastPass = passes.find((p) => p.platformRequests != null);
     const body: PlatformRequestBacklog = {
       total: counts.reduce((sum, k) => sum + k.count, 0),
       capped: counts.some((k) => k.capped),
       since,
       windowDays: PLATFORM_REQUEST_BACKLOG_WINDOW_DAYS,
-      // A row without totals is not a pass this route can read a count from; it answers
-      // null like no row at all rather than inventing a zero.
+      // No row with totals answers null like no row at all, rather than inventing a zero.
       pending: lastPass?.platformRequests
         ? { count: lastPass.platformRequests.pending, asOf: lastPass.at, floor: lastPass.outcome !== 'ok' }
         : null,
@@ -8824,16 +8830,40 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * Nothing owed takes none; a migration list or a journal that cannot be read counts as owed. Undefined where
    * a promote would take no copy either: no app of its own, a copy itself, or nothing served in place here.
    * Nor is one tried once a deletion has begun on its stores (D-71): it could never be whole, and would be
-   * refused for good.
+   * refused for good. `moves`: it is about to be adopted onto the serving script, so it is copied whatever is owed.
    */
-  const copyHeldIfBehind = async (c: ReqCtx, scope: Scope, withoutCopy = false): Promise<HeldScopeCopy | undefined> => {
+  const copyHeldIfBehind = async (c: ReqCtx, scope: Scope, withoutCopy = false, moves = false): Promise<HeldScopeCopy | undefined> => {
     if (!scope.vertical || !isPrimaryScope(scope) || !servesInPlace) return undefined;
-    const behind = await deploymentForScope(c, scope)
+    const behind = moves || await deploymentForScope(c, scope)
       .then((deployment) => scopeMigrationStatus(c.var.admin, c.get('actor'), scope, deployment, options.migrationStatusDeadlineMs))
       .then((status) => !status.known || status.missing.length > 0, () => true);
     if (!behind) return 'not_needed';
     if (await storesMarked(c, scope)) return 'stores_fenced';
     return withoutCopy ? 'without_copy' : copyBeforePromote(c, scope);
+  };
+
+  /**
+   * K-74, H (#3473): where the plane takes no version that needs the drain, what a held install must do before it
+   * is active again. One on its version's own script was passed over by every promote while it was held, and no push
+   * reaches it, so an old version there would come back to a delivery path that is gone. `adopt`: onto the serving
+   * script first, as the next promote of its team's own app would take it. `refusal`: it cannot, or it is another
+   * team's app, whose version its tenant chooses. Neither: it comes back as it is.
+   */
+  const heldOnOldDelivery = async (c: ReqCtx, scope: Scope): Promise<{ adopt?: true; refusal?: string }> => {
+    if (options.brokerHandOffRequired !== true || !scope.vertical || scope.servingRef || !isPrimaryScope(scope)) return {};
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    const app = await verticalOf(admin, actor, scope.vertical);
+    if (app?.provides?.includes('oidc-issuer')) return {};
+    if (scope.verticalVersionId && !(await versionNeedsDrain(admin, actor, scope.vertical, scope.verticalVersionId))) return {};
+    const serving = await admin.verticalServing(actor, scope.vertical);
+    if (!serving || (await versionNeedsDrain(admin, actor, scope.vertical, serving.versionId))) {
+      return { refusal: 'its version sends its messages by a path this platform no longer has, and the app serves no newer version that does not. Push the app again and promote it, then retry' };
+    }
+    if (app?.listed || app?.ownerTenant !== scope.tenantId) {
+      return { refusal: "its version sends its messages by a path this platform no longer has. Move it onto the version the app serves now (adopt-serving), then retry" };
+    }
+    return { adopt: true };
   };
 
   /** Whether a copy failed because it held none of the app's data: an answer about the data, not a fault of the copy. */
@@ -12210,12 +12240,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             if (answer === 'empty' || answer === 'not-held') return nothingHeld(answer);
             if (answer !== 'held') unverified = answer;
           }
+          const old = await heldOnOldDelivery(c, rec);
+          if (old.refusal) return refuse(c, 'conflict', `${action} refused: ${old.refusal}; the scope stays as it was`, { reason: 'scope_needs_drain' });
           // Where nobody could say, the copy is tried before a person is asked, so that one refusal names all
           // there is to accept, and a copy that holds nothing is the answer the app did not give. For the same
           // reason it is tried with `withoutCopy` too, which then accepts any failure but that one.
           const unsaid = unverified && UNVERIFIED[unverified];
           try {
-            copy = await copyHeldIfBehind(c, rec, acked.withoutCopy && !unsaid);
+            copy = await copyHeldIfBehind(c, rec, acked.withoutCopy && !unsaid, old.adopt);
           } catch (cause) {
             if (unsaid && copyWasEmpty(cause) && !(await noMigrations())) return nothingHeld('empty');
             if (unsaid && acked.unverified && acked.withoutCopy) copy = 'without_copy';
@@ -12233,6 +12265,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               `nothing was changed: we could not check that the app's data is there (${unsaid.says}).${kept} ` +
               `The scope is still ${heldAs}. ${unsaid.next}, or ${action} it all the same (acknowledge.unverified)`,
               { reason: `scope_${unverified!.replace('-', '_')}`, acknowledge: ['unverified'] });
+          }
+          // While it is still held: a move that fails leaves it held on its own script, its data where it was.
+          if (old.adopt) {
+            try {
+              await adoptScopeOntoServing(c, tenantId, scopeId);
+            } catch (e) {
+              if (e instanceof ControlPlaneError) return relayRefusal(c, e, exportBreaksOf(e));
+              throw e;
+            }
           }
         }
       }

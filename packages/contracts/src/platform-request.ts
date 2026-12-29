@@ -600,9 +600,10 @@ export const platformRequestBacklog = z.object({
   /**
    * How many intents were still PENDING when the platform sweep's drain last ran (#1840) —
    * the queue depth `total` deliberately is not. Read from the newest `platform-request`
-   * sweep row the pass writes, so it is as fresh as that pass and no fresher: this route
-   * never walks the fleet itself. Null = no pass is on record (none has run, or the last
-   * one is older than the sweep record's retention), which is NOT the same fact as zero.
+   * sweep row that carries a count, so it is as fresh as that pass and no fresher: this route
+   * never walks the fleet itself. Null = no recent pass counted (none has run, the last
+   * one is older than the sweep record's retention, or the newest ones all threw), which is NOT
+   * the same fact as zero.
    */
   pending: z
     .object({

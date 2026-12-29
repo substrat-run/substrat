@@ -3,9 +3,7 @@ import {
   CloudflareEmailTransport,
   EmailError,
   MockEmailTransport,
-  PlatformRelayEmailTransport,
   type EmailMessage,
-  type PlatformRelayOptions,
   type SendEmailBinding,
 } from '../src/index.js';
 
@@ -123,14 +121,6 @@ describe('CloudflareEmailTransport', () => {
     ]);
   });
 
-  it('refuses an attachment named by id — only the relay can read the scope', async () => {
-    const binding = fakeBinding({ delivered: [] });
-    await expect(
-      new CloudflareEmailTransport(binding).send(invite({ attachments: [{ attachmentId: '01ATT' }] })),
-    ).rejects.toThrow(/only the platform relay can read/);
-    expect(binding.calls).toHaveLength(0);
-  });
-
   it('refuses a file attachment with no filename or type, before the binding', async () => {
     const binding = fakeBinding({ delivered: [] });
     await expect(
@@ -146,166 +136,5 @@ describe('CloudflareEmailTransport', () => {
     const mail = new CloudflareEmailTransport(binding);
     await expect(mail.send(invite({ text: '' }))).rejects.toThrow(EmailError);
     expect(binding.calls).toHaveLength(0);
-  });
-});
-
-describe('the platform email relay transport (#303)', () => {
-  const relayInvite = (over: Partial<EmailMessage> = {}): EmailMessage => ({
-    to: 'user@example.com',
-    from: { email: 'no-reply@send.substrat.net', name: 'Substrat Auth' },
-    subject: 'Reset your password',
-    html: '<p>Reset: <a href="https://x/reset?token=abc">here</a></p>',
-    text: 'Reset: https://x/reset?token=abc',
-    ...over,
-  });
-
-  /** A `FetchLike` double that records the one call and returns a scripted response. */
-  function fakeFetch(res: { ok: boolean; status: number; body: unknown }) {
-    type Init = { method: string; headers: Record<string, string>; body: string; signal?: { aborted: boolean } };
-    const calls: { url: string; init: Init }[] = [];
-    const fetchImpl = async (url: string, init: Init) => {
-      calls.push({ url, init });
-      return { ok: res.ok, status: res.status, json: async () => res.body };
-    };
-    return { calls, fetchImpl };
-  }
-
-  const opts = (fetchImpl: PlatformRelayOptions['fetchImpl']): PlatformRelayOptions => ({
-    controlPlaneUrl: 'https://console.substrat.net/',
-    platformSecret: 'plat-secret',
-    tenantId: '01TENANT',
-    scopeId: '01SCOPE',
-    fetchImpl,
-  });
-
-  /**
-   * The relay POST is bounded, and the bound is not tuning.
-   *
-   * This fetch is made from inside whatever request asked for the mail, and the caller is often
-   * not in a position to know that — Better Auth awaits a sign-up's verification email inline
-   * unless a background-tasks handler is configured, so an unbounded send sat in the middle of a
-   * browser's redirect chain and the person watching saw a page that never finished. Two more
-   * services are behind this hop, which is two more things that can be slow.
-   */
-  describe('who it sends as (#2098)', () => {
-    const body = (calls: { init: { body: string } }[]) => JSON.parse(calls[0]!.init.body) as Record<string, unknown>;
-
-    it("by default sends as the platform: the message's own address is never forwarded", async () => {
-      const { calls, fetchImpl } = fakeFetch({ ok: true, status: 200, body: { sent: true } });
-      await new PlatformRelayEmailTransport(opts(fetchImpl)).send(relayInvite());
-      expect(body(calls)).not.toHaveProperty('from');
-      expect(body(calls).fromName).toBe('Substrat Auth');
-    });
-
-    it("with sender: 'from', asks for the message's address and carries attachments by id", async () => {
-      const { calls, fetchImpl } = fakeFetch({ ok: true, status: 200, body: { sent: true } });
-      await new PlatformRelayEmailTransport({ ...opts(fetchImpl), sender: 'from' }).send(
-        relayInvite({ from: { email: 'office@acme.example' }, attachments: [{ attachmentId: '01ATT' }] }),
-      );
-      expect(body(calls)).toMatchObject({ from: 'office@acme.example', attachments: [{ attachmentId: '01ATT' }] });
-    });
-
-    it('never puts file bytes in the relay request', async () => {
-      const { calls, fetchImpl } = fakeFetch({ ok: true, status: 200, body: { sent: true } });
-      await expect(
-        new PlatformRelayEmailTransport({ ...opts(fetchImpl), sender: 'from' }).send(
-          relayInvite({ attachments: [{ filename: 'a.txt', contentType: 'text/plain', content: new Uint8Array([1]) }] }),
-        ),
-      ).rejects.toThrow(/by id/);
-      expect(calls).toHaveLength(0);
-    });
-
-    it("refuses attachments on the platform's own sender, before any request", async () => {
-      const { calls, fetchImpl } = fakeFetch({ ok: true, status: 200, body: { sent: true } });
-      await expect(
-        new PlatformRelayEmailTransport(opts(fetchImpl)).send(relayInvite({ attachments: [{ attachmentId: '01ATT' }] })),
-      ).rejects.toThrow(/carries no attachments/);
-      expect(calls).toHaveLength(0);
-    });
-  });
-
-  it('passes an abort signal, so a slow relay cannot hang whoever is waiting on it', async () => {
-    const { calls, fetchImpl } = fakeFetch({ ok: true, status: 200, body: { sent: true } });
-
-    await new PlatformRelayEmailTransport(opts(fetchImpl)).send(relayInvite());
-
-    const signal = calls[0]?.init.signal;
-    expect(signal).toBeDefined();
-    // Not yet aborted — the bound is a deadline handed to `fetch`, not a pre-cancelled call.
-    expect(signal?.aborted).toBe(false);
-  });
-
-  it('sends anyway in a runtime with no AbortSignal.timeout — the bound is lost, never the mail', async () => {
-    const { calls, fetchImpl } = fakeFetch({ ok: true, status: 200, body: { sent: true } });
-    const real = (globalThis as { AbortSignal?: unknown }).AbortSignal;
-    // An old runtime, or one where the static is absent: the send must still happen.
-    (globalThis as { AbortSignal?: unknown }).AbortSignal = {};
-    try {
-      await new PlatformRelayEmailTransport(opts(fetchImpl)).send(relayInvite());
-    } finally {
-      (globalThis as { AbortSignal?: unknown }).AbortSignal = real;
-    }
-
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.init.signal).toBeUndefined();
-  });
-
-  it('POSTs {tenant, scope, message} to the relay with the platform-secret header', async () => {
-    const { calls, fetchImpl } = fakeFetch({ ok: true, status: 200, body: { sent: true, delivered: ['user@example.com'], queued: [], bounced: [] } });
-    const mail = new PlatformRelayEmailTransport(opts(fetchImpl));
-
-    const result = await mail.send(relayInvite());
-
-    expect(result).toEqual({ delivered: ['user@example.com'], queued: [], bounced: [] });
-    expect(calls).toHaveLength(1);
-    const [call] = calls;
-    if (!call) throw new Error('expected exactly one relay call');
-    // Trailing slash on controlPlaneUrl is normalized, endpoint is /internal/email/send.
-    expect(call.url).toBe('https://console.substrat.net/internal/email/send');
-    expect(call.init.headers['x-substrat-platform']).toBe('plat-secret');
-    expect(JSON.parse(call.init.body)).toEqual({
-      tenantId: '01TENANT',
-      scopeId: '01SCOPE',
-      to: 'user@example.com',
-      subject: 'Reset your password',
-      html: '<p>Reset: <a href="https://x/reset?token=abc">here</a></p>',
-      text: 'Reset: https://x/reset?token=abc',
-      fromName: 'Substrat Auth',
-    });
-  });
-
-  it('surfaces the relay refusal (e.g. an ungranted vertical) as an EmailError', async () => {
-    const { fetchImpl } = fakeFetch({ ok: false, status: 403, body: { detail: "vertical 'auth-server' does not hold the email-sender capability" } });
-    const mail = new PlatformRelayEmailTransport(opts(fetchImpl));
-    await expect(mail.send(relayInvite())).rejects.toThrow(/relay refused \(403\).*email-sender capability/);
-    const bare = new PlatformRelayEmailTransport(opts(fakeFetch({ ok: false, status: 500, body: { code: 'internal', error: 'internal error' } }).fetchImpl));
-    await expect(bare.send(relayInvite())).rejects.toThrow('platform email relay refused (500): internal error');
-    const older = new PlatformRelayEmailTransport(opts(fakeFetch({ ok: false, status: 502, body: { error: 'only the twin' } }).fetchImpl));
-    await expect(older.send(relayInvite())).rejects.toThrow('platform email relay refused (502): only the twin');
-    const empty = new PlatformRelayEmailTransport(opts(fakeFetch({ ok: false, status: 502, body: {} }).fetchImpl));
-    await expect(empty.send(relayInvite())).rejects.toThrow('platform email relay refused (502): unknown error');
-  });
-
-  it("exposes a problem refusal's code as problemCode, and its detail as the sentence, with no error duplicate (#113)", async () => {
-    const said = "vertical 'auth-server' does not hold the email-sender capability";
-    const coded = await new PlatformRelayEmailTransport(
-      opts(fakeFetch({ ok: false, status: 403, body: { type: 'https://substrat.net/errors/forbidden', status: 403, detail: said, code: 'forbidden' } }).fetchImpl),
-    )
-      .send(relayInvite())
-      .catch((e: unknown) => e);
-    expect(coded).toBeInstanceOf(EmailError);
-    expect(coded).toMatchObject({ problemCode: 'forbidden', message: expect.stringContaining(said) });
-    const old = await new PlatformRelayEmailTransport(opts(fakeFetch({ ok: false, status: 403, body: { error: said } }).fetchImpl))
-      .send(relayInvite())
-      .catch((e: unknown) => e as EmailError);
-    expect((old as EmailError).problemCode).toBeUndefined();
-  });
-
-  it('validates the message before calling the relay, and refuses multi-recipient sends', async () => {
-    const { calls, fetchImpl } = fakeFetch({ ok: true, status: 200, body: { sent: true } });
-    const mail = new PlatformRelayEmailTransport(opts(fetchImpl));
-    await expect(mail.send(relayInvite({ text: '' }))).rejects.toThrow(EmailError);
-    await expect(mail.send(relayInvite({ to: ['a@example.com', 'b@example.com'] }))).rejects.toThrow(/one recipient at a time/);
-    expect(calls).toHaveLength(0);
   });
 });

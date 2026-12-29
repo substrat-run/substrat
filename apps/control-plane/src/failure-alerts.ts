@@ -61,6 +61,9 @@ export const DIGEST_LOOKBACK_MS = 24 * 60 * 60_000;
 /** How many seen rows a mark names. Past it the oldest are forgotten, and may be mailed again. */
 const DIGEST_SEEN_MAX = 500;
 
+/** How many of the newest pass rows are looked through for one of a pass that came to its digest. */
+const PASS_ROWS = 5;
+
 /** The mark's key, in the scheduled pass's instance (`SCHEDULED_PASS_OBJECT`). */
 export const DIGEST_MARK_KEY = 'failure-digest-mark';
 
@@ -105,10 +108,10 @@ export type FailureDigestOutcome =
 
 /**
  * Where this pass's window starts when no digest has left a mark, read BEFORE the sweep so this pass's
- * own row is not taken for the previous one: the newest `platform-request` row, which every pass writes
- * before its digest, floored at one cron interval before the pass. A read that fails falls back to the
- * floor rather than failing the phase, and is recorded as a ledger row of its own, so the digest it
- * feeds carries it.
+ * own row is not taken for the previous one: the newest `platform-request` row with totals, which every
+ * pass that comes to its digest writes before it, floored at one cron interval before the pass. A read
+ * that fails falls back to the floor rather than failing the phase, and is recorded as a ledger row of
+ * its own, so the digest it feeds carries it.
  */
 export async function failureDigestWatermark(opts: {
   admin: FailureDigestAdmin;
@@ -118,7 +121,10 @@ export async function failureDigestWatermark(opts: {
 }): Promise<string> {
   const floor = new Date(opts.passStartedAt.getTime() - SWEEP_INTERVAL_MS).toISOString();
   try {
-    const [previous] = await opts.admin.listSweepRuns(opts.actor, { kind: 'platform-request', limit: 1 });
+    const rows = await opts.admin.listSweepRuns(opts.actor, { kind: 'platform-request', limit: PASS_ROWS });
+    // A pass that threw wrote its row without totals and never came to its digest: read as the previous
+    // pass, it would move the window past what was filed while it ran.
+    const previous = rows.find((row) => row.platformRequests != null);
     return previous !== undefined && previous.at > floor ? previous.at : floor;
   } catch (err) {
     await recordOwnFailure(opts, 'watermark', messageOf(err));

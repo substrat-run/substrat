@@ -721,10 +721,7 @@ import {
   readPendingPlatformRequestPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
-  PLATFORM_REQUEST_REDACTION_SQL,
-  platformRequestRedactionParams,
-  platformRequestRedactionQuery,
-  intentPayloadCarriesSubject,
+  redactSubjectIntentsIn,
   redactSubjectJobRuns,
   eraseSubjectFromModules,
   readSubjectPage,
@@ -1009,7 +1006,6 @@ import {
   pruneInputOf,
   type PeerGrantsRow,
   type SystemGrantsEntry,
-  type PlatformRequestRedactionCandidate,
   denialListQuery,
   refusalListQuery,
   mapRefusalRow,
@@ -21027,16 +21023,7 @@ export class SqliteScopeHost implements ScopeHost {
    * stopped matching.
    */
   private redactSubjectIntents(db: Database.Database, subjectId: string, at: string): number {
-    const q = platformRequestRedactionQuery(subjectId);
-    const candidates = db.prepare(q.sql).all(...q.params) as PlatformRequestRedactionCandidate[];
-    const write = db.prepare(PLATFORM_REQUEST_REDACTION_SQL);
-    let redacted = 0;
-    for (const row of candidates) {
-      if (!intentPayloadCarriesSubject(row.payload, subjectId)) continue;
-      write.run(...platformRequestRedactionParams(row.id, subjectId, at));
-      redacted += 1;
-    }
-    return redacted;
+    return redactSubjectIntentsIn(redactionSqlOf(db), subjectId, at);
   }
 
   private scopeDbFor(tenantId: TenantId, scopeId: ScopeId): Database.Database {

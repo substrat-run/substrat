@@ -1283,7 +1283,7 @@ Every row: pure TypeScript interface; two adapters minimum; contract tests pass 
 | Permission evaluation | built-in default | same code (it's pure); OpenFGA later | ✅ |
 | Blob storage | R2 | filesystem | ✅ |
 | Key management | CF secrets | local encrypted store | ✅ (shredding needs it) |
-| Notification transport | `adapter-email` behind the platform's send-intent drain (Cloudflare Email, platform relay) | `MockEmailTransport` | **built** (email; SMS/push open) — dispatch on top is `engine-notifications` (K-47) |
+| Notification transport | `adapter-email` behind the platform's send-intent drain (Cloudflare Email) | `MockEmailTransport` | **built** (email; SMS/push open) — dispatch on top is `engine-notifications` (K-47) |
 | Telemetry | OTel → Datadog | OTel → stdout | convention only |
 | Search backends | SQLite FTS5 (both hosts) | SQLite FTS5 | **built** (#827) — FTS only; semantic is scope-local when built (K-57), see below |
 
@@ -1711,6 +1711,25 @@ drain hop. Its **writeback** is a different matter and is closed: settling an in
 compare-and-set on `status = 'pending'`, so a stale pass cannot overwrite the redaction or
 write a provider's reply — which can quote the person — back into `last_error`. Nothing
 legitimate is refused by that, because the drain only ever reads pending rows.
+
+**A routed connector delivery goes on without the event payload.** A `connector:<provider>`
+intent in exactly the platform's own shape (`{ executorId, event }`, the event holding only the
+envelope's fields) is a copy of an event handed to a connector, not the person's data itself, so it
+is held to the outbox row's change rather than cancelled: the embedded event's `payload` becomes
+null (`connectorDeliveryWithoutSubject`), its envelope stays, and the row keeps its status, attempts
+and place, so the connector is handed the envelope as any consumer of the emptied outbox row is. Its
+`last_error` and a non-NULL `result` are replaced and `last_failure` is nulled, on a row that has
+none of the payload too (an event without one, or an earlier erasure). Any other shape under a
+`connector:` kind, which module code can enqueue, falls to the tombstone, and so does every other
+kind. The route writes the payload out as null when the outbox row is already erased, because the
+drain's parse needs the key. Because the row stays pending, the compare-and-set no longer stops a
+stale pass, so a settle of such a row journals a fixed note in place of its text and keeps the
+row's `result` (`SETTLE_LAST_ERROR_SQL`, `SETTLE_RESULT_SQL`): the pass that read the payload before
+the erasure settles it once, and no reply is written back. A delivery whose connector cannot go on without
+the payload is retried to the ordinary attempt ceiling, and then stands `failed` and visible. The drain's failure rows about such a
+delivery are reached at erasure time as a tombstoned intent's are (`redactedIntentIds`). Not
+reached: the failure row the drain files in the directory, with the raw error on staff's row,
+before it settles a pass that read the payload before the erasure and failed after it.
 
 **The delivery broker's copies are redacted by the same predicates (#3484, K-74).** A broker keeps
 each message a scope hands it as the row's JSON, held, due, retrying, delivered or dead-lettered

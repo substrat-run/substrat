@@ -128,10 +128,9 @@ import {
   PLATFORM_REQUEST_COLUMNS,
   readPendingPlatformRequest,
   readPendingPlatformRequestPage,
-  PLATFORM_REQUEST_REDACTION_SQL,
-  platformRequestRedactionParams,
-  platformRequestRedactionQuery,
-  intentPayloadCarriesSubject,
+  redactSubjectIntentsIn,
+  SETTLE_LAST_ERROR_SQL,
+  SETTLE_RESULT_SQL,
   redactSubjectJobRuns,
   eraseSubjectFromModules,
   readSubjectPage,
@@ -168,7 +167,6 @@ import {
   type JobPassRow,
   DELIVERY_ERROR_REDACTION_SQL,
   REDACTED_DELIVERY_NOTE,
-  type PlatformRequestRedactionCandidate,
   type SubjectRedactionCounts,
   seatScopeTuple,
   delegatedRevokeSql,
@@ -14130,7 +14128,8 @@ function scopeClass(
      * is refused: `pendingPlatformRequests` returns only pending rows, so every settle targets
      * one that was pending when it was read. A settle that finds the row already terminal does
      * nothing, deliberately silently — throwing would make the drain's blanket catch retry a
-     * row that is correctly over.
+     * row that is correctly over. A connector delivery an erasure emptied stays pending, so its
+     * settle journals a note in place of any text (`SETTLE_LAST_ERROR_SQL`).
      */
     settlePlatformRequest(
       id: string,
@@ -14143,11 +14142,12 @@ function scopeClass(
       this.revision.transactionSync(() => {
         this.sql.exec(
           `UPDATE _substrat_platform_requests
-             SET status = ?, result = COALESCE(?, result), last_error = ?, last_failure = ?,
+             SET status = ?, ${SETTLE_RESULT_SQL}, ${SETTLE_LAST_ERROR_SQL}, last_failure = ?,
                  attempts = attempts + 1, settled_at = ?
            WHERE id = ? AND status = 'pending'`,
           status,
           result,
+          lastError,
           lastError,
           lastFailure,
           status === 'pending' ? null : now,
@@ -19609,20 +19609,7 @@ function scopeClass(
      * and the pure one cannot drift about what a redacted intent is.
      */
     private redactSubjectIntents(subjectId: string, at: string): number {
-      const q = platformRequestRedactionQuery(subjectId);
-      const candidates = this.sql
-        .exec(q.sql, ...q.params)
-        .toArray() as unknown as PlatformRequestRedactionCandidate[];
-      let redacted = 0;
-      for (const row of candidates) {
-        if (!intentPayloadCarriesSubject(row.payload, subjectId)) continue;
-        this.sql.exec(
-          PLATFORM_REQUEST_REDACTION_SQL,
-          ...platformRequestRedactionParams(row.id, subjectId, at),
-        );
-        redacted += 1;
-      }
-      return redacted;
+      return redactSubjectIntentsIn(doRedactionSql(this.sql), subjectId, at);
     }
 
     // -- event dispatch (port of dispatch) ------------------------------------

@@ -1855,9 +1855,23 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
           ) : (
             'The stored credential is deleted and every grant it carried is revoked — this cannot be undone. Deliveries already queued stay queued and resume if you reconnect. Other apps of the same kind share this connection and lose it too.'
           )}
+          {disconnect?.provider.takesPayments && <OpenCheckoutsNote />}
         </div>
       </Dialog>
     </div>
+  );
+}
+
+/**
+ * Said before a payment connection is disconnected: its checkouts go with it, and one the provider
+ * still shows, or is still settling, is no longer read by anyone. A new connection to the same account does not take them over.
+ */
+function OpenCheckoutsNote() {
+  return (
+    <p style={{ margin: '8px 0 0', color: 'var(--text-primary)' }}>
+      Wait until no checkout says opened, open or processing; Details lists each one with its status. A payment made or
+      settled after you disconnect never reaches the app, even if you connect again.
+    </p>
   );
 }
 
@@ -2078,6 +2092,7 @@ export function Integrations({ teamId }: { teamId: string }) {
                 ? `Every app it serves loses it (${disconnect.connection.apps.map((a) => a.name).join(', ')}).`
                 : 'No app of this team uses it any more.'}{' '}
               Deliveries already queued stay queued and resume if it is connected again.
+              {disconnect.provider.takesPayments && disconnect.connection.apps.length > 0 && <OpenCheckoutsNote />}
             </>
           )}
         </div>
