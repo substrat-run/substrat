@@ -1221,7 +1221,8 @@ export async function resumeApp(
   try {
     if (input.controlPlane) {
       const done = await provisionedAlready(input.controlPlane, await walkAll(scope, 'dashboard/install-steps', { appScopeId: input.appScopeId }), input.appScopeId);
-      const settings = await pendingSettings(host, input, input.appScopeId);
+      // Settings ride with the provision call: with no call to make, the sealed ones are not opened.
+      const settings = done ? {} : await pendingSettings(host, input, input.appScopeId);
       provisioned = await provisionOnPlane(input.controlPlane, {
         ...input,
         ...settings,
@@ -1323,7 +1324,7 @@ export async function finishFailedApp(
   if (!tailDone) {
     try {
       const done = await provisionedAlready(input.controlPlane, recorded, input.appScopeId);
-      const settings = await pendingSettings(host, input, input.appScopeId);
+      const settings = done ? {} : await pendingSettings(host, input, input.appScopeId);
       provisioned = await provisionOnPlane(input.controlPlane, {
         ...input,
         ...settings,

@@ -104,13 +104,15 @@ describe('Retry judges the app by what its scope really is', () => {
     });
 
   /** An app that came up: its scope is active and bound to a version, and the dashboard's row says `failed` after the given steps. */
-  const failedAfter = async (steps: Array<{ step: string; status: 'done' | 'failed' }>, { activate = true, deleting = false } = {}) => {
+  const failedAfter = async (steps: Array<{ step: string; status: 'done' | 'failed' }>, { activate = true, deleting = false, stuck = false } = {}) => {
     const id = scopeId.parse(ulid());
     const version = ulid();
     await host.admin.registerVertical(staff, { slug, name: 'Desk', source: 'cli', ownerTenant: tenant });
     await host.admin.publishVersion(staff, {
       id: version, verticalSlug: slug, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p',
-      migrationDigest: 'g', deploymentRef: null, manifestJson: '{}',
+      migrationDigest: 'g', deploymentRef: null,
+      // A provision call parses it, so it has to read as a manifest.
+      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2026-12-01', digests: { manifest: 'm', permission: 'p', migration: 'g' } }),
     });
     await host.admin.admitVersion(staff, version);
     await host.admin.promoteVersion(staff, slug, 'prod', version);
@@ -119,11 +121,29 @@ describe('Retry judges the app by what its scope really is', () => {
     for (const s of steps) {
       await dash.invoke('dashboard/record-install-step', { appScopeId: id, step: s.step, seq: ++seq, status: s.status, ...(s.status === 'failed' ? { error: 'interrupted' } : {}) });
     }
-    await dash.invoke('dashboard/mark-app-failed', deleting ? { appScopeId: id, deleting: true } : { appScopeId: id, reason: 'interrupted' });
+    // `stuck`: the row is left `provisioning`, as when the worker died mid-install.
+    if (!stuck) await dash.invoke('dashboard/mark-app-failed', deleting ? { appScopeId: id, deleting: true } : { appScopeId: id, reason: 'interrupted' });
     await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: slug, name: 'Desk' });
     if (activate) await host.admin.activateScope(staff, tenant, id);
     await host.admin.bindScopeVersion(staff, tenant, id, version);
     return id;
+  };
+
+  /** Puts the dashboard on a plane whose app keeps no owner seat, and answers the provision calls it is sent. */
+  const seatlessPlane = () => {
+    const provisioned: unknown[] = [];
+    const secret = 'test-tenant-token-secret';
+    const seatless = createControlPlaneApi({
+      host, authenticate: serviceTokenAuth(SERVICE_TOKEN, staff), authenticateTenantService: tenantTokenAuth(secret, staff), tenantTokenSecret: secret,
+      verticals: {
+        [slug]: {
+          ownerSeat: async () => { throw new ControlPlaneError(501, 'this app keeps no owner seat'); },
+          provisionInstance: async (input: unknown) => { provisioned.push(input); return {}; },
+        } as unknown as VerticalClient,
+      },
+    });
+    env.CONTROL_PLANE_SVC = { fetch: (url: string | URL | Request, init?: RequestInit) => seatless.request(new URL(String(url)).pathname.replace(/^\/api/, '') + new URL(String(url)).search, init) };
+    return provisioned;
   };
 
   const appsOf = async () => ((await (await request(`/api/teams/${tenant}/apps`)).json()) as { entries: Array<{ app_scope_id: string; status: string }> }).entries;
@@ -150,22 +170,29 @@ describe('Retry judges the app by what its scope really is', () => {
 
   it('a finish after the provision step succeeded on a running scope does not provision again, so an app that keeps no owner seat is finished', async () => {
     const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'done' }, { step: 'hostname', status: 'failed' }]);
-    const provisioned: unknown[] = [];
-    const secret = 'test-tenant-token-secret';
-    const seatless = createControlPlaneApi({
-      host, authenticate: serviceTokenAuth(SERVICE_TOKEN, staff), authenticateTenantService: tenantTokenAuth(secret, staff), tenantTokenSecret: secret,
-      verticals: {
-        [slug]: {
-          ownerSeat: async () => { throw new ControlPlaneError(501, 'this app keeps no owner seat'); },
-          provisionInstance: async (input: unknown) => { provisioned.push(input); return {}; },
-        } as unknown as VerticalClient,
-      },
-    });
-    env.CONTROL_PLANE_SVC = { fetch: (url: string | URL | Request, init?: RequestInit) => seatless.request(new URL(String(url)).pathname.replace(/^\/api/, '') + new URL(String(url)).search, init) };
+    const provisioned = seatlessPlane();
     const res = await request(`/api/teams/${tenant}/apps/${id}/retry`, 'POST');
     expect(res.status, await res.clone().text()).toBe(201);
     expect(await res.json()).toMatchObject({ app_scope_id: id, status: 'active' });
     expect(provisioned).toEqual([]);
+  });
+
+  it('a resume of a row left provisioning, with that step done on a running scope, does not provision again', async () => {
+    const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'done' }], { stuck: true });
+    const provisioned = seatlessPlane();
+    const res = await request(`/api/teams/${tenant}/apps/${id}/resume`, 'POST');
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await res.json()).toMatchObject({ app_scope_id: id, status: 'active' });
+    expect(provisioned).toEqual([]);
+  });
+
+  it('a provision step recorded done on a scope that never became active is run again', async () => {
+    const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'failed' }], { stuck: true, activate: false });
+    const provisioned = seatlessPlane();
+    const res = await request(`/api/teams/${tenant}/apps/${id}/resume`, 'POST');
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(provisioned).toHaveLength(1);
+    expect(await host.admin.getScopeRecord(staff, tenant, id)).toMatchObject({ status: 'active' });
   });
 
   it('the sign-in chosen under Settings finishes what the install left: the same app is marked active, with no Retry needed', async () => {

@@ -8011,9 +8011,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (outsideTenant(p, tenantId)) {
       return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${input.parentScopeId})`);
     }
-    // D-88: a new site starts new usage like an install, so it is refused the same way.
     const misnamed = await ownerNamingRefusal(p, { tenantId, owner: input.owner }, c.var.admin);
     if (misnamed) return refuse(c, 'forbidden', misnamed);
+    // D-88: a new site starts new usage like an install, so it is refused the same way.
     const paused = await paymentRefusal(c, confinedTenant(p));
     if (paused) return paused;
     // The provisioning sequence lives in one place — `provisionSiblingScope` — shared with the
