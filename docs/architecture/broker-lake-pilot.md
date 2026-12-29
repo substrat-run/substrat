@@ -40,7 +40,7 @@ The issue's done-when, in five claims, each with the read that settles it:
 
 The lake has no test twin: one bucket, and `pnpm lint:broker-delivery-lake` refuses the
 delivery-events stream in any environment but production. The TEST environment therefore proves
-only the pieces, and they are proven already: `packages/contract-tests/src/broker-lake-suite.ts`
+nothing about shipping. The pieces are held by the test suites: `packages/contract-tests/src/broker-lake-suite.ts`
 on both adapters (switch off, one sealed ship, one owner, switch-back), and the workerd regression
 from the uploaded app's binding to the stream (#3846). What is left is behaviour on the deployed
 path, which only production has. So everything below that the checker does is a read, and

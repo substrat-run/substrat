@@ -325,6 +325,7 @@ export {
   executorOutcomeOf,
   parseValidationRecords,
   EMITTED_REPORT_CAP,
+  SHIPPED_ACCESS_IDS_MAX,
 } from './scope-host.js';
 export {
   noteTransitionInto,
