@@ -29,6 +29,7 @@ import {
   type MarkupRow,
   permissionKey,
   entityGrantRevoke,
+  isPlatformHost,
   parseHostname,
   withLabel,
   RESERVED_LABEL_SEPARATOR,
@@ -294,7 +295,7 @@ import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddres
 import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
-import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost, JudgedBinding } from '@substrat-run/kernel';
 import { setSweepFailing, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
@@ -400,6 +401,7 @@ import type { TenantStudioEnd } from './tenant-studio-end.js';
 import { dependentsOf, erasePersonAtScope, heldNeverTried, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
 import {
   BINDABLE_INSTALL_STATUSES,
+  bindingsIntoFamily,
   boundUseBreakRefusal,
   boundUseBreaksOf,
   boundUseMoveRefusal,
@@ -706,7 +708,7 @@ import {
 } from './store-move-ends.js';
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
-import { tenantDueEvidenceRange, type TenantDueEvidenceReader } from './tenant-due-evidence.js';
+import { tenantDueEvidenceRange, tenantDueObjectsOf, type DirectoryArmedWorkReader, type TenantDueEvidenceReader, type TenantDueObjectsReader } from './tenant-due-evidence.js';
 import {
   brokerHandOffRefusal,
   deployedDoClasses,
@@ -718,6 +720,7 @@ import {
   platformKernelScopeDecision,
   kernelScopeRunning,
   kernelFreeMoveRefusal,
+  versionNeedsDrain,
   SCOPE_STATUSES_WITH_ROWS,
   INSTALLS_READ,
   platformLakePruneHandOffDecision,
@@ -980,6 +983,16 @@ export interface ControlPlaneApiOptions {
    * keeps of the reserve's rescues and the nudge's re-checks. Unset: the route answers 501.
    */
   tenantDueEvidence?: TenantDueEvidenceReader;
+  /**
+   * What `GET /tenant-due/evidence?tenant=` adds: the named tenants' due-work objects as they stand, counts and times
+   * only. Unset: a request naming a tenant answers 501.
+   */
+  tenantDueObjects?: TenantDueObjectsReader;
+  /**
+   * What `GET /tenant-due/evidence?directory=1` adds: the directory object's stored alarm and the work it arms for.
+   * Unset: a request asking for it answers 501.
+   */
+  directoryArmedWork?: DirectoryArmedWorkReader;
   host: ScopeHost;
   /**
    * How edge health reaches the two ends of a cross-vertical edge (#1705 PR 3): the phase's own
@@ -1328,6 +1341,8 @@ export interface ControlPlaneApiOptions {
    * give its delivery broker, or whose scopes do not hand a sweeper's report to it
    * (`brokerHandOffRefusal`). An issuer is never refused here. Absent ⇒ off: such a version is accepted
    * and keeps the drain, as before. A version accepted while it was off is never refused at a later upload.
+   * A suspended or archived install on such a version's own script, which no promote reaches, is moved onto the
+   * serving script as it is brought back, or stays held (`heldOnOldDelivery`).
    */
   brokerHandOffRequired?: boolean;
   /**
@@ -1902,9 +1917,10 @@ export interface ControlPlaneApiOptions {
    */
   platformBaseDomains?: string[];
   /**
-   * The domain a clean-room preview's hostname is minted under, when it is not the shortest of
+   * The domain this deployment's platform hostnames are under, when it is not the shortest of
    * `platformBaseDomains`: TEST's `test.substrat.run`, which its router answers as
-   * `*.global.test.substrat.run`. Absent, the shortest base domain is used, as production does.
+   * `*.global.test.substrat.run`. A preview is minted under it, and a bind of a platform name outside
+   * it is refused. Absent, a mint takes the shortest base domain and no platform name is refused.
    */
   platformHostnameDomain?: string;
   /**
@@ -8810,16 +8826,40 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * Nothing owed takes none; a migration list or a journal that cannot be read counts as owed. Undefined where
    * a promote would take no copy either: no app of its own, a copy itself, or nothing served in place here.
    * Nor is one tried once a deletion has begun on its stores (D-71): it could never be whole, and would be
-   * refused for good.
+   * refused for good. `moves`: it is about to be adopted onto the serving script, so it is copied whatever is owed.
    */
-  const copyHeldIfBehind = async (c: ReqCtx, scope: Scope, withoutCopy = false): Promise<HeldScopeCopy | undefined> => {
+  const copyHeldIfBehind = async (c: ReqCtx, scope: Scope, withoutCopy = false, moves = false): Promise<HeldScopeCopy | undefined> => {
     if (!scope.vertical || !isPrimaryScope(scope) || !servesInPlace) return undefined;
-    const behind = await deploymentForScope(c, scope)
+    const behind = moves || await deploymentForScope(c, scope)
       .then((deployment) => scopeMigrationStatus(c.var.admin, c.get('actor'), scope, deployment, options.migrationStatusDeadlineMs))
       .then((status) => !status.known || status.missing.length > 0, () => true);
     if (!behind) return 'not_needed';
     if (await storesMarked(c, scope)) return 'stores_fenced';
     return withoutCopy ? 'without_copy' : copyBeforePromote(c, scope);
+  };
+
+  /**
+   * K-74, H (#3473): where the plane takes no version that needs the drain, what a held install must do before it
+   * is active again. One on its version's own script was passed over by every promote while it was held, and no push
+   * reaches it, so an old version there would come back to a delivery path that is gone. `adopt`: onto the serving
+   * script first, as the next promote of its team's own app would take it. `refusal`: it cannot, or it is another
+   * team's app, whose version its tenant chooses. Neither: it comes back as it is.
+   */
+  const heldOnOldDelivery = async (c: ReqCtx, scope: Scope): Promise<{ adopt?: true; refusal?: string }> => {
+    if (options.brokerHandOffRequired !== true || !scope.vertical || scope.servingRef || !isPrimaryScope(scope)) return {};
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    const app = await verticalOf(admin, actor, scope.vertical);
+    if (app?.provides?.includes('oidc-issuer')) return {};
+    if (scope.verticalVersionId && !(await versionNeedsDrain(admin, actor, scope.vertical, scope.verticalVersionId))) return {};
+    const serving = await admin.verticalServing(actor, scope.vertical);
+    if (!serving || (await versionNeedsDrain(admin, actor, scope.vertical, serving.versionId))) {
+      return { refusal: 'its version sends its messages by a path this platform no longer has, and the app serves no newer version that does not. Push the app again and promote it, then retry' };
+    }
+    if (app?.listed || app?.ownerTenant !== scope.tenantId) {
+      return { refusal: "its version sends its messages by a path this platform no longer has. Move it onto the version the app serves now (adopt-serving), then retry" };
+    }
+    return { adopt: true };
   };
 
   /** Whether a copy failed because it held none of the app's data: an answer about the data, not a fault of the copy. */
@@ -12192,12 +12232,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             if (answer === 'empty' || answer === 'not-held') return nothingHeld(answer);
             if (answer !== 'held') unverified = answer;
           }
+          const old = await heldOnOldDelivery(c, rec);
+          if (old.refusal) return refuse(c, 'conflict', `${action} refused: ${old.refusal}; the scope stays as it was`, { reason: 'scope_needs_drain' });
           // Where nobody could say, the copy is tried before a person is asked, so that one refusal names all
           // there is to accept, and a copy that holds nothing is the answer the app did not give. For the same
           // reason it is tried with `withoutCopy` too, which then accepts any failure but that one.
           const unsaid = unverified && UNVERIFIED[unverified];
           try {
-            copy = await copyHeldIfBehind(c, rec, acked.withoutCopy && !unsaid);
+            copy = await copyHeldIfBehind(c, rec, acked.withoutCopy && !unsaid, old.adopt);
           } catch (cause) {
             if (unsaid && copyWasEmpty(cause) && !(await noMigrations())) return nothingHeld('empty');
             if (unsaid && acked.unverified && acked.withoutCopy) copy = 'without_copy';
@@ -12215,6 +12257,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               `nothing was changed: we could not check that the app's data is there (${unsaid.says}).${kept} ` +
               `The scope is still ${heldAs}. ${unsaid.next}, or ${action} it all the same (acknowledge.unverified)`,
               { reason: `scope_${unverified!.replace('-', '_')}`, acknowledge: ['unverified'] });
+          }
+          // While it is still held: a move that fails leaves it held on its own script, its data where it was.
+          if (old.adopt) {
+            try {
+              await adoptScopeOntoServing(c, tenantId, scopeId);
+            } catch (e) {
+              if (e instanceof ControlPlaneError) return relayRefusal(c, e, exportBreaksOf(e));
+              throw e;
+            }
           }
         }
       }
@@ -12259,9 +12310,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
       }
       // App-contracts §6, the retire guard: an install another live install's contract binding names
-      // is not archived from under it. The binding is the caller's to move first.
+      // is not archived from under it. The binding is the caller's to move first. `judgedBindings` is read
+      // before the guard judges, so a bind made from here on is refused by the archive itself (#4401).
+      let judgedBindings: JudgedBinding[] | undefined;
       if (action === 'archive') {
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+        judgedBindings = rec ? await bindingsIntoFamily({ admin: c.var.admin, actor: c.get('actor') }, rec) : undefined;
         const refusal = installBoundRefusal(rec ? await boundToThis(c, rec) : []);
         if (refusal) return refuse(c, 'conflict', refusal);
       }
@@ -12342,7 +12396,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const machineBefore = machineSettled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const machine = machineBefore?.vertical ? await mayHoldMachineClient(appMachineClientDeps(c), machineBefore) : false;
       const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
-      if (!finishing) await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy, unverified);
+      if (!finishing) {
+        if (action === 'archive') await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { judgedBindings });
+        else await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy, unverified);
+      }
       if (machine) {
         try {
           await pauseAppMachineClient({ ...appMachineClientDeps(c), admin: c.var.admin }, tenantId, scopeId, machineSettled === 'suspended');
@@ -18448,7 +18505,40 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!read) return refuseStatus(c, 501, 'this control plane keeps no tenant due evidence');
     const range = tenantDueEvidenceRange({ since: c.req.query('since'), until: c.req.query('until') }, Date.now());
     if ('refused' in range) return refuse(c, 'validation_failed', range.refused);
-    return c.json(await read(range));
+    // `tenant` (repeated or comma-separated) adds what those tenants' due-work objects hold now: a plain read.
+    // How to read it. (1) A well-formed id of a tenant that does not exist answers like a tenant with nothing due
+    // (`read`, no rows, no alarm): check the id first. (2) A lost alarm is rows > 0 and no alarm, or an alarm well
+    // before `readAt`, seen on two reads some minutes apart; one null can be the first moment of a run. Rows past
+    // their time under a FUTURE alarm are normal: a run in progress or a back-off. (3) WRITE DOWN THE FIRST READ. A
+    // due-work object runs nothing at its start, so reading it changes nothing. The directory object does: waking it
+    // runs its schema pass and, in its constructor, arms its alarm (+1 s) where work waits and none is set, so a
+    // read that wakes it can show an alarm it was woken into; one already awake shows what it had. Nothing is
+    // done to a tenant's own object, and no object is given more than one call, with no time limit on it.
+    // For the directory, `startedAt` close to `readAt` means the start may have just re-armed the alarm: that
+    // read is no evidence either way. After a finished comparison its alarm stands hours ahead with nothing
+    // waiting, which is normal.
+    const named = tenantDueObjectsOf(c.req.queries('tenant') ?? [], (id) => tenantIdSchema.parse(id));
+    if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
+    const wantsDirectory = c.req.query('directory') === '1';
+    if (named.length === 0 && !wantsDirectory) return c.json(await read(range));
+    const objects = options.tenantDueObjects;
+    if (named.length > 0 && !objects) return refuseStatus(c, 501, 'this control plane cannot read a tenant due-work object');
+    const directory = options.directoryArmedWork;
+    if (wantsDirectory && !directory) return refuseStatus(c, 501, 'this control plane cannot read its directory object\'s alarm');
+    // Read independently: an index that fails does not hide the objects, which is what a hunt in an incident needs.
+    const [evidence, namedObjects, directoryObject] = await Promise.all([
+      read(range).then(
+        (r) => r,
+        (err: unknown) => ({ evidence: 'unread' as const, reason: err instanceof Error ? err.message.slice(0, 200) : 'the index did not answer' }),
+      ),
+      named.length > 0 ? objects!(named) : undefined,
+      wantsDirectory ? directory!() : undefined,
+    ]);
+    return c.json({
+      ...evidence,
+      ...(namedObjects ? { objects: namedObjects } : {}),
+      ...(directoryObject ? { directory: directoryObject } : {}),
+    });
   });
 
   app.get('/verticals/:slug/channels', async (c) => {
@@ -22927,6 +23017,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // everything else is a custom domain that walks Cloudflare-for-SaaS issuance (§4.7).
   const platformBaseDomains = options.platformBaseDomains ?? [];
   const custom = (hostname: string) => isCustomHostname(hostname, platformBaseDomains);
+  /**
+   * The domain this deployment names things under, when `hostname` is a platform name outside it:
+   * TEST shares production's zone, so a production name reads as a platform mint there, while only
+   * production's router answers it (#4245). A deployment that states no such domain refuses none.
+   */
+  const servedElsewhere = (hostname: string): string | undefined => {
+    if (custom(hostname)) return undefined;
+    const domain = options.platformHostnameDomain;
+    return domain === undefined || isPlatformHost(hostname, [domain]) ? undefined : domain;
+  };
 
   /**
    * Drive a freshly-bound (or re-checked) hostname through issuance (§4.7):
@@ -23026,6 +23126,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (custom(input.hostname)) {
       const bad = validateBindableHostname(input.hostname);
       if (bad) return refuseStatus(c, 422, bad);
+    }
+    const ownDomain = servedElsewhere(input.hostname);
+    if (ownDomain) {
+      return refuseStatus(c, 422, `'${input.hostname}' is a platform name of another environment, and nothing here would answer it. This one's names are <label>.global.${ownDomain}.`);
     }
     await c.var.admin.bindHostname(c.get('actor'), input);
     const bound = (await c.var.admin.listHostnames(c.get('actor'), { scopeId: input.scopeId })).find(
@@ -23293,7 +23397,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `source scope ${source.id} has no platform hostname to derive a preview URL from`,
         );
       }
-      return src.hostname;
+      // A source still on another environment's name: its label, under the domain this one answers.
+      const ownDomain = servedElsewhere(src.hostname);
+      return ownDomain ? `${src.hostname.split('.')[0]}.global.${ownDomain}` : src.hostname;
     }
     if (platformBaseDomains.length === 0) {
       throw new ControlPlaneError(

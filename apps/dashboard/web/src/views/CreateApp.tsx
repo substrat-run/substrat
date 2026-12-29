@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { signInSetupOf, usesInstallerSetup } from '@substrat-run/contracts';
 import { RequestIdNote, requestIdOf } from '../components/RequestIdNote';
 import { Button, Input, RequestView, Select, Skeleton, SkeletonRegion, mapOk, valueOr, type RequestState } from '@substrat-run/ui/wa';
-import { type AppAuthChoice, type AppRow, type CatalogEntry, type ContractChoice, type ContractChoices, type EnvVarSpec, type ModelCatalogOption, type PeopleMasterChoices } from '../lib/api';
+import { type AppAuthChoice, type AppRow, type CatalogEntry, type ContractChoice, type ContractChoices, type EnvVarSpec, type InstallReview, type ModelCatalogOption, type PeopleMasterChoices } from '../lib/api';
+import { InstallReviewFacts } from '../components/InstallReviewFacts';
 import { PeopleMasterPicker, peopleChoiceOwed } from '../components/PeopleMasterPicker';
 import { ContractPicker, contractChoiceComplete, contractChoiceSent, peopleFromHost } from '../components/ContractPicker';
 import { ModelSettingPicker } from './ModelSettingPicker';
@@ -42,6 +43,8 @@ interface Source {
    *  its declared delegation seam. */
   provides: string[];
   requires: string[];
+  /** The team pushes it itself, so it is not reviewed on the way in (D-84). */
+  owned: boolean;
 }
 
 /** Short marketing lines for the first-party verticals the live catalog can offer. */
@@ -70,6 +73,7 @@ export function CreateApp({
   loadModelCatalog,
   loadPeopleChoices,
   loadContractChoices,
+  loadInstallReview,
   preselect,
 }: {
   /** A request, not an array (#3244): "Nothing is published" waits for an answer. */
@@ -87,6 +91,8 @@ export function CreateApp({
   loadPeopleChoices?: (verticalSlug: string) => Promise<PeopleMasterChoices>;
   /** App-contracts guard 2: what an install of the picked vertical would bind its contract uses to. */
   loadContractChoices?: (verticalSlug: string) => Promise<ContractChoices>;
+  /** D-84: what installing somebody else's app asks of the team, shown on the Configure step. */
+  loadInstallReview?: (verticalSlug: string) => Promise<InstallReview | null>;
   /**
    * The app `?app=<slug>` names (#4599): once the catalog answers with it installable, the page opens
    * on its Configure step, and Back returns to the picker. A slug matches a catalog entry exactly, or
@@ -104,7 +110,7 @@ export function CreateApp({
   }
   // Remount before a catalog refresh can render or submit a private value as plain text.
   const privateFields = source.envSpec.filter((s) => s.secret).map((s) => s.key).sort();
-  return <Configure key={JSON.stringify([source.verticalSlug, privateFields])} source={source} teamName={teamName} authServers={authServers} onBack={() => { setPicked(null); setDismissed(true); }} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} loadPeopleChoices={loadPeopleChoices} loadContractChoices={loadContractChoices} disabled={valueOr(catalog, []).length === 0} />;
+  return <Configure key={JSON.stringify([source.verticalSlug, privateFields])} source={source} teamName={teamName} authServers={authServers} onBack={() => { setPicked(null); setDismissed(true); }} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} loadPeopleChoices={loadPeopleChoices} loadContractChoices={loadContractChoices} loadInstallReview={loadInstallReview} disabled={valueOr(catalog, []).length === 0} />;
 }
 
 function Stepper({ step }: { step: 1 | 2 }) {
@@ -170,6 +176,7 @@ function sourceOf(entry: CatalogEntry): Source {
     }),
     provides: entry.provides ?? [],
     requires: entry.requires ?? [],
+    owned: entry.owned,
   };
 }
 
@@ -275,7 +282,7 @@ function ChooseVertical({
   );
 }
 
-function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, loadModelCatalog, loadPeopleChoices, loadContractChoices, disabled }: { source: Source; teamName?: string; authServers: AppRow[]; onBack: () => void; onCancel: () => void; onCreate: (i: CreateAppInput) => Promise<void>; loadModelCatalog?: () => Promise<ModelCatalogOption[]>; loadPeopleChoices?: (verticalSlug: string) => Promise<PeopleMasterChoices>; loadContractChoices?: (verticalSlug: string) => Promise<ContractChoices>; disabled: boolean }) {
+function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, loadModelCatalog, loadPeopleChoices, loadContractChoices, loadInstallReview, disabled }: { source: Source; teamName?: string; authServers: AppRow[]; onBack: () => void; onCancel: () => void; onCreate: (i: CreateAppInput) => Promise<void>; loadModelCatalog?: () => Promise<ModelCatalogOption[]>; loadPeopleChoices?: (verticalSlug: string) => Promise<PeopleMasterChoices>; loadContractChoices?: (verticalSlug: string) => Promise<ContractChoices>; loadInstallReview?: (verticalSlug: string) => Promise<InstallReview | null>; disabled: boolean }) {
   const [name, setName] = useState(source.defaultName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -351,6 +358,20 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
   const contractsSent = contractChoiceSent(contractChoices, contracts);
   // A plugin whose host its people can come from is asked once: the host answers both.
   const hostPeople = peopleFromHost(contractChoices, contracts, peopleChoices);
+  // D-84 (#3614): what somebody else's app asks of the team, shown before it is installed. It is no
+  // consent step, so nothing waits on it: reading, unreadable or none, Create stays as it is.
+  const reviewed = !source.owned && loadInstallReview !== undefined;
+  const [review, setReview] = useState<InstallReview | null | 'failed' | undefined>(undefined);
+  useEffect(() => {
+    if (!reviewed) return;
+    let live = true;
+    loadInstallReview(source.verticalSlug)
+      .then((r) => live && setReview(r))
+      .catch(() => live && setReview('failed'));
+    return () => {
+      live = false;
+    };
+  }, [reviewed, loadInstallReview, source.verticalSlug]);
   const fields = useRef(new Map<string, HTMLDivElement>());
   const configGroups = new Map<string, EnvVarSpec[]>();
   for (const s of source.envSpec) {
@@ -543,10 +564,26 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
 
         {contractChoices && <ContractPicker choices={contractChoices} value={contracts} onChange={setContracts} />}
 
+        {reviewed && (
+          <section data-testid="install-review" aria-label="What this app asks for" style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)' }}>What this app asks for</div>
+            {review === undefined && <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>Reading…</div>}
+            {review === 'failed' && <div role="alert" style={{ fontSize: 12.5, color: 'var(--status-warning-fg)' }}>This could not be read now. You can still create the app.</div>}
+            {review === null && <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>There is nothing to show for this app yet.</div>}
+            {review && review !== 'failed' && (
+              <>
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>As declared by version {review.version}, the one a new install runs.</div>
+                <InstallReviewFacts review={review} />
+              </>
+            )}
+          </section>
+        )}
+
         {error && <div role="alert" style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{error}</div>}
         <RequestIdNote id={errorRequestId} />
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+        {/* A review makes the form long: the actions then stay in view, so Create is not behind it. */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)', ...(reviewed ? { position: 'sticky' as const, bottom: 0, paddingBottom: 8, background: 'var(--surface-card)', zIndex: 1 } : {}) }}>
           <Button onClick={submit} disabled={busy || disabled || externalIncomplete || contractsBlocked}>{busy ? 'Creating…' : 'Create app'}</Button>
           <Button variant="ghost" onClick={onBack}>Back</Button>
           <div style={{ flex: 1 }} />

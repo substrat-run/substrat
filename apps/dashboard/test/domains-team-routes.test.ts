@@ -311,6 +311,29 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       expect(await res.json()).toMatchObject({ surface: 'admin', status: 'active', canonical: true });
     });
 
+    it('a surface, a copy and an update name things under PLATFORM_HOSTNAME_DOMAIN when the app’s name is outside it (#4245)', async () => {
+      env.PLATFORM_HOSTNAME_DOMAIN = 'test.substrat.run';
+      const label = mineRow.hostname.split('.')[0];
+      const at = `/api/teams/${tenant}/apps/${mine}`;
+      const surface = await send('POST', `${at}/hostnames`, { body: { surface: 'admin' } });
+      expect(await surface.json()).toMatchObject({ hostname: `${label}-admin.global.test.substrat.run` });
+      const copy = await send('POST', `${at}/snapshots`, { body: {} });
+      expect(((await copy.json()) as { url: string }).url).toMatch(new RegExp(`^${label}--s[a-z0-9]{4}\\.global\\.test\\.substrat\\.run$`));
+
+      await host.admin.registerVertical(staff, {
+        slug: VERTICAL, name: 'Widgets', source: 'cli', surfaces: [{ name: 'app', label: 'App' }, { name: 'eka', label: 'EKA' }],
+      });
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: VERTICAL, version: '9.0.0', manifestDigest: 'm9', permissionDigest: 'p9', migrationDigest: 'g9', deploymentRef: null,
+      });
+      await host.admin.admitVersion(staff, id);
+      await host.admin.promoteVersion(staff, VERTICAL, 'prod', id, { permissionChange: true, migrationChange: true });
+      const updated = await send('POST', `${at}/update`, { body: {} });
+      expect(updated.status, await updated.clone().text()).toBe(200);
+      expect(await hostsOf(tenant, mine)).toContain(`${label}-eka.global.test.substrat.run`);
+    });
+
     it('add-app-hostname: bad input is a 400 before anything is bound', async () => {
       for (const body of [{}, { surface: '' }, { surface: 'x'.repeat(33) }, { surface: 'admin', domain: '' }]) {
         expect((await send('POST', `/api/teams/${tenant}/apps/${mine}/hostnames`, { body })).status, JSON.stringify(body)).toBe(400);

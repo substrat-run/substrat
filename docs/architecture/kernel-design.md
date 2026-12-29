@@ -1283,7 +1283,7 @@ Every row: pure TypeScript interface; two adapters minimum; contract tests pass 
 | Permission evaluation | built-in default | same code (it's pure); OpenFGA later | ✅ |
 | Blob storage | R2 | filesystem | ✅ |
 | Key management | CF secrets | local encrypted store | ✅ (shredding needs it) |
-| Notification transport | `adapter-email` behind the platform's send-intent drain (Cloudflare Email, platform relay) | `MockEmailTransport` | **built** (email; SMS/push open) — dispatch on top is `engine-notifications` (K-47) |
+| Notification transport | `adapter-email` behind the platform's send-intent drain (Cloudflare Email) | `MockEmailTransport` | **built** (email; SMS/push open) — dispatch on top is `engine-notifications` (K-47) |
 | Telemetry | OTel → Datadog | OTel → stdout | convention only |
 | Search backends | SQLite FTS5 (both hosts) | SQLite FTS5 | **built** (#827) — FTS only; semantic is scope-local when built (K-57), see below |
 
