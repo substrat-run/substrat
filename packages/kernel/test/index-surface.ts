@@ -806,6 +806,8 @@ export const INDEX_VALUE_EXPORTS = [
   // a load refuses, before it drops anything, to end without the indexes, triggers and views it began with.
   'assertNoSchemaLoss',
   'assertNoSecret',
+  // A tenant is not reaped while a script still holds a removed app's sign-in records.
+  'assertNoSignInRecordsLeft',
   'assertPermissionKey',
   'assertPlatformRequestRoom',
   // Track C: both adapters re-check a process's approval in the scope's invoke.

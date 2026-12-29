@@ -1943,6 +1943,7 @@ export {
   isSnapshotReapDue,
   isTenantReapDue,
   reapTenantThroughScopes,
+  assertNoSignInRecordsLeft,
   REAP_CONNECTIONS_PER_UNIT,
   reapConnectionsLeftRefusal,
   retentionCutoff,

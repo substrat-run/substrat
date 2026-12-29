@@ -562,6 +562,8 @@ export async function signInRecordsOwedAt(
  */
 export async function drainScopeScriptCopies(
   input: ScopeCopyCleanup, tenantId: TenantId, scopeId: ScopeId,
+  /** A team's reap: a script that cannot delete the scope refuses it, and nothing is recorded stranded. */
+  opts: { refuseUndeletable?: boolean } = {},
 ): Promise<{ storageStranded: boolean }> {
   const copies = await listAllScopeScriptCopies(input.admin, input.actor, tenantId, scopeId);
   const current = await routeOf(input, tenantId, scopeId);
@@ -581,7 +583,7 @@ export async function drainScopeScriptCopies(
     try {
       await client.deleteScope({ tenantId, scopeId });
     } catch (e) {
-      if (!(e instanceof ControlPlaneError && e.status === 501)) throw e;
+      if (opts.refuseUndeletable || !(e instanceof ControlPlaneError && e.status === 501)) throw e;
       await recordStrandedStorage(input.admin, input.actor, tenantId, scopeId, `'${ref}'`);
       await strandScopeScriptCopies(input, tenantId, scopeId, ref, copies);
       stranded.add(ref);

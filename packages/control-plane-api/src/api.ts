@@ -306,7 +306,7 @@ import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitl
 import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, JudgedBinding, LoadMarker, LoadSchemaRecord, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeCopyMoveConfirmation, ScopeHost } from '@substrat-run/kernel';
 import type { DumpObjectRow } from '@substrat-run/contracts';
 import { rebindRaceRefusal, rebindReviewRefusalOf, schemaObjectsGone, setSweepFailing, uploadedFileAccept } from '@substrat-run/kernel';
-import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
+import { assertNoSignInRecordsLeft, assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, COPY_RESTORE_FENCE_LAPSED, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
@@ -454,7 +454,7 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
-import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, reapSignInRecords, recordStrandedStorage, signInRecordsOwedAt, settleRecordsGoneWithScript, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
+import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, reapSignInRecords, recordStrandedStorage, signInRecordsOwedAt, retryScopeScriptCopies, settleRecordsGoneWithScript, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { SIGN_IN_RECORDS_CHANGED, dropLeftRecords, leftRecordsOf, openSignInMove, signInMissing, signInRecordsIn, signInRecordsToMove, type LeftRecordsInput, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused } from './sign-in-records.js';
@@ -2898,10 +2898,11 @@ export async function wholeCopySinceArchive(
 }
 
 /** What a copy taken for a reap, or for an archive that asks for it first, says when it refuses. */
-type CopyFor = 'reap' | 'archive';
+type CopyFor = 'reap' | 'archive' | 'tenant';
 const copyRefusal: Record<CopyFor, { not: string; notLower: string; without: string }> = {
   reap: { not: 'It was NOT reaped.', notLower: 'it was NOT reaped.', without: 'reap this scope with backup=false' },
   archive: { not: 'It was NOT archived and still serves.', notLower: 'it was NOT archived and still serves.', without: 'archive it without a copy' },
+  tenant: { not: 'The team was NOT reaped.', notLower: 'the team was NOT reaped.', without: 'reap that scope on its own with backup=false' },
 };
 
 /** A reap refused because its backup would not hold what it wipes (`backupScope`). Any other refusal of a reap's backup answers the reason `backup_failed`. */
@@ -5267,7 +5268,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // anything is wiped, so a failure leaves the tenant whole and the reap is simply retried.
     try {
       // #2995: every child before any parent, whose reap is refused while a child of it is not reaped.
-      for (const scope of childrenFirst(await c.var.admin.listScopes(actor, { tenantId }))) {
+      const scopes = childrenFirst(await c.var.admin.listScopes(actor, { tenantId }));
+      // Before anything of any scope goes: a kept copy is someone's decision to keep it, and the reap would wipe it.
+      for (const scope of scopes) {
+        if (scope.status !== 'reaped') await refuseKeptCopies(c, tenantId, scope, undefined, 'tenant');
+      }
+      for (const scope of scopes) {
         if (scope.status === 'reaped') continue;
         if (scope.status !== 'archived') await c.var.admin.archiveScope(actor, tenantId, scope.id);
         // Archived, so nobody is let in to build for it any more; asked before this scope's data goes (D-94).
@@ -5283,7 +5289,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // scopes after it are still backed up (D-71).
         const marked = wantsBackup === true && (await c.var.admin.scopeStoresFencedAt(actor, tenantId, scope.id)) !== null;
         const backup = wantsBackup === true && !marked ? await backupScope(c, tenantId, scope) : null;
-        const vertical = await verticalForScope(c, scope);
+        // Before anything is destroyed, the claim over its copies, as one scope's reap takes it (#2285).
+        if (options.resolveVerticalRef) await claimScopeScriptReap({ admin: c.var.admin, actor }, tenantId, scope.id);
+        else await assertNoUnreachableScopeCopies(c.var.admin, actor, tenantId, scope.id);
         // Archived above, so the router no longer serves it (`READ_ROUTE_SQL` wants an active scope of
         // an active tenant); its names are released below, once the reap is committed.
         const fenceStores = await platformStoresFence(c, scope, { outlives: true, whileTenantDeleting: true });
@@ -5295,7 +5303,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await fenceStores();
         // Before the scope is `reaped`: a retry skips a reaped scope, so a name left then stays bound.
         await unrouteScope(c.var.admin, actor, scope, options.provisionHostname);
-        if (vertical) await vertical.deleteScope({ tenantId, scopeId: scope.id });
+        await wipeScopeScripts(c, scope, { refuseUndeletable: true });
         await workspace?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, scope.id, { whileTenantDeleting: true }));
         // Tenant teardown reaps every scope and releases every name by design — force past
         // the bound-hostname guard (which fences the interactive per-scope reap route below).
@@ -5305,6 +5313,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             ...(backup ? { backupRef: backupRefOf(backup) } : {}),
           }));
       }
+      // A script that could not hand over an app's sign-in records is asked once more; while one still holds
+      // them, the tenant does not end.
+      if (options.resolveVerticalRef) {
+        await retryScopeScriptCopies({ admin: c.var.admin, actor, resolveRef: options.resolveVerticalRef }, 100, tenantId);
+      }
+      await assertNoSignInRecordsLeft(c.var.admin, actor, tenantId);
       // #4379: before the tenant ends, never after, so a failure to arm leaves it `deleting` for a retry.
       await options.tenantStudioEnd?.arm(tenantId);
       await c.var.admin.reapTenant(actor, tenantId);
@@ -5312,7 +5326,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     } catch (e) {
       if (e instanceof ManagedSignInIncomplete) return refuseStatus(c, 502, ...notReapedForSignIn(e));
       if (e instanceof ControlPlaneError) {
-        return relayRefusal(c, e);
+        return relayRefusal(c, e, e instanceof ReapBackupRefused ? { reason: e.reason } : undefined);
       }
       throw e;
     }
@@ -13681,7 +13695,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * The wipe itself, once the reap is committed: the scope's store and its sign-in records, in every script the copy
    * ledger names and in the one that serves it. Answers whether some of the scope's storage is stranded.
    */
-  const wipeScopeScripts = async (c: ReqCtx, scope: Scope): Promise<boolean> => {
+  const wipeScopeScripts = async (c: ReqCtx, scope: Scope, opts: { refuseUndeletable?: boolean } = {}): Promise<boolean> => {
     const actor = c.get('actor');
     const dispatch = options.resolveVerticalRef;
     // The deployment the scope's vertical resolves to, deleted through; a 501 there is recorded
@@ -13693,7 +13707,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const ref = client?.scriptRef;
       const copies = ref ? await listAllScopeScriptCopies(c.var.admin, actor, scope.tenantId, scope.id) : [];
       if (ref && strandedOnly(copies, ref)) return true;
-      const stranded = await deleteScopeStorageOrStrand(c, client, scope);
+      if (opts.refuseUndeletable) await client?.deleteScope({ tenantId: scope.tenantId, scopeId: scope.id });
+      const stranded = !opts.refuseUndeletable && await deleteScopeStorageOrStrand(c, client, scope);
       if (stranded) {
         await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, ref ? `'${ref}'` : `the deployment its app '${scope.vertical}' resolves to`);
         if (ref) await strandScopeScriptCopies({ admin: c.var.admin, actor }, scope.tenantId, scope.id, ref, copies);
@@ -13708,7 +13723,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!dispatch) return viaDeployment();
     const noScript = (await routeOf(c, scope)) === null;
     const { storageStranded } = await drainScopeScriptCopies(
-      { admin: c.var.admin, actor, resolveRef: dispatch }, scope.tenantId, scope.id);
+      { admin: c.var.admin, actor, resolveRef: dispatch }, scope.tenantId, scope.id, opts);
     const bySlug = noScript ? await viaDeployment() : false;
     return storageStranded || bySlug;
   };

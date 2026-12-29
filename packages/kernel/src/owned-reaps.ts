@@ -1,6 +1,7 @@
-import type { PlatformActorId, Scope, ScopeId, Tenant, TenantId } from '@substrat-run/contracts';
+import { substratError, type PlatformActorId, type Scope, type ScopeId, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { assertReapLeavesNoneManaged } from './managed-tenants.js';
 import type { HostAdmin } from './scope-host.js';
+import { SIGN_IN_RECORDS_MOVE_ID } from './scope-copy-ledger.js';
 
 /**
  * K-69 (no scheduled walk over tenants), #3650: when a reap is due, said once, for the pass and for
@@ -138,6 +139,26 @@ export const REAP_CONNECTIONS_PER_UNIT = 500;
 export const reapConnectionsLeftRefusal = (tenantId: string, revoked: number): string =>
   `tenant ${tenantId}: ${revoked} connection(s) revoked and more remain: reap it again`;
 
+/** The tenant's `eligible` entries one look takes. A full page is not a proof of none, so it refuses too. */
+const RECORDS_LEFT_PAGE = 1000;
+
+/**
+ * A tenant does not end while a script still holds sign-in records of one of its removed scopes
+ * (`SIGN_IN_RECORDS_MOVE_ID`): throws `precondition_failed`, naming the scripts, so it stays `deleting` and its
+ * reap is tried again. Asked once every scope is reaped, before the tenant is.
+ */
+export async function assertNoSignInRecordsLeft(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<void> {
+  const eligible = await admin.listScopeScriptCopies(actor, { tenantId, state: 'eligible', limit: RECORDS_LEFT_PAGE });
+  const scripts = [...new Set(eligible.filter((c) => c.moveId === SIGN_IN_RECORDS_MOVE_ID).map((c) => c.scriptRef))].sort();
+  if (scripts.length === 0 && eligible.length < RECORDS_LEFT_PAGE) return;
+  throw substratError(
+    'precondition_failed',
+    `tenant ${tenantId} was NOT reaped: sign-in records of its removed apps are still in ${scripts.map((r) => `'${r}'`).join(', ')}. ` +
+      'Each script is asked again until it hands them over, which one uploaded before the platform could read them does once it is ' +
+      'uploaded again; removing the script removes them. Reap the tenant again after that',
+  );
+}
+
 /**
  * The tenant reap's default (§4.8): every one of the tenant's scopes through `reapOneScope`
  * (archived first where it is not, since a scope reap accepts only `archived`), then the tenant's
@@ -166,5 +187,6 @@ export async function reapTenantThroughScopes(
     if (current.status !== 'archived') await admin.archiveScope(actor, tenantId, current.id);
     await reapOneScope(tenantId, current.id);
   }
+  await assertNoSignInRecordsLeft(admin, actor, tenantId);
   await admin.reapTenant(actor, tenantId, opts);
 }

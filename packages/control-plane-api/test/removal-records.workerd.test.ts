@@ -18,6 +18,7 @@ import { VerticalClient } from '../src/vertical-client.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
 import { reapSignInRecords, sweepScopeScriptCopies } from '../src/scope-copy-cleanup.js';
 import { SignInRecordsRefused } from '../src/sign-in-records.js';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
  * What an app's identity store holds of a scope after the control plane's reap, on workerd: each script is
@@ -215,6 +216,16 @@ const api = (served: Script, ...others: Script[]) =>
 const reapScope = (on: ReturnType<typeof api>, t: string, sc: string) =>
   on.request(`/tenants/${t}/scopes/${sc}/reap`, { method: 'POST', headers: auth, body: JSON.stringify({ backup: false }) });
 
+const reapTenant = (on: ReturnType<typeof api>, t: string) =>
+  on.request(`/tenants/${t}/reap`, { method: 'POST', headers: auth, body: '{}' });
+const deleting = async (on: ReturnType<typeof api>, t: string) => {
+  const res = await on.request(`/tenants/${t}/status`, { method: 'PATCH', headers: auth, body: JSON.stringify({ status: 'deleting' }) });
+  expect(res.status, await res.text()).toBe(200);
+};
+const status = async (t: TenantId) => (await host.admin.getTenant(staff, t))?.status;
+/** `of`, with some of what it answers replaced. */
+const answering = (of: Script, client: Partial<VerticalClient>): Script => ({ ...of, client: Object.assign(Object.create(of.client), client) });
+
 const nothing = Object.fromEntries([...SCOPED, ...TENANT_WIDE].map((table) => [table, 0]));
 const rows = async (on: Script, t: TenantId, sc: ScopeId, tables: string[]) =>
   Object.values(Object.fromEntries(Object.entries(await counts(on, t, sc)).filter(([table]) => tables.includes(table))));
@@ -274,6 +285,64 @@ describe('an app’s sign-in records when the control plane removes its scope', 
     expect(await sweep()).toMatchObject({ retried: 1, failed: 0 });
     expect(await entries()).toEqual([['M1', 'done'], [SIGN_IN_RECORDS_MOVE_ID, 'done']]);
     expect(await counts(left, t, sc)).toEqual(nothing);
+  });
+});
+
+describe('a team’s sign-in records when the control plane reaps the team', () => {
+  it('takes them out of every script, and nothing while a move of one of its apps is running', async () => {
+    const [served, left] = [script('team-served'), script('team-left')];
+    const { t, sc: first } = await installed(left);
+    const version = await versionOn(served);
+    const second = await anApp(t);
+    for (const sc of [first, second]) {
+      await host.admin.bindScopeVersion(staff, t, sc, version);
+      await signedIn(served, t, sc);
+    }
+    await movedFrom(t, first, left, true);
+    const on = api(served, left);
+    await deleting(on, t);
+    const early = await reapTenant(on, t);
+    expect(early.status, await early.text()).toBe(412);
+    expect((await counts(served, t, first))['identity']).toBe(1);
+    await host.admin.settleScopeScriptCopy(staff, t, first, left.ref, 'M1', 'retained');
+    const res = await reapTenant(on, t);
+    expect(res.status, await res.text()).toBe(200);
+    for (const sc of [first, second]) expect(await counts(served, t, sc)).toEqual(nothing);
+    expect(await counts(left, t, first)).toEqual(nothing);
+    expect(await status(t)).toBe('reaped');
+  });
+
+  it('does not end while a script still holds them, and does once it has handed them over', async () => {
+    const [served, left] = [script('held-served'), script('held-left', { old: true })];
+    const { t, sc } = await installed(served, left);
+    await movedFrom(t, sc, left);
+    const on = api(served, left);
+    await deleting(on, t);
+    const early = await reapTenant(on, t);
+    expect(early.status).toBe(412);
+    expect(await early.json()).toMatchObject({ detail: expect.stringContaining(left.ref) });
+    expect(await status(t)).toBe('deleting');
+    await left.pushAgain();
+    const res = await reapTenant(on, t);
+    expect(res.status, await res.text()).toBe(200);
+    expect(await counts(left, t, sc)).toEqual(nothing);
+  });
+
+  it.each([
+    ['holds a copy staff kept', { keptCopy: async () => ({}) as never }, 'kept', 409],
+    ['cannot delete a scope', { deleteScope: async () => { throw new ControlPlaneError(501, 'no delete here'); } }, 'retained', 501],
+  ] as const)('refuses while a script %s, as one app’s reap with a copy or an old script does', async (_name, client, state, code) => {
+    const [served, left] = [script(`refused-served-${code}`), script(`refused-left-${code}`)];
+    const { t, sc } = await installed(served, left);
+    await movedFrom(t, sc, left);
+    if (state === 'kept') await host.admin.settleScopeScriptCopy(staff, t, sc, left.ref, 'M1', 'kept');
+    const on = api(served, answering(left, client));
+    await deleting(on, t);
+    const res = await reapTenant(on, t);
+    expect(res.status, await res.text()).toBe(code);
+    expect((await counts(left, t, sc))['identity']).toBe(1);
+    expect(await ledger(t, sc)).toEqual([[left.ref, state, undefined]]);
+    expect(await status(t)).toBe('deleting');
   });
 });
 
