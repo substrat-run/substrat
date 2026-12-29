@@ -7766,7 +7766,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const paused = await paymentRefusal(c, confinedTenant(c.get('principal')));
       if (paused) return paused;
     }
-    if (await scopeIdUsedBefore(c.var.admin, options.scopeBackups, c.get('actor'), input.tenantId, input.scopeId)) {
+    // Without the slug: an install is finished in place, and its next attempt may derive another one.
+    const named = { tenantId: input.tenantId, scopeId: input.scopeId, vertical: input.vertical ?? null };
+    if (await scopeIdUsedBefore(c.var.admin, options.scopeBackups, c.get('actor'), named)) {
       return refuse(c, 'conflict', scopeIdUsedRefusal(input.scopeId), { reason: SCOPE_ID_USED_REASON });
     }
     await c.var.host.provisionScope(c.get('actor'), input as Parameters<ScopeHost['provisionScope']>[1]);

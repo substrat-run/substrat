@@ -1370,7 +1370,19 @@ async function provisionScopeBeside(
       error: childSiblingRefusal(input.parentScopeId, parent.parentScopeId),
     };
   }
-  if (!input.minted && (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, input.tenantId, input.scopeId))) {
+  // #2993 part 3: a sibling is a scope of its parent's type. Named only when that is not 'home', so
+  // a sibling of an untyped scope is provisioned exactly as before. #2995: a child is of its own type.
+  const siblingType = child ? { scopeType: child.scopeType } : parent.scopeType === undefined ? {} : { scopeType: parent.scopeType };
+  const named = {
+    tenantId: input.tenantId,
+    scopeId: input.scopeId,
+    slug: input.slug,
+    vertical: parent.vertical,
+    ...siblingType,
+    ...(child ? { parentScopeId: input.parentScopeId } : {}),
+  };
+  // A scope is never made beside or under itself.
+  if (!input.minted && (input.scopeId === input.parentScopeId || (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, named)))) {
     return {
       ok: false,
       status: 409,
@@ -1379,9 +1391,6 @@ async function provisionScopeBeside(
       reason: SCOPE_ID_USED_REASON,
     };
   }
-  // #2993 part 3: a sibling is a scope of its parent's type. Named only when that is not 'home', so
-  // a sibling of an untyped scope is provisioned exactly as before. #2995: a child is of its own type.
-  const siblingType = child ? { scopeType: child.scopeType } : parent.scopeType === undefined ? {} : { scopeType: parent.scopeType };
   try {
     await host.provisionScope(actor, {
       tenantId: input.tenantId,
@@ -2346,7 +2355,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
     let hostname: string | null = null;
     try {
       // A scope id is used once, and this one is the payload's.
-      if (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, tenantId, scopeId)) {
+      if (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, { tenantId, scopeId, slug: payload.instance.slug, vertical: payload.instance.vertical })) {
         return { status: 'failed', result: { tenantId, scopeId }, error: scopeIdUsedRefusal(scopeId), failure: SCOPE_ID_USED_FAILURE };
       }
       step = 'granting its entitlements';

@@ -179,20 +179,45 @@ export const SCOPE_ID_USED_REASON = 'scope_id_used';
 export const scopeIdUsedRefusal = (scopeId: string): string =>
   `scope id ${scopeId} has been used before: create the scope under a new id`;
 
+/** The scope a create makes under an id its caller named: what the directory's row says once it is made. */
+export interface NamedScope {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  /** Absent where a later attempt may finish the scope under another name, as an install may. */
+  slug?: string;
+  vertical: string | null;
+  /** A child's parent. Absent for a scope with none. */
+  parentScopeId?: ScopeId;
+  /** Absent for a scope of the home type. */
+  scopeType?: string;
+}
+
 /**
- * A scope id is used once. True for an id the directory has no row for while copies are held under
- * it: its scope was removed, and a create of that id is refused. A retried create finds its row,
- * whatever is held. False without a store. Asked by every create whose caller names the id.
+ * A scope id is used once: a create goes on under an id nothing had, or under its own. With a row in
+ * the directory, true unless the row is the scope this create makes: the same app, parent and type,
+ * the same slug where the create gives one, and no fork. A retried create finds its own row, whatever
+ * its status and whatever is held. With no row, true while copies are held under the id: its scope
+ * was removed. Without a store that half asks nothing. Asked by every create whose caller names the
+ * id, before it calls an app.
  */
 export async function scopeIdUsedBefore(
   admin: Pick<HostAdmin, 'getScopeRecord'>,
   store: Pick<ScopeBackupStore, 'list'> | undefined,
   actor: PlatformActorId,
-  tenantId: TenantId,
-  scopeId: ScopeId,
+  scope: NamedScope,
 ): Promise<boolean> {
-  if (!store || (await admin.getScopeRecord(actor, tenantId, scopeId))) return false;
-  return (await store.list({ tenantId, scopeId })).length > 0;
+  const { tenantId, scopeId } = scope;
+  const row = await admin.getScopeRecord(actor, tenantId, scopeId);
+  if (row) {
+    return (
+      (row.vertical ?? null) !== scope.vertical ||
+      (scope.slug !== undefined && row.slug !== scope.slug) ||
+      (row.parentScopeId ?? undefined) !== scope.parentScopeId ||
+      (row.scopeType ?? undefined) !== scope.scopeType ||
+      (row.forkedFrom ?? null) !== null
+    );
+  }
+  return store !== undefined && (await store.list({ tenantId, scopeId })).length > 0;
 }
 
 /** How long the copies of a deleted scope are kept (K-84): the 30 days a promote's safety copy gets (K-79). */

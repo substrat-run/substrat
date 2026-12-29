@@ -16,6 +16,8 @@ describe('a scope id is used once', () => {
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
   const store = createR2BackupStore(fakeBucket(2).bucket);
+  /** The scopes an app was asked to provision. */
+  const called: string[] = [];
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-scope-id-'));
@@ -23,15 +25,19 @@ describe('a scope id is used once', () => {
     const vertical = {
       exportScope: async () => [],
       deleteScope: async () => undefined,
-      provisionInstance: async () => ({}),
+      provisionInstance: async (input: { scopeId: string }) => {
+        called.push(input.scopeId);
+        return {};
+      },
     } as unknown as VerticalClient;
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
-      verticals: { 'demo-vert': vertical },
+      verticals: { 'demo-vert': vertical, 'other-vert': vertical },
       scopeBackups: store,
     });
     await host.admin.registerVertical(staff, { slug: 'demo-vert', name: 'Demo', source: 'builtin' });
+    await host.admin.registerVertical(staff, { slug: 'other-vert', name: 'Other', source: 'builtin' });
   });
   afterAll(async () => {
     await host.close();
@@ -103,5 +109,59 @@ describe('a scope id is used once', () => {
     await backUp(t, s);
     const again = await create(t, home, s);
     expect(again.status, await again.clone().text()).toBe(201);
+  });
+
+  /** Another app's scope under the id, with the slug the create asks for. */
+  const taken = (['provisioning', 'active', 'suspended', 'archived'] as const).map((status) => ({
+    what: `another app's scope, ${status}`,
+    status,
+    row: { vertical: 'other-vert' },
+  }));
+  const fork = { what: 'a fork of the same app', status: 'active' as const, row: { vertical: 'demo-vert', fork: true } };
+  const renamed = { what: 'a scope of the same app under another slug', status: 'active' as const, row: { vertical: 'demo-vert', slug: 'elsewhere' } };
+
+  const cases = doors.flatMap((d) => [...taken, fork].map((x) => ({ ...d, ...x })));
+
+  it.each([...cases, { ...doors[1]!, ...renamed }])(
+    '$door refuses the id of $what, and changes nothing',
+    async ({ create, status, row }) => {
+      const { t, home } = await team();
+      const s = newScope();
+      await host.provisionScope(staff, {
+        tenantId: t,
+        scopeId: s,
+        slug: 'slug' in row ? row.slug : `s-${s.toLowerCase()}`,
+        vertical: row.vertical,
+        ...('fork' in row ? { forkedFrom: home, forkedAt: new Date().toISOString() } : {}),
+      });
+      if (status !== 'provisioning') await host.admin.activateScope(staff, t, s);
+      if (status === 'suspended') await host.admin.suspendScope(staff, t, s);
+      if (status === 'archived') await host.admin.archiveScope(staff, t, s);
+      const before = await host.admin.getScopeRecord(staff, t, s);
+      expect(before?.status).toBe(status);
+
+      const res = await create(t, home, s);
+      expect(res.status, await res.clone().text()).toBe(409);
+      expect(await res.json()).toMatchObject({ reason: 'scope_id_used' });
+      expect(called).not.toContain(s);
+      expect(await host.admin.getScopeRecord(staff, t, s)).toEqual(before);
+    },
+  );
+
+  it('finishes a site whose first pass stopped before it was active', async () => {
+    const { t, home } = await team();
+    const s = newScope();
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, slug: `s-${s.toLowerCase()}`, vertical: 'demo-vert' });
+    const res = await doors[1]!.create(t, home, s);
+    expect(res.status, await res.clone().text()).toBe(201);
+    expect(await res.json()).toMatchObject({ id: s, status: 'active' });
+  });
+
+  it('refuses a site under the id of the scope it is made beside', async () => {
+    const { t, home } = await team();
+    const { slug } = (await host.admin.getScopeRecord(staff, t, home))!;
+    const res = await call(`/tenants/${t}/scopes`, 'POST', { scopeId: home, parentScopeId: home, owner: ulid(), slug, name: 'Site' });
+    expect(res.status).toBe(409);
+    expect(called).not.toContain(home);
   });
 });
