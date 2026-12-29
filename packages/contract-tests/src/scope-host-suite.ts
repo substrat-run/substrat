@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { connectorCalls, connectorTestFetch, resetConnectorCalls } from './connector-fixture.js';
 import {
+  DUMP_OBJECT_KINDS,
   MARKUP_SEED,
   markupPercentFor,
   connectionId,
@@ -4722,6 +4723,7 @@ export function scopeHostContractSuite(
                   ddl: "CREATE TABLE quoted_semi (id TEXT, note TEXT DEFAULT 'a;b')",
                   columns: ['id', 'note'],
                   objects: [],
+                  objectKinds: [...DUMP_OBJECT_KINDS],
                   rows: [['1', 'ok']],
                 },
               ],
@@ -5138,6 +5140,7 @@ export function scopeHostContractSuite(
               ddl: `CREATE TABLE aaa_child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES zzz_parent(id))`,
               columns: ['id', 'parent_id'],
               objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['c1', 'p1']] as unknown[][],
             },
             ...backup.tables,
@@ -5146,6 +5149,7 @@ export function scopeHostContractSuite(
               ddl: `CREATE TABLE zzz_parent (id TEXT PRIMARY KEY)`,
               columns: ['id'],
               objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['p1']] as unknown[][],
             },
           ],
@@ -5191,6 +5195,7 @@ export function scopeHostContractSuite(
               ddl: `CREATE TABLE aaa_parent (id TEXT PRIMARY KEY)`,
               columns: ['id'],
               objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['p1']] as unknown[][],
             },
             {
@@ -5198,6 +5203,7 @@ export function scopeHostContractSuite(
               ddl: `CREATE TABLE zzz_child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES aaa_parent(id))`,
               columns: ['id', 'parent_id'],
               objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['c1', 'p1']] as unknown[][],
             },
           ],
