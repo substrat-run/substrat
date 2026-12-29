@@ -284,7 +284,7 @@ describe('a copy marked as carried away is refused as a source', () => {
       const res = await w.promote(v2.id);
       expect(res.status, await res.clone().text()).toBe(200);
       const reason = `the ${end} cannot carry it. Nothing was changed, and its data is whole where it runs`;
-      expect(((await res.json()) as { installsNotMoved?: unknown }).installsNotMoved).toEqual([{ scopeId: stuck.s, reason }]);
+      expect(((await res.json()) as { installsNotMoved?: unknown }).installsNotMoved).toEqual([{ scopeId: stuck.s, intact: true, reason }]);
       const rows = await host.admin.listOpsFailures(staff, { tenantId: w.t, operation: 'promote.serve' });
       expect(rows.map((r) => [r.stage, r.scopeId, r.message])).toEqual([['adopt-skipped', stuck.s, `scope ${stuck.s} was not moved: ${reason}`]]);
       const left = await host.admin.getScopeRecord(staff, w.t, stuck.s);
