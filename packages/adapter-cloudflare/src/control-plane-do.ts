@@ -1475,6 +1475,13 @@ export interface DirectoryInventory {
   tenantsByStatus: Record<string, number>;
 }
 
+/**
+ * The admin row of a receipt that was not kept because the scope owes a switch re-assert (#2045). It names no
+ * version, as the scope's own row does, so no reader takes it for a receipt, and says which was withheld.
+ */
+const withheldReceiptEntry = (audit: AdminEntryInput | undefined, versionId: string | null): AdminEntryInput | undefined =>
+  audit && { ...audit, after: { versionId: null, withheldVersionId: versionId, withheldFor: 'switch-owed' } };
+
 /** The shape the coordinator hands `recordAdmin`; before/after are arbitrary JSON. */
 export interface AdminEntryInput {
   id: string;
@@ -9487,15 +9494,19 @@ export class ControlPlaneDO extends DurableObject {
     if (cut !== null) {
       // K-68 step 3e: the owed mark is read here, in the same exclusive step as the object's write.
       return this.armingReconcile(this.scopeStep(cut, () => {
-        const kept = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
+        const withheld = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId);
+        const kept = withheld ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
           kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
           entitlements: entitlements ?? null,
-          audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
+          audit: (withheld ? withheldReceiptEntry(audit, versionId) : audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined), scopeId, { receipt });
     }
-    if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
+    if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) {
+      audit = withheldReceiptEntry(audit, versionId);
+      versionId = null;
+    }
     this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements), audit);
     return this.armingReconcile(undefined, scopeId, { receipt });
   }

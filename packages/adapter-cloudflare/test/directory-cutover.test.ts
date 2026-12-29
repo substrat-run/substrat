@@ -2588,8 +2588,12 @@ describe('directory cut-over, switch records and owed work (K-68 step 3e)', () =
     expect(await receiptOf()).toBeNull();
 
     // While the mark stands no receipt is kept, and no tenant-level grant of the module is written.
-    await directory.markScopeProvisioned(a, 'v2', undefined, undefined, { ...entry(t, 'markScopeProvisioned') } as never);
+    const withheld = entry(t, 'markScopeProvisioned');
+    await directory.markScopeProvisioned(a, 'v2', undefined, undefined, { ...withheld } as never);
     expect(await receiptOf()).toBeNull();
+    // Its admin row says so, and names no version as kept.
+    const said = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT after FROM _substrat_admin_log WHERE id = ?`, withheld.id).one()['after']);
+    expect(JSON.parse(String(said))).toEqual({ versionId: null, withheldVersionId: 'v2', withheldFor: 'switch-owed' });
     expect(await directory.writeTenantSystemGrant(t, 'mod-x', 'perm:tickets:read', null)).toEqual([a]);
 
     // An older call is refused whole; a newer one that held nothing is put back, with its mark.
