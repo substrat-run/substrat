@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { prepareWooCommerceCandidate } from '../src/index.js';
+import type { FetchLike } from '@substrat-run/kernel';
+import { prepareWooCommerceCandidate, probeWooCommerceSecret } from '../src/index.js';
 import { WooCommerceMock } from '../src/mock.js';
 
 /**
@@ -44,5 +45,24 @@ describe('woocommerce — a key is pinned to its store', () => {
     const mock = new WooCommerceMock({ consumerSecret: 'cs_right' });
     await expect(prepare(mock, undefined, { ...mock.secret, consumerSecret: 'cs_wrong' })).rejects.toMatchObject({ status: 422 });
     await expect(prepare(mock, undefined, { ...mock.secret, storeUrl: 'https://gone.example.com' })).rejects.toMatchObject({ status: 503 });
+  });
+});
+
+describe('woocommerce — a store that quotes the key it was sent', () => {
+  const secret = { storeUrl: 'https://shop.example.com', consumerKey: 'made-up-consumer-key', consumerSecret: 'made-up-consumer-secret' };
+  const basic = btoa(`${secret.consumerKey}:${secret.consumerSecret}`);
+  const said = `no user for ${secret.consumerKey} / ${secret.consumerSecret} (Basic ${basic}), nor for ck_partly0001`;
+
+  it.each([401, 500])('has it masked in every word repeated of a %s', async (status) => {
+    const body = JSON.stringify({ code: `bad_${secret.consumerSecret}`, message: said });
+    // The unauthenticated index answers, so the probe reaches the call that carries the key.
+    const fetch = (async (url: string) =>
+      String(url).endsWith('/wp-json/wc/v3') ? Response.json({ namespace: 'wc/v3' }) : new Response(body, { status })) as unknown as FetchLike;
+    const refusal = await prepareWooCommerceCandidate({ fetch })(secret, undefined).then(() => '', (e: Error) => e.message);
+    const probed = (await probeWooCommerceSecret(secret, { fetch })).error;
+    for (const words of [refusal, probed]) {
+      expect(words).toMatch(/no user for •••• \/ •••• \(Basic ••••\), nor for ck_••••/);
+      expect(words).not.toMatch(/made-up|partly/);
+    }
   });
 });

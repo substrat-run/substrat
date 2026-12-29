@@ -17,9 +17,15 @@
  */
 export class ShopDomainError extends Error {
   constructor(message: string) {
-    super(message);
+    // It may quote what was typed, a secret pasted in the wrong field included.
+    super(maskKeyShapes(message));
     this.name = 'ShopDomainError';
   }
+}
+
+/** `text` with whatever has the shape of a Shopify secret or token (`shpss_…`, `shpat_…`) masked, fit to repeat. */
+export function maskKeyShapes(text: string): string {
+  return text.replace(/\b(shp[a-z]{2})_[A-Za-z0-9]{4,}/g, '$1_••••');
 }
 
 const HANDLE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
