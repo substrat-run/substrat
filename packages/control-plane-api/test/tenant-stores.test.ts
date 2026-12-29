@@ -111,6 +111,13 @@ describe('control-plane API — per-tenant stores (#301)', () => {
       body: JSON.stringify({ versionId }),
     });
 
+  /** A scope's row, written before it is provisioned, as every caller of the install route does. */
+  const recorded = async (t: string, vertical: string) => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenantId.parse(t), scopeId: s, vertical } as never);
+    return s;
+  };
+
   it('mints the declared store at provision, hands the handle over, and attaches the binding', async () => {
     // A pushed vertical whose manifest declares one per-tenant store, served in place.
     const t = tenantId.parse(ulid());
@@ -122,7 +129,7 @@ describe('control-plane API — per-tenant stores (#301)', () => {
     const res = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
+      body: JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
     });
     expect(res.status).toBe(201);
 
@@ -142,7 +149,7 @@ describe('control-plane API — per-tenant stores (#301)', () => {
     const again = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner: '01JZ00000000000000000000OW', slug: 'second', name: 'Second' }),
+      body: JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner: '01JZ00000000000000000000OW', slug: 'second', name: 'Second' }),
     });
     expect(again.status).toBe(201);
     expect(await host.admin.listTenantStores(staff, { tenantId: t, vertical: slug })).toHaveLength(1);
@@ -173,7 +180,7 @@ describe('control-plane API — per-tenant stores (#301)', () => {
     const res = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
+      body: JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
     });
     expect(res.status).toBe(201);
     expect(await host.admin.listTenantStores(staff, { tenantId: t })).toHaveLength(0);
@@ -194,7 +201,7 @@ describe('control-plane API — per-tenant stores (#301)', () => {
     const res = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
+      body: JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
     });
     expect(res.status).toBe(201);
 
@@ -236,20 +243,13 @@ describe('control-plane API — per-tenant stores (#301)', () => {
     const t = tenantId.parse(ulid());
     const s = scopeId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'late-co', name: 'Late Co' });
-    // Installed while the vertical declared NO per-tenant stores.
+    // The vertical first ships declaring NO per-tenant stores.
     const v1 = await (await push('late-co', manifest({ tenantStores: [] }))).json();
     const slug: string = v1.verticalSlug;
     expect((await promote(slug, v1.id)).status).toBe(200);
-    const install = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
-      method: 'POST',
-      headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: t, scopeId: s, owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
-    });
-    expect(install.status).toBe(201);
 
-    // The version that first declares the stores is promoted while this install is still
-    // invisible to the directory (K-31 is two-phase: the vertical first, the row after) —
-    // so the fleet sweep cannot mint for it.
+    // The version that first declares the stores is promoted before this scope's row is
+    // written, so the fleet sweep cannot mint for it.
     const v2 = await (
       await push(
         'late-co',
@@ -324,14 +324,13 @@ describe('control-plane API — per-tenant stores (#301)', () => {
     const slug: string = v1.verticalSlug;
     expect((await promote(slug, v1.id)).status).toBe(200);
     for (const t of [a, b]) {
-      const s = scopeId.parse(ulid());
+      const s = await recorded(t, slug);
       const res = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
         method: 'POST',
         headers: { ...auth, 'content-type': 'application/json' },
         body: JSON.stringify({ tenantId: t, scopeId: s, owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
       });
       expect(res.status).toBe(201);
-      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug } as never);
       await host.admin.activateScope(staff, t, s);
     }
     expect(await host.admin.listBlobStores(staff, { vertical: slug })).toHaveLength(0);
@@ -400,14 +399,13 @@ describe('control-plane API — per-tenant stores (#301)', () => {
         body: JSON.stringify({ versionId, ...(earlierMajor !== undefined ? { earlierMajor } : {}) }),
       });
     const install = async (slug: string, t: string) => {
-      const s = scopeId.parse(ulid());
+      const s = await recorded(t, slug);
       const res = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
         method: 'POST',
         headers: { ...auth, 'content-type': 'application/json' },
         body: JSON.stringify({ tenantId: t, scopeId: s, owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
       });
       expect(res.status, await res.clone().text()).toBe(201);
-      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug } as never);
       await host.admin.activateScope(staff, tenantId.parse(t), s);
       return s;
     };
@@ -583,7 +581,7 @@ describe('control-plane API — per-tenant stores (#301)', () => {
     const res = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
+      body: JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner: '01JZ00000000000000000000OW', slug: 'main', name: 'Main' }),
     });
     // 503 — a deployment fact, not a fault in this payload — carrying the message that
     // names what to configure. Before #828 this was `500 {"error":"internal error"}`.
