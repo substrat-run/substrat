@@ -374,12 +374,23 @@ connection id is held to a per-minute limit, and an id the directory did not kno
 revoked, is answered from memory for ten minutes (`WebhookAdmission`, per isolate), so a refused id costs
 no body read. A connection that takes webhooks, with what its serving version declares, is held for a
 minute; any other refusal is asked again at the next call, so a version that starts to declare a webhook
-is seen at once. A version that stops declaring one is seen within the minute: until then a signed call is
+is seen at once (but for the bound on asking, below). A version that stops declaring one is seen within the minute: until then a signed call is
 answered 200, its run lands nothing and files a row for staff. A version that names another `secretField`
 is seen within it too, and until then a call signed with that field's secret is refused. The sweep is the floor for both. The
 credential is never held: it is opened for every call. A call that does not verify thus writes nothing to
 the directory but the recorded reads of one lookup a minute. A refusal's log line begins with the connection id the call named,
 and no line carries the provider's or the app's words.
+
+A source is the address a call comes from, an IPv6 one counted by its /64. It has two limits a minute. A call takes one of 120 places when it arrives and
+gives it back once its signature verifies; one that is refused, throws or hangs up first keeps it until the minute is over.
+What verified counts toward the source's own 1,200, a repeat included. That number is chosen, not
+measured. A provider may send for many customers from one address, so with the 120 used up a call is still
+judged where its connection verified one in the last ten minutes, and what is refused of those counts toward 120 for that
+address and connection. A connection's own limit, 600 a minute from any source, counts the calls that verified; refused
+calls are held per address. The directory is asked about one id at most 600 times a minute; with those
+used up, a version that starts to declare a webhook is seen once that minute is over, and until then the answer is 429. The counts and the
+connections remembered are bounded in number: with no room left a verified call keeps its place and no further call is let past.
+Over a limit the answer is 429, and one over its source's limits writes no log line.
 
 The comparison is Web Crypto's `verify`, in constant time. A delivery is remembered by what is signed,
 never by an unsigned header; one already remembered is answered and runs nothing. The memory is one row
