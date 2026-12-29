@@ -69,8 +69,8 @@ snapshot. It uses the time the build **started** to order snapshots, so a slow
 build cannot overwrite a newer one. If 45 minutes pass from that start time
 without a replacement, the router stops serving those routes.
 
-A release that needs something the region does not run yet is not sent there. The region goes on
-serving the release that scope already runs. A scope that has never run there is left out of the
+A release that needs something the region does not run yet is not sent there. Each scope there goes on
+being served the release it already runs. A scope that has never run there is left out of the
 directory until the region can run its release.
 
 An app running in a region starts with only what the region binds for it. The region does not offer
@@ -268,22 +268,22 @@ pass only checks that nothing was left:
 - **The pass** keeps the rest. A deployment can hand over more, one kind of work at a time, among them
   the provision reconcile and each connection's sweep.
 
-**Who ships a scope's events to Tier 2.** The pass does, as listed above, for every scope the
-platform has not given to the delivery broker. The platform decides that per tenant or app. The lake
-is then one more subscriber of the app's broker: the scope hands each event to the broker, and the
-broker asks the platform to ship it. The ship runs through the scope's drain object and seals
-payloads as the drain does. For an app the platform lists, the broker ships from the app's own script
-instead: the platform still seals the payloads, and the keys never leave it.
+**Who ships a scope's events to Tier 2.** The pass does, as listed above, unless the
+delivery broker serves the scope and the platform has also given it that scope's lake, which it
+decides per tenant or app. The lake is then one more subscriber of the app's broker: the scope hands
+each event to the broker, and the broker asks the platform to ship it. The ship runs through the
+scope's drain object and seals payloads as the drain does. For an app the platform lists, the broker
+ships from the app's own script instead: the platform still seals the payloads, and the keys never
+leave it.
 
 The pass ships nothing itself for such a scope. It hands the scope to its drain object, which leaves
 events younger than ten minutes to the broker and ships older ones as a backstop. For an app the
-platform names, and a script new enough to do its part, the pass visits such a scope only during one
-hour of the day. Outside it the scope asks its drain object itself once an event is ten minutes old, and
-its own alarm prunes what was shipped more than 90 days ago. A scope that missed its hour is visited on
-the passes after it, for the rest of that day.
+platform names, and a script new enough to do its part, the pass visits such a scope for its events
+only during one hour of the day. Outside it the scope asks its drain object itself once an event is
+ten minutes old, and its own alarm prunes what was shipped more than 90 days ago.
 
-The platform can also retire the drain, per tenant or app, for a scope whose version is recorded as
-handing all its work to the broker. Then only the broker ships the scope's events and runs its
+The platform can also retire the drain for such a scope, per tenant or app, once its version is
+recorded as handing all its work to the broker. Then only the broker ships the scope's events and runs its
 intents. The pass still runs the intents of a scope that is filling up toward the cap.
 
 All of this covers production. A named environment that has connections of its own needs a second
