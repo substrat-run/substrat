@@ -38,6 +38,12 @@ registerScopeSweepHost((env) => new CloudflareScopeHost({ scope: env.SCOPE }));
 /** The app's own class: the store, and the test's way to its SQL. */
 export class IdentityDO extends Store {
   async run(query, params) { return [...this.ctx.storage.sql.exec(query, ...params)]; }
+  /** Carry calls started in one turn, and then a write: each call has read the rows before any of them writes. */
+  async atOnce(calls, query) {
+    const under = calls.map(([op, input]) => this.substratIdentityCarry(op, input));
+    if (query) this.ctx.storage.sql.exec(query);
+    return Promise.all(under);
+  }
 }
 export default withInvocationLog({
   async fetch(request, env) {
@@ -272,6 +278,21 @@ describe('one scope’s identity rows, from one script to another', () => {
     expect((await read(b, OTHER))['marks']['arrived']).toBeNull();
     // A person who has seen them says which rows go.
     expect((await b.call('replace', carried(source['rows'], 'M2', { kind: 'digest', digest: held['digest'] }))).status).toBe(200);
+  });
+
+  it('rows that change while a call runs are not replaced and not removed', async () => {
+    const [a, b] = [script('a10'), script('b10')];
+    await filled(a);
+    const { rows, digest: d } = await read(a);
+    // Two moves at once, both told that the scope holds nothing here: one of them writes.
+    const said = await b.store('atOnce', ['M1', 'M2'].map((moveId) => ['replace', { ...carried(rows, moveId), ended: [] }]));
+    expect(said).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: false, reason: 'changed' })]);
+    expect((await read(b))['marks']['arrived']).toEqual({ moveId: 'M1', digest: d });
+    // The rows a clear was told to remove, and one written since.
+    const cleared = await b.store('atOnce', [['clear', { scopeId: SCOPE, expect: { kind: 'digest', digest: d } }]],
+      "INSERT INTO scope_config (scope_id, key, value) VALUES ('" + SCOPE + "', 'LATE', '1')");
+    expect(cleared).toEqual([expect.objectContaining({ ok: false, reason: 'changed' })]);
+    expect((await read(b))['rows']['scope_config']).toHaveLength(2);
   });
 
   it('a scope that arrived and is leaving again keeps both marks, so a move that failed takes nothing away', async () => {
