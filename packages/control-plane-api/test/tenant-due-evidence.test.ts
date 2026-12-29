@@ -14,6 +14,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type TenantDueEvidenceQuery,
   type TenantDueEvidenceReading,
+  type DirectoryArmedWorkReading,
   type TenantDueObjectReading,
 } from '../src/index.js';
 
@@ -39,13 +40,21 @@ describe('GET /tenant-due/evidence (K-69 safety net)', () => {
   let dir: string;
   let host: SqliteScopeHost;
   const objectsAsked: (readonly string[])[] = [];
-  const appWith = (wired: boolean, objects = false) => createControlPlaneApi({
+  const appWith = (wired: boolean, objects = false, directory = false) => createControlPlaneApi({
     host,
     authenticate: UNSAFE_devPlatformActorAuth(),
     authenticateTenantService: tenantTokenAuth(SECRET, platformActorId.parse('01JZ00000000000000000000SV')),
     authenticateBuilder: (req: Request) =>
       req.headers.get(BUILDER_HEADER) === T ? { actor: platformActorId.parse(ulid()), tenantId: T, tenantSlug: 'due-co' } : null,
     ...(wired ? { tenantDueEvidence: async (q: TenantDueEvidenceQuery) => (asked.push(q), reading(q)) } : {}),
+    ...(directory
+      ? {
+          directoryArmedWork: async (): Promise<DirectoryArmedWorkReading> => ({
+            read: 'read', alarmAt: null, readAt: 5,
+            kinds: { cutover: { waiting: false, count: 'not counted', dueAt: 'no due time kept', pastDue: 'no due time kept' } },
+          }),
+        }
+      : {}),
     ...(objects
       ? {
           tenantDueObjects: async (ids: readonly string[]): Promise<TenantDueObjectReading[]> => (
@@ -120,5 +129,14 @@ describe('GET /tenant-due/evidence (K-69 safety net)', () => {
     expect((await appWith(true).request(`/tenant-due/evidence?tenant=${a}`, { headers: asStaff })).status).toBe(501);
     expect((await app.request(`/tenant-due/evidence?tenant=${a}`, { headers: { [BUILDER_HEADER]: T } })).status).toBe(403);
     expect(objectsAsked).toHaveLength(1);
+  });
+
+  it('adds the directory object\'s alarm and waiting work on `directory=1`, 501 where it cannot, and staff only', async () => {
+    const app = appWith(true, true, true);
+    const body = (await (await app.request('/tenant-due/evidence?directory=1', { headers: asStaff })).json()) as { directory: DirectoryArmedWorkReading };
+    expect(body.directory).toMatchObject({ read: 'read', alarmAt: null, kinds: { cutover: { dueAt: 'no due time kept' } } });
+    expect(await (await app.request('/tenant-due/evidence', { headers: asStaff })).json()).not.toHaveProperty('directory');
+    expect((await appWith(true).request('/tenant-due/evidence?directory=1', { headers: asStaff })).status).toBe(501);
+    expect((await app.request('/tenant-due/evidence?directory=1', { headers: { [BUILDER_HEADER]: T } })).status).toBe(403);
   });
 });

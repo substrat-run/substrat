@@ -370,6 +370,8 @@ export {
   type TenantDueEvidenceQuery,
   type TenantDueEvidenceReader,
   type TenantDueEvidenceReading,
+  type DirectoryArmedWorkReader,
+  type DirectoryArmedWorkReading,
   type TenantDueObjectReading,
   type TenantDueObjectsReader,
 } from './tenant-due-evidence.js';

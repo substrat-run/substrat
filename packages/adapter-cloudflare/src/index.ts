@@ -196,7 +196,7 @@ export {
   type RoutesLiveAsk,
   type RoutesLiveHandle,
 } from './routes-live.js';
-export type { DirectoryInventory } from './control-plane-do.js';
+export type { DirectoryArmedWork, DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {
   DirectoryRegistryDO,

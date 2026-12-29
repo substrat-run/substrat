@@ -706,7 +706,7 @@ import {
 } from './store-move-ends.js';
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
-import { tenantDueEvidenceRange, tenantDueObjectsOf, type TenantDueEvidenceReader, type TenantDueObjectsReader } from './tenant-due-evidence.js';
+import { tenantDueEvidenceRange, tenantDueObjectsOf, type DirectoryArmedWorkReader, type TenantDueEvidenceReader, type TenantDueObjectsReader } from './tenant-due-evidence.js';
 import {
   brokerHandOffRefusal,
   deployedDoClasses,
@@ -985,6 +985,11 @@ export interface ControlPlaneApiOptions {
    * only. Unset: a request naming a tenant answers 501.
    */
   tenantDueObjects?: TenantDueObjectsReader;
+  /**
+   * What `GET /tenant-due/evidence?directory=1` adds: the directory object's stored alarm and the work it arms for.
+   * Unset: a request asking for it answers 501.
+   */
+  directoryArmedWork?: DirectoryArmedWorkReader;
   host: ScopeHost;
   /**
    * How edge health reaches the two ends of a cross-vertical edge (#1705 PR 3): the phase's own
@@ -18451,12 +18456,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const range = tenantDueEvidenceRange({ since: c.req.query('since'), until: c.req.query('until') }, Date.now());
     if ('refused' in range) return refuse(c, 'validation_failed', range.refused);
     // `tenant` (repeated or comma-separated) adds what those tenants' due-work objects hold now: a plain read.
+    // How to read it. (1) A well-formed id of a tenant that does not exist answers like a tenant with nothing due
+    // (`read`, no rows, no alarm): check the id first. (2) A lost alarm is rows > 0 and no alarm, or an alarm well
+    // before `readAt`, seen on two reads some minutes apart; one null can be the first moment of a run. Rows past
+    // their time under a FUTURE alarm are normal: a run in progress or a back-off.
     const named = tenantDueObjectsOf(c.req.queries('tenant') ?? [], (id) => tenantIdSchema.parse(id));
     if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
-    if (named.length === 0) return c.json(await read(range));
+    const wantsDirectory = c.req.query('directory') === '1';
+    if (named.length === 0 && !wantsDirectory) return c.json(await read(range));
     const objects = options.tenantDueObjects;
-    if (!objects) return refuseStatus(c, 501, 'this control plane cannot read a tenant due-work object');
-    return c.json({ ...(await read(range)), objects: await objects(named) });
+    if (named.length > 0 && !objects) return refuseStatus(c, 501, 'this control plane cannot read a tenant due-work object');
+    const directory = options.directoryArmedWork;
+    if (wantsDirectory && !directory) return refuseStatus(c, 501, 'this control plane cannot read its directory object\'s alarm');
+    return c.json({
+      ...(await read(range)),
+      ...(named.length > 0 ? { objects: await objects!(named) } : {}),
+      ...(wantsDirectory ? { directory: await directory!() } : {}),
+    });
   });
 
   app.get('/verticals/:slug/channels', async (c) => {

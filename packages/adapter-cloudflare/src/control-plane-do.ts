@@ -2419,6 +2419,18 @@ export const BACKFILL_OPERATION = 'directory.version-migrations-backfill';
  */
 export const BACKFILL_FAILURES_KEY = 'versionMigrationsBackfillFailures';
 
+/**
+ * What `ControlPlaneDO.armedWork()` reads for staff: the stored alarm and, per kind of work the alarm arms for, whether
+ * work waits, how many, its due time where the directory keeps one, and whether that time is past. For
+ * `version-migrations-backfill` the count is the failed runs in a row, when there are any.
+ */
+export interface DirectoryArmedWork {
+  /** The alarm stored (ms since the epoch), null when none; it may lie in the past. */
+  alarmAt: number | null;
+  readAt: number;
+  kinds: Record<string, { waiting: boolean; count: number | 'not counted'; dueAt: number | 'no due time kept'; pastDue: boolean | 'no due time kept' }>;
+}
+
 /** Where the admin-record catch-ups' stamp is kept (`ControlPlaneDO.catchUpStampAfter`). */
 export const CATCH_UP_STAMP_KEY = 'adminRecordCatchUpStamp';
 /** How many admin rows a start may catch up after the stamp before it moves the stamp. */
@@ -9406,6 +9418,37 @@ export class ControlPlaneDO extends DurableObject {
     const key = { scopeId, scriptRef, moveId };
     if (this.copiesCutOver(tenantId)) return this.copyFirst<null>(tenantId, { kind: 'touch', key }).then(() => undefined);
     touchScopeCopyIn(this.copyStore(), tenantId, key);
+  }
+
+  /**
+   * A plain read for staff: the alarm this directory has stored, and what it is waiting to run for. It sets, moves and
+   * deletes no alarm, runs no pass and writes nothing. The directory keeps a due time for a kind only where one is
+   * stored; every other kind says `no due time kept`, which is not zero, and a count a kind does not keep says `not counted`.
+   */
+  async armedWork(): Promise<DirectoryArmedWork> {
+    const readAt = Date.now();
+    const noTime = 'no due time kept' as const;
+    const kind = (waiting: boolean, count: number | 'not counted', dueAt: number | typeof noTime = noTime): DirectoryArmedWork['kinds'][string] => ({
+      waiting,
+      count,
+      dueAt,
+      pastDue: dueAt === noTime ? noTime : dueAt < readAt,
+    });
+    const outbox = this.routePublisher
+      ? Number((this.sql.exec('SELECT COUNT(DISTINCT key) AS n FROM route_read_model_outbox').one() as { n: number }).n)
+      : 0;
+    const failures = (await this.ctx.storage.get<number>(BACKFILL_FAILURES_KEY)) ?? 0;
+    return {
+      alarmAt: await this.ctx.storage.getAlarm(),
+      readAt,
+      kinds: {
+        'route-read-model': kind(outbox > 0 || this.routeRetryAfter > 0, this.routePublisher ? outbox : 'not counted', this.routeRetryAfter > 0 ? this.routeRetryAfter : noTime),
+        'mirror-backfill': kind(this.directoryMirror?.backfillWanted() ?? false, 'not counted'),
+        cutover: kind(this.directoryCutover?.wanted() ?? false, 'not counted'),
+        'cutover-registry-want': kind(this.directoryCutover?.readsWants() ?? false, 'not counted'),
+        'version-migrations-backfill': kind(versionsAwaitSplit(this.kernelSql) || versionsAwaitDigest(this.kernelSql) || failures > 0, failures > 0 ? failures : 'not counted'),
+      },
+    };
   }
 
   nextScopeCopyDue(tenantId: string, now: string, scopeId?: string): string | null | Promise<string | null> {

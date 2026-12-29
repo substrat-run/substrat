@@ -107,3 +107,21 @@ export function tenantDueObjectsOf(raw: readonly string[], parse: (id: string) =
     return { refused: '`tenant` is not a tenant id' };
   }
 }
+
+/**
+ * What the directory object (the one that holds the registry and arms its own alarm) has stored and waits to run for,
+ * for the same staff read: counts and times only. A kind whose due time the directory does not keep says
+ * `no due time kept`, never zero; `unread` where the object could not be read.
+ */
+export type DirectoryArmedWorkReading =
+  | {
+      read: 'read';
+      /** The stored alarm, null when none; it may lie in the past. */
+      alarmAt: number | null;
+      readAt: number;
+      kinds: Record<string, { waiting: boolean; count: number | 'not counted'; dueAt: number | 'no due time kept'; pastDue: boolean | 'no due time kept' }>;
+    }
+  | { read: 'unread'; reason: string };
+
+/** Reads the directory object as it stands. A plain read: no alarm is set, moved or deleted and no pass runs. */
+export type DirectoryArmedWorkReader = () => Promise<DirectoryArmedWorkReading>;

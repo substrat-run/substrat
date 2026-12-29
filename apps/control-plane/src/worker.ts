@@ -211,6 +211,7 @@ import {
   type TenantDueCheck,
   type TenantDueItem,
   type TenantDueKind,
+  type DirectoryArmedWork,
   type TenantDueWorkDo,
   defineTenantDueIndexDO,
   readTenantDueIndexRows,
@@ -5741,6 +5742,16 @@ function tenantDueEvidenceOf(ns: DurableObjectNamespace, q: TenantDueEvidenceQue
   return (ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo).evidence(q);
 }
 
+/** What the directory object's alarm is stored for and waits on, for `GET /tenant-due/evidence?directory=1`: a plain read, `unread` when it fails. */
+async function directoryArmedWorkOf(env: Env) {
+  try {
+    const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as { armedWork(): Promise<DirectoryArmedWork> };
+    return { read: 'read' as const, ...(await stub.armedWork()) };
+  } catch (err) {
+    return { read: 'unread' as const, reason: err instanceof Error ? err.message.slice(0, 200) : 'the object did not answer' };
+  }
+}
+
 /** What each named tenant's due-work object holds, for `GET /tenant-due/evidence?tenant=`: `state()` is a plain read, and one that fails is `unread`. */
 function tenantDueObjectsOf(ns: DurableObjectNamespace, ids: readonly string[]) {
   return Promise.all(
@@ -8136,6 +8147,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     // K-69's safety net (#3540): the evidence the index keeps, readable wherever it is bound, switch
     // on or off, so what a watch period recorded can still be read after the switch is turned off.
     ...(env.TENANT_DUE_INDEX ? { tenantDueEvidence: (q: TenantDueEvidenceQuery) => tenantDueEvidenceOf(env.TENANT_DUE_INDEX!, q) } : {}),
+    directoryArmedWork: () => directoryArmedWorkOf(env),
     ...(env.TENANT_DUE_WORK ? { tenantDueObjects: (ids: readonly string[]) => tenantDueObjectsOf(env.TENANT_DUE_WORK!, ids) } : {}),
     // #2365: code reviews are metered to the tenant and zero-rated through the runner's phase 2.
     reviewUsage: { scope: REVIEW_SENTINEL_SCOPE, zeroRated: REVIEWS_ZERO_RATED },
