@@ -13,7 +13,7 @@ import {
 import { credentialBoundFetch, settleConnectionUse, type CredentialBoundFetchOptions, type FetchLike } from '@substrat-run/kernel';
 import { runIcsCall, icsCallOptionsOf } from './call.js';
 import { icsCredentialHosts } from './credential-hosts.js';
-import { withoutAddress } from './feed-url.js';
+import { icsFeedUrl, withoutAddress } from './feed-url.js';
 import { ICS_PROVIDER, ICS_SEEN_BUCKETS } from './index.js';
 
 /**
@@ -100,7 +100,34 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
   const req = parsed.data;
   if (req.provider !== ICS_PROVIDER) return { status: 400, body: { error: withoutAddress(`this connector serves ${ICS_PROVIDER}, not ${req.provider}`, address) } };
   const uses: ConnectionUseOutcomeWire[] = [];
-  const outbound = scriptCredentialFetch(fetch, req.role === 'probe-candidate' ? { id: null, secret: req.secret } : { id: 'connection' in req ? req.connection.id : null, secret: 'connection' in req ? req.connection.secret : {} }, (body as { credentialBinding?: CredentialBoundFetchOptions['bindings'] } | null)?.credentialBinding, address);
+  // A calendar that moved to another host: the host the request was sent on to, once the egress or the credential's
+  // binding refused it. Host only, never the address or a path; the platform judges it and calls again with it admitted.
+  let feedHost: string | undefined;
+  try {
+    feedHost = address === undefined ? undefined : icsFeedUrl(address).host;
+  } catch {
+    feedHost = undefined;
+  }
+  let hop: string | undefined;
+  let last: string | undefined;
+  const hopOf = (url: string | undefined): string | undefined => {
+    if (url === undefined || feedHost === undefined) return undefined;
+    try {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+      return parsed.protocol === 'https:' && /^[a-z0-9.-]{1,253}$/.test(host) && host !== feedHost ? host : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const traced: FetchLike = (input, init) => {
+    last = input;
+    return fetch(input, init);
+  };
+  const outbound = scriptCredentialFetch(traced, req.role === 'probe-candidate' ? { id: null, secret: req.secret } : { id: 'connection' in req ? req.connection.id : null, secret: 'connection' in req ? req.connection.secret : {} }, (body as { credentialBinding?: CredentialBoundFetchOptions['bindings'] } | null)?.credentialBinding, address, (refused) => {
+    const host = refused.toLowerCase().replace(/\.+$/, '');
+    if (hop === undefined && feedHost !== undefined && host !== feedHost && /^[a-z0-9.-]{1,253}$/.test(host)) hop = host;
+  });
   // Every request the provider is sent is a use, whether it was answered, refused by the binding or failed.
   const recording: FetchLike = async (input, init) => {
     const started = Date.now();
@@ -111,13 +138,25 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
     };
     try {
       const response = await outbound(input, init);
+      // The egress stopped a hop to another host: that is where the calendar moved, not a use of the connection.
+      const moved = response.status === 403 && response.headers?.get('x-substrat-egress') === 'refused' ? hopOf(last) : undefined;
+      if (moved !== undefined) {
+        if (hop === undefined) hop = moved;
+        return response;
+      }
       record({ response });
       return response;
     } catch (error) {
-      record({ error });
+      // The credential's binding refused a hop that carried the address: likewise where it moved.
+      if (hop === undefined) record({ error });
       throw error;
     }
   };
+  // What a call that stopped at a moved calendar answers: no verdict, no use, nothing but the host.
+  const movedAnswer = (): IcsScriptAnswer => ({
+    status: 200,
+    body: { ok: false, refused: false, error: 'the calendar sent the request on to another host, which is not reached from here; the address itself is not refused', status: 403, hop: { host: hop }, uses: [] } as never,
+  });
   try {
     if (req.role === 'sweep') {
       // Read structurally: the field is newer than this package's contracts floor, which holds the door's shape.
@@ -140,9 +179,11 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
         },
         state: kept.state,
       });
+      if (hop !== undefined) return movedAnswer();
       return { status: 200, body: answer.ok ? { ...answer, state: kept.writes(), uses } : { ...answer, uses } };
     }
     const answer = await runIcsCall(body, { fetch: recording });
+    if (hop !== undefined) return movedAnswer();
     return { status: 200, body: { ...answer, uses } };
   } catch (e) {
     return { status: 400, body: { error: withoutAddress(e instanceof Error ? e.message : String(e), address).slice(0, ERROR_MAX) } };
@@ -163,6 +204,7 @@ function scriptCredentialFetch(
   of: { id: string | null; secret: Readonly<Record<string, string>> },
   carried: CredentialBoundFetchOptions['bindings'] | undefined,
   address: string | undefined,
+  onRefusedHost?: (host: string) => void,
 ): FetchLike {
   let bindings: CredentialBoundFetchOptions['bindings'];
   try {
@@ -180,7 +222,10 @@ function scriptCredentialFetch(
     bindings,
     enforce: true,
     onViolation: (v) =>
-      console.warn(JSON.stringify({ connector: 'credential-binding', provider: v.provider, connectionId: of.id, field: v.field, host: v.host, method: v.method, hop: v.hop, outcome: 'refused', admits: v.binding.hosts })),
+      {
+        console.warn(JSON.stringify({ connector: 'credential-binding', provider: v.provider, connectionId: of.id, field: v.field, host: v.host, method: v.method, hop: v.hop, outcome: 'refused', admits: v.binding.hosts }));
+        if (v.refused) onRefusedHost?.(v.host);
+      },
   });
 }
 

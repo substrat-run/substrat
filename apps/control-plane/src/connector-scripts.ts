@@ -305,6 +305,8 @@ export interface ConnectorScriptSweepPlacement {
 
 /** Calls one placed sweep makes in a pass, where the connector names no other bound. */
 export const CONNECTOR_SWEEP_MAX_CHUNKS = 10;
+/** The hosts one call, or one pass of a sweep, may be sent on to beyond the one its credential names. */
+export const CONNECTOR_HOPS_MAX = 3;
 
 /** A connector the control plane calls over the contract, in process or as its script. */
 export interface ConnectorScriptSpec {
@@ -330,6 +332,14 @@ export interface ConnectorScriptSpec {
    * the others name theirs from the configuration and ignore it.
    */
   hosts(request?: ConnectorScriptCallRequest): string[];
+  /**
+   * A calendar that moved (RFC §5.1's follow-on, D-81): a script that is sent on to a host its egress does not admit
+   * answers that host and nothing else. This is the platform's judgement of it: `true` admits the host for the NEXT
+   * call of the same pass, in the call's egress and in the credential's binding together, at most
+   * {@link CONNECTOR_HOPS_MAX} hosts, and a host already admitted never again. Absent, a connector's hop answer is
+   * only a failure, as before.
+   */
+  readonly hops?: { admits(host: string): boolean };
   /**
    * D-81 (#3640): holds an in-process call's egress to the credential the call carries. A call to
    * the connector's script carries the credential out of this process, and is held by the script's
@@ -393,6 +403,8 @@ const failure = (error: string, refused = false): ConnectionProbe => ({
 interface Answered {
   probe: ConnectionProbe;
   uses: ConnectionUseOutcomeWire[];
+  /** The host the script says the request was sent on to, as it said it: not yet judged. */
+  hop?: string;
 }
 
 /** The tenant's live connection of this provider — the row the in-process probe opens — and its credential as strings. */
@@ -408,15 +420,60 @@ async function openFor(host: ScopeHost, connection: Connection, provider: string
 }
 type Opened = Extract<Awaited<ReturnType<typeof openFor>>, { ok: true }>;
 
+/** The hosts a call's egress admits: the connector's own for the request, and the hosts this pass was sent on to. */
+function hostsWith(spec: Pick<ConnectorScriptSpec, 'hosts'>, request: ConnectorScriptCallRequest, hopped: readonly string[]): string[] {
+  return [...new Set([...spec.hosts(request), ...hopped])];
+}
+
+/** The credential's binding with the hosts this pass was sent on to admitted beside its own: the egress and the binding move together. */
+function bindingsWith(bindings: CredentialBindings, hopped: readonly string[]): CredentialBindings {
+  if (hopped.length === 0) return bindings;
+  return Object.fromEntries(Object.entries(bindings).map(([key, binding]) => [key, { ...binding, hosts: [...new Set([...binding.hosts, ...hopped])] }])) as CredentialBindings;
+}
+
+/**
+ * The host to admit for the next call, if the connector's judgement of the one a failed call named says yes: none
+ * when it named none, the connector has no such judgement, the host is already admitted or the pass has been sent on
+ * {@link CONNECTOR_HOPS_MAX} times. The script is trusted with nothing here: it said a host, nothing more.
+ */
+function hopToAdmit(spec: Pick<ConnectorScriptSpec, 'hops' | 'hosts'>, request: ConnectorScriptCallRequest, hopped: readonly string[], said: string | undefined): string | undefined {
+  if (said === undefined || !spec.hops || hopped.length >= CONNECTOR_HOPS_MAX) return undefined;
+  if (hostsWith(spec, request, hopped).includes(said)) return undefined;
+  return spec.hops.admits(said) ? said : undefined;
+}
+
+/**
+ * A probe's call, again with the host a moved calendar was sent on to admitted, for as long as the connector's own
+ * judgement admits one (at most {@link CONNECTOR_HOPS_MAX}): `make` builds the request for the hosts admitted so far,
+ * each call starts from the pasted address, and the uses of every call come back together. A hop answer carries none.
+ */
+async function callScriptFollowing(
+  env: ConnectorScriptEnv,
+  spec: ConnectorScriptSpec,
+  tenantId: string | null,
+  first: ConnectorScriptCallRequest,
+  make: (hopped: readonly string[]) => ConnectorScriptCallRequest,
+): Promise<Answered> {
+  const hopped: string[] = [];
+  const uses: ConnectionUseOutcomeWire[] = [];
+  for (let request = first; ; request = make(hopped)) {
+    const answered = await callScript(env, spec, tenantId, request, hopped);
+    uses.push(...answered.uses);
+    const next = hopToAdmit(spec, first, hopped, answered.hop);
+    if (next === undefined) return { probe: answered.probe, uses };
+    hopped.push(next);
+  }
+}
+
 /** One call into the script. Records nothing. */
-async function callScript(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, tenantId: string | null, request: ConnectorScriptCallRequest): Promise<Answered> {
+async function callScript(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, tenantId: string | null, request: ConnectorScriptCallRequest, hopped: readonly string[] = []): Promise<Answered> {
   const done = (probe: ConnectionProbe, uses: ConnectionUseOutcomeWire[] = []): Answered => ({ probe, uses });
   const calls = env.CONNECTOR_CALLS;
   // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
   if (!calls?.callScript) return done(failure(`${spec.provider} runs as a script here, and this control plane has no route to it (CONNECTOR_CALLS.callScript)`));
   let answer: ConnectorCallTransportResult;
   try {
-    answer = await calls.callScript({ script: connectorScriptName(spec.provider), tenantId, hosts: spec.hosts(request) }, request);
+    answer = await calls.callScript({ script: connectorScriptName(spec.provider), tenantId, hosts: hostsWith(spec, request, hopped) }, request);
   } catch (e) {
     return done(failure(`the ${spec.provider} connector script did not answer: ${message(e)}`));
   }
@@ -428,7 +485,7 @@ async function callScript(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, te
   const parsed = connectorCallResponse.safeParse(answer.body);
   if (!parsed.success) return done(failure(`the ${spec.provider} connector script answered something that is not a connector-call response`));
   const response = parsed.data;
-  if (!response.ok) return done(failure(response.error, response.refused), response.uses);
+  if (!response.ok) return { ...done(failure(response.error, response.refused), response.uses), ...(response.hop === undefined ? {} : { hop: response.hop.host }) };
   // Phase 1 carries no connector state, so a script that writes some is not one this plane runs.
   if (response.state.length > 0) return done(failure(`the ${spec.provider} connector script wrote connector state, which a probe never does`), response.uses);
   const probe = connectionProbe.safeParse(clippedForDisplay(response.result));
@@ -595,7 +652,7 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
   const local = inProcessProbes(spec);
   const bindingsOf = spec.bindings;
   if (!bindingsOf) return local;
-  const scripted = scriptProbes(env, spec, (request) => ({ ...request, credentialBinding: bindingsOf(secretOf(request)) }));
+  const scripted = scriptProbes(env, spec, (request, hopped) => ({ ...request, credentialBinding: bindingsWith(bindingsOf(secretOf(request)), hopped) }));
   const placed = async (role: ConnectorScriptRole) => (runsAsScript(env, spec, role) && (await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local);
   return {
     probe: async (host, connection) => (await placed('probe')).probe(host, connection),
@@ -614,20 +671,22 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
  */
 export function placedProbeServe<Io extends { recordUse?: (use: ConnectionUseOutcomeWire) => Promise<void> }>(
   env: ConnectorScriptEnv,
-  spec: Pick<ConnectorScriptSpec, 'provider' | 'script' | 'config' | 'hosts' | 'bindings'>,
+  spec: Pick<ConnectorScriptSpec, 'provider' | 'script' | 'config' | 'hosts' | 'bindings' | 'hops'>,
   local: (request: ConnectorScriptCallRequest, io: Io) => Promise<ConnectorCallResponse>,
 ): (request: ConnectorScriptCallRequest, io: Io) => Promise<ConnectorCallResponse> {
   return async (request, io) => {
     const bindingsOf = spec.bindings;
     if ((request.role !== 'probe' && request.role !== 'probe-candidate') || !bindingsOf || !runsAsScript(env, spec, request.role)) return local(request, io);
     if (!(await scriptEnforcesCarriedBinding(env, spec))) return local(request, io);
+    const make = (hopped: readonly string[]) => ({ ...request, config: spec.config(), credentialBinding: bindingsWith(bindingsOf(secretOf(request)), hopped) }) as ConnectorScriptCallRequest;
     let carried: ConnectorScriptCallRequest;
     try {
-      carried = { ...request, config: spec.config(), credentialBinding: bindingsOf(secretOf(request)) } as ConnectorScriptCallRequest;
+      carried = make([]);
     } catch (e) {
       return { ok: true, result: failure(`the probe could not run: ${message(e)}`), state: [], uses: [] };
     }
-    const { probe, uses } = await callScript(env, spec as ConnectorScriptSpec, request.role === 'probe' ? request.connection.tenantId : null, carried);
+    // A calendar that moved to a host the platform admits: the same probe again, from the pasted address, with that host admitted.
+    const { probe, uses } = await callScriptFollowing(env, spec as ConnectorScriptSpec, request.role === 'probe' ? request.connection.tenantId : null, carried, make);
     for (const use of uses) await io.recordUse?.(use);
     return { ok: true, result: probe, state: [], uses: [] };
   };
@@ -651,7 +710,7 @@ export function placedProbeServe<Io extends { recordUse?: (use: ConnectionUseOut
  */
 export function placedSweepServe<Io extends { state?: ConnectionContext['state']; connectionState?: FirstPartyConnectionState; recordUse?: (use: ConnectionUseOutcomeWire) => Promise<void> }>(
   env: ConnectorScriptEnv,
-  spec: Pick<ConnectorScriptSpec, 'provider' | 'script' | 'config' | 'hosts' | 'bindings'>,
+  spec: Pick<ConnectorScriptSpec, 'provider' | 'script' | 'config' | 'hosts' | 'bindings' | 'hops'>,
   local: (request: ConnectorScriptCallRequest, io: Io) => Promise<ConnectorCallResponse>,
 ): (request: ConnectorScriptCallRequest, io: Io) => Promise<ConnectorCallResponse> {
   return async (request, io) => {
@@ -669,6 +728,8 @@ export function placedSweepServe<Io extends { state?: ConnectionContext['state']
     const totals = { upserts: 0, removed: 0 };
     // One id for the pass, sent in every chunk: an event the app refused in this pass is not tried again in it.
     const passId = mintConnectorCallNonce();
+    // The hosts this pass was sent on to, kept for its chunks so they do not walk the chain again, gone with the pass.
+    const hopped: string[] = [];
     for (let chunk = 0; chunk < maxChunks; chunk++) {
       const carried: { key: string; value: unknown }[] = [];
       for (const key of placement.state.keys) {
@@ -685,12 +746,24 @@ export function placedSweepServe<Io extends { state?: ConnectionContext['state']
       }
       let response: ConnectorCallResponse;
       try {
-        response = await scriptReconcile(env, spec as ConnectorScriptSpec, {
-          state: connectionState,
-          request: { ...request, state: carried, config: { ...spec.config(), landingsPerPass: String(placement.chunk), passId, ...(placement.chunkBytes === undefined ? {} : { landingBytesPerPass: String(placement.chunkBytes) }) }, credentialBinding: bindingsOf(request.connection.secret) } as Extract<ConnectorScriptCallRequest, { role: 'sweep' }>,
-          landings: { operations: [request.binding.operation], uploads: 0 },
-          seconds: CONNECTOR_LANDING_DOOR_MAX_SECONDS,
-        });
+        for (;;) {
+          response = await scriptReconcile(
+            env,
+            spec as ConnectorScriptSpec,
+            {
+              state: connectionState,
+              request: { ...request, state: carried, config: { ...spec.config(), landingsPerPass: String(placement.chunk), passId, ...(placement.chunkBytes === undefined ? {} : { landingBytesPerPass: String(placement.chunkBytes) }) }, credentialBinding: bindingsWith(bindingsOf(request.connection.secret), hopped) } as Extract<ConnectorScriptCallRequest, { role: 'sweep' }>,
+              landings: { operations: [request.binding.operation], uploads: 0 },
+              seconds: CONNECTOR_LANDING_DOOR_MAX_SECONDS,
+            },
+            hopped,
+          );
+          const next = response.ok ? undefined : hopToAdmit(spec, request, hopped, response.hop?.host);
+          // A moved calendar: the same chunk again with that host admitted. It lands nothing, writes nothing, and is no chunk
+          // of the ten; its door was closed with the call, and the next call opens its own.
+          if (next === undefined) break;
+          hopped.push(next);
+        }
       } catch (e) {
         // Nothing of this call is kept: its writes were never answered. What earlier chunks landed stands.
         if (chunk === 0) throw e;
@@ -743,13 +816,14 @@ function sweptResult(landed: number, more: boolean, outcome: Record<string, unkn
  * before anything is sent, as {@link inProcessProbes} does for the same credential, so the verify route
  * answers it as the platform's fault rather than as a probe's verdict.
  */
-function scriptProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, carry: (request: ConnectorScriptCallRequest) => ConnectorScriptCallRequest): ConnectorProbes {
+function scriptProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, carry: (request: ConnectorScriptCallRequest, hopped: readonly string[]) => ConnectorScriptCallRequest): ConnectorProbes {
   return {
     probe: async (host, connection) => {
       const opened = await openFor(host, connection, spec.provider);
       if (!opened.ok) throw new Error(opened.refused);
       try {
-        const { probe, uses } = await callScript(env, spec, connection.tenantId, carry(probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open))));
+        const plain = probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open));
+        const { probe, uses } = await callScriptFollowing(env, spec, connection.tenantId, carry(plain, []), (hopped) => carry(plain, hopped));
         for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use, { tenantId: tenantIdSchema.parse(connection.tenantId) });
         return probe;
       } catch (e) {
@@ -757,13 +831,14 @@ function scriptProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, carry:
       }
     },
     probeCandidate: async (secret) => {
+      const plain = candidateRequest(spec, secret);
       let request: ConnectorScriptCallRequest;
       try {
-        request = carry(candidateRequest(spec, secret));
+        request = carry(plain, []);
       } catch (e) {
         return failure(`the probe could not run: ${message(e)}`);
       }
-      return (await callScript(env, spec, null, request)).probe;
+      return (await callScriptFollowing(env, spec, null, request, (hopped) => carry(plain, hopped))).probe;
     },
   };
 }
@@ -1483,6 +1558,7 @@ async function scriptReconcile(
   env: ConnectorScriptEnv,
   spec: Pick<ConnectorScriptSpec, 'provider' | 'hosts'>,
   call: { state: FirstPartyConnectionState; request: Extract<ConnectorScriptCallRequest, { role: 'reconcile' | 'sweep' }>; landings: ConnectorLandingAllowance; seconds: number },
+  hopped: readonly string[] = [],
 ): Promise<ConnectorCallResponse> {
   const calls = env.CONNECTOR_CALLS;
   if (!calls?.callScript) throw new Error(`${spec.provider} reconciles as a script here, and this control plane has no route to it (CONNECTOR_CALLS.callScript)`);
@@ -1500,7 +1576,7 @@ async function scriptReconcile(
     let answer: ConnectorCallTransportResult;
     try {
       answer = await calls.callScript(
-        { script: connectorScriptName(spec.provider), tenantId: call.request.connection.tenantId, hosts: spec.hosts(call.request), door: { id, seconds: call.seconds } },
+        { script: connectorScriptName(spec.provider), tenantId: call.request.connection.tenantId, hosts: hostsWith(spec, call.request, hopped), door: { id, seconds: call.seconds } },
         call.request,
       );
     } catch (e) {

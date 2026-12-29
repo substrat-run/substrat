@@ -1058,6 +1058,16 @@ export const connectorCallFailure = z
      * Read by that caller alone; every other caller of a failure ignores it, as it did before the field.
      */
     land: connectorCallLandings.optional(),
+    /**
+     * A calendar-style connector that was sent on to another host than the one it was admitted to: the host, and
+     * nothing else (no scheme, port, path or query), for the platform to judge and, if it admits it, call again with
+     * that host admitted in the call's egress and in the credential's binding. The script trusts nothing the
+     * platform says back and never receives a URL; this is a request, not a decision.
+     */
+    hop: z
+      .object({ host: z.string().min(1).max(253).regex(/^[a-z0-9.-]+$/) })
+      .strict()
+      .optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {

@@ -9,7 +9,7 @@ import {
   type MailSender,
   type ScopeHost,
 } from '@substrat-run/kernel';
-import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type ConnectionId, type CredentialBindings } from '@substrat-run/contracts';
+import { connectionId, credentialBinding, isPlatformHost, isVerticalConnectorProvider, parsePlatformBaseDomains, platformActorId, scopeId, tenantId, type Connection, type ConnectionId, type CredentialBindings } from '@substrat-run/contracts';
 import type { BillingCardDoors, ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
@@ -1138,6 +1138,19 @@ export const icsScriptSpec = (env: ConnectorEnv): ConnectorScriptSpec => ({
     } catch {
       return [];
     }
+  },
+  // A calendar that moved: the host its script says the request was sent on to is judged here, by the rules the pasted
+  // address is, and never one of the platform's own domains. Nothing is stored; it holds for the call or the pass.
+  hops: {
+    admits: (host) => {
+      try {
+        icsFeedUrl(`https://${host}/`);
+      } catch {
+        return false;
+      }
+      const own = [...parsePlatformBaseDomains((env as { PLATFORM_BASE_DOMAINS?: string }).PLATFORM_BASE_DOMAINS), ...parsePlatformBaseDomains((env as { SUBSTRAT_PLATFORM_DOMAINS?: string }).SUBSTRAT_PLATFORM_DOMAINS)];
+      return !isPlatformHost(host, own);
+    },
   },
   guard: guardFor(env, ICS_PROVIDER),
   bindings: bindingsFor(env, ICS_PROVIDER),

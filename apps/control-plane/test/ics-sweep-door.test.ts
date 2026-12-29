@@ -91,18 +91,26 @@ function world(chunk = 2) {
     feedHeaders: [] as Record<string, string>[],
     dropSync: false,
     noEtag: false,
+    /** A host the calendar has moved to: the address answers a redirect there, and the egress admits it only when the call names it. */
+    movedTo: null as string | null,
+    targets: [] as string[][],
     landed: [] as { uid: string; change: string }[],
     callsMade: 0,
     local: 0,
     doors: [] as string[],
     scopeState: scopeState(),
   };
-  const scriptFetch = (verified: (door: string) => unknown) => async (url: string, init?: { body?: string; headers?: Record<string, string> }) => {
+  const scriptFetch = (verified: (door: string) => unknown, hosts: string[] = []) => async (url: string, init?: { body?: string; headers?: Record<string, string> }) => {
     if (url === CONNECTOR_LANDING_INVOKE_URL) {
       const landing = JSON.parse(init!.body!);
       if (w.landed.length >= w.dieAt) throw new Error('the script died');
       const answer = await landThrough(w, verified(landing.door), landing);
       return Response.json(answer);
+    }
+    if (w.movedTo !== null) {
+      const host = new URL(url).hostname;
+      if (host === new URL(ADDRESS).hostname) return new Response(null, { status: 302, headers: { location: `https://${w.movedTo}/export/feed.ics` } });
+      if (!hosts.includes(host)) return new Response('', { status: 403, headers: { 'x-substrat-egress': 'refused' } });
     }
     const sent = init?.headers ?? {};
     w.feedHeaders.push(sent);
@@ -113,7 +121,8 @@ function world(chunk = 2) {
     w.callsMade += 1;
     const door = (target as { door: { id: string } }).door.id;
     w.doors.push(door);
-    const answer = await serveIcsCall(CONNECTOR_CALL_PATH, 'POST', { ...(raw as object), door: { id: door, envelope: 'envelope', signature: 'signature' } }, scriptFetch(() => verifiedFor(door)) as never);
+    w.targets.push((target as { hosts: string[] }).hosts);
+    const answer = await serveIcsCall(CONNECTOR_CALL_PATH, 'POST', { ...(raw as object), door: { id: door, envelope: 'envelope', signature: 'signature' } }, scriptFetch(() => verifiedFor(door), (target as { hosts: string[] }).hosts) as never);
     // A script that died never answers: what it landed before is landed, and nothing it would have written is.
     if (w.landed.length >= w.dieAt) throw new Error('the script died');
     return { status: answer.status, body: answer.body };
@@ -359,6 +368,26 @@ describe("the iCal sweep on the connector's script, landing through a door (§5.
     expect(w.landed.map((l) => l.uid)).toEqual(['g0', 'g1']);
     for (let pass = 0; pass < 3; pass++) await serve();
     expect(Math.max(...Object.values(w.tried))).toBe(3);
+  });
+
+  it('follows a calendar that moved: the chunk again with the host admitted, no chunk spent, and the next chunks do not ask again', async () => {
+    const { w, serve } = world(2);
+    w.movedTo = 'cal.moved.example';
+    const answer = outcomeOf(await serve());
+    expect(answer).toMatchObject({ landed: 3, more: false, outcome: { ok: true, caughtUp: true } });
+    // One call stopped at the move, then the two chunks of the calendar; only the first of them had to be told.
+    expect(w.targets.map((hosts) => hosts.includes('cal.moved.example'))).toEqual([false, true, true]);
+    expect(new Set(w.doors).size).toBe(3);
+    expect(w.landed.map((l) => l.uid)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('stops a moved calendar at a host the platform will not admit, with the ordinary failure and nothing landed', async () => {
+    const { w, serve } = world(2);
+    w.movedTo = 'intranet.local';
+    const answer = await serve();
+    expect(answer).toMatchObject({ ok: false, refused: false });
+    expect(w.callsMade).toBe(1);
+    expect(w.landed).toEqual([]);
   });
 
   it('judges the carried state by its bytes: a state the contract would refuse stays in process, though it is fewer characters', async () => {
