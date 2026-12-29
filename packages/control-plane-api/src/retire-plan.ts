@@ -7,15 +7,15 @@ import { unreapedChildrenOf } from './child-scopes.js';
  * #4696: what a person confirms before a scope is retired, and what the server compares with it.
  *
  * The plan is the scope's family as the reap sees it (its unreaped children and itself), each
- * member's lifecycle state, and every name bound to any of them. `plan` is a digest of exactly
+ * member's lifecycle state and revision, and every name bound to any of them. `plan` is a digest of exactly
  * that, so a client sends back the one string it was shown and the server reads the family again.
  * A different digest means something changed after the confirmation: a member came or went, a
- * status or archive moved, a name was bound or released. The action is then refused before it
+ * status or archive moved (also if it moved back), a name was bound or released. The action is then refused before it
  * touches anything, and the person confirms the new plan.
  *
- * The state is what the record carries: status, when it was archived and from what, and whether it
- * is a fork. A scope that leaves a status and comes back to it without an archive (a suspend and
- * an unsuspend) reads the same; nothing on the record counts those.
+ * The state is what the record carries (status, when it was archived and from what, whether it is a
+ * fork) and `revision`, a string the host changes at every status change (#5537): a suspend and an
+ * unsuspend leave the record as it was, and change the revision.
  */
 export interface RetirePlan {
   plan: string;
@@ -29,15 +29,19 @@ export interface RetirePlanMember {
   archivedAt: string | null;
   archivedFromStatus: Scope['status'] | null;
   forkedFrom: ScopeId | null;
+  /** `HostAdmin.scopeLifecycleRevisions`, compared for equality only. */
+  revision: string;
 }
 
 /** The plan of `scope`'s retirement as the directory holds it now. */
 export async function retirePlanOf(
-  admin: Pick<HostAdmin, 'listScopes' | 'listHostnames'>,
+  admin: Pick<HostAdmin, 'listScopes' | 'listHostnames' | 'scopeLifecycleRevisions'>,
   actor: PlatformActorId,
   scope: Scope,
 ): Promise<RetirePlan> {
   const members = [...(await unreapedChildrenOf(admin, actor, scope.tenantId, scope.id)), scope];
+  // Read after the members: a change between the two reads leaves a plan that no later one equals.
+  const revisions = await admin.scopeLifecycleRevisions(actor, scope.tenantId, members.map((m) => m.id));
   const family = members
     .map((m) => ({
       scopeId: m.id,
@@ -45,6 +49,7 @@ export async function retirePlanOf(
       archivedAt: m.archivedAt,
       archivedFromStatus: m.archivedFromStatus ?? null,
       forkedFrom: m.forkedFrom,
+      revision: revisions[m.id] ?? '',
     }))
     .sort((a, b) => (a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0));
   const hostnames: RetirePlan['hostnames'] = [];
@@ -63,7 +68,7 @@ export async function retirePlanOf(
 /** The digest of a plan's contents, each member's fields in one order so a plan sent back digests as it was answered. */
 async function digestOf(family: readonly RetirePlanMember[], hostnames: RetirePlan['hostnames']): Promise<string> {
   const canonical = {
-    family: family.map((m) => ({ scopeId: m.scopeId, status: m.status, archivedAt: m.archivedAt, archivedFromStatus: m.archivedFromStatus, forkedFrom: m.forkedFrom })),
+    family: family.map((m) => ({ scopeId: m.scopeId, status: m.status, archivedAt: m.archivedAt, archivedFromStatus: m.archivedFromStatus, forkedFrom: m.forkedFrom, revision: m.revision })),
     hostnames: hostnames.map((h) => ({ scopeId: h.scopeId, hostname: h.hostname })),
   };
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(canonical))));
@@ -86,6 +91,7 @@ export const retirePlanBody = z
           archivedAt: z.string().nullable(),
           archivedFromStatus: z.string().nullable(),
           forkedFrom: z.string().nullable(),
+          revision: z.string(),
         }),
       )
       .min(1),
@@ -123,6 +129,9 @@ export function planDifferences(confirmed: RetirePlan, current: RetirePlan): { c
     } else if (before.archivedAt !== m.archivedAt || before.archivedFromStatus !== m.archivedFromStatus || before.forkedFrom !== m.forkedFrom) {
       grew = true;
       changes.push(`${m.scopeId} is still ${m.status}, but its record changed (archived at ${m.archivedAt ?? 'never'}, was ${before.archivedAt ?? 'never'})`);
+    } else if (before.revision !== m.revision) {
+      grew = true;
+      changes.push(`${m.scopeId} is ${m.status} again, after its status changed`);
     }
   }
   for (const m of confirmed.family) if (!now.has(m.scopeId)) changes.push(`${m.scopeId} is gone (reaped)`);
@@ -148,7 +157,7 @@ export const PLAN_CHANGED =
  * moved in words and the current plan. `admitShrunk` (the reap) lets a plan that only shrank hold.
  */
 export async function judgePlan(
-  admin: Pick<HostAdmin, 'getScopeRecord' | 'listScopes' | 'listHostnames'>,
+  admin: Pick<HostAdmin, 'getScopeRecord' | 'listScopes' | 'listHostnames' | 'scopeLifecycleRevisions'>,
   actor: PlatformActorId,
   tenantId: TenantId,
   scopeId: ScopeId,

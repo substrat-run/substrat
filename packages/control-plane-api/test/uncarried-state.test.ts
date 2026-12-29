@@ -138,7 +138,7 @@ describe('a scope whose version holds state a move does not carry stays where it
     const moved = await installed(own.slug, plain.id);
 
     const res = await promote(own.slug, next.id);
-    expect([res.status, res.body.installsNotMoved]).toEqual([200, [{ scopeId: left, reason: expect.stringContaining(why) }]]);
+    expect([res.status, res.body.installsNotMoved]).toEqual([200, [{ scopeId: left, reason: expect.stringContaining(why), intact: true }]]);
     const serving = (await host.admin.verticalServing(staff, own.slug))!;
     expect(serving.versionId).toBe(next.id);
     expect(await where(left)).toEqual(stayed(own.id));
@@ -149,7 +149,7 @@ describe('a scope whose version holds state a move does not carry stays where it
     const later = await installed(own.slug, plain.id);
     const all = await post(`/verticals/${encodeURIComponent(own.slug)}/adopt-serving`);
     expect([all.status, all.body]).toEqual([409, expect.objectContaining({
-      adopted: [later], alreadyAdopted: [moved], installsNotMoved: [{ scopeId: left, reason: expect.stringContaining(why) }],
+      adopted: [later], alreadyAdopted: [moved], installsNotMoved: [{ scopeId: left, reason: expect.stringContaining(why), intact: true }],
     })]);
     expect(await where(left)).toEqual(stayed(own.id));
   });

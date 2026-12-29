@@ -39,7 +39,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'storeScriptQuiet', 'noteStoreScriptQuiet', 'clearStoreScriptQuiet', 'recordStoreScriptDeleted',
   'beginStoreDriverRollout', 'finishStoreDriverRollout', 'storeDriverRebuild', 'claimStoreDriverRebuild',
   'advanceStoreDriverRebuild', 'provisionScope', 'setMigrationState', 'listScopes', 'appInstallsMark', 'listFleetScopes', 'scopeTypesHeldBy',
-  'provisionedVersionsOf', 'getScopeRecord', 'reply', 'validateScopeAccess', 'scopeAccessRefusal',
+  'provisionedVersionsOf', 'getScopeRecord', 'scopeLifecycleRevisions', 'reply', 'validateScopeAccess', 'scopeAccessRefusal',
   'transitionScope', 'transitionScopeOrRefusal', 'archiveScopeFamilyOrRefusal', 'childScopeIds', 'defineRole',
   'defineRoleOrRefusal', 'listRoles', 'getRole', 'writeTenantTuple', 'assignTenantRole',
   'writeOrgTenantTuple', 'writeTenantSystemGrant', 'readHostname', 'resolveVerticalInstance',

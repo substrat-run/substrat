@@ -4,6 +4,9 @@
  * The app OFFERS `@substrat/studio.builder@1` (D-94): `studio/may-build` answers whether a login that signed in at
  * this app's issuer may build for a scope it holds. The answer is a row in `builders`, written by an admin; no row, no
  * building. Nothing here is a production rule: this is a test fixture.
+ *
+ * It also offers `@fixture/shelf@1`, one read of a fixed list. A plugin built for a scope must use a contract the
+ * scope's app offers, and the studio leaves out the one the platform itself calls, so without this nothing could be built.
  */
 import { appContractsOf, defineEntities, defineOperations, emitModel, STUDIO_BUILDER_CONTRACT, STUDIO_BUILDER_MEMBER, studioBuilderInput, studioBuilderOutput, z } from '@substrat-run/contracts';
 
@@ -16,7 +19,7 @@ export const builderEntities = defineEntities({
   },
 });
 
-export const BUILDER_PERMISSIONS = ['builders:manage', 'builders:read', 'studio:answer'] as const;
+export const BUILDER_PERMISSIONS = ['builders:manage', 'builders:read', 'shelf:read', 'studio:answer'] as const;
 
 const login = z.object({ issuer: z.string().min(1), sub: z.string().min(1) });
 
@@ -62,6 +65,16 @@ export const builderOperations = defineOperations(builderEntities, BUILDER_PERMI
     http: { method: 'GET', path: '/builders' },
   },
 
+  /** What a plugin reads (`@fixture/shelf@1`): a fixed list, so it needs no table and holds nothing of anybody's. */
+  'shelf/list': {
+    summary: 'The things on this place’s shelf: a fixed list, the same everywhere',
+    permission: 'shelf:read',
+    query: true,
+    input: z.object({}),
+    output: z.object({ things: z.array(z.object({ id: z.string(), name: z.string(), count: z.number().int() })) }),
+    http: { method: 'GET', path: '/shelf' },
+  },
+
   // The offered member. Asked by the platform alone, as this module's system principal: no `http`, no person holds the key.
   'studio/may-build': {
     summary: 'Whether a login may build in the studio for a scope this app holds (@substrat/studio.builder@1)',
@@ -71,9 +84,15 @@ export const builderOperations = defineOperations(builderEntities, BUILDER_PERMI
   },
 });
 
-/** The contract this app offers: its one member, served by `studio/may-build`. */
+/** The contract a plugin built for a scope of this app uses. */
+export const SHELF_CONTRACT = '@fixture/shelf@1';
+
+/** What this app offers: the platform's question, and the shelf, one member each. */
 export const builderContracts = appContractsOf(builderOperations, {
-  offers: { [STUDIO_BUILDER_CONTRACT]: { operations: { [STUDIO_BUILDER_MEMBER]: 'studio/may-build' } } },
+  offers: {
+    [STUDIO_BUILDER_CONTRACT]: { operations: { [STUDIO_BUILDER_MEMBER]: 'studio/may-build' } },
+    [SHELF_CONTRACT]: { operations: { list: 'shelf/list' } },
+  },
 });
 
 /** The emitted model `substrat surface` re-emits model.json from (D-76). */

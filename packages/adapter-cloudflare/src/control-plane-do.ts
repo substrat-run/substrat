@@ -510,6 +510,7 @@ import {
 } from './directory-tenant-hostnames.js';
 import {
   bumpLifecycleRevisionIn,
+  scopeLifecycleRevisionsIn,
   forgetLifecycleDeliveriesIn,
   forgetScopeLifecycleIn,
   LIFECYCLE_DELIVERY_TABLES,
@@ -6455,6 +6456,17 @@ export class ControlPlaneDO extends DurableObject {
     return readScopeRecordIn(this.sql, tenantId, scopeId);
   }
 
+  /** #5537: the status changes counted for these scopes, from wherever the tenant's counts are written. */
+  scopeLifecycleRevisions(tenantId: string, scopeIds: string[]): Record<string, string> | Promise<Record<string, string>> {
+    if (this.lifecycleCutOver(tenantId)) {
+      // The object's epoch is its own, and a restore of this directory does not move it: this one's goes in front.
+      const epoch = this.lifecycleEpoch();
+      return this.scopeRead<Record<string, string>>(tenantId, { kind: 'revisions', scopeIds }).then((held) =>
+        Object.fromEntries(Object.entries(held).map(([scopeId, revision]) => [scopeId, `${epoch}:${revision}`])));
+    }
+    return scopeLifecycleRevisionsIn(this.sql, tenantId, scopeIds);
+  }
+
   /**
    * A directory write, its refusal answered as DATA (#113): the typed throws in these methods
    * would reach the coordinator flattened, so it calls them through here and rethrows the
@@ -9436,10 +9448,10 @@ export class ControlPlaneDO extends DurableObject {
 
   async settleScopeScriptCopy(
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
-    loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null,
+    loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null, ifPending?: boolean,
   ): Promise<boolean> {
     const key = { scopeId, scriptRef, moveId };
-    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null, ...(state === 'stranded' ? { strandedClass: strandedClass ?? null } : {}) };
+    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null, ...(ifPending ? { ifPending } : {}), ...(state === 'stranded' ? { strandedClass: strandedClass ?? null } : {}) };
     const written = this.copiesCutOver(tenantId)
       ? await this.copyFirst<boolean>(tenantId, { kind: 'settle', key, to })
       : this.ctx.storage.transactionSync(() => settleScopeCopyIn(this.copyStore(), tenantId, key, to));

@@ -15,7 +15,8 @@ import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type 
  * Routing (per request; the coordinator is stateless):
  *   - `/api/auth/*` → the OIDC relying party (login/callback/logout) + `/session`
  *   - `/api/*`      → the control-plane router, behind `sessionPlatformAuth` — a
- *                     request with no rostered staff session is refused
+ *                     request with no rostered staff session is refused, and a method and path no
+ *                     route owns is a 404 problem document
  *   - everything else → the console SPA (assets binding, SPA fallback)
  *
  * The module-less `ScopeDO` is bound only because `CloudflareScopeHost.provisionScope`
@@ -11219,6 +11220,11 @@ export default {
     // the reach its edge-health read uses (#1705 PR 3), not one each.
     const apiHost = hostFor(env);
     app.route('/api', createControlPlaneApi(controlPlaneApiOptionsFor(env, apiHost)));
+
+    // Last under /api: a method and path no route above owns is a 404 problem document. Without
+    // this it reaches the assets below, whose SPA fallback answers 200 with the console's page
+    // (Hono never calls a mounted app's `notFound`).
+    app.all('/api/*', (c) => refuse('not_found', `no such route: ${c.req.method} ${c.req.path}`));
 
     // The console SPA for everything else; the assets binding does the SPA fallback.
     if (env.ASSETS) {

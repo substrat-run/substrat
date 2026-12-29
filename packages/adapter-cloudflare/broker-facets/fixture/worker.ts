@@ -61,6 +61,8 @@ const supervisorOptions = {
   prearmMs: FIXTURE_PREARM_MS,
   forward: ['probe', 'misuse', 'advance', 'misuseCarried', 'relayProbe'],
 };
+/** For the move's suite, which opens the facet itself. A function: an entry module exports no constant. */
+export const fixtureSupervisorOptions = () => supervisorOptions;
 const Supervisor = defineDeliveryBrokerSupervisorDO(supervisorOptions);
 const RelaySupervisor = defineDeliveryBrokerSupervisorDO({ ...supervisorOptions, relayHost: { modules: [] } });
 
