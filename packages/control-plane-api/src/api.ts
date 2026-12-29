@@ -9413,33 +9413,51 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (opts.abandonData) {
       // Data is left behind only for a scope that never came up. One in use would be provisioned on the
       // target with no owner of record there (`established-install.ts`), so it would stand moved and
-      // unfinishable: refused here, before anything is written.
-      if (scope.status !== 'provisioning') {
+      // unfinishable: refused here, before anything is written, and again under the mark below.
+      const refuseInUse = (status: Scope['status'] | undefined) => {
+        if (status === 'provisioning') return;
         throw new ControlPlaneError(
           409,
           `scope ${scopeId} is in use, so it cannot be moved to '${target}' without its data: the install could not ` +
             'be finished in that app. Rebind it with its data (export and restore), or ask platform staff. Nothing was moved',
         );
-      }
+      };
+      refuseInUse(scope.status);
       // Directory-only crossing: no bytes move, so the frontier gate has nothing to
       // protect — the target provisions its own schema from scratch. The source script's
       // copy is the only copy of the scope's data, and its deployment predates the export a
       // fenced wipe needs, so it is kept (`retained`), never swept, and reap and erasure still
       // reach it. The scope serves nothing until `/verticals/:slug/instances` re-provisions it.
+      // A move all the same: named in the ledger, marked from the last look to its one bind, so an install under way
+      // finishes first and is seen. Where the scope runs on no other script, the destination alone names the move.
       const sourceRef = await routeOf(c, scope);
-      const moveId = sourceRef && sourceRef !== serving.ref ? ulid() : null;
-      if (moveId && sourceRef) {
-        await c.var.admin.recordScopeScriptCopy(actor, tenantId, scopeId, sourceRef, moveId, { role: 'source' });
-      }
+      const moveId = ulid();
+      const ends = [
+        ...(sourceRef && sourceRef !== serving.ref ? [{ ref: sourceRef, role: 'source' as const }] : []),
+        { ref: serving.ref, role: 'destination' as const },
+      ];
+      let marked: MoveMark | null | undefined;
       try {
+        for (const { ref, role } of ends) await c.var.admin.recordScopeScriptCopy(actor, tenantId, scopeId, ref, moveId, { role });
+        marked = (await markMove({ admin: c.var.admin, actor }, tenantId, scopeId, moveMarkWaitMs)).mark;
+        if (marked === null) throw deliveredTo(scopeId);
+        await refuseWhileTakenBack(c, tenantId, scopeId);
         const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, tenantId, scopeId);
-        await c.var.admin.setScopeServingRef(actor, tenantId, scopeId, serving.ref, {
-          ...move, expectedErasureEpoch: erasureEpoch, ...(moveId ? { confirmMove: { moveId, source: 'retained' } } : {}),
+        refuseInUse((await c.var.admin.getScopeRecord(actor, tenantId, scopeId))?.status);
+        await c.var.admin.bindScopeVersion(actor, tenantId, scopeId, serving.versionId, {
+          ...move, servingRef: serving.ref, expectedErasureEpoch: erasureEpoch,
+          expectedVersionId: scope.verticalVersionId ?? null,
+          expectedServing: { vertical: target, ref: serving.ref, versionId: serving.versionId },
+          confirmMove: { moveId, source: 'retained', ...(marked ? { mark: marked.mark } : {}) },
         }).catch(relayHostRefusal);
-      } finally {
-        if (moveId) await c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, sourceRef!, moveId, 'retained');
+      } catch (error) {
+        // First, as in every move: a bind still under way lands on no mark. Then only what is still pending: nothing was
+        // ever written to the destination.
+        await marked?.release();
+        await Promise.allSettled(ends.map(({ ref, role }) =>
+          c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, ref, moveId, role === 'source' ? 'retained' : 'done')));
+        throw error;
       }
-      await c.var.admin.bindScopeVersion(actor, tenantId, scopeId, serving.versionId, move).catch(relayHostRefusal);
       return { servingRef: serving.ref, versionId: serving.versionId, dataAbandoned: true };
     }
     // The frontier gate. Digest equality proves the target's migration set is exactly

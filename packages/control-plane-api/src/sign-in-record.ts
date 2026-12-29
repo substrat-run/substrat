@@ -279,9 +279,10 @@ export function followBinding<C>(
  * it was bound to something else as the mark was given, this is refused with a 409 and nothing is sent.
  *
  * A provision carries what the directory does not hold (its owner), so on an app in use it gets only the time left
- * under its mark, as a settings delivery does. A first one has as long as it needs: nothing moves an app that is not
- * in use yet. A reconcile is not cut short either, and frees the scope however it ends: all it carries is the
- * directory's, and a move reconciles the scope once more in the copy it then runs in (`reconcileMovedScope`).
+ * under its mark, as a settings delivery does. A first one has as long as it needs, also past its mark: a move is held
+ * back by it until the mark ends, and no longer. A reconcile is not cut short either, and frees the scope however it
+ * ends: all it carries is the directory's, and a move reconciles the scope once more in the copy it then runs in
+ * (`reconcileMovedScope`).
  */
 export async function seatInstance<T>(
   deps: MarkDeps,

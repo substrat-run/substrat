@@ -595,6 +595,107 @@ describe('a move whose source changes after its copy was read', () => {
       expect([await record(sid), await routed(sid), of(sid, '')]).toEqual([before, from, []]);
     });
 
+    /** An install that has not come up yet, and its rebind without its data. `sameScript`: the script it runs on is the one served. */
+    const comingUp = async (opts: { sameScript?: boolean } = {}) => {
+      const { slug, v1, v2 } = await pushed();
+      if (opts.sameScript) await serve(slug, await refOf(slug, v1), v2);
+      const target = opts.sameScript ? { slug } : await legacy();
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      await host.admin.setScopeServingRef(staff, t, sid, null);
+      await host.admin.bindScopeVersion(staff, t, sid, v1);
+      const to = (await host.admin.verticalServing(staff, target.slug))!;
+      return {
+        slug, sid, to, target: target.slug,
+        leave: () => post(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { vertical: target.slug, abandonData: true }) as Promise<Response>,
+        copies: async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).map((c) => `${c.role} ${c.state}`).sort(),
+      };
+    };
+
+    it('an install under way is not left behind by a rebind without its data, and is whole', async () => {
+      const { slug, sid, leave, copies } = await comingUp();
+      const from = await routed(sid);
+      const before = await record(sid);
+      let finish = () => {};
+      const script = deployment(from);
+      const keep = app;
+      app = createControlPlaneApi({ ...options, moveMarkWaitMs: 40, verticals: { [slug]: {
+        ...script,
+        provisionInstance: async (body: Parameters<VerticalClient['provisionInstance']>[0]) => {
+          await new Promise<void>((resolve) => { finish = resolve; });
+          return script.provisionInstance(body);
+        },
+      } as unknown as VerticalClient } });
+      try {
+        const installed = post(`/verticals/${encodeURIComponent(slug)}/instances`, { tenantId: t, scopeId: sid, owner: 'owner', slug: 'desk', name: 'Desk' }) as Promise<Response>;
+        await vi.waitFor(() => expect(of(sid, 'settings:')).toHaveLength(1));
+        const res = await leave();
+        expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/for as long as a move waits/)]);
+        expect([await record(sid), await copies()]).toEqual([before, ['destination done', 'source retained']]);
+        finish();
+        expect((await installed).status).toBe(201);
+        expect([await routed(sid), storeOf(from, sid).ids, of(sid, '')]).toEqual([from, ['owner'], []]);
+      } finally {
+        finish();
+        app = keep;
+      }
+    });
+
+    it('an install that came up while a rebind without its data waited is in use, and stays', async () => {
+      const { sid, leave } = await comingUp();
+      const before = await record(sid);
+      const give = host.admin.markScopeMove!;
+      host.admin.markScopeMove = async (...args) => { await host.admin.activateScope(staff, t, sid); return give(...args); };
+      const res = await leave().finally(() => { host.admin.markScopeMove = give; });
+      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/is in use.*Nothing was moved/)]);
+      expect([await record(sid), of(sid, '')]).toEqual([before, []]);
+    });
+
+    it.each([
+      ['a person was erased', 412, async (sid: ScopeId) => void await host.admin.bumpScopeErasureEpoch(staff, t, sid)],
+      ['the app was promoted', 412, async (_sid: ScopeId, slug: string, other: string) => serve(slug, (await host.admin.verticalServing(staff, slug))!.ref, other)],
+    ] as const)('a rebind without its data binds nothing when %s since it looked', async (_what, status, meanwhile) => {
+      const { sid, slug, leave } = await comingUp({ sameScript: true });
+      const before = await record(sid);
+      atBind = async (land) => { await meanwhile(sid, slug, before.versionId!); return land(); };
+      expect((await leave()).status).toBe(status);
+      expect([await record(sid), of(sid, '')]).toEqual([before, []]);
+    });
+
+    it('a rebind without its data binds nothing when the auth server was taken back while it waited', async () => {
+      const { sid, leave } = await comingUp();
+      const before = await record(sid);
+      const at = { id: 'p1', takenAt: new Date().toISOString() };
+      const give = host.admin.markScopeMove!;
+      host.admin.markScopeMove = async (...args) => {
+        await host.admin.recordIssuerRewind(staff, { change: 'rewind', phase: 'intent', tenantId: t, scopeId: sid, operationId: ulid(), point: at, undo: at, note: '' });
+        return give(...args);
+      };
+      const res = await leave().finally(() => { host.admin.markScopeMove = give; });
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('this auth server was asked to go back')]);
+      expect([await record(sid), of(sid, '')]).toEqual([before, []]);
+    });
+
+    it.each([[false, ['destination done', 'source retained']], [true, ['destination done']]] as const)(
+      'a rebind without its data is one write, under its mark (served from its own script already: %s)', async (sameScript, ends) => {
+        const { sid, to, target, leave, copies } = await comingUp({ sameScript });
+        const before = await record(sid);
+        let asked = 0;
+        // Given up on after its answer was lost: nothing of it is there, neither the route nor the version.
+        atBind = async () => { asked++; throw new Error('the directory did not answer'); };
+        expect((await leave()).status).toBe(500);
+        expect([await record(sid), await copies(), of(sid, '')]).toEqual([before, ends, []]);
+        // The mark ran out before the bind.
+        atBind = async (land) => { asked++; marks.clear(); return land(); };
+        expect((await leave()).status).toBe(412);
+        expect(await record(sid)).toEqual(before);
+        atBind = async (land) => { asked++; return land(); };
+        const res = await leave();
+        expect(res.status, await res.clone().text()).toBe(200);
+        expect([asked, await record(sid)]).toEqual([3, { vertical: target, servingRef: to.ref, versionId: to.versionId }]);
+        expect([new Set(await copies()), of(sid, '')]).toEqual([new Set(ends), []]);
+      });
+
     it('a promote names the install whose mark ran out before its bind as one that took too long, and goes on', async () => {
       const { slug, v1, v2 } = await pushed();
       const sid = await scopeOn(slug, v1);
