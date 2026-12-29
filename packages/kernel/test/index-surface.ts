@@ -125,6 +125,8 @@ export const INDEX_VALUE_EXPORTS = [
   'CONNECTOR_DISPATCH_REQUESTED_BY',
   // #4141: the text of the row a connection gets when no scope it lands in is active.
   'CONNECTOR_SWEEP_SCOPES_INACTIVE',
+  // One read of each connection's run of failed sweeps, for both adapters: the statement, its row, its bound.
+  'CONNECTOR_SWEEP_STREAK_MAX',
   'CONNECT_LINKS_DDL',
   'CONTAINER_OBJECT_CLASS',
   // D-85 (#3752): the container pass's door, its local runner and the box's registry, which both adapters reach.
@@ -819,6 +821,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertSessionUsable',
   'assertSpineTablesBuilt',
   'assertSupportGrantWindow',
+  'assertSweepStreakBound',
   // RFC wire-signing §7: a capability-record read's filter, judged before the read (and before the RPC).
   // D-90: an operation declared to wait names a process of its own module.
   'assertWaitsNameProcesses',
@@ -975,6 +978,9 @@ export const INDEX_VALUE_EXPORTS = [
   'connectionUsableBy',
   'connectionsLiveIndexHasOwner',
   'connectorCallRecord',
+  'connectorSweepAttemptsStatement',
+  'connectorSweepStreakOf',
+  'connectorSweepStreaksStatement',
   'connectorUploadBody',
   // #3105: the entitlement refusal and its server-side line.
   'consoleEntitlementDenialSink',

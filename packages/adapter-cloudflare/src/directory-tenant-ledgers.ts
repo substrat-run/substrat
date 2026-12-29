@@ -46,6 +46,7 @@ import {
   type TenantModelUsageMeterFilter,
   type TenantModelUsageMeterRow,
 } from '@substrat-run/kernel';
+import { connectorSweepStreaksStatement, type ConnectorSweepAttemptRow, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import type {
   FindingEntry,
   FindingFilter,
@@ -463,6 +464,13 @@ export function listSweepRunsIn(sql: SqlStorage, query: SweepRunQuery): SweepRun
   })) as SweepRunEntry[];
 }
 
+export function connectorSweepStreaksIn(
+  sql: SqlStorage, units: readonly string[], succeededSince: string, attempts: readonly ConnectorSweepAttemptRow[] = [],
+): ConnectorSweepStreakRow[] {
+  const read = connectorSweepStreaksStatement(units, succeededSince, attempts);
+  return sql.exec(read.sql, ...read.params).toArray() as unknown as ConnectorSweepStreakRow[];
+}
+
 export function listModelUsageIn(sql: SqlStorage, query: ModelUsageQuery): ModelUsageRow[] {
   const where: string[] = [];
   const params: Binding[] = [];
@@ -601,7 +609,8 @@ export type LedgerRead =
   | { kind: 'buildUsage'; query: TenantBuildUsageFilter }
   | { kind: 'markup' }
   | { kind: 'findings'; filter: FindingFilter }
-  | { kind: 'findingRules'; activeAt: string | null; limit: number | null };
+  | { kind: 'findingRules'; activeAt: string | null; limit: number | null }
+  | { kind: 'sweepStreaks'; units: string[]; succeededSince: string; attempts: ConnectorSweepAttemptRow[] };
 
 export type LedgerReadResult =
   | OpsFailureEntry[]
@@ -611,7 +620,8 @@ export type LedgerReadResult =
   | TenantBuildUsageRow[]
   | MarkupScheduleRecord[]
   | FindingEntry[]
-  | FindingRuleEntry[];
+  | FindingRuleEntry[]
+  | ConnectorSweepStreakRow[];
 
 export function runLedgerRead(sql: SqlStorage, tenantId: string, q: LedgerRead): LedgerReadResult {
   const tenant = tenantId as TenantId;
@@ -630,6 +640,8 @@ export function runLedgerRead(sql: SqlStorage, tenantId: string, q: LedgerRead):
       return markupRowsOf(sql, tenantId);
     case 'findings':
       return listFindings(doRedactionSql(sql), { ...q.filter, tenantId: tenant });
+    case 'sweepStreaks':
+      return connectorSweepStreaksIn(sql, q.units, q.succeededSince, q.attempts);
     case 'findingRules':
       return listFindingRules(doRedactionSql(sql), tenant, q.activeAt ?? undefined, q.limit ?? undefined);
     default:

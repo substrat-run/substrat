@@ -76,6 +76,7 @@ import {
   MODEL_USAGE_KIND,
   SWEEP_RUNS_KIND,
   toConnectionHealthEntry,
+  withSyncFailing,
   deriveConnectionHealth,
   deriveExpiryWarning,
   type ConnectionHealthEntry,
@@ -6678,17 +6679,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         resultCount: fromLake.length,
       });
     }
-    const all = (
-      fromLake ??
-      (await c.var.admin.listConnections(c.get('actor'), {
-        ...(q.tenantId ? { tenantId: q.tenantId } : {}),
-        ...(q.provider ? { provider: q.provider } : {}),
-      })).map((r) => toConnectionHealthEntry(r, now))
-    ).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const held = fromLake
+      ? undefined
+      : await c.var.admin.listConnections(c.get('actor'), {
+          ...(q.tenantId ? { tenantId: q.tenantId } : {}),
+          ...(q.provider ? { provider: q.provider } : {}),
+        });
+    const outcomes = (fromLake ?? held!.map((r) => toConnectionHealthEntry(r, now)))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     if (options.connectionListFrom === 'compare' && !q.tenantId && options.fleetConnectionsCompare) {
       const engine = options.lakeQuery;
-      afterResponse(c, options.fleetConnectionsCompare.offer(all, engine ? () => readFleetConnectionsLake(engine) : undefined, q.provider ? { provider: q.provider } : {}));
+      afterResponse(c, options.fleetConnectionsCompare.offer(outcomes, engine ? () => readFleetConnectionsLake(engine) : undefined, q.provider ? { provider: q.provider } : {}));
     }
+    // A connection whose syncs keep failing reads `erroring` too: the rule `/failing-syncs` answers with,
+    // so staff and the tenant are told by one definition. It comes before the counts and the filters, so
+    // both follow. Read here, for a view somebody opened or the assistant's question, and by no pass.
+    const syncs = await readFailingSyncs(c.var.admin, c.get('actor'), {
+      kind: 'connector',
+      now: now.getTime(),
+      ...(q.tenantId ? { tenantId: q.tenantId } : {}),
+      ...(held ? { connections: held } : {}),
+    });
+    const failing = new Map(syncs.entries.map((e) => [e.unit, e]));
+    const all = outcomes.map((e) => {
+      const run = failing.get(e.id);
+      return run ? withSyncFailing(e, run) : e;
+    });
     const summary: ConnectionHealthPage['summary'] = {
       total: all.length,
       healthy: 0,
@@ -6755,6 +6771,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       deadLettersSince: since,
       staleAfterDays: CONNECTION_STALE_DAYS,
       expiryWarningDays: CONNECTION_EXPIRY_WARNING_DAYS,
+      ...(syncs.truncated ? { syncFailingTruncated: true as const } : {}),
       ...(lake ? { asOf: lake.asOf, consistency: 'eventual' as const } : { asOf: now.toISOString() }),
     };
     return c.json(body);
