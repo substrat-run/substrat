@@ -1,6 +1,7 @@
 /**
- * What the control plane logs when an app's own webhook delivery fails after the provider was answered
- * (#4806): the connection, and none of the error's own words, whether the run throws or reports it.
+ * What the control plane logs, and files for staff, when an app's own webhook delivery fails after the
+ * provider was answered (#4806): the connection, and none of the error's own words, whether the run throws
+ * or reports it.
  */
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -55,6 +56,12 @@ async function deliver(call: () => Promise<unknown>): Promise<unknown[][]> {
   await waitOnExecutionContext(ctx);
   return lines;
 }
+/** Staff's row of a failure of this connection's calls, as the directory holds it. */
+const staffsRow = async (facts: string) => {
+  const h = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const rows = await h.admin.listOpsFailures(staff, { vertical: slug, operation: 'webhook.connector:acme.hub' });
+  return rows.filter((row) => row.tenantId === null && row.message === `connection ${conn} of tenant ${t}: ${facts}`);
+};
 /** A logged value as the log shows it: an error's message and stack are not its JSON. */
 const shown = (lines: unknown[][]) => lines.flat().map((v) => (v instanceof Error ? `${v.message} ${v.stack}` : typeof v === 'string' ? v : JSON.stringify(v))).join('\n');
 
@@ -69,10 +76,12 @@ it('names the connection of a delivery whose run threw, by the failure\'s class'
   const lines = await deliver(async () => ({ status: 200, body: {} }));
   expect(lines).toContainEqual(['[connector-webhook] the delivery did not run', { connectionId: conn, status: null, type: 'Error', code: null }]);
   for (const word of PLANTED) expect(shown(lines)).not.toContain(word);
+  expect(await staffsRow('status none, type Error, code none')).toHaveLength(1);
 });
 
 it("names the connection and the scopes of a delivery the app's connector failed", async () => {
   const lines = await deliver(async () => ({ status: 200, body: { ok: false, refused: false, error: `could not read ${PLANTED.join(', ')}`, uses: [] } }));
   for (const word of PLANTED) expect(shown(lines)).not.toContain(word);
   expect(lines.map(([line]) => line)).toContain(JSON.stringify({ connectorWebhook: 'ran', connectionId: conn, landed: 0, failed: ['*'] }));
+  expect(await staffsRow('status none, type app_failed, code none')).toHaveLength(1);
 });

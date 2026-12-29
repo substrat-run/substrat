@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { assertAllowed, ulid, undeclaredOperations, webCryptoSecretBox, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
 import {
+  CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS,
+  CONNECTOR_WEBHOOK_FILED_MAX,
   CONNECTOR_WEBHOOK_MAX_BODY_BYTES,
+  VERTICAL_CONNECTOR_WEBHOOK_SEEN_KEY,
   connectionId,
   moduleManifest,
   permissionKey,
@@ -109,6 +112,8 @@ describe('receiveConnectorWebhook (#4806)', () => {
   let calls: ConnectorCallRequest[];
   let answer: (request: ConnectorCallRequest) => unknown;
   let landed: unknown[];
+  let clock = NOW;
+  let refusal: { refused: string; held?: true } | null;
 
   const hub: ModuleRegistration = {
     manifest: moduleManifest.parse({
@@ -149,8 +154,8 @@ describe('receiveConnectorWebhook (#4806)', () => {
   const deps = (): VerticalConnectorDeps => ({
     host,
     actor: staff,
-    now: () => NOW,
-    resolve: async ({ scopeId: scope }) => ({ declaration, target: { deploymentRef: 'ref-serving', slug: SLUG, tenantId: t, scopeId: scope, hosts: ['api.hub.example'] } }),
+    now: () => clock,
+    resolve: async ({ scopeId: scope }) => (scope !== null && refusal) || ({ declaration, target: { deploymentRef: 'ref-serving', slug: SLUG, tenantId: t, scopeId: scope, hosts: ['api.hub.example'] } }),
     call: async (_target, request) => {
       calls.push(request);
       return { status: 200, body: answer(request) };
@@ -166,6 +171,8 @@ describe('receiveConnectorWebhook (#4806)', () => {
     a = scopeId.parse(ulid());
     calls = [];
     landed = [];
+    clock = NOW;
+    refusal = null;
     declaration = declare();
     answer = (request) => ({ ok: true, result: { scopes: request.role === 'webhook' ? [{ scopeId: a, land: [{ event: 'push' }] }] : [], more: false }, state: [], uses: [] });
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
@@ -183,6 +190,7 @@ describe('receiveConnectorWebhook (#4806)', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -297,6 +305,170 @@ describe('receiveConnectorWebhook (#4806)', () => {
     const report = await (await receive('{}')).run!();
     expect(report).toEqual({ landed: 0, failed: [{ scopeId: '*', error: expect.stringMatching(/writes no state/) }] });
     expect(landed).toEqual([]);
+  });
+
+  describe('a failed delivery, filed for staff', () => {
+    const HOUR = 60 * 60_000;
+    const PLANTED = 'could not read buyer@example.com, order-7731, Storgatan 12';
+    const worked = (request: ConnectorCallRequest) => ({ ok: true, result: { scopes: request.role === 'webhook' ? [{ scopeId: a, land: [{ event: 'push' }] }] : [], more: false }, state: [], uses: [] });
+    const failing = (over: Record<string, unknown> = {}) => () => ({ ok: false, refused: false, error: PLANTED, uses: [], ...over });
+    const at = (ms: number) => { clock = new Date(Date.parse(NOW) + ms).toISOString(); };
+    const verified = async () => (await receive(JSON.stringify({ n: ulid() }))).run!;
+    const deliver = async (says: typeof answer) => {
+      answer = says;
+      await (await verified())();
+    };
+    const rows = () => host.admin.listOpsFailures(staff, { operation: `webhook.connector:${PROVIDER}` });
+
+    it("is staff's row with the connection and the failure's status, type and code, never the app's words", async () => {
+      await deliver(failing({ status: 503 }));
+      const [filed, ...rest] = await rows();
+      expect(rest).toEqual([]);
+      expect(filed).toMatchObject({ tenantId: null, scopeId: null, vertical: SLUG, stage: 'webhook', status: 503, code: null });
+      expect(filed!.message).toBe(`connection ${row.id} of tenant ${t}: status 503, type app_failed, code none`);
+    });
+
+    it("is a pair for a failure in one scope: the tenant's sentence, and staff's facts under the same reference", async () => {
+      const door = vi.spyOn(host, 'getConnectorScope').mockResolvedValue({ invoke: async () => { throw Object.assign(new Error(PLANTED), { code: 'conflict' }); } } as never);
+      await deliver(worked);
+      door.mockRestore();
+      const filed = await rows();
+      const mine = filed.find((f) => f.tenantId === t)!;
+      const staffs = filed.find((f) => f.tenantId === null)!;
+      expect(filed).toHaveLength(2);
+      expect(mine).toMatchObject({ scopeId: a, code: 'conflict', message: `a delivery from ${PROVIDER} did not land in this app (reference ${mine.reference})` });
+      expect(staffs).toMatchObject({ scopeId: a, reference: mine.reference, message: `connection ${row.id} of tenant ${t}: scope ${a}: status none, type Error, code conflict` });
+    });
+
+    it('is a pair for a scope the platform refused itself, and no row for one that is only held', async () => {
+      refusal = { refused: 'not active', held: true };
+      await deliver(worked);
+      expect(calls).toEqual([]);
+      // And one that is held while the app answers.
+      refusal = null;
+      await deliver((request) => {
+        refusal = { refused: 'not active', held: true };
+        return worked(request);
+      });
+      expect(calls).toHaveLength(1);
+      expect(landed).toEqual([]);
+      expect(await rows()).toEqual([]);
+      refusal = { refused: 'its version declares no connector' };
+      await deliver(worked);
+      expect((await rows()).map((f) => [f.tenantId, f.scopeId])).toEqual(expect.arrayContaining([[t, a], [null, a]]));
+      expect((await rows()).find((f) => f.tenantId === null)!.message).toMatch(/: status none, type app_not_resolved, code none$/);
+      expect(calls).toHaveLength(1);
+    });
+
+    it("names no scope the app answered for that the call did not carry", async () => {
+      const other = scopeId.parse(ulid());
+      const foreign = () => ({ ok: true, result: { scopes: [{ scopeId: other, land: [{ event: 'push' }] }], more: false }, state: [], uses: [] });
+      await deliver(foreign);
+      // The call was answered and failed in one delivery: that is a repeat, not a success before one.
+      await deliver(foreign);
+      at(HOUR);
+      await deliver(foreign);
+      const filed = await rows();
+      expect(filed).toEqual([expect.objectContaining({ tenantId: null, scopeId: null, message: expect.stringMatching(/type scope_not_carried/) })]);
+      expect(JSON.stringify(filed)).not.toContain(other);
+    });
+
+    it('is filed once while it repeats, writing nothing, and again after seven days', async () => {
+      await deliver(failing());
+      const run = await verified();
+      const swaps = vi.spyOn(host.admin, 'swapConnectorState');
+      const files = vi.spyOn(host.admin, 'recordOpsFailure');
+      await run();
+      expect([swaps.mock.calls.length, files.mock.calls.length]).toEqual([0, 0]);
+      at(7 * 24 * HOUR - 1);
+      await deliver(failing());
+      expect(await rows()).toHaveLength(1);
+      at(7 * 24 * HOUR);
+      await deliver(failing());
+      expect(await rows()).toHaveLength(2);
+    });
+
+    it('is filed once when two deliveries fail at once', async () => {
+      answer = failing();
+      const both = [await verified(), await verified()];
+      await Promise.all(both.map((run) => run()));
+      expect(await rows()).toHaveLength(1);
+    });
+
+    it('is filed again when it comes back after a delivery that worked, at most once an hour', async () => {
+      await deliver(failing());
+      await deliver(worked);
+      at(HOUR - 1);
+      await deliver(failing());
+      expect(await rows()).toHaveLength(1);
+      at(HOUR);
+      await deliver(failing());
+      expect(await rows()).toHaveLength(2);
+    });
+
+    it('still stands after a delivery that landed nothing in its scope', async () => {
+      const door = vi.spyOn(host, 'getConnectorScope').mockResolvedValue({ invoke: async () => { throw new Error(PLANTED); } } as never);
+      await deliver(worked);
+      await deliver(() => ({ ok: true, result: { scopes: [{ scopeId: a, land: [] }], more: false }, state: [], uses: [] }));
+      at(HOUR);
+      await deliver(worked);
+      expect(door).toHaveBeenCalledTimes(2);
+      expect(await rows()).toHaveLength(2); // the one pair
+    });
+
+    it('is filed once in seven days for each scope, when every scope a connection may carry fails alike', async () => {
+      const broken = CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS - 1; // and the one of the fixture
+      for (let n = 0; n < broken; n += 1) await host.admin.putConnectorState(row.id, verticalConnectorBindingKey(scopeId.parse(ulid())), {});
+      const files = vi.spyOn(host.admin, 'recordOpsFailure');
+      const filed: number[] = [];
+      // Every hour for three days, when a kind pushed out would be filed again; then a week on.
+      for (const hour of [...Array.from({ length: 73 }, (_, h) => h), 7 * 24]) {
+        at(hour * HOUR);
+        await deliver(worked);
+        filed.push(files.mock.calls.length);
+      }
+      expect(filed).toEqual([...Array.from({ length: 73 }, () => broken), 2 * broken]);
+      expect(new Set(files.mock.calls.map(([f]) => f.scopeId)).size).toBe(broken);
+    });
+
+    it('is filed at once with another status, type or code, and two that take turns are filed once each', async () => {
+      const kinds = [failing(), failing({ status: 503 }), failing({ refused: true }), failing({ origin: 'platform', code: 'conflict' })];
+      for (const kind of [...kinds, ...kinds]) await deliver(kind);
+      expect(await rows()).toHaveLength(kinds.length);
+    });
+
+    it('past the kinds it remembers, files one more an hour for the connection, and forgets the oldest', async () => {
+      const kind = (status: number) => ({ scopeId: '*', status, type: 'app_failed', code: null, at: NOW });
+      const full = Array.from({ length: CONNECTOR_WEBHOOK_FILED_MAX }, (_, n) => kind(100 + n));
+      await host.admin.putConnectorState(row.id, VERTICAL_CONNECTOR_WEBHOOK_SEEN_KEY, { ids: [], filed: full });
+      await deliver(failing({ status: 500 }));
+      expect(await rows()).toEqual([]);
+      at(HOUR);
+      await deliver(failing({ status: 500 }));
+      await deliver(failing({ status: 100 })); // pushed out by the one before
+      expect((await rows()).map((f) => f.status)).toEqual([500]);
+      const seen = (await host.admin.getConnectorState(row.id, VERTICAL_CONNECTOR_WEBHOOK_SEEN_KEY)) as { filed: { status: number }[] };
+      expect(seen.filed.map((f) => f.status)).toEqual([...full.slice(1).map((f) => f.status), 500]);
+    });
+
+    it('costs a delivery that works no read and no write when nothing stands', async () => {
+      answer = worked;
+      const run = await verified();
+      const reads = vi.spyOn(host.admin, 'getConnectorState');
+      const swaps = vi.spyOn(host.admin, 'swapConnectorState');
+      await run();
+      expect(landed).toHaveLength(1);
+      expect([reads.mock.calls.length, swaps.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    it('is not remembered as filed when its row could not be written, so the next one files it', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.spyOn(host.admin, 'recordOpsFailure').mockRejectedValueOnce(new Error('the directory did not answer'));
+      await deliver(failing());
+      expect(await rows()).toEqual([]);
+      await deliver(failing());
+      expect(await rows()).toHaveLength(1);
+    });
   });
 
   it('remembers no delivery it cannot hand on, so the retry is judged again rather than answered as seen', async () => {
