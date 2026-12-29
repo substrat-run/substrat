@@ -408,26 +408,20 @@ it('restarts and asks its storage when the restore answers with an error, whethe
   expect(await status(remove())).not.toBe(503);
 });
 
-it('says of an undo that did not come that it did not, while it stays closed by the rewind before', async () => {
+it.each([true, false])('says of a second rewind of a closed issuer whether it came: %s', async (came) => {
   const i = await issuer(false);
   const { calls, restart } = await provider(i);
-  const first = await goBack(i, await point(i, 'staff'));
+  const one = await goBack(i, await point(i, 'staff'));
   await restart();
   expect(await state(i)).toBe('rewound');
-  const { restore } = calls;
-  calls.restore = async () => { throw new Error('no answer'); };
-  vi.spyOn(console, 'error').mockImplementation(() => {});
-  const never = ulid();
-  expect(await objectOf(i).rewindStart({ ...at(i), rewindId: never, pointId: first.undoId, undoId: await point(i, 'undo') })).toMatchObject({ ok: false, status: 503 });
+  if (!came) calls.restore = async () => {};
+  const two = await goBack(i, one.undoId);
   await restart();
-  expect(await settled(i, never)).toBe('not-rewound');
-  expect(await settled(i, first.rewindId)).toBe('rewound');
-
-  calls.restore = restore;
-  const undone = await goBack(i, first.undoId);
-  await restart();
-  expect(await settled(i, undone.rewindId)).toBe('rewound');
-  expect(await end(i)).toMatchObject({ rewindIds: [first.rewindId, undone.rewindId] });
+  expect(await settled(i, two.rewindId)).toBe(came ? 'rewound' : 'not-rewound');
+  // Closed by the first all the same: its note is in this storage, and in the one the undo restores.
+  expect(await state(i)).toBe('rewound');
+  expect(await settled(i, one.rewindId)).toBe('rewound');
+  expect((await end(i)).rewindIds).toEqual(came ? [one.rewindId, two.rewindId] : [one.rewindId]);
 });
 
 it('says that it did not go back only where its storage shows it, and closes where the note was lost', async () => {

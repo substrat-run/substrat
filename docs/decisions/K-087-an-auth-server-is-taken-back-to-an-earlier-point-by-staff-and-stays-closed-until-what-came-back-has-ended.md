@@ -59,6 +59,13 @@ or undo the rewind. If the undo is refused too, the auth server stays closed unt
 **Step 3 is refused too while nobody knows what became of a rewind.** What it clears does not come back, so staff
 settle that first: they ask the auth server again until it answers.
 
+**Staff finish within days, not weeks.** The point that undoes a rewind is refused once it is 30 days old. Then only
+the end is left, and staff can still name an administrator who came back as one who stays.
+
+**It stays closed where it cannot be sure.** If the keeper cannot be reached, it answers nobody, on purpose. If a
+promote, with the rewind named, puts a version there that knows nothing of rewinds, the platform keeps it suspended.
+That version can neither settle nor end, so the way out is to promote back to one that can.
+
 **While it is closed it is not deleted in the ordinary way.** That takes a copy first, and a closed auth server gives
 none. Staff end the rewind first, or delete it without a copy, which nothing can undo.
 
