@@ -438,6 +438,7 @@ import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured,
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
+import { establishedInstallRefusal } from './established-install.js';
 import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
@@ -17610,6 +17611,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // K-71: an install's config is checked as a configure is, before anything is minted or bound.
     const staffOnly = c.get('principal').kind === 'staff' ? undefined : staffOnlyConfigKeyOf(Object.keys(input.config ?? {}));
     if (staffOnly) return refuse(c, 'forbidden', `forbidden: '${staffOnly}' is set by staff only`);
+    // A scope already in use is provisioned again only over its owner of record. Before anything is
+    // gathered, minted or bound; a first install, and a retry of one, asks nothing.
+    const before = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
+    try {
+      const refused = await retryTransient(() =>
+        establishedInstallRefusal(vertical, { tenantId: input.tenantId, scopeId: input.scopeId, status: before?.status }),
+      );
+      if (refused) return refuse(c, 'conflict', refused);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
     // #310: the platform is the authoritative source of the tenant's entitlements — it
     // gathers them HERE (not from the caller's body) and delivers them WITH provisioning so
     // the CP-less vertical projects them and enforces plan/quota/expiry at request time

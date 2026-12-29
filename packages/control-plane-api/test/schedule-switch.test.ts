@@ -606,6 +606,8 @@ describe('the install route re-asserts the switch after the deployment provision
 
   /** The deployment's provision: seats `tick:run` on a scope the directory knows. */
   const reseatingDeployment = {
+    // An installed app keeps its owner of record, apart from the scope's own storage.
+    ownerSeat: async () => ({ state: 'claimed', owner: null, firstSignIn: null, claimLink: null }),
     provisionInstance: async (input: { tenantId: string; scopeId: string; owner: string }) => {
       const s = scopeId.parse(input.scopeId);
       if (await host.admin.getScopeRecord(staff, t, s)) {
@@ -735,6 +737,8 @@ describe('the record is carried into the deployment and its in-unit move audited
       });
       return { tenantId: input.tenantId, scopeId: input.scopeId, owner: ulid(), ...report(input.switchedOff, input.switchedOffPeers) };
     },
+    // An installed app keeps its owner of record, apart from the scope's own storage.
+    ownerSeat: async () => ({ state: 'claimed', owner: null, firstSignIn: null, claimLink: null }),
     provisionInstance: async (input: { tenantId: string; scopeId: string; owner: string; switchedOff?: string[] }) => {
       bodies.push({ verb: 'provision', scopeId: input.scopeId, switchedOff: input.switchedOff });
       return { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner, ...report(input.switchedOff) };

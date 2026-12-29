@@ -1060,6 +1060,46 @@ describe('control-plane API', () => {
     });
   });
 
+  it('provisions a scope already in use again only over its owner of record', async () => {
+    const notAsked = () => {
+      throw new Error('the owner seat was asked');
+    };
+    const seat = (state: 'unknown' | 'claimed') => async () => ({ state, owner: null, firstSignIn: null, claimLink: null });
+    const refused = (status: number) => async () => {
+      throw new ControlPlaneError(status, `the app answered ${status}`);
+    };
+    for (const [active, ownerSeat, status] of [
+      // A first install, and a retry of one whose answer was lost: nothing is asked.
+      [false, notAsked, 201],
+      [true, seat('claimed'), 201],
+      // An app that keeps no owner seat.
+      [true, refused(501), 201],
+      [true, seat('unknown'), 409],
+      // Not read is not there.
+      [true, refused(404), 404],
+    ] as const) {
+      const scope = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: scope, vertical: 'demo-vert' });
+      if (active) await host.admin.activateScope(staff, t1, scope);
+      let provisioned = 0;
+      const vertical = {
+        ownerSeat,
+        provisionInstance: async () => {
+          provisioned += 1;
+          return { tenantId: t1, scopeId: scope, owner: 'o' };
+        },
+      } as unknown as VerticalClient;
+      const delegated = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': vertical } });
+      const res = await delegated.request('/verticals/demo-vert/instances', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ tenantId: t1, scopeId: scope, owner: principalId.parse(ulid()), slug: 'held', name: 'Held' }),
+      });
+      expect({ status: res.status, provisioned }).toEqual({ status, provisioned: status === 201 ? 1 : 0 });
+      if (status === 409) expect(((await res.json()) as { error: string }).error).toMatch(/Do not run it again/);
+    }
+  });
+
   // -- #332: builder-triggerable recovery for a scope bricked to zero tuples ---
 
   it('re-provisions a scope to repair the #332 lockout — delegates to the vertical, no owner, re-gathered entitlements', async () => {
@@ -4723,7 +4763,7 @@ describe('control-plane API', () => {
       headers: auth,
       body: JSON.stringify({
         tenantId: t1,
-        scopeId: s1,
+        scopeId: scopeId.parse(ulid()),
         owner: '01JZ00000000000000000000OW',
         slug: 'acme',
         name: 'Acme AB',
@@ -4752,7 +4792,7 @@ describe('control-plane API', () => {
       method: 'POST',
       headers: auth,
       body: JSON.stringify({
-        tenantId: t1, scopeId: s1, owner: '01JZ00000000000000000000OW', slug: 'acme', name: 'Acme AB',
+        tenantId: t1, scopeId: scopeId.parse(ulid()), owner: '01JZ00000000000000000000OW', slug: 'acme', name: 'Acme AB',
         ownerEmail: 'installer@acme.com',
       }),
     });
@@ -4789,7 +4829,7 @@ describe('control-plane API', () => {
       headers: auth,
       body: JSON.stringify({
         tenantId: t1,
-        scopeId: s1,
+        scopeId: scopeId.parse(ulid()),
         owner: '01JZ00000000000000000000OW',
         slug: 'acme',
         name: 'Acme AB',
