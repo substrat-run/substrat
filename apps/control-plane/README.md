@@ -122,6 +122,35 @@ If publication stops, the last accepted snapshot expires after 45 minutes.
 The control plane sends an encrypted request to `https://control.<base-domain>`
 without following redirects. See the [router setup](../router/README.md#managed-regional-directory).
 
+### Pause a region
+
+Staff can pause a region from **Console → Fleet → Regions**, and resume it
+there (`POST /api/regions/:id/pause` and `/resume`). The scheduled pass then
+asks a paused region nothing and sends it nothing: no health poll, no directory
+snapshot and no send. It still reads the region's platform credential, so a
+master key rotation reaches it.
+
+Pausing is not harmless to the apps placed there. Suspensions, hostname changes
+and new releases stop reaching the region at once. Its router keeps the last
+directory it accepted until that is 45 minutes old and then stops resolving its
+names, so the region stops serving those apps. No data is touched. Resuming sends
+nothing by itself: the next three-minute pass sends a fresh directory. A control
+plane rolled back to a version without the pause sends to a paused region again.
+
+A pause is refused while live scopes are placed in the region (the active
+primary scopes of its placed apps that are not pinned to a jurisdiction) unless the request names their number in
+`acknowledgeScopes`. No app can be placed in a paused region. That number is the
+count at the moment of the pause: a new install of an app already placed there can
+still go live, and the region does not serve it until resumed. Each pause and
+resume is written to the admin log (`pauseRegion`, `resumeRegion`).
+
+Pausing changes only what the scheduled pass does. A configuration change for a
+placed app, sign-in settings included, is delivered only while the region still
+holds a directory: after those 45 minutes its router answers that the
+installation is unavailable, and the change fails with "Regional configuration
+unavailable". A regional build can still be deployed, and the health endpoint
+still polls when called, so a region can be checked before it is resumed.
+
 ### Check regional health
 
 Open **Console → Fleet → Regions** to check each registered router. While the

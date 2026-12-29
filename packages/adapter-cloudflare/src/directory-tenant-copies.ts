@@ -195,6 +195,7 @@ export interface CopyListFilter {
   state?: string;
   limit: number;
   after?: { scriptRef: string; moveId: string };
+  afterCopy?: { scopeId: string; scriptRef: string } | null;
 }
 
 export function listScopeCopiesIn(sql: SqlStorage, filter: CopyListFilter): ScopeScriptCopyRow[] {
@@ -208,7 +209,11 @@ export function listScopeCopiesIn(sql: SqlStorage, filter: CopyListFilter): Scop
     where.push('(script_ref > ? OR (script_ref = ? AND move_id > ?))');
     args.push(filter.after.scriptRef, filter.after.scriptRef, filter.after.moveId);
   }
-  const order = filter.scopeId ? 'script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
+  if (filter.afterCopy) {
+    where.push('scope_id >= ? AND (scope_id > ? OR script_ref > ?)');
+    args.push(filter.afterCopy.scopeId, filter.afterCopy.scopeId, filter.afterCopy.scriptRef);
+  }
+  const order = filter.scopeId ? 'script_ref, move_id' : filter.afterCopy !== undefined ? 'scope_id, script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
   return sql.exec(
     `SELECT ${SCOPE_SCRIPT_COPY_COLUMNS} FROM scope_script_copies ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
      ORDER BY ${order} LIMIT ?`, ...args, filter.limit,

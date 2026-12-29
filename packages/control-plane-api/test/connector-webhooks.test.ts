@@ -282,9 +282,53 @@ describe('receiveConnectorWebhook (#4806)', () => {
     // The one-row read must not admit a revoked row: the signature is right, and what refuses is the lookup
     // itself (its reason), not a later step that happens to fail for a connection with no credential left.
     const ingress = await receive('{"n":3}', signed);
-    expect(ingress).toMatchObject({ status: 404, log: 'not an app-defined connection' });
+    expect(ingress).toMatchObject({ status: 404, log: `${row.id}: the connection is revoked` });
     expect(ingress.run).toBeUndefined();
     expect(calls).toEqual([]);
+  });
+
+  it('asks the directory once a minute about an id whose calls do not verify, and refuses it from the moment it is revoked', async () => {
+    const admission = new WebhookAdmission();
+    const resolves = vi.fn(deps().resolve);
+    const lookups = vi.spyOn(host.admin, 'listConnections');
+    const recorded = async () => (await host.admin.accessLog(staff, {})).length;
+    const go = async (headers: Headers) => receiveConnectorWebhook({ ...deps(), resolve: resolves }, { connectionId: row.id, body: enc.encode('{}'), headers, admission });
+    const signed = await github('{}');
+    const forged = headersOf({ 'x-hub-signature-256': `sha256=${'0'.repeat(64)}` });
+
+    expect(await go(forged)).toMatchObject({ status: 404, log: `${row.id}: the signature does not match the body` });
+    const after = await recorded();
+    for (let n = 0; n < 5; n++) expect((await go(forged)).status).toBe(404);
+    expect(await recorded()).toBe(after + 1); // the row of reading the log itself
+    expect([lookups.mock.calls.length, resolves.mock.calls.length]).toEqual([1, 1]);
+
+    clock = new Date(Date.parse(NOW) + 60_000).toISOString();
+    expect((await go(signed)).status).toBe(200);
+    expect(lookups).toHaveBeenCalledTimes(2);
+
+    // Held or not, the credential is opened for every call: a revoked connection's opens nothing.
+    await host.admin.revokeConnection(staff, row.id);
+    expect((await go(await github('{}', { 'x-github-delivery': 'd-9' }))).status).toBe(404);
+    // Once the minute is over the directory says so, and the id is refused from memory after that.
+    clock = new Date(Date.parse(NOW) + 120_000).toISOString();
+    expect(await go(signed)).toMatchObject({ status: 404, log: `${row.id}: the connection is revoked` });
+    expect(await go(signed)).toMatchObject({ status: 404, log: `${row.id}: unknown or revoked connection (remembered)` });
+    expect(lookups).toHaveBeenCalledTimes(3);
+  });
+
+  it('takes the first signed call after a promote that declares the webhook, and after a version that could not be read', async () => {
+    const admission = new WebhookAdmission();
+    let unread = false;
+    const resolve: VerticalConnectorDeps['resolve'] = async (at) => (unread ? { refused: 'the version cannot be read' } : deps().resolve(at));
+    const go = async (delivery: string) =>
+      receiveConnectorWebhook({ ...deps(), resolve }, { connectionId: row.id, body: enc.encode(delivery), headers: await github(delivery), admission });
+    declaration = declare({ webhook: undefined });
+    expect(await go('d-1')).toMatchObject({ status: 404, log: expect.stringContaining('declares no webhook') });
+    unread = true;
+    expect(await go('d-2')).toMatchObject({ status: 404, log: `${row.id}: the version cannot be read` });
+    unread = false;
+    declaration = declare();
+    expect((await go('d-3')).status).toBe(200);
   });
 
   it('answers a Slack url_verification itself after the signature, remembers nothing and runs nothing; a bad signature gets no challenge', async () => {
@@ -462,10 +506,11 @@ describe('receiveConnectorWebhook (#4806)', () => {
     });
 
     it('is not remembered as filed when its row could not be written, so the next one files it', async () => {
-      vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      vi.spyOn(host.admin, 'recordOpsFailure').mockRejectedValueOnce(new Error('the directory did not answer'));
+      const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.spyOn(host.admin, 'recordOpsFailure').mockRejectedValueOnce(new Error(PLANTED));
       await deliver(failing());
       expect(await rows()).toEqual([]);
+      expect(said.mock.calls).toEqual([['webhook-failure record failed', { connectionId: row.id, status: null, type: 'Error', code: null }]]);
       await deliver(failing());
       expect(await rows()).toHaveLength(1);
     });

@@ -1202,6 +1202,8 @@ export interface ControlPlaneApiOptions {
   /** How long one request that moves many installs waits so in all; past it, the next copy follows at once.
    *  `MOVE_WAITS_CAP_MS` unless a test needs a smaller one. */
   moveWaitsCapMs?: number;
+  /** How long the staff list of kept copies waits for one store. `KEPT_COPY_WAIT_MS` unless a test needs a shorter wait. */
+  keptCopyWaitMs?: number;
   /**
    * #2450: the largest scope a copy into a scope's store starts on (a carry, an adopt or rebind onto
    * serving, a fork, a kept copy restored forward), read as the source's database size.
@@ -2106,6 +2108,14 @@ class MajorMoveRefused extends ControlPlaneError {
  * request may run, which is what the serve runs inside.
  */
 const ENVIRONMENT_SERVE_LEASE_MS = 15 * 60_000;
+/**
+ * Track B: the hold on one earlier major of an app, in the store-driver hold table under a key no driver
+ * id can be. A move's registration takes it shared, a release of a version without the supervisor class
+ * into that major takes it exclusive, so neither acts between the other's check and its end.
+ */
+const earlierMajorHoldKey = (slug: string, major: number): string => `major:${slug}@${major}`;
+/** How long that hold lives if its holder dies; a release renews it before each upload. */
+const EARLIER_MAJOR_HOLD_MS = 15 * 60_000;
 
 class EnvironmentServeBehindScript extends ControlPlaneError {
   constructor(slug: string, name: string) {
@@ -3740,6 +3750,25 @@ export const REVIEW_USAGE_READ_MAX = 500;
 type TenantPin = 'path' | 'query' | 'catalog' | 'body' | 'owner' | 'grantee';
 /** #5537: how many stranded copies the staff list answers in one page. */
 export const STRANDED_COPIES_PAGE = 200;
+/** How many ledger entries the staff list of kept copies asks about in one page, and how many stores at once. */
+export const KEPT_COPIES_PAGE = 100;
+const KEPT_COPIES_AT_ONCE = 10;
+/** How long that list waits for one store, ms. */
+export const KEPT_COPY_WAIT_MS = 5_000;
+/**
+ * One unresolved kept copy. `kept: null`: its store did not answer, so whether it is still kept is not known.
+ * `scriptGone`: the script that held it no longer exists, so nothing will ever answer.
+ */
+type KeptCopyListing = {
+  tenantId: TenantId; scopeId: ScopeId; scriptRef: string; moveId: string; kept: { keptAt: string } | null; scriptGone?: true;
+};
+/** `<scopeId>:<scriptRef>`, the last entry the page before asked about. */
+const keptCopiesQuery = z
+  .object({
+    cursor: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}:./).transform((at) => ({ scopeId: scopeIdSchema.parse(at.slice(0, 26)), scriptRef: at.slice(27) })).optional(),
+    limit: z.coerce.number().int().min(1).max(KEPT_COPIES_PAGE).default(KEPT_COPIES_PAGE),
+  })
+  .strict();
 
 const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] = [
   { method: 'GET', re: /\/verticals\/[^/]+\/email-sender$/, pin: 'owner' },
@@ -4079,6 +4108,12 @@ async function answeredMessage(res: Response): Promise<string> {
  * a down one: nothing will answer for it later.
  */
 const SCRIPT_GONE = /\bWorker not found\b/;
+/** No deployment answers for a script by its name, and none will: 404. */
+class ScriptGone extends ControlPlaneError {
+  constructor(script: string, why = '') {
+    super(404, `no deployment resolves for script '${script}'${why}`);
+  }
+}
 
 /**
  * The audited HTTP surface over `HostAdmin` (control-plane.md §4.5).
@@ -11477,7 +11512,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // registration and again after it: a promote moves its channel before it judges the scopes and
     // uploads, so either it sees this registration or this door sees its channel, and a registration
     // that loses is withdrawn. On a named environment's preview the environment's serve lease is held
-    // around the registration, as a serve holds it from its check to its bind.
+    // around the registration, as a serve holds it from its check to its bind. A release into an earlier
+    // major records nothing before its upload is done, so on such a major's script the registration
+    // holds the major, which that release takes for itself (`withEarlierMajorHeld`).
     const scope = action === 'request' ? await c.var.admin.getScopeRecord(c.get('actor'), at.tenantId, at.scopeId) : null;
     const strandedBy = async () => (scope ? facetMoveIntentRefusal(c.var.admin, c.get('actor'), scope) : null);
     if (scope) {
@@ -11489,9 +11526,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (lease && !(await c.var.admin.claimEnvironmentServe(c.get('actor'), lease.input, lease.claim, ENVIRONMENT_SERVE_LEASE_MS))) {
       return { ok: false, outcome: 'environment-serving', error: new ControlPlaneError(409, `a serve of the environment '${environment}' is in progress: ask again once it finishes; nothing was registered`) };
     }
+    const major = scope?.vertical && scope.servingRef
+      ? (await verticalOf(c.var.admin, c.get('actor'), scope.vertical))?.earlierMajors?.find((m) => m.ref === scope.servingRef)?.major
+      : undefined;
+    const hold = scope?.vertical && major !== undefined ? { driver: earlierMajorHoldKey(scope.vertical, major), holder: ulid() } : null;
     try {
+      if (hold && !(await c.var.admin.holdStoreDriver(c.get('actor'), { ...hold, mode: 'shared', ttlMs: EARLIER_MAJOR_HOLD_MS }))) {
+        return { ok: false, outcome: 'major-releasing', error: new ControlPlaneError(409, `a release into major ${major} of this app is in progress: ask again once it finishes; a hold left by a release that stopped lapses within 15 minutes. Nothing was registered`) };
+      }
       return await facetMoveStepAsked(c, at, action, record, unwritten, strandedBy);
     } finally {
+      if (hold) await c.var.admin.releaseStoreDriverHold(c.get('actor'), hold).catch(() => undefined);
       if (lease) await c.var.admin.releaseEnvironmentServe(c.get('actor'), lease.input, lease.claim).catch(() => undefined);
     }
   };
@@ -13046,6 +13091,42 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const rows = await c.var.admin.listScopeScriptCopies(c.get('actor'), { state: STRANDED_COPY_STATE, limit: limit + 1 });
     const copies = rows.slice(0, limit).map(({ tenantId, scopeId, scriptRef, moveId }) => ({ tenantId, scopeId, scriptRef, moveId }));
     return c.json({ copies, truncated: rows.length > limit });
+  });
+
+  // #1722: the copies a move left that a wipe refused and nobody has resolved yet, across the fleet, so staff
+  // need not know the scope and the script already. The ledger names the candidates, its `kept` entries, and
+  // each one's store answers whether it is still kept, as the reap reads it (`refuseKeptCopies`): one that is
+  // not is skipped. A store that does not answer in time is listed with `kept: null`, never left out, and so
+  // is one whose script is gone, which says so. Ids and times only. Staff only; one page of the ledger per
+  // call, resumed with the `nextCursor` it answers, so a page may list nothing and still have a next.
+  app.get('/scope-copies/kept', async (c) => {
+    const actor = c.get('actor');
+    const { cursor, limit } = keptCopiesQuery.parse(c.req.query());
+    const rows = await c.var.admin.listScopeScriptCopies(actor, { state: 'kept', limit: limit + 1, afterCopy: cursor ?? null });
+    const page = rows.slice(0, limit);
+    // By script: one script can carry several ledger entries, and it holds one copy.
+    const asked = page.filter((row, i) => row.scopeId !== page[i - 1]?.scopeId || row.scriptRef !== page[i - 1]?.scriptRef);
+    const copies: KeptCopyListing[] = [];
+    for (let i = 0; i < asked.length; i += KEPT_COPIES_AT_ONCE) {
+      const batch = await Promise.all(asked.slice(i, i + KEPT_COPIES_AT_ONCE).map(async ({ tenantId, scopeId, scriptRef, moveId }): Promise<KeptCopyListing | null> => {
+        const at = { tenantId, scopeId, scriptRef, moveId };
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const { kept } = await Promise.race([
+            keptCopyIn(scriptRef, { tenantId, id: scopeId }, scopeId),
+            new Promise<never>((_, late) => { timer = setTimeout(() => late(new Error('no answer in time')), options.keptCopyWaitMs ?? KEPT_COPY_WAIT_MS); }),
+          ]);
+          return kept && { ...at, kept: { keptAt: kept.keptAt } };
+        } catch (e) {
+          return { ...at, kept: null, ...(e instanceof ScriptGone ? { scriptGone: true as const } : {}) };
+        } finally {
+          clearTimeout(timer);
+        }
+      }));
+      copies.push(...batch.filter((row) => row !== null));
+    }
+    const last = page.at(-1);
+    return c.json({ copies, nextCursor: rows.length > page.length && last ? `${last.scopeId}:${last.scriptRef}` : null });
   });
 
   // Where a snapshot handed to a job is (D-69, #2854), read and never acted on: staff only (on no
@@ -17114,7 +17195,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   const keptHolder = async (script: string, on: ClientScope): Promise<VerticalClient> => {
     if (!options.resolveVerticalRef) throw new ControlPlaneError(501, 'kept copies need dispatch resolution by script');
     const holder = await options.resolveVerticalRef(script, on);
-    if (!holder) throw new ControlPlaneError(404, `no deployment resolves for script '${script}'`);
+    if (!holder) throw new ScriptGone(script);
     return holder;
   };
 
@@ -17134,7 +17215,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return { holder, kept: await holder.keptCopy(scopeId) };
     } catch (e) {
       if (e instanceof ControlPlaneError && e.status === 502 && SCRIPT_GONE.test(e.message)) {
-        throw new ControlPlaneError(404, `no deployment resolves for script '${script}': the dispatch namespace has no such script`);
+        throw new ScriptGone(script, ': the dispatch namespace has no such script');
       }
       throw e;
     }
@@ -17222,6 +17303,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // the directory says the scope is not primary, marker or no marker.
     const lineage = copyLineageOf(scope);
     const markCopy = lineage ? { markCopy: lineage } : {};
+    // The ledger entries this resolution answers, read before the store is resolved: a move that keeps this
+    // script's copy again meanwhile has an entry of its own, and that one stays.
+    const owed = (await listAllScopeScriptCopies(c.var.admin, actor, tenantId, scopeId))
+      .filter((copy) => copy.state === 'kept' && copy.scriptRef === body.script);
+    // Settled once the store is resolved. That lets go what a `kept` entry holds back by itself, without its
+    // store being asked: the sweep of the scope's orphaned attachments and the deletion of the script go on.
+    // Best effort: the list above and the reap ask the store either way.
+    const settleLedger = async (): Promise<void> => {
+      try {
+        for (const copy of owed) await c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done');
+      } catch (err) {
+        console.error('kept copy: resolved, but its ledger entry could not be settled', { scopeId, err });
+      }
+    };
     const record = (action: 'discard' | 'restore-forward' | 'release', revisionAfter: string | null) =>
       c.var.admin.recordKeptCopyResolution(actor, tenantId, scopeId, {
         action,
@@ -17238,6 +17333,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         return refuse(c, 'precondition_failed', `the kept copy of scope ${scopeId} ${out.refused === 'changed' ? 'changed since it was read' : 'is no longer kept'}; nothing was released`);
       }
       await record('release', revisionBefore);
+      await settleLedger();
       return c.json({ scopeId, script: body.script, action: 'release', revisionBefore });
     }
 
@@ -17248,6 +17344,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       const revisionAfter = await revisionOf(holder);
       await record('discard', revisionAfter);
+      await settleLedger();
       return c.json({ scopeId, script: body.script, action: 'discard', revisionBefore, revisionAfter });
     }
 
@@ -17338,6 +17435,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `stays kept: read it again and resolve it again`,
       );
     }
+    await settleLedger();
     return c.json({ scopeId, script: body.script, action: 'restore-forward', liveScript, revisionBefore, revisionAfter });
   });
 
@@ -19324,6 +19422,45 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * Track B: run a release into an earlier major with that major held, when the version has no supervisor
+   * class and the major's script has run it. Such a release moves no channel and writes the major's record
+   * only after its upload, so the move door has nothing to read meanwhile: a move registered between this
+   * release's judgement and its upload would strand the scope. Held, no move registers on the major until
+   * the release ends, and a release that meets one registering is refused before it uploads. `renew`
+   * extends the hold, and refuses once it lapsed. Every other release takes no hold.
+   */
+  const withEarlierMajorHeld = async <T>(
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    versionId: string,
+    major: number,
+    release: (renew?: () => Promise<void>) => Promise<T>,
+  ): Promise<T> => {
+    const script = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === major);
+    if (!declaresSupervisedClass(script?.doClasses) || declaresSupervisedClass(await versionClassesOf(admin, actor, slug, versionId))) return release();
+    const hold = { driver: earlierMajorHoldKey(slug, major), holder: ulid() };
+    const take = (renew: boolean) => admin.holdStoreDriver(actor, { ...hold, mode: 'exclusive', ttlMs: EARLIER_MAJOR_HOLD_MS, ...(renew ? { renew } : {}) });
+    const refused = (why: string, again: string) => substratError(
+      'conflict',
+      `This version has no supervisor class (SupervisedScopeDO), and ${why}. Nothing was moved or changed. ${again}, or release a version that has the class.`,
+      { reason: FACET_SCOPES_NEED_CLASS_REASON },
+    );
+    if (!(await take(false))) {
+      throw refused(
+        `an install on major ${major} of this app is being registered for a move into a facet, or another release into that major is in progress`,
+        'Try again once it finishes; a hold left by one that stopped lapses within 15 minutes');
+    }
+    try {
+      return await release(async () => {
+        if (!(await take(true))) throw refused(`its hold on major ${major} of this app lapsed before the upload`, 'Try again');
+      });
+    } finally {
+      await admin.releaseStoreDriverHold(actor, hold).catch(() => undefined);
+    }
+  };
+
+  /**
    * scope-facets.md §8: whether a version's own bundle ships the supervised broker's facet, judged as
    * `serveVersionInPlace` judges it onto a script that has run `scriptClasses`. For a version whose push
    * recorded nothing (pushed before the record, or through an older control plane). A version that
@@ -19472,6 +19609,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
        * (`retryingSlowStartup`). Not for the other callers, which re-serve what already runs.
        */
       promoting?: true;
+      /** Runs right before each try's upload; a throw uploads nothing. A release into a held earlier major renews its hold here. */
+      beforeUpload?: () => Promise<void>;
     } = {},
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) return; // not configured: pre-#286 behavior
@@ -19672,6 +19811,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Refused in words, never uploaded over: it can hold data the platform no longer knows of.
     const uploadOnce = async (): Promise<WireUpload> => {
       try {
+        await opts.beforeUpload?.();
         return await upload();
       } catch (e) {
         if (!prior && isMigrationTagRefusal(e)) throw new UnrecordedServingScript(slug, ref);
@@ -21086,7 +21226,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // reads that major's declaration, after the serve moved its entry, and mints for the
         // installs on its script alone.
         if (earlierMajor !== undefined) {
-          await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor, promoting: true });
+          await withEarlierMajorHeld(c.var.admin, c.get('actor'), slug, versionId, earlierMajor, (beforeUpload) =>
+            serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor, promoting: true, ...(beforeUpload ? { beforeUpload } : {}) }));
           served = true;
           const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
           const majorPeople = await peopleBindingsAfterPromote(c, slug, versionId);
@@ -21131,7 +21272,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (!served && isFacetClassRefusal(e)) {
           const said = e.message.replace(
             'Nothing was moved or changed.',
-            'Nothing was uploaded: the version that ran before still serves, though the channel now names this one; promote the running version again to put the channel back.',
+            // A release into an earlier major moves no channel (K-65).
+            earlierMajor !== undefined
+              ? 'Nothing was uploaded: the version that ran before still serves.'
+              : 'Nothing was uploaded: the version that ran before still serves, though the channel now names this one; promote the running version again to put the channel back.',
           );
           return refuse(c, 'conflict', said, { reason: FACET_SCOPES_NEED_CLASS_REASON });
         }

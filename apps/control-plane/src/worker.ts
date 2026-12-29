@@ -9770,6 +9770,8 @@ export default {
         return undefined;
       },
       manifestOf: regionManifestOf(env),
+      activeScopes: (actor, tenantId, vertical) => hostFor(env).admin.listScopes(actor, { tenantId, vertical, status: ['active'] }),
+      recordPause: (actor, entry) => hostFor(env).admin.recordRegionPause(actor, entry),
     }));
 
     // The members surface (console → Members): the staff roster (staff_actor) —
@@ -10767,7 +10769,7 @@ export default {
         return connectorWebhookResponse(ingress);
       } catch (err) {
         // Not verified, or not remembered: 500, so the provider retries; nothing of the app's ran.
-        console.error('[connector-webhook] failed before the answer', err);
+        console.error('[connector-webhook] failed before the answer', calledFailureFacts(c.req.param('connectionId'), err));
         return refuseStatus(500, 'webhook failed');
       }
     });
