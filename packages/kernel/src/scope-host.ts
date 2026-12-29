@@ -1391,8 +1391,9 @@ export interface ScopeStub {
    * A process run's status, for the person following it (D-90): the kernel's `processRunStatusFor`
    * over this scope. `null` when the run is not theirs to read, as when it does not exist.
    *
-   * Present only on a stub minted for a person acting as themselves: not an impersonation session's,
-   * not a delegated one's, since a process is started by neither. Absent on every other door's stub.
+   * Present on a stub minted for a person acting as themselves, not on an impersonation session's or a
+   * delegated one's, since a process is started by neither; and on another app's peer stub, for a run that
+   * app's own call started. Absent on every other door's stub.
    */
   runStatus?(runId: string): Promise<ProcessRunStatus | null>;
   /**
@@ -8068,8 +8069,7 @@ export interface ScopeHost {
    * no standing access to its child, so a person who holds a role at the parent and none at the
    * child is refused there like anyone else.
    *
-   * OPTIONAL: a host that does not keep parent links (the Durable Object host, until #2995's hosted
-   * half lands) does not have it, and a caller feature-detects it.
+   * OPTIONAL: both hosts here have it, and a caller feature-detects it.
    */
   getChildScope?(
     caller: ChildScopeCaller,
