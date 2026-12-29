@@ -45,7 +45,7 @@ import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthVie
 import { DELETE_UNFINISHED } from './rows.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, correctAppEnvDelivery, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, correctAppEnvDelivery, keptHostnameRefusal, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -2291,7 +2291,12 @@ async function removeDomainIn(ctx: TeamContext, hostname: string): Promise<{ del
   const name = hostname.toLowerCase();
   const own = await cp.listTenantHostnames().catch(() => []);
   const match = own.find((h) => h.hostname === name);
-  if (!match) throw new HTTPException(404, { message: 'domain not found' });
+  if (!match) {
+    // An archived app's address is not in that list: say why it stays, rather than "not found".
+    const kept = await cp.listTenantHostnames('only').catch(() => []);
+    if (kept.some((h) => h.hostname === name)) throw new HTTPException(409, { message: keptHostnameRefusal(name) });
+    throw new HTTPException(404, { message: 'domain not found' });
+  }
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   if (await appByScopeId(dash, match.scopeId)) return removeAppHostnameIn(ctx, match.scopeId, name);
   // No app row to ask: a preview's domain, or one a deleted app left behind. A preview keeps its own
@@ -2300,8 +2305,33 @@ async function removeDomainIn(ctx: TeamContext, hostname: string): Promise<{ del
   if (scope?.kind === 'preview' && isPreviewAddress(name, scope.slug)) {
     throw new HTTPException(409, { message: `'${name}' is the preview's own address — delete the preview to retire it` });
   }
-  await cp.unbindHostname(scopeId.parse(match.scopeId), name);
+  if ((await cp.unbindHostname(scopeId.parse(match.scopeId), name)) === 'kept') {
+    throw new HTTPException(409, { message: keptHostnameRefusal(name) });
+  }
   return { deleted: name };
+}
+
+/**
+ * One page of the platform addresses the team's archived apps keep: only this team can use them again.
+ * Each is named by its app, as the plane records it, with the day it was archived.
+ */
+async function listKeptDomainsIn({ c, node }: TeamContext, page: ListPageQuery) {
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const res = await cp
+    .listTenantHostnamesPage(page, 'only')
+    .catch(() => ({ entries: [], nextCursor: null as string | null }));
+  const scopes = new Map(await Promise.all(
+    [...new Set(res.entries.map((h) => h.scopeId))].map(async (id) =>
+      [id, await cp.scopeRecord(scopeId.parse(id)).catch(() => null)] as const),
+  ));
+  return {
+    entries: res.entries.map((h) => ({
+      hostname: h.hostname,
+      app: scopes.get(h.scopeId)?.name ?? h.scopeId,
+      archivedAt: scopes.get(h.scopeId)?.archivedAt ?? null,
+    })),
+    nextCursor: res.nextCursor,
+  };
 }
 
 /**
@@ -8135,6 +8165,7 @@ const routeHandlers = {
   'dashboard/revoke-app-connect-link': async (ctx, { scopeId: app, provider, linkId }) =>
     revokeAppConnectLinkIn(ctx, app, provider, linkId),
   'dashboard/list-domains': async (ctx, page) => listDomainsIn(ctx, listPageQuery.parse(page)),
+  'dashboard/list-kept-domains': async (ctx, page) => listKeptDomainsIn(ctx, listPageQuery.parse(page)),
   'dashboard/add-domain': async (ctx, body) => addDomainIn(ctx, body),
   'dashboard/verify-domain': async (ctx, { hostname }) => verifyDomainIn(ctx, hostname),
   'dashboard/remove-domain': async (ctx, { hostname }) => removeDomainIn(ctx, hostname),

@@ -123,10 +123,17 @@ transition is validated (an illegal one fails closed) and audited:
   storage stays where it is, and **un-archive** returns it to `active` with its data intact. A
   scope can be archived from `provisioning` too — that is how a failed or stuck provision is
   abandoned — and the archive records the status it left.
+- **An archived app keeps its platform address.** The name stays in the directory: it serves
+  nothing, it is left out of hostname lists unless asked for, and only the same team can bind it
+  again, to this app by un-archiving it or to another app. It does not count against the limits on
+  a team's addresses. Custom domains, preview and environment names, and names removed by hand
+  from a live app are not kept. Platform staff can release a kept name, which is logged. When a
+  whole team has been deleted, another team can bind the name once twelve months have passed
+  since the app was archived.
 - **Reap** is what releases the storage. Only an archived scope can be reaped. Staff reap one by
-  hand, which is refused while the scope still holds a hostname. Reaping a deleted tenant archives and
-  reaps each of its scopes. Those reaps, and the retention sweep's, release every hostname the scope
-  still holds first. The sweep reaps archived scopes when a deployment opts in with a retention window (`reapArchivedAfterDays`; on the
+  hand, which is refused while the scope still holds a hostname (a kept address does not count).
+  Reaping a deleted tenant archives and reaps each of its scopes. Those reaps, and the retention
+  sweep's, release every hostname the scope still holds first, except a kept address. The sweep reaps archived scopes when a deployment opts in with a retention window (`reapArchivedAfterDays`; on the
   hosted control plane, `SCOPE_RETENTION_DAYS`, ASCII decimal digits only, from 1 to 3,650,000 days, with spaces around them allowed) and a scope has been archived longer than it, and a whole copy of an app taken since its archive stands; one without a copy stays archived and is reported to staff.
   Without a window, an archived scope of a live tenant stays, and stays metered, until someone reaps it. A setting of `0`, or
   one that is not plain digits (`1.0`, `+1`, `1e1`, `0x1e`) or is over 3,650,000, is no window: a window of 0 would erase a scope on the

@@ -2168,7 +2168,8 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     const { directory, world } = await verified((sql, w) => {
       insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
       insertOf(sql, 'scopes', { scope_id: live, tenant_id: w.other, status: 'active' });
-      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+      // Pending, so the archive does not keep it for `other` (`hostnameIsHeld`); the reclaim is the subject.
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'pending', ?)`, released, w.other, archived, NOW);
     });
     const { t, other } = world;
     const on = await flip(directory, t, 'on');
@@ -2212,11 +2213,39 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     expect(await holderOf(directory, owedAgain)).toEqual([{ tenant_id: t }]);
   });
 
+  it('a name an archived app keeps is judged held in its tenant\'s object, by an unbind and a list, and by a bind until its hold lapses', async () => {
+    const [archived, kept] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived', archived_at: '2000-01-01T00:00:00.000Z' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, kept, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    await flip(directory, t, 'on');
+    await flip(directory, other, 'on');
+    const refused = async () =>
+      expect(await directory.reply('bindHostnameInDirectory', [bindOf(t, world.scope, kept), entry(t, 'bindHostname')])).toMatchObject({
+        failure: { code: 'conflict' },
+      });
+
+    const unbind = entry(other, 'unbindHostname');
+    expect(await directory.deleteHostname(kept, { tenantId: other, scopeId: archived }, unbind as never)).toEqual({ kept: true });
+    expect(await adminIds(directory, [unbind.id])).toEqual([]);
+    expect(await directory.listHostnames({ tenantId: other })).toEqual([]);
+    expect((await directory.listHostnames({ tenantId: other, held: 'only' })).map((h) => h.hostname)).toEqual([kept]);
+    await refused();
+
+    // Its team reaped and the archive long past: the name is free, and leaves that object first.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET status = 'reaped' WHERE tenant_id = ?`, other));
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, kept), entry(t, 'bindHostname') as never);
+    expect(await hostnamesIn(tenantObject(other), other)).not.toContainEqual(expect.objectContaining({ hostname: kept }));
+    expect(await holderOf(directory, kept)).toEqual([{ tenant_id: t }]);
+  });
+
   it('a name reclaimed from a released scope is bound only once that tenant\'s removal of it has landed here', async () => {
     const [archived, released] = [ulid(), freshName()];
     const { directory, world } = await verified((sql, w) => {
       insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
-      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'pending', ?)`, released, w.other, archived, NOW);
     });
     const { t, other } = world;
     await flip(directory, t, 'on');
@@ -2246,7 +2275,7 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     const [archived, released] = [ulid(), freshName()];
     const { directory, world } = await verified((sql, w) => {
       insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
-      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'pending', ?)`, released, w.other, archived, NOW);
     });
     const { t, other } = world;
     const registry = registryStub(env.DIRECTORY_REGISTRY);
@@ -2266,7 +2295,7 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     const [archived, released] = [ulid(), freshName()];
     const { directory, world } = await verified((sql, w) => {
       insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
-      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'pending', ?)`, released, w.other, archived, NOW);
     });
     const { t, other } = world;
     const registry = registryStub(env.DIRECTORY_REGISTRY);
@@ -2287,7 +2316,7 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     const [archived, released] = [ulid(), freshName()];
     const { directory, world } = await verified((sql, w) => {
       insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
-      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'pending', ?)`, released, w.other, archived, NOW);
     });
     const { t, other } = world;
     const registry = registryStub(env.DIRECTORY_REGISTRY);

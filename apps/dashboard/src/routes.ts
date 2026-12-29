@@ -483,6 +483,14 @@ export const contractChoices = z.object({
   ),
 });
 
+/** A platform address an archived app keeps for its team. */
+export const keptDomainRow = z.object({
+  hostname: z.string(),
+  /** The app's name. */
+  app: z.string(),
+  archivedAt: z.string().nullable(),
+});
+
 /** One custom domain, as the team's Domains view lists it. */
 export const domainRow = z.object({
   hostname: z.string(),
@@ -2226,6 +2234,12 @@ export const dashboardRoutes = defineRoutes({
     input: z.object(pageInput),
     output: pageOutput(domainRow),
     http: { method: 'GET', path: '/domains' },
+  },
+  'dashboard/list-kept-domains': {
+    summary: "One page of the platform addresses this team's archived apps keep: only this team can use them again",
+    input: z.object(pageInput),
+    output: pageOutput(keptDomainRow),
+    http: { method: 'GET', path: '/domains/kept' },
   },
   'dashboard/add-domain': {
     summary: "Add a custom domain to one of this team's apps; lands verifying with the DNS records to publish",

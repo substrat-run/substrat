@@ -24,7 +24,7 @@ import type {
   ScopeStatus,
   TenantId,
 } from '@substrat-run/contracts';
-import { UNREADABLE_SCOPE_ROWS_NAMED } from '@substrat-run/kernel';
+import { UNREADABLE_SCOPE_ROWS_NAMED, type HostnameUnbindOutcome } from '@substrat-run/kernel';
 import { getRegistrableDomain, isPublicSuffix, normalizeHost } from '@substrat-run/psl';
 
 /**
@@ -312,7 +312,8 @@ export interface HostnameReconcileAdmin {
     actor: PlatformActorId,
     filter?: { tenantId?: TenantId; status?: ScopeStatus | ScopeStatus[] },
   ): Promise<{ scopes: Array<{ id: ScopeId }>; unreadable: Array<{ scopeId: string; tenantId: string; fields: string[] }> }>;
-  unbindHostname(actor: PlatformActorId, hostname: string): Promise<void>;
+  /** A held name answers `'kept'` and stays (`hostnameIsHeld`). */
+  unbindHostname(actor: PlatformActorId, hostname: string): Promise<HostnameUnbindOutcome | void>;
 }
 
 export interface ReconcileHostnamesResult {
@@ -422,9 +423,9 @@ export async function stepHostnameIssuance(
 async function unbindOrphanHostname(
   deps: { admin: Pick<HostnameReconcileAdmin, 'unbindHostname'>; actor: PlatformActorId; provisioner: Pick<CustomHostnameProvisioner, 'remove'> },
   h: Pick<HostnameBinding, 'hostname' | 'customHostnameId'>,
-): Promise<void> {
+): Promise<HostnameUnbindOutcome | void> {
   if (h.customHostnameId) await deps.provisioner.remove(h.customHostnameId).catch(() => {});
-  await deps.admin.unbindHostname(deps.actor, h.hostname);
+  return deps.admin.unbindHostname(deps.actor, h.hostname);
 }
 
 type HostnameScopeRead = Pick<HostnameReconcileAdmin, 'listScopesReadable'> & {
@@ -630,8 +631,8 @@ export async function reconcilePendingHostnames(deps: {
   const orphans = rows.filter((h) => deadScopes.has(h.scopeId));
   for (const h of deps.handOver ? [] : orphans) {
     try {
-      await unbindOrphanHostname(deps, h);
-      out.orphaned++;
+      // A list read before the scope was archived here can still name a row the delete keeps.
+      if ((await unbindOrphanHostname(deps, h)) !== 'kept') out.orphaned++;
     } catch (err) {
       out.errors.push({ hostname: h.hostname, error: err instanceof Error ? err.message : String(err) });
     }

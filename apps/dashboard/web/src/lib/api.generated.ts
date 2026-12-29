@@ -1410,6 +1410,13 @@ export interface DashboardClient {
   listGithubRepos(input: { account?: string }): Promise<{ configured: boolean; connected: boolean; account?: string | null; accounts: string[]; repos: { fullName: string; defaultBranch: string; private: boolean; updatedAt: string }[] }>;
 
   /**
+   * One page of the platform addresses this team's archived apps keep: only this team can use them again
+   *
+   * `GET /domains/kept` — `dashboard/list-kept-domains`
+   */
+  listKeptDomains(input: { limit?: number; cursor?: string }): Promise<{ entries: ({ hostname: string; app: string; archivedAt: string | null })[]; nextCursor: string | null }>;
+
+  /**
    * One page of this team's roster (active members and outstanding invites), newest first
    *
    * `GET /members` — `dashboard/list-members`
@@ -2153,6 +2160,8 @@ export const reads = {
   listGithubBranches: read("dashboard/list-github-branches", "listGithubBranches"),
   /** The repos one of this team's GitHub accounts granted (`account` omitted: the oldest), and every connected account */
   listGithubRepos: read("dashboard/list-github-repos", "listGithubRepos"),
+  /** One page of the platform addresses this team's archived apps keep: only this team can use them again */
+  listKeptDomains: read("dashboard/list-kept-domains", "listKeptDomains"),
   /** One page of this team's roster (active members and outstanding invites), newest first */
   listMembers: read("dashboard/list-members", "listMembers"),
   /** A vertical's live previews: each a scope with data bound to a version, at its own `--<tag>` URL */
@@ -2526,6 +2535,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/github/branches", "GET", undefined, input),
     listGithubRepos: (input: Args) =>
       send("/github/repos", "GET", undefined, input),
+    listKeptDomains: (input: Args) =>
+      send("/domains/kept", "GET", undefined, input),
     listMembers: (input: Args) =>
       send("/members", "GET", undefined, input),
     listPreviews: (input: Args) =>
