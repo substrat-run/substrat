@@ -297,11 +297,13 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
               <Button
                 variant="secondary"
                 onClick={() => {
-                  setArchiveAsk({ plan: null, changes: [] });
+                  // A read answers the opening that asked for it: a late one from a cancelled opening changes nothing.
+                  const opened: ArchiveAsk = { plan: null, changes: [] };
+                  setArchiveAsk(opened);
                   api.retirePlan(scope.tenantId, scope.id).then(
-                    (plan) => setArchiveAsk((ask) => ask && { ...ask, plan }),
+                    (plan) => setArchiveAsk((ask) => (ask === opened ? { ...ask, plan } : ask)),
                     (e: unknown) => {
-                      setArchiveAsk(null);
+                      setArchiveAsk((ask) => (ask === opened ? null : ask));
                       onToast('Could not read what the archive would change', e instanceof Error ? e.message : String(e), 'danger');
                     },
                   );
