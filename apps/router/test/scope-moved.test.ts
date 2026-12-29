@@ -25,7 +25,7 @@ let n = 0;
 const hostOf = () => `moved-${(n += 1)}.example.com`;
 
 /** A directory routing every hostname to scope S at `at.ref`, counting reads; `at.ref = 'down'` throws. */
-function directory(at: { ref: string }) {
+function directory(at: { ref: string; tenant?: string; scope?: string }) {
   const reads: { hostname: string; publish: boolean }[] = [];
   const ns = {
     idFromName: () => 'id',
@@ -33,7 +33,7 @@ function directory(at: { ref: string }) {
       readRoute: async (hostname: string, opts?: { publish?: boolean }) => {
         reads.push({ hostname, publish: opts?.publish === true });
         if (at.ref === 'down') throw new Error('directory unavailable');
-        return { tenant_id: T, scope_id: S, vertical_slug: 'fsm', surface: 'app', region: null, status: 'active', deployment_ref: at.ref };
+        return { tenant_id: at.tenant ?? T, scope_id: at.scope ?? S, vertical_slug: 'fsm', surface: 'app', region: null, status: 'active', deployment_ref: at.ref };
       },
     }),
   };
@@ -189,6 +189,67 @@ describe('a route whose copy says the scope moved', () => {
     expect(unsized.seen.map((s) => s.name)).toEqual([OLD]);
   });
 
+  it.each([
+    ['the directory now names another tenant', { tenant: OTHER }, {}],
+    ['the directory now names another scope for the hostname', { scope: OTHER }, {}],
+    ['the router is a region\'s own', {}, { regionResolve: async () => ({ tenantId: T, scopeId: S, vertical: 'fsm', surface: 'app', deploymentRef: OLD }) }],
+  ])('is never sent elsewhere when %s: passed on with Retry-After', async (_label, moveTo, over) => {
+    const host = hostOf();
+    const at: { ref: string; tenant?: string; scope?: string } = { ref: OLD };
+    const dispatch = namespace(moved());
+    const env = envOf(directory(at), dispatch, over);
+    const pending = worker.fetch(new Request(`https://${host}/`), env);
+    Object.assign(at, { ref: NEW }, moveTo);
+    const res = await pending;
+    expect([res.status, res.headers.get('retry-after'), res.headers.get(SCOPE_MOVED_HEADER)]).toEqual([409, '5', null]);
+    expect(dispatch.seen.map((x) => x.name)).toEqual([OLD]);
+  });
+
+  it('acts only on a 409: a header on any other answer is taken off and read for nothing', async () => {
+    const host = hostOf();
+    const at = { ref: OLD };
+    const dir = directory(at);
+    const dispatch = namespace(() => new Response('did it', { headers: { [SCOPE_MOVED_HEADER]: S } }));
+    const pending = worker.fetch(new Request(`https://${host}/`, { method: 'POST', body: '{}' }), envOf(dir, dispatch));
+    at.ref = NEW;
+    const res = await pending;
+    expect([res.status, await res.text(), res.headers.get(SCOPE_MOVED_HEADER)]).toEqual([200, 'did it', null]);
+    expect(dispatch.seen.map((x) => x.name)).toEqual([OLD]);
+    expect(dir.reads).toHaveLength(1);
+  });
+
+  it('writes one line for what it did: the scope, the old and the new script', async () => {
+    const lines: unknown[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => void lines.push(line));
+    const host = hostOf();
+    const at = { ref: OLD };
+    const pending = worker.fetch(new Request(`https://${host}/`), envOf(directory(at), namespace(moved())));
+    at.ref = NEW;
+    await pending;
+    const moves = lines.map((l) => (typeof l === 'string' ? JSON.parse(l) : null)).filter((l) => l?.router === 'scope-moved');
+    expect(moves).toEqual([{ router: 'scope-moved', path: 'route', scopeId: S, from: OLD, to: NEW, done: 'sent-again' }]);
+  });
+
+  it('sends a request refused after another one\'s read came back on to the new script without a read of its own', async () => {
+    const host = hostOf();
+    const dir = directory({ ref: NEW });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let olds = 0;
+    const dispatch = namespace(async () => {
+      if ((olds += 1) === 2) await gate;
+      return moved()();
+    });
+    const env = envOf(dir, dispatch, { ROUTES: kvAt(host) });
+    const first = worker.fetch(new Request(`https://${host}/`), env);
+    const second = worker.fetch(new Request(`https://${host}/`), env);
+    expect(await (await first).text()).toBe(`served by ${NEW}: `);
+    release();
+    expect(await (await second).text()).toBe(`served by ${NEW}: `);
+    expect(dispatch.seen.map((x) => x.name)).toEqual([OLD, OLD, NEW, NEW]);
+    expect(dir.reads).toHaveLength(1);
+  });
+
   it('leaves a request whose answer has no header reading nothing more than today', async () => {
     const host = hostOf();
     const dir = directory({ ref: OLD });
@@ -204,7 +265,7 @@ describe('a route whose copy says the scope moved', () => {
 });
 
 describe('a peer call whose target copy says the scope moved', () => {
-  function peerDirectory(at: { ref: string }) {
+  function peerDirectory(at: { ref: string; scope?: string }) {
     const reads: string[] = [];
     const ns = {
       idFromName: () => 'id',
@@ -215,7 +276,7 @@ describe('a peer call whose target copy says the scope moved', () => {
             caller: { state: 'ok', status: 'active' },
             outcome: 'resolved',
             count: 0,
-            target: { scope_id: TARGET_SCOPE, tenant_id: tenantId, vertical, deployment_ref: at.ref, outbound_json: '[]', calls_json: null },
+            target: { scope_id: at.scope ?? TARGET_SCOPE, tenant_id: tenantId, vertical, deployment_ref: at.ref, outbound_json: '[]', calls_json: null },
           };
         },
       }),
@@ -249,5 +310,60 @@ describe('a peer call whose target copy says the scope moved', () => {
     expect(seen.map((s) => s.name)).toEqual([OLD, NEW]);
     expect(JSON.parse(seen[1]!.body)).toEqual(JSON.parse(seen[0]!.body));
     expect(dir.reads).toEqual([OLD, NEW]);
+  });
+
+  /** The scripts: OLD answers as `old` says and then moves the target as `move` says; any other answers. */
+  function peerEnv(at: { ref: string; scope?: string }, old: () => Response, move: { ref?: string; scope?: string }, again = false) {
+    const dir = peerDirectory(at);
+    const seen: string[] = [];
+    const dispatch = {
+      get: (name: string) => ({
+        fetch: async () => {
+          seen.push(name);
+          if (name === OLD) {
+            Object.assign(at, move);
+            return old();
+          }
+          return again ? moved(TARGET_SCOPE)() : Response.json({ result: { answered: name } });
+        },
+      }),
+    };
+    return { env: { PLATFORM_SECRET: 'platform-secret', CONTROL_PLANE: dir, DISPATCH: dispatch } as unknown as Env, dir, seen };
+  }
+  /** Every caller its own scope: a hold is the isolate's, shared across tests. */
+  let callers = 0;
+  const callerOf = () => `01JZ0000000000000000CA${String((callers += 1)).padStart(4, '0')}`;
+  const call = (env: Env, caller = callerOf()) =>
+    handlePeerCall(
+      env,
+      { vertical: 'acme/board-room', tenantId: T, scopeId: caller, calls: ['acme/crm'], depth: 0 },
+      { vertical: 'acme/crm', operation: 'customer/list', input: { page: 1 } },
+    );
+  const UNAVAILABLE = { ok: false, status: 503, code: 'unavailable', message: "app 'acme/crm' is being moved; nothing ran; try again" };
+
+  it.each([
+    ['the directory names the same script', { ref: OLD }, false, [OLD]],
+    ['the directory names another scope', { ref: NEW, scope: OTHER }, false, [OLD]],
+    ['the second answer says it again', { ref: NEW }, true, [OLD, NEW]],
+  ])('is unavailable, never a final refusal, when %s', async (_label, move, again, sent) => {
+    const { env, seen } = peerEnv({ ref: OLD }, moved(TARGET_SCOPE), move, again);
+    expect(await call(env)).toEqual(UNAVAILABLE);
+    expect(seen).toEqual(sent);
+  });
+
+  it('keeps a refusal naming another scope as the target gave it, and reads nothing more', async () => {
+    const { env, dir, seen } = peerEnv({ ref: OLD }, moved(OTHER), { ref: NEW });
+    expect(await call(env)).toMatchObject({ ok: false, status: 409, code: 'conflict' });
+    expect(seen).toEqual([OLD]);
+    expect(dir.reads).toHaveLength(1);
+  });
+
+  it('holds the directory off after a read that moved nothing', async () => {
+    const { env, dir } = peerEnv({ ref: OLD }, moved(TARGET_SCOPE), {});
+    const caller = callerOf();
+    expect(await call(env, caller)).toEqual(UNAVAILABLE);
+    expect(dir.reads).toHaveLength(2);
+    expect(await call(env, caller)).toEqual(UNAVAILABLE);
+    expect(dir.reads).toHaveLength(3);
   });
 });

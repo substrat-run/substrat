@@ -1055,7 +1055,8 @@ function withRouterBody(request: Request, ctx: Pick<ExecutionContext, 'waitUntil
  * the rules in `src/scope-moved.ts`. What this isolate kept for the hostname is dropped and the directory, never
  * KV, is asked again. Another script now serving the same scope gets the request once more, signed for it; any
  * other answer, or none, passes the refusal on with `Retry-After`, and holds the directory off for that hostname
- * a few seconds. A region's own router resolves routes its own way, so it only passes the refusal on.
+ * a few seconds. A region's own router resolves routes its own way, so it only passes the refusal on. Each
+ * outcome writes one line (`router: 'scope-moved'`).
  */
 async function afterScopeMoved(
   env: Env,
@@ -1065,24 +1066,44 @@ async function afterScopeMoved(
   sendable: Resendable,
   send: (to: RouteTarget, request: Request) => Promise<Response>,
 ): Promise<Response> {
-  const passOn = () => withHeaders(refused, { set: { 'retry-after': String(SCOPE_MOVED_RETRY_AFTER_S) } });
+  const passOn = (done: ScopeMovedDone, to: string | null = null) => {
+    scopeMovedLine({ path: 'route', scopeId: target.scopeId, from: target.deploymentRef, to, done });
+    return withHeaders(refused, { set: { 'retry-after': String(SCOPE_MOVED_RETRY_AFTER_S) } });
+  };
+  if (env.regionResolve) return passOn('region');
   const hold = scopeMovedHoldKey(`h:${hostname}`);
-  if (env.regionResolve || routeMemory.get(hold, Date.now())) return passOn();
+  if (routeMemory.get(hold, Date.now())) return passOn('held');
+  // Only the same tenant and scope, served by another script: a hostname given to another scope meanwhile is
+  // never handed this scope's request.
+  const elsewhere = (t: RouteTarget) => t.tenantId === target.tenantId && t.scopeId === target.scopeId && t.deploymentRef !== target.deploymentRef;
   let fresh: RouteTarget | undefined;
   try {
-    fresh = await createFreshRouteResolver({ controlPlane: env.CONTROL_PLANE, ...(env.ROUTES ? { cache: routeMemory } : {}) })(hostname);
+    fresh = await createFreshRouteResolver({ controlPlane: env.CONTROL_PLANE, ...(env.ROUTES ? { cache: routeMemory } : {}) })(hostname, elsewhere);
   } catch {
     fresh = undefined;
   }
-  if (!fresh || fresh.tenantId !== target.tenantId || fresh.scopeId !== target.scopeId || fresh.deploymentRef === target.deploymentRef) {
+  if (!fresh || !elsewhere(fresh)) {
     routeMemory.set(hold, true, Date.now() + SCOPE_MOVED_HOLD_MS);
-    return passOn();
+    return passOn(fresh ? 'not-moved' : 'unanswered');
   }
   // A body the router did not keep is never sent twice: the caller tries again, and meets the new route.
-  if (sendable.again === null) return passOn();
+  if (sendable.again === null) return passOn('body-not-kept', fresh.deploymentRef);
   await refused.body?.cancel().catch(() => undefined);
+  scopeMovedLine({ path: 'route', scopeId: target.scopeId, from: target.deploymentRef, to: fresh.deploymentRef, done: 'sent-again' });
   return send(fresh, sendable.again());
 }
+
+/** What the router did with a refusal that named the scope as moved, for its one line. */
+type ScopeMovedDone = 'sent-again' | 'body-not-kept' | 'not-moved' | 'unanswered' | 'held' | 'region' | 'moved-again';
+
+/** One line per request the router sent again, or passed on, because its copy of the scope said it moved. */
+function scopeMovedLine(line: { path: 'route' | 'peer'; scopeId: string; from: string | null; to: string | null; done: ScopeMovedDone }): void {
+  console.log(JSON.stringify({ router: 'scope-moved', ...line }));
+}
+
+/** Whether `response` is a copy's refusal naming `scopeId` as no longer served there: a 409 with the header. */
+const isScopeMoved = (response: Response, scopeId: string): boolean =>
+  response.status === 409 && response.headers.get(SCOPE_MOVED_HEADER) === scopeId;
 
 /**
  * Serve ONE request whose hostname already resolved: rate limits, the dispatch with its asserted
@@ -1160,7 +1181,7 @@ async function serveRouted(
     let response = await send(target, sendable.first);
     // The copy it reached is no longer the one served, and nothing ran: once, and only for the scope this
     // router resolved. Not counted again against the rate limits; the flags below are the answer's that stands.
-    if (response.headers.get(SCOPE_MOVED_HEADER) === target.scopeId) response = await afterScopeMoved(env, response, target, hostname, sendable, send);
+    if (isScopeMoved(response, target.scopeId)) response = await afterScopeMoved(env, response, target, hostname, sendable, send);
     status = response.status;
     threw = false;
     // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
@@ -1513,19 +1534,27 @@ export async function handlePeerCall(
   // The target's copy is no longer the one served, and nothing ran (`src/scope-moved.ts`): once, for the scope
   // this router resolved, the directory is asked again, and another script serving it gets the call once more.
   // The call is held whole, so it can always be sent again.
-  if (sent.headers.get(SCOPE_MOVED_HEADER) === decision.scopeId) {
+  if (isScopeMoved(sent, decision.scopeId)) {
+    // Nothing ran, and it passes in seconds: never a final refusal by the target's rules.
+    const notNow = async (answer: Response, done: ScopeMovedDone, to: string | null): Promise<PeerCallOutcome> => {
+      await answer.body?.cancel().catch(() => undefined);
+      scopeMovedLine({ path: 'peer', scopeId: decision.scopeId, from: decision.deploymentRef, to, done });
+      return { ok: false, status: 503, code: 'unavailable', message: `app '${decision.vertical}' is being moved; nothing ran; try again` };
+    };
     const hold = scopeMovedHoldKey(`c:${caller.tenantId}:${caller.scopeId}:${named}:${decision.scopeId}`);
-    let fresh: PeerCallDecision | undefined;
-    if (!routeMemory.get(hold, Date.now())) {
-      fresh = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(resolveAs, named, request.scopeId, personCall, true).catch(() => undefined);
-    }
-    if (fresh?.outcome === 'dispatch' && fresh.tenantId === decision.tenantId && fresh.scopeId === decision.scopeId && fresh.deploymentRef !== decision.deploymentRef) {
-      await sent.body?.cancel().catch(() => undefined);
-      sent = await sendTo(fresh);
-      if (!(sent instanceof Response)) return sent;
-    } else {
+    if (routeMemory.get(hold, Date.now())) return notNow(sent, 'held', null);
+    const elsewhere = (d: PeerCallDecision) =>
+      d.outcome === 'dispatch' && d.tenantId === decision.tenantId && d.scopeId === decision.scopeId && d.deploymentRef !== decision.deploymentRef;
+    const fresh = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(resolveAs, named, request.scopeId, personCall, true, elsewhere).catch(() => undefined);
+    if (!fresh || !elsewhere(fresh) || fresh.outcome !== 'dispatch') {
       routeMemory.set(hold, true, Date.now() + SCOPE_MOVED_HOLD_MS);
+      return notNow(sent, fresh ? 'not-moved' : 'unanswered', null);
     }
+    await sent.body?.cancel().catch(() => undefined);
+    scopeMovedLine({ path: 'peer', scopeId: decision.scopeId, from: decision.deploymentRef, to: fresh.deploymentRef, done: 'sent-again' });
+    sent = await sendTo(fresh);
+    if (!(sent instanceof Response)) return sent;
+    if (isScopeMoved(sent, decision.scopeId)) return notNow(sent, 'moved-again', fresh.deploymentRef);
   }
   const response = sent;
   const body = (await response.json().catch(() => null)) as { result?: unknown; detail?: unknown } | null;

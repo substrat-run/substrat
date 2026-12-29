@@ -487,9 +487,13 @@ const routeAnswerKey = (hostname: string): string => `answer:${hostname}`;
  */
 export function freshRouteRead(
   opts: Pick<ReadModelRouteReaderOptions, 'cache' | 'now' | 'memoryTtlMs' | 'negativeTtlMs'> & { directory: DirectoryRouteRead },
-): (hostname: string) => Promise<RouteRowLike | undefined> {
+): (hostname: string, reuse?: (row: RouteRowLike) => boolean) => Promise<RouteRowLike | undefined> {
   const now = opts.now ?? Date.now;
-  return async (hostname) => {
+  return async (hostname, reuse) => {
+    // The directory's own answer this isolate already holds (never a KV entry), where `reuse` takes it: a request
+    // refused just after another one's read came back is sent on without a read of its own.
+    const kept = opts.cache.get(routeAnswerKey(hostname), now())?.value as RouteRowLike | null | undefined;
+    if (reuse && kept && reuse(kept)) return kept;
     opts.cache.delete(routeAnswerKey(hostname));
     opts.cache.delete(routeKvKey(hostname));
     const row = await opts.directory(hostname);
@@ -597,9 +601,12 @@ const peerAnswerKey = (key: PeerCallKey): string => `answer:${peerCallKvKey(key)
  */
 export function freshPeerCallRead(
   opts: Pick<ReadModelRouteReaderOptions, 'cache' | 'now' | 'memoryTtlMs' | 'negativeTtlMs'> & { directory: DirectoryPeerCallRead },
-): (key: PeerCallKey) => Promise<PeerCallTargetRowLike> {
+): (key: PeerCallKey, reuse?: (row: PeerCallTargetRowLike) => boolean) => Promise<PeerCallTargetRowLike> {
   const now = opts.now ?? Date.now;
-  return async (key) => {
+  return async (key, reuse) => {
+    // As `freshRouteRead`: the directory's own answer already held, where `reuse` takes it.
+    const kept = opts.cache.get(peerAnswerKey(key), now())?.value as PeerCallTargetRowLike | undefined;
+    if (reuse && kept && reuse(kept)) return kept;
     const kvKey = peerCallKvKey(key);
     for (const k of [peerAnswerKey(key), kvKey, `person:${kvKey}`]) opts.cache.delete(k);
     const row = await opts.directory(key);
