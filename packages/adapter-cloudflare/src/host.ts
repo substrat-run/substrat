@@ -1466,7 +1466,7 @@ export interface ControlPlaneStub {
   touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): Promise<void>;
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs?: number): Promise<{ renewedAt: number; leaseUntil: string } | null>;
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
-    after?: { scriptRef: string; moveId: string } }): Promise<ScopeScriptCopyRow[]>;
+    after?: { scriptRef: string; moveId: string }; afterCopy?: { scopeId: string; scriptRef: string } | null }): Promise<ScopeScriptCopyRow[]>;
   scriptHolds(input: { refs: readonly string[]; vertical: string; limit: number }): Promise<ScriptHolds>;
   markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry, contracts?: string[], entitlements?: string[],
     routedBy?: { ref: string | null }): Promise<void>;
@@ -11624,6 +11624,17 @@ export class CloudflareScopeHost implements ScopeHost {
           await this.connectorDelegation.revoke({
             connectionId, tenantId: revoke.node.tenantId, scopeId: revoke.node.scopeId, vertical: conn.vertical, permission: revoke.permission,
           });
+          // Given again since the removal was recorded: a grant is recorded before it is delivered, so it is
+          // live here by now, and its delivery may have come before the removal just sent.
+          const again = (await this.cp.listConnectionGrants(revoke.node.tenantId)).find((g) =>
+            g.connection_id === revoke.connectionId && g.permission === revoke.permission && (g.scope_id === null || g.scope_id === revoke.node.scopeId));
+          if (again) {
+            const entity = entityOfGrantObject(again.entity);
+            await this.connectorDelegation.grant({
+              connectionId, tenantId: revoke.node.tenantId, scopeId: revoke.node.scopeId, vertical: conn.vertical, permission: revoke.permission,
+              ...(again.expires_at ? { expiresAt: instant.parse(again.expires_at) } : {}), ...(entity ? { entity } : {}),
+            });
+          }
         }
       },
 

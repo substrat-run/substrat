@@ -26,8 +26,36 @@ export interface MovedScopeDeps extends ReconcileNowDeps, EnvironmentScopeReconc
   admin: ReconcileNowDeps['admin'] & EnvironmentScopeReconcileDeps['admin'] & Pick<HostAdmin, 'recordOpsFailure'>;
 }
 
-/** Run it for one scope. Never throws: the route has moved, and the receipt it cleared brings the scheduled reconcile. */
-export async function reconcileMovedScope(deps: MovedScopeDeps, node: { tenantId: TenantId; scopeId: ScopeId }, moveId: string): Promise<void> {
+/** How long one request spends reconciling the scopes it moved, however many they are. */
+export const MOVED_RECONCILE_MS = 10_000;
+
+/**
+ * Run it for one scope, for `waitMs` at most. Never throws: the route has moved, and the receipt it cleared brings
+ * the scheduled reconcile. A scope no scheduled reconcile reaches is told to staff when the time is up.
+ */
+export async function reconcileMovedScope(deps: MovedScopeDeps, node: { tenantId: TenantId; scopeId: ScopeId }, moveId: string, waitMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = waitMs <= 0 || await Promise.race([
+    reconcileAtOnce(deps, node, moveId).then(() => false),
+    new Promise<true>((up) => { timer = setTimeout(() => up(true), waitMs); }),
+  ]).finally(() => clearTimeout(timer));
+  if (!late) return;
+  const { admin, actor } = deps;
+  console.warn('substrat: a moved scope was not reconciled within the move; the scheduled reconcile does it', { ...node, moveId });
+  try {
+    const scope = await admin.getScopeRecord(actor, node.tenantId, node.scopeId);
+    if (!scope?.vertical || isPrimaryScope(scope) || await namedEnvironmentOf(admin, actor, scope)) return;
+    await admin.recordOpsFailure({
+      actor, operation: 'scope.move', stage: 'reconcile', tenantId: null, scopeId: node.scopeId, reference: moveId, status: 504,
+      message: `scope ${node.scopeId} moved to another script and its copy there did not answer in time, so the connection grants taken back ` +
+        'while it was being moved may still be held there. No scheduled reconcile reaches a preview or a fork',
+    });
+  } catch (err) {
+    console.error('substrat: a moved scope was not reconciled, and staff could not be told', { ...node, moveId, err: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+async function reconcileAtOnce(deps: MovedScopeDeps, node: { tenantId: TenantId; scopeId: ScopeId }, moveId: string): Promise<void> {
   const { admin, actor } = deps;
   const tell = async (status: number, message: string): Promise<void> => {
     await admin.recordOpsFailure({

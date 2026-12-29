@@ -256,7 +256,10 @@ export async function reconcileThenReassert<T extends { switchedOff?: SwitchedOf
 }
 
 /** What `resendConnectionRevocations` asks the deployment serving the scope. */
-export type ConnectionRevocationClient = Pick<VerticalClient, 'connectorGrants' | 'connectorRevoke'>;
+export type ConnectionRevocationClient = Pick<VerticalClient, 'connectorGrants' | 'connectorRevoke' | 'connectorGrant' | 'connectorEntityGrant'>;
+
+/** How many removals one reconcile sends. More than that fail it, so it leaves no receipt and the next one goes on. */
+export const CONNECTION_REVOCATIONS_MAX = 100;
 
 /**
  * Take off the scope's serving copy each connection key the directory holds a removal of on this scope and has
@@ -265,20 +268,37 @@ export type ConnectionRevocationClient = Pick<VerticalClient, 'connectorGrants' 
  *
  * Nothing is asked of the deployment when nothing was taken back, and only keys the copy still holds are sent. A
  * deployment built before either route is left as it is: `revokeFromConnection` refuses a removal it cannot take.
+ *
+ * A key given again after the removals were read may have reached the copy before its removal did. A grant is
+ * recorded before it is delivered, so the record is read once more after the last removal, and whatever is live
+ * there by then is delivered again.
  */
 export async function resendConnectionRevocations(
   admin: Pick<HostAdmin, 'listConnectionGrants'>,
   actor: PlatformActorId,
   node: { tenantId: TenantId; scopeId: ScopeId },
   client: ConnectionRevocationClient,
+  max: number = CONNECTION_REVOCATIONS_MAX,
 ): Promise<void> {
   const takenBack = await admin.listConnectionGrants(actor, node.tenantId, { takenBackOn: node.scopeId });
   if (takenBack.length === 0) return;
   const keyOf = (g: { connectionId: string; permission: string }) => `${g.connectionId}\n${g.permission}`;
   try {
     const held = new Set((await client.connectorGrants(node)).map(keyOf));
-    for (const g of takenBack.filter((t) => held.has(keyOf(t)))) {
+    const owed = takenBack.filter((t) => held.has(keyOf(t)));
+    const sent = new Set<string>();
+    for (const g of owed.slice(0, max)) {
       await client.connectorRevoke({ ...node, connectionId: g.connectionId, permission: g.permission } as Parameters<ConnectionRevocationClient['connectorRevoke']>[0]);
+      sent.add(keyOf(g));
+    }
+    if (sent.size === 0) return;
+    for (const g of await admin.listConnectionGrants(actor, node.tenantId)) {
+      if (!sent.has(keyOf(g)) || (g.scopeId !== null && g.scopeId !== node.scopeId)) continue;
+      const again = { ...node, connectionId: g.connectionId, permission: g.permission, ...(g.expiresAt ? { expiresAt: g.expiresAt } : {}) } as Parameters<ConnectionRevocationClient['connectorGrant']>[0];
+      await (g.entity ? client.connectorEntityGrant({ ...again, entity: g.entity }) : client.connectorGrant(again));
+    }
+    if (owed.length > sent.size) {
+      throw new ControlPlaneError(503, `${owed.length - sent.size} more connection grants taken back on scope ${node.scopeId} are still held there; the next reconcile takes them off`);
     }
   } catch (e) {
     if (e instanceof ControlPlaneError && (e.status === 501 || isRouteMiss(e))) return;

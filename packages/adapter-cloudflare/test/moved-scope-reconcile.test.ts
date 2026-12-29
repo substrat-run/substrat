@@ -16,7 +16,7 @@ import {
   type ConnectionId, type PrincipalId, type Scope, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient } from '@substrat-run/control-plane-api';
+import { CONNECTION_REVOCATIONS_MAX, MOVED_RECONCILE_MS, resendConnectionRevocations, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient } from '@substrat-run/control-plane-api';
 import { heldVersion, scheduleMod } from '@substrat-run/contract-tests';
 import { mountPlatformSurface, type PlatformSurfaceDeps } from '@substrat-run/vertical-host';
 import { DELIVERY_MODE_KEY, DELIVERY_HANDOFF_KEY } from '../src/delivery-handoff.js';
@@ -84,10 +84,12 @@ describe('a moved scope is reconciled at its new script', () => {
   const kinds = new Map<string, AppKind>();
   let dir: CloudflareScopeHost;
   let api: ReturnType<typeof createControlPlaneApi>;
+  /** How long a move waits for its reconcile: the default, but in the one test about it. */
+  let waitMs: number | undefined;
 
   /** What runs as one request reaches a script, by route: before the app sees it, or once it has answered. */
   type Step = (path: string, ref: string, s: ScopeId | undefined) => Promise<void>;
-  const steps: { before?: Step; after?: Step } = {};
+  const steps: { before?: Step; after?: Step; late?: Step } = {};
   /** Every request a script was sent, in order. */
   const sent: { path: string; ref: string; scopeId?: string }[] = [];
 
@@ -121,6 +123,7 @@ describe('a moved scope is reconciled at its new script', () => {
         const app = s && kinds.get(s) === 'no-owner-record' ? apps.none : apps.record;
         const res = await app.fetch(req, { CADENCE_DUE_SCOPE: ref === pushed ? FROM : TO });
         await steps.after?.(path, ref, s);
+        await steps.late?.(path, ref, s);
         return res;
       }) as typeof fetch,
     });
@@ -165,6 +168,7 @@ describe('a moved scope is reconciled at its new script', () => {
       authenticate: UNSAFE_devPlatformActorAuth(),
       platformBaseDomains: ['global.substrat.run'],
       provisionRetryDelaysMs: [1],
+      get movedReconcileMs() { return waitMs; },
       resolveVerticalVersion: async (_slug: string, id: string) => clientFor(scriptOf(id)),
       resolveVerticalRef: async (ref: string) => clientFor(ref),
     });
@@ -329,6 +333,94 @@ describe('a moved scope is reconciled at its new script', () => {
     }
     expect(moved).toBe(true);
     expect(await holds(TO, at.s, at.connection)).toMatchObject({ scopeWide: [] });
+  });
+
+  // A grant is recorded first and delivered second, and a removal sent to the new copy can land on either side of it.
+  for (const when of ['before', 'after'] as const) {
+    it(`a connection key given again ${when} its removal reaches the new copy stays given`, async () => {
+      const at = await install();
+      let given = 0;
+      const giveAgain: Step = async (path, ref, s) => {
+        if (given > 0 || s !== at.s || ref !== live || path !== '/internal/connector-revoke') return;
+        given += 1;
+        for (const grant of [{ permission: KEY }, { permission: READ, entity: { entityType: 'doc', entityId: 'd1' } }]) {
+          await dir.admin.grantToConnection(staff, { connectionId: at.connection, node: at.node, grantedBy: staff, ...grant } as Parameters<typeof dir.admin.grantToConnection>[1]);
+        }
+      };
+      const take = async () => {
+        for (const permission of [KEY, READ]) await dir.admin.revokeFromConnection(staff, { connectionId: at.connection, permission, node: at.node, revokedBy: staff });
+      };
+      try {
+        await moveWith(at.node, async () => {
+          await take();
+          steps[when === 'before' ? 'before' : 'late'] = giveAgain;
+        });
+      } finally {
+        delete steps.before;
+        delete steps.late;
+      }
+      expect(given).toBe(1);
+      expect(await holds(TO, at.s, at.connection)).toMatchObject({ scopeWide: [KEY], onEntity: ['doc:d1'] });
+    });
+  }
+
+  it('a connection key given again while its removal is sent to the copy the scope moved to stays given', async () => {
+    const at = await install();
+    let moved = false;
+    let given = false;
+    steps.after = async (path, ref, s) => {
+      if (moved || s !== at.s || path !== '/internal/connector-revoke') return;
+      moved = true;
+      expect((await adopt(at.node)).status).toBe(200);
+      steps.before = async (p, r, on) => {
+        if (given || on !== at.s || r !== live || p !== '/internal/connector-revoke') return;
+        given = true;
+        await dir.admin.grantToConnection(staff, { connectionId: at.connection, node: at.node, grantedBy: staff, permission: KEY } as Parameters<typeof dir.admin.grantToConnection>[1]);
+      };
+    };
+    try {
+      await dir.admin.revokeFromConnection(staff, { connectionId: at.connection, permission: KEY, node: at.node, revokedBy: staff });
+    } finally {
+      delete steps.after;
+      delete steps.before;
+    }
+    expect(given).toBe(true);
+    expect(await holds(TO, at.s, at.connection)).toMatchObject({ scopeWide: [KEY] });
+  });
+
+  it('sends at most its cap of removals, says that more are owed, and the next one sends the rest', async () => {
+    const at = await install();
+    await moveWith(at.node);
+    const client = clientFor(live);
+    // Taken back in the directory alone: both keys are still held by the copy.
+    const held = [KEY, READ];
+    const admin = { listConnectionGrants: async (_a: unknown, _t: unknown, opts?: { takenBackOn?: ScopeId }) => (opts?.takenBackOn ? held.map((permission) => ({ connectionId: at.connection, permission })) : []) } as unknown as Parameters<typeof resendConnectionRevocations>[0];
+    const once = () => resendConnectionRevocations(admin, staff, at.node, client, 1);
+    await expect(once()).rejects.toThrow('1 more connection grants taken back');
+    expect((await client.connectorGrants(at.node)).length).toBe(1);
+    await once();
+    expect(await client.connectorGrants(at.node)).toEqual([]);
+    expect(CONNECTION_REVOCATIONS_MAX).toBe(100);
+  });
+
+  it('a move does not wait for a new copy that does not answer: the scope is left due', async () => {
+    const at = await install();
+    let answer = () => {};
+    const hung = new Promise<void>((done) => { answer = done; });
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    steps.before = async (path, ref, s) => { if (s === at.s && ref === live && path === '/internal/reconcile') await hung; };
+    waitMs = 300;
+    try {
+      await moveWith(at.node);
+      expect((await dir.admin.getScopeRecord(staff, at.t, at.s))?.provisionedVersionId ?? null).toBeNull();
+      expect(warned).toHaveBeenCalledWith(expect.stringContaining('not reconciled within the move'), expect.objectContaining({ scopeId: at.s }));
+    } finally {
+      waitMs = undefined;
+      delete steps.before;
+      answer();
+      warned.mockRestore();
+    }
+    expect(MOVED_RECONCILE_MS).toBe(10_000);
   });
 
   it('a scope suspended while it moves is held in the new copy before that copy\'s own work is armed', async () => {
