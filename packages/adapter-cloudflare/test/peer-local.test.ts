@@ -16,7 +16,7 @@ import {
 } from '@substrat-run/contracts';
 import { ulid, ulidTime } from '@substrat-run/kernel';
 import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod, scheduleMod, testOperations } from '@substrat-run/contract-tests';
-import { switchCarryFor } from '@substrat-run/control-plane-api';
+import { AUDITED_CALL_DEADLINE_MS, switchCarryFor } from '@substrat-run/control-plane-api';
 import { UNFENCED_OFF_SETTLED_MS } from '../src/host.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -1434,7 +1434,8 @@ describe('#2045 — overlapping switch calls end with the record and the scope a
         const rows = () => platform.admin.auditLog(staff, { tenantId: node.tenantId, scopeId: node.scopeId, action: 'markScopeProvisioned', order: 'desc', limit: 1 });
         // The row says no receipt was kept, and which was withheld.
         expect((await rows())[0]!.after).toEqual({ versionId: null, withheldVersionId: 'v-receipt', withheldFor: 'switch-owed' });
-        expect(UNFENCED_OFF_SETTLED_MS).toBe(15 * 60_000);
+        // A switch call's three requests, each to its deadline, and twice that again as margin.
+        expect(UNFENCED_OFF_SETTLED_MS).toBeGreaterThanOrEqual(3 * (3 * AUDITED_CALL_DEADLINE_MS));
         // From a fresh id, not the clock: the mint never goes back, and an earlier case moved it on.
         vi.useFakeTimers({ toFake: ['Date'], now: ulidTime(ulid()) + UNFENCED_OFF_SETTLED_MS + 1_000 });
         try {

@@ -4312,7 +4312,11 @@ class UnattestedSwitch extends Error {}
 /**
  * How old a switch call is before an OFF re-asserted on a deployment without the fence settles its mark.
  * Such a scope cannot refuse an older call's ON that passed the preflight before a rollback and is still
- * on its way. Past this no request that old can still land, and until then the mark keeps the scope due.
+ * on its way. Until this has passed the mark keeps the scope due.
+ *
+ * It rests on the platform's call deadline of 60 seconds (`AUDITED_CALL_DEADLINE_MS`). A switch call sends at
+ * most three requests, the preflight, the move and one retry, so it stops sending within three minutes of its
+ * start. The rest is margin for a request already delivered when its caller gave up, which nothing bounds.
  */
 export const UNFENCED_OFF_SETTLED_MS = 15 * 60_000;
 
