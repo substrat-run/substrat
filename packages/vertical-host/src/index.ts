@@ -2009,7 +2009,7 @@ export interface PlatformSurfaceDeps<Env> {
   onProvision?: (env: Env, body: ProvisionBody) => Promise<void | ProvisionHookAnswer>;
   /**
    * Re-source a reconcile's owner from the vertical's durable owner-of-record (#332).
-   * Return `null` when there is no record (⇒ 409, re-run the install). Omit entirely and
+   * Return `null` when there is no record (⇒ 409). Omit entirely and
    * `/internal/reconcile` answers 501 — the vertical keeps no owner-of-record — unless the caller
    * sends `ownerless: 'seat'` (the platform's sweep and `substrat scope provision`), which then
    * gets the ownerless reconcile (#2263): the declared tuples seated, and nothing else.
@@ -4526,7 +4526,10 @@ export function mountPlatformSurface<Env extends object>(
       }
       if (!deps.resolveOwner) throw new HTTPException(501, { message: 'this app keeps no owner-of-record to reconcile from' });
       throw new HTTPException(409, {
-        message: `no owner of record for scope ${body.scopeId} — cannot reconcile; re-run the full install`,
+        message:
+          `no owner of record for scope ${body.scopeId} — cannot reconcile. Finish the install if it never completed. ` +
+          "If the scope is in use, do not run the install again: read its owner seat and restore its sign-in records " +
+          'where the app is served.',
       });
     }
     const reconciled = await deps.hostFor(c.env).provisionScopeLocal({
