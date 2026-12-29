@@ -52,7 +52,7 @@ describe('an install brought back from a version that needs the drain (K-74)', (
       listScopeTables: async () => [{ name: 'books', rowCount: 1, system: false }],
       readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
-      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: revisionOf(ref, sid) }),
       databaseSize: async () => 1024,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { expect?: { revision: string | null } }) => {
         await landing?.(sid);
