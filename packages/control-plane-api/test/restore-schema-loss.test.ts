@@ -28,8 +28,8 @@ const restore = async (body: unknown, as = asStaff) =>
 /** The backup the held-backup store answers with, in one entry. */
 let held: ScopeDump | undefined;
 const capturedAt = '2026-12-27T02:00:00.000Z';
-const restoreHeld = async (body?: unknown, as = asStaff) =>
-  app.request(`/tenants/${t}/scopes/${s}/backups/${capturedAt}/restore`, {
+const restoreHeld = async (body?: unknown, as = asStaff, of = s) =>
+  app.request(`/tenants/${t}/scopes/${of}/backups/${capturedAt}/restore`, {
     method: 'POST',
     headers: await as(),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -89,15 +89,19 @@ it('refuses a dump with no word about its objects, then loads it when a person a
 });
 
 it("refuses a held backup with no word about its objects, and restores it with a person's reason, which its admin row records", async () => {
-  const dump = await host.admin.exportScope(staff, t, s);
+  // A scope of its own, whole: the test above left `s` without its index.
+  const own = scopeId.parse(ulid());
+  await host.provisionScope(staff, { tenantId: t, scopeId: own, vertical: 'module-objects' });
+  await host.admin.activateScope(staff, t, own);
+  const dump = await host.admin.exportScope(staff, t, own);
   held = { ...dump, tables: dump.tables.map(({ objects: _, ...table }) => table) };
-  const refused = await restoreHeld();
+  const refused = await restoreHeld(undefined, asStaff, own);
   expect(refused.status).toBe(422);
   expect(JSON.stringify(await refused.json())).toMatch(/does not say which indexes, triggers and views .*mo_ledger.* had; the scope now has the unique index mo_one_lead, the guard trigger mo_no_update, which would be gone; nothing was loaded/);
-  expect((await restoreHeld({ acceptSchemaLoss: { reason: '' } })).status).toBe(400);
-  const accepted = await restoreHeld({ acceptSchemaLoss: { reason: 'the backup too large to download' } });
+  expect((await restoreHeld({ acceptSchemaLoss: { reason: '' } }, asStaff, own)).status).toBe(400);
+  const accepted = await restoreHeld({ acceptSchemaLoss: { reason: 'the backup too large to download' } }, asStaff, own);
   expect(accepted.status).toBe(200);
-  const rows = (await host.admin.auditLog(staff, { scopeId: s })).filter((r) => r.action === 'restoreScope');
+  const rows = (await host.admin.auditLog(staff, { scopeId: own })).filter((r) => r.action === 'restoreScope');
   expect(rows.map((r) => r.after)).toContainEqual(
     expect.objectContaining({ schemaRecord: expect.objectContaining({ reason: 'the backup too large to download' }) }),
   );

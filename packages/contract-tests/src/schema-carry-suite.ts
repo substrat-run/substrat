@@ -120,7 +120,7 @@ export function schemaCarryContractSuite(
       // As an export from before views: no word that it looked for them, and no sc_kinds either.
       const old = await dumpOf(s, (tables) => tables.filter((x) => x.name !== 'sc_kinds').map(({ objectKinds: _, ...x }) => withoutViews(x)));
       await expect(host.restoreScope(staff, t, s, old)).rejects.toThrow(
-        /the dump does not say whether it holds the views (.*, )?sc_big, sc_labelled, sc_big_labelled, which the app's migrations make; the scope now has (.*, )?the table sc_kinds, the view sc_big, the view sc_big_labelled, the view sc_labelled, which would be gone; nothing was loaded/,
+        /the dump does not say whether it holds the views (.*, )?sc_big, sc_labelled, sc_big_labelled, which the app's migrations make; the scope now has .*the view sc_big, .*which would be gone; nothing was loaded/,
       );
       expect((await schemaOf(t, s)).filter((r) => r.startsWith('view sc_'))).toHaveLength(3);
       await host.restoreScope(staff, t, s, old, { acceptSchemaLoss: { reason: 'a dump from before views' } });

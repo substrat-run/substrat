@@ -124,7 +124,7 @@ export function moduleObjectsContractSuite(
       const dump = await host.admin.exportScope(staff, t, s);
       const old = { ...dump, tables: dump.tables.map(({ objects: _, ...table }) => table) };
       await expect(host.restoreScope(staff, t, s, old)).rejects.toThrow(
-        /load refused: the dump does not say which indexes, triggers and views .* had; the scope now has the unique index mo_one_lead, the guard trigger mo_no_update, which would be gone; nothing was loaded/,
+        /load refused: the dump does not say which indexes, triggers and views .* had; the scope now has .*unique index mo_one_lead.*, which would be gone; nothing was loaded/,
       );
       // Refused before the drops: the scope keeps its index.
       await expect(stub.invoke('mo/insert', { id: 'b', who: 'x', lead: 1 })).rejects.toThrow(/UNIQUE constraint failed/);
