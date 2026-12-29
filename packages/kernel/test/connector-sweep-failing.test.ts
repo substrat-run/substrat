@@ -28,6 +28,8 @@ function world() {
   const state = new Map<string, string>();
   const bindings = [{ scopeId: 's1', operation: 'op', permission: 'p', boundAt: '2026-01-01T00:00:00.000Z' }];
   const grants: unknown[] = [];
+  /** The tenant's scopes, the one of them that owns the connection, and how often the unfiltered list was read. */
+  const scopes = { rows: [] as Record<string, unknown>[], owner: null as string | null, reads: 0 };
   /** The connection's own health line, which a stored credential or a use that works clears. */
   const health: { status: string; lastError: string | null } = { status: 'active', lastError: null };
   const rotate = (generation: number) =>
@@ -50,9 +52,11 @@ function world() {
       },
     }),
     admin: {
-      listScopes: async () => [],
+      listScopes: async (_a: unknown, f: { status?: unknown }) => (f.status ? [] : ((scopes.reads += 1), scopes.rows)),
+      listVerticals: async () => [],
+      connectionReach: async () => 'own',
       listConnectionGrants: async () => grants,
-      listConnections: async () => [{ id: ID, provider: 'acme', tenantId: T, vertical: 'v', revokedAt: null, ownerScopeId: null, ...health }],
+      listConnections: async () => [{ id: ID, provider: 'acme', tenantId: T, vertical: 'v', revokedAt: null, ownerScopeId: scopes.owner, ...health }],
       recordConnectionUse: async (_id: string, use: { ok: boolean; error?: string }) =>
         void Object.assign(health, use.ok ? { status: 'active', lastError: null } : { status: 'error', lastError: use.error }),
       getConnectorState: async (_id: string, key: string) => {
@@ -107,7 +111,7 @@ function world() {
     for (; (clock.now - START) / MIN <= untilMinutes; clock.now += PASS) await run(extra);
   };
   return {
-    host, clock, ledger, bindings, grants, health, rotate, calls, filed, promised, marker, run, passes, write,
+    host, clock, ledger, bindings, grants, scopes, health, rotate, calls, filed, promised, marker, run, passes, write,
     answers: (next: (door: ScopeHost) => unknown) => void (answer = next),
   };
 }
@@ -425,6 +429,20 @@ describe("the interval an app's own connector asks for", () => {
     w.clock.now = START + 60 * MIN;
     await w.passes(105);
     expect(w.calls).toEqual([0, 15, ...then]);
+  });
+
+  it('is swept at the next pass once the environment that owns it serves another version, for no read of its own', async () => {
+    const w = hourly();
+    const environment = { id: 's9', tenantId: T, vertical: 'v', status: 'active', kind: 'preview', forkedFrom: null, verticalVersionId: 'v1', servingRef: 'slot' };
+    w.scopes.owner = environment.id;
+    w.scopes.rows = [environment];
+    await w.passes(45);
+    expect(w.calls).toEqual([0, 15]);
+    w.scopes.reads = 0;
+    environment.verticalVersionId = 'v2';
+    await w.passes(60);
+    expect(w.calls).toEqual([0, 15, 60]);
+    expect(w.scopes.reads).toBe(1);
   });
 
   it('does not hold after a credential stored while the sweep ran on the old one', async () => {

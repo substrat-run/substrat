@@ -223,16 +223,15 @@ alarm and clears itself without polling the provider.
 - **An app's own connector can say how often it is swept** (`sweepEveryMinutes` in its declaration, 15
   to 1440). After a sweep that went well, the next is held until the interval has passed. Kept with the
   hold is what that sweep ran against: the credential's generation, the bindings, the grants and the
-  versions the app's installs run. A difference in any of them ends the hold at the next pass. A
-  connection's first good sweep only notes the interval, so the one after it runs at the usual cadence.
-  Nothing is held after a sweep that failed, or one whose connector has more to read. Where a
-  connection's bindings run versions that declare different intervals the shortest counts, and one that
-  declares none means no hold. The wake itself stays on its usual cadence: the alarm keeps its own
-  interval, and a held run only reads the directory to compare. It calls neither the app nor the
-  provider, and writes only what every wake does: the next alarm, its note in the due index where that
-  check is on, and the access log's one entry for those reads. The numbers in the platform's own
-  registrations stand above it. An environment's own connection notices a new version of that
-  environment only when the interval has passed.
+  versions the app's installs run, or the environment's own where it owns the connection. A difference
+  in any of them ends the hold at the next pass. A connection's first good sweep only notes the
+  interval, so the one after it runs at the usual cadence. Nothing is held after a sweep that failed, or
+  one whose connector has more to read. Where a connection's bindings run versions that declare
+  different intervals the shortest counts, and one that declares none means no hold. The wake itself
+  stays on its usual cadence: the alarm keeps its own interval, and a held run only reads the directory
+  to compare. It calls neither the app nor the provider, and writes only what every wake does: the next
+  alarm, its note in the due index where that check is on, and the access log's one entry for those
+  reads. The numbers in the platform's own registrations stand above it.
 - **A connector can declare that it is never waited out** (`sweepNeverWaitedOut` on its
   registration). Its failing sweeps then run at its usual cadence however often they fail, and
   nothing about a wait is written. The crash back-off above still holds for it. Fortnox and Planima
