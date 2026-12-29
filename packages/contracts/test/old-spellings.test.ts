@@ -49,7 +49,7 @@ describe('replacementDependenciesOf', () => {
 
 describe('what the reading means and does not', () => {
   it('names a delegation that names an app on the peer channel, and not one that names a contract or serves mcp alone', () => {
-    const peer = { actor: 'todo', channels: ['mcp', 'peer'] };
+    const peer = { actor: 'todo', channels: ['mcp', 'peer'] as const };
     expect(oldSpellingsOf({ registry: { delegations: [peer, peer, { actor: 'crm' }, { contract: '@todo/lists@1', channels: ['peer'] }] } })).toEqual([
       { spelling: 'delegations', detail: "'todo'" },
     ]);

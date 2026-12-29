@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { canonicalContractName } from './app-contracts.js';
+import { channelsOf, type DelegationChannel } from './delegations.js';
 import { verticalSlug } from './ids.js';
 import { PEOPLE_TTL_SECONDS, peopleDeclaration, type PeopleDeclaration } from './people.js';
 
@@ -198,7 +199,7 @@ export interface OldSpellingInput {
     | {
         readonly imports?: readonly { readonly from: string; readonly type: string }[] | undefined;
         readonly delegations?:
-          | readonly { readonly actor?: string | undefined; readonly contract?: string | undefined; readonly channels?: readonly string[] | undefined }[]
+          | readonly { readonly actor?: string | undefined; readonly contract?: string | undefined; readonly channels?: readonly DelegationChannel[] | undefined }[]
           | undefined;
       }
     | undefined;
@@ -245,7 +246,7 @@ export function oldSpellingsOf(manifest: OldSpellingInput): OldSpelling[] {
     const named = imports.slice(0, OLD_SPELLING_NAMED).map((i) => `'${i.type}' from '${i.from}'`).join(', ');
     found.push({ spelling: 'imports', detail: imports.length > OLD_SPELLING_NAMED ? `${named} and ${imports.length - OLD_SPELLING_NAMED} more` : named });
   }
-  const actors = [...new Set((manifest.registry?.delegations ?? []).flatMap((d) => (d.actor && d.channels?.includes('peer') ? [d.actor] : [])))];
+  const actors = [...new Set((manifest.registry?.delegations ?? []).flatMap((d) => (d.actor && channelsOf(d).includes('peer') ? [d.actor] : [])))];
   if (actors.length > 0) found.push({ spelling: 'delegations', detail: actors.map((a) => `'${a}'`).join(', ') });
   return found;
 }
