@@ -497,6 +497,7 @@ import {
   scopeTypeRuns,
   type ScopeTypePlan,
   ulid,
+  ulidFloor,
   SCHEDULE_CLAIM_MS,
   withheldOpsFailure,
   type CarriedAway,
@@ -4295,8 +4296,10 @@ export const SWITCH_HOLD_PENDING_MAX_MS = 5 * 60_000;
  * fence closes is an older OFF landing after a newer ON, and with every ON refused there is no
  * newer ON to land after, so an OFF goes through unfenced (#2045 follow-up). A kill switch that
  * cannot be pulled until every vertical is re-pushed is the outage the fence must never cause.
- * An unfenced OFF keeps its write-ahead owed mark, so the first re-assert after the vertical is
- * redeployed moves the scope again under the record's fence.
+ * An unfenced OFF keeps its write-ahead owed mark until a re-assert has moved it again and its call is
+ * `UNFENCED_OFF_SETTLED_MS` old. The scope then has a reconcile receipt for the version it runs. The
+ * vertical's next version makes the scope due again, and that reconcile re-asserts every recorded OFF
+ * under its record's fence, marked or not.
  *
  * This error fires when a deployment that attested the fence answers a move without it — a
  * rollback to an old build between the preflight and the move — or when an ON reaches a
@@ -4305,6 +4308,17 @@ export const SWITCH_HOLD_PENDING_MAX_MS = 5 * 60_000;
  * write-ahead owed mark stay, and the call is refused.
  */
 class UnattestedSwitch extends Error {}
+
+/**
+ * How old a switch call is before an OFF re-asserted on a deployment without the fence settles its mark.
+ * Such a scope cannot refuse an older call's ON that passed the preflight before a rollback and is still
+ * on its way. Until this has passed the mark keeps the scope due.
+ *
+ * It rests on the platform's call deadline of 60 seconds (`AUDITED_CALL_DEADLINE_MS`). A switch call sends at
+ * most three requests, the preflight, the move and one retry, so it stops sending within three minutes of its
+ * start. The rest is margin for a request already delivered when its caller gave up, which nothing bounds.
+ */
+export const UNFENCED_OFF_SETTLED_MS = 15 * 60_000;
 
 /** A fenced move answered without `fenced`: the deployment predates the fence. */
 const unfencedMessage = (scopeId: ScopeId): string =>
@@ -10828,7 +10842,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // costs the next re-assert one idempotent move under this same record.
       //
       // An unfenced OFF that held something (a deployment built before the fence) confirmed nothing
-      // under its fence, so its mark stays for the first re-assert after the vertical is redeployed.
+      // under its fence, so its mark stays for a later re-assert to settle.
       const unfenced = outcome.held && outcome.fenced !== true;
       let recordError: string | null = null;
       let owedError: string | null = null;
@@ -11029,9 +11043,18 @@ export class CloudflareScopeHost implements ScopeHost {
       // #2045 (Codex r3): a subject's mark goes only once the scope has confirmed a move under the
       // record's fence — a fenced answer that was not superseded. A throw anywhere below leaves
       // every mark not yet confirmed for the next pass.
-      // An unfenced OFF (a deployment built before the fence) confirms nothing, so its mark stays.
-      const confirm = async (key: string, fence: string, outcome: SwitchOutcome): Promise<void> => {
-        if (owed.has(key) && !outcome.superseded && outcome.fenced === true) {
+      // An OFF a deployment without the fence says it holds settles the mark too, once its call is
+      // `UNFENCED_OFF_SETTLED_MS` old. Left owed, the scope never keeps a receipt and is reconciled for ever.
+      const settledBefore = ulidFloor(Date.now() - UNFENCED_OFF_SETTLED_MS);
+      const confirm = async (key: string, fence: string, outcome: SwitchOutcome, to: 'on' | 'off'): Promise<void> => {
+        const mark = owed.get(key);
+        if (mark === undefined) return;
+        if (outcome.superseded) {
+          // Nothing here can settle it: the scope holds a newer call than the record does.
+          console.warn(JSON.stringify({ event: 'switch-reassert.superseded', tenantId, scopeId, kind, subject: key, to }));
+          return;
+        }
+        if (outcome.fenced === true || (to === 'off' && outcome.held && mark < settledBefore)) {
           await this.cp.clearSwitchOwed(kind, tenantId, scopeId, key, fence);
         }
       };
@@ -11060,7 +11083,7 @@ export class CloudflareScopeHost implements ScopeHost {
         if (outcome.changed) {
           await this.recordAdmin(actor, action, target, null, { operationId: ulid(), ...staleCarryRevertRow(kind, key, outcome) });
         }
-        await confirm(key, fence, outcome);
+        await confirm(key, fence, outcome, 'on');
       }
       // Read AFTER the reverts: an OFF that landed meanwhile is switched off below.
       const { keys, tenantHeld, fences } = await this.recordedOff(kind, tenantId, scopeId, at);
@@ -11085,7 +11108,7 @@ export class CloudflareScopeHost implements ScopeHost {
           });
         }
         results.push(reassertEntry(kind, key, outcome));
-        await confirm(key, fence, outcome);
+        await confirm(key, fence, outcome, 'off');
       }
       // A subject marked owed converges to its record in either direction: OFF above, and here a
       // record of ON — sent whatever the scope reads now, because a scope that reads ON may still
@@ -11113,7 +11136,7 @@ export class CloudflareScopeHost implements ScopeHost {
             await this.recordAdmin(actor, action, target, null, { operationId: ulid(), ...reassertOnRow(kind, key, outcome.permissions) });
             results.push(reassertEntry(kind, key, outcome));
           }
-          await confirm(key, fence, outcome);
+          await confirm(key, fence, outcome, 'on');
         }
       }
       if (onWithheld.length) {
