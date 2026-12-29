@@ -85,16 +85,16 @@ row. Anything else keeps the row, with why:
 
 ## Runbook: switching the archive on
 
-**This is a person's step, in each environment, and has not been run anywhere.** It copies admin rows,
+**This is a person's step, in production, and has not been run anywhere.** It copies admin rows,
 sealed, into the lake. It deletes nothing from the directory, and every step can be stopped and
-resumed. Run it in TEST first and read the result before PROD.
+resumed. It cannot be rehearsed in TEST, which has no directory lake (below), so the test suites are
+what hold it before production.
 
 **Every command names its environment.** The script's defaults are PROD's, so a command written
 without `--file` and `--cp` runs against PROD. Below, `<env>` stands for one of:
 
 | Environment | `<env>` |
 |---|---|
-| TEST | `--file secrets/platform.test.env --cp https://console-test.substrat.net` |
 | PROD | `--file secrets/platform.prod.env --cp https://console.substrat.net` |
 
 1. **Preconditions.** The control plane binds the directory lake stream, and `admin_log` captures (it
