@@ -194,6 +194,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('pruneDirectoryLakeWindow', 'writeAndAudit → each object’s window (#3406)', 'both', 'none',
     'K-70: the prune to the window runs in each object over the data sets it holds, once the lake holds them.'),
   row('pruneAccessLog', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping.'),
+  row('deleteShippedAccessLog', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping: the stamp and the prune of one shipment as one delete.'),
   row('shredAdminArchiveKey', 'writeAndAudit → each object’s archive keys', 'both', 'none',
     'K-70: an owner’s archive key is held where its admin rows are written: a tenant’s in its object, the platform’s in the registry.'),
   row('createTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first',

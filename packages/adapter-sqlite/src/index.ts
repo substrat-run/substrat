@@ -1382,6 +1382,7 @@ import {
   type StoreErasureReplay,
   versionRetirementJudgement,
   CONNECTION_USE_WINDOW,
+  SHIPPED_ACCESS_IDS_MAX,
 } from '@substrat-run/kernel';
 import {
   declaredEntitlementHeld,
@@ -3144,6 +3145,17 @@ function claimHostDir(dir: string): { release(): void } {
       held.lock.close();
     },
   };
+}
+
+/**
+ * The ids of one access-log shipment, checked before any is deleted (`deleteShippedAccessLog`): at least one,
+ * at most `SHIPPED_ACCESS_IDS_MAX`, each a string. Returns the batch's last id, which the egress entry names.
+ */
+function shippedAccessIds(ids: readonly string[]): string {
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > SHIPPED_ACCESS_IDS_MAX || ids.some((id) => typeof id !== 'string' || id.length === 0)) {
+    throw substratError('validation_failed', `ids must be 1 to ${SHIPPED_ACCESS_IDS_MAX} access-log ids, got ${Array.isArray(ids) ? ids.length : typeof ids}`);
+  }
+  return ids.reduce((max, id) => (id > max ? id : max));
 }
 
 export class SqliteScopeHost implements ScopeHost {
@@ -18281,6 +18293,22 @@ export class SqliteScopeHost implements ScopeHost {
           this.recordAdmin(actor, 'pruneAccessLog', { tenantId: null }, null, { pruned });
         });
         return pruned;
+      },
+      deleteShippedAccessLog: async (actor, ids: readonly string[], drainedAt: string): Promise<number> => {
+        // The stamp and the prune of one confirmed shipment as one delete, of exactly its rows: a row is
+        // removed only once its own shipment is confirmed. `drained_at IS NULL` leaves a row an earlier release stamped to `pruneAccessLog`. Both admin
+        // rows, in their shapes, or neither.
+        const upToId = shippedAccessIds(ids);
+        let left = 0;
+        this.directoryWriteAndAudit(() => {
+          const del = this.directory.prepare('DELETE FROM _substrat_access_log WHERE id = ? AND drained_at IS NULL');
+          for (const id of ids) left += del.run(id).changes;
+          return left > 0;
+        }, () => {
+          this.recordAdmin(actor, 'drainAccessLog', { tenantId: null }, null, { drained: left, upToId, drainedAt });
+          this.recordAdmin(actor, 'pruneAccessLog', { tenantId: null }, null, { pruned: left });
+        });
+        return left;
       },
       // K-70: the directory's outbox to the lake (`directory-lake.ts`). Each change and its admin row
       // commit together; reads record their access row first, as every staff read does.

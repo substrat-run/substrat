@@ -922,6 +922,7 @@ import type {
   LifecycleTargetRow,
   RepliedMethod,
 } from './control-plane-do.js';
+import { shippedAccessIds } from './shipped-access-ids.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
 import {
   classMoveTarget,
@@ -1814,6 +1815,7 @@ export interface ControlPlaneStub {
   } & ListPage): Promise<AccessLogRow[]>;
   markAccessLogDrained(upToId: string, drainedAt: string, audit?: AdminEntry): Promise<number>;
   pruneAccessLog(limit: number, audit?: AdminEntry): Promise<number>;
+  deleteShippedAccessLog(ids: readonly string[], drainedAt: string, drainAudit: AdminEntry, pruneAudit: AdminEntry): Promise<number>;
   // K-70: the directory's outbox to the lake. The writers' admin entry is required.
   setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntry, options?: DirectoryLakeCaptureOptions): Promise<DirectoryLakeCaptureResult>;
   directoryLakeCapture(): Promise<DirectoryLakeCaptureState[]>;
@@ -14880,6 +14882,13 @@ export class CloudflareScopeHost implements ScopeHost {
       pruneAccessLog: async (actor, limit: number): Promise<number> => {
         // Checked here as well as in the directory, so the refusal keeps its code across the hop.
         return this.directory('pruneAccessLogAndAudit', assertRowLimit('limit', limit),
+          this.adminEntry(actor, 'pruneAccessLog', { tenantId: null }, null, null));
+      },
+      deleteShippedAccessLog: async (actor, ids: readonly string[], drainedAt: string): Promise<number> => {
+        // Checked here as well as in the directory, so the refusal keeps its code across the hop.
+        shippedAccessIds(ids);
+        return this.directory('deleteShippedAccessLog', [...ids], drainedAt,
+          this.adminEntry(actor, 'drainAccessLog', { tenantId: null }, null, null),
           this.adminEntry(actor, 'pruneAccessLog', { tenantId: null }, null, null));
       },
       // K-70: the directory's outbox to the lake. Reads record their access row here, as every staff

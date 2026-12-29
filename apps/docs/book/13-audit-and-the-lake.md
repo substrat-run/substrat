@@ -93,7 +93,7 @@ pass makes to do its job, write **one** row per pass rather than one per read; o
 what first put this log past what the pass could ship.
 
 The access log does not stay in the directory. The platform sweep's last phase ships unshipped
-rows to R2 as newline-delimited JSON, stamps them as drained, and only then prunes them from the
+rows to R2 as newline-delimited JSON, and only once R2 holds them deletes them from the
 directory. The order is the whole design. The sink must be durable before it returns, because
 everything downstream treats a returned ship as proof the evidence exists outside the directory.
 A sink that buffered and returned early would turn a retention policy into data loss. The R2

@@ -1052,17 +1052,24 @@ The platform sweep runs one cycle per pass, and **the order is the whole safety 
 
 1. read the oldest undrained rows (bounded per pass — a cron tick has a budget);
 2. **ship** them, and let the sink confirm durability before it resolves;
-3. only **then** stamp `drained_at`, which is what licenses deletion;
-4. **prune** drained rows.
+3. only **then** delete what was shipped (`deleteShippedAccessLog`): the batch's own rows, by
+   id, while undrained, in one write. It used to stamp `drained_at` and then delete in a
+   second write; one write is one row written per access row instead of two. By id: a row
+   is removed only once its own shipment is confirmed, and any other row waits for its own
+   (an id is minted where the read happened, so one object's id range may start below the
+   previous one's end);
+4. **prune** rows an earlier release stamped `drained_at` and did not delete.
 
 Reversing 2 and 3 turns one failed upload into permanently deleted evidence. A throw
 anywhere leaves every row exactly where it was, and the next tick retries — the shipment is
-idempotent by key, and the stamp is idempotent by its `IS NULL` guard. Step 4 prunes
-independently of what this pass shipped, so a tick that died between stamp and prune
-self-heals rather than stranding rows.
+idempotent by key, and the delete is idempotent by its `drained_at IS NULL` guard. A tick
+that died between 2 and 3 ships the same rows again. Step 4 prunes independently of what
+this pass shipped, so a stamp left behind by an earlier release self-heals rather than
+stranding rows.
 
 The egress is itself audited: `drainAccessLog` in the admin log records how many rows left
-and where they landed, and `pruneAccessLog` records how many were then deleted — both with
+and where they landed, and `pruneAccessLog` records how many were then deleted — written in
+the delete's own transaction, as they were for the stamp and the prune, and both with
 the applied payload in `after`, per `adminLogEntry`'s contract. *Which* rows a pruned range
 covered is answerable from the permanent log, not only from the object store.
 

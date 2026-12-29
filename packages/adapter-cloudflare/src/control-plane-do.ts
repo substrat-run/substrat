@@ -850,6 +850,7 @@ import type {
 } from '@substrat-run/contracts';
 import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, isAutoAdmissionNote, publishedAdmission, type VersionAdmissionBasis, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
+import { shippedAccessIds } from './shipped-access-ids.js';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -2569,6 +2570,7 @@ export const REPLIED_METHODS = [
   'unlinkIdentityAndAudit',
   'markAccessLogDrainedAndAudit',
   'pruneAccessLogAndAudit',
+  'deleteShippedAccessLog',
   // K-70: the directory outbox's writes, each with its admin row in the same transaction.
   'setDirectoryLakeCapture',
   'ackDirectoryOutbox',
@@ -11638,6 +11640,25 @@ export class ControlPlaneDO extends DurableObject {
       return result.pruned > 0;
     }, () => ({ ...audit, after: { dataset, pruned: result.pruned, before } }));
     return result;
+  }
+
+  /**
+   * The stamp and the prune of one confirmed shipment as one delete (K-24), of exactly the rows the sink
+   * holds, by id: a row is removed only once its own shipment is confirmed. A row an earlier release stamped is `pruneAccessLog`'s. Both admin entries are
+   * required, and written in their usual shapes in the delete's transaction, or neither.
+   */
+  deleteShippedAccessLog(ids: readonly string[], drainedAt: string, drainAudit: AdminEntryInput, pruneAudit: AdminEntryInput): number {
+    const upToId = shippedAccessIds(ids);
+    let left = 0;
+    this.writeAndAudit(() => {
+      for (const id of ids) {
+        left += this.sql.exec('DELETE FROM _substrat_access_log WHERE id = ? AND drained_at IS NULL', id).rowsWritten > 0 ? 1 : 0;
+      }
+      // The egress first, as the stamp wrote it; the prune's entry is the unit's own, after it.
+      if (left > 0) this.recordAdmin({ ...drainAudit, after: { drained: left, upToId, drainedAt } });
+      return left > 0;
+    }, () => ({ ...pruneAudit, after: { pruned: left } }));
+    return left;
   }
 
   /** ONLY drained rows. Age alone is not a licence to delete evidence (K-24). */
