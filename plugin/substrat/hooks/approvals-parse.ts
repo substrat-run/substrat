@@ -123,6 +123,25 @@ function isCli(word: string): boolean {
 /** What may start a segment before the CLI: a package runner, its flags, `env` and assignments. */
 const LAUNCHER_WORD = /^(npx|pnpm|npm|yarn|bunx|bun|exec|dlx|x|env|-{1,2}[\w-]+(=.*)?|[A-Za-z_][A-Za-z0-9_]*=.*)$/;
 
+/** The launcher options whose `=value` the pane keeps: a folder or a package, never a credential. */
+const LAUNCHER_OPTIONS = new Set(['--dir', '--filter', '--package', '--prefix']);
+
+/**
+ * Whether the command substitutes another command's output anywhere outside single quotes (`$(`, a
+ * backtick, `<(`): what runs inside it, and what its words become, are not the pane's to read.
+ */
+function substitutes(command: string): boolean {
+  let single = false;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!;
+    if (single) single = c !== "'";
+    else if (c === "'") single = true;
+    else if (c === '\\') i++;
+    else if (c === '`' || ((c === '$' || c === '<' || c === '>') && command[i + 1] === '(')) return true;
+  }
+  return false;
+}
+
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
 /** The only assignments the pane reads, as options of the call; it stores no other, whatever its value. */
 const WHERE_ENV = new Set(['SUBSTRAT_CP_URL', 'SUBSTRAT_TENANT']);
@@ -151,11 +170,14 @@ export function substratCalls(command: string): SubstratCall[] {
   const assigned = new Map<string, string>();
   const found: { call: SubstratCall; index: number }[] = [];
   const plain: boolean[] = [];
+  /** Whether each segment follows the one before it only if that one succeeded or ended (`&&`, `;`, a newline). */
+  const joined: boolean[] = [];
   parts.forEach(({ words, after }, index) => {
     // Whether this segment is one the pane can reason about before the CLI runs.
-    const before = (words[0] === 'cd' && words.length === 2 && !words[1]!.startsWith('-')) || exportsWhere(words);
+    // A folder the pane can take literally: `~` and a variable are the shell's to expand, not the pane's.
+    const before = (words[0] === 'cd' && words.length === 2 && !words[1]!.startsWith('-') && !/[~$`*?[{]/.test(words[1]!)) || exportsWhere(words);
     plain.push(before);
-    void after;
+    joined.push(after === '' || after === '&&' || after === ';' || after === '\n');
     if (words[0] === 'cd' && words[1] !== undefined) {
       cd = cd !== undefined && !words[1].startsWith('/') ? `${cd}/${words[1]}` : words[1];
       return;
@@ -185,6 +207,10 @@ export function substratCalls(command: string): SubstratCall[] {
       } else if (w === 'env') {
         // The assignments after it were read above.
       } else if (ENVIRONMENT_OPTION.test(w)) named.add(`${w.split('=')[0]} written before the CLI`);
+      else if (w.startsWith('-') && w.includes('=') && !LAUNCHER_OPTIONS.has(w.slice(0, w.indexOf('=')))) {
+        // A launcher option with a value that may be a credential, or an address holding one: named, never kept.
+        named.add(`an option (${w.slice(0, w.indexOf('='))}) of the launcher`);
+      }
       else if (w.startsWith('-') && head[i - 1] === 'env') named.add('an option of env');
       else runner.push(w);
     });
@@ -206,7 +232,7 @@ export function substratCalls(command: string): SubstratCall[] {
   });
   if (found.length === 1) {
     const { call, index } = found[0]!;
-    const onlyBefore = plain.slice(0, index).every(Boolean);
+    const onlyBefore = plain.slice(0, index).every(Boolean) && joined.slice(0, index + 1).every(Boolean) && !substitutes(command);
     const onlyPiped = parts.slice(index + 1).every((p) => p.after === '|');
     if (onlyBefore && onlyPiped) (call as { sole: boolean }).sole = true;
   }

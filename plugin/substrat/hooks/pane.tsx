@@ -244,9 +244,7 @@ async function paneTarget($: Engine, launcher: readonly string[], cwd: string): 
 /** How the pane starts a run of its own in `cwd`, with the target it acts on. */
 async function paneLaunch($: Engine, cwd?: string): Promise<Launch> {
   const dir = cwd ?? (await $.session.cwd())
-  const target = await paneTarget($, lastLauncher, dir)
-  reading = target
-  return { launcher: lastLauncher, cwd: dir, target }
+  return { launcher: lastLauncher, cwd: dir, target: await paneTarget($, lastLauncher, dir) }
 }
 
 /** Counts `checkChanges` starts, so an answer that arrives after a newer refresh began is dropped. */
@@ -276,6 +274,8 @@ async function refresh($: Engine, opts: { fetch?: boolean } = {}) {
     if (opts.fetch) await fetchOrigin($, cwd)
     await Promise.all([checkStatus($, launch), checkChanges($, launch), checkBranches($, cwd), checkFiles($, cwd)])
     await checkLive($, launch)
+    // Together with the time: the footer says where the lists on screen were read from, not where the last run began.
+    reading = launch.target
     await update($, refreshedAt, () => new Date().toISOString())
   })().finally(() => {
     refreshing = null

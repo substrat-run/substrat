@@ -1021,6 +1021,25 @@ describe('an approval goes to the control plane that asked for it', () => {
     ['another call after it', `substrat promote acme --version 01JX9ZV3Q8 --cp ${A}; substrat status --cp ${B}`, ann(A) + REF],
   ] as const) test(`no button: ${why}`, () => noButton(command, printed))
 
+  for (const [why, command, printed, secret] of [
+    ['a credential in a launcher option', `npx --_authToken=SECRET-VALUE @substrat-run/cli promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, 'SECRET-VALUE'],
+    ['a password in a launcher option\'s address', `npx --registry=https://u:${'SECRET-VALUE'}@r.example @substrat-run/cli promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, 'SECRET-VALUE'],
+    ['an export that a || never ran before the call', `export SUBSTRAT_CP_URL=${A} || substrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF, undefined],
+    ['an export that a single & sent away', `export SUBSTRAT_CP_URL=${A} & substrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF, undefined],
+    ['an export piped into the call', `export SUBSTRAT_CP_URL=${A} | substrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF, undefined],
+    ['a substitution with a pipe inside', `export SUBSTRAT_CP_URL=${A}; substrat promote acme --version $(cat v | head -1) --cp ${B} 2>&1 | tail -40`, REF, undefined],
+    ['a substitution in backticks', `substrat promote acme --version \`cat v\` --cp ${B}`, ann(B) + REF, undefined],
+    ['a folder written with ~', `cd ~/p && substrat promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, undefined],
+    ['a folder written with a variable', `cd $D && substrat promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, undefined],
+  ] as const) test(`no button: ${why}`, () => noButton(command, printed, secret))
+
+  test('a launcher option that names a folder or a package is kept, and still gives a button', () => {
+    for (const command of [`pnpm --dir=p exec substrat promote acme --version 01JX9ZV3Q8 --cp ${B}`, `npx --yes @substrat-run/cli@latest promote acme --version 01JX9ZV3Q8 --cp ${B}`]) {
+      expect(promoteRefusalIn(substratCalls(command)[0]!, ann(B) + REF)!.target.kind).toBe('known')
+    }
+    expect(substratCalls(`pnpm --dir=p exec substrat promote x --cp ${B}`)[0]!.launcher).toEqual(['pnpm', '--dir=p', 'exec', 'substrat'])
+  })
+
   test('no button, and nothing kept, for an assignment in front of the CLI or a password in the address', () => {
     noButton(`NPM_TOKEN=SECRET-VALUE substrat promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, 'SECRET-VALUE')
     // Built in two parts, so no scanner reads the fixture as a credential in a URL.
