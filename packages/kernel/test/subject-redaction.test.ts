@@ -10,14 +10,13 @@ import {
   type ConnectorDispatchPayload,
 } from '@substrat-run/contracts';
 import {
-  connectorDeliveryWithoutSubject,
   intentPayloadCarriesSubject,
   platformIntentFailureMessage,
   platformRequestRedactionQuery,
   REDACTED_INTENT_MARKER,
   ulid,
 } from '../src/index.js';
-import { intentIdOfFailureMessage, redactedIntentPayload } from '../src/subject-redaction.js';
+import { connectorDeliveryWithoutSubject, intentIdOfFailureMessage, redactedIntentPayload } from '../src/subject-redaction.js';
 
 /**
  * The decision behind the intent journal's half of a subject erasure (#1600).

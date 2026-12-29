@@ -120,10 +120,6 @@ export const INDEX_VALUE_EXPORTS = [
   'CONNECTIONS_LIVE_INDEX',
   // #5412: the health line's write-on-change rule, one for both hosts (the SQL and the window).
   'CONNECTION_USE_WINDOW',
-  // A subject erasure empties a routed connector delivery's payload; the notes it leaves, which the shared host suite asserts.
-  'CONNECTOR_DELIVERY_REDACTED_NOTE',
-  'CONNECTOR_DELIVERY_SETTLED_NOTE',
-  'CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
   // #4141: the text of the row a connection gets when no scope it lands in is active.
   'CONNECTOR_SWEEP_SCOPES_INACTIVE',
@@ -569,7 +565,7 @@ export const INDEX_VALUE_EXPORTS = [
   'SERVING_PAYERS_DUE_OF_SQL',
   'SETTLED_COPY_STATES',
   'SETTLE_INTENT_SQL',
-  // The settle fragments the hosted scope writes a connector delivery's outcome with, so an emptied delivery's note stays.
+  // A subject erasure: the settle fragments the hosted scope writes a connector delivery's outcome with, so an emptied delivery's note stays.
   'SETTLE_LAST_ERROR_SQL',
   'SETTLE_OUTCOME_SQL',
   'SETTLE_RESULT_SQL',
@@ -959,8 +955,6 @@ export const INDEX_VALUE_EXPORTS = [
   'connectionUsableBy',
   'connectionsLiveIndexHasOwner',
   'connectorCallRecord',
-  // The one rule for a connector delivery that goes on without the subject's payload; the hosted route test reads it.
-  'connectorDeliveryWithoutSubject',
   'connectorUploadBody',
   // #3105: the entitlement refusal and its server-side line.
   'consoleEntitlementDenialSink',

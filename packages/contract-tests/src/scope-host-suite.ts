@@ -72,9 +72,6 @@ import {
   platformIntentFailureMessage,
   withheldOpsFailure,
   withheldStaffFailure,
-  CONNECTOR_DELIVERY_REDACTED_NOTE,
-  CONNECTOR_DELIVERY_SETTLED_NOTE,
-  CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE,
   REDACTED_DELIVERY_NOTE,
   REDACTED_FAILURE_NOTE,
   REDACTED_INTENT_MARKER,
@@ -97,6 +94,11 @@ import {
   type ScopeWalkPage,
   STORE_LOCAL_META_KEYS,
 } from '@substrat-run/kernel';
+import {
+  CONNECTOR_DELIVERY_REDACTED_NOTE,
+  CONNECTOR_DELIVERY_SETTLED_NOTE,
+  CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE,
+} from '@substrat-run/kernel/testing';
 import {
   billedMod,
   contractTestBareOps,

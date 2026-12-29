@@ -14,10 +14,10 @@ import {
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INERT_SCOPE_REASON,
   MAX_PENDING_CONNECTOR_DISPATCHES,
-  connectorDeliveryWithoutSubject,
   intentPayloadCarriesSubject,
   ulid,
 } from '@substrat-run/kernel';
+import { connectorDeliveryWithoutSubject } from '@substrat-run/kernel/testing';
 import { CloudflareScopeHost } from './test-host.js';
 import { connectorRoutePayload } from '../src/executor-route.js';
 
