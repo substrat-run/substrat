@@ -117,6 +117,7 @@ import {
   type TeamRecordDirectory,
 } from './team-record-copy.js';
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
+import { directoryKeyAnswer, type DirectoryKeyAnswer } from './directory-key.js';
 import { reconcileProjections } from './projection-reconcile.js';
 import { convertScopeMembership, takeUnmatchedSeat, type ConvertTuple, type ScopeMembershipConvertDeps } from './scope-membership-convert.js';
 import { membershipCopiesOwedPage, redriveOwedCopy, type MembershipCopiesOwedDeps, type RedriveCopyDeps } from './scope-membership-owed.js';
@@ -1039,6 +1040,16 @@ function publishedTeamsFor(env: Env, userId: string): PublishedTeams | undefined
 export class BillingNotices extends WorkerEntrypoint<Env> {
   async notify(notice: unknown): Promise<{ sent: number; owners: number }> {
     return sendServingNotice({ host: hostFor(this.env, { directory: 'local' }), staff: STAFF, transport: transportFor(this.env), from: senderFor(this.env) }, notice);
+  }
+
+  /**
+   * K-74: whether this dashboard holds the key its own directory's secrets were sealed under. It is here, and
+   * not on an entrypoint of its own, because the control plane alone binds this one: the member of staff it
+   * names was signed in there. It stores nothing but the access receipt, under that person's id.
+   */
+  async holdsDirectoryKey(actor: string): Promise<DirectoryKeyAnswer> {
+    return directoryKeyAnswer(this.env, async () =>
+      hostFor(this.env, { directory: 'local' }).admin.secretBoxCanaryPreflight(platformActorId.parse(actor)));
   }
 }
 
