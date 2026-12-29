@@ -34,17 +34,33 @@ as one.
 3. End everything that came back, three minutes later at the earliest.
 4. Work through what is still to do, and unsuspend.
 
-**It answers nobody between 2 and 3**, and neither unsuspend nor unarchive is possible. Step 3 is one transaction. It
-ends every session, token, code and link, and cancels every waiting message. It takes away again what was gone just
-before the rewind: whoever was shut out is shut out, with the same end; whoever was no administrator is none; a
-client that was off, paused or removed is off. Staff see that list first, and may name administrators and clients
-that stay, for when their removal was itself the mistake. Somebody must be left to administer it. Then the auth server
-is open. Everyone signs in again.
+**It answers nobody between 2 and 3**, and neither unsuspend nor unarchive is possible. In that time neither the
+auth server nor the control plane is moved to another version, since an older one may not know that it is closed.
+
+**Step 3 takes away again what was gone just before the rewind.** It is one transaction.
+
+- Every session, token, code and link ends, and every waiting message is cancelled. Everyone signs in again.
+- Whoever was shut out is shut out, with the same end. Whoever was no administrator is none. A client that was off,
+  paused or removed is off.
+- A password that was changed or removed since is cleared. That person sets a new one by mail, and everybody else
+  keeps theirs. A linked sign-in account that was removed is removed.
+- Whoever's address is another than just before is shut out, since the reset link would go to the older one. Staff
+  correct the address and let them in.
+
+Staff see the list first. They may name administrators and clients that stay, for when their removal was itself the
+mistake. For passwords, accounts and addresses there is no such choice yet.
+
+**Step 3 is refused if nobody who can sign in would be left to administer.** Staff name an administrator who stays,
+or undo the rewind. If the undo is refused too, the auth server stays closed until staff decide what to do with it.
+
+**What it does not cover, staff do by hand.** An app whose secret was rotated accepts the old secret again, and the
+auth server uses the old secrets of its sign-in providers and its mail provider. Settings that were narrowed are wide
+again: sign-up, the rules of each app, outside apps, delegations.
 
 **Beside it, a keeper holds what must survive.** That is every point the auth server was ever taken back to, the points
-that undo it, and, until step 3, who was shut out, who administered, which clients were on and which one-time
-proofs were used. It is keyed by the auth server and deleted with it. It holds ids and times, and no name, address
-or secret.
+that undo it, and lists of how things were just before. The lists name people, sign-in methods, clients and one-time
+proofs by id, with states and times. They hold no name, password or secret. They hold a digest of each address, under a
+random key that is kept with the lists. Lists and key go when step 3 is done. The keeper is deleted with the auth server.
 
 **It is undone in the same way**, to the point step 2 recorded, under the same rules.
 

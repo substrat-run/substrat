@@ -28,9 +28,9 @@ import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { mergeAccounts, type MergeOutcome } from './account-merge.js';
 import { recordErasures, wholeOrNotDone } from './erasure-mark.js';
-import { ASK_AGAIN_MS, RewindDoor, RewindRefused, type KeeperRpc } from './rewind-door.js';
+import { ASK_AGAIN_MS, RewindDoor, type KeeperRpc } from './rewind-door.js';
 import { KEEPER_OPS, keeperName, keeperOps, type KeeperOp } from './rewind-keeper.js';
-import type { PointInTime } from './rewind.js';
+import { RewindRefused, type PointInTime } from './rewind.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
@@ -1426,10 +1426,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         ),
       );
     }
-    // Always, and first: rewound storage may not know that there is a keeper.
-    await this.keeper()?.destroyStorage();
     this.#wiped = true;
     await wipe(this.ctx.storage);
+    // Always, since rewound storage may not know that there is a keeper; and last, so an issuer that is
+    // closed stays closed when its own wipe fails. The platform asks again until all of it went.
+    await this.keeper()?.destroyStorage();
   }
 
   /**

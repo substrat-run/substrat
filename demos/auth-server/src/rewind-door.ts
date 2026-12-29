@@ -4,7 +4,7 @@ import { log } from './log.js';
 import { partitionCount } from './partition-switch.js';
 import {
   ASKED, CLOSED_AT, CLOSED_AT_LEAST_MS, DAILY_POINT_MS, ENDED, NOTE,
-  endEverything, keepPoint, keepRefusal, lock, noteSchema, ownPoints, publicPoint, readLists, refusalOf, returned, schemaMoved, takeBookmark, undoHorizon, unlock,
+  RewindRefused, endEverything, keepPoint, lock, noteSchema, ownPoints, publicPoint, readLists, refusalOf, returned, schemaMoved, takeBookmark, undoHorizon, unlock,
   type Note, type PointInTime, type RewindStorage,
 } from './rewind.js';
 import type { KeeperOp, KeeperOps, StoredPoint } from './rewind-keeper.js';
@@ -13,13 +13,6 @@ import type { KeeperOp, KeeperOps, StoredPoint } from './rewind-keeper.js';
 export interface KeeperRpc {
   keeperCall(op: KeeperOp, args: readonly unknown[]): Promise<unknown>;
   destroyStorage(): Promise<void>;
-}
-
-/** What a caller is told, with the status the route answers. */
-export class RewindRefused extends Error {
-  constructor(readonly status: 409 | 503, message: string) {
-    super(message);
-  }
 }
 
 const NO_POINTS = 'this issuer records no points: its people are in partitions, or its entry binds no keeper';
@@ -159,10 +152,11 @@ export class RewindDoor {
     const state = await this.gate();
     const closedAt = kv.get<number>(CLOSED_AT);
     const lists = state === 'rewound' ? (await this.#ask('forEnd')).lists : null;
+    const back = lists && await returned(sql, lists);
     return {
       state,
       endFrom: state === 'rewound' && closedAt !== undefined ? new Date(closedAt + CLOSED_AT_LEAST_MS).toISOString() : null,
-      returned: lists && returned(sql, lists),
+      returned: back && { ...back, accounts: back.accounts.length },
       points: (await this.#points()).map((p) => publicPoint(sql, p, now())),
     };
   }
@@ -191,7 +185,8 @@ export class RewindDoor {
 
   /**
    * Go back. In this order: shut, judge, lock, the lists and "armed" to the keeper, the restore armed, the
-   * answer, the restart. Up to the restore a failure leaves the issuer as it was, open again.
+   * answer, the restart. Up to the restore a failure leaves the issuer as it was, open again. From there on it
+   * restarts whatever the provider said, since a restore that failed may still come: settle says what became of it.
    */
   async start(input: { rewindId: string; pointId: string; undoId: string }): Promise<IssuerRewindStarted> {
     if (this.#shut) throw new RewindRefused(409, 'this issuer is already being taken back');
@@ -199,23 +194,30 @@ export class RewindDoor {
     const [point, undo] = [await this.#point(input.pointId), (await this.#ask('undoPoints')).find((p) => p.id === input.undoId)];
     if (!undo) throw new RewindRefused(409, 'there is no point to undo this with: record one first');
     if (this.#shut) throw new RewindRefused(409, 'this issuer is already being taken back');
-    this.#shut = true;
     const { storage: { sql, kv }, now } = this.deps;
+    const undoRefusal = refusalOf(sql, undo, now());
+    if (undoRefusal) throw new RewindRefused(409, `not now, since nothing could undo it: ${undoRefusal}`);
+    this.#shut = true;
     let told = false;
     try {
       await this.#taking;
-      // Nothing between these: a deletion or a shut-out is either in what is judged and read, or refused.
+      // From here a deletion or a shut-out is either in what is judged and read, or refused.
       lock(sql);
       const refusal = refusalOf(sql, point, now());
       if (refusal) throw new RewindRefused(409, `not to this point: ${refusal}`);
       // From rewound storage nothing is read: it lacks who was shut out since, and the keeper has them.
-      const lists = this.#note ? null : readLists(sql, now());
-      kv.put(ASKED, input.rewindId);
+      const lists = this.#note ? null : await readLists(sql, now());
+      kv.put(ASKED, [input.rewindId, ...(kv.get<string[]>(ASKED) ?? [])].slice(0, 20));
       told = true;
       await this.#ask('arm', { rewindId: input.rewindId, pointId: point.id, at: now() }, lists);
-      await this.deps.pit().restore(point.bookmark);
       this.#armed = input.rewindId;
+      await this.deps.pit().restore(point.bookmark);
     } catch (error) {
+      if (this.#armed) {
+        log.error('the restore answered with an error, and this issuer restarts to see what became of it', { error });
+        this.deps.restart();
+        throw new RewindRefused(503, 'the restore did not answer as it should: settle this rewind to see what became of it');
+      }
       unlock(sql);
       this.#shut = false;
       if (told) await this.#ask('notRewound', input.rewindId).catch(() => undefined);
@@ -248,7 +250,7 @@ export class RewindDoor {
       return { outcome: 'ended' };
     }
     const { kv } = this.deps.storage;
-    if (kv.get<string>(ASKED) === rewindId) {
+    if (kv.get<string[]>(ASKED)?.includes(rewindId)) {
       await this.#ask('notRewound', rewindId);
       return { outcome: 'not-rewound' };
     }
@@ -274,9 +276,7 @@ export class RewindDoor {
     if (now() < from) throw new RewindRefused(409, `not before ${new Date(from).toISOString()}: signed calls from before the rewind could still be sent again`);
     const { lists, rewindIds } = await this.#ask('forEnd');
     if (!lists) throw new RewindRefused(503, 'who was shut out could not be read, so this issuer stays closed');
-    const refusal = keepRefusal(storage.sql, lists, keep, now());
-    if (refusal) throw new RewindRefused(409, refusal);
-    const report = endEverything(storage, lists, rewindIds, keep, now());
+    const report = endEverything(storage, lists, rewindIds, keep, await returned(storage.sql, lists), now());
     this.#note = undefined;
     this.#confirmed = false;
     await this.#ask('ended', rewindIds);

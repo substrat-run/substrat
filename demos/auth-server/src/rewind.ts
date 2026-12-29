@@ -5,6 +5,7 @@ import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { erasedSince } from './erasure-mark.js';
 import type { SqlExec } from './introspect.js';
 import { partitionCount } from './partition-switch.js';
+import { METHOD_IS_USABLE } from './person-ops.js';
 import { settlePlatformRequest } from './platform-requests.js';
 import type { Kv, Lists, StoredPoint } from './rewind-keeper.js';
 import { SCIM_BAN_REASON } from './scim-store.js';
@@ -29,8 +30,15 @@ const POINTS = 'rewind:points';
 const SCHEMA = 'rewind:schema';
 export const CLOSED_AT = 'rewind:closed-at';
 export const ENDED = 'rewind:ended';
-/** The rewind asked for last, in the storage it leaves behind: still there, the issuer did not go back. */
+/** The rewinds asked for last, in the storage they leave behind: one still there did not happen. */
 export const ASKED = 'rewind:asked';
+
+/** What a caller is told, with the status the route answers. */
+export class RewindRefused extends Error {
+  constructor(readonly status: 409 | 503, message: string) {
+    super(message);
+  }
+}
 
 export interface Note {
   pointId: string;
@@ -86,11 +94,14 @@ export function keepPoint(kv: Kv, point: StoredPoint, now: number): void {
 }
 export const undoHorizon = horizon;
 
+/** A point is timed by this object and a deletion by its database, which may have been on another machine. */
+const CLOCKS_APART_MS = 60_000;
+
 /** Why the issuer cannot go back to `point`, or null. No caller may override it. */
 export function refusalOf(sql: SqlExec, point: Pick<StoredPoint, 'takenAt'>, now: number): string | null {
   if (partitionCount(sql) !== undefined) return 'the people of this issuer are in partitions, which cannot go back together';
   if (point.takenAt < horizon(now)) return 'it is more than 30 days old';
-  return erasedSince(sql, point.takenAt);
+  return erasedSince(sql, new Date(Date.parse(point.takenAt) - CLOCKS_APART_MS).toISOString());
 }
 
 export const publicPoint = (sql: SqlExec, point: StoredPoint, now: number): IssuerPoint => ({
@@ -112,13 +123,15 @@ export const noteSchema = (kv: Kv, to: string): void => kv.put(SCHEMA, to);
 
 /**
  * From here to the restart nothing this storage would lose in silence is accepted: a deletion, a
- * shut-out, a change of role, a client turned off or a used proof fails, and its caller is told so. A request that was
+ * shut-out, a change of role, address or password, an account unlinked, a client turned off or a used proof fails, and its caller is told so. A request that was
  * under way before the issuer closed is what these are for. The storage they are in is the one left
  * behind; where the rewind does not go through, and at every start, {@link unlock} takes them away.
  */
 const LOCKS = {
   rewind_no_delete: 'BEFORE DELETE ON user',
-  rewind_no_change: 'BEFORE UPDATE OF banned, ban_expires, role ON user',
+  rewind_no_change: 'BEFORE UPDATE OF banned, ban_expires, role, email ON user',
+  rewind_no_password: 'BEFORE UPDATE OF password ON account',
+  rewind_no_unlink: 'BEFORE DELETE ON account',
   rewind_no_client_change: 'BEFORE UPDATE OF disabled ON oauth_client',
   rewind_no_client_delete: 'BEFORE DELETE ON oauth_client',
   rewind_no_proof: 'BEFORE INSERT ON oauth_client_assertion',
@@ -147,45 +160,80 @@ const clients = (sql: SqlExec): { id: string; name: string | null; state: Lists[
     FROM oauth_client c ORDER BY client_id`).toArray()
     .map((r) => ({ id: String(r.client_id), name: r.name === null ? null : String(r.name), state: !r.disabled ? 'on' : r.paused ? 'paused' : 'off' }));
 
-export const readLists = (sql: SqlExec, now: number): Lists => ({
-  shutOut: shutOut(sql, now),
-  administrators: administrators(sql),
-  clients: clients(sql).map((c) => [c.id, c.state]),
-  proofs: sql.exec('SELECT id, expires_at FROM oauth_client_assertion WHERE expires_at > ?', now).toArray().map((r) => [String(r.id), Number(r.expires_at)]),
-});
+const methods = (sql: SqlExec): { id: string; userId: string; passwordSetAt: number | null }[] =>
+  sql.exec(`SELECT id, user_id, CASE WHEN provider_id = 'credential' THEN updated_at END AS set_at FROM account WHERE ${METHOD_IS_USABLE}`).toArray()
+    .map((r) => ({ id: String(r.id), userId: String(r.user_id), passwordSetAt: r.set_at === null ? null : Number(r.set_at) }));
 
-/** What rewound storage has again, and had no more just before the rewind. */
-export function returned(sql: SqlExec, lists: Lists): IssuerRewindReturned {
-  const [were, on] = [new Set(lists.administrators), new Set(lists.clients.filter(([, state]) => state === 'on').map(([id]) => id))];
+/** Everybody with a digest of their address. What it reads must not change until it is done: the locks, or a closed issuer. */
+async function people(sql: SqlExec, key: string): Promise<Lists['people']> {
+  const rows = sql.exec('SELECT id, email FROM user').toArray();
+  const text = new TextEncoder();
+  const hmac = await crypto.subtle.importKey('raw', text.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const out: Lists['people'] = [];
+  for (const r of rows) {
+    const digest = new Uint8Array(await crypto.subtle.sign('HMAC', hmac, text.encode(String(r.email).toLowerCase())));
+    out.push([String(r.id), btoa(String.fromCharCode(...digest))]);
+  }
+  return out;
+}
+
+export async function readLists(sql: SqlExec, now: number): Promise<Lists> {
+  const key = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
   return {
-    administrators: administrators(sql).filter((id) => !were.has(id)),
-    clients: clients(sql).filter((c) => c.state === 'on' && !on.has(c.id)).map((c) => ({ clientId: c.id, name: c.name })),
+    key,
+    shutOut: shutOut(sql, now),
+    administrators: administrators(sql),
+    clients: clients(sql).map((c) => [c.id, c.state]),
+    methods: methods(sql).map((m) => [m.id, m.passwordSetAt]),
+    proofs: sql.exec('SELECT id, expires_at FROM oauth_client_assertion WHERE expires_at > ?', now).toArray().map((r) => [String(r.id), Number(r.expires_at)]),
+    people: await people(sql, key),
   };
 }
 
-/** Why the end cannot keep what staff named, or would leave nobody to administer the issuer; null when it can. */
-export function keepRefusal(sql: SqlExec, lists: Lists, keep: IssuerRewindKeep, now: number): string | null {
-  const back = returned(sql, lists);
-  const unknown = [...keep.administrators.filter((id) => !back.administrators.includes(id)), ...keep.clients.filter((id) => !back.clients.some((c) => c.clientId === id))];
-  if (unknown.length) return `these did not come back with the rewind, so there is nothing to keep: ${unknown.join(', ')}`;
-  const out = new Set([...lists.shutOut, ...shutOut(sql, now)].map(([id]) => id));
-  const able = administrators(sql).filter((id) => !out.has(id));
-  return able.length && able.every((id) => back.administrators.includes(id) && !keep.administrators.includes(id))
-    ? 'nobody would be left to administer this issuer: name who stays an administrator, from those who came back as one'
-    : null;
+/** What rewound storage has and did not have just before the rewind; `accounts` are rows. */
+type Returned = Omit<IssuerRewindReturned, 'accounts'> & { accounts: string[] };
+
+/**
+ * Compared with what was, not with when it changed, so it is right after a second rewind too. Somebody
+ * the lists do not know signed up on the side an undo goes back to: nothing of theirs was taken away
+ * since, because no rewind crosses a deletion.
+ */
+export async function returned(sql: SqlExec, lists: Lists): Promise<Returned> {
+  const were = new Set(lists.administrators);
+  const on = new Set(lists.clients.filter(([, state]) => state === 'on').map(([id]) => id));
+  const [addresses, setAt] = [new Map(lists.people), new Map(lists.methods)];
+  const theirs = methods(sql).filter((m) => addresses.has(m.userId));
+  return {
+    administrators: administrators(sql).filter((id) => !were.has(id)),
+    clients: clients(sql).filter((c) => c.state === 'on' && !on.has(c.id)).map((c) => ({ clientId: c.id, name: c.name })),
+    passwords: theirs.filter((m) => m.passwordSetAt !== null && setAt.get(m.id) !== m.passwordSetAt).map((m) => m.userId),
+    accounts: theirs.filter((m) => m.passwordSetAt === null && !setAt.has(m.id)).map((m) => m.id),
+    addresses: (await people(sql, lists.key)).filter(([id, address]) => addresses.has(id) && addresses.get(id) !== address).map(([id]) => id),
+  };
 }
+
+/** Who can sign in and administer: not shut out, and with a way to sign in that needs no mail first. */
+const ableToAdminister = (sql: SqlExec, now: number): number =>
+  sql.exec(`SELECT 1 FROM user WHERE ',' || role || ',' LIKE '%,admin,%' AND NOT (coalesce(banned, 0) = 1 AND (ban_expires IS NULL OR ban_expires > ?))
+    AND EXISTS (SELECT 1 FROM account WHERE user_id = user.id AND ${METHOD_IS_USABLE})`, now).toArray().length;
 
 /** What a ban says when the storage it was made in, and so its own reason, is gone. No person's words. */
 const SHUT_OUT_AGAIN = 'Shut out before this issuer was taken back to an earlier point';
+const ADDRESS_MOVED = 'This issuer was taken back to an earlier point, and this address is not the one from just before it';
 
 /**
  * Make rewound storage safe to open, all of it or nothing: every sign-in it brought back ends, what it
  * would mail or tell an app again is cancelled and its text cleared, whoever was shut out is shut out
- * again, whoever was no administrator is none, a client that was off is off, and used proofs are used. The note goes with it, so the issuer is open exactly when this is done.
+ * again, whoever was no administrator is none, a client that was off is off, a password that was changed
+ * or a linked account that was removed is gone, whoever has another address is shut out, since a reset link
+ * would go to the old one, and used proofs are used. `back` is {@link returned}'s, read while it is closed. The note goes with it, so the issuer is open exactly when this is done.
  */
-export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: string[], keep: IssuerRewindKeep, now: number): IssuerRewindEnded {
+export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: string[], keep: IssuerRewindKeep, back: Returned, now: number): IssuerRewindEnded {
   const { sql, kv } = storage;
+  const unknown = [...keep.administrators.filter((id) => !back.administrators.includes(id)), ...keep.clients.filter((id) => !back.clients.some((c) => c.clientId === id))];
+  if (unknown.length) throw new RewindRefused(409, `these did not come back with the rewind, so there is nothing to keep: ${unknown.join(', ')}`);
   return storage.transactionSync(() => {
+    const able = ableToAdminister(sql, now);
     const count = (statement: string) => sql.exec(`${statement} RETURNING 1`).toArray().length;
     // An access token references its refresh token, so it goes first. `verification` holds the codes, the
     // reset and invitation links, and sign-ins under way.
@@ -213,7 +261,6 @@ export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: s
     }
     for (const [id, expires] of lists.proofs) sql.exec('INSERT OR IGNORE INTO oauth_client_assertion (id, expires_at) VALUES (?, ?)', id, expires);
 
-    const back = returned(sql, lists);
     const administratorsRemoved = back.administrators.filter((id) => !keep.administrators.includes(id));
     for (const id of administratorsRemoved) {
       // `admin` out of a comma-separated list, whatever else is in it.
@@ -229,6 +276,15 @@ export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: s
       sql.exec('UPDATE oauth_client SET disabled = 1, updated_at = ? WHERE client_id = ?', now, id);
     }
 
+    for (const id of back.accounts) sql.exec('DELETE FROM account WHERE id = ?', id);
+    for (const id of back.passwords) sql.exec("UPDATE account SET password = NULL, updated_at = ? WHERE user_id = ? AND provider_id = 'credential'", now, id);
+    for (const id of back.addresses) sql.exec('UPDATE user SET banned = 1, ban_expires = NULL, ban_reason = ? WHERE id = ?', ADDRESS_MOVED, id);
+    // Thrown inside the transaction, so nothing above happened. At the point that undoes the rewind nothing is
+    // taken away, so that way is always open here.
+    if (able && !ableToAdminister(sql, now)) {
+      throw new RewindRefused(409, 'nobody who can sign in would be left to administer this issuer: name an administrator who stays, or undo it instead');
+    }
+
     const are = administrators(sql);
     const on = new Set(clients(sql).filter((c) => c.state === 'on').map((c) => c.id));
     const report: IssuerRewindEnded = {
@@ -239,7 +295,10 @@ export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: s
       shutOutAgain,
       administratorsRemoved,
       clientsStopped,
-      kept: keep.administrators.length + keep.clients.length,
+      passwordsCleared: back.passwords,
+      shutOutForAddress: back.addresses,
+      accountsRemoved: back.accounts.length,
+      kept: keep,
       administratorsLost: lists.administrators.filter((id) => !are.includes(id)),
       clientsLost: lists.clients.filter(([id, state]) => state === 'on' && !on.has(id)).map(([id]) => id),
       shutOutByRewind,

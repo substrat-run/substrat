@@ -56,7 +56,7 @@ export function erasedSince(sql: SqlExec, at: string): string | null {
   const since = read(RECORDED_SINCE);
   if (!since || since >= at) return 'it is from before this issuer recorded when it deletes a person';
   const last = read(LAST_ERASED_AT);
-  return last && last >= at ? 'a person was deleted after it, and going back would bring them back' : null;
+  return last && last >= at ? 'a person was deleted after it, or less than a minute before it, and going back could bring them back' : null;
 }
 
 /** A change that deletes a person did not go through, and nothing of it was kept. */

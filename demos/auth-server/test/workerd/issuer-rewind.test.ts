@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { issuerRewindAddress } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import type { AuthServerDO } from '../../src/auth-do.js';
+import { LAST_ERASED_AT, RECORDED_SINCE } from '../../src/erasure-mark.js';
 import { ISSUER_CLOSED, type IssuerRewindOutcome } from '../../src/do-contract.js';
 import { keeperName } from '../../src/rewind-keeper.js';
 import { CLOSED_AT, CLOSED_AT_LEAST_MS, NOTE } from '../../src/rewind.js';
@@ -42,6 +43,11 @@ const putBack = (storage: DurableObjectStorage, was: Stored) => storage.transact
 
 const objectOf = (i: World) => i.stub as unknown as DurableObjectStub<AuthServerDO>;
 
+/** Make what `key` records two minutes older: a point is not used within a minute of a deletion, or of the record's start. */
+const aged = (i: World, key: string) => runInDurableObject(objectOf(i), (_o, { storage }) => {
+  storage.sql.exec('UPDATE config SET value = ? WHERE key = ?', new Date(Date.now() - 120_000).toISOString(), key);
+});
+
 /** Give `i` the provider's calls. `restart` is the restart they ask for: the copy is put back, if one was armed. */
 async function provider(i: World) {
   const bookmarks: Stored[] = [];
@@ -52,6 +58,7 @@ async function provider(i: World) {
     restore: async (bookmark: string) => { armed = bookmark; },
   };
   type Inside = { ctx: DurableObjectState };
+  await aged(i, RECORDED_SINCE);
   await runInDurableObject(objectOf(i), (object) => {
     let proto = Object.getPrototypeOf(object) as object;
     while (!Object.hasOwn(proto, 'pointInTime')) proto = Object.getPrototypeOf(proto) as object;
@@ -197,7 +204,7 @@ it('takes away again the administrators and clients that were gone, but for thos
   await waited(i);
   expect(await objectOf(i).rewindEnd({ ...at(i), keep: { administrators: ['nobody'], clients: [] } })).toMatchObject({ ok: false, status: 409 });
   const report = await ok(objectOf(i).rewindEnd({ ...at(i), keep: { administrators: [], clients: [off!] } }));
-  expect(report).toMatchObject({ administratorsRemoved: [bo], administratorsLost: [], clientsLost: [], kept: 1 });
+  expect(report).toMatchObject({ administratorsRemoved: [bo], administratorsLost: [], clientsLost: [], kept: { administrators: [], clients: [off] } });
   expect([...report.clientsStopped].sort()).toEqual([paused, removed].sort());
   expect([await role(bo), await disabled(paused!), await disabled(off!), await disabled(removed!)]).toEqual(['user', 1, 0, 1]);
   // The platform's pause is the platform's again, so its own resume lifts it.
@@ -215,35 +222,119 @@ it('takes away again the administrators and clients that were gone, but for thos
   expect(await role(ann)).toBe('admin');
 });
 
+it('clears a password that was changed, removes an account that was unlinked, and shuts out whose address is an older one', async () => {
+  const i = await issuer(false);
+  const { restart } = await provider(i);
+  const run = (statement: string, ...values: unknown[]) => i.inPeople((sql) => sql.exec(statement, ...values).toArray()).then((all) => all[0]!);
+  const join = async (name: string) => {
+    const who = { email: `${name}@reset.test`, password: `${name}-first-password` };
+    expect(await status(i.post('/sign-up/email', { ...who, name }))).toBe(200);
+    const id = String((await run('SELECT id FROM user WHERE email = ?', who.email))[0]!.id);
+    await run("INSERT INTO account (id, account_id, provider_id, user_id, updated_at) VALUES (?, ?, 'github', ?, 1)", `${name}-github`, name, id);
+    return { ...who, id };
+  };
+  const [same, leaked, moved] = [await join('same'), await join('leaked'), await join('moved')];
+  const github = async () => (await run("SELECT id FROM account WHERE provider_id = 'github' ORDER BY id")).map((r) => r.id);
+  const [first, second] = [await point(i, 'staff'), await point(i, 'staff')];
+
+  expect(await status(i.post('/change-password', { currentPassword: leaked.password, newPassword: 'leaked-second-password' }, await i.signIn(leaked)))).toBe(200);
+  await run("DELETE FROM account WHERE id = 'leaked-github'");
+  await run("UPDATE user SET email = 'elsewhere@reset.test' WHERE id = ?", moved.id);
+  // Twice before the end: what was so before the first is what counts, addresses too.
+  await goBack(i, second);
+  await expect(async () => run("UPDATE account SET password = 'x'")).rejects.toThrow('being taken back');
+  await expect(async () => run('DELETE FROM account')).rejects.toThrow('being taken back');
+  await expect(async () => run("UPDATE user SET email = id || '@x.test'")).rejects.toThrow('being taken back');
+  await restart();
+  const { undoId } = await goBack(i, first);
+  await restart();
+  expect((await ok(objectOf(i).rewindState(at(i)))).returned).toEqual({ administrators: [], clients: [], passwords: [leaked.id], addresses: [moved.id], accounts: 1 });
+  expect(await end(i)).toMatchObject({ passwordsCleared: [leaked.id], shutOutForAddress: [moved.id], accountsRemoved: 1, shutOutAgain: 0 });
+
+  expect(await github()).toEqual(['moved-github', 'same-github']);
+  expect(await signInStatus(i, same)).toBe(200);
+  expect(await signInStatus(i, leaked)).toBe(401);
+  expect(await signInStatus(i, moved)).not.toBe(200);
+  expect(await status(i.post('/request-password-reset', { email: leaked.email, redirectTo: '/reset-password' }))).toBe(200);
+  const [token] = await run("SELECT substr(identifier, 16) AS value FROM verification WHERE identifier LIKE 'reset-password:%'");
+  expect(await status(i.post('/reset-password', { token: token!.value, newPassword: 'leaked-third-password' }))).toBe(200);
+  expect(await signInStatus(i, { ...leaked, password: 'leaked-third-password' })).toBe(200);
+
+  // Somebody who signed up on the other side of the undo keeps what is theirs.
+  const late = await join('late');
+  const { undoId: withLate } = await goBack(i, undoId);
+  await restart();
+  await end(i);
+  await goBack(i, withLate);
+  await restart();
+  expect((await ok(objectOf(i).rewindState(at(i)))).returned).toMatchObject({ passwords: expect.not.arrayContaining([late.id]) });
+  await end(i);
+  expect(await signInStatus(i, late)).toBe(200);
+});
+
+it('does not end where nobody could sign in to administer it, and can be undone from there', async () => {
+  const i = await issuer(false);
+  const { restart } = await provider(i);
+  const pointId = await point(i, 'staff');
+  const changed = { ...ANN, password: 'ann-second-password' };
+  expect(await status(i.post('/change-password', { currentPassword: ANN.password, newPassword: changed.password }, await i.signIn(ANN)))).toBe(200);
+  const { undoId } = await goBack(i, pointId);
+  await restart();
+  await objectOf(i).rewindState(at(i));
+  await waited(i);
+  expect(await objectOf(i).rewindEnd(at(i))).toMatchObject({ ok: false, status: 409, error: expect.stringContaining('undo it instead') });
+  expect(await state(i)).toBe('rewound');
+  await goBack(i, undoId);
+  await restart();
+  expect(await end(i)).toMatchObject({ passwordsCleared: [], shutOutForAddress: [], administratorsRemoved: [] });
+  await i.signIn(changed);
+});
+
 it('refuses a point from before a deletion, and one it did not record', async () => {
   const i = await issuer(false);
   await provider(i);
   const { remove } = await provisionBo(i, await i.signIn(ANN));
   const before = await point(i, 'staff');
-  await new Promise((r) => setTimeout(r, 2));
   expect(await status(remove())).toBe(204);
-  await new Promise((r) => setTimeout(r, 2));
   const after = await point(i, 'staff');
+  // Their two clocks may be apart, so a point this close to a deletion is taken for one from before it.
+  expect(await objectOf(i).rewindCheck({ ...at(i), pointId: after })).toMatchObject({ ok: false, status: 409 });
   const undoId = await point(i, 'undo');
   for (const pointId of [before, ulid()]) {
     expect(await objectOf(i).rewindStart({ ...at(i), rewindId: ulid(), pointId, undoId })).toMatchObject({ ok: false, status: 409 });
   }
   expect(await state(i)).toBe('open');
+  await aged(i, LAST_ERASED_AT);
   expect(await objectOf(i).rewindCheck({ ...at(i), pointId: after })).toMatchObject({ ok: true });
   expect(await objectOf(i).rewindCheck({ ...at({ ...i, tenantId: ulid() }), pointId: after })).toMatchObject({ ok: false, status: 403 });
 });
 
-it('opens again unchanged when the restore cannot be armed', async () => {
+it('restarts and asks its storage when the restore answers with an error, whether it was armed or not', async () => {
   const i = await issuer(false);
-  const { calls } = await provider(i);
-  const { remove } = await provisionBo(i, await i.signIn(ANN));
-  const [pointId, undoId, rewindId] = [await point(i, 'staff'), await point(i, 'undo'), ulid()];
-  calls.restore = async () => { throw new Error('refused'); };
+  const { calls, restart, asked } = await provider(i);
+  const { id, remove } = await provisionBo(i, await i.signIn(ANN));
+  const pointId = await point(i, 'staff');
+  await i.inPeople((sql) => { sql.exec('UPDATE user SET banned = 1 WHERE id = ?', id); });
+  const { restore } = calls;
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  expect(await objectOf(i).rewindStart({ ...at(i), rewindId, pointId, undoId })).toMatchObject({ ok: false, status: 409 });
+  const tried = async (came: boolean) => {
+    calls.restore = async (bookmark) => {
+      if (came) await restore(bookmark);
+      throw new Error('no answer');
+    };
+    const rewindId = ulid();
+    expect(await objectOf(i).rewindStart({ ...at(i), rewindId, pointId, undoId: await point(i, 'undo') })).toMatchObject({ ok: false, status: 503 });
+    expect(await settled(i, rewindId)).toBe('restarting');
+    await restart();
+    return rewindId;
+  };
+  expect(await settled(i, await tried(false))).toBe('not-rewound');
+  expect(asked()).toBe(2);
   expect(await state(i)).toBe('open');
-  expect(await settled(i, rewindId)).toBe('not-rewound');
-  expect(await status(remove())).toBe(204);
+  const rewindId = await tried(true);
+  expect(await settled(i, rewindId)).toBe('rewound');
+  expect(await end(i)).toMatchObject({ rewindIds: [rewindId], shutOutAgain: 1 });
+  expect(await status(remove())).not.toBe(503);
 });
 
 it('says that it did not go back only where its storage shows it, and closes where the note was lost', async () => {
@@ -324,12 +415,20 @@ it('takes no point with its people in partitions', async () => {
   expect(await objectOf(i).rewindPoint({ ...at(i), reason: 'staff' })).toMatchObject({ ok: false, status: 409 });
 });
 
-it('wipes its keeper with itself', async () => {
+it('wipes itself, and then its keeper', async () => {
   const i = await issuer(false);
-  await provider(i);
-  await point(i, 'undo');
+  const { restart } = await provider(i);
+  await goBack(i, await point(i, 'staff'));
+  await restart();
   const keeper = env.AUTH_PARTITION.get(env.AUTH_PARTITION.idFromName(keeperName(i.stub.id.toString())));
-  expect(await keeper.keeperCall('undoPoints', [])).toHaveLength(1);
+  // Its own wipe fails: with its keeper gone it would open at the next start.
+  await runInDurableObject(objectOf(i), async (object) => {
+    vi.spyOn((object as unknown as { ctx: DurableObjectState }).ctx.storage, 'deleteAll').mockRejectedValue(new Error('later'));
+    await expect(object.destroyStorage()).rejects.toThrow('later');
+  });
+  vi.restoreAllMocks();
+  await evictDurableObject(objectOf(i));
+  expect(await state(i)).toBe('rewound');
   await objectOf(i).destroyStorage();
   expect(await keeper.keeperCall('undoPoints', [])).toEqual([]);
 });

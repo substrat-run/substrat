@@ -9,7 +9,8 @@ import type { IssuerPointReason } from '@substrat-run/contracts';
  *    whether its point is one. Asking for the LAST one would be wrong: the storage a second rewind
  *    is undone to carries the note of the first.
  *  - **The points that undo a rewind.** The issuer's own list goes back with it.
- *  - **Who was shut out, who administered, which clients were on, and which one-time client proofs were used**, as they were
+ *  - **Who was shut out, who administered, everybody's sign-in methods and address, which clients were on, and
+ *    which one-time client proofs were used**, as they were
  *    just before the rewind. Dropped when the rewind is ended, or turns out never to have happened.
  */
 export const keeperName = (issuer: string): string => `${issuer}/keeper`;
@@ -28,9 +29,17 @@ export interface Lists {
   administrators: string[];
   /** Every client. `paused` is off by the platform, which turns it on again itself; `off` is off by hand. */
   clients: [id: string, state: 'on' | 'paused' | 'off'][];
+  /** Everybody, with a digest of their address under {@link key}: enough to see that it is another, not what it is. */
+  people: [id: string, address: string][];
+  /** Every sign-in method's row, with when its password was set last; null where it is not a password. */
+  methods: [id: string, passwordSetAt: number | null][];
   /** Used and not expired: id and expiry (ms). */
   proofs: [id: string, expires: number][];
+  /** Made with these lists and dropped with them, so lists kept for a second rewind are read by the same one. */
+  key: string;
 }
+type Rows = Exclude<keyof Lists, 'key'>;
+const KINDS: Rows[] = ['shutOut', 'administrators', 'clients', 'people', 'methods', 'proofs'];
 
 export interface Armed {
   rewindId: string;
@@ -80,29 +89,29 @@ export function keeperOps(storage: KeeperStorage): KeeperOps {
   const { kv } = storage;
   const armed = () => kv.get<Armed[]>(ARMED) ?? [];
   const lists = (): Lists | null => {
-    const head = kv.get<{ parts: Record<keyof Lists, number> }>(`${LISTS}head`);
+    const head = kv.get<{ key: string; parts: Record<Rows, number> }>(`${LISTS}head`);
     if (!head) return null;
-    const read = <K extends keyof Lists>(kind: K): Lists[K] =>
+    const read = (kind: Rows): unknown[] =>
       Array.from({ length: head.parts[kind] }, (_, i) => {
         const part = kv.get<unknown[]>(`${LISTS}${kind}:${i}`);
         // Never a shorter list: whoever is missing from it would be let in.
         if (!part) throw new Error(`the keeper's ${kind} list is not whole`);
         return part;
-      }).flat() as Lists[K];
-    return { shutOut: read('shutOut'), administrators: read('administrators'), clients: read('clients'), proofs: read('proofs') };
+      }).flat();
+    return { key: head.key, ...Object.fromEntries(KINDS.map((kind) => [kind, read(kind)])) } as Lists;
   };
   const dropLists = () => {
     for (const key of Array.from(kv.list({ prefix: LISTS }), ([k]) => k)) kv.delete(key);
   };
   const putLists = (all: Lists) => {
     dropLists();
-    const put = (kind: keyof Lists): number => {
+    const put = (kind: Rows): number => {
       const rows: unknown[] = all[kind];
       const parts = Math.ceil(rows.length / PER_VALUE);
       for (let i = 0; i < parts; i++) kv.put(`${LISTS}${kind}:${i}`, rows.slice(i * PER_VALUE, (i + 1) * PER_VALUE));
       return parts;
     };
-    kv.put(`${LISTS}head`, { parts: { shutOut: put('shutOut'), administrators: put('administrators'), clients: put('clients'), proofs: put('proofs') } });
+    kv.put(`${LISTS}head`, { key: all.key, parts: Object.fromEntries(KINDS.map((kind) => [kind, put(kind)])) });
   };
   /** Settle `ids`; with no rewind left open the lists have done their work. */
   const settle = (ids: string[], state: Armed['state']) => {

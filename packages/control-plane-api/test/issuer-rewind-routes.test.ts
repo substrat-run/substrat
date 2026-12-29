@@ -51,7 +51,8 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     settleIssuerRewind: verb('settle', () => ({ outcome: settles.length > 1 ? settles.shift()! : settles[0]! })),
     endIssuerRewind: verb('end', (input) => (kept = (input as { keep?: unknown }).keep, {
       rewindIds: started, endedAt: takenAt, signInsEnded: 3, mailCancelled: 1, shutOutAgain: 1,
-      administratorsRemoved: ['person-a'], clientsStopped: [], kept: 1, clientsLost: [], administratorsLost: [], shutOutByRewind: [],
+      administratorsRemoved: ['person-a'], clientsStopped: [], kept: { administrators: [], clients: ['app-1'] },
+      passwordsCleared: ['person-b'], accountsRemoved: 0, shutOutForAddress: [], clientsLost: [], administratorsLost: [], shutOutByRewind: [],
     })),
   } as unknown as VerticalClient;
 
@@ -111,6 +112,9 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     expect((await call('issuer-rewind/end-everything', { keep: {}, clients: ['app-1'] })).status).toBe(400);
     expect(await call('issuer-rewind/end-everything', { clients: ['app-1'] })).toMatchObject({ status: 200, body: { administratorsRemoved: ['person-a'] } });
     expect(kept).toEqual({ administrators: [], clients: ['app-1'] });
+    // Who was named is in the row, and of everybody else a count.
+    const [row] = await host.admin.auditLog(staff, { scopeId: issuer, action: 'endIssuerRewind', order: 'desc' });
+    expect(row!.after).toMatchObject({ phase: 'applied', kept, administratorsRemoved: 1, passwordsCleared: 1 });
     expect(await rows()).toEqual([
       'rewindIssuer intent', 'rewindIssuer applied', 'endIssuerRewind intent', 'endIssuerRewind refused', 'endIssuerRewind intent', 'endIssuerRewind applied',
     ]);

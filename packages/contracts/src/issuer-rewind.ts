@@ -45,6 +45,12 @@ export const issuerRewindReturned = z.object({
   administrators: z.array(z.string()),
   /** Clients that are enabled again: turned off, paused or removed before the rewind. */
   clients: z.array(z.object({ clientId: z.string(), name: z.string().nullable() })),
+  /** People whose password is not the one they had just before. The end clears it, and they set a new one by mail. */
+  passwords: z.array(z.string()),
+  /** People whose address is not the one they had just before. The end shuts them out, and staff let them in again. */
+  addresses: z.array(z.string()),
+  /** Linked sign-in accounts that were gone just before. */
+  accounts: z.number().int(),
 });
 export type IssuerRewindReturned = z.infer<typeof issuerRewindReturned>;
 
@@ -100,8 +106,12 @@ export const issuerRewindEnded = z.object({
   administratorsRemoved: z.array(z.string()),
   /** Came back enabled, and are turned off. Client ids. */
   clientsStopped: z.array(z.string()),
-  /** Administrators and clients that came back and stay, because staff named them. */
-  kept: z.number().int(),
+  /** People whose password was cleared, and people shut out because their address is another. */
+  passwordsCleared: z.array(z.string()),
+  shutOutForAddress: z.array(z.string()),
+  accountsRemoved: z.number().int(),
+  /** What came back and stays, because staff named it. */
+  kept: z.object({ administrators: z.array(z.string()), clients: z.array(z.string()) }),
   /** Administrators before the rewind who are none now. */
   administratorsLost: z.array(z.string()),
   /** Clients enabled before the rewind that are off or unknown now. */
@@ -127,7 +137,9 @@ export const issuerRewindAudit = z.discriminatedUnion('change', [
     change: z.literal('end'), phase: auditPhase, ...auditRow,
     rewindIds: z.array(id).optional(),
     signInsEnded: z.number().int().optional(), mailCancelled: z.number().int().optional(), shutOutAgain: z.number().int().optional(),
-    administratorsRemoved: z.number().int().optional(), clientsStopped: z.number().int().optional(), kept: z.number().int().optional(),
+    administratorsRemoved: z.number().int().optional(), clientsStopped: z.number().int().optional(),
+    passwordsCleared: z.number().int().optional(), accountsRemoved: z.number().int().optional(), shutOutForAddress: z.number().int().optional(),
+    kept: z.object({ administrators: z.array(z.string()), clients: z.array(z.string()) }).optional(),
   }).strict(),
 ]);
 export type IssuerRewindAudit = z.infer<typeof issuerRewindAudit>;

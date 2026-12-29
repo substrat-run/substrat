@@ -141,11 +141,12 @@ export async function endIssuerRewind(deps: IssuerRewindDeps, keep?: IssuerRewin
     if (provesNothingChanged(error)) await admin.recordIssuerRewind(actor, { ...row, phase: 'refused', error: messageOf(error) });
     throw error;
   }
-  // Counts and the rewinds' ids: the log is kept for good, and says nothing about a person.
-  const { rewindIds, signInsEnded, mailCancelled, shutOutAgain, administratorsRemoved, clientsStopped, kept } = report;
+  // Counts, the rewinds' ids and the ids staff chose to keep: the log is kept for good.
+  const { rewindIds, signInsEnded, mailCancelled, shutOutAgain, administratorsRemoved, clientsStopped, passwordsCleared, accountsRemoved, shutOutForAddress, kept } = report;
   await admin.recordIssuerRewind(actor, {
     ...row, phase: 'applied', rewindIds, signInsEnded, mailCancelled, shutOutAgain, kept,
     administratorsRemoved: administratorsRemoved.length, clientsStopped: clientsStopped.length,
+    passwordsCleared: passwordsCleared.length, accountsRemoved, shutOutForAddress: shutOutForAddress.length,
   });
   return report;
 }
@@ -159,11 +160,11 @@ const TOLD_TO_ISSUERS: AdminAction[] = [
   'setTenantStatus', 'reapTenant', 'bindHostname', 'unbindHostname', 'shredSubject',
 ];
 const CHECK = [
-  'Rotate again every secret that was changed since: app secrets, the sign-in providers’ and the mail provider’s.',
+  'Rotate again every secret that was changed since: an app whose secret was rotated accepts the old one again, and so are the sign-in providers’ and the mail provider’s the old ones.',
+  'Narrow again what was narrowed since: sign-up, the rules of each app, outside apps, delegations and members of places.',
   'Send the auth server its settings again. A client that was off or removed is turned off by the end; remove the ones that were removed.',
-  'Look at what was narrowed since: sign-up, the rules of each app, outside apps, delegations and members of places.',
-  'Look at the end’s answer: it names, by id, the administrators and the clients that were there before and are not now.',
-  'People who signed up since are gone from it, and so are new passwords and withdrawn consents. A new sign-up is a new person in the apps.',
+  'Look at the end’s answer. It names, by id, whose password was cleared (they set a new one by mail), who is shut out because their address is an older one (correct it, then let them in), and the administrators and clients that were there before and are not now.',
+  'People who signed up since are gone from it, and so are new settings and withdrawn consents. A new sign-up is a new person in the apps.',
   'Apps installed since sign nobody in until they are registered again. Apps keep their own sessions until those end.',
 ];
 const PAGE = 1_000;
