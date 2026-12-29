@@ -291,6 +291,7 @@ import {
   SUPERVISOR_SIGNED_PATH_NAMES,
   SUPERVISOR_SIGNED_PATHS,
   supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
   type SupervisorSignedApps,
   facetEgressApps,
   snapshotStoreJobStarts,
@@ -2639,7 +2640,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * Track B (#3466): `all`, or exact registry app IDs, comma-separated, whose scope supervisors verify a
    * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
-   * release cannot take the path is refused, with the reason in the log. Takes effect at the app's next
+   * release cannot take the path is refused, with the reason in the log, and so is every app where this
+   * worker's own settings rule the path out (`supervisorSignedHeld`). Takes effect at the app's next
    * upload or serve. No wrangler config sets any of them. The peer one selects no app yet, whatever it
    * names (`SUPERVISOR_SIGNED_PEER_HELD`).
    */
@@ -3132,19 +3134,19 @@ const supervisorSignedRefusalLogged = new Set<string>();
 
 /** #3466: the apps whose supervisors verify a signed call themselves, per path; a refused setting names none, once logged. */
 function supervisorSignedUploadOptions(
-  env: Pick<Env, 'SUPERVISOR_SIGNED_RELAY_APPS' | 'SUPERVISOR_SIGNED_PEER_APPS' | 'SUPERVISOR_SIGNED_PLATFORM_APPS'>,
-): { supervisorSigned?: SupervisorSignedApps } {
-  const supervisorSigned: SupervisorSignedApps = {};
+  env: Pick<Env, 'SUPERVISOR_SIGNED_RELAY_APPS' | 'SUPERVISOR_SIGNED_PEER_APPS' | 'SUPERVISOR_SIGNED_PLATFORM_APPS' | 'ENVIRONMENT_BROKER_RELAY' | 'WIRE_SIGN'>,
+): Pick<Parameters<typeof createWfpUploader>[0], 'supervisorSigned'> {
+  const apps: SupervisorSignedApps = {};
   for (const path of SUPERVISOR_SIGNED_PATH_NAMES) {
     const { setting } = SUPERVISOR_SIGNED_PATHS[path];
     const selection = supervisorSignedApps(env[setting]);
-    if (selection.state === 'selected') supervisorSigned[path] = selection.apps;
+    if (selection.state === 'selected') apps[path] = selection.apps;
     if (selection.state === 'refused' && !supervisorSignedRefusalLogged.has(setting)) {
       supervisorSignedRefusalLogged.add(setting);
       console.warn(`No pushed app's scope supervisor verifies its signed calls. ${setting}: ${selection.reason}`);
     }
   }
-  return Object.keys(supervisorSigned).length > 0 ? { supervisorSigned } : {};
+  return Object.keys(apps).length > 0 ? { supervisorSigned: { apps, environment: supervisorSignedEnvironmentOf(env) } } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;

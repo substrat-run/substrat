@@ -55,7 +55,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { saysStartupTooSlow } from './startup-refusal.js';
 import { propsUnread } from './wire-settings.js';
-import { SUPERVISOR_SIGNED_PATH_NAMES, SUPERVISOR_SIGNED_PATHS, supervisorSignedRefusal, type SupervisorSignedApps } from './supervisor-signed-setting.js';
+import { SUPERVISOR_SIGNED_PATH_NAMES, SUPERVISOR_SIGNED_PATHS, supervisorSignedRefusal, type SupervisorSignedApps, type SupervisorSignedEnvironment } from './supervisor-signed-setting.js';
 import { PLATFORM_FACET_EGRESS_MODULE, platformHostDecision, withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
 import type {
@@ -310,11 +310,11 @@ export interface WfpUploaderOptions {
   facetEgressApps?: ReadonlySet<string> | 'all';
   /**
    * Track B (#3466): the apps (exact registry IDs, or `all`) whose scope supervisors verify a signed call
-   * themselves, per path (`supervisorSignedApps`). Each path's variable is bound `on` only where
+   * themselves, per path (`supervisorSignedApps`), and what this control plane's own settings say. Each path's variable is bound `on` only where
    * `supervisorSignedRefusal` finds nothing against it. Otherwise it is left off whole, the reason is
    * logged, and the upload goes on. Plain text, so it follows the setting at each upload and serve.
    */
-  supervisorSigned?: SupervisorSignedApps;
+  supervisorSigned?: { readonly apps: SupervisorSignedApps; readonly environment: SupervisorSignedEnvironment };
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -586,9 +586,10 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     }
     // #3466: only for an app the path's setting names, and only on a script that can take the path whole.
     const signedPaths = SUPERVISOR_SIGNED_PATH_NAMES.filter((path) => {
-      const apps = opts.supervisorSigned?.[path];
-      if (relayApp === undefined || !apps || !(apps === 'all' || apps.has(relayApp))) return false;
-      const reason = supervisorSignedRefusal(path, bundle);
+      const signed = opts.supervisorSigned;
+      const apps = signed?.apps[path];
+      if (relayApp === undefined || !signed || !apps || !(apps === 'all' || apps.has(relayApp))) return false;
+      const reason = supervisorSignedRefusal(path, bundle, signed.environment);
       if (reason === null) return true;
       console.warn(JSON.stringify({ substrat: 'supervisor-signed-refused', setting: SUPERVISOR_SIGNED_PATHS[path].setting, vertical: relayApp, deploymentRef, reason }));
       return false;

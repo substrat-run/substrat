@@ -1084,7 +1084,11 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   read from the bundle by its key (`SUPERVISOR_VERIFIES_SIGNED_KEY`, `DOOR_HANDS_SIGNED_KEY`), and the
   key lists and audience in the same upload. The relay also needs the platform's broker, and a release that runs
   the supervisor alone, since a scope still served as an object takes no signed relay. The control plane's
-  calls also need the release to keep nonces. Otherwise the variable is not bound, the reason is logged, and
+  calls also need the release to keep nonces. The control plane's own settings can hold a path for every app
+  (`supervisorSignedHeld`): the relay while `ENVIRONMENT_BROKER_RELAY` is on, since a supervisor refuses a relay
+  naming an environment for good, and the control plane's calls while its `WIRE_SIGN` is not on. Both are read at
+  the upload, so take the apps out and upload them again before changing either. Whether the router signs is not
+  read, so that is checked by hand before the relay's setting names an app. Otherwise the variable is not bound, the reason is logged, and
   the release uploads as before. The peer path is refused for every app, whatever its release carries, until
   the supervisor admits the peer call the control plane makes itself.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account

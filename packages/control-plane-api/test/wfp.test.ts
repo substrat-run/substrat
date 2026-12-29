@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { scopeWorkBindings } from '../src/deploy.js';
 import { CONTENT_READ_WAIT_MS, createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
-import { SUPERVISOR_SIGNED_PEER_HELD, type SupervisorSignedApps } from '../src/supervisor-signed-setting.js';
+import { SUPERVISOR_SIGNED_PEER_HELD, type SupervisorSignedApps, type SupervisorSignedEnvironment } from '../src/supervisor-signed-setting.js';
 import type { VerticalBundle } from '../src/deploy.js';
 
 /**
@@ -70,7 +70,7 @@ async function metadataOf(
     sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
     scopeFacetMoveApps?: ReadonlySet<string> | 'all';
     facetEgressApps?: ReadonlySet<string> | 'all';
-    supervisorSigned?: SupervisorSignedApps;
+    supervisorSigned?: { apps: SupervisorSignedApps; environment: SupervisorSignedEnvironment };
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -566,7 +566,7 @@ describe('createWfpUploader — version identity (#1242)', () => {
 
     const uploaded = async (
       supervisorSigned: SupervisorSignedApps | undefined,
-      { text = [VERIFIES, HANDS, NONCES].join(';'), wire = WIRE, both = false, facet = true, broker = true } = {},
+      { text = [VERIFIES, HANDS, NONCES].join(';'), wire = WIRE, both = false, facet = true, broker = true, environment = { environmentRelays: false, platformSigns: true } } = {},
     ) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
@@ -578,7 +578,7 @@ describe('createWfpUploader — version identity (#1242)', () => {
             ...(facet ? { supplyScopeFacet: true } : {}),
             ...(broker ? { supplyBroker: true } : {}),
           },
-          ...(supervisorSigned ? { supervisorSigned } : {}),
+          ...(supervisorSigned ? { supervisorSigned: { apps: supervisorSigned, environment } } : {}),
         });
         const on = (meta['bindings'] as { type: string; name: string; text?: string }[]).filter((b) => b.name.startsWith('SUBSTRAT_SUPERVISOR_SIGNED_'));
         expect(on.every((b) => b.type === 'plain_text' && b.text === 'on')).toBe(true);
@@ -611,8 +611,10 @@ describe('createWfpUploader — version identity (#1242)', () => {
       ['a blank audience', { wire: WIRE.map((b, i) => (i === 2 ? { ...b, text: ' ' } : b)) }, [], /no keys to verify/],
       ['both scope classes', { both: true }, [PLATFORM], /both scope classes/],
       ['no platform broker', { broker: false }, [PLATFORM], /no broker of the platform's/],
+      ['a control plane whose environments relay to each other', { environment: { environmentRelays: true, platformSigns: true } }, [PLATFORM], /ENVIRONMENT_BROKER_RELAY is on/],
+      ['a control plane that does not sign', { environment: { environmentRelays: false, platformSigns: false } }, [RELAY], /WIRE_SIGN is not on/],
       ['no nonce store', { text: [VERIFIES, HANDS].join(';') }, [RELAY], /keeps no nonces/],
-    ] as const)('leaves a path off whole on a release with %s, uploads it, and logs why', async (_what, shape, on, why) => {
+    ] as const)('leaves a path off whole with %s, uploads the release, and logs why', async (_what, shape, on, why) => {
       const answer = await uploaded({ relay: 'all', platform: 'all' }, shape);
       expect(answer.on).toEqual(on);
       const reasons = Object.values(answer.refused);

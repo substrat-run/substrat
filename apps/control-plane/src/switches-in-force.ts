@@ -9,8 +9,11 @@ import {
   intentDrainNetOf,
   lakePassNetOf,
   scopeFacetMoveApps,
-  SUPERVISOR_SIGNED_PEER_HELD,
+  SUPERVISOR_SIGNED_PATHS,
   supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
+  supervisorSignedHeld,
+  type SupervisorSignedPath,
   sweepNetApps,
   parseDirectoryLakeAdminWindow,
   parseDirectoryLakeReads,
@@ -165,6 +168,7 @@ export interface SwitchesEnv {
   SUPERVISOR_SIGNED_RELAY_APPS?: string;
   SUPERVISOR_SIGNED_PEER_APPS?: string;
   SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
+  WIRE_SIGN?: string;
   DELIVERY_BROKER_LAKE?: string;
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
   DELIVERY_DRAIN_RETIRED?: string;
@@ -257,10 +261,12 @@ function ofAdminWindow(value: string | undefined): SwitchInForce {
   }
 }
 
-/** The peer path is on for no app yet, whatever the setting names: asked for, it is `held`. */
-function ofSignedPeer(value: string | undefined): SwitchInForce {
-  const row = ofSelection('SUPERVISOR_SIGNED_PEER_APPS', supervisorSignedApps(value));
-  return row.state === 'selected' ? { ...row, state: 'held', held: SUPERVISOR_SIGNED_PEER_HELD } : row;
+/** A signed path asked for that no upload is given now, whatever the setting names, is `held`. */
+function ofSignedPath(env: SwitchesEnv, path: SupervisorSignedPath): SwitchInForce {
+  const { setting } = SUPERVISOR_SIGNED_PATHS[path];
+  const row = ofSelection(setting, supervisorSignedApps(env[setting]));
+  const held = supervisorSignedHeld(path, supervisorSignedEnvironmentOf(env));
+  return row.state === 'selected' && held !== null ? { ...row, state: 'held', held } : row;
 }
 
 /**
@@ -294,8 +300,8 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofAdminWindow(env.DIRECTORY_LAKE_ADMIN_WINDOW_DAYS),
     ofOnOff('CREDENTIAL_RESOLVER', env.CREDENTIAL_RESOLVER, false),
     ofOnOff('CHILD_SCOPES_FOLLOW', env.CHILD_SCOPES_FOLLOW, false),
-    ofSelection('SUPERVISOR_SIGNED_RELAY_APPS', supervisorSignedApps(env.SUPERVISOR_SIGNED_RELAY_APPS)),
-    ofSignedPeer(env.SUPERVISOR_SIGNED_PEER_APPS),
-    ofSelection('SUPERVISOR_SIGNED_PLATFORM_APPS', supervisorSignedApps(env.SUPERVISOR_SIGNED_PLATFORM_APPS)),
+    ofSignedPath(env, 'relay'),
+    ofSignedPath(env, 'peer'),
+    ofSignedPath(env, 'platform'),
   ];
 }

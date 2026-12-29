@@ -558,6 +558,8 @@ export {
   SUPERVISOR_SIGNED_PATHS,
   SUPERVISOR_SIGNED_PEER_HELD,
   supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
+  supervisorSignedHeld,
   supervisorSignedRefusal,
   type SupervisorSignedApps,
   type SupervisorSignedPath,
