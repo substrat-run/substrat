@@ -123,6 +123,9 @@ export {
   assertRowLimit,
   assertRowOffset,
   type TelemetryPruneReport,
+  type MailFailureTextReport,
+  MAIL_FAILURE_WITHHELD,
+  clearMailFailureText,
 } from './retention.js';
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
@@ -205,6 +208,14 @@ export { ConnectorRefusal, isConnectorRefusal } from './connection-context.js';
 export { CREDENTIAL_WATCH_MIN_LENGTH, CredentialBindingRefusal, credentialBoundFetch, type CredentialBindingViolation, type CredentialBoundFetchOptions } from './credential-bound-fetch.js';
 export {
   CLEARED_EMAIL_MARKER,
+  SETTLED_MAIL_INDEX_DDL,
+  clearSettledMail,
+  MAIL_PERSON_DAYS,
+  settledMailWithoutPerson,
+  settledMailAnswer,
+  storedMailMode,
+  type SettledMailAnswer,
+  type StoredMailMode,
   clearSettledEmailIn,
   clearSettledIntentIn,
   clearedEmailPayload,

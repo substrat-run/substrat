@@ -174,6 +174,8 @@ import {
   type RedactionSql,
   assertRowLimit,
   type TelemetryPruneReport,
+  type StoredMailMode,
+  clearMailFailureText,
   OPS_FAILURE_RETENTION_DAYS,
   SWEEP_RUN_RETENTION_DAYS,
   SWEEP_RUNS_INTENT_INDEX,
@@ -12441,12 +12443,16 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The fingerprint-grouped failure classes (#1233), most recently seen first. */
   /** #1632: the telemetry retentions, on the scheduled pass's clock — `telemetryRetentionStatements`. */
-  pruneTelemetry(limit: number): TelemetryPruneReport | Promise<TelemetryPruneReport> {
+  pruneTelemetry(limit: number, mailText?: StoredMailMode): TelemetryPruneReport | Promise<TelemetryPruneReport> {
     // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.
     assertRowLimit('limit', limit);
     const pruned: TelemetryPruneReport = { opsFailures: 0, issues: 0, sweepRuns: 0 };
     for (const { table, sql, params } of telemetryRetentionStatements(Date.now(), limit, (t) => (t === '_substrat_issues' ? undefined : this.hereOnly(t)))) {
       pruned[table] = this.sql.exec(sql, ...params).toArray().length;
+    }
+    if (mailText) {
+      pruned.mailFailures = this.ctx.storage.transactionSync(() =>
+        clearMailFailureText(switchSqlOver(this.sql), { now: new Date().toISOString(), mode: mailText, limit }));
     }
     // A cut-over tenant's rows are pruned by its object, which prunes on write; one with no write since is
     // found here by its copy's expired rows, so a tenant with nothing to prune is not asked.

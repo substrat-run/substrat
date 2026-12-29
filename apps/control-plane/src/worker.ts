@@ -190,6 +190,8 @@ import {
   outboxPruneHour,
   type OutboxAlarmPruned,
   type ServingPointer,
+  type SettledMailAnswer,
+  type StoredMailMode,
   OUTBOX_RETENTION_DAYS,
 } from '@substrat-run/kernel';
 import {
@@ -623,6 +625,7 @@ import {
   SCOPE_WAKE_KICK,
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
+import { SettledMailTally, storedMailModeOf } from './settled-mail-pass.js';
 import {
   SCHEDULED_PASS_OBJECT,
   PASS_SUMMARY_PREFIX,
@@ -1545,6 +1548,7 @@ export { RelayGateway } from './relay-gateway.js';
 interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   [PASS_ACCESS_SUMMARY]?: AccessSummarySlot;
   [PASS_LAKE_NET]?: PassLakeNet;
+  [PASS_SETTLED_MAIL]?: SettledMailTally;
   SOURCE_BUILDER?: Fetcher;
   STUDIO_ACCESS?: { allowed(team: string, subject: string): Promise<boolean> };
   GITHUB_APP_ID?: string;
@@ -1927,6 +1931,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * before. Unset (the default): `on:` reads as `compare:`.
    */
   LAKE_PASS_NET_COMPARED_SINCE?: string;
+  /**
+   * `on`: the pass clears mail settled before every settle cleared it, in each scope's prune hour, and the
+   * sender's text in old failure records about a mail. Unset or anything else: it counts them, one
+   * `settled-mail` line a pass. Clearing cannot be undone. Mail settled since is cleared whatever this says.
+   */
+  CLEAR_STORED_MAIL?: string;
   /**
    * A6 (#3472): the tenants or exact `<tenant id>:<registry app slug>` pairs whose named environments'
    * lakes are their brokers' too, where the app is also live and in `DELIVERY_BROKER_LAKE`. A second
@@ -4827,6 +4837,10 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
   };
   const clientFor = async (tenantId: TenantId, scopeId: ScopeId, vertical: string): Promise<VerticalClient> =>
     (await resolved(tenantId, scopeId, vertical)).client;
+  /** What a visit that asked about the scope's settled mail was answered, for the pass's line. */
+  const sawMail = (a: { scopeId: ScopeId; vertical: string; storedMail?: StoredMailMode }, answer: SettledMailAnswer | undefined): void => {
+    if (a.storedMail) env[PASS_SETTLED_MAIL]?.add(a.scopeId, a.vertical, answer);
+  };
   // The pass reads a scope's events and then prunes it, on every pass: the prune uses the deployment
   // that read resolved. The stamp does not: it has to land where the rows are now, or they ship again.
   // A prune at a deployment the scope just left removes only rows the lake already has.
@@ -4875,7 +4889,8 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
         if (handOff && a.due) {
           // Behind until it says it took it: a call that throws leaves the scope in today's set too.
           net.behindAdd.add(a.scopeId);
-          const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS, ...(a.retentionDays === undefined ? {} : { retentionDays: a.retentionDays }) }, a.drainedBefore, a.limit, a.due);
+          const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS, ...(a.retentionDays === undefined ? {} : { retentionDays: a.retentionDays }) }, a.drainedBefore, a.limit, a.due, a.storedMail);
+          sawMail(a, taken?.settledMail);
           // Taken with a lap open a whole day or more, the alarm's hourly runs do not keep up: the pass's visits keep it for the day.
           if (taken?.handedOver && !(taken.lapDays !== undefined && taken.lapDays > 0)) {
             net.behindAdd.delete(a.scopeId);
@@ -4884,7 +4899,8 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
           net.tally.add({ scopeId: a.scopeId, owned, on: taken });
           return taken ? withAlarmPruned(taken.pruned, taken.alarmPruned) : null;
         }
-        const answer = owned ? await client.pruneDrainedEventsCompared(a.scopeId, a.drainedBefore, a.limit, a.due) : undefined;
+        const answer = owned ? await client.pruneDrainedEventsCompared(a.scopeId, a.drainedBefore, a.limit, a.due, a.storedMail) : undefined;
+        if (owned) sawMail(a, answer?.settledMail);
         net.tally.add({
           scopeId: a.scopeId,
           owned,
@@ -4894,7 +4910,8 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
         if (owned) return answer ? withAlarmPruned(answer.pruned, typeof answer.alarm === 'object' ? answer.alarm.alarmPruned : undefined) : null;
       }
       // A plain visit forgets the scope's alarm prune, so it answers what that alarm deleted: the pass records it.
-      const plain = await client.pruneDrainedEventsReporting(a.scopeId, a.drainedBefore, a.limit, a.due);
+      const plain = await client.pruneDrainedEventsReporting(a.scopeId, a.drainedBefore, a.limit, a.due, a.storedMail);
+      sawMail(a, plain?.settledMail);
       return plain ? withAlarmPruned(plain.pruned, plain.alarmPruned) : null;
     },
     // (c) #3540: after the admin row for what a scope's alarm deleted is written, the scope may forget it.
@@ -5142,7 +5159,7 @@ export function passEnvOf(env: Env): Env {
     ? passSummaryKeeper(() => ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as PassSummaryStore)
     : undefined;
   const lake = passLakeNetOf(env);
-  return { ...env, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot(keeper), ...(lake ? { [PASS_LAKE_NET]: lake } : {}) };
+  return { ...env, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot(keeper), ...(lake ? { [PASS_LAKE_NET]: lake } : {}), [PASS_SETTLED_MAIL]: new SettledMailTally(storedMailModeOf(env.CLEAR_STORED_MAIL)) };
 }
 
 /**
@@ -5163,6 +5180,9 @@ interface PassLakeNet {
   /** Whether the prune phase reached a selected scope at all; without one the set is left as it is. */
   touched?: boolean;
 }
+
+/** What this pass's visits answered about settled mail, and whether it clears the stored. A symbol, as `PASS_ACCESS_SUMMARY`. */
+const PASS_SETTLED_MAIL = Symbol('pass settled mail');
 
 /** A symbol, as `PASS_ACCESS_SUMMARY`: only a pass's env carries it, so a request or a kick compares nothing. */
 const PASS_LAKE_NET = Symbol('pass lake net');
@@ -8859,6 +8879,7 @@ export default {
         ...(env.SUBSTRAT_OUTBOX_STREAM && eventDrainDelegationFor(env)
           ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, EVENT_ROW_SHAPE) }
           : {}),
+        ...(env[PASS_SETTLED_MAIL] ? { storedMail: env[PASS_SETTLED_MAIL].mode } : {}),
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
         ...(env.DELIVERY_BROKER_LAKE ? { eventDrainDelegate: (scope: Scope, at: { due: boolean }) => delegateLakeToDrainObject(env, scope, at) } : {}),
@@ -8908,6 +8929,7 @@ export default {
         // stuck), listed for staff at GET /stale-scopes. A directory transaction; it moves no scope.
         staleScopes: {},
       });
+      if (env[PASS_SETTLED_MAIL]) env[PASS_SETTLED_MAIL].failures = report.telemetry?.mailFailures;
       // #3313: the day's stale-scopes report, one line on the pass that takes it (and on every pass of
       // a failing run), so the tail shows the fleet's counts without opening the console.
       const stale = staleScopesLogOf(report.staleScopes);
@@ -9442,6 +9464,8 @@ export default {
       } catch (err) {
         console.error('access-summary failed', err instanceof Error ? err.message : String(err));
       }
+      const mailLine = env[PASS_SETTLED_MAIL]?.line();
+      if (mailLine) console.log(JSON.stringify(mailLine));
       const lakeNet = env[PASS_LAKE_NET];
       if (lakeNet) console.log(JSON.stringify({ ...lakeNet.tally.line(), ...(await finishLakeBehind(env, lakeNet)) }));
       await pass.release();
