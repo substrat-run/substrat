@@ -829,6 +829,12 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // #5537: the copies reaps could not wipe, still named (state `stranded`), oldest first; one page.
   listStrandedCopies = (): Promise<{ copies: { tenantId: TenantId; scopeId: ScopeId; scriptRef: string; moveId: string }[]; truncated: boolean }> =>
     this.call('/scope-copies/stranded');
+  // #1722: the copies a move left that a wipe refused, not resolved yet; one page of the ledger, which may list nothing and
+  // still have a next. `kept: null`: its store did not answer; `scriptGone`: nothing ever will.
+  listKeptCopies = (q: { cursor?: string; limit?: number } = {}): Promise<{
+    copies: { tenantId: TenantId; scopeId: ScopeId; scriptRef: string; moveId: string; kept: { keptAt: string } | null; scriptGone?: true }[];
+    nextCursor: string | null;
+  }> => this.call(`/scope-copies/kept${query({ ...q })}`);
   // The fleet's sweep record (#1232) — connections polled, schedules fired or
   // skipped, freshness verdicts. Newest first; 14-day retention.
   listSweepRuns = (q: SweepRunsQuery = {}): Promise<Page<SweepRunEntry>> =>
