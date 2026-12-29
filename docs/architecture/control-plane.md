@@ -1070,8 +1070,11 @@ that died between 2 and 3 ships the same rows again. Step 4 prunes independently
 this pass shipped, so a stamp left behind by an earlier release self-heals rather than
 stranding rows.
 
-The egress is itself audited: `drainAccessLog` in the admin log records how many rows left
-and where they landed, and `pruneAccessLog` records how many were then deleted — written in
+The egress is itself audited: `drainAccessLog` in the admin log records how many rows left,
+the batch's last id (`upToId`), and the object they landed in with the rows put in it (`ref`,
+`rows`), so a staff read of the admin log alone can hold each drain to an object that holds at
+least its rows (a batch deleted in slices names one object on each slice's entry, so its
+`rows` is held against the sum of `drained` over the entries naming it); and `pruneAccessLog` records how many were then deleted — written in
 the delete's own transaction, as they were for the stamp and the prune, and both with
 the applied payload in `after`, per `adminLogEntry`'s contract. *Which* rows a pruned range
 covered is answerable from the permanent log, not only from the object store.

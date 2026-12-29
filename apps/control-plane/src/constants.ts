@@ -26,6 +26,12 @@ export const CARRIED_RECORD_MS = 3 * PLATFORM_DRAIN_KICK_WINDOW_MS;
  */
 export const BROKER_INTENT_RETURNS_MS: readonly number[] = [15_000, 60_000, 4 * 60_000, 15 * 60_000];
 
+/**
+ * How long a scope's drain object leaves an archived or suspended scope alone before it reads the scope's
+ * record again. Only a check: bringing the scope back kicks the object (`afterScopeReturns`).
+ */
+export const HELD_SCOPE_REST_MS = 24 * 60 * 60_000;
+
 /** #3365: one kicked drain's bound — rounds of re-listing and refilling, and wall time. */
 export const PLATFORM_DRAIN_KICK_ROUNDS = 25;
 export const PLATFORM_DRAIN_KICK_BUDGET_MS = 2 * 60_000;

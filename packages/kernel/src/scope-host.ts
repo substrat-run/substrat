@@ -1275,6 +1275,31 @@ export const EMITTED_REPORT_CAP = 20;
  */
 export const SHIPPED_ACCESS_IDS_MAX = 500;
 
+/**
+ * What one confirmed access-log shipment stored (K-24): the sink's `ref` for the object and the
+ * rows put in it. `HostAdmin.deleteShippedAccessLog` records it on its `drainAccessLog` entry, so
+ * a staff read of the admin log can hold every drain to an object that holds at least its rows.
+ */
+export interface AccessLogShipment {
+  ref: string;
+  rows: number;
+}
+
+/**
+ * A shipment handed to `deleteShippedAccessLog`, checked before anything is deleted: a non-empty
+ * `ref` (opaque, as the sink's own) and a positive whole number of rows. Returns the fields the
+ * `drainAccessLog` entry carries, none when there is no shipment. The sweep hands one over only
+ * when its sink named something, so a receipt never decides whether a drain runs.
+ */
+export function accessLogShipmentFields(shipment: AccessLogShipment | undefined): Partial<AccessLogShipment> {
+  if (shipment === undefined) return {};
+  const { ref, rows } = shipment ?? {};
+  if (typeof ref !== 'string' || ref.length === 0 || !Number.isInteger(rows) || rows <= 0) {
+    throw substratError('validation_failed', 'shipment must be a non-empty ref and a positive number of rows');
+  }
+  return { ref, rows };
+}
+
 /** One event an operation emitted, as `onEmitted` reports it (#1746). */
 export interface EmittedEvent {
   readonly type: string;
@@ -6494,13 +6519,16 @@ export interface HostAdmin {
    *
    * The admin log records it as before: a `drainAccessLog` entry (`drained`, `upToId` — the
    * batch's last id — and `drainedAt`) and a `pruneAccessLog` entry (`pruned`), in the same
-   * transaction as the delete, and neither when nothing left. Rows stamped by an earlier
-   * release are left to `pruneAccessLog`.
+   * transaction as the delete, and neither when nothing left. Given the `shipment` the sink just
+   * confirmed, the `drainAccessLog` entry also carries its `ref` and `rows`; a shipment deleted in
+   * slices names the same object on each slice's entry. Rows stamped by an earlier release are
+   * left to `pruneAccessLog`.
    */
   deleteShippedAccessLog(
     actor: PlatformActorId,
     ids: readonly string[],
     drainedAt: string,
+    shipment?: AccessLogShipment,
   ): Promise<number>;
 
   /**
