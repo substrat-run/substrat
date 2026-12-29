@@ -472,7 +472,7 @@ twice. An app that lands checkouts runs this over its own landing operation:
 import { paymentLandingConformanceSuite } from '@substrat-run/contract-tests';
 
 paymentLandingConformanceSuite('shop', async () => ({
-  openOrder: async () => ({ reference: await newOrder(), amount: '10', currency: 'SEK' }),
+  openOrder: async () => ({ reference: await newOrder(), amount: '10.00', currency: 'SEK' }),
   land: (change) => connection.invoke('shop/record-payment', change),
   checkouts: (reference) => rowsOf(reference), // every row, not made unique on the way
   isPaid: async (reference) => (await orderOf(reference)).paidAt !== null,
@@ -484,13 +484,18 @@ paymentLandingConformanceSuite('shop', async () => ({
 |---|---|---|
 | The same payment twice | `paid`, then `paid` again with a later `observedAt` | one row, and the payment's effect once |
 | An older status late | `processing`, `paid`, then `processing` again | still paid, nothing more set off |
-| Two checkouts, one order | `failed` for the first, `paid` for the second, then the first again | a row each, and the order paid |
+| Two checkouts, one order | `failed` for the first, `paid` for the second, then `failed` and a late `processing` for the first | a row each, the first still failed, and the order paid |
 
 The second landing is never an exact copy: the connector reads the provider again each time, so
-`observedAt` moves. An app that compares the whole message, or goes by the time alone, fails here.
+`observedAt` moves, and `paidAt` with it when there was nothing to charge. An app that compares the
+whole message, or goes by a time alone, fails here.
 A landing that throws on a repeat fails too, since the connector would send it again.
 
+The contract asks for a row for every checkout that lands, also one that failed.
+
 It does not check that the app refuses a test payment (`live`), or an amount that is not the order's.
+Compare amounts as decimals (`compareDecimal`), never as text: a provider's carries its currency's
+decimals, so an order of `10` is paid with `10.00`.
 [`packages/adapter-sqlite/test/payment-landing.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/payment-landing.test.ts)
 runs it over a small shop, whose landing operation is the shape to copy.
 

@@ -99,7 +99,7 @@ paymentLandingConformanceSuite('a small shop on the SQLite host', async () => {
     openOrder: async () => {
       const reference = ulid();
       await connection.invoke('shop/open-order', { id: reference });
-      return { reference, amount: '10', currency: 'SEK' };
+      return { reference, amount: '10.00', currency: 'SEK' };
     },
     land: (change) => connection.invoke('shop/record-payment', change),
     checkouts: async (reference) => (await read(reference)).checkouts,

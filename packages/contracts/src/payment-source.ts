@@ -81,8 +81,8 @@ export const paymentCheckoutUpsert = z.object({
   customerEmail: z.string().nullable(),
   createdAt: instant.nullable(),
   /**
-   * When the connector read this status from the provider. A provider that keeps no "last changed"
-   * time (Stripe's checkout does not) is read on observation, which is what orders two deliveries.
+   * When the connector read this status from the provider. It does not order two deliveries: one read
+   * earlier can carry the later time. `status` does, since it only moves forward.
    */
   observedAt: instant,
 });

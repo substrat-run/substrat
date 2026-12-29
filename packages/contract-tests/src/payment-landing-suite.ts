@@ -8,8 +8,9 @@
  * ## What each case catches
  *
  * **The same payment twice.** The second landing carries a LATER `observedAt`, because the connector
- * reads the provider again each time. So an app that compares the whole message, or files by its
- * time, fails here, where an exact copy would let it through. One row is not enough either: what the
+ * reads the provider again each time, and a later `paidAt` with it, which moves too when there was
+ * nothing to charge. So an app that compares the whole message, or takes a new time for a new payment,
+ * fails here, where an exact copy would let it through. One row is not enough either: what the
  * payment sets off (a receipt, an order released) must have happened once, so both are counted. And a
  * second landing that throws is a failure: the connector would send it again without end.
  *
@@ -20,12 +21,14 @@
  *
  * **Two checkouts, one order.** A checkout that failed may be followed by another for the same
  * `reference`. An app that files by `reference` passes the first two cases and fails here: either the
- * failed one shuts the paid one out, or it overwrites it when it lands again.
+ * failed one shuts the paid one out, or it overwrites it when it lands again. Every checkout that
+ * lands is a row, a failed one too, and it stays failed when an older status arrives late.
  *
  * ## What it does not reach
  *
  * Whether the app refuses a test payment (`live`), an amount that is not the order's, or a caller
- * without the key. Those are the app's own tests.
+ * without the key. Those are the app's own tests. Nor how it compares an amount: the suite lands the
+ * amount the fixture names, while a provider's carries its currency's decimals (`10.00`).
  */
 import { describe, expect, it } from 'vitest';
 import { paymentChange, type PaymentChange, type PaymentCheckoutStatus } from '@substrat-run/contracts';
@@ -35,7 +38,7 @@ import { ulid } from '@substrat-run/kernel';
 export interface PaymentLandingOrder {
   /** What the app would hand the provider as the checkout's `reference`. */
   readonly reference: string;
-  /** What it costs, as the outcome will carry it. */
+  /** What it costs, as a provider's outcome carries it: with the currency's decimals (`10.00`). */
   readonly amount: string;
   readonly currency: string;
 }
@@ -64,13 +67,16 @@ export interface PaymentLandingCase {
   run(app: PaymentLandingFixture): Promise<void>;
 }
 
+/** Shaped as a real one, for an app that parses it. */
+const CONNECTION = ulid();
+
 /** An outcome of `checkoutId` for `order`, as the connector read it `minute` minutes in. */
 const outcome = (order: PaymentLandingOrder, checkoutId: string, status: PaymentCheckoutStatus, minute: number): PaymentChange => {
   const at = (m: number) => `2026-12-01T10:${String(m).padStart(2, '0')}:00.000Z`;
   return paymentChange.parse({
     record: 'checkout',
     change: 'upsert',
-    connectionId: 'payment-landing-suite',
+    connectionId: CONNECTION,
     checkoutId,
     reference: order.reference,
     status,
@@ -78,7 +84,7 @@ const outcome = (order: PaymentLandingOrder, checkoutId: string, status: Payment
     live: true,
     currency: order.currency,
     amount: order.amount,
-    paidAt: status === 'paid' ? at(1) : null,
+    paidAt: status === 'paid' ? at(minute) : null,
     customerEmail: null,
     createdAt: at(0),
     observedAt: at(minute),
@@ -136,6 +142,7 @@ export const paymentLandingCases: readonly PaymentLandingCase[] = [
       const paid = await standing(app, order.reference);
       expect(paid).toMatchObject({ checkouts: [{ checkoutId: first, status: 'failed' }, { checkoutId: second, status: 'paid' }], isPaid: true });
       await app.land(outcome(order, first, 'failed', 4));
+      await app.land(outcome(order, first, 'processing', 5));
       expect(await standing(app, order.reference)).toEqual(paid);
     },
   },
@@ -147,7 +154,7 @@ export const paymentLandingCases: readonly PaymentLandingCase[] = [
  *
  * ```ts
  * paymentLandingConformanceSuite('shop', async () => ({
- *   openOrder: async () => ({ reference: await newOrder(), amount: '10', currency: 'SEK' }),
+ *   openOrder: async () => ({ reference: await newOrder(), amount: '10.00', currency: 'SEK' }),
  *   land: (change) => connection.invoke('shop/record-payment', change),
  *   checkouts: (reference) => rowsOf(reference),
  *   isPaid: async (reference) => (await orderOf(reference)).paidAt !== null,

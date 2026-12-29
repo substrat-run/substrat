@@ -30,7 +30,7 @@ function appOf(ways: Ways): PaymentLandingFixture {
   const delivered: string[] = [];
   const of = (reference: string) => [...rows.values()].filter((c) => c.reference === reference);
   return {
-    openOrder: async () => ({ reference: `order-${ulid()}`, amount: '10', currency: 'SEK' }),
+    openOrder: async () => ({ reference: `order-${ulid()}`, amount: '10.00', currency: 'SEK' }),
     land: async (c) => {
       const held = rows.get(ways.fileBy(c));
       if (held && !ways.replaces(held, c)) return;
@@ -48,10 +48,12 @@ const [TWICE, LATE, APART] = paymentLandingCases.map((c) => c.name) as [string, 
 it.each<[string, Partial<Ways>, string[]]>([
   ['files by checkoutId and only moves forward', {}, []],
   ['adds a row for every landing', { fileBy: () => ulid() }, [TWICE, LATE, APART]],
-  ['skips only an exact copy', { replaces: (held, c) => JSON.stringify(held) !== JSON.stringify(c) }, [TWICE, LATE]],
+  ['skips only an exact copy', { replaces: (held, c) => JSON.stringify(held) !== JSON.stringify(c) }, [TWICE, LATE, APART]],
   ['keeps one row and delivers again', { replaces: (held, c) => RANK[c.status] >= RANK[held.status] }, [TWICE]],
   ['refuses the second landing', { replaces: () => { throw new Error('UNIQUE constraint failed'); } }, [TWICE, LATE, APART]],
-  ['goes by the time alone', { replaces: (held, c) => c.observedAt > held.observedAt, delivers: (held, c) => c.status === 'paid' && held?.status !== 'paid' }, [LATE]],
+  ['goes by the time alone', { replaces: (held, c) => c.observedAt > held.observedAt, delivers: (held, c) => c.status === 'paid' && held?.status !== 'paid' }, [LATE, APART]],
+  ['takes a new paidAt for a new payment', { replaces: (held, c) => RANK[c.status] > RANK[held.status] || (c.status === 'paid' && c.paidAt !== held.paidAt) }, [TWICE]],
+  ['holds its paid rows alone', { replaces: (held) => held.status !== 'paid' }, [APART]],
   ['delivers before the money is in', { delivers: (held) => held === undefined }, [LATE, APART]],
   ['never counts an effect', { delivers: () => false }, [TWICE]],
   ['files by reference, the first final status held', { fileBy: (c) => c.reference }, [APART]],
