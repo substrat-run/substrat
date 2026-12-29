@@ -10,6 +10,7 @@ import {
   type TenantDueIndexDo,
   type TenantDueItem,
   type TenantDueWorkDo,
+  type TenantDueRow,
 } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
@@ -1221,6 +1222,85 @@ describe('K-69 tenant due work', () => {
       const before = wipes.length;
       await pass({ ...bindings, TENANT_DUE_WORK: captureHandoffs().TENANT_DUE_WORK });
       expect(wipes.slice(before).filter((w) => w.scopeId === one.s || w.scopeId === other.s)).toEqual([]);
+    });
+
+    describe('a copy its alarm cannot wipe reaches staff (K-69)', () => {
+      const failing = { DISPATCH: { get: () => ({ fetch: async () => new Response('the store said no', { status: 500 }) }) } };
+      const told = (s: string) => host().admin.listOpsFailures(actor, { operation: 'sweep.scope-copies', scopeId: scopeId.parse(s) });
+      /**
+       * The tenant's `copies` row run once per entry of `runs`, failing or wiping, and how many rows staff hold for
+       * `s` after each (unless `count` is false). `thrownBefore` sets the row's count of runs that threw before the first.
+       */
+      async function runs(t: string, s: string, sequence: ('fail' | 'wipe')[], thrownBefore?: number, count = true): Promise<number[]> {
+        const counts: number[] = [];
+        await runInDurableObject(ownerOf(t), async (_instance, state) => {
+          const key = `row:copies:${t}`;
+          for (const [i, run] of sequence.entries()) {
+            const bindings = { PLATFORM_SECRET: 'test-secret', ...(run === 'fail' ? failing : wipeRecorder()) };
+            const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+            // Handed over once: a later hand-over is new work, which ends the count (as it should).
+            if (i === 0) await owner.ensure(t, [{ kind: 'copies', unit: t, dueAt: Date.now() - 1 }]);
+            const row = await state.storage.get<TenantDueRow>(key);
+            await state.storage.put(key, { ...row, nextAt: Date.now() - 1, ...(i === 0 && thrownBefore !== undefined ? { thrownRuns: thrownBefore } : {}) });
+            await state.storage.setAlarm(Date.now() + 60_000);
+            await owner.alarm();
+            if (count) counts.push((await told(s)).length);
+          }
+          await state.storage.deleteAll();
+        });
+        return counts;
+      }
+      const moveOf = async ({ h, t, s }: { h: CloudflareScopeHost; t: string; s: string }) =>
+        (await h.admin.listScopeScriptCopies(actor, { tenantId: tenantId.parse(t), scopeId: scopeId.parse(s) })).find((c) => c.scriptRef === 'copy-source')!.moveId;
+
+      it('tells staff once, from the third run in a row that threw, naming the scope and the move, and a healed copy starts the count again', async () => {
+        const one = await provision(false);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [one]);
+        expect(await runs(one.t, one.s, ['fail', 'fail', 'fail', 'fail'])).toEqual([0, 0, 1, 1]);
+        const [row] = await told(one.s);
+        expect(row).toMatchObject({ tenantId: null, scopeId: one.s, status: null });
+        expect(row!.message).toBe(
+          `scope ${one.s}, move ${await moveOf(one)}, 3 runs in a row: the copy this move left behind could not be wiped or settled; the log has the words`,
+        );
+        expect(await sourceState(one)).toBe('eligible');
+
+        // Two failures, a run that wipes, two failures more: the count began again, so nobody is told.
+        const other = await provision(false);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [other]);
+        expect(await runs(other.t, other.s, ['fail', 'fail', 'wipe'])).toEqual([0, 0, 0]);
+        expect(await sourceState(other)).toBe('done');
+        const second = { ...other, s: scopeId.parse(ulid()) };
+        await other.h.provisionScope(actor, { tenantId: tenantId.parse(other.t), scopeId: second.s });
+        await other.h.admin.activateScope(actor, tenantId.parse(other.t), second.s);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [second]);
+        expect(await runs(other.t, second.s, ['fail', 'fail'])).toEqual([0, 0]);
+      });
+
+      /**
+       * BUDGET: the rows one failing run writes in the directory, per table, counted with the SQL cursor's
+       * `rowsWritten` (index entries included). Only the third run in a row and every 96th after it read the
+       * ledger (one access-log row); only the first of those on a day writes the staff row.
+       */
+      it('writes the staff row only on the third run, and reads the ledger again only on every 96th after it', async () => {
+        // Another scope told first, so the issue its rows count on exists and every run below meets it the same way.
+        const first = await provision(false);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [first]);
+        await runs(first.t, first.s, ['fail'], 2, false);
+        const one = await provision(false);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [one]);
+        const run = (thrownBefore: number) => writtenBy(() => runs(one.t, one.s, ['fail'], thrownBefore, false));
+        // What a failing run writes when nobody is told, as it did before staff were: the copy's touch and its reads' access rows.
+        const failingRun = { _substrat_access_log: 6, scope_script_copies: 1 };
+        expect(await run(0)).toEqual(failingRun);
+        expect(await run(1)).toEqual(failingRun);
+        // The third: one ledger read (its access row), one staff row, counted on the existing issue.
+        expect(await run(2)).toEqual({ _substrat_access_log: 9, _substrat_issues: 2, _substrat_ops_failures: 8, scope_script_copies: 1 });
+        expect(await run(3)).toEqual(failingRun);
+        expect(await run(97)).toEqual(failingRun);
+        // The 99th (3 + 96): the ledger is read again, and today's row is found, so nothing more is written.
+        expect(await run(98)).toEqual({ ...failingRun, _substrat_access_log: 9 });
+        expect(await told(one.s)).toHaveLength(1);
+      });
     });
   });
 
