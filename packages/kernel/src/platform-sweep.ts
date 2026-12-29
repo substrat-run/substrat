@@ -1,6 +1,7 @@
-import { R2_ANALYTICS_DAYS, SOURCE_CREDENTIAL_GENERATION_KEY, drainedEvent, errorCodeOf, schedulePulseDue, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
+import { R2_ANALYTICS_DAYS, SOURCE_CREDENTIAL_GENERATION_KEY, connectionPersonWaitLine, connectionPersonWaitOf, connectorPersonWait, drainedEvent, errorCodeOf, schedulePulseDue, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
 import { sweepDirectoryLake, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
 import type {
+  ConnectorPersonWait,
   AccessLogEntry,
   Connection,
   ConnectionId,
@@ -161,8 +162,10 @@ export interface ConnectorSweepAnswer {
    * says so (or is unsupported) is waited out; an entry that does not say it never slows a connection,
    * since one failure may stand for one record of a binding whose others landed. It is the sweeper's
    * word as far as it saw: what committed through the pass's own door ({@link countedDoor}) overrides it.
+   *
+   * `waitsForPerson` says the binding can only go on once a person has done something at the provider.
    */
-  failed: readonly { scopeId: string; error: string; said?: string; whole?: true }[];
+  failed: readonly { scopeId: string; error: string; said?: string; whole?: true; waitsForPerson?: ConnectorPersonWait }[];
   unsupported?: readonly { scopeId: string; reason: string }[];
 }
 
@@ -192,6 +195,11 @@ function countedDoor(host: ScopeHost, committed: () => void): ScopeHost {
   });
 }
 
+const waitsForPersonOf = (value: unknown): { waitsForPerson?: ConnectorPersonWait } => {
+  const waitsForPerson = connectorPersonWait.safeParse(value).data;
+  return waitsForPerson ? { waitsForPerson } : {};
+};
+
 /** {@link ConnectorSweepAnswer} out of whatever a sweeper resolved with, or null when it says neither. */
 export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | null {
   if (typeof result !== 'object' || result === null) return null;
@@ -204,12 +212,13 @@ export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | 
           .map((u) => ({ scopeId: String(u.scopeId), reason: String(u.reason) }))
       : [],
     failed: failed
-      .filter((f): f is { scopeId: unknown; error: unknown; said?: unknown; whole?: unknown } => typeof f === 'object' && f !== null)
+      .filter((f): f is { scopeId: unknown; error: unknown; said?: unknown; whole?: unknown; waitsForPerson?: unknown } => typeof f === 'object' && f !== null)
       .map((f) => ({
         scopeId: String(f.scopeId),
         error: String(f.error),
         ...(typeof f.said === 'string' && f.said !== '' ? { said: f.said.slice(0, SAID_LIMIT) } : {}),
         ...(f.whole === true ? { whole: true as const } : {}),
+        ...waitsForPersonOf(f.waitsForPerson),
       })),
   };
 }
@@ -1565,9 +1574,16 @@ export type OrphanRefusalReason =
 /**
  * How the orphan-attachment phase runs (#2314).
  *
- * It takes a window of at most `batch` active primary scopes per pass, starting at `rng()` of the
- * way round the id order and wrapping (the provision reconcile's rule, #1653), so a scope that
- * fails on every pass cannot hold a slot for good and every scope is reached over enough passes.
+ * It visits each active primary scope at most once in `everyMs`, a day by default, whatever the fleet's
+ * size. Time is cut into slots of one pass each (`passEveryMs`), and a round of slots is one longer than
+ * `everyMs` needs. A scope's slot in the round follows from its id, so nothing is stored about the last
+ * visit, two visits are never less than `everyMs` apart, and each round's visit falls one slot later in
+ * the day than the last, so a time of day whose pass never gets here costs a scope one visit, not all.
+ *
+ * A pass takes the scopes of its slot, at most `batch` of them. A slot holding more takes the next
+ * `batch` in id order each round, wrapping, so a fleet past `batch` scopes a slot gets round in more
+ * rounds, never with more visits a pass. At the defaults some 2,000 scopes fit one round; 5,000
+ * scopes take two or three.
  *
  * `mode: 'delete'` is not enough on its own to delete a scope's bytes. A scope is swept for real
  * only when the admin log holds a DRY-RUN row for it (`sweepOrphanAttachments`, `dryRun: true`)
@@ -1588,18 +1604,29 @@ export interface OrphanAttachmentSweepOptions {
   sweepScopeFn: (tenantId: TenantId, scopeId: ScopeId, opts: { dryRun: boolean }) => Promise<OrphanAttachmentOutcome>;
   /** The most scopes one pass visits. Default {@link ORPHAN_ATTACHMENT_SWEEP_BATCH}. `0` pauses the phase. */
   batch?: number;
-  /** Where the window starts, in [0, 1). `Math.random` unless given, and injectable to test reach. */
-  rng?: () => number;
+  /**
+   * The least time between two visits of one scope. Default {@link ORPHAN_ATTACHMENT_SWEEP_EVERY_MS}.
+   * `0` visits on every pass, up to `batch`.
+   */
+  everyMs?: number;
+  /**
+   * How far apart the host's passes are. Default {@link ORPHAN_ATTACHMENT_PASS_EVERY_MS}, the hosted
+   * cron's. A host whose passes come closer together says so, or one slot meets several passes.
+   */
+  passEveryMs?: number;
   /** How recent a scope's dry-run row must be for a delete. Default {@link ORPHAN_SWEEP_DRY_RUN_WINDOW_MS}. */
   dryRunWindowMs?: number;
-  /** The instant the dry-run window is judged against. Default the wall clock. */
+  /**
+   * The instant the pass's slot and the dry-run window are judged against. Default the wall clock. A
+   * host whose pass can start late gives the time it was due, so no two passes share a slot.
+   */
   now?: () => string;
   /**
    * K-69 (#3540): who visits the scopes, in place of the pass. Set, the phase still takes its window
    * exactly as it would visit it and hands those scopes to the owner instead, so each is swept by its
    * tenant's alarm ({@link visitOrphanAttachmentScope}, the visit the pass makes). Nothing is recorded
-   * for a scope handed over: the window is drawn again next pass, which is the check. Unset, the pass
-   * visits, as before.
+   * for a scope handed over: its slot comes round again, which is the check. Unset, the pass visits, as
+   * before.
    */
   owner?: OrphanAttachmentOwner;
 }
@@ -1609,7 +1636,7 @@ export interface OrphanAttachmentOwner {
   /**
    * Make each scope's visit due on its owner, now, and answer the tenants whose owner could not be
    * reached (logged by the owner). Their scopes count as not handed over: each is an
-   * `attachment-sweep` error of this pass, and some later window draws it again. A throw reads as
+   * `attachment-sweep` error of this pass, and its slot comes round again. A throw reads as
    * every tenant in `scopes` failing.
    */
   handOver(scopes: readonly Scope[]): Promise<{ failedTenants: readonly string[] }>;
@@ -1617,6 +1644,12 @@ export interface OrphanAttachmentOwner {
 
 /** The orphan-attachment phase's per-pass bound when `batch` is unset (#2314). */
 export const ORPHAN_ATTACHMENT_SWEEP_BATCH = 25;
+
+/** The least time between two visits of one scope when `everyMs` is unset: a day. */
+export const ORPHAN_ATTACHMENT_SWEEP_EVERY_MS = 86_400_000;
+
+/** How far apart passes are taken to be when `passEveryMs` is unset: the hosted cron's quarter hour. */
+export const ORPHAN_ATTACHMENT_PASS_EVERY_MS = 15 * 60_000;
 
 /**
  * How recent a scope's dry-run row must be before a pass deletes its bytes, by default (#2314). The
@@ -1634,7 +1667,7 @@ export interface OrphanAttachmentSweepReport {
   eligible: number;
   /** Of those, the ones in this pass's window. */
   visited: number;
-  /** Of those, the ones past this pass's `batch`. */
+  /** Of those, the ones left to another pass: not their slot, or past this pass's `batch`. */
   deferred: number;
   /** Passes run, by kind: a dry run, and a real one. */
   dryRuns: number;
@@ -2068,6 +2101,10 @@ function assertSweepBatches(options: PlatformSweepOptions): void {
   if (orphans?.batch !== undefined && !(Number.isInteger(orphans.batch) && orphans.batch >= 0)) {
     throw substratError('validation_failed', `orphanAttachments.batch must be a non-negative integer, got ${String(orphans.batch)}`);
   }
+  if (orphans?.everyMs !== undefined && !(Number.isFinite(orphans.everyMs) && orphans.everyMs >= 0)) {
+    throw substratError('validation_failed', `orphanAttachments.everyMs must be a non-negative number of ms, got ${String(orphans.everyMs)}`);
+  }
+  if (orphans?.passEveryMs !== undefined) assertPositiveMs('orphanAttachments.passEveryMs', orphans.passEveryMs);
   if (orphans && orphans.mode !== 'dry-run' && orphans.mode !== 'delete') {
     throw substratError('validation_failed', `orphanAttachments.mode must be 'dry-run' or 'delete', got ${String(orphans.mode)}`);
   }
@@ -2435,7 +2472,7 @@ async function runPlatformSweepPass(
     const serving = await servingPointersFor(host.admin, options.actor, scopes);
     const contractsTo = await contractsToInstalls(host.admin, options.actor);
     const entitlementsOf = await entitlementsOfTenants(host.admin, options.actor);
-    const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean }[] = [];
+    const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean; routedBy: { ref: string | null } }[] = [];
     const wakeOnly = options.provisionReconcileWakeOnly;
     let leftToWake = 0;
     for (const s of scopes) {
@@ -2456,7 +2493,7 @@ async function runPlatformSweepPass(
         leftToWake += 1;
         continue;
       }
-      behind.push({ id: s.id, tenantId: s.tenantId, ...due });
+      behind.push({ id: s.id, tenantId: s.tenantId, ...due, routedBy: { ref: s.servingRef ?? null } });
     }
     provisionReconcile.behind = behind.length + leftToWake;
     if (wakeOnly !== undefined) provisionReconcile.leftToWake = leftToWake;
@@ -2506,7 +2543,7 @@ async function runPlatformSweepPass(
         // new version marked by a reconcile that ran against the old one. The serving
         // pointer is written only after its upload succeeds, so the version read here is
         // one the script was already running when the pass read it.
-        await host.admin.markScopeProvisioned(options.actor, s.tenantId, s.id, s.target, typeof outcome === 'object' ? outcome : undefined);
+        await host.admin.markScopeProvisioned(options.actor, s.tenantId, s.id, s.target, { ...(typeof outcome === 'object' ? outcome : {}), routedBy: s.routedBy });
         provisionReconcile.reconciled += 1;
       } catch (err) {
         // Left unmarked on purpose: it stays behind and is retried next pass, which is
@@ -4911,6 +4948,30 @@ export async function visitOrphanAttachmentScope(
   return outcome;
 }
 
+/**
+ * The scopes one pass visits: those whose slot in the round this is, at most `batch`
+ * ({@link OrphanAttachmentSweepOptions} says the rule). Every visit of a scope is a whole number of
+ * rounds from its last, whatever joined or left the fleet between.
+ */
+function orphanAttachmentWindow(scopes: readonly Scope[], batch: number, phase: OrphanAttachmentSweepOptions): Scope[] {
+  if (batch <= 0) return [];
+  const passEveryMs = phase.passEveryMs ?? ORPHAN_ATTACHMENT_PASS_EVERY_MS;
+  // One slot more than the interval holds: two passes in one slot of successive rounds may fall at its two ends.
+  const slots = Math.ceil((phase.everyMs ?? ORPHAN_ATTACHMENT_SWEEP_EVERY_MS) / passEveryMs) + 1;
+  const pass = Math.floor(Date.parse(phase.now?.() ?? new Date().toISOString()) / passEveryMs);
+  const mine = scopes.filter((s) => orphanAttachmentSlot(s.id, slots) === pass % slots).sort((a, b) => cmp(a.id, b.id));
+  if (mine.length <= batch) return mine;
+  const start = (Math.floor(pass / slots) * batch) % mine.length;
+  return Array.from({ length: batch }, (_, i) => mine[(start + i) % mine.length]!);
+}
+
+/** A scope's slot in a round, spread by its id (FNV-1a, 32 bits); not a secret. */
+function orphanAttachmentSlot(scopeId: string, slots: number): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < scopeId.length; i += 1) h = Math.imul(h ^ scopeId.charCodeAt(i), 0x01000193);
+  return (h >>> 0) % slots;
+}
+
 /** The orphan-attachment phase (#2314): one window of scopes, each swept where it is served, or handed to its owner. */
 async function sweepOrphanAttachmentWindow(
   host: ScopeHost,
@@ -4922,7 +4983,7 @@ async function sweepOrphanAttachmentWindow(
   const batch = phase.batch ?? ORPHAN_ATTACHMENT_SWEEP_BATCH;
   const out = emptyOrphanAttachmentReport(phase.mode);
   out.eligible = scopes.length;
-  const window = reconcileWindow(scopes, batch, phase.rng ?? Math.random);
+  const window = orphanAttachmentWindow(scopes, batch, phase);
   out.visited = window.length;
   out.deferred = scopes.length - window.length;
   if (phase.owner) {
@@ -4939,7 +5000,7 @@ async function sweepOrphanAttachmentWindow(
     }
     out.handedOver = 0;
     for (const s of window) {
-      if (failed.has(s.tenantId)) report.errors.push({ kind: 'attachment-sweep', id: s.id, error: `its tenant's alarm could not be armed${cause}; a later window draws it again`, ...facts });
+      if (failed.has(s.tenantId)) report.errors.push({ kind: 'attachment-sweep', id: s.id, error: `its tenant's alarm could not be armed${cause}; its next slot hands it over again`, ...facts });
       else out.handedOver += 1;
     }
     return out;
@@ -4980,6 +5041,14 @@ const CONNECTOR_FAILURE_MAX_MS = 6 * 3_600_000;
  * how a payment is found where no webhook comes, so a wait after an outage stays short.
  */
 const CONNECTOR_PAYMENT_FAILURE_MAX_MS = 3_600_000;
+
+/**
+ * How long a connection that waits for a person is left before the platform looks again by itself. What a
+ * person does here ends the wait at once; this is for what they do at the provider and nobody tells us.
+ * A provider with an `exclusive` binder is looked at hourly instead ({@link CONNECTOR_PAYMENT_FAILURE_MAX_MS}). An app's own
+ * connector never has one, so its guide can say once a day.
+ */
+const CONNECTOR_PERSON_WAIT_MS = 24 * 3_600_000;
 
 /** The interval a provider with none of its own is taken to be swept at, for the failure back-off. */
 const CONNECTOR_FAILURE_BASE_MS = 15 * 60_000;
@@ -5305,6 +5374,7 @@ async function sweepConnections(
     };
     const waits = !options.sweepNeverWaitedOut?.has(c.provider);
     let failing = waits ? marker.marker?.failing : undefined;
+    const personWait = connectionPersonWaitOf(c);
     // Read before the sweep, so what changes while it runs ends the wait at the next pass. Only for a
     // connection already failing: a first failure is not waited out, so it costs a healthy one nothing.
     const before = failing ? await stateNow() : undefined;
@@ -5312,7 +5382,9 @@ async function sweepConnections(
       const [newestOk] = await host.admin
         .listSweepRuns(options.actor, { kind: 'connector', unit: c.id, outcome: 'ok', limit: 1 })
         .catch(() => []);
-      if (failing.against !== before || (newestOk !== undefined && newestOk.at > failing.at)) {
+      // A wait for a person is told on the connection's own line: once that is cleared (a use that worked), it is over.
+      const told = failing.person === undefined || personWait !== null;
+      if (failing.against !== before || !told || (newestOk !== undefined && newestOk.at > failing.at)) {
         failing = undefined;
       } else if (clock() < Date.parse(failing.notBefore)) {
         report.connectionsBackingOff += 1;
@@ -5320,15 +5392,17 @@ async function sweepConnections(
         return;
       }
     }
-    const nextFailing = async (): Promise<SweepFailing | undefined> => {
+    const nextFailing = async (person?: ConnectorPersonWait): Promise<SweepFailing | undefined> => {
       if (!waits) return undefined;
-      const count = (failing?.count ?? 0) + 1;
+      // Failing and waiting for a person are two runs: one does not lengthen the other.
+      const count = (failing && (failing.person === undefined) === (person === undefined) ? failing.count : 0) + 1;
       const at = clock();
       const interval = (options.sweepEveryMinutes?.[c.provider] ?? 0) * 60_000 || CONNECTOR_FAILURE_BASE_MS;
       const exclusive = options.connectionLandings && binderOf(options.connectionLandings, c)?.exclusive;
       const longest = exclusive ? CONNECTOR_PAYMENT_FAILURE_MAX_MS : CONNECTOR_FAILURE_MAX_MS;
-      const wait = count < 2 ? 0 : Math.min(interval * 2 ** (count - 1), longest);
-      return { count, at: new Date(at).toISOString(), notBefore: new Date(at + wait).toISOString(), against: before ?? (await stateNow()) ?? '' };
+      const held = person ? (exclusive ? longest : CONNECTOR_PERSON_WAIT_MS) : Math.min(interval * 2 ** (count - 1), longest);
+      const wait = count < 2 ? 0 : held;
+      return { count, at: new Date(at).toISOString(), notBefore: new Date(at + wait).toISOString(), against: before ?? (await stateNow()) ?? '', ...(person ? { person } : {}) };
     };
     // Said on the sweep row from the second in a row, so a reader of it knows why the next is not sooner.
     const waitSaid = (next: SweepFailing | undefined): string[] =>
@@ -5534,6 +5608,23 @@ async function sweepConnections(
     const pollFailed = answer?.failed ?? [];
     const unsupported = answer?.unsupported ?? [];
     const unsupportedDetail = unsupported.map((u) => `scope ${u.scopeId}: ${u.reason}`).join('; ');
+    // Every binding polled says it waits for a person: not a failure to file, so nothing is. Said once on a
+    // `skipped` row, as a standing condition is, and on the connection's line, which its own page reads.
+    // One that waits beside others that do not is recorded as any failed binding.
+    // What landed before the answer does not matter here, as it does for a failure: it is kept, the cursor did not
+    // move, and sweeping again sooner would only meet the same wait.
+    const waitingScopes = new Set(pollFailed.filter((f) => f.waitsForPerson).map((f) => f.scopeId));
+    const person = waits && landingFailed.length === 0 && waitingScopes.size > 0 && answer!.found === waitingScopes.size + unsupported.length
+      && pollFailed.every((f) => f.waitsForPerson) ? pollFailed[0]!.waitsForPerson : undefined;
+    if (person) {
+      const line = connectionPersonWaitLine(person, personWait?.since ?? new Date(clock()).toISOString());
+      await host.admin.recordConnectionUse(c.id, { ok: false, error: line }, { tenantId: c.tenantId }).catch(() => undefined);
+      const [latest] = await host.admin.listSweepRuns(options.actor, { kind: 'connector', unit: c.id, limit: 1 }).catch(() => []);
+      if (openAttempt || latest?.outcome !== 'skipped' || latest.error !== line) await record('skipped', { error: line, elapsedMs: Date.now() - started });
+      const next = await nextFailing(person);
+      await closeAttempt({ outcome: 'failed', landed: landedCount, ...(next ? { failing: next } : {}) });
+      return;
+    }
     if (landingFailed.length > 0 || pollFailed.length > 0) {
       // Waited out only on proof that nothing was achieved: nothing committed through the door, and every
       // binding says it failed whole, or has nothing to poll. Scopes are counted, not entries, since one
@@ -5570,6 +5661,8 @@ async function sweepConnections(
       const mayRepeat = !openAttempt && landedCount === 0 && (landed === null || landed.granted.length + landed.bound.length === 0);
       const row = { ...(unsupportedDetail ? { error: unsupportedDetail } : {}), elapsedMs: Date.now() - started, ...(mayRepeat ? { mayRepeat } : {}) };
       await record('ok', row);
+      // It works again, whether or not this sweep had to call the provider to know.
+      if (personWait) await host.admin.recordConnectionUse(c.id, { ok: true }, { tenantId: c.tenantId }).catch(() => undefined);
       await closeAttempt({ outcome: 'ok', landed: landedCount });
     }
   });

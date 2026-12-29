@@ -510,6 +510,7 @@ import {
 } from './directory-tenant-hostnames.js';
 import {
   bumpLifecycleRevisionIn,
+  scopeLifecycleRevisionsIn,
   forgetLifecycleDeliveriesIn,
   forgetScopeLifecycleIn,
   LIFECYCLE_DELIVERY_TABLES,
@@ -4397,7 +4398,9 @@ export class ControlPlaneDO extends DurableObject {
    * read live up to the rowid each held at the first page, which is most of what the snapshot
    * wrote; with `'verify'` they are copied as before and the last page reports what a by-reference
    * read would have held (`referenceCheck`). The first page also returns the directory's PITR
-   * bookmark at the copy's instant (`bookmark`), whatever the mode.
+   * bookmark at the copy's instant (`bookmark`), whatever the mode. Under `on`, a page that reads a
+   * by-reference table to its end says how many rows are left under its horizon (`referenceRemaining`),
+   * which the copy's taker holds what it was handed to.
    */
   async exportDumpPage(
     cursor: string | null,
@@ -4426,6 +4429,7 @@ export class ControlPlaneDO extends DurableObject {
       .exec(`SELECT * FROM ${COPY_TABLES_TABLE} WHERE ord >= ? ORDER BY ord`, at.ord)
       .toArray() as unknown as CopiedTableDef[]);
     const tables: ScopeDumpTable[] = [];
+    const remaining: { table: string; rows: number }[] = [];
     let bytes = 0;
     let next: string | null = null;
     for (const def of defs) {
@@ -4455,8 +4459,13 @@ export class ControlPlaneDO extends DurableObject {
         }
         if (full || read.length < DIRECTORY_READ_BATCH) break;
       }
-      // Read to its end: an append-only table must still hold every row it held at the copy's instant.
-      if (live && !full && def.reference === 'append-only') this.assertReferenceComplete(def);
+      // Read to its end, in this turn: what the table still holds of the rows it held at the copy's instant. An
+      // append-only table must hold them all; a log table's count goes to the copy's taker, which has every page.
+      if (live && !full) {
+        const rowsNow = this.referenceRemaining(def);
+        if (def.reference === 'append-only') this.assertReferenceComplete(def, rowsNow);
+        remaining.push({ table: name, rows: rowsNow });
+      }
       tables.push({ name, ddl, columns, rows });
       if (full) {
         next = JSON.stringify({ copyId: at.copyId, ord, after: last } satisfies DirectoryDumpCursor);
@@ -4478,6 +4487,7 @@ export class ControlPlaneDO extends DurableObject {
       next,
       ...(taken ? { copiedTables: taken.tables, bookmark } : {}),
       ...(referenceTables ? { referenceTables } : {}),
+      ...(remaining.length ? { referenceRemaining: remaining } : {}),
       ...(referenceCheck ? { referenceCheck } : {}),
     };
   }
@@ -4511,11 +4521,16 @@ export class ControlPlaneDO extends DurableObject {
     }
   }
 
-  /** #3325: an append-only table read by reference lost no row under its horizon while it was read. */
-  private assertReferenceComplete(def: CopiedTableDef): void {
+  /** The rows a by-reference table holds now under its horizon: one count, a row read for each of them. */
+  private referenceRemaining(def: CopiedTableDef): number {
     const { n } = this.sql
       .exec(`SELECT count(*) AS n FROM ${quoteIdent(def.name)} WHERE rowid <= ? AND (${directoryDumpWhere(def.name)})`, Number(def.horizon))
       .one() as { n: number };
+    return Number(n);
+  }
+
+  /** #3325: an append-only table read by reference lost no row under its horizon while it was read. */
+  private assertReferenceComplete(def: CopiedTableDef, n: number): void {
     if (n !== Number(def.row_count)) {
       throw substratError(
         'conflict',
@@ -6453,6 +6468,17 @@ export class ControlPlaneDO extends DurableObject {
   getScopeRecord(tenantId: string, scopeId: string): ScopeRow | undefined | Promise<ScopeRow | undefined> {
     if (this.scopesCutOver(tenantId)) return this.scopeRead<ScopeRow | null>(tenantId, { kind: 'scope', scopeId }).then((r) => r ?? undefined);
     return readScopeRecordIn(this.sql, tenantId, scopeId);
+  }
+
+  /** #5537: the status changes counted for these scopes, from wherever the tenant's counts are written. */
+  scopeLifecycleRevisions(tenantId: string, scopeIds: string[]): Record<string, string> | Promise<Record<string, string>> {
+    if (this.lifecycleCutOver(tenantId)) {
+      // The object's epoch is its own, and a restore of this directory does not move it: this one's goes in front.
+      const epoch = this.lifecycleEpoch();
+      return this.scopeRead<Record<string, string>>(tenantId, { kind: 'revisions', scopeIds }).then((held) =>
+        Object.fromEntries(Object.entries(held).map(([scopeId, revision]) => [scopeId, `${epoch}:${revision}`])));
+    }
+    return scopeLifecycleRevisionsIn(this.sql, tenantId, scopeIds);
   }
 
   /**
@@ -8912,7 +8938,7 @@ export class ControlPlaneDO extends DurableObject {
       return this.armingReconciles(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), [scopeId, ...this.environmentsBoundFrom(cut, [scopeId])], { wrote: (moved) => moved });
     }
     const now = new Date().toISOString();
-    const { sql: setSql, args: setArgs } = scopeMoveSetSql(set);
+    const { sql: setSql, args: setArgs } = scopeMoveSetSql(set, cond.confirmMove !== undefined);
     let confirmedTenant: string | undefined;
     const written = this.writeAndAudit(() => {
       const tenant = (this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { tenant_id: string } | undefined)?.tenant_id;
@@ -9436,10 +9462,10 @@ export class ControlPlaneDO extends DurableObject {
 
   async settleScopeScriptCopy(
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
-    loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null,
+    loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null, ifPending?: boolean,
   ): Promise<boolean> {
     const key = { scopeId, scriptRef, moveId };
-    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null, ...(state === 'stranded' ? { strandedClass: strandedClass ?? null } : {}) };
+    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null, ...(ifPending ? { ifPending } : {}), ...(state === 'stranded' ? { strandedClass: strandedClass ?? null } : {}) };
     const written = this.copiesCutOver(tenantId)
       ? await this.copyFirst<boolean>(tenantId, { kind: 'settle', key, to })
       : this.ctx.storage.transactionSync(() => settleScopeCopyIn(this.copyStore(), tenantId, key, to));
@@ -9560,7 +9586,7 @@ export class ControlPlaneDO extends DurableObject {
    * for a repair that failed, which is the one outcome that must keep being retried.
    */
   markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[],
-    audit?: AdminEntryInput, contracts?: string[], entitlements?: string[]): void | Promise<void> {
+    audit?: AdminEntryInput, contracts?: string[], entitlements?: string[], routedBy?: { ref: string | null }): void | Promise<void> {
     // #2045: a scope owed a switch re-assert keeps no receipt, so the sweep reconciles it again
     // until its re-assert has settled every mark — including a mark written while this
     // reconcile ran, after its re-assert had read none.
@@ -9578,7 +9604,7 @@ export class ControlPlaneDO extends DurableObject {
         const kept = withheld ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
           kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
-          entitlements: entitlements ?? null,
+          entitlements: entitlements ?? null, routedBy: routedBy ?? null,
           audit: (withheld ? withheldReceiptEntry(audit, versionId) : audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined), scopeId, { receipt });
@@ -9587,7 +9613,7 @@ export class ControlPlaneDO extends DurableObject {
       audit = withheldReceiptEntry(audit, versionId);
       versionId = null;
     }
-    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements), audit);
+    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements, routedBy), audit);
     return this.armingReconcile(undefined, scopeId, { receipt });
   }
 
@@ -11281,10 +11307,14 @@ export class ControlPlaneDO extends DurableObject {
     clearSwitchOwedIn(this.switchStore(), subject, fence);
   }
 
-  /** The tenant's LIVE connection grants (#592) — the provision/reconcile gather read; a cut-over tenant's from its object. */
-  listConnectionGrants(tenantId: string): ConnectionGrantDoRow[] | Promise<ConnectionGrantDoRow[]> {
-    if (this.grantsCutOver(tenantId)) return this.connectionRead<ConnectionGrantDoRow[]>(tenantId, { kind: 'connectionGrants' });
-    return listConnectionGrantsIn(this.sql, tenantId);
+  /**
+   * The tenant's LIVE connection grants (#592) — the provision/reconcile gather read; a cut-over tenant's from
+   * its object. With `takenBackOn`, the ones taken back on that scope instead.
+   */
+  listConnectionGrants(tenantId: string, takenBackOn?: string): ConnectionGrantDoRow[] | Promise<ConnectionGrantDoRow[]> {
+    const of = takenBackOn === undefined ? {} : { takenBackOn };
+    if (this.grantsCutOver(tenantId)) return this.connectionRead<ConnectionGrantDoRow[]>(tenantId, { kind: 'connectionGrants', ...of });
+    return listConnectionGrantsIn(this.sql, tenantId, takenBackOn);
   }
 
   /**

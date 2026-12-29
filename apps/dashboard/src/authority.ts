@@ -1919,7 +1919,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   ): Promise<
     | {
         safetyCopiesSkipped?: { scopeId: string; reason: string }[];
-        installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean }[];
+        installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[];
         heldInstalls?: { suspended: number; archived: number; otherTeams: number };
       }
     | undefined
@@ -2345,12 +2345,14 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     scopeId: ScopeId,
     tables: ScopeDumpTable[],
     stores: ScopeStoreDump[],
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; masked?: unknown },
   ): Promise<{ restored: string; tables: number; schemaRecord?: { reason?: string; lacking?: string[] } }> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/restore`, {
       tenantId: this.tenantId,
       scopeId,
       ...(opts?.sourceScopeId ? { sourceScopeId: opts.sourceScopeId } : {}),
+      // The uploaded file's own word on whether it is masked. An undefined one is not sent.
+      masked: opts?.masked,
       // boundary-lint-allow R6
       // Host-driving code, not module code: this is the app calling INTO a scope
       // from outside, so there is no operation whose instant to borrow. The value

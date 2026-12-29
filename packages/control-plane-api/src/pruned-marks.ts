@@ -72,12 +72,13 @@ async function useOf(admin: HostAdmin, actor: PlatformActorId, vertical: Vertica
 /**
  * What still needs a version, or null. The retention's own guard without its two waiting rules: the
  * grace and the last promotions keep a script from being deleted, and this one is gone whatever they say.
+ * So does a scope's having been moved from it (`gone`).
  */
 function useRefusal(slug: string, version: VerticalVersion, use: AppUse, now: number): string | null {
   const channel = use.channels.get(version.id);
   if (channel !== undefined) return `the channel '${channel}' points at version ${version.id}`;
   return archiveScriptDeleteRefusal({
-    slug, version: { ...version, bundlePrunedAt: null }, holds: { ...use.holds, recentlyPromoted: new Set() }, now, graceDays: 0,
+    slug, version: { ...version, bundlePrunedAt: null }, holds: { ...use.holds, recentlyPromoted: new Set() }, now, graceDays: 0, gone: true,
   });
 }
 

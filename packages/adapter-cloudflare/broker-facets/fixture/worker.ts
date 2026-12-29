@@ -2,8 +2,8 @@
  * The fixture script: platform code only. Its broker class is the supervisor, and the broker's code
  * (`facet.ts`, bundled by the suite's config) arrives as a var holding text, never imported here.
  *
- * `FakeScopeDO` stands in for the app's scopes: it answers the three reads a broker's receivers
- * make, and settles its intents when the suite's control plane says the drain ran. `ScratchDO` is a
+ * `FakeScopeDO` stands in for the app's scopes: it answers the reads a broker's receivers
+ * make, records what a queued peer call was settled with, and settles its intents when the suite's control plane says the drain ran. `ScratchDO` is a
  * plain object whose storage the fence tests fill by hand.
  *
  * `ObservedBrokerDO` is the same supervisor with the three observability bindings an upload may add
@@ -20,19 +20,23 @@
  * else in this script registers a broker, so the isolate's slot is this class's alone.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { PLATFORM_DELIVERY_BROKER_KEY, RELAY_IMPORTS_BINDING, SUPERVISOR_RELAY_BINDING } from '@substrat-run/contracts';
+import { PEER_INVOKE_KIND, PLATFORM_DELIVERY_BROKER_KEY, RELAY_IMPORTS_BINDING, SUPERVISOR_RELAY_BINDING } from '@substrat-run/contracts';
 import {
   BROKER_DELIVERY_LAKE_BINDING,
   BROKER_LAKE_BINDING,
   BROKER_TELEMETRY_BINDING,
   type IntentState,
+  type PlatformRequestRawRow,
 } from '@substrat-run/kernel';
 import { registerPlatformDeliveryBroker } from '../../src/delivery-broker-platform.js';
 import {
   defineDeliveryBrokerSupervisorDO,
   registerSupervisedDeliveryBroker,
+  type BrokerSupervisorMoves,
   type DeliveryBrokerSupervisorEnv,
 } from '../../src/delivery-broker-supervisor-do.js';
+import { MovableBroker, type BrokerForm, type BrokerMoveTiming } from '../../src/broker-mover.js';
+import type { BrokerMoveAsked } from '../../src/broker-move.js';
 import { SubstratDeliveryBrokerDO } from '../../src/supplied-delivery-broker.js';
 import type { ScopeClass, ServedCall } from '../../src/scope-facet-move.js';
 import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL, FIXTURE_PREARM_MS, FIXTURE_SECRET } from './constants.js';
@@ -48,6 +52,7 @@ export interface FixtureEnv extends DeliveryBrokerSupervisorEnv {
   SCRATCH: DurableObjectNamespace;
   RELAY_BROKER: DurableObjectNamespace;
   TWO_FORM_BROKER: DurableObjectNamespace;
+  MOVING_BROKER: DurableObjectNamespace;
 }
 
 const supervisorOptions = {
@@ -59,8 +64,10 @@ const supervisorOptions = {
   }),
   app: FIXTURE_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['probe', 'misuse', 'advance', 'misuseCarried', 'relayProbe'],
+  forward: ['probe', 'misuse', 'advance', 'failures', 'misuseCarried', 'relayProbe'],
 };
+/** For the move's suite, which opens the facet itself. A function: an entry module exports no constant. */
+export const fixtureSupervisorOptions = () => supervisorOptions;
 const Supervisor = defineDeliveryBrokerSupervisorDO(supervisorOptions);
 const RelaySupervisor = defineDeliveryBrokerSupervisorDO({ ...supervisorOptions, relayHost: { modules: [] } });
 
@@ -112,6 +119,87 @@ export class TwoFormBrokerDO extends SubstratDeliveryBrokerDO {
       brokerSlot[brokerKey] = chooser;
     }
   }
+}
+
+/** How long a move may take, per broker name, where a test says other than this. */
+export function moveTimings(): Map<string, BrokerMoveTiming> {
+  const g = globalThis as unknown as Record<symbol, Map<string, BrokerMoveTiming> | undefined>;
+  return (g[Symbol.for('broker-facets.move-timings')] ??= new Map());
+}
+const MOVE_TIMING: BrokerMoveTiming = { deadlineMs: 10_000, retryMs: 50 };
+
+/** Where a test holds a broker still: a hand-off that has entered it, or a page the facet has answered with. Oldest first. */
+export interface Hold { reached: boolean; open: boolean; fails?: string }
+type HoldPoint = 'handOff' | 'page' | 'finish';
+export function holdsAt(name: string, point: HoldPoint): Hold[] {
+  const g = globalThis as unknown as Record<symbol, Map<string, Hold[]> | undefined>;
+  const all = (g[Symbol.for('broker-facets.holds')] ??= new Map());
+  const at = `${name} ${point}`;
+  return all.get(at) ?? all.set(at, []).get(at)!;
+}
+/** Polled: a promise of the test's request is not the object's to wait for. */
+async function held(name: string, point: HoldPoint): Promise<void> {
+  const hold = holdsAt(name, point).find((h) => !h.reached);
+  if (!hold) return;
+  hold.reached = true;
+  while (!hold.open) await new Promise((resolve) => setTimeout(resolve, 5));
+  if (hold.fails) throw new Error(hold.fails);
+}
+type ObjectForm = new (c: DurableObjectState, e: unknown) => { handOff(...args: unknown[]): Promise<unknown> };
+class HeldSupervisor extends Supervisor {
+  static moveEnd(ctx: DurableObjectState, env: FixtureEnv, attempt: string) {
+    const end = (Supervisor as unknown as BrokerSupervisorMoves).moveEnd(ctx, env, attempt);
+    const page = async (...args: Parameters<typeof end.page>) => {
+      const answered = await end.page(...args);
+      await held(ctx.id.name!, 'page');
+      return answered;
+    };
+    const finish = async (...args: Parameters<typeof end.finish>) => {
+      await held(ctx.id.name!, 'finish');
+      return end.finish(...args);
+    };
+    return new Proxy(end, {
+      get: (t, k) => (k === 'page' ? page : k === 'finish' ? finish : (...args: unknown[]) => (t as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>)[k]!(...args)),
+    });
+  }
+}
+
+/**
+ * The supplied broker class over both forms, as `TwoFormBrokerDO`, with step B's doors to ask for a move
+ * and read it, which the platform's class does not forward yet.
+ */
+export class MovingBrokerDO extends SubstratDeliveryBrokerDO {
+  readonly #mover: MovableBroker | undefined;
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    const name = ctx.id.name ?? '';
+    const kept = brokerSlot[brokerKey];
+    let opened: object | undefined;
+    brokerSlot[brokerKey] = () => class extends (objectFormOnly as () => ObjectForm)() {
+      override async handOff(...args: unknown[]): Promise<unknown> {
+        await held(name, 'handOff');
+        return super.handOff(...args);
+      }
+    };
+    if (!beforeStepA().has(name)) {
+      registerSupervisedDeliveryBroker(HeldSupervisor, { keepObjectBrokers: true, moveTiming: moveTimings().get(name) ?? MOVE_TIMING });
+    }
+    const make = brokerSlot[brokerKey] as () => new (c: DurableObjectState, e: unknown) => object;
+    brokerSlot[brokerKey] = () => function (c: DurableObjectState, e: unknown) { return (opened = new (make())(c, e)); };
+    try {
+      super(ctx, {
+        ...env,
+        SCOPE: env.FAKE_SCOPE,
+        SCOPE_SUPERVISED: env.FAKE_SUPERVISED_SCOPE,
+        CONTROL_PLANE_URL: FIXTURE_CONTROL_PLANE_URL,
+        PLATFORM_SECRET: FIXTURE_SECRET,
+      });
+    } finally {
+      brokerSlot[brokerKey] = kept;
+    }
+    this.#mover = opened instanceof MovableBroker ? opened : undefined;
+  }
+  async askMove(to: BrokerForm, asked: BrokerMoveAsked) { return this.#mover!.askMove(to, asked); }
+  async moveState() { return this.#mover!.moveState(); }
 }
 
 /** What the observed supervisor's recorders received. The suite and the objects share one isolate. */
@@ -197,6 +285,21 @@ export class FakeScopeDO extends DurableObject {
   async eventLakeState(_id: string): Promise<'absent'> {
     await this.#count();
     return 'absent';
+  }
+  /** A queued peer call still pending here (`ScopeDO.pendingPlatformRequestById`). */
+  async pendingPlatformRequestById(id: string): Promise<PlatformRequestRawRow | null> {
+    await this.#count();
+    if ((await this.intentDeliveryState(id)) !== 'pending' || (await this.ctx.storage.get(`settled:${id}`))) return null;
+    return {
+      id, kind: PEER_INVOKE_KIND, payload: '{"vertical":"billing","operation":"doc/write"}', requested_by: '"system"', impersonation: null, status: 'pending',
+      attempts: 0, last_error: null, last_failure: null, result: null, requested_at: new Date().toISOString(), settled_at: null,
+    };
+  }
+  async settlePlatformRequestWithEvent(tenantId: string, scopeId: string, id: string, outcome: unknown): Promise<void> {
+    await this.ctx.storage.put(`settled:${id}`, { tenantId, scopeId, outcome });
+  }
+  async settledWith(id: string): Promise<unknown> {
+    return (await this.ctx.storage.get(`settled:${id}`)) ?? null;
   }
   /** An intent committed and pending in this scope. */
   async commit(id: string): Promise<void> {

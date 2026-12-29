@@ -287,6 +287,7 @@ import {
   type DumpObjectsPlan,
   delegatedReadRecord,
   ownerTransferAudit,
+  issuerRewindAudit,
   memberChangeAudit,
   fleetRegionPauseAudit,
   peerBindingAudit,
@@ -336,6 +337,7 @@ import {
   supportGrantInput,
   supportReadInput,
   subjectReadPageCount,
+  isMaskedDump,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -1363,6 +1365,7 @@ import {
   storesFencedRefusal,
   readStoreDump,
   writeStoreDump,
+  refuseStrayStoreCells,
   type ReservedStoreResult,
   callScopeStore,
   observeStoreCall,
@@ -1381,6 +1384,7 @@ import {
   type ScopeStoreRunner,
   type StoreErasureReplay,
   versionRetirementJudgement,
+  CONNECTION_GRANTS_TAKEN_BACK_SQL,
   CONNECTION_USE_WINDOW,
   SHIPPED_ACCESS_IDS_MAX,
   accessLogShipmentFields,
@@ -1396,7 +1400,7 @@ import {
   type DeclaredRoleSource,
 } from '@substrat-run/kernel';
 import { GENERATED_COLUMNS_SQL, STORED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
-import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, withViewsLeftOut, type AcceptSchemaLoss, type ImportAnswer, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
+import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, withViewsLeftOut, type AcceptSchemaLoss, type ImportAnswer, type LoadSchemaLoss, type LoadSchemaRecord, type RestoreScopeOptions } from '@substrat-run/kernel';
 
 /** What a load did with the dump's objects, and what its schema guard recorded. */
 type LoadedObjects = DumpObjectsPlan & { readonly schemaLoss?: LoadSchemaLoss & { readonly reason?: string } };
@@ -2495,6 +2499,11 @@ interface TenantRow {
   deleting_at: string | null;
   provisioned_by_tenant: string | null;
 }
+
+/** The admin actions that change a scope's status, each written by `transitionScope`. */
+const SCOPE_TRANSITIONS = [
+  'activateScope', 'suspendScope', 'unsuspendScope', 'archiveScope', 'unarchiveScope', 'reapScope',
+] as const satisfies readonly WrittenAdminAction[];
 
 interface ScopeRow {
   scope_id: string;
@@ -6144,7 +6153,7 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /** What a load of `replayable` would leave this scope without (`loadSchemaLoss`), judged from the dump alone. */
-  private schemaLossOf(db: Database.Database, replayable: readonly ScopeDumpTable[], plan: DumpObjectsPlan): LoadSchemaLoss {
+  private schemaLossOf(db: Database.Database, replayable: readonly ScopeDumpTable[], plan: DumpObjectsPlan, serving?: readonly DumpObjectRow[]): LoadSchemaLoss {
     // The views the migrations the dump's journal names make: a dump with no journal names none.
     const journal = replayable.find((t) => t.name.toLowerCase() === '_substrat_migrations');
     const applied = new Set<string>();
@@ -6153,7 +6162,7 @@ export class SqliteScopeHost implements ScopeHost {
       for (const row of journal.rows) applied.add(`${String(row[m])}@${String(row[v])}`);
     }
     const viewsMade = viewsMadeBy([...this.modules.values()].flatMap((mod) => mod.migrations.filter((x) => applied.has(`${mod.id}@${x.version}`)).map((x) => x.sql)));
-    return loadSchemaLoss({ before: db.prepare(SCHEMA_OBJECTS_QUERY).all() as DumpObjectRow[], tables: replayable, plan, viewsMade });
+    return loadSchemaLoss({ before: serving ?? (db.prepare(SCHEMA_OBJECTS_QUERY).all() as DumpObjectRow[]), tables: replayable, plan, viewsMade });
   }
 
   /** Drop-then-replay a dump into a scope's db, refreshing the migration frontier. */
@@ -6162,7 +6171,7 @@ export class SqliteScopeHost implements ScopeHost {
     scopeId: ScopeId,
     /** `scopeId` is the scope the dump was captured from: its node grants are re-pointed here.
      *  `exact`: the platform exported it, so the re-point never falls back (`RepointSource`). */
-    dump: Pick<ScopeDump, 'scopeId' | 'tables'> & { exact?: boolean; acceptSchemaLoss?: AcceptSchemaLoss; copy?: boolean },
+    dump: Pick<ScopeDump, 'scopeId' | 'tables'> & { exact?: boolean; copy?: boolean } & Pick<RestoreScopeOptions, 'acceptSchemaLoss' | 'servingObjects'>,
     /** Run inside the load's own transaction, after the replay (#1742) — the restore's re-assert
      *  of the switch. It throws to roll the load back. */
     afterLoad?: (rt: ScopeRuntime) => void,
@@ -6215,7 +6224,7 @@ export class SqliteScopeHost implements ScopeHost {
       const objects = assertReplayableDump(replayable);
       // A dump that cannot say what a module table had, or names what the load cannot put back, is
       // refused here, before anything is dropped, unless a person said so.
-      let schemaLoss = assertNoSchemaLoss(this.schemaLossOf(db, replayable, objects), dump.acceptSchemaLoss, { copy: dump.copy === true });
+      let schemaLoss = assertNoSchemaLoss(this.schemaLossOf(db, replayable, objects, dump.servingObjects), dump.acceptSchemaLoss, { copy: dump.copy === true });
       // Views first: a view left over a table the load does not bring back would fail every
       // later ALTER TABLE. The dump's own views are made again after the rows (`replayDumpObjects`).
       for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type = 'view'`).all() as { name: string }[]) {
@@ -6348,7 +6357,7 @@ export class SqliteScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void> {
     return withStoreAppHold(this.admin, actor, [this.scopeVerticalOf(tenantId, scopeId)], () => this.restoreScopeHeld(actor, tenantId, scopeId, dump, opts));
   }
@@ -6358,7 +6367,7 @@ export class SqliteScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void> {
     // Restore never creates a scope (that is importScope) — an unknown target fails closed.
     const existing = await this.admin.getScopeRecord(actor, tenantId, scopeId);
@@ -6378,6 +6387,7 @@ export class SqliteScopeHost implements ScopeHost {
       tables: dump.tables,
       scopeId: opts?.sourceScopeId ?? dump.scopeId,
       ...(opts?.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
+      ...(opts?.servingObjects ? { servingObjects: opts.servingObjects } : {}),
     };
     // The load will owe an erasure for a subject erased here or in its source: it may bring rows back that the erasure removed, and
     // erases them again before the scope serves. The epoch moves BEFORE it, so a copy read earlier no longer counts and none is
@@ -6410,11 +6420,14 @@ export class SqliteScopeHost implements ScopeHost {
         sourceScopeId: dump.scopeId,
         tables: dump.tables.length,
         capturedAt: dump.capturedAt,
+        ...(opts?.loadedFrom ? { loadedFrom: opts.loadedFrom } : {}),
+        masked: isMaskedDump(dump.tables),
         // A copy that left a text index out says so where it is loaded too, so nobody reads the load as whole.
         ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}),
         moduleObjects: dumpObjectsAudit(objects),
         // Asked is recorded whether or not this copy lost anything: a person said it, and a deployment may have.
         ...(opts?.acceptSchemaLoss ? { acceptSchemaLossAsked: opts.acceptSchemaLoss.reason } : {}),
+        ...(opts?.acceptEmptyCells ? { acceptEmptyCellsAsked: opts.acceptEmptyCells.reason, emptyCells: opts.acceptEmptyCells.cells } : {}),
         ...schemaLossAudit(objects),
         ...replay,
       },
@@ -6831,7 +6844,7 @@ export class SqliteScopeHost implements ScopeHost {
    * host is pinned to.
    */
   private refuseUnusableScopeStores(
-    stores: readonly { binding: string; driver?: string }[] | undefined,
+    stores: readonly { binding: string; driver?: string; tables: readonly ScopeDumpTable[] }[] | undefined,
     vertical: string | null,
   ): void {
     const listed = stores ?? [];
@@ -6859,6 +6872,7 @@ export class SqliteScopeHost implements ScopeHost {
           `dump's scope store '${store.binding}' is driver '${store.driver}', and this host binds driver '${runner.driver}'`,
         );
       }
+      refuseStrayStoreCells(store.tables, store.binding);
     }
   }
 
@@ -12500,7 +12514,7 @@ export class SqliteScopeHost implements ScopeHost {
     // — an explicit, audited restore, never a silent flag flip.
     const transitionScope = (
       actor: PlatformActorId,
-      action: WrittenAdminAction,
+      action: (typeof SCOPE_TRANSITIONS)[number],
       tenantId: TenantId,
       scopeId: ScopeId,
       from: ScopeStatus[],
@@ -15101,6 +15115,7 @@ export class SqliteScopeHost implements ScopeHost {
                last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
              WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?
                AND ${COPY_SETTLE_GUARD_SQL}
+               ${opts?.ifPending ? "AND state = 'pending'" : ''}
                ${opts?.claimedBy === undefined ? '' : "AND state = 'pending' AND lease_owner = ?"}`,
           ).run(state, marker?.loadStamp ?? null, marker?.revision ?? null, state, strandedClass, tenantId, scopeId, scriptRef, moveId, state,
             ...(opts?.claimedBy === undefined ? [] : [opts.claimedBy])).changes > 0;
@@ -15159,8 +15174,10 @@ export class SqliteScopeHost implements ScopeHost {
         const finished = versionId !== null && outcome?.retirementsFinished === true ? versionId : null;
         // #2184: and the binding shapes it reported bound, paired with this receipt's version.
         this.directoryWriteAndAudit(() => this.directory
-          .prepare('UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ? WHERE scope_id = ?')
-          .run(versionId, finished, boundShapesColumn(versionId, outcome?.boundShapes, outcome?.contracts, outcome?.entitlements), scopeId).changes > 0,
+          .prepare(`UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ?
+                    WHERE scope_id = ?${outcome?.routedBy ? ' AND serving_ref IS ?' : ''}`)
+          .run(versionId, finished, boundShapesColumn(versionId, outcome?.boundShapes, outcome?.contracts, outcome?.entitlements), scopeId,
+            ...(outcome?.routedBy ? [outcome.routedBy.ref] : [])).changes > 0,
           () => this.recordAdmin(actor, 'markScopeProvisioned', { tenantId, scopeId }, null, {
             versionId,
             ...(finished ? { retirementsFinished: true } : {}),
@@ -16518,6 +16535,22 @@ export class SqliteScopeHost implements ScopeHost {
           ),
         );
       },
+      // #5537: the id of the scope's newest status-change row, written in the change's transaction. An id is
+      // never handed out twice and a directory restore keeps it, while rowids are numbered again by one, and a
+      // count would not survive the window prune. A plan older than the log's window (35 days at least) can
+      // meet a log whose newest rows are pruned. No access-log row of its own: the plan read records one.
+      scopeLifecycleRevisions: async (_actor, tenantId, scopeIds): Promise<Partial<Record<ScopeId, string>>> => {
+        const rows = this.directory
+          .prepare(
+            // With one MAX, `id` is the newest row's. `+` keeps SQLite on the scope index, not the tenant's.
+            `SELECT scope_id, id AS revision, MAX(rowid) FROM _substrat_admin_log
+              WHERE scope_id IN (SELECT value FROM json_each(?)) AND +tenant_id = ?
+                AND action IN (SELECT value FROM json_each(?))
+              GROUP BY scope_id`,
+          )
+          .all(JSON.stringify(scopeIds), tenantId, JSON.stringify(SCOPE_TRANSITIONS)) as { scope_id: ScopeId; revision: string }[];
+        return Object.fromEntries(rows.map((r) => [r.scope_id, r.revision]));
+      },
       getScopeRecord: async (actor, tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined> => {
         const r = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(scopeId) as
           | ScopeRow
@@ -17712,12 +17745,14 @@ export class SqliteScopeHost implements ScopeHost {
         return rows.map(toConnection);
       },
 
-      listConnectionGrants: async (actor: PlatformActorId, tenantId: TenantId) => {
+      listConnectionGrants: async (actor: PlatformActorId, tenantId: TenantId, opts?: { takenBackOn?: ScopeId }) => {
         // #592: live rows only — the gather source for provision/reconcile delivery,
         // and the readable "what may this connection invoke". A revoked connection's
         // grants are tombstoned by the revoke cascade and absent by construction.
+        const takenBackOn = opts?.takenBackOn;
         const rows = this.directory
           .prepare(
+            takenBackOn !== undefined ? CONNECTION_GRANTS_TAKEN_BACK_SQL :
             // #4857: a key held on one entity is recorded in a table of its own, read here beside
             // the scope-wide and tenant-wide rows.
             `SELECT connection_id, tenant_id, vertical, permission, scope_id, NULL AS entity,
@@ -17731,7 +17766,7 @@ export class SqliteScopeHost implements ScopeHost {
               WHERE tenant_id = ? AND revoked_at IS NULL
              ORDER BY connection_id, permission`,
           )
-          .all(tenantId, tenantId) as {
+          .all(...(takenBackOn === undefined ? [tenantId, tenantId] : [tenantId, takenBackOn, tenantId, takenBackOn])) as {
           connection_id: string;
           tenant_id: string;
           vertical: string;
@@ -17743,7 +17778,7 @@ export class SqliteScopeHost implements ScopeHost {
           revoked_at: string | null;
           entity: string | null;
         }[];
-        this.recordAccess(actor, 'listConnectionGrants', { tenantId }, null, rows.length);
+        this.recordAccess(actor, 'listConnectionGrants', { tenantId }, takenBackOn ? { takenBackOn } : null, rows.length);
         return rows.map((r) => {
           const entity = entityOfGrantObject(r.entity);
           return connectionGrantRecord.parse({
@@ -18192,6 +18227,11 @@ export class SqliteScopeHost implements ScopeHost {
       recordMemberChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = memberChangeAudit.parse(entry);
         this.recordAdmin(actor, 'manageScopeMember', { tenantId, scopeId }, null, after);
+      },
+      /** One phase of an issuer's rewind, or of its end, written around the issuer's own. */
+      recordIssuerRewind: async (actor, entry) => {
+        const { tenantId, scopeId, ...after } = issuerRewindAudit.parse(entry);
+        this.recordAdmin(actor, after.change === 'rewind' ? 'rewindIssuer' : 'endIssuerRewind', { tenantId, scopeId }, null, after);
       },
       recordConnectionBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = connectionBindingAudit.parse(entry);
@@ -19212,6 +19252,8 @@ export class SqliteScopeHost implements ScopeHost {
     const now = new Date().toISOString();
     return this.directoryWriteAndAudit(() => {
       judge?.();
+      // A move onto another script takes the reconcile receipt with it: it says what was seated in the copy left.
+      const route = (this.directory.prepare('SELECT serving_ref FROM scopes WHERE scope_id = ?').get(scopeId) as { serving_ref: string | null } | undefined)?.serving_ref;
       const moved = this.directory.prepare(
         `UPDATE scopes SET ${set} WHERE scope_id = ?
          ${cond?.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
@@ -19224,6 +19266,10 @@ export class SqliteScopeHost implements ScopeHost {
         ...(cond?.confirmMove === undefined ? [] : copyMoveLiveParams(cond.confirmMove, now)),
         ...(cond?.expectedServing === undefined ? [] : servesNowParams(cond.expectedServing)));
       if (moved.changes === 0) return false;
+      this.directory.prepare(
+        `UPDATE scopes SET provisioned_version_id = NULL, retirements_finished_version_id = NULL, bound_shapes = NULL
+         WHERE scope_id = ? AND (? = 1 OR serving_ref IS NOT ?)`,
+      ).run(scopeId, cond?.confirmMove ? 1 : 0, route ?? null);
       if (cond?.confirmMove) {
         this.directory.prepare(COPY_MOVE_CONFIRM_SQL).run(...copyMoveConfirmParams(cond.confirmMove, tenantId, scopeId, now));
         this.directory.prepare(COPY_BACKFILL_SUPERSEDE_SQL).run(tenantId, scopeId);

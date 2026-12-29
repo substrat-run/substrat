@@ -55,6 +55,8 @@ interface Backup {
   capturedAt?: string;
   /** Present when the file named scope stores. Absent leaves them untouched on restore. */
   stores?: { binding: string; driver: string; tables: DumpTable[] }[];
+  /** A `.dump.json`'s own word on whether it is masked, sent on as the file has it. */
+  masked?: unknown;
 }
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
@@ -192,12 +194,16 @@ export async function pullScope(opts: {
   }
   if (dump.masked) {
     console.log('  pseudonymized: recognized PII columns carry deterministic fake values,');
-    console.log('    not real ones. Free text and national identifiers read [masked], and a');
-    console.log('    column the heuristic does not recognize is untouched.');
+    console.log('    not real ones. Free text and national identifiers read [masked]. A column,');
+    console.log('    or a field in an event or request payload, not recognized by name is kept');
+    console.log('    as it is. Stored results and job records are not in the file.');
     console.log('    Still personal data — a rare combination can re-identify. Pass --full');
     console.log('    for a break-glass pull of the real values.');
-    console.log('  masked pulls carry no module indexes or triggers: a restore from this file');
-    console.log('    puts none back.');
+    console.log('  for looking, not for putting back: a masked pull carries no module indexes,');
+    console.log('    triggers, stored results or jobs, so a restore from this file puts none back.');
+    console.log('  ids are kept as they are: an app that uses an address as an id shows it in the file.');
+    console.log('  a masked file does not restore over a live app’s data; it loads into a preview,');
+    console.log('    a named environment or a local world.');
   } else {
     console.log('  ⚠ FULL-FIDELITY pull: this file contains real customer data.');
     console.log('    Treat it as production data — do not share it, delete it when done.');
@@ -235,7 +241,7 @@ async function readDump(file: string): Promise<Backup> {
       if (!parsedStores.success) throw new Error(`${file} has an invalid stores list`);
       stores = parsedStores.data;
     }
-    return { tables: orderTablesByForeignKeys(parsed.tables), origin, capturedAt, stores };
+    return { tables: orderTablesByForeignKeys(parsed.tables), origin, capturedAt, stores, masked: (parsed as { masked?: unknown }).masked };
   }
   let DatabaseSync: (typeof import('node:sqlite'))['DatabaseSync'];
   try {
@@ -295,8 +301,10 @@ export async function restoreScope(opts: {
   file: string;
   /** A person's word to load a dump the platform refuses for its schema; the admin log records the reason. */
   acceptSchemaLoss?: { reason: string };
+  /** Platform staff's word to load the cells the dump has no value for as NULL; the admin log records the reason. */
+  acceptEmptyCells?: { reason: string };
 }): Promise<void> {
-  const { tables, origin, capturedAt, stores } = await readDump(opts.file);
+  const { tables, origin, capturedAt, stores, masked } = await readDump(opts.file);
   const source = origin ?? { tenantId: opts.tenantId, scopeId: opts.scopeId };
   const rows = tables.reduce((n, t) => n + t.rows.length, 0);
   await viaPlane(
@@ -309,7 +317,9 @@ export async function restoreScope(opts: {
         capturedAt: capturedAt ?? new Date().toISOString(),
         tables,
         ...(stores === undefined ? {} : { stores }),
+        ...(masked === undefined ? {} : { masked }),
         ...(opts.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
+        ...(opts.acceptEmptyCells ? { acceptEmptyCells: opts.acceptEmptyCells } : {}),
       }),
     (e) => {
       // The control plane's 422 for a dump it could not load is `{ detail: <the loader's complaint>,

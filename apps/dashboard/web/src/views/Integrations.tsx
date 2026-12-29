@@ -32,7 +32,7 @@ import {
 import { Page } from '../components/layout';
 import { card, HonestyBanner, MonoTag, PageTitle, Pill, type PillKind , SweepStrip } from '../components/ui';
 import { relativeTime, untilTime } from '../lib/format';
-import { failingText, syncOnly } from '../lib/overview-status';
+import { failingText, syncOnly, personWaitText } from '../lib/overview-status';
 import { MailInCard } from './MailInCard';
 import { ConnectionFolders } from './ConnectionFolders';
 import { ConnectionShares } from './ConnectionShares';
@@ -53,6 +53,9 @@ const STATUS: Record<ConnectionView['status'], { kind: PillKind; label: string }
   expired: { kind: 'warning', label: 'Expired' },
   revoked: { kind: 'neutral', label: 'Disconnected' },
 };
+
+/** A connection's pill: one that waits for a person is not in error, its next step is someone's. */
+const statusPill = (c: ConnectionView) => (c.waitsFor ? { kind: 'warning' as PillKind, label: 'Waits for a person' } : STATUS[c.status]);
 
 function Monogram({ text, size = 36 }: { text: string; size?: number }) {
   return (
@@ -170,6 +173,9 @@ function ReconnectEnded({ ended }: { ended: ReturnType<typeof useReconnectReturn
 /** One line of connection health — last success, or the last error when unhealthy. */
 function HealthLine({ conn, lapsedFrom }: { conn: ConnectionView; lapsedFrom?: LapsedFrom }) {
   if (conn.lapsed) return <LapsedLine conn={conn} from={lapsedFrom} />;
+  if (conn.waitsFor) {
+    return <div style={{ fontSize: 11.5, color: 'var(--status-warning-fg)' }}>{personWaitText(conn.waitsFor, lapsedFrom?.provider ?? 'the provider')}</div>;
+  }
   if (conn.failing) {
     const reconnect = conn.status === 'expired' ? 'Credential expired; reconnect it. ' : '';
     return <div style={{ fontSize: 11.5, color: 'var(--status-danger-fg)' }}>{reconnect}{failingText(conn.failing)}</div>;
@@ -536,7 +542,7 @@ function IntegrationDetail({
     setProbing(false);
   };
 
-  const s = STATUS[health.status];
+  const s = statusPill(health);
   // #2422: a fresh probe's answer over the recorded one, which can predate a re-consent.
   const consent = probe?.consent ?? activity?.consent ?? null;
   const reconsent = health.status !== 'revoked' && consent !== null && consent.missing.length > 0 ? consent : null;
@@ -1591,8 +1597,8 @@ function FleetRows({
         <div key={c.id} style={{ display: 'flex', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8, borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
           <div style={{ flex: '1 1 200px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, flexWrap: 'wrap' }}>
-              <Pill kind={STATUS[c.status].kind}>{STATUS[c.status].label}</Pill>
-              {c.failing && <Pill kind="danger">Sync failing</Pill>}
+              <Pill kind={statusPill(c).kind}>{statusPill(c).label}</Pill>
+              {c.failing && !c.waitsFor && <Pill kind="danger">Sync failing</Pill>}
               <span style={{ color: 'var(--text-primary)' }}>{c.label}</span>
               {c.externalAccountRef && <MonoTag>{c.externalAccountRef}</MonoTag>}
               {c.ownerScopeId && <Pill kind="info">This app's own</Pill>}
@@ -1829,9 +1835,9 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
               </div>
             );
           }
-          const s = p.connection && syncOnly(p.connection)
+          const s = p.connection && !p.connection.waitsFor && syncOnly(p.connection)
             ? { kind: 'danger' as PillKind, label: 'Sync failing' }
-            : p.connection ? STATUS[p.connection.status] : { kind: 'neutral' as PillKind, label: 'Not connected' };
+            : p.connection ? statusPill(p.connection) : { kind: 'neutral' as PillKind, label: 'Not connected' };
           return (
             <div key={p.provider} style={{ ...card, padding: 16, display: 'flex', gap: 12, alignItems: 'flex-start' }}>
               <Monogram text={p.monogram} />
@@ -2061,8 +2067,8 @@ export function Integrations({ teamId }: { teamId: string }) {
                   {p.connections.map((c) => (
                     <div key={c.id} style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingTop: 4 }}>
                       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12 }}>
-                        <Pill kind={STATUS[c.status].kind}>{STATUS[c.status].label}</Pill>
-                        {c.failing && <Pill kind="danger">Sync failing</Pill>}
+                        <Pill kind={statusPill(c).kind}>{statusPill(c).label}</Pill>
+                        {c.failing && !c.waitsFor && <Pill kind="danger">Sync failing</Pill>}
                         <span style={{ color: 'var(--text-primary)' }}>{c.label}</span>
                         <span style={{ color: 'var(--text-tertiary)' }}>
                           used by {c.apps.length > 0 ? c.apps.map((a) => a.name).join(', ') : c.vertical}

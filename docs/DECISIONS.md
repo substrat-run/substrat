@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-187 decisions · 101 plan · 86 kernel
+188 decisions · 101 plan · 87 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -81,7 +81,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-36](decisions/D-036-the-staff-admission-gate-moves-to-the-audience-boundary-a-pr.md) | 2026-07-26 | plan | The staff admission gate moves to the audience boundary: a private vertical is self-serve… |  |
 | [D-38](decisions/D-038-builders-keep-the-substrate-vocabulary-the-cloudflare-mappin.md) | 2026-07-26 | plan | Builders keep the substrate vocabulary; the Cloudflare mapping lives behind the platform | #190 |
 | [D-37](decisions/D-037-version-updates-carry-data-forward-verticals-serve-in-place-.md) | 2026-07-27 | plan | Version updates carry data forward: verticals serve in place from ONE stable script per… <br>*restated as K-33* <br>*amended by K-79* | #286 |
-| [K-33](decisions/K-033-verticals-serve-in-place-from-one-stable-script-per-version-.md) | 2026-07-27 | kernel | Verticals serve IN PLACE from one stable script; per-version scripts become the push archive <br>*restated as D-37* <br>*amended by K-65* <br>*amended by K-69* <br>*amended by K-79* | #286, #278 |
+| [K-33](decisions/K-033-verticals-serve-in-place-from-one-stable-script-per-version-.md) | 2026-07-27 | kernel | Verticals serve IN PLACE from one stable script; per-version scripts become the push archive <br>*restated as D-37* <br>*amended by K-65* <br>*amended by K-69* <br>*amended by K-79* <br>*amended by K-87* | #286, #278 |
 | [D-39](decisions/D-039-the-permission-registry-ships-in-the-deploy-manifest-the-dec.md) | 2026-07-28 | plan | The permission registry ships in the deploy manifest; the declared surface is a per-version… |  |
 | [D-40](decisions/D-040-the-hosted-vertical-sandbox-is-a-positive-binding-allowlist-.md) | 2026-07-28 | plan | The hosted-vertical sandbox is a positive binding allowlist, not a denylist | #302, #301 |
 | [D-41](decisions/D-041-a-hosted-vertical-reads-its-entitlements-at-request-time-fro.md) | 2026-07-28 | plan | A hosted vertical reads its entitlements at request time from a scope-local projection —… <br>*amended by D-77* | #304, #302, #33 |
@@ -160,7 +160,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-68](decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md) | 2026-11-25 | kernel | The control-plane directory is a small global registry and one directory object per tenant, and a change across them commits its intent first | #3325, #3326, #1343 |
 | [K-69](decisions/K-069-nothing-iterates-over-every-tenant-on-a-schedule-work-starts-from-an-event-or-the-owning-object-s-alarm.md) | 2026-11-25 | kernel | Nothing iterates over every tenant on a schedule: work starts from an event or the owning object's alarm, and a fleet-wide change is applied on each scope's next wake, warmed by a queue and counted <br>*amends K-33* <br>*amended by K-74* | #3324, #3331, #3376, #3388, #3367, #3369, #1653 |
 | [K-70](decisions/K-070-data-that-grows-with-tenants-times-time-leaves-the-sqlite-objects-each-object-keeps-a-bounded-recent-window.md) | 2026-11-25 | kernel | Data that grows with tenants times time leaves the SQLite objects: each object keeps a bounded recent window, and the admin log is written where the change is made and shipped onward | #3326, #3325, #3316, #2501, #1232 |
-| [K-71](decisions/K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) | 2026-11-25 | kernel | A shared hosted issuer partitions its people by person, and prunes the sessions and tokens that expire <br>*amended by K-83* |  |
+| [K-71](decisions/K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) | 2026-11-25 | kernel | A shared hosted issuer partitions its people by person, and prunes the sessions and tokens that expire <br>*amended by K-83* <br>*amended by K-87* |  |
 | [K-72](decisions/K-072-the-router-reads-routes-from-a-kv-read-model-the-directory-publishes.md) | 2026-11-25 | kernel | The router reads routes from a KV read model the directory publishes <br>*amends K-26* | #3395 |
 | [K-73](decisions/K-073-the-platform-s-own-bookkeeping-reads-are-recorded-as-one-access-log-row-per-pass.md) | 2026-11-26 | kernel | The platform's own bookkeeping reads are recorded as one access-log row per pass <br>*amends K-24* | #3326 |
 | [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | 2026-11-27 | plan | Any tenant may own apps, a host it depends on never co-owns them, and a managed tenant is billed through its manager <br>*amends D-33* <br>*amended by D-84* <br>*amended by D-94* | #3439 |
@@ -198,3 +198,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-101](decisions/D-101-existing-store-scripts-stay-where-they-are-and-one-whose-app-has-nothing-left-is-deleted.md) | 2026-12-24 | plan | Existing store scripts stay where they are, and one whose app has nothing left is deleted <br>*amends D-70* | #4596 |
 | [K-85](decisions/K-085-part-of-a-scope-may-need-a-second-key-which-every-read-asks-for-beneath-it.md) | 2026-12-24 | kernel | Part of a scope may need a second key, which every read asks for beneath it <br>*amends K-2* | #4855 |
 | [K-86](decisions/K-086-a-container-job-runs-at-most-its-declared-count-of-passes-at-once-in-one-scope-and-a-drive-seats-its-job-keys.md) | 2026-12-24 | kernel | A container job runs at most its declared count of passes at once in one scope, and a drive seats its job keys <br>*awaiting ratification* | #3823 |
+| [K-87](decisions/K-087-an-auth-server-is-taken-back-to-an-earlier-point-by-staff-and-stays-closed-until-what-came-back-has-ended.md) | 2026-12-29 | kernel | An auth server is taken back to an earlier point by staff, and stays closed until what came back has ended <br>*amends K-33, K-71* |  |

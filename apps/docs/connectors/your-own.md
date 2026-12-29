@@ -69,11 +69,21 @@ export const connectors = defineConnectors({
 });
 ```
 
-Name the module in `package.json`, and mount the same value in your worker:
+Name the module in `package.json`. An app with a [generated worker entry](/reference/cli#entry) also
+sets `connectors` in its `entry` block, beside the fields already there, and runs `substrat entry`:
 
 ```json
-{ "substrat": { "connectors": "src/connectors.ts", "outbound": ["api.docbox.example"] } }
+{
+  "substrat": {
+    "connectors": "src/connectors.ts",
+    "outbound": ["api.docbox.example"],
+    "entry": { "connectors": true }
+  }
+}
 ```
+
+The generated entry then mounts the module and routes the events its connectors declare. An app that
+writes its worker entry by hand mounts the same value itself:
 
 ```ts
 // src/worker.ts
@@ -82,9 +92,8 @@ import { connectors } from './connectors.js';
 mountPlatformSurface(app, { /* … */ connectors });
 ```
 
-The [generated worker entry](/reference/cli#entry) does not mount a `connectors` module yet, so an
-app that defines its own connector writes its worker entry itself, as above, and runs its connector
-locally from a node dev server, as below.
+Either way, `substrat serve` does not call your connector: run it locally from a node dev server, as
+below.
 
 `probe` and `probeCandidate` are required, as they are for every connector: a connection a tenant
 cannot test is a button that fails. A probe may answer `{ ok: true }` alone.
@@ -198,7 +207,7 @@ active app is not polled at all, and says so once on its row.
 ## Routing events to it
 
 To act on something your app emits — a document a user asked to file with the provider — route the
-event type to `dispatch` and register it on your scope host:
+event type to `dispatch`:
 
 ```ts
 'acme.docbox': {
@@ -207,6 +216,9 @@ event type to `dispatch` and register it on your scope host:
   async dispatch(ctx, event) { /* upload, then ctx.state.put(...) to remember it */ },
 }
 ```
+
+A generated entry with `connectors` registers it on your scope host. In an entry you write by hand,
+register it yourself:
 
 ```ts
 declareConnectorEvents(host, connectors);   // beside host.registerModule(...)
@@ -262,6 +274,37 @@ work from their own copy, so a key both of them write is last-writer-wins: give 
 
 Throw `ConnectorRefusal` for a failure retrying cannot fix (a revoked password): a dispatch then
 fails for good and a probe answers `refused`. Any other throw is retried.
+
+### When only a person can fix it
+
+Some failures end only when somebody does something at the provider. Throw `ConnectorWaitsForPerson`
+from `sweep` or `sweepConnection` for those, with one of three codes:
+
+| Code | Throw it when |
+|---|---|
+| `sign-in-ended` | the provider takes a new sign-in before it answers again, a second factor included |
+| `approval-needed` | somebody has to approve the access at the provider |
+| `account-action` | something has to be done on the account: terms to accept, a plan, a lock |
+
+```ts
+import { ConnectorWaitsForPerson } from '@substrat-run/kernel';
+
+async sweep(ctx) {
+  const items = await ctx.fetch('https://api.docbox.example/items');
+  if (items.status === 401) throw new ConnectorWaitsForPerson('sign-in-ended');
+  // …
+}
+```
+
+The Integrations page then shows **Waits for a person** on the connection, with what to do and since
+when. From the second such answer in a row the platform sweeps the connection once a day instead of
+at its usual interval. The sweep goes back to its interval as soon as a new credential is stored,
+**Test connection** works, a sync works, or the daily sweep does. The code is all that is kept, so
+put nothing of the provider's answer in it.
+
+**Do not return normally from a sweep that waits for a person.** A sweep that returns says that the
+connection works: the page shows it as connected, and nobody is told that something is needed. Throw
+the same code on every sweep for as long as it lasts.
 
 ## Running it locally
 

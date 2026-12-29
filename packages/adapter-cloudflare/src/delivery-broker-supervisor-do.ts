@@ -30,7 +30,7 @@
  * that dies halfway runs again from this alarm.
  *
  * **What reaches out** goes through a handle made per call (`BrokerPlatformHandle`): a scope read, a
- * drain or a lake ship. Each is pinned to this broker's tenant, and a scope is reachable
+ * drain, a lake ship or a queued peer call's delivery (D-90). Each is pinned to this broker's tenant, and a scope is reachable
  * only once a handoff from it has passed through this supervisor (`#admit`), so a facet can never
  * read a scope of another tenant that shares the app's `SCOPE` namespace.
  *
@@ -44,6 +44,7 @@
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
 import {
+  PEER_INVOKE_KIND,
   PLATFORM_BROKER_FACET_KEY,
   PLATFORM_BROKER_TWO_FORMS_KEY,
   PLATFORM_DELIVERY_BROKER_KEY,
@@ -71,6 +72,7 @@ import {
   type LakeShipAnswer,
 } from '@substrat-run/kernel';
 import {
+  BROKER_ATTEMPT_KEY,
   BROKER_CARRIED_KEY,
   BROKER_FACET,
   BROKER_FACET_CLASS,
@@ -81,6 +83,7 @@ import {
   holdsBrokerData,
   type BrokerAsk,
   type BrokerCarried,
+  type BrokerIntentRef,
   type BrokerPlatformHandle,
   type BrokerScopeRead,
   type BrokerSupervisedReply,
@@ -91,10 +94,13 @@ import {
   askControlPlaneToDrain,
   askControlPlaneToShip,
   platformBrokerRelay,
+  platformPeerReceiver,
   type PlatformBrokerEnv,
   type PlatformBrokerRelayHost,
   type ScopeDeliveryRpc,
 } from './delivery-broker-platform.js';
+import { MovableBroker, type BrokerMoveTiming } from './broker-mover.js';
+import { BrokerMoveRefused, type BrokerSource, type BrokerTarget } from './broker-move.js';
 import { servingScopeStub } from './scope-facet-move.js';
 import { servedBySupervisor } from './scope-facets.js';
 import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
@@ -211,7 +217,8 @@ const SCOPE_KEY = 'scope:';
  * The module the facet is loaded through: the bundle's class, constructed with the broker's name as a
  * constant compiled into code, so the Worker Loader's env stays `{}` and no binding or secret reaches
  * the facet. The name is safe as a constant because the isolate id carries all of it. Exported for
- * the test that reads it.
+ * the test that reads it. With an attempt among the constants (step B) it is constructed as an end of a
+ * move instead, by the class's own `importing()`.
  */
 export function brokerFacetEntrySource(mainModule: string, className: string, constants: Record<string, string>): string {
   return [
@@ -219,7 +226,7 @@ export function brokerFacetEntrySource(mainModule: string, className: string, co
     `const constants = Object.freeze(${JSON.stringify(constants)});`,
     `const Facet = bundle[${JSON.stringify(className)}];`,
     `if (typeof Facet !== 'function') throw new Error(${JSON.stringify(`broker bundle: no export '${className}'`)});`,
-    `export class ${BROKER_FACET_CLASS} extends Facet {`,
+    `export class ${BROKER_FACET_CLASS} extends ${BROKER_ATTEMPT_KEY in constants ? 'Facet.importing()' : 'Facet'} {`,
     `  constructor(ctx, env) { super(ctx, { ...constants }); }`,
     `}`,
   ].join('\n');
@@ -238,9 +245,25 @@ interface BrokerPins {
   readonly environment?: string;
 }
 
+/** Whom an object named `named` serves in the script of `app`, or why it serves nobody. */
+function brokerPinsOf(named: string | undefined, app: string): BrokerPins | { readonly refused: string } {
+  const ids = brokerIdsOf(named);
+  if (named === undefined || ids.tenantId === '' || ids.app === '') {
+    return { refused: 'broker supervisor: this object has no broker name (tenant/app[@environment]) to pin its facet to' };
+  }
+  if (ids.app !== app) return { refused: `broker supervisor: this object is named for app '${ids.app}', and this script serves '${app}'` };
+  return { name: named, tenantId: ids.tenantId, app: ids.app, ...(ids.environment ? { environment: ids.environment } : {}) };
+}
+
+/** The constants a facet's entry compiles in besides its name, each also in the isolate id. */
+function brokerConstantsOf(env: DeliveryBrokerSupervisorEnv, relays: boolean): { carried: BrokerCarried[]; imports: string | null } {
+  const carried = brokerCarriedBy(env, relays);
+  const declared = (env as unknown as Record<string, unknown>)[RELAY_IMPORTS_BINDING];
+  return { carried, imports: carried.includes('relay') && typeof declared === 'string' ? declared : null };
+}
+
 /** A delivery failure as plain values, since its detail does not survive the RPC hop (`BrokerAsk`). */
-function askFailed(err: unknown): BrokerAsk<never> {
-  const message = err instanceof Error ? err.message : String(err);
+function askFailed(err: unknown, message = err instanceof Error ? err.message : String(err)): BrokerAsk<never> {
   if (!(err instanceof DeliveryFailure)) return { ok: false, message };
   return {
     ok: false,
@@ -248,8 +271,12 @@ function askFailed(err: unknown): BrokerAsk<never> {
     ...(err.status !== undefined ? { status: err.status } : {}),
     ...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}),
     ...(err.permanent !== undefined ? { permanent: err.permanent } : {}),
+    ...(err.waitMs !== undefined ? { waitMs: err.waitMs } : {}),
   };
 }
+
+/** All a facet is told of a peer call that was not delivered. */
+const PEER_CALL_NOT_DELIVERED = "the queued peer call was not delivered; its intent in the scope says where it stands";
 
 /**
  * What this script binds for a broker to be observed by, and whether it relays, and so what its facet is
@@ -279,6 +306,61 @@ function digestOf(text: string): string {
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return h.toString(16).padStart(8, '0');
+}
+
+/** What a broker's facet is opened with, besides the object it lives in. */
+export interface BrokerFacetOpening {
+  readonly env: DeliveryBrokerSupervisorEnv;
+  readonly options: Pick<DeliveryBrokerSupervisorOptions, 'code' | 'limits'>;
+  /** The broker's whole name, `brokerName(tenant, app, environment)`. */
+  readonly name: string;
+  readonly carried: readonly BrokerCarried[];
+  /** K-74: the imports the version declares, when the relay is carried. */
+  readonly imports: string | null;
+  /** Step B: the attempt the facet is opened for as an end of a move (`brokerMoveFacet`). Absent: it serves. */
+  readonly attempt?: string;
+}
+
+/**
+ * The broker's facet of one object. A facet already running under the name is what the runtime answers
+ * with, whatever is asked here: to open it in the other mode, end it first (`ctx.facets.abort`, or
+ * `delete`, which takes its rows).
+ */
+export function openBrokerFacet(ctx: DurableObjectState, o: BrokerFacetOpening): unknown {
+  const release = o.env.SUBSTRAT_VERSION_ID ?? 'unversioned';
+  // Every constant the entry compiles in is in the id, since the loader caches an isolate's code
+  // under it: the name, what is carried when anything is, the relay's imports when it relays, and the attempt.
+  const id =
+    `${release}:broker:${o.name}${o.carried.length ? `:${o.carried.join(',')}` : ''}` +
+    (o.imports !== null ? `:imports-${digestOf(o.imports)}` : '') +
+    (o.attempt !== undefined ? `:attempt-${o.attempt}` : '');
+  return ctx.facets.get(BROKER_FACET, () => {
+    const worker = o.env.SCOPE_LOADER.get(id, () => brokerFacetCode(o));
+    return { class: worker.getDurableObjectClass(BROKER_FACET_CLASS) };
+  });
+}
+
+function brokerFacetCode(o: BrokerFacetOpening): WorkerLoaderWorkerCode {
+  const code = typeof o.options.code === 'function' ? o.options.code(o.env) : o.options.code;
+  if (FACET_ENTRY_MODULE in code.modules) throw new Error(`broker bundle: '${FACET_ENTRY_MODULE}' is the supervisor's`);
+  return {
+    compatibilityDate: code.compatibilityDate,
+    ...(code.compatibilityFlags ? { compatibilityFlags: [...code.compatibilityFlags] } : {}),
+    mainModule: FACET_ENTRY_MODULE,
+    modules: {
+      ...code.modules,
+      [FACET_ENTRY_MODULE]: brokerFacetEntrySource(code.mainModule, code.className ?? BROKER_FACET_CLASS, {
+        SUBSTRAT_BROKER_NAME: o.name,
+        ...(o.carried.length ? { [BROKER_CARRIED_KEY]: o.carried.join(',') } : {}),
+        // K-74: the imports the version declares, read by the relay as a script reads the uploader's var.
+        ...(o.imports !== null ? { [RELAY_IMPORTS_BINDING]: o.imports } : {}),
+        ...(o.attempt !== undefined ? { [BROKER_ATTEMPT_KEY]: o.attempt } : {}),
+      }),
+    },
+    env: {},
+    globalOutbound: null,
+    ...(o.options.limits ? { limits: { ...o.options.limits } } : {}),
+  };
 }
 
 /** An environment as every record spells production's: none. */
@@ -326,12 +408,29 @@ class BrokerPlatform extends RpcTarget implements BrokerPlatformHandle {
     return this.#scope('a scope read', scopeId)[read](id);
   }
 
-  async drain(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<DriveAnswer>> {
+  async drain(message: BrokerIntentRef & { type?: string }): Promise<BrokerAsk<DriveAnswer>> {
     const m = this.#message('a drain ask', message);
+    // The scope is the one pinned above; the intent is named inside it.
+    const named = typeof message.id === 'string' && typeof message.type === 'string' ? { id: message.id, type: message.type } : {};
     try {
-      return { ok: true, value: await askControlPlaneToDrain(this.#env, m) };
+      return { ok: true, value: await askControlPlaneToDrain(this.#env, { ...m, ...named }) };
     } catch (err) {
       return askFailed(err);
+    }
+  }
+
+  async peerCall(message: BrokerIntentRef & { id: string }): Promise<BrokerAsk<'delivered' | 'not-owned'>> {
+    const m = this.#message('a peer call', message);
+    let value: 'delivered' | 'not-owned' = 'delivered';
+    const fallback = { deliver: async () => void (value = 'not-owned') };
+    // Whatever kind the facet says it is, it is read as a peer call: the control plane judges the row itself.
+    const call: BrokerMessage = { ...m, id: String(message.id), kind: 'intent', type: PEER_INVOKE_KIND, body: '{}', committedAt: '' };
+    try {
+      await platformPeerReceiver(this.#env, { fallback }).deliver(call);
+      return { ok: true, value };
+    } catch (err) {
+      // When to ask again crosses, and never the reason: it can carry what the called app answered.
+      return askFailed(err, PEER_CALL_NOT_DELIVERED);
     }
   }
 
@@ -447,6 +546,18 @@ class BrokerPlatform extends RpcTarget implements BrokerPlatformHandle {
 
 const FORWARD: unique symbol = Symbol('broker supervisor forward');
 
+/**
+ * Step B: what a move asks of the supervisor class without an instance, since the object form may be the one
+ * serving. Statics of every class `defineDeliveryBrokerSupervisorDO` returns, and not in its declared type:
+ * an app's entry exports that class, and the entry's own types would have to name this.
+ */
+export interface BrokerSupervisorMoves {
+  /** Whom a supervisor would serve on this object, or why it would refuse it. */
+  movePin(ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv): BrokerPins | { readonly refused: string };
+  /** The facet, carried what a serving one is, as an end of a move for one attempt. */
+  moveEnd(ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv, attempt: string): BrokerSource & BrokerTarget;
+}
+
 export function defineDeliveryBrokerSupervisorDO(
   options: DeliveryBrokerSupervisorOptions,
 ): new (ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv) => DurableObject<DeliveryBrokerSupervisorEnv> {
@@ -456,6 +567,17 @@ export function defineDeliveryBrokerSupervisorDO(
   const forwarded = new Set([...brokerRpcMethods(), ...(options.forward ?? [])]);
 
   class DeliveryBrokerSupervisor extends DurableObject<DeliveryBrokerSupervisorEnv> {
+    static movePin(ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv): BrokerPins | { readonly refused: string } {
+      return brokerPinsOf(ctx.id.name, env.SUBSTRAT_VERTICAL ?? options.app);
+    }
+
+    static moveEnd(ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv, attempt: string): BrokerSource & BrokerTarget {
+      const pins = DeliveryBrokerSupervisor.movePin(ctx, env);
+      if ('refused' in pins) throw new BrokerMoveRefused([pins.refused]);
+      const constants = brokerConstantsOf(env, platformBrokerRelay(env, options.relayHost) !== null);
+      return openBrokerFacet(ctx, { env, options, name: pins.name, ...constants, attempt }) as BrokerSource & BrokerTarget;
+    }
+
     /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
     #inflight = 0;
     /** #3469: the relay this script carries, built once per object (`undefined` until asked). */
@@ -468,20 +590,14 @@ export function defineDeliveryBrokerSupervisorDO(
       super(ctx, env);
       const storage = ctx.storage;
       const named = ctx.id.name;
-      const ids = brokerIdsOf(named);
-      const app = env.SUBSTRAT_VERTICAL ?? options.app;
       // Before anything is written: a name this supervisor cannot pin, or an existing broker's rows.
-      if (named === undefined || ids.tenantId === '' || ids.app === '') {
+      const pins = brokerPinsOf(named, env.SUBSTRAT_VERTICAL ?? options.app);
+      if ('refused' in pins) {
         this.#pins = null;
-        this.#fenced = 'broker supervisor: this object has no broker name (tenant/app[@environment]) to pin its facet to';
+        this.#fenced = pins.refused;
         return;
       }
-      if (ids.app !== app) {
-        this.#pins = null;
-        this.#fenced = `broker supervisor: this object is named for app '${ids.app}', and this script serves '${app}'`;
-        return;
-      }
-      this.#pins = { name: named, tenantId: ids.tenantId, app: ids.app, ...(ids.environment ? { environment: ids.environment } : {}) };
+      this.#pins = pins;
       if (!servedBySupervisor(storage) && holdsBrokerData(storage)) {
         this.#fenced =
           'BrokerFacetFenced: this broker holds messages in its own object storage (it ran before brokers ' +
@@ -575,46 +691,11 @@ export function defineDeliveryBrokerSupervisorDO(
 
     /** The constants the facet's entry compiles in besides its name, each also in the isolate id. */
     #constants(): { carried: BrokerCarried[]; imports: string | null } {
-      const carried = brokerCarriedBy(this.env, this.#relay() !== null);
-      const declared = (this.env as unknown as Record<string, unknown>)[RELAY_IMPORTS_BINDING];
-      return { carried, imports: carried.includes('relay') && typeof declared === 'string' ? declared : null };
+      return brokerConstantsOf(this.env, this.#relay() !== null);
     }
 
     #facet(pins: BrokerPins): FacetStub {
-      const release = this.env.SUBSTRAT_VERSION_ID ?? 'unversioned';
-      // Every constant the entry compiles in is in the id, since the loader caches an isolate's code
-      // under it: the name, what is carried when anything is, and the relay's imports when it relays.
-      const { carried, imports } = this.#constants();
-      const id =
-        `${release}:broker:${pins.name}${carried.length ? `:${carried.join(',')}` : ''}` +
-        (imports !== null ? `:imports-${digestOf(imports)}` : '');
-      return this.ctx.facets.get(BROKER_FACET, () => {
-        const worker = this.env.SCOPE_LOADER.get(id, () => this.#code(pins));
-        return { class: worker.getDurableObjectClass(BROKER_FACET_CLASS) };
-      }) as unknown as FacetStub;
-    }
-
-    #code(pins: BrokerPins): WorkerLoaderWorkerCode {
-      const code = typeof options.code === 'function' ? options.code(this.env) : options.code;
-      const { carried, imports } = this.#constants();
-      if (FACET_ENTRY_MODULE in code.modules) throw new Error(`broker bundle: '${FACET_ENTRY_MODULE}' is the supervisor's`);
-      return {
-        compatibilityDate: code.compatibilityDate,
-        ...(code.compatibilityFlags ? { compatibilityFlags: [...code.compatibilityFlags] } : {}),
-        mainModule: FACET_ENTRY_MODULE,
-        modules: {
-          ...code.modules,
-          [FACET_ENTRY_MODULE]: brokerFacetEntrySource(code.mainModule, code.className ?? BROKER_FACET_CLASS, {
-            SUBSTRAT_BROKER_NAME: pins.name,
-            ...(carried.length ? { [BROKER_CARRIED_KEY]: carried.join(',') } : {}),
-            // K-74: the imports the version declares, read by the relay as a script reads the uploader's var.
-            ...(imports !== null ? { [RELAY_IMPORTS_BINDING]: imports } : {}),
-          }),
-        },
-        env: {},
-        globalOutbound: null,
-        ...(options.limits ? { limits: { ...options.limits } } : {}),
-      };
+      return openBrokerFacet(this.ctx, { env: this.env, options, name: pins.name, ...this.#constants() }) as FacetStub;
     }
 
     #handle(pins: BrokerPins): BrokerPlatform {
@@ -690,6 +771,7 @@ export function defineDeliveryBrokerSupervisorDO(
         await this.#preArm();
         const want = this.#wantAt();
         if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
+        // alarm-info-allow: the facet never sets an alarm; this object sets it, inside its own runAlarm(info).
         reply = await this.#facet(pins).supervisedCall('alarm', [], this.#handle(pins));
       } catch (err) {
         console.error('substrat: broker facet alarm failed; armed again', err);
@@ -729,6 +811,8 @@ export interface SupervisedDeliveryBrokerOptions {
    * supervisor, whose forward fence refuses one holding rows, as before.
    */
   readonly keepObjectBrokers?: boolean;
+  /** How long a move may take and wait (`BROKER_MOVE_TIMING`). A test's. */
+  readonly moveTiming?: BrokerMoveTiming;
 }
 
 type BrokerClass = new (ctx: DurableObjectState, env: never) => object;
@@ -737,7 +821,8 @@ type BrokerClass = new (ctx: DurableObjectState, env: never) => object;
  * Which form one broker object runs in, read from its own storage before anything is written: the object
  * form for one that holds a broker's rows (`holdsBrokerData`) and carries no supervisor marker, the
  * supervisor for every other. The supervisor writes its marker on its first construction and the object
- * form writes broker rows, so neither choice is ever reversed by the object itself. One lookup on a
+ * form writes broker rows, so neither choice is ever reversed by the object itself; a move reverses it
+ * (`broker-mover.ts`), and one that ended decides for an object with no marker and no row. One lookup on a
  * marked object (`servedBySupervisor`), and the fence's own read on an unmarked one.
  */
 export function chooseBrokerForm(storage: Parameters<typeof holdsBrokerData>[0]): 'object' | 'supervisor' {
@@ -768,14 +853,23 @@ export function registerSupervisedDeliveryBroker(
     slot[key] = () => supervisor as unknown as BrokerClass;
     return;
   }
-  // A constructor that returns the instance of the form it chose: the supplied class forwards to whatever
-  // `new` gives it, so both forms keep their own class, fences and alarms.
-  const chooser = function TwoFormDeliveryBroker(ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv): object {
-    return chooseBrokerForm(ctx.storage) === 'object'
-      ? new (objectForm())(ctx, env as never)
-      : new supervisor(ctx, env);
-  } as unknown as BrokerClass;
-  slot[key] = () => chooser;
+  const moves = supervisor as unknown as BrokerSupervisorMoves;
+  // The supplied class forwards to whatever `new` gives it. Both forms keep their own class, fences and
+  // alarms, behind the one that can move a broker between them (`broker-mover.ts`).
+  class TwoFormDeliveryBroker extends MovableBroker {
+    constructor(ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv) {
+      super(ctx, {
+        choose: chooseBrokerForm,
+        object: (c) => new (objectForm!())(c, env as never),
+        supervisor: (c) => new supervisor(c, env),
+        // Without the dataset its rows are metered in, which would wrap the storage and count them twice.
+        view: (c) => new (objectForm!())(c, { ...env, SUBSTRAT_SCOPE_WORK: undefined } as never),
+        pin: (c) => moves.movePin(c, env),
+        end: (c, attempt) => moves.moveEnd(c, env, attempt),
+      }, opts.moveTiming);
+    }
+  }
+  slot[key] = () => TwoFormDeliveryBroker;
   // What the push route reads from the bundle's text: this adapter keeps the broker objects.
   (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(PLATFORM_BROKER_TWO_FORMS_KEY)] = true;
 }

@@ -72,6 +72,7 @@ import {
   traceIdOf,
 } from '@substrat-run/contracts/invocation-record';
 import { decodedPath } from '@substrat-run/contracts/path-normal-form';
+import { SCOPE_MOVED_HEADER } from '@substrat-run/contracts/wire-headers';
 import { forgetTraceStart, installedTraceSink, markTraceStart } from '@substrat-run/contracts/trace-sink';
 import type { EmittedReport, ScopeStoreStubOptions } from '@substrat-run/kernel';
 import {
@@ -978,7 +979,9 @@ export function withInvocationLog<Env = unknown>(
       let threw = false;
       try {
         const response = withRequestId(
-          await runRecording(stamp, started, options.asyncLocalStorage, () => inner.call(worker, request, env, ctx)),
+          withoutAppScopeMoved(
+            await runRecording(stamp, started, options.asyncLocalStorage, () => inner.call(worker, request, env, ctx)),
+          ),
           stamp.invocationId,
         );
         status = response.status;
@@ -997,6 +1000,54 @@ export function withInvocationLog<Env = unknown>(
     if (typeof h === 'function') wrapped[name] = (h as (...a: unknown[]) => unknown).bind(worker);
   }
   return wrapped;
+}
+
+/**
+ * The answers {@link scopeMovedProblem} rendered for the store's own moved refusal, by identity, in a
+ * `globalThis` WeakSet under a `Symbol.for` key: the platform's entry and the vertical's bundle each
+ * carry their own copy of this module, and the isolate is what they share.
+ */
+const SCOPE_MOVED_MARKS = Symbol.for('substrat.scope-moved-refusals');
+
+function scopeMovedMarks(): WeakSet<object> {
+  const holder = globalThis as unknown as Record<symbol, unknown>;
+  const marks = holder[SCOPE_MOVED_MARKS];
+  if (marks instanceof WeakSet) return marks as WeakSet<object>;
+  const made = new WeakSet<object>();
+  holder[SCOPE_MOVED_MARKS] = made;
+  return made;
+}
+
+/** Mark `response` as the store's own moved refusal, the one answer whose `SCOPE_MOVED_HEADER` the entry keeps. */
+export function markScopeMovedRefusal<R extends object>(response: R): R {
+  scopeMovedMarks().add(response);
+  return response;
+}
+
+/**
+ * The answer without a `SCOPE_MOVED_HEADER` the app set itself. The router sends a request carrying
+ * that word once more, to the script it reads as serving the scope now, so the word is kept only on the
+ * answer {@link markScopeMovedRefusal} marked: the store's refusal at its entry, where nothing of the
+ * request ran. An answer the app copied or rebuilt loses the mark, and with it the header: it is then
+ * passed on as it is, never sent again. Never a throw.
+ */
+function withoutAppScopeMoved<R>(response: R): R {
+  try {
+    const r = response as unknown as Response;
+    if (r?.headers?.get?.(SCOPE_MOVED_HEADER) == null || scopeMovedMarks().has(r)) return response;
+    try {
+      r.headers.delete(SCOPE_MOVED_HEADER);
+      return response;
+    } catch {
+      /* immutable headers: copied below */
+    }
+    if (r.status === 101) return response;
+    const copy = new Response(r.body, r);
+    copy.headers.delete(SCOPE_MOVED_HEADER);
+    return copy as unknown as R;
+  } catch {
+    return response;
+  }
 }
 
 /**

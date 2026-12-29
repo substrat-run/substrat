@@ -1,5 +1,5 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +33,7 @@ describe('archiveScriptDeleteRefusal', () => {
     environments: [],
     copies: [],
   };
-  const scope = { id: ulid(), status: 'active' as const, servingRef: null, verticalVersionId: null, provisionedVersionId: null };
+  const scope = { id: scopeId.parse(ulid()), tenantId: tenantId.parse(ulid()), status: 'active' as const, servingRef: null, verticalVersionId: null, provisionedVersionId: null };
 
   it('lets go a script nothing holds, past its grace', () => {
     expect(archiveScriptDeleteRefusal({ slug, version, holds, now })).toBeNull();
@@ -49,7 +49,8 @@ describe('archiveScriptDeleteRefusal', () => {
     ['a scope bound to the version', { holds: { ...holds, scopes: [{ ...scope, verticalVersionId: id }] } }, 'bound to the version'],
     ['a scope provisioned at the version', { holds: { ...holds, scopes: [{ ...scope, provisionedVersionId: id }] } }, 'bound to the version'],
     ['an environment serving from it', { holds: { ...holds, environments: [{ serving: { ref, versionId: id } as never }] } }, 'environment serves'],
-    ['a copy not done', { holds: { ...holds, copies: [{ scopeId: scope.id, scriptRef: ref, state: 'kept' as const }] } }, 'kept copy'],
+    ['a copy not done', { holds: { ...holds, copies: [{ tenantId: scope.tenantId, scopeId: scope.id, scriptRef: ref, state: 'kept' as const }] } }, 'kept copy'],
+    ['a living scope moved from it, its own copy there done', { holds: { ...holds, scopes: [{ ...scope, status: 'archived' as const, servingRef: slug }], copies: [{ tenantId: scope.tenantId, scopeId: scope.id, scriptRef: ref, state: 'done' as const }] } }, '(archived) was moved from it'],
     ['a push inside the grace', { version: { ...version, createdAt: new Date(now - 13 * DAY).toISOString() } }, 'less than 14 days'],
     ['a recent promotion', { holds: { ...holds, recentlyPromoted: new Set([id]) } }, 'last 5 promotions'],
     ['a history row that cannot be read', { holds: { ...holds, unreadablyPromoted: new Set([id]) } }, 'cannot read'],
@@ -57,8 +58,15 @@ describe('archiveScriptDeleteRefusal', () => {
     expect(archiveScriptDeleteRefusal({ slug, version, holds, now, ...change })).toContain(reason);
   });
 
-  it('holds nothing for a reaped scope, a done copy or a stranded one (#5537: deleting the script ends it)', () => {
-    const reaped = { ...holds, scopes: [{ ...scope, status: 'reaped' as const, servingRef: ref, verticalVersionId: id }], copies: [{ scopeId: scope.id, scriptRef: ref, state: 'done' as const }, { scopeId: scope.id, scriptRef: ref, state: 'stranded' as const }] };
+  it('holds a script older than what the ledger covers, unless it is deleted already', () => {
+    const at = (createdAt: string) => ({ slug, version: { ...version, createdAt }, holds, now });
+    expect(archiveScriptDeleteRefusal(at('2026-10-31T23:59:59.999Z'))).toMatch(/older than the record of moves/);
+    expect(archiveScriptDeleteRefusal(at('2026-11-01T00:00:00.000Z'))).toBeNull();
+    expect(archiveScriptDeleteRefusal({ ...at('2026-10-01T00:00:00.000Z'), gone: true })).toBeNull();
+  });
+
+  it('holds nothing for a reaped scope, its done copy or its stranded one (#5537: deleting the script ends it)', () => {
+    const reaped = { ...holds, scopes: [{ ...scope, status: 'reaped' as const, servingRef: ref, verticalVersionId: id }], copies: (['done', 'stranded'] as const).map((state) => ({ tenantId: scope.tenantId, scopeId: scope.id, scriptRef: ref, state })) };
     expect(archiveScriptDeleteRefusal({ slug, version, holds: reaped, now })).toBeNull();
   });
 });
@@ -182,6 +190,61 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     expect(pass.held.map((h) => h.ref)).toEqual([ref]);
     expect(deleteScript).not.toHaveBeenCalledWith(ref);
     expect((await host.admin.getVersion(staff, id))?.bundlePrunedAt ?? null).toBeNull();
+  });
+
+  describe('a script a scope was moved from, the scope since of another app', () => {
+    const pushed = async () => {
+      const id = ulid();
+      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+      await host.admin.admitVersion(staff, id);
+      return { id, ref: deploymentRefFor(slug, id) };
+    };
+    const prune = (now = later() + 1000) => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now }, { mode: 'delete', rotation: 0, deletesPerPass: 1 });
+    const marked = async (id: string) => Boolean((await host.admin.getVersion(staff, id))?.bundlePrunedAt);
+    /** A scope whose directory record names another app, with a `done` entry for its old copy on `ref`. */
+    const movedAway = (ref: string, status = 'active') => {
+      const at = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) };
+      return { copies: [{ ...at, scriptRef: ref, state: 'done' as const }], scopes: [{ id: at.scopeId, tenantId: at.tenantId, status, servingRef: 'other', vertical: 'other' }], environmentRefs: [] };
+    };
+    // What the cases above left is pruned first, so each pass here judges only what its case pushed.
+    beforeAll(async () => void (await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() }, { mode: 'delete', rotation: 0 })));
+    afterEach(() => void vi.restoreAllMocks());
+
+    it('is passed over before the mark, and lets the pass take the next one; a reaped scope holds none', async () => {
+      const [kept, next] = [await pushed(), await pushed()];
+      deleteScript.mockClear();
+      const asked = vi.spyOn(host.admin, 'scriptHolds').mockResolvedValue(movedAway(kept.ref));
+      expect((await prune()).deleted).toEqual([next.ref]);
+      expect(await marked(kept.id)).toBe(false);
+      asked.mockResolvedValue(movedAway(kept.ref, 'reaped'));
+      expect((await prune(later() + 40 * DAY)).deleted).toEqual([kept.ref]);
+    });
+
+    it('is passed over with no ledger row at all, where the script is older than what the ledger covers', async () => {
+      const [old, next] = [await pushed(), await pushed()];
+      const directory = (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
+      directory.prepare('UPDATE vertical_versions SET created_at = ? WHERE id = ?').run('2026-10-01T00:00:00.000Z', old.id);
+      deleteScript.mockClear();
+      expect((await prune(later() + 40 * DAY)).deleted).toEqual([next.ref]);
+      expect(await marked(old.id)).toBe(false);
+    });
+
+    it('is kept, and its mark taken back, where the scope moved between the first read and the mark, or the second read fails', async () => {
+      const { id, ref } = await pushed();
+      deleteScript.mockClear();
+      const free = { copies: [], scopes: [], environmentRefs: [] };
+      vi.spyOn(host.admin, 'scriptHolds')
+        .mockResolvedValueOnce(free).mockResolvedValueOnce(movedAway(ref))
+        .mockResolvedValueOnce(free).mockRejectedValueOnce(new Error('directory unavailable'));
+      for (const reason of ['was moved from it', 'could not be read: directory unavailable']) {
+        expect((await prune(later() + 40 * DAY)).held).toEqual([{ ref, reason: expect.stringContaining(reason) }]);
+        expect(await marked(id)).toBe(false);
+      }
+      expect(deleteScript).not.toHaveBeenCalled();
+      // Nothing holds it any more, so the next case starts without it.
+      vi.restoreAllMocks();
+      expect((await prune(later() + 40 * DAY)).deleted).toEqual([ref]);
+    });
   });
 
   it('keeps the script of a version production came onto between the first read and the mark', async () => {

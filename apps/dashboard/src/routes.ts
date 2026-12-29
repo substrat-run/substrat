@@ -38,6 +38,7 @@ import {
   brokerQueueMoveAnswer,
   brokerReceiverQueue,
   BROKER_QUEUE_MAX,
+  connectorPersonWait,
   defineRoutes,
   subjectAccessBody,
   dnsRecord,
@@ -140,6 +141,8 @@ const integrationConnection = z.object({
    * refresh records, so the screen matches no text of its own.
    */
   lapsed: z.boolean(),
+  /** What it waits for a person to do at the provider, and since when; null when it waits for nobody. */
+  waitsFor: z.object({ code: connectorPersonWait, since: z.string() }).nullable(),
 });
 /**
  * D-99: the scopes one of the team's connections is shared with, as the Integrations page shows them. `canShare`
@@ -1890,6 +1893,7 @@ export const dashboardRoutes = defineRoutes({
     summary: 'Replace this app’s data from an uploaded dump after making a safety copy',
     input: scopeDump.pick({ tables: true, stores: true }).extend({
       scopeId: z.string().min(1), tables: scopeDump.shape.tables.min(1), sourceScopeId: z.unknown().optional(),
+      masked: z.unknown().optional(),
     }),
     // What the app held that the load did not put back, as the load records it: a file that names none
     // of the app's indexes, triggers and views loads without them.
@@ -2594,7 +2598,7 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({
       promoted: z.literal(true),
       safetyCopiesSkipped: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
-      installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string(), overtaken: z.boolean().optional() })).optional(),
+      installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string(), overtaken: z.boolean().optional(), intact: z.boolean().optional() })).optional(),
       heldInstalls: z.object({ suspended: z.number().int(), archived: z.number().int(), otherTeams: z.number().int() }).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/promote' },

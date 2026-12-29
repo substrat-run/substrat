@@ -104,7 +104,7 @@ export interface SettleOptions {
    */
   graceMs?: number;
   /**
-   * How far back each pass looks. The pass runs every quarter hour, so a week is margin for a
+   * How far back each pass looks. The control plane settles once an hour, so a week is margin for a
    * sweep that was down, not the expected lag; it bounds what each pass reads from a log that is
    * never pruned.
    */

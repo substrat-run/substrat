@@ -60,6 +60,7 @@ import {
   DECLARED_ROLES_FIXTURE,
   DECLARED_ENTITLEMENTS_FIXTURE,
 } from '@substrat-run/contract-tests';
+import { SCOPE_PROMPTS_BINDING } from '@substrat-run/contracts/wire-headers';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
@@ -767,8 +768,8 @@ export class TestDeliveryBrokerDO extends TestDeliveryBrokerBase {
    * runtime's own alarm would fire in the background and race the suite's reads, so it does nothing.
    */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 /** A broker with no receiver, as A1 ships it: it holds what it accepts. */
@@ -1010,8 +1011,8 @@ export class TelemetryDeliveryBrokerDO extends TelemetryDeliveryBrokerBase {
   }
   /** Driven by the suite (`drive`), as `TestDeliveryBrokerDO` is. */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 export class TelemetryBrokerScopeDO extends BrokerScopeBase {
@@ -1208,6 +1209,42 @@ export class ShadowWakeScopeDO extends ShadowWakeBase {
 }
 
 /**
+ * Two deployed scripts of one app, for moving a scope between them (moved-scope-reconcile.test.ts): the
+ * schedules on the scope's own alarm, the wake's ask of the control plane (recorded, answered `live`) and a
+ * delivery broker, as a hosted script has them. The classes are identical, as `PreviewV1ScopeDO`'s are.
+ */
+export const MOVED_ASKS = Symbol.for('substrat.test.moved-asks');
+export const movedAsks = (): { scopeId: string }[] => ((globalThis as Record<symbol, { scopeId: string }[]>)[MOVED_ASKS] ??= []);
+type MovedEnv = ScopeDoEnv & CadenceDueEnv & { MOVED_FROM_SCOPE: DurableObjectNamespace; MOVED_TO_SCOPE: DurableObjectNamespace; SHADOW_DELIVERY_BROKER: DurableObjectNamespace };
+const movedScriptEnv = (env: MovedEnv, own: DurableObjectNamespace) => ({
+  ...env,
+  CADENCE_DUE_SCOPE: own,
+  SUBSTRAT_PURGE_DUE: 'event',
+  SUBSTRAT_CADENCE_DUE: 'alarm',
+  SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm',
+  SWEEPER: env.CADENCE_DUE_SWEEPER,
+  SUBSTRAT_DELIVERY_BROKER: env.SHADOW_DELIVERY_BROKER,
+  SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP,
+  [SCOPE_PROMPTS_BINDING]: {
+    fetch: async (_url: string, init: { body: string }) => {
+      movedAsks().push(JSON.parse(init.body) as { scopeId: string });
+      return Response.json({ wake: { platformRequests: 'scope', events: 'scope', broker: 'live' } });
+    },
+  },
+}) as unknown as ScopeDoEnv;
+const MovedBase = defineScopeDO([scheduleMod, dueMod], {});
+export class MovedFromScopeDO extends MovedBase {
+  constructor(ctx: DurableObjectState, env: MovedEnv) {
+    super(ctx, movedScriptEnv(env, env.MOVED_FROM_SCOPE));
+  }
+}
+export class MovedToScopeDO extends MovedBase {
+  constructor(ctx: DurableObjectState, env: MovedEnv) {
+    super(ctx, movedScriptEnv(env, env.MOVED_TO_SCOPE));
+  }
+}
+
+/**
  * #3471 (A5): the class the uploader supplies, forwarding to the broker this bundle's `defineScopeDO`
  * registered. Its control plane is an origin the suite answers itself (`fetch` is spied on), so
  * the live receiver's real ask is what a test sees.
@@ -1219,8 +1256,8 @@ export class SuppliedDeliveryBrokerDO extends SubstratDeliveryBrokerDO {
   }
   /** The suite runs the forwarded alarm itself (`drive`); one armed by a handoff would race it. */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 export class SuppliedBrokerScopeDO extends BrokerScopeBase {

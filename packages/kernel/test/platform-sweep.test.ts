@@ -410,7 +410,7 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
       const report = await sweepAs(host, async () => DONE);
       expect(report.provisionReconcile).toEqual(tally({ behind: 1, reconciled: 1, failed: 0 }));
       expect(marked).toEqual([{ id: legacy.id, versionId: 'v3' }]);
-      expect(outcomes).toEqual([{ id: legacy.id, outcome: DONE }]);
+      expect(outcomes).toEqual([{ id: legacy.id, outcome: { ...DONE, routedBy: { ref: null } } }]);
       expect(legacy.retirementsFinishedVersionId).toBe('v3');
       const again = await sweepAs(host, async () => {
         throw new Error('an install whose retirements finished must not be touched');
@@ -442,8 +442,8 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
         expect(report.provisionReconcile).toEqual(tally({ behind: 1, reconciled: 1, failed: 0 }));
       }
       expect(outcomes).toEqual([
-        { id: old.id, outcome: undefined },
-        { id: old.id, outcome: undefined },
+        { id: old.id, outcome: { routedBy: { ref: null } } },
+        { id: old.id, outcome: { routedBy: { ref: null } } },
       ]);
       expect(old.retirementsFinishedVersionId).toBeNull();
     });
@@ -515,7 +515,7 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
         const { host, outcomes } = hostWithScopes([legacy]);
         const report = await sweepAs(host, async () => ({ retirementsFinished: true, boundShapes: ['contact'] }));
         expect(report.provisionReconcile).toEqual(tally({ behind: 1, reconciled: 1, failed: 0 }));
-        expect(outcomes).toEqual([{ id: legacy.id, outcome: { retirementsFinished: true, boundShapes: ['contact'] } }]);
+        expect(outcomes).toEqual([{ id: legacy.id, outcome: { retirementsFinished: true, boundShapes: ['contact'], routedBy: { ref: null } } }]);
         expect(legacy.boundShapes).toEqual({ versionId: 'v3', types: ['contact'] });
         const again = await sweepAs(host, async () => {
           throw new Error('an install that reported its bound shapes must not be touched');

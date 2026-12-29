@@ -1,4 +1,4 @@
-import type { AcceptSchemaLoss } from './load-schema-guard.js';
+import type { RestoreScopeOptions } from './load-schema-guard.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -63,6 +63,7 @@ import type {
   AccessLogEntry,
   DelegatedReadRecord,
   OwnerTransferAudit,
+  IssuerRewindAudit,
   MemberChangeAudit,
   FleetRegionPauseAudit,
   PeerBindingAudit,
@@ -1563,6 +1564,21 @@ export interface ReconcileOutcome {
    * unknown: the install is reconciled again.
    */
   entitlements?: string[];
+  /**
+   * The serving pin the scope had when the reconcile was read. The receipt is written only while the
+   * scope still has it: a scope moved to another script since was reconciled in the copy it left, and
+   * the copy it runs in is still owed one. Absent writes whatever the route.
+   */
+  routedBy?: { ref: string | null };
+}
+
+/** Which of a tenant's connection grants `listConnectionGrants` answers: the live ones, unless it says. */
+export interface ConnectionGrantsOf {
+  /**
+   * The grants taken back on this scope and not given again since, tenant-wide ones included: what a
+   * copy of the scope that was read before the removal still holds.
+   */
+  takenBackOn?: ScopeId;
 }
 
 export type MigrateScopeOutcome =
@@ -1960,6 +1976,14 @@ export interface ScheduleRunReport {
   byAlarm?: number;
   /** K-69: the alarm's schedules this visit found already overdue, with the alarm unset or later (`ExecutorDrainReport.overdue`). */
   overdue?: number;
+  /**
+   * K-69: schedules this call found due and left because another caller's run of them held the scope's
+   * claim, or had run them by the time this call took it. Each is also in `skipped`. A caller that waits on its own clock asks again soon rather than a
+   * cadence on, since the holder may end without recording a run. Reported only by a host whose scopes
+   * run their schedules from their own alarm (the Durable Object host); absent when none, from a host
+   * that predates it, and from the SQLite host, which skips such a run the same way without counting it.
+   */
+  claimHeld?: number;
 }
 
 /**
@@ -2603,7 +2627,7 @@ export interface HostAdmin {
    * invoke". Returns LIVE rows only — a grant whose connection was revoked is
    * tombstoned by the revoke cascade and absent here.
    */
-  listConnectionGrants(actor: PlatformActorId, tenantId: TenantId): Promise<ConnectionGrantRecord[]>;
+  listConnectionGrants(actor: PlatformActorId, tenantId: TenantId, opts?: ConnectionGrantsOf): Promise<ConnectionGrantRecord[]>;
   /**
    * Grant a permission to a MODULE's system principal (#383) — how a scheduled
    * operation is allowed to act on a scope without impersonating a person.
@@ -3774,8 +3798,10 @@ export interface HostAdmin {
     scriptRef: string, moveId: string,
     state: 'eligible' | 'retained' | 'kept' | 'done' | 'stranded',
     marker?: { loadStamp: string | null; revision: string | null },
-    /** A sweep's own claim: the entry settles only while it is still pending under that owner. */
-    opts?: { claimedBy?: string; strandedClass?: string | null },
+    /** `claimedBy`, a sweep's own claim: the entry settles only while it is still pending under that owner.
+     *  `ifPending`: only while it is pending at all, so a move that stopped never takes back what its bind
+     *  confirmed when only the answer to that bind was lost. */
+    opts?: { claimedBy?: string; strandedClass?: string | null; ifPending?: boolean },
   ): Promise<boolean>;
   /**
    * Record a copy made before this ledger existed (#1722's backfill) as `retained`: reached by reap
@@ -4618,6 +4644,18 @@ export interface HostAdmin {
     tenantId: TenantId,
     scopeId: ScopeId,
   ): Promise<Scope | undefined>;
+
+  /**
+   * #5537: a status revision for each named scope of `tenantId`. It moves with every status change, so
+   * one that left a status and came back reads differently, also across a directory restore. Compare a scope's string with an earlier one
+   * from the same host for equality, nothing else. A scope with none recorded, unknown, or another
+   * tenant's is absent.
+   */
+  scopeLifecycleRevisions(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeIds: readonly ScopeId[],
+  ): Promise<Partial<Record<ScopeId, string>>>;
 
   // -- scope data introspection (kernel-design §5.4's admin-query RPC) --------
   // A read-only window into a scope's OWN database — the console/dashboard "Data"
@@ -6454,6 +6492,12 @@ export interface HostAdmin {
   recordMemberChange(actor: PlatformActorId, entry: MemberChangeAudit): Promise<void>;
 
   /**
+   * Record one phase of taking a hosted issuer back to an earlier point (`rewindIssuer`), or of ending
+   * what that brought back (`endIssuerRewind`): `recordMemberChange`'s shape, for its reason.
+   */
+  recordIssuerRewind(actor: PlatformActorId, entry: IssuerRewindAudit): Promise<void>;
+
+  /**
    * D-77: a deployment region paused or resumed by staff, as `pauseRegion` / `resumeRegion`. A platform row. The control
    * plane writes it BEFORE the region's status moves and must not move it if this throws.
    */
@@ -7693,14 +7737,18 @@ export interface ScopeHost {
    * refused before anything is dropped, naming them (`loadSchemaLoss`).
    * `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a default: the load goes
    * ahead and the admin row records the reason. Every load's admin row names what the scope held
-   * that the dump does not.
+   * that the dump does not; for a scope another deployment serves, that is read from
+   * `opts.servingObjects`, since this host's own copy is not what is being replaced.
+   *
+   * `opts.acceptEmptyCells` changes nothing in the load: the caller has already made those cells NULL, on a
+   * person's word, and the admin row records the reason and the columns. A dump still holding one is refused.
    */
   restoreScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void>;
 
   /**

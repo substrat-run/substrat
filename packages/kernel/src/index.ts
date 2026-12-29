@@ -25,6 +25,7 @@ export type {
   ConnectionOfTenant,
   ServingCheckClaim,
   MigrateScopeOutcome,
+  ConnectionGrantsOf,
   ReconcileOutcome,
   MigrationFrontier,
   ModuleRegistration,
@@ -133,6 +134,7 @@ export { assertReapLeavesNoneManaged, refuseUnderDeletedManager, refuseWhileMana
 export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain, SERVING_PAYERS_DUE_OF_SQL } from './payer.js';
 export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
+export { CONNECTION_GRANTS_TAKEN_BACK_SQL } from './connection-grants-read.js';
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
 export {
   isUpgradeRequest,
@@ -156,6 +158,7 @@ export {
   observeStoreCall,
   readStoreDump,
   replayStoreErasures,
+  refuseStrayStoreCells,
   storeDumpPages,
   writeStoreDump,
   writeStoreDumpPages,
@@ -204,7 +207,7 @@ export type {
   ConnectorUploadInput,
   ScopedConnectionContext,
 } from './connection-context.js';
-export { ConnectorRefusal, isConnectorRefusal } from './connection-context.js';
+export { ConnectorRefusal, ConnectorWaitsForPerson, connectorPersonWaitOf, isConnectorRefusal } from './connection-context.js';
 export { CREDENTIAL_WATCH_MIN_LENGTH, CredentialBindingRefusal, credentialBoundFetch, type CredentialBindingViolation, type CredentialBoundFetchOptions } from './credential-bound-fetch.js';
 export {
   CLEARED_EMAIL_MARKER,
@@ -1904,7 +1907,9 @@ export {
   ScopeNotHeld,
   PROVISION_RECONCILE_BATCH,
   CROSS_VERTICAL_CONSUMERS_PER_PASS,
+  ORPHAN_ATTACHMENT_PASS_EVERY_MS,
   ORPHAN_ATTACHMENT_SWEEP_BATCH,
+  ORPHAN_ATTACHMENT_SWEEP_EVERY_MS,
   ORPHAN_SWEEP_DRY_RUN_WINDOW_MS,
   // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
   visitOrphanAttachmentScope,
@@ -2541,5 +2546,5 @@ export {
   type TenantStoragePruneRefusal,
   type TenantStoragePruneResult,
 } from './storage-prune-on-wake.js';
-export { UPLOADED_FILE_REASON, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, uploadedFileAccept, viewsMadeBy, withViewsLeftOut } from './load-schema-guard.js';
-export type { AcceptSchemaLoss, LoadSchemaLoss, LoadSchemaRecord } from './load-schema-guard.js';
+export { UPLOADED_FILE_REASON, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, schemaObjectsGone, uploadedFileAccept, viewsMadeBy, withViewsLeftOut } from './load-schema-guard.js';
+export type { AcceptedEmptyCells, AcceptSchemaLoss, LoadSchemaLoss, LoadSchemaRecord, RestoreScopeOptions } from './load-schema-guard.js';

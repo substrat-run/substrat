@@ -120,6 +120,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how many scopes one comparison read covers.
   // #2732: the live-connection key, owner included, as both adapters build it.
   'CONNECTIONS_LIVE_INDEX',
+  // The connection grants taken back on one scope, read over either adapter's directory.
+  'CONNECTION_GRANTS_TAKEN_BACK_SQL',
   // #5412: the health line's write-on-change rule, one for both hosts (the SQL and the window).
   'CONNECTION_USE_WINDOW',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
@@ -163,6 +165,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ConnectorRefusal',
   // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
   'ConnectorRevokeUnsupported',
+  'ConnectorWaitsForPerson',
   // D-81 (#3626): the credential-bound fetch a connector's fetch is held to, and its refusal.
   'CredentialBindingRefusal',
   'CrossVerticalRegistry',
@@ -388,7 +391,9 @@ export const INDEX_VALUE_EXPORTS = [
   'ON_EARLIER_MAJOR_SQL',
   'OPS_FAILURE_HELD_SQL',
   'OPS_FAILURE_RETENTION_DAYS',
+  'ORPHAN_ATTACHMENT_PASS_EVERY_MS',
   'ORPHAN_ATTACHMENT_SWEEP_BATCH',
+  'ORPHAN_ATTACHMENT_SWEEP_EVERY_MS',
   'ORPHAN_SWEEP_DRY_RUN_WINDOW_MS',
   'ORPHAN_SWEEP_FENCE_MS',
   'ORPHAN_SWEEP_GRACE_MS',
@@ -978,6 +983,7 @@ export const INDEX_VALUE_EXPORTS = [
   'connectionUsableBy',
   'connectionsLiveIndexHasOwner',
   'connectorCallRecord',
+  'connectorPersonWaitOf',
   'connectorSweepAttemptsStatement',
   'connectorSweepStreakOf',
   'connectorSweepStreaksStatement',
@@ -1797,6 +1803,8 @@ export const INDEX_VALUE_EXPORTS = [
   'refuseDelivery',
   'refuseEntitlement',
   'refuseHeldEntity',
+  // Both adapters judge a scope store's incoming tables with it before a load writes anything.
+  'refuseStrayStoreCells',
   'refuseTrashedTarget',
   // D-80: no live tenant has a deleted manager; both adapters' directories refuse either way round.
   'refuseUnderDeletedManager',
@@ -1935,6 +1943,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3540: the earliest due-by-event schedule, which a scope arms its alarm for.
   'scheduleDueAt',
   'scheduleStateHasKind',
+  // What a restore left a scope without, from two reads of it around the load.
+  'schemaObjectsGone',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'schemaOf',
   // D-83 with D-89: the contract bindings to a scope, a named environment's derived from its install's.
