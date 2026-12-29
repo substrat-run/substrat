@@ -8,7 +8,8 @@ export interface WebhookTarget {
 
 /**
  * #4806: what a webhook call must get past before the platform spends anything on it. A call is admitted
- * only while its source and the connection id it names are each under a per-minute limit. A source has two:
+ * only while its source and the connection it names are each under a per-minute limit. The connection's counts
+ * the calls that verified. A source has two:
  * a place among `perSourcePerMinute` is taken when a call arrives and given back once its signature
  * verifies, so what is refused and what is being checked use them up; and what verified is held to
  * `perSourceVerifiedPerMinute`. A provider may send for many customers from one address, so with the first
@@ -32,7 +33,7 @@ export interface WebhookAdmissionOptions {
   verifiedForMs?: number;
   /** Calls one source may make in a minute. */
   perSourcePerMinute?: number;
-  /** Calls naming one connection id in a minute, from any source. */
+  /** Verified calls to one connection in a minute, from any source; and as many questions to the directory about its id. */
   perConnectionPerMinute?: number;
   /** How long an id the directory did not know is answered from memory. */
   unknownForMs?: number;
@@ -102,17 +103,10 @@ class OpenWindows {
   }
 }
 
-/** One call's place under its source's limits, from its arrival until it is judged. Never settled, it stays used. */
+/** One call's place under its source's limits, from its arrival. It stays used until its minute is over unless the call verifies. */
 export interface WebhookPlace {
-  /** Let through past the source's own places, because its connection recently verified a call. */
-  readonly past: boolean;
   /** The signature verified: the place is given back. False when the source's verified calls are over their limit. */
   verified(now: number): boolean;
-  /**
-   * The check ended without a verdict (it threw, or the caller hung up): the place is given back, as many times
-   * a minute as the source has places. After that it stays used, or a caller who always hangs up is never counted.
-   */
-  brokeOff(now: number): void;
 }
 
 export class WebhookAdmission {
@@ -123,13 +117,11 @@ export class WebhookAdmission {
   readonly #recentlyVerified = new Map<string, number>();
   readonly #verifiedCalls: OpenWindows;
   readonly #letPast: OpenWindows;
-  readonly #brokenOff: OpenWindows;
 
   constructor(options: WebhookAdmissionOptions = {}) {
     this.#options = { ...WEBHOOK_ADMISSION_DEFAULTS, ...options };
     this.#verifiedCalls = new OpenWindows(this.#options.maxKeys);
     this.#letPast = new OpenWindows(this.#options.maxKeys);
-    this.#brokenOff = new OpenWindows(this.#options.maxKeys);
   }
 
   #admit(key: string, limit: number, now: number): boolean {
@@ -151,34 +143,39 @@ export class WebhookAdmission {
       if (id === undefined || !((this.#recentlyVerified.get(id) ?? 0) > now)) return undefined;
       if (this.#letPast.count(pair, perSourceAndConnectionPerMinute, now) !== 'counted') return undefined;
     }
-    let settled = false;
     const giveBack = () => {
       if (past) return this.#letPast.giveBack(pair, now);
       const held = this.#counts.get(key);
       if (held && held.start <= now && held.count > 0) held.count--;
     };
     return {
-      past,
       verified: (at) => {
-        if (settled) return true;
-        settled = true;
         if (id !== undefined) put(this.#recentlyVerified, id, at + verifiedForMs, maxKeys);
         const counted = this.#verifiedCalls.count(source, perSourceVerifiedPerMinute, at);
         // Not countable: admitted as before there were two limits, its place staying used.
         if (counted === 'counted') giveBack();
         return counted !== 'over';
       },
-      brokeOff: (at) => {
-        if (settled) return;
-        settled = true;
-        if (this.#brokenOff.count(source, perSourcePerMinute, at) === 'counted') giveBack();
-      },
     };
   }
 
-  /** One call naming `id`, counted; false once the id is over its limit. */
+  /** Whether `id`'s verified calls have reached their limit: asked on arrival, and counts nothing. */
+  isConnectionOver(id: string, now: number): boolean {
+    const held = this.#counts.get(`c:${id}`);
+    return held !== undefined && now - held.start < WINDOW_MS && held.count >= this.#options.perConnectionPerMinute;
+  }
+
+  /** One verified call to `id`, counted; false once the id is over its limit. */
   admitConnection(id: string, now: number): boolean {
     return this.#admit(`c:${id}`, this.#options.perConnectionPerMinute, now);
+  }
+
+  /**
+   * One question to the directory about `id`, counted; false once there were as many as calls the id may have.
+   * A connection that takes webhooks is held for a minute, so its calls hardly ask; one that takes none asks each time.
+   */
+  admitLookup(id: string, now: number): boolean {
+    return this.#admit(`l:${id}`, this.#options.perConnectionPerMinute, now);
   }
 
   /** Whether the directory said, recently, that it does not know `id`. */

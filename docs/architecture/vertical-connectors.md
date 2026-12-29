@@ -382,12 +382,12 @@ the directory but the recorded reads of one lookup a minute. A refusal's log lin
 and no line carries the provider's or the app's words.
 
 A source, the address a call comes from, has two limits a minute. A call takes one of 120 places when it arrives and
-gives it back once its signature verifies, so only calls that are refused or still being checked use them
-up. What verified counts toward the source's own 1,200, a repeat included. That number is chosen, not
+gives it back once its signature verifies; one that is refused, throws or hangs up first keeps it until the minute is over.
+What verified counts toward the source's own 1,200, a repeat included. That number is chosen, not
 measured. A provider may send for many customers from one address, so with the 120 used up a call is still
-judged where its connection verified one in the last ten minutes. What is refused of those counts toward 120 for that
-address and connection, and toward the connection's own limit (600) only once it verifies. A check that ends without a verdict,
-because it threw or the caller hung up, gives its place back too, at most 120 times a minute. The counts and the
+judged where its connection verified one in the last ten minutes, and what is refused of those counts toward 120 for that
+address and connection. A connection's own limit, 600 a minute from any source, counts the calls that verified; refused
+calls are held per address. The directory is asked about one id at most 600 times a minute. The counts and the
 connections remembered are bounded in number: with no room left a verified call keeps its place and no further call is let past.
 Over a limit the answer is 429, and one over its source's limits writes no log line.
 

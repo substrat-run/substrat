@@ -138,7 +138,7 @@ describe('WebhookAdmission (#4806)', () => {
     const one = new WebhookAdmission({ perSourcePerMinute: 1, maxKeys: 1 });
     verified(one, 'c1');
     one.enterSource('a', undefined, now);
-    expect(one.enterSource('a', 'c1', now)).toMatchObject({ past: true });
+    expect(one.enterSource('a', 'c1', now)).toBeDefined();
     const forgot = new WebhookAdmission({ perSourcePerMinute: 1, maxKeys: 1 });
     verified(forgot, 'c1');
     verified(forgot, 'c2');
@@ -355,33 +355,47 @@ describe('receiveConnectorWebhook (#4806)', () => {
     expect(await call('a')).toBe(429);
   });
 
-  it('holds the refused calls let past to a limit of their own, which uses up nothing of the connection\'s', async () => {
-    const call = callsUnder(new WebhookAdmission({ perSourcePerMinute: 1, perSourceAndConnectionPerMinute: 3, perConnectionPerMinute: 4 }));
-    expect(await call('b')).toBe(200); // 1 of the connection's 4
-    expect(await call('a', 'forged')).toBe(404); // 2: it had a place, so it counts on arrival
-    expect([await call('a', 'forged'), await call('a', 'forged'), await call('a', 'forged'), await call('a', 'forged')]).toEqual([404, 404, 404, 429]);
-    expect([await call('c'), await call('c'), await call('c')]).toEqual([200, 200, 429]);
+  it('holds the refused calls let past to a limit of their own, for that source and connection', async () => {
+    const call = callsUnder(new WebhookAdmission({ perSourcePerMinute: 1, perSourceAndConnectionPerMinute: 2 }));
+    expect([await call('b'), await call('a', 'forged')]).toEqual([200, 404]);
+    expect([await call('a', 'forged'), await call('a', 'forged'), await call('a', 'forged')]).toEqual([404, 404, 429]);
+    expect(await call('c')).toBe(200);
   });
 
-  it('counts a call let past toward the connection\'s limit once it verifies', async () => {
-    const call = callsUnder(new WebhookAdmission({ perSourcePerMinute: 1, perConnectionPerMinute: 3 }));
-    expect([await call('b'), await call('a', 'forged'), await call('a'), await call('a')]).toEqual([200, 404, 200, 429]);
-  });
-
-  it('gives the place of a check that ended without a verdict back, as often a minute as the source has places', async () => {
-    const admission = new WebhookAdmission({ perSourcePerMinute: 1 });
-    const call = callsUnder(admission);
-    const hungUp = async (over: Partial<VerticalConnectorDeps> = {}) =>
-      receiveConnectorWebhook({ ...deps(), ...over }, { connectionId: row.id, body: async () => { throw new Error('the caller hung up'); }, headers: headersOf({}), admission, source: 'a' });
-    await expect(hungUp()).rejects.toThrow('hung up');
-    expect(await call('a')).toBe(200);
-    // The second in the minute keeps its place, and nothing of another connection gets in.
-    await expect(hungUp()).rejects.toThrow('hung up');
-    expect(await call('a', 'signed', { id: connectionId.parse(ulid()) })).toBe(429);
-    // The platform's own failure is no verdict either.
+  it('counts toward a connection\'s limit the calls that verified, from any source, and no refused one', async () => {
+    const call = callsUnder(new WebhookAdmission({ perConnectionPerMinute: 2 }));
+    expect([await call('a', 'forged'), await call('b', 'forged'), await call('c', 'forged')]).toEqual([404, 404, 404]);
+    expect([await call('a'), await call('b'), await call('c'), await call('c', 'forged')]).toEqual([200, 200, 429, 429]);
     clock = new Date(Date.parse(NOW) + 60_000).toISOString();
-    await expect(hungUp({ resolve: async () => { throw new Error('the directory did not answer'); } })).rejects.toThrow('did not answer');
+    expect(await call('c')).toBe(200);
+  });
+
+  it('holds two calls to one connection checked at once to its limit', async () => {
+    const call = callsUnder(new WebhookAdmission({ perConnectionPerMinute: 1 }));
+    // The first makes the connection known; the next minute's two then both arrive before either has verified.
     expect(await call('a')).toBe(200);
+    clock = new Date(Date.parse(NOW) + 60_000).toISOString();
+    expect((await Promise.all([call('a'), call('b')])).sort()).toEqual([200, 429]);
+  });
+
+  it('asks the directory about a connection that takes no webhook as often a minute as the connection may be called', async () => {
+    const admission = new WebhookAdmission({ perConnectionPerMinute: 2 });
+    const resolve = vi.fn(async () => ({ refused: 'the serving version declares no connector' }));
+    const go = async () => (await receiveConnectorWebhook({ ...deps(), resolve }, { connectionId: row.id, body: enc.encode('{}'), headers: headersOf({}), admission })).status;
+    expect([await go(), await go(), await go()]).toEqual([404, 404, 429]);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the place of a call that throws or hangs up before it verifies, until its minute is over', async () => {
+    const admission = new WebhookAdmission({ perSourcePerMinute: 2 });
+    const call = callsUnder(admission);
+    const broken = async (over: Partial<VerticalConnectorDeps> = {}) =>
+      receiveConnectorWebhook({ ...deps(), ...over }, { connectionId: row.id, body: async () => { throw new Error('the caller hung up'); }, headers: headersOf({}), admission, source: 'a' });
+    await expect(broken({ resolve: async () => { throw new Error('the directory did not answer'); } })).rejects.toThrow('did not answer');
+    await expect(broken()).rejects.toThrow('hung up');
+    expect(await call('a')).toBe(429);
+    clock = new Date(Date.parse(NOW) + 60_000).toISOString();
+    expect([await call('a'), await call('a'), await call('a')]).toEqual([200, 200, 200]);
   });
 
   it('reads the one connection the id names, never the tenant’s roster, and still finds it among others', async () => {
