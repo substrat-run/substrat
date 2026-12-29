@@ -66,18 +66,31 @@ function Monogram({ text, size = 36 }: { text: string; size?: number }) {
 export interface LapsedFrom {
   provider: string;
   apps: { name: string; hostname?: string | null }[];
+  /** The team whose connection it is, where this page may start the sign-in again itself. */
+  teamId?: string;
 }
 
 /**
  * #4806: the provider ended the grant of a connection the platform's consent round made for an app's own
  * connector. The connection, what it fetched and what the app filed from it stay; a new round for the same
- * account renews it in place, and that round starts in the app, not here.
+ * account renews it in place. The team's connection is signed in to again from here; an app's own is that
+ * app's to renew (#2732), so the line sends the person there.
  */
-function LapsedLine({ from }: { from: LapsedFrom | undefined }) {
+function LapsedLine({ conn, from }: { conn: ConnectionView; from: LapsedFrom | undefined }) {
   const apps = from?.apps ?? [];
+  const provider = from?.provider ?? 'this provider';
+  const style = { fontSize: 11.5, color: 'var(--status-warning-fg)' };
+  if (from?.teamId && conn.ownerScopeId === null) {
+    return (
+      <div style={style}>
+        The sign-in to {provider} has ended. Nothing that was fetched is lost; sign in again with the same account.{' '}
+        <ReconnectButton teamId={from.teamId} connectionId={conn.id} />
+      </div>
+    );
+  }
   return (
-    <div style={{ fontSize: 11.5, color: 'var(--status-warning-fg)' }}>
-      The sign-in to {from?.provider ?? 'this provider'} has ended. Nothing that was fetched is lost; connect it again from{' '}
+    <div style={style}>
+      The sign-in to {provider} has ended. Nothing that was fetched is lost; connect it again from{' '}
       {apps.length === 0
         ? 'the app'
         : apps.map((a, i) => (
@@ -91,9 +104,41 @@ function LapsedLine({ from }: { from: LapsedFrom | undefined }) {
   );
 }
 
+/** Starts the round that renews one connection, in a tab of its own; the platform's page says there how it ended. */
+function ReconnectButton({ teamId, connectionId }: { teamId: string; connectionId: string }) {
+  const [state, setState] = useState<'idle' | 'starting' | 'started'>('idle');
+  const [err, setErr] = useState<string | null>(null);
+  const start = async () => {
+    // Opened on the click itself, which a browser allows, and pointed at the round once it is minted.
+    const tab = window.open('', '_blank');
+    if (tab) tab.opener = null;
+    setState('starting');
+    setErr(null);
+    try {
+      const { url } = await teamApi(teamId).reconnectConnection({ connectionId });
+      if (tab) tab.location.href = url;
+      else window.location.assign(url);
+      setState('started');
+    } catch (e) {
+      tab?.close();
+      setErr(isApiError(e) ? e.message : String(e));
+      setState('idle');
+    }
+  };
+  return (
+    <>
+      <Button variant="secondary" size="sm" disabled={state === 'starting'} onClick={() => void start()}>
+        Reconnect
+      </Button>
+      {state === 'started' && <span> Finish in the tab that opened, then reload this page.</span>}
+      {err && <span style={{ color: 'var(--status-danger-fg)' }}> Couldn’t start the sign-in — {err}</span>}
+    </>
+  );
+}
+
 /** One line of connection health — last success, or the last error when unhealthy. */
 function HealthLine({ conn, lapsedFrom }: { conn: ConnectionView; lapsedFrom?: LapsedFrom }) {
-  if (conn.lapsed) return <LapsedLine from={lapsedFrom} />;
+  if (conn.lapsed) return <LapsedLine conn={conn} from={lapsedFrom} />;
   if (conn.failing) {
     const reconnect = conn.status === 'expired' ? 'Credential expired; reconnect it. ' : '';
     return <div style={{ fontSize: 11.5, color: 'var(--status-danger-fg)' }}>{reconnect}{failingText(conn.failing)}</div>;
@@ -1615,7 +1660,7 @@ function PerSpaceCard({
 
 /** The per-app Settings → Integrations tab. */
 export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }) {
-  const lapsedFrom = (p: { name: string }): LapsedFrom => ({ provider: p.name, apps: [{ name: app.name, hostname: app.hostname ?? null }] });
+  const lapsedFrom = (p: { name: string }): LapsedFrom => ({ provider: p.name, apps: [{ name: app.name, hostname: app.hostname ?? null }], teamId });
   const [view, setView] = useState<AppIntegration[] | null>(null);
   const [unchecked, setUnchecked] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -2001,7 +2046,7 @@ export function Integrations({ teamId }: { teamId: string }) {
                           Disconnect
                         </Button>
                       </div>
-                      <HealthLine conn={c} lapsedFrom={{ provider: p.name, apps: c.apps }} />
+                      <HealthLine conn={c} lapsedFrom={{ provider: p.name, apps: c.apps, teamId }} />
                       {/* #4315 (rfc §25): only an app-defined connector that takes uploads has folders with a mode. */}
                       {isVerticalConnectorProvider(p.provider) && p.takesUploads === true && !formless && <ConnectionFolders teamId={teamId} provider={p.provider} connection={c} />}
                       {c.ownerScopeId === null && !formless && <ConnectionShares teamId={teamId} connection={c} />}
@@ -2053,6 +2098,7 @@ export function Integrations({ teamId }: { teamId: string }) {
           lapsedFrom={{
             provider: detail.provider.name,
             apps: detail.connection.apps ?? [],
+            teamId,
           }}
           onRotate={(keys, stored) => {
             setRotation({ scopeId: detail.scopeId, held: keys, stored });

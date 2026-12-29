@@ -8,8 +8,8 @@ import { buttons } from './wa';
 /**
  * #4806: the provider ended the grant a consent round made for an app's own connector. The plane
  * keeps the connection, its bindings and what it fetched, and a new round for the same account
- * renews it in place, so the page says that and sends the person to the app, where the round
- * starts. It offers no reconnect of its own: the dashboard cannot start that round.
+ * renews it in place, so the page says that. An app's own connection is renewed in that app, so the
+ * page sends the person there; the team's is started again from the page.
  */
 let container: HTMLDivElement;
 let root: Root;
@@ -73,4 +73,40 @@ it('names the app on the team page when the dashboard has no address for it', as
 
   expect(container.textContent).toContain('The sign-in to Acme CRM has ended. Nothing that was fetched is lost; connect it again from Sales desk, with the same account.');
   expect(container.querySelector('a[href^="https://"]')).toBeNull();
+});
+
+it("starts the team's own sign-in again in a tab of its own, and says why when it could not", async () => {
+  let answer = () => Response.json({ url: 'https://cp.example/connect-oauth/start?token=t' });
+  const asked: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path === '/api/teams/team-a/integrations') {
+      return Response.json({ providers: [{
+        provider: 'acme.crm', name: 'Acme CRM', description: 'CRM', monogram: 'AC', fields: [],
+        connectFlow: null, multiAccount: false, sendsMail: false, connectTargets: [],
+        connections: [{ ...lapsed, ownerScopeId: null, vertical: 'acme/sales', apps: [{ scopeId: 'app-a', name: 'Sales desk', hostname: null }], sweepRuns: [] }],
+      }] });
+    }
+    if (path === '/api/teams/team-a/integrations/connections/conn-1/reconnect') {
+      asked.push(init?.method ?? 'GET');
+      return answer();
+    }
+    return Response.json({ error: `unexpected ${path}` }, { status: 500 });
+  }));
+  const tab = { opener: window as unknown, location: { href: '' }, close: vi.fn() };
+  vi.stubGlobal('open', vi.fn(() => tab));
+  await act(async () => root.render(<Integrations teamId="team-a" />));
+
+  expect(container.textContent).toContain('The sign-in to Acme CRM has ended. Nothing that was fetched is lost; sign in again with the same account.');
+  const press = () => act(async () => buttons(container).find((b) => b.textContent?.trim() === 'Reconnect')!.click());
+  await press();
+  expect(asked).toEqual(['POST']);
+  expect(tab.location.href).toBe('https://cp.example/connect-oauth/start?token=t');
+  expect(tab.opener).toBeNull();
+  expect(container.textContent).toContain('Finish in the tab that opened');
+
+  answer = () => Response.json({ title: 'Conflict', status: 409, detail: 'no running app uses this connection' }, { status: 409 });
+  await press();
+  expect(tab.close).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain('no running app uses this connection');
 });

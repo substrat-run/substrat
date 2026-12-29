@@ -78,6 +78,14 @@ export class ConnectionRelayError extends Error {
   }
 }
 
+/** A round minted to renew one connection ended in another account, or that connection is no longer live. */
+export class ConnectionNotRenewed extends ConnectionRelayError {
+  constructor(provider: string) {
+    super(`this '${provider}' sign-in is not for the connection it was started to renew; nothing was stored`, 409);
+    this.name = 'ConnectionNotRenewed';
+  }
+}
+
 /** The address typed for the customer's own server may not be reached (D-98, #4846): what to type instead, with nothing stored or sent. */
 export class TypedAddressRefused extends ConnectionRelayError {
   constructor(message: string) {
@@ -276,6 +284,11 @@ export type ConnectionUpsertOptions = {
      * of the credential the write may set; the other half is kept from the connection it renews.
      */
     oauthRound?: true;
+    /**
+     * #4806: the one connection this write may renew. A credential of another account, or a connection
+     * no longer live, stores nothing ({@link ConnectionNotRenewed}): never a second connection.
+     */
+    renews?: string;
     /** #5269: the clock the connection's write lease is judged by, in ms. Default `Date.now`. */
     now?: () => number;
     /**
@@ -545,6 +558,10 @@ async function upsertConnection(
       accountRef = undefined;
       adoptedUnkeyed = true;
     }
+  }
+
+  if (options.renews !== undefined && (adoptedUnkeyed || live.length !== 1 || live[0]!.id !== options.renews)) {
+    throw new ConnectionNotRenewed(input.provider);
   }
 
   // #2614 (RFC §3): an outside provider's connection runs one approved release, and its fields and

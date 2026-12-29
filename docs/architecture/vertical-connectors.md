@@ -478,7 +478,14 @@ export const connectors = defineConnectors({
   connection, never per app: one value per app would make every tenant of the app depend on it. A round-made connection holds no signing secret until
   one is typed, and its webhook is refused as any unverified call is.
 
-Not built yet: a door for an app's owner to register its client, and a reconnect view in the dashboard.
+- **Connected again from the dashboard.** The team's connection whose sign-in has ended has a Reconnect
+  button for a person who may manage the team's integrations. The control plane mints the same round
+  (`POST /tenants/:t/connections/:id/reconnect`) with the connection it renews in the signed state. The
+  callback stores the new token on that connection when the provider names the account it already holds,
+  and stores nothing for another account or for a connection disconnected meanwhile. A scope's own
+  connection is changed only by that scope, so the page sends the person to the app for it.
+
+Not built yet: a door for an app's owner to register its client.
 
 ## 7. The door and the gates
 

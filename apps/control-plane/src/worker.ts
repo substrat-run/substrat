@@ -3996,12 +3996,13 @@ function connectorOAuthRoundDepsFor(env: Env, waitUntil: (p: Promise<unknown>) =
     client: (vertical, provider) => connectorOAuthClientIn(clients, vertical, provider),
     now: () => Date.now(),
     fetch: (request) => fetch(request),
-    store: async (input) => {
+    store: async ({ renews, ...input }) => {
       const result = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, input, {
         ...upsert,
         accountFromProbe: (provider) => provider === input.provider || upsert.accountFromProbe?.(provider) === true,
         // #5269: the round's half of a connection that also takes a webhook; the signing secret is kept.
         oauthRound: true,
+        ...(renews !== undefined ? { renews } : {}),
       });
       return { account: result.probe?.accountRef ?? null };
     },
@@ -8436,6 +8437,17 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...(env.SOURCE_ITEM_UPLOAD === 'on' ? { sourceBindingModes: () => sourceBindingModesFor(env, SERVICE_ACTOR)! } : {}),
     // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
     connectState: connectStateKeysOf(env),
+    // #4806: the dashboard's reconnect of an app-defined connector's lapsed sign-in, on the same rounds.
+    ...(appConnectorOAuthOn(env)
+      ? {
+          connectorReconnect: {
+            ...(env.PLATFORM_CONNECT_URL ? { connectOrigin: env.PLATFORM_CONNECT_URL } : {}),
+            connectState: connectStateKeysOf(env),
+            flows: connectFlowsFor(),
+            ...appOAuthMintOptionFor(env),
+          },
+        }
+      : {}),
     // #2343: a mail connection's send test, through the senders the email relay uses.
     mailSenders: mailSendersFor(env),
     // #2611: a team's door to its apps' mail-in addresses (the dashboard's Integrations tab).

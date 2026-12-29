@@ -17,6 +17,7 @@ import type {
   ConnectionSendTestResult,
   ConnectionSenders,
   ConnectionShares,
+  ConnectUrlRelayResult,
   ConnectionUnbindResult,
   DeployAssets,
   DeployManifest,
@@ -574,6 +575,11 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.post<ConnectionProbe>(
       `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/verify`,
     );
+  }
+
+  /** #4806: the URL of a round that renews one app connector's lapsed sign-in, for the account it already holds. */
+  reconnectConnection(connectionId: string, scopeId: string, requestedBy: string): Promise<ConnectUrlRelayResult> {
+    return this.post(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/reconnect`, { scopeId, requestedBy });
   }
 
   /**

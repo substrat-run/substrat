@@ -46,6 +46,7 @@ const COPY: Record<ConnectorOAuthRefusal | 'connected', { title: string; body: s
   oauth_declined: { title: 'The connection was not approved', body: 'Nothing was connected. Go back to the app and press Connect again if you meant to approve it.' },
   oauth_exchange_failed: { title: 'The connection could not be completed', body: 'The provider did not complete it. Nothing was connected. Go back to the app and press Connect again.' },
   oauth_store_failed: { title: 'The connection could not be saved', body: 'The approval went through, but nothing was saved. Go back to the app and press Connect again.' },
+  oauth_other_account: { title: 'This is not the same account', body: 'Nothing was changed. The connection is renewed only with the account it already uses, and only while it is still connected. Sign in to the provider with that account and press Reconnect again.' },
 };
 
 const HEADERS = {
