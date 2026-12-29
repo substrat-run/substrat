@@ -1327,6 +1327,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'isRefusalCode',
   'isRetentionReapDue',
+  // Whether a kept copy still carries the mark a release was decided on; the scope host asks it inside the delete.
+  'isSameKeptMark',
   'isSearchIndexTable',
   'isSecretBoxConfigured',
   // #2498: the streamed-body helpers the adapters, the platform's vertical client and test fakes use.
