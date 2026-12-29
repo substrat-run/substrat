@@ -146,7 +146,8 @@ export async function rewindIssuer(deps: IssuerRewindDeps, ask: { pointId: strin
  */
 export async function settleIssuerRewind(deps: IssuerRewindDeps, rewindId: string): Promise<RewindRun['outcome']> {
   const { issuer, admin, actor, waitMs = DEFAULT_WAIT_MS } = deps;
-  const entry = (await rewindsOf(deps)).rewinds.find((r) => r.rewindId === rewindId);
+  const inLog = async () => (await rewindsOf(deps)).rewinds.find((r) => r.rewindId === rewindId);
+  const entry = await inLog();
   if (!entry) throw new ControlPlaneError(404, `no rewind ${rewindId} was asked for here`);
   let answer: IssuerRewindSettled['outcome'] | undefined;
   for (let tries = 0; tries < SETTLE_TRIES && (answer === undefined || answer === 'restarting'); tries++) {
@@ -159,7 +160,8 @@ export async function settleIssuerRewind(deps: IssuerRewindDeps, rewindId: strin
     }
   }
   if (answer === undefined || answer === 'restarting') return 'unknown';
-  if (entry.status === 'asked') {
+  // Read again: the issuer may take seconds to answer, and another settle may have closed the row meanwhile.
+  if ((await inLog())?.status === 'asked') {
     const { point, undo, note } = entry;
     const row = { change: 'rewind' as const, ...at(deps), operationId: rewindId, point, undo, note };
     await admin.recordIssuerRewind(actor, answer === 'not-rewound'

@@ -38,6 +38,8 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
   let fail: Record<string, ControlPlaneError>;
   let settles: IssuerRewindSettled['outcome'][];
   let started: string[];
+  /** Run once, before the issuer's next answer to a settle arrives. */
+  let meanwhile: (() => Promise<unknown>) | undefined;
   let kept: unknown;
   const verb = <T>(name: string, answer: (input: { rewindId: string; pointId: string }) => T) => async (input: { rewindId: string; pointId: string }): Promise<T> => {
     asked.push(name);
@@ -50,7 +52,13 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     checkIssuerRewind: verb('check', ({ pointId }) => point(pointId)),
     takeIssuerPoint: verb('point', () => point('u1', 'undo')),
     startIssuerRewind: verb('start', ({ rewindId }) => ({ rewindId, point: point('p1') })),
-    settleIssuerRewind: verb('settle', () => ({ outcome: settles.length > 1 ? settles.shift()! : settles[0]! })),
+    settleIssuerRewind: async (input: { rewindId: string; pointId: string }) => {
+      const answer = await verb('settle', () => ({ outcome: settles.length > 1 ? settles.shift()! : settles[0]! }))(input);
+      const other = meanwhile;
+      meanwhile = undefined;
+      await other?.();
+      return answer;
+    },
     endIssuerRewind: verb('end', (input) => (kept = (input as { keep?: unknown }).keep, {
       rewindIds: started, endedAt: takenAt, signInsEnded: 3, mailCancelled: 1, shutOutAgain: 1,
       administratorsRemoved: ['person-a'], clientsStopped: [], kept: { administrators: [], clients: ['app-1'] },
@@ -83,7 +91,7 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     rmSync(dir, { recursive: true, force: true });
   });
   beforeEach(async () => {
-    [asked, fail, settles, started] = [[], {}, ['rewound'], []];
+    [asked, fail, settles, started, meanwhile] = [[], {}, ['rewound'], [], undefined];
     issuer = await scope(team, 'team-auth');
   });
 
@@ -158,6 +166,21 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     expect(await rows()).toEqual(['rewindIssuer intent', 'rewindIssuer refused']);
     expect(await call('issuer-rewind')).toMatchObject({ body: { todo: null } });
     expect((await call('unsuspend', {})).status).toBe(200);
+  });
+
+  it('writes one outcome when two ask at the same time what became of it', async () => {
+    await call('suspend', {});
+    fail = { start: new ControlPlaneError(502, 'lost'), settle: new ControlPlaneError(502, 'lost') };
+    await call('issuer-rewind', ask);
+    fail = {};
+    const settle = () => call(`issuer-rewind/${started[0]}/settle`, {});
+    let other: unknown;
+    meanwhile = async () => { other = await settle(); };
+    expect(await settle()).toMatchObject({ status: 200, body: { outcome: 'rewound' } });
+    expect(other).toMatchObject({ status: 200, body: { outcome: 'rewound' } });
+    expect(await rows()).toEqual(['rewindIssuer intent', 'rewindIssuer applied']);
+    // Every install of the app is judged at a promote, so none is left open.
+    expect((await call('issuer-rewind/end-everything', {})).status).toBe(200);
   });
 
   it('moves to no other version until it has ended, unless staff name the rewind in the promote', async () => {
