@@ -234,6 +234,21 @@ describe('a broker copied between its object and its facet (step B, slice 1)', (
     });
   });
 
+  it('answers a finished copy only once its own writes are confirmed', async () => {
+    await on(async (h, state) => {
+      const storage = new Proxy(state.storage, {
+        get: (t, k) => {
+          if (k === 'sync') return async () => { throw new Error('not confirmed'); };
+          const v = Reflect.get(t, k, t) as unknown;
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+        },
+      });
+      const end = new BrokerEnd(storage, { open: h.openObject, attempt: () => 'a', clears: true });
+      await end.begin('a');
+      await expect(end.finish('a', { counters: [], failedPasses: null })).rejects.toThrow('not confirmed');
+    });
+  });
+
   it('gives up a copy that is not its source', async () => {
     await on(async (h, state, t) => {
       await fill(h, state, t);
