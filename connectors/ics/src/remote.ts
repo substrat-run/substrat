@@ -128,7 +128,7 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
       const landing = connectorLandingDoorClient(fetch as never, { door, record: req.binding.scopeId }, mintConnectorCallNonce);
       const answer = await runIcsCall(body, {
         fetch: recording,
-        options: { reportVersion: true, maxFailing: ICS_REMOTE_MAX_FAILING, ...('config' in req && req.config !== undefined ? icsCallOptionsOf(req.config) : {}) },
+        options: { reportVersion: true, ...('config' in req && req.config !== undefined ? icsCallOptionsOf(req.config) : {}) },
         scope: async () => {
           const scope = await landing.scope();
           return {
@@ -184,8 +184,6 @@ function scriptCredentialFetch(
   });
 }
 
-/** The failing events one call's answer keeps, so the carried state and the answer stay inside the call contract. */
-const ICS_REMOTE_MAX_FAILING = 300;
 /** What the landing door admits of one invoke's body, less what it wraps around the input. */
 const ICS_LANDING_BODY_MAX = CONNECTOR_LANDING_INVOKE_MAX_BYTES - 1024;
 

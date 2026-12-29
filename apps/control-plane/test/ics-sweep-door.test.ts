@@ -350,6 +350,20 @@ describe("the iCal sweep on the connector's script, landing through a door (§5.
     expect(w.callsMade).toBe(5);
   });
 
+  // Four passes over 370 events through workerd's door: about 16 s here, so the timeout is well over three times that.
+  it('lands the good events behind more refused events than any list could hold, as in process, and tries none more than its attempts', async () => {
+    const { w, serve } = world(50);
+    const refused = Array.from({ length: 360 }, (_, i) => `r${String(i).padStart(3, '0')}`);
+    const good = Array.from({ length: 10 }, (_, i) => `g${i}`);
+    w.feed = feedOf(...refused, ...good);
+    w.refuse = (uid) => (uid.startsWith('r') ? 'no room' : null);
+    await serve();
+    expect(w.landed.map((l) => l.uid)).toEqual(good);
+    for (let pass = 0; pass < 3; pass++) await serve();
+    expect(Math.max(...Object.values(w.tried))).toBe(3);
+    expect(Object.keys(w.tried)).toHaveLength(370);
+  }, 60_000);
+
   it('judges the carried state by its bytes: a state the contract would refuse stays in process, though it is fewer characters', async () => {
     const { w, serve } = world(5);
     // 150 000 characters, 300 000 bytes in UTF-8.

@@ -160,8 +160,6 @@ export interface IcsConnectorOptions {
    * process, and a call's budget counts what was tried, not only what landed.
    */
   passId?: string;
-  /** The most failing events one pass keeps in its record, where the record must fit a call's answer. Unset, all. */
-  maxFailing?: number;
   /** Answer {@link IcsSyncResult.version}. Set by the connector's script, never by the configuration. */
   reportVersion?: boolean;
   /** {@link ICS_MAX_FEED_BYTES} by default. */
@@ -449,7 +447,7 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
     unreadable: unreadable.length,
     landed: { upserts, removed },
     unreadZones: [...zones.unread].sort(),
-    failing: keptFailing([...failing.values()], options.maxFailing),
+    failing: [...failing.values()].sort((a, b) => (a.eventId < b.eventId ? -1 : 1)),
   };
   await ctx.state.put(ICS_SYNC_STATE, synced);
   if (stop !== undefined) {
@@ -467,12 +465,6 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
     unreadZones: synced.unreadZones,
     ...(options.reportVersion ? { version: await feedVersion(fetched.etag, events) } : {}),
   };
-}
-
-/** The failing events a record keeps: all, or the `max` with the most attempts (the rest are tried afresh), in id order. */
-function keptFailing(all: IcsRowFailure[], max: number | undefined): IcsRowFailure[] {
-  const kept = max === undefined || all.length <= max ? all : [...all].sort((a, b) => b.attempts - a.attempts || (a.eventId < b.eventId ? -1 : 1)).slice(0, max);
-  return kept.sort((a, b) => (a.eventId < b.eventId ? -1 : 1));
 }
 
 /** What a sweep call answers for one scope: {@link IcsSyncResult}, or why it did not finish. */
