@@ -116,10 +116,9 @@ export async function objectBroker(): Promise<{ t: string; done: BrokerMessage; 
 /** For a suite: the control plane that runs each scope's drain, once per intent. */
 export function servesDrains(): void {
   beforeAll(() => {
-    const realFetch = globalThis.fetch;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      if (url.origin !== FIXTURE_CONTROL_PLANE_URL) return realFetch(input, init);
+      if (url.origin !== FIXTURE_CONTROL_PLANE_URL) throw new Error(`this suite calls ${FIXTURE_CONTROL_PLANE_URL} alone, not ${url.origin}`);
       const body = JSON.parse(String(init?.body)) as { scopeId: string };
       if (busy.has(body.scopeId)) return new Response('busy', { status: 503 });
       drains.push(body.scopeId);

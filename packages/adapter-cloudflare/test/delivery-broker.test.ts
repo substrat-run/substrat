@@ -181,6 +181,35 @@ describe('the broker on the Durable Object (K-74)', () => {
     expect(settled?.marks?.event).toBeDefined();
   });
 
+  it('a handoff refused for hours runs out of no attempts: the last wait repeats, the row stays, and the next answer takes it', async () => {
+    const test = deliveryBrokerTest();
+    const { t, s, stub, object } = await scopeOn(env.BROKER_SCOPE);
+    test.refusals = 1;
+    await stub.invoke('test/emit-event', {});
+    // 500 refusals at the last wait are more than three days of a broker that takes nothing.
+    await runInDurableObject(object, async (_i, state) => {
+      const h = await state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY);
+      await state.storage.put(DELIVERY_HANDOFF_KEY, { ...h, retries: 500 });
+    });
+    test.refusals = 1;
+    const before = Date.now();
+    await fireHandoffRetry(env.BROKER_SCOPE, s);
+    const refused = await runInDurableObject(object, async (_i, state) => ({
+      handoff: await state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY),
+      alarm: await state.storage.getAlarm(),
+      rows: state.storage.sql.exec('SELECT id FROM _substrat_outbox').toArray().length,
+    }));
+    expect(refused.handoff?.retries).toBe(501);
+    expect(refused.handoff!.due! - before).toBeGreaterThanOrEqual(HANDOFF_RETRY_MS.at(-1)!);
+    expect(refused.alarm).toBeLessThanOrEqual(refused.handoff!.due!);
+    expect(refused.rows).toBe(1);
+
+    await fireHandoffRetry(env.BROKER_SCOPE, s);
+    await drive(t);
+    expect(test.received.filter((m: BrokerMessage) => m.scopeId === s)).toHaveLength(1);
+    expect((await runInDurableObject(object, async (_i, state) => state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)))?.due).toBeUndefined();
+  });
+
   const stateOf = (object: DurableObjectStub) =>
     runInDurableObject(object, async (_i, state) => ({
       handoff: await state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY),
