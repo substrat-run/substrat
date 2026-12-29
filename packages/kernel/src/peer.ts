@@ -479,6 +479,39 @@ export function contractBindingsToIn(sql: SwitchSql, tenantId: string, targetSco
   return [...(contractBindingTargetsIn(sql, { tenantId, targetScopeId })[0]?.bindings ?? [])];
 }
 
+/** One contract of one install's binding into `targetScopeId`, as whoever asked for its archive had read it (#4401). */
+export interface JudgedBinding {
+  readonly targetScopeId: string;
+  readonly callerScopeId: string;
+  readonly contract: string;
+}
+
+/** `contractBindingsTo`'s answer for one install, as `archiveScope`'s `judgedBindings` takes it. */
+export const judgedBindingsOf = (targetScopeId: string, bindings: readonly ContractBindingTo[]): JudgedBinding[] =>
+  bindings.flatMap((b) => b.contracts.map((contract) => ({ targetScopeId, callerScopeId: b.callerScopeId, contract })));
+
+/**
+ * The retire guard's half that only the archive's own transaction can hold (#4401): the installs outside
+ * `family` with a live contract binding into it that `judged` does not have, so one made after the guard
+ * read them. `family` is the scope and the children archived with it.
+ */
+export function unjudgedBindingCallers(sql: SwitchSql, tenantId: string, family: readonly string[], judged: readonly JudgedBinding[]): string[] {
+  return unjudgedAmong(family, family.flatMap((target) => judgedBindingsOf(target, contractBindingsToIn(sql, tenantId, target))), judged);
+}
+
+/** `unjudgedBindingCallers` over bindings already read: `held`, those into `family` now. */
+export function unjudgedAmong(family: readonly string[], held: readonly JudgedBinding[], judged: readonly JudgedBinding[]): string[] {
+  const key = (b: JudgedBinding) => `${b.targetScopeId} ${b.callerScopeId} ${b.contract}`;
+  const read = new Set(judged.map(key));
+  return [...new Set(held.filter((b) => !family.includes(b.callerScopeId) && !read.has(key(b))).map((b) => b.callerScopeId))].sort();
+}
+
+/** The `conflict` an archive is refused with for `unjudgedBindingCallers`' answer. */
+export function unjudgedBindingRefusal(callers: readonly string[]): string {
+  const [were, them] = callers.length === 1 ? ['was', 'it'] : ['were', 'them'];
+  return `install_bound: ${callers.join(', ')} ${were} bound to this install while it was being archived; bind ${them} elsewhere, then archive again`;
+}
+
 /**
  * A list of contract bindings as the fact a reconcile records beside its receipt (`Scope.boundShapes`)
  * and `provisionReconcileTarget` compares with the directory's list now: one line per (install,

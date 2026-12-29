@@ -107,7 +107,7 @@ import {
   type ScopeQueryParams,
   SUBJECT_SCAN_ROWS_DEFAULT,
 } from '@substrat-run/contracts';
-import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, noAlarmStanding, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import {
   ulid,
   DO_SQL_LIMITS,
@@ -128,10 +128,9 @@ import {
   PLATFORM_REQUEST_COLUMNS,
   readPendingPlatformRequest,
   readPendingPlatformRequestPage,
-  PLATFORM_REQUEST_REDACTION_SQL,
-  platformRequestRedactionParams,
-  platformRequestRedactionQuery,
-  intentPayloadCarriesSubject,
+  redactSubjectIntentsIn,
+  SETTLE_LAST_ERROR_SQL,
+  SETTLE_RESULT_SQL,
   redactSubjectJobRuns,
   eraseSubjectFromModules,
   readSubjectPage,
@@ -168,7 +167,6 @@ import {
   type JobPassRow,
   DELIVERY_ERROR_REDACTION_SQL,
   REDACTED_DELIVERY_NOTE,
-  type PlatformRequestRedactionCandidate,
   type SubjectRedactionCounts,
   seatScopeTuple,
   delegatedRevokeSql,
@@ -891,6 +889,7 @@ import {
   handoffAfterFailure,
   handoffDue,
   handoffPending,
+  handoffUnchanged,
   mergeHandoff,
   sameMarks,
   type DeliveryModeState,
@@ -7656,9 +7655,11 @@ function scopeClass(
       }
       // A stuck one is set again, as an unset one is: either way the alarm is then due now, so the visit
       // re-arms what it found lost. A pass's arm only, so a scope with every due switch off never gets here.
-      // A request's due time is set exactly, so it fires at once (the K-69 counts read what it did); one made
-      // while this scope's own alarm runs, interleaved or inside it, is set after the time that run is for.
-      if (current === null || current > at || stuck) await setAlarmAfterRunning(this.ctx.storage, at, { exact: this.#alarmRuns === 0 });
+      // Otherwise through the one rule (`armAlarmNoLaterThan`): a due time is set for now (after a due time this scope set already), so it fires at once
+      // (the K-69 counts read what it did); inside this scope's own run the time being run covers nothing; an alarm
+      // standing well past outside a run is set again for now.
+      if (stuck) await setAlarmAfterRunning(this.ctx.storage, at);
+      else await armAlarmNoLaterThan(this.ctx.storage, at, { current });
       // Noted after the alarm is set, so nothing waits between reading the alarm and setting it.
       if (missing) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
     }
@@ -8419,7 +8420,7 @@ function scopeClass(
      * wait a refused or failed run left (`untilPass`). A commit moves no cadence, so only the pass and
      * the alarm's own re-arm look at them.
      */
-    private async armPurgeAlarm(tenantId: TenantId, scopeId: ScopeId, takesSchedules = false, fromPass = false, cadenceAt?: number): Promise<boolean> {
+    private async armPurgeAlarm(tenantId: TenantId, scopeId: ScopeId, takesSchedules = false, fromPass = false, cadenceAt?: number, passAnswers = false): Promise<boolean> {
       if (!this.dueAlarmApplies() || this.isCopyRead() || this.ownPathHeld()) return false;
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       const schedules = takesSchedules || held?.schedules === true;
@@ -8445,6 +8446,10 @@ function scopeClass(
       if (at === null) return false;
       // K-69: a pass's arm is judged only where the alarm held this work already.
       await this.armAlarmBy(Math.max(at, notBefore ?? 0), fromPass && !handover);
+      // K-69: a pass that lifts what the alarm kept for a pass (`untilPass`) re-arms work due now that the alarm
+      // did not cover: late, and noted as an arm that repaired it is, unless the alarm's own run is making it. Only
+      // where a pass takes the note with its answer (`passAnswers`): a projection's lift has none to read it.
+      if (lifted && passAnswers && at <= Date.now() + OVERDUE_SLACK_MS && this.#alarmRuns === 0) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
       return true;
     }
 
@@ -8890,11 +8895,12 @@ function scopeClass(
       try {
         const prior = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
         const now = Date.now();
-        // A look stored in the past with no alarm behind it was asked for and never ran (a wake that threw
-        // before it armed the next). The commit arms the alarm for it and writes nothing: the look is the
-        // wake's own, and while the alarm runs (it holds that very look) or is set, it is no stuck one.
+        // A look stored in the past with no alarm behind it that will fire (none, or one standing well past) was
+        // asked for and never ran (a wake that threw before it armed the next). The commit arms the alarm for it and
+        // writes nothing: the look is the wake's own, and while the alarm runs (it holds that very look) or is set, it
+        // is no stuck one.
         const stored = wakeDueAt(prior);
-        if (runtime !== 'facet' && stored !== null && stored <= now && this.#alarmRuns === 0 && (await this.ctx.storage.getAlarm()) === null) {
+        if (runtime !== 'facet' && stored !== null && stored <= now && this.#alarmRuns === 0 && noAlarmStanding(await this.ctx.storage.getAlarm(), now)) {
           await this.armAlarmBy(now);
         }
         const next = wakeAfterCommit(prior, { tenantId, scopeId }, this.commitWork(), now);
@@ -9080,6 +9086,9 @@ function scopeClass(
             retry = handoffPending(stored, marks, Date.now(), kept);
             await this.keepHandoff(retry);
             await this.armAlarmBy(retry.due!);
+          } else {
+            // The round before was acknowledged and another follows: its marks, before the next broker call.
+            await this.keepHandoff({ ...retry, marks });
           }
           inFlight = { sent, startedAt: Date.now() };
           const answer = await broker.handOff(sent, options);
@@ -9088,8 +9097,8 @@ function scopeClass(
           inFlight = null;
           // An answer that acknowledges nothing new: stop, and leave the retry armed.
           if (sameMarks(next, marks)) throw new Error('the broker acknowledged none of the handoff');
+          // Stored by what follows, with no wait between: the next round, the drained state or the round limit.
           marks = next;
-          await this.keepHandoff({ ...retry, marks });
         }
         if (drained) {
           await this.keepHandoff({ ...kept, marks });
@@ -9221,7 +9230,10 @@ function scopeClass(
      */
     private async keepHandoff(next: HandoffState): Promise<void> {
       const fresh = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
-      await this.ctx.storage.put(DELIVERY_HANDOFF_KEY, mergeHandoff(fresh, next));
+      const merged = mergeHandoff(fresh, next);
+      // Every operation reaches this, a read too: a state that has not changed is not written again.
+      if (handoffUnchanged(fresh, merged)) return;
+      await this.ctx.storage.put(DELIVERY_HANDOFF_KEY, merged);
     }
 
     /** K-74: the handoff's half of the alarm. Never throws. */
@@ -12225,7 +12237,7 @@ function scopeClass(
       if (mode === 'deferrable' && this.dueByEventSwitched() && !this.isCopyRead() && !this.ownPathHeld()) {
         // The pair is the host's, which has already held it to this scope's record.
         const cadenceAt = byCadence ? cadenceDueAt(doSpineSql(this.sql), timed, Date.now()) : undefined;
-        await this.armPurgeAlarm(tenantId, scopeId, true, true, cadenceAt);
+        await this.armPurgeAlarm(tenantId, scopeId, true, true, cadenceAt, true);
         if (row.established || byCadence) return { ...row, byAlarm: true, ...((await this.takeOverdueSeen()) ? { overdue: true as const } : {}) };
       }
       return mode === 'alarm' && byCadence ? { ...row, byCadence: true } : row;
@@ -14123,7 +14135,8 @@ function scopeClass(
      * is refused: `pendingPlatformRequests` returns only pending rows, so every settle targets
      * one that was pending when it was read. A settle that finds the row already terminal does
      * nothing, deliberately silently — throwing would make the drain's blanket catch retry a
-     * row that is correctly over.
+     * row that is correctly over. A connector delivery an erasure emptied stays pending, so its
+     * settle journals a note in place of any text (`SETTLE_LAST_ERROR_SQL`).
      */
     settlePlatformRequest(
       id: string,
@@ -14136,11 +14149,12 @@ function scopeClass(
       this.revision.transactionSync(() => {
         this.sql.exec(
           `UPDATE _substrat_platform_requests
-             SET status = ?, result = COALESCE(?, result), last_error = ?, last_failure = ?,
+             SET status = ?, ${SETTLE_RESULT_SQL}, ${SETTLE_LAST_ERROR_SQL}, last_failure = ?,
                  attempts = attempts + 1, settled_at = ?
            WHERE id = ? AND status = 'pending'`,
           status,
           result,
+          lastError,
           lastError,
           lastFailure,
           status === 'pending' ? null : now,
@@ -19602,20 +19616,7 @@ function scopeClass(
      * and the pure one cannot drift about what a redacted intent is.
      */
     private redactSubjectIntents(subjectId: string, at: string): number {
-      const q = platformRequestRedactionQuery(subjectId);
-      const candidates = this.sql
-        .exec(q.sql, ...q.params)
-        .toArray() as unknown as PlatformRequestRedactionCandidate[];
-      let redacted = 0;
-      for (const row of candidates) {
-        if (!intentPayloadCarriesSubject(row.payload, subjectId)) continue;
-        this.sql.exec(
-          PLATFORM_REQUEST_REDACTION_SQL,
-          ...platformRequestRedactionParams(row.id, subjectId, at),
-        );
-        redacted += 1;
-      }
-      return redacted;
+      return redactSubjectIntentsIn(doRedactionSql(this.sql), subjectId, at);
     }
 
     // -- event dispatch (port of dispatch) ------------------------------------

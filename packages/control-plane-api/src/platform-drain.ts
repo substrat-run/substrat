@@ -91,7 +91,7 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
 import { connectionEntityGrantsForScope, connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
-import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
+import { bindingsIntoFamily, installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
 import { staffOnlyConfigKeyOf } from './issuer-config.js';
@@ -1274,13 +1274,6 @@ export interface ProvisionSiblingDeps {
    * not per scope), so this usually resolves existing handles and no-ops the patch.
    */
   patchScriptBindings?: PatchScriptBindingsFn;
-  /**
-   * K-64: a child is born on its parent's script, running its parent's version (`placeBesideParent`),
-   * rather than on the script that serves the app's new installs. Set by `CHILD_SCOPES_FOLLOW=on`.
-   * Absent ⇒ a child is placed as a sibling is, which splits it from a parent on an earlier major or
-   * on an environment's script: host code there reads it as unknown.
-   */
-  childFollowsParent?: boolean;
 }
 
 export interface ProvisionSiblingInput {
@@ -1386,7 +1379,7 @@ async function provisionScopeBeside(
     throw e;
   }
   const born = await admin.getScopeRecord(actor, input.tenantId, input.scopeId);
-  const created = child && deps.childFollowsParent
+  const created = child
     ? await placeBesideParent(host, actor, born, parent)
     : await adoptServingForProvisioning(host, actor, born);
   const vertical = created ? await deps.resolveVerticalForScope(created) : undefined;
@@ -1618,9 +1611,11 @@ export function archiveScopeHandler(deps: ArchiveScopeDeps): PlatformRequestHand
     if (target.vertical !== ctx.vertical) {
       return { status: 'failed', error: `scope ${payload.scopeId} runs '${target.vertical ?? 'none'}', not '${ctx.vertical}'` };
     }
+    // Read before the guard judges, so a bind made after it is refused by the archive itself (#4401).
+    const judgedBindings = await bindingsIntoFamily({ admin, actor: deps.actor }, target);
     const bound = installBoundRefusal(await retireBlockersOf({ admin, actor: deps.actor }, target));
     if (bound) return { status: 'failed', error: bound };
-    await admin.archiveScope(deps.actor, ctx.tenantId, payload.scopeId);
+    await admin.archiveScope(deps.actor, ctx.tenantId, payload.scopeId, { judgedBindings });
     return { status: 'done', result: { archived: payload.scopeId, ...deliveryPathOf(ctx) } };
   };
 }

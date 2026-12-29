@@ -373,7 +373,7 @@ already answer their expected refusal as a value.
      only the code the catalog answers at that status, 403 as `forbidden`), so their refusals answer with it;
      413, 422, 501 and 502 stay `about:blank`, and so does the tenant send's 503 when a connection could not be
      asked, since nothing proves the platform refused. A coded `TenantMailRefusal` is attributed to the platform
-     on the email drain. `vertical-host`'s four relay readers and `adapter-email`'s relay transport expose the
+     on the email drain. `vertical-host`'s four relay readers expose the
      code as `problemCode` (never `code`, which `errorCodeOf` reads), `undefined` against an older control plane.
    - **`apps/builder` — built.** The node server (`server.ts`) and the worker plus the agent DO
      (`worker.ts`, `agent.ts`) refuse through `src/problem.ts`: `validation_failed`, `unauthenticated`,

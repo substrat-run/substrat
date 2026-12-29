@@ -141,9 +141,8 @@ export interface VerticalConnectorDeps {
   failureFacts?: boolean;
   /**
    * D-98 (#4846): the platform's own domains, given where a call carries the host its connection's
-   * customer typed in ({@link callThrough}). Absent, no call does, and such a connector reaches what its
-   * version declares: the router refuses a call naming a field it does not know, so this is given only
-   * unless the control plane's `CONNECTION_TYPED_HOSTS=off` holds it back (a router older than the field).
+   * customer typed in ({@link callThrough}). Absent or empty, no call does, and such a connector reaches
+   * what its version declares: an address is judged against these domains, and with none every one is refused.
    */
   typedHosts?: readonly string[];
   /**

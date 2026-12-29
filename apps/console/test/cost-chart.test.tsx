@@ -27,6 +27,16 @@ const name = (id: string) => `name-${id}`;
 const day1 = (m: ReturnType<typeof costChartModel>) => m.dayTotals[0];
 
 describe('costChartModel (#3316)', () => {
+  it("keeps the other environment's cost in the chart, so the tenant cut still adds up to the day", () => {
+    const moved = {
+      ...reading,
+      residual: { ...reading.residual, unknown: '0.1', test: '0.4', days: [{ day: '2026-12-01', costUsd: '0.5', unmapped: '0', platform: '0', unknown: '0.1', test: '0.4' }] },
+    } as unknown as StaffPlatformCosts;
+    const m = costChartModel(moved, 'tenant', 'cost', name);
+    expect(m.series.find((s) => s.label === 'Test environment')?.values[0]).toBe('0.4');
+    expect(m.series.find((s) => s.label === 'Unattributed')?.values[0]).toBe('0.1');
+  });
+
   it('cuts the same day four ways that add up: cost counts the residual and the script fee, billed neither', () => {
     // 3 + 1 attributed, 0.5 residual, 0.25 script fee.
     for (const b of ['tenant', 'class', 'app'] as const) expect(day1(costChartModel(reading, b, 'cost', name))).toBe('4.75');

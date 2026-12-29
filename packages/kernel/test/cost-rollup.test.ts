@@ -145,6 +145,40 @@ describe('the Cloudflare cost rollup', () => {
     expect(listCostRollupDayRows(sql)).toMatchObject([{ day: DAY, rows: 14, error: null, saturated: false }]);
   });
 
+  it("tells the other environment's scripts by name, and leaves a script that fits no rule unknown, with every total unchanged", () => {
+    const empty = { objects: new Map(), slugByScript: new Map(), versionByScript: new Map(), versionById: new Map(), ownerBySlug: new Map(), liveScripts: new Set<string>(), copyTenantByScript: new Map() };
+    const base: CloudflareUsageDay = {
+      day: DAY,
+      workers: [
+        { script: 'substrat-router', cpuTimeUs: 1 },
+        { script: 'substrat-router-test', cpuTimeUs: 2 },
+        { script: 'other-app', cpuTimeUs: 4 },
+        { script: 'both-app', cpuTimeUs: 8 },
+        { script: 'stray-app', cpuTimeUs: 16 },
+      ],
+      doInvocations: [],
+      doObjects: [],
+      namespaces: [],
+      scripts: [{ script: 'both-app' }],
+    };
+    const by = (rows: ReturnType<typeof attributeCostDay>) => Object.fromEntries(rows.filter((r) => r.dimension === 'worker_cpu_us').map((r) => [r.script, r.attribution]));
+    // Without the other namespace's list only the -test suffix rule applies.
+    expect(by(attributeCostDay(base, empty))).toEqual({
+      'substrat-router': 'platform',
+      'substrat-router-test': 'test',
+      'other-app': 'unknown',
+      'both-app': 'unknown',
+      'stray-app': 'unknown',
+    });
+    const listed = attributeCostDay({ ...base, otherEnvironmentScripts: [{ script: 'other-app' }, { script: 'both-app' }] }, empty);
+    // A name both namespaces list is not told apart; a name neither lists stays unknown; no tenant either way.
+    expect(by(listed)).toMatchObject({ 'other-app': 'test', 'both-app': 'unknown', 'stray-app': 'unknown' });
+    expect(listed.every((r) => r.tenantId === null)).toBe(true);
+    // The sum before is the sum after: only the attribution moved.
+    const sum = (rows: ReturnType<typeof attributeCostDay>) => rows.reduce((t, r) => t + Number(r.quantity), 0);
+    expect(sum(listed)).toBe(sum(attributeCostDay(base, empty)));
+  });
+
   it('charges a labelled container to its tenant, and an unlabelled one to the platform (#3316)', () => {
     const empty = { objects: new Map(), slugByScript: new Map(), versionByScript: new Map(), versionById: new Map(), ownerBySlug: new Map(), liveScripts: new Set<string>(), copyTenantByScript: new Map() };
     const box = { applicationId: 'app-1', cpuTimeSec: 2, allocatedMemory: 3 * 1024 ** 3, allocatedDisk: 4e9, txBytes: 0 };

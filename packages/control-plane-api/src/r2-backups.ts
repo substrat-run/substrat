@@ -731,15 +731,36 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
 }
 
 /**
- * Keys are `access-log/<firstId>-<lastId>.ndjson` — the batch's own id range, which is
- * also its time range (a ULID sorts chronologically). That makes the object self-
- * describing: "which file holds the row I am looking for" is answered by the key alone,
- * without a manifest, and re-shipping an identical batch overwrites in place rather than
- * accumulating duplicates. Shares the bucket with `scopes/` and `directory/` — three
- * prefixes that cannot collide, none of them built by a caller.
+ * Keys are `access-log/<firstId>-<lastId>-<digest>.ndjson`: the batch's own id range, which is
+ * also its time range (a ULID sorts chronologically), and 16 hex characters of the SHA-256 of
+ * the batch's ids in order. The range makes the object self-describing: "which file holds the
+ * row I am looking for" is answered by the key alone, without a manifest. The digest makes the
+ * name the batch's own: two shipments with the same first and last id but other rows between
+ * them are two objects, so neither is written over by the other, while re-shipping an identical
+ * batch overwrites in place rather than accumulating duplicates. Objects written before the
+ * digest (`access-log/<firstId>-<lastId>.ndjson`) are still read by the retention below. Shares
+ * the bucket with `scopes/` and `directory/`: three prefixes that cannot collide, none of them
+ * built by a caller.
  */
-function accessLogKey(firstId: string, lastId: string): string {
-  return `access-log/${firstId}-${lastId}.ndjson`;
+async function accessLogKey(entries: readonly { id: string }[]): Promise<string> {
+  const ids = new TextEncoder().encode(entries.map((e) => e.id).join('\n'));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', ids));
+  const digest = [...hash.slice(0, ACCESS_LOG_KEY_DIGEST_BYTES)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `access-log/${entries[0]!.id}-${entries[entries.length - 1]!.id}-${digest}.ndjson`;
+}
+
+/** How much of the batch's digest its key carries: 8 bytes, 16 hex characters. */
+const ACCESS_LOG_KEY_DIGEST_BYTES = 8;
+
+/**
+ * The newest row's id an access-log key names, in either form (`<firstId>-<lastId>` or
+ * `<firstId>-<lastId>-<digest>`), or null for a name of neither form.
+ */
+function accessLogKeyLastId(key: string): string | null {
+  const name = key.slice('access-log/'.length).replace(/\.ndjson$/, '');
+  if (name[26] !== '-') return null;
+  const digested = name.length === 54 + ACCESS_LOG_KEY_DIGEST_BYTES * 2 && name[53] === '-' && /^[0-9a-f]+$/.test(name.slice(54));
+  return name.length === 53 || digested ? name.slice(27, 53) : null;
 }
 
 /**
@@ -859,7 +880,7 @@ export function createR2AccessLogSink(bucket: unknown): AccessLogSink {
         // returning a ref to an object that was never written would be a lie.
         throw new Error('access-log sink: refusing to ship an empty batch');
       }
-      const key = accessLogKey(first.id, last.id);
+      const key = await accessLogKey(entries);
       const body = `${entries.map((e) => JSON.stringify(e)).join('\n')}\n`;
       await r2.put(key, body, {
         // `application/x-ndjson` so a browser or a fetch-based consumer streams it as
@@ -1048,9 +1069,8 @@ export async function pruneAccessLogBatches(
       newest = Number.isNaN(at) ? null : at;
     }
     if (newest === null) {
-      // `access-log/<firstId>-<lastId>.ndjson` — the lastId is chars 27…52 of the name.
-      const name = o.key.slice('access-log/'.length).replace(/\.ndjson$/, '');
-      const lastId = name.length === 53 && name[26] === '-' ? name.slice(27) : null;
+      // The lastId is chars 27…52 of the name, with or without the digest after it.
+      const lastId = accessLogKeyLastId(o.key);
       newest = lastId ? ulidTimeMs(lastId) : null;
     }
     if (newest === null || newest >= cutoff) continue;

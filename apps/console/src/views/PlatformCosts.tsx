@@ -161,6 +161,7 @@ export function PlatformCosts({
     { header: 'Unmapped', align: 'right', render: (r) => <span style={mono}>{usd(r.unmapped)}</span> },
     { header: 'Platform', align: 'right', render: (r) => <span style={mono}>{usd(r.platform)}</span> },
     { header: 'Unknown', align: 'right', render: (r) => <span style={mono}>{usd(r.unknown)}</span> },
+    { header: 'Test environment', align: 'right', render: (r) => <span style={mono}>{usd(r.test ?? '0')}</span> },
     { header: 'Total', align: 'right', render: (r) => <span style={{ ...mono, fontWeight: 600 }}>{usd(r.costUsd)}</span> },
   ];
 
@@ -289,8 +290,14 @@ export function PlatformCosts({
               Unattributed residual · {usd(reading.residual.costUsd)}{' '}
               <span style={{ fontWeight: 400, ...muted }}>
                 unmapped {usd(reading.residual.unmapped)} · platform {usd(reading.residual.platform)} · unknown {usd(reading.residual.unknown)}
+                {reading.residual.test === undefined ? '' : ` · test environment ${usd(reading.residual.test)}`}
               </span>
             </div>
+            {reading.residual.scripts !== undefined && reading.residual.scripts.length > 0 ? (
+              <div style={{ fontSize: 12, margin: '0 0 8px', ...muted }}>
+                By script: {reading.residual.scripts.slice(0, 10).map((s) => `${s.script} (${s.attribution}) ${usd(s.costUsd)}`).join(' · ')}
+              </div>
+            ) : null}
             <Table label="Unattributed residual per day" columns={residualColumns} rows={[...reading.residual.days].reverse()} paged emptyText="Everything read is attributed to a tenant." />
           </div>
           {scriptCount}

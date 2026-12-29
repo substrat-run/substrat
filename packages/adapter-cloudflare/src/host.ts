@@ -5,7 +5,7 @@ import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
-import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
+import { connectorRoutePayload, EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import {
   delegatedReadParams,
   operationSeriesCount,
@@ -310,7 +310,6 @@ import {
   type SubjectReadRequest,
   type ScopeId,
   connectorDispatchKind,
-  type ConnectorDispatchPayload,
   type PlatformRequestEntry,
   type PlatformRequestPage,
   type PlatformRequestFilter,
@@ -413,7 +412,7 @@ import {
 } from '@substrat-run/kernel';
 import type { AcceptSchemaLoss, LoadSchemaRecord } from '@substrat-run/kernel';
 import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
-import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
+import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, judgedBindingsOf, unjudgedAmong, type JudgedBinding, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
 import { rewindErasureRefusal } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow } from '@substrat-run/kernel';
@@ -498,6 +497,7 @@ import {
   scopeTypeRuns,
   type ScopeTypePlan,
   ulid,
+  ulidFloor,
   SCHEDULE_CLAIM_MS,
   withheldOpsFailure,
   type CarriedAway,
@@ -1249,6 +1249,7 @@ export interface ControlPlaneStub {
     scopeId: string,
     from: string[],
     action: string,
+    judged: JudgedBinding[] | null,
   ): Promise<
     | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[] }
     | { ok: false; code: ErrorCode | null; message: string }
@@ -4295,8 +4296,10 @@ export const SWITCH_HOLD_PENDING_MAX_MS = 5 * 60_000;
  * fence closes is an older OFF landing after a newer ON, and with every ON refused there is no
  * newer ON to land after, so an OFF goes through unfenced (#2045 follow-up). A kill switch that
  * cannot be pulled until every vertical is re-pushed is the outage the fence must never cause.
- * An unfenced OFF keeps its write-ahead owed mark, so the first re-assert after the vertical is
- * redeployed moves the scope again under the record's fence.
+ * An unfenced OFF keeps its write-ahead owed mark until a re-assert has moved it again and its call is
+ * `UNFENCED_OFF_SETTLED_MS` old. The scope then has a reconcile receipt for the version it runs. The
+ * vertical's next version makes the scope due again, and that reconcile re-asserts every recorded OFF
+ * under its record's fence, marked or not.
  *
  * This error fires when a deployment that attested the fence answers a move without it — a
  * rollback to an old build between the preflight and the move — or when an ON reaches a
@@ -4305,6 +4308,17 @@ export const SWITCH_HOLD_PENDING_MAX_MS = 5 * 60_000;
  * write-ahead owed mark stay, and the call is refused.
  */
 class UnattestedSwitch extends Error {}
+
+/**
+ * How old a switch call is before an OFF re-asserted on a deployment without the fence settles its mark.
+ * Such a scope cannot refuse an older call's ON that passed the preflight before a rollback and is still
+ * on its way. Until this has passed the mark keeps the scope due.
+ *
+ * It rests on the platform's call deadline of 60 seconds (`AUDITED_CALL_DEADLINE_MS`). A switch call sends at
+ * most three requests, the preflight, the move and one retry, so it stops sending within three minutes of its
+ * start. The rest is margin for a request already delivered when its caller gave up, which nothing bounds.
+ */
+export const UNFENCED_OFF_SETTLED_MS = 15 * 60_000;
 
 /** A fenced move answered without `fenced`: the deployment predates the fence. */
 const unfencedMessage = (scopeId: ScopeId): string =>
@@ -5123,7 +5137,7 @@ export class CloudflareScopeHost implements ScopeHost {
               event.id,
               deliveryId,
               connectorDispatchKind(executor.provider),
-              JSON.stringify({ executorId: id, event } satisfies ConnectorDispatchPayload),
+              connectorRoutePayload(id, event),
               CONNECTOR_DISPATCH_REQUESTED_BY,
               invocationId,
             );
@@ -10828,7 +10842,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // costs the next re-assert one idempotent move under this same record.
       //
       // An unfenced OFF that held something (a deployment built before the fence) confirmed nothing
-      // under its fence, so its mark stays for the first re-assert after the vertical is redeployed.
+      // under its fence, so its mark stays for a later re-assert to settle.
       const unfenced = outcome.held && outcome.fenced !== true;
       let recordError: string | null = null;
       let owedError: string | null = null;
@@ -11029,9 +11043,18 @@ export class CloudflareScopeHost implements ScopeHost {
       // #2045 (Codex r3): a subject's mark goes only once the scope has confirmed a move under the
       // record's fence — a fenced answer that was not superseded. A throw anywhere below leaves
       // every mark not yet confirmed for the next pass.
-      // An unfenced OFF (a deployment built before the fence) confirms nothing, so its mark stays.
-      const confirm = async (key: string, fence: string, outcome: SwitchOutcome): Promise<void> => {
-        if (owed.has(key) && !outcome.superseded && outcome.fenced === true) {
+      // An OFF a deployment without the fence says it holds settles the mark too, once its call is
+      // `UNFENCED_OFF_SETTLED_MS` old. Left owed, the scope never keeps a receipt and is reconciled for ever.
+      const settledBefore = ulidFloor(Date.now() - UNFENCED_OFF_SETTLED_MS);
+      const confirm = async (key: string, fence: string, outcome: SwitchOutcome, to: 'on' | 'off'): Promise<void> => {
+        const mark = owed.get(key);
+        if (mark === undefined) return;
+        if (outcome.superseded) {
+          // Nothing here can settle it: the scope holds a newer call than the record does.
+          console.warn(JSON.stringify({ event: 'switch-reassert.superseded', tenantId, scopeId, kind, subject: key, to }));
+          return;
+        }
+        if (outcome.fenced === true || (to === 'off' && outcome.held && mark < settledBefore)) {
           await this.cp.clearSwitchOwed(kind, tenantId, scopeId, key, fence);
         }
       };
@@ -11060,7 +11083,7 @@ export class CloudflareScopeHost implements ScopeHost {
         if (outcome.changed) {
           await this.recordAdmin(actor, action, target, null, { operationId: ulid(), ...staleCarryRevertRow(kind, key, outcome) });
         }
-        await confirm(key, fence, outcome);
+        await confirm(key, fence, outcome, 'on');
       }
       // Read AFTER the reverts: an OFF that landed meanwhile is switched off below.
       const { keys, tenantHeld, fences } = await this.recordedOff(kind, tenantId, scopeId, at);
@@ -11085,7 +11108,7 @@ export class CloudflareScopeHost implements ScopeHost {
           });
         }
         results.push(reassertEntry(kind, key, outcome));
-        await confirm(key, fence, outcome);
+        await confirm(key, fence, outcome, 'off');
       }
       // A subject marked owed converges to its record in either direction: OFF above, and here a
       // record of ON — sent whatever the scope reads now, because a scope that reads ON may still
@@ -11113,7 +11136,7 @@ export class CloudflareScopeHost implements ScopeHost {
             await this.recordAdmin(actor, action, target, null, { operationId: ulid(), ...reassertOnRow(kind, key, outcome.permissions) });
             results.push(reassertEntry(kind, key, outcome));
           }
-          await confirm(key, fence, outcome);
+          await confirm(key, fence, outcome, 'on');
         }
       }
       if (onWithheld.length) {
@@ -13774,7 +13797,7 @@ export class CloudflareScopeHost implements ScopeHost {
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
       unsuspendScope: async (actor, tenantId, scopeId, opts) =>
         transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy }),
-      archiveScope: async (actor, tenantId, scopeId) => {
+      archiveScope: async (actor, tenantId, scopeId, opts) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever.
         //
@@ -13788,10 +13811,18 @@ export class CloudflareScopeHost implements ScopeHost {
         // `archiveScopeFamilyOrRefusal` (an unknown scope, one not in `from`) are judged here read-only first.
         const archiving = await this.cp.getScopeRecord(tenantId, scopeId);
         if (archiving && archiving.tenant_id === tenantId && (from as string[]).includes(archiving.status)) {
-          const children = await this.cp.childScopeIds(tenantId, scopeId, from);
-          await Promise.all([scopeId, ...children].map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s as ScopeId })));
+          const family = [scopeId, ...await this.cp.childScopeIds(tenantId, scopeId, from)];
+          // #4401: a binding the guard did not read refuses the archive below, so nothing is ended for it.
+          const held = opts?.judgedBindings
+            ? await Promise.all(family.map(async (s) => judgedBindingsOf(s, await this.cp.contractBindingsTo(tenantId, s))))
+            : [];
+          if (!opts?.judgedBindings || unjudgedAmong(family, held.flat(), opts.judgedBindings).length === 0) {
+            await Promise.all(family.map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s as ScopeId })));
+          }
         }
-        const before = await this.cp.archiveScopeFamilyOrRefusal(tenantId, scopeId, from, 'archiveScope');
+        const before = await this.cp.archiveScopeFamilyOrRefusal(
+          tenantId, scopeId, from, 'archiveScope', opts?.judgedBindings ? [...opts.judgedBindings] : null,
+        );
         if (!before.ok) throw before.code ? substratError(before.code, before.message) : new Error(before.message);
         for (const child of before.children) {
           await this.recordAdmin(

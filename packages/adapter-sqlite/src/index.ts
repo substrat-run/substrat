@@ -720,10 +720,7 @@ import {
   readPendingPlatformRequestPage,
   type PlatformRequestRawRow,
   PLATFORM_REQUEST_COLUMNS,
-  PLATFORM_REQUEST_REDACTION_SQL,
-  platformRequestRedactionParams,
-  platformRequestRedactionQuery,
-  intentPayloadCarriesSubject,
+  redactSubjectIntentsIn,
   redactSubjectJobRuns,
   eraseSubjectFromModules,
   readSubjectPage,
@@ -811,6 +808,8 @@ import {
   boundToPeerDeclarations,
   collectOffers,
   contractBindingTargetsIn,
+  unjudgedBindingCallers,
+  unjudgedBindingRefusal,
   scopeContractBindingsIn,
   environmentScopesBoundFromIn,
   environmentScopesOfAppsIn,
@@ -1006,7 +1005,6 @@ import {
   pruneInputOf,
   type PeerGrantsRow,
   type SystemGrantsEntry,
-  type PlatformRequestRedactionCandidate,
   denialListQuery,
   refusalListQuery,
   mapRefusalRow,
@@ -16683,7 +16681,7 @@ export class SqliteScopeHost implements ScopeHost {
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
       unsuspendScope: async (actor, tenantId, scopeId, opts) =>
         transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy }),
-      archiveScope: async (actor, tenantId, scopeId) => {
+      archiveScope: async (actor, tenantId, scopeId, opts) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
         // terminal state that frees the name).
@@ -16695,14 +16693,23 @@ export class SqliteScopeHost implements ScopeHost {
         const archiving = this.directory.prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?').get(scopeId) as { tenant_id: string; status: string } | undefined;
         if (archiving && archiving.tenant_id === tenantId && (archivable as string[]).includes(archiving.status)) {
           const family = [scopeId, ...this.childScopesOf(tenantId, scopeId, archivable)];
-          await Promise.all(family.map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s })));
+          // #4401: a binding the guard did not read refuses the archive below, so nothing is ended for it.
+          if (!opts?.judgedBindings || unjudgedBindingCallers(switchSqlOf(this.directory), tenantId, family, opts.judgedBindings).length === 0) {
+            await Promise.all(family.map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s })));
+          }
         }
         //
         // #2995: lifecycle follows the link. The scope's children are archived with it, in the same
         // directory transaction, each with its own audit row naming the parent; a refused parent
         // archives none of them. A child already archived stays as it is.
         this.directory.transaction(() => {
-          for (const child of this.childScopesOf(tenantId, scopeId, ['provisioning', 'active', 'suspended'])) {
+          const children = this.childScopesOf(tenantId, scopeId, archivable);
+          // #4401: in this transaction, so no bind lands between the judgement and the write.
+          const unjudged = opts?.judgedBindings
+            ? unjudgedBindingCallers(switchSqlOf(this.directory), tenantId, [scopeId, ...children], opts.judgedBindings)
+            : [];
+          if (unjudged.length > 0) throw substratError('conflict', unjudgedBindingRefusal(unjudged));
+          for (const child of children) {
             transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId });
           }
           transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived');
@@ -18567,8 +18574,8 @@ export class SqliteScopeHost implements ScopeHost {
         // must not become a runaway directory row (the #559 rule).
         const error = entry.error == null ? null : entry.error.slice(0, 2000);
         this.directory.transaction(() => {
-          // The repeat rule both hosts hold an entry to (`SWEEP_REPEAT`): one that says what its unit's
-          // newest row says, inside its rule's window, writes nothing.
+          // The repeat rule both hosts hold an entry to (`SWEEP_REPEAT`): one that says what the newest of its
+          // unit's rows its rule compares with says, inside its rule's window, writes nothing.
           const repeat = {
             kind: entry.kind,
             outcome: entry.outcome,
@@ -18580,7 +18587,7 @@ export class SqliteScopeHost implements ScopeHost {
           };
           if (SWEEP_REPEAT.ruleOf(repeat)) {
             const newest = this.directory
-              .prepare('SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ? ORDER BY id DESC LIMIT 1')
+              .prepare(`SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ?${SWEEP_REPEAT.newestWhere(repeat)} ORDER BY id DESC LIMIT 1`)
               .get(entry.kind, entry.unit) as { outcome: string; error: string | null; version: string | null; at: string } | undefined;
             if (SWEEP_REPEAT.held(repeat, newest)) return;
           }
@@ -21010,16 +21017,7 @@ export class SqliteScopeHost implements ScopeHost {
    * stopped matching.
    */
   private redactSubjectIntents(db: Database.Database, subjectId: string, at: string): number {
-    const q = platformRequestRedactionQuery(subjectId);
-    const candidates = db.prepare(q.sql).all(...q.params) as PlatformRequestRedactionCandidate[];
-    const write = db.prepare(PLATFORM_REQUEST_REDACTION_SQL);
-    let redacted = 0;
-    for (const row of candidates) {
-      if (!intentPayloadCarriesSubject(row.payload, subjectId)) continue;
-      write.run(...platformRequestRedactionParams(row.id, subjectId, at));
-      redacted += 1;
-    }
-    return redacted;
+    return redactSubjectIntentsIn(redactionSqlOf(db), subjectId, at);
   }
 
   private scopeDbFor(tenantId: TenantId, scopeId: ScopeId): Database.Database {

@@ -101,6 +101,14 @@ describe('scrive over the call contract', () => {
     expect(await call('inst-2', sentFrom)).toEqual({ status: 200, body: { ok: false, refused: true, error: expect.stringMatching(/no scrive dispatch recorded for instance inst-2/), uses: [], origin: 'unknown' } });
   });
 
+  it('carries the withdrawn instance\'s rows for a delivery that arrives without its payload', () => {
+    const entity = { entityType: 'protocol', entityId: 'inst-9' };
+    const state = { keys: ['scrive:dispatch:inst-9', 'scrive:withdrawn:inst-9'], lease: 'scrive:dispatch:inst-9' };
+    expect(scriveCallState({ role: 'dispatch', event: { entity, payload: null } })).toEqual(state);
+    expect(scriveCallState({ role: 'dispatch', event: { entity, payload: { instanceId: 'inst-9' } } })).toEqual(state);
+    expect(scriveCallState({ role: 'dispatch', event: { entity: { entityType: 'employee', entityId: 'e' }, payload: null } })).toEqual({});
+  });
+
   // #3377, D-73's state half: handed no live ledger, a call's ledger is its own `state`, and every write is
   // answered for the platform to apply. The rows each call carries are the ones `scriveCallState` names.
   it('serves a dispatch, an activity read and a withdrawal from the ledger each call carries, answering every write', async () => {

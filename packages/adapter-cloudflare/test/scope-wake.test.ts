@@ -375,20 +375,44 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(failure?.[1]).toHaveProperty('due');
   });
 
-  it.each(['intents', 'events'] as const)('K-69: a %s look stored in the past with no alarm behind it is run by the next call: it arms the alarm and the scope asks', async (phase) => {
+  it.each([
+    ['intents', 'gone'],
+    ['events', 'gone'],
+    ['intents', 'standing 40 s past'],
+  ] as const)('K-69: a %s look stored in the past with no alarm behind it that will fire (%s) is run by the next call: it arms the alarm and the scope asks', async (phase, alarm) => {
     const s = scopeId.parse(ulid());
     await provision(s);
     const stub = await host.getScope(owner, t, s);
-    // What a failed wake left: the look due an hour ago, and the alarm that was to run it gone.
+    // What a failed wake left: the look due an hour ago, and the alarm that was to run it gone, or left standing past
+    // where the runtime will not fire it (read as such until the object sets one).
     const stuck = { tenantId: t, scopeId: s, due: { [phase]: Date.now() - 3_600_000 }, retries: {} } satisfies ScopeWakeState;
+    let undo = () => {};
     await runInDurableObject(stubOf(s), async (_i, state) => {
       await state.storage.put(SCOPE_WAKE_KEY, stuck);
       await state.storage.deleteAlarm();
+      if (alarm === 'gone') return;
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const realGet = storage['getAlarm']!.bind(state.storage);
+      const realSet = storage['setAlarm']!.bind(state.storage);
+      let set = false;
+      storage['getAlarm'] = (...a: unknown[]) => (set ? realGet(...a) : Promise.resolve(Date.now() - 40_000));
+      storage['setAlarm'] = (...a: unknown[]) => {
+        set = true;
+        return realSet(...a);
+      };
+      undo = () => {
+        delete storage['getAlarm'];
+        delete storage['setAlarm'];
+      };
     });
-    if (phase === 'intents') await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
-    else await stub.invoke('test/emit-event', { subject: ulid() });
-    // The next call arms the alarm for the look that is due, and the alarm asks: no look is stored, nothing waits for the pass.
-    await vi.waitFor(() => expect(kicksOf(s)).toHaveLength(1), { timeout: 5_000 });
+    try {
+      if (phase === 'intents') await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
+      else await stub.invoke('test/emit-event', { subject: ulid() });
+      // The next call arms the alarm for the look that is due, and the alarm asks: no look is stored, nothing waits for the pass.
+      await vi.waitFor(() => expect(kicksOf(s)).toHaveLength(1), { timeout: 5_000 });
+    } finally {
+      undo();
+    }
   });
 
   it('K-69: a commit while the alarm\'s own kick is out stores no second look for what the kick asked', async () => {
