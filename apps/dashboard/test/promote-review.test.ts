@@ -945,6 +945,13 @@ describe('installs a refused promote left behind', () => {
       `Install s2 was not moved onto the new version: ${busy.reason}. The installs that could move did.`);
     expect(notMovedSentence(busy)).not.toMatch(/emptied|staff/);
   });
+
+  it('one a later promote reached first is said with its reason alone, never as an emptied copy', () => {
+    const overtaken = { scopeId: 's7', reason: 'the app was promoted again', overtaken: true };
+    expect(notMovedIn({ installsNotMoved: [overtaken] })).toEqual([overtaken]);
+    expect(notMovedSentence(overtaken)).toBe('Install s7 was not moved onto this version: the app was promoted again.');
+    expect(promotedToast('acme/helpdesk', 'prod', [overtaken], [overtaken]).detail).not.toContain('has not run on it');
+  });
 });
 
 describe('a promote refused while installs live in facets (Track B)', () => {

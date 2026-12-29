@@ -286,6 +286,30 @@ describe('a move whose source changes after its copy was read', () => {
     expect(forks.map((f) => storeOf(from, f.id).ids)).toEqual([['first']]);
   });
 
+  // "Promote this version again" would take the app back to it.
+  it('a promote whose install stayed busy while a later version came to be served does not ask to be run again', async () => {
+    const { slug, v1, v2 } = await pushed();
+    const sid = await scopeOn(slug, v1);
+    const from = await refOf(slug, v1);
+    hooks.scope = sid;
+    hooks.afterLoad = () => write(from, sid, ulid());
+    const served = host.admin.verticalServing.bind(host.admin);
+    let loads = 0;
+    hooks.each = () => void loads++;
+    // The later promote is served by the time the third copy is refused, and has not reached this install.
+    const later = vi.spyOn(host.admin, 'verticalServing').mockImplementation(async (...args) => {
+      const now = await served(...args);
+      return now && loads === 3 ? { ...now, versionId: v1 } : now;
+    });
+    const res = await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: v2 }).finally(() => later.mockRestore());
+    delete hooks.each;
+    const text = await res.text();
+    expect(res.status, text).toBe(200);
+    expect((JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved).toEqual([
+      { scopeId: sid, reason: expect.stringContaining('do not promote this version to retry'), overtaken: true },
+    ]);
+  });
+
   describe('how long a move waits before it copies again', () => {
     /** An app with `n` installs written to after every copy, promoted; answers the waits, in order. */
     const waitsOf = async (n: number, more: Partial<typeof options>): Promise<number[]> => {

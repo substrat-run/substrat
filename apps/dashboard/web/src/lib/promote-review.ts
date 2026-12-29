@@ -528,7 +528,7 @@ export function promotedToast(
   const served = [`${slug} now serves ${channel} from this version.`, ...(left ? [left] : [])].join(' ');
   if (skipped.length === 0 && notMoved.length === 0) return { status: 'success', title: `Promoted to ${channel}`, detail: served };
   const count = (n: number): string => (n === 1 ? '1 install' : `${n} installs`);
-  const unmoved = new Set(notMoved.map((s) => s.scopeId));
+  const unmoved = new Set(notMoved.filter((s) => !s.overtaken).map((s) => s.scopeId));
   const lines = [
     ...skipped.map((s) =>
       `Install ${s.scopeId} was not copied before the release: ${s.reason}. ` +

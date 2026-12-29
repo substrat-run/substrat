@@ -479,7 +479,7 @@ import { readConnectionShares, shareConnectionScope, unshareConnectionScope } fr
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
-import { ControlPlaneError, NO_SCOPE_BINDINGS_REASON } from '@substrat-run/control-plane-client';
+import { ControlPlaneError, NO_SCOPE_BINDINGS_REASON, type InstallNotMoved } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { PLAN_CHANGED, judgePlan, planIsWhole, retirePlanBody, retirePlanOf, type RetirePlan } from './retire-plan.js';
@@ -2935,6 +2935,21 @@ class CarriedAwaySource extends ControlPlaneError {
     super(412, message);
   }
 }
+
+/**
+ * A move's own refusal where a promote or a bind landed while the data was copied: 412, nothing was
+ * routed or bound. A class of its own for the same reason: the promote it overtook names the install.
+ */
+class AdoptionOvertaken extends ControlPlaneError {
+  constructor(message: string) {
+    super(412, message);
+  }
+}
+
+/** Why a promote left an install it was overtaken on. Never "promote again": that would take the app back. */
+const OVERTAKEN_REASON =
+  'the app was promoted again, or the install itself was changed, while this promote was moving it, so it was left to that change. ' +
+  'If the app was promoted again, do not promote this version to retry: that would take the app back to it';
 
 /**
  * The `to` a class move writes into its mark: adapter-cloudflare's `classMoveTarget`, which never
@@ -8482,7 +8497,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }).catch((e: unknown) => {
       // The host words a lost race for a rebind's review; nobody read one here.
       if (rebindReviewRefusalOf(e) !== 'stale') throw e;
-      throw new ControlPlaneError(412,
+      throw new AdoptionOvertaken(
         `scope ${scopeId}, or the version '${scope.vertical}' serves, changed while it was being moved onto the serving script. ` +
           'It is still served as it was, and nothing was moved. Try again');
     });
@@ -9034,7 +9049,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // the promoted one, which the promote gate judged only from the channel's previous version:
     // an install lagging behind that is judged again, and passes on the promote's ack or not at all.
     acknowledge?: BindAcknowledgement,
-  ): Promise<{ refused: ExportBreak[]; refusal?: string; notMoved?: { scopeId: string; reason: string; intact?: boolean }[] }> => {
+  ): Promise<{ refused: ExportBreak[]; refusal?: string; notMoved?: InstallNotMoved[] }> => {
     const actor = c.get('actor');
     const none = { refused: [] };
     const serving = await c.var.admin.verticalServing(actor, slug);
@@ -9053,7 +9068,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // An install whose script answers from a copy marked as carried away holds none of its data
     // there, so it cannot be moved. It is named, with why, and the rest still move: the version is
     // already served, and a promote that answered 502 now would hide that and stop the others.
-    const notMoved: { scopeId: string; reason: string; intact?: boolean }[] = [];
+    // One a later promote or a bind reached first is named too (`overtaken`), and left to it.
+    const notMoved: InstallNotMoved[] = [];
     const waits: MoveWaits = { leftMs: moveWaitsCapMs };
     for (const s of owned) {
       try {
@@ -9075,22 +9091,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           await c.var.admin.bindScopeVersion(actor, s.tenantId, s.id, versionId, {
             acknowledge,
             expectedVersionId: s.verticalVersionId,
+            // Only while this promote is the one served: a later one's installs are never bound back to this version.
+            expectedServing: { vertical: slug, ref: serving.ref, versionId },
           });
         }
       } catch (e) {
+        const overtaken: InstallNotMoved = { scopeId: s.id, reason: OVERTAKEN_REASON, overtaken: true };
+        let left: InstallNotMoved | null = null;
+        if (e instanceof CarriedAwaySource) {
+          left = { scopeId: s.id, reason: `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went` };
+        } else if (e instanceof AdoptionOvertaken || rebindReviewRefusalOf(e) === 'stale') left = overtaken;
+        else if (e instanceof InstallLeft || e instanceof CopyNeverStill) {
+          // Its reason says to promote this version again, which is right only while this one is served.
+          const now = await c.var.admin.verticalServing(actor, slug);
+          left = now?.ref !== serving.ref || now.versionId !== versionId ? overtaken : {
+            scopeId: s.id, intact: true,
+            reason: e instanceof InstallLeft ? e.why : `it was written to while it was being copied, so it is served as it was: ${e.why}`,
+          };
+        }
         if (e instanceof ExportBreakRefused) refused.push(...e.breaks);
-        else if (e instanceof CarriedAwaySource || e instanceof InstallLeft || e instanceof CopyNeverStill) {
+        else if (left) {
           // Only the move's own refusals (the adoption reaches `moveOntoServing` alone): any other failure still ends the promote.
-          notMoved.push({
-            scopeId: s.id,
-            reason: e instanceof InstallLeft
-              ? e.why
-              : e instanceof CopyNeverStill
-              ? `it was written to while it was being copied, so it is served as it was: ${e.why}`
-              : `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went`,
-            // The one kind with nothing to repair: a client adds what an emptied copy needs to the other.
-            ...(e instanceof CarriedAwaySource ? {} : { intact: true }),
-          });
+          notMoved.push(left);
           recordFailure({
             actor: c.get('actor'),
             operation: 'promote.serve',
@@ -9099,8 +9121,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             scopeId: s.id,
             vertical: slug,
             version: versionId,
-            status: e.status,
-            message: e.message,
+            status: e instanceof ControlPlaneError ? e.status : 412,
+            message: messageOfThrow(e),
           }, e);
         } else if (isBindExportBreakRefusal(e) || (e instanceof ControlPlaneError && e.message.startsWith(BIND_EXPORT_BREAK_REFUSAL))) {
           refusal ??= e.message; // the host's own refusal (the answer moved under us): counts only
@@ -21216,7 +21238,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
     };
     let backfill: { minted: MintedStore[]; error?: string } = { minted: [] };
-    let adopted: { refused: ExportBreak[]; refusal?: string; notMoved?: { scopeId: string; reason: string; intact?: boolean }[] } = { refused: [] };
+    let adopted: { refused: ExportBreak[]; refusal?: string; notMoved?: InstallNotMoved[] } = { refused: [] };
     let people: PeopleAfterPromote = { dryRun: true, settled: [] };
     let machineClients: MachineClientsAfterPromote = { settled: [], failed: [] };
     if (channel === 'prod') {

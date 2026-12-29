@@ -29734,6 +29734,9 @@
                           "reason": {
                             "type": "string"
                           },
+                          "overtaken": {
+                            "type": "boolean"
+                          },
                           "intact": {
                             "type": "boolean"
                           }
