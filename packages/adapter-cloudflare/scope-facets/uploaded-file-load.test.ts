@@ -11,9 +11,7 @@ import { importWireSigningKey, recordWireVerifiedCaller, signWireEnvelope } from
 import { ulid } from '@substrat-run/kernel';
 import { mountPlatformSurface } from '@substrat-run/vertical-host';
 import { CloudflareScopeHost } from '../src/host.js';
-import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../../control-plane-api/src/index.js';
-import { VerticalClient } from '../../control-plane-api/src/vertical-client.js';
-import { createR2BackupStore } from '../../control-plane-api/src/r2-backups.js';
+import { createControlPlaneApi, createR2BackupStore, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient } from '@substrat-run/control-plane-api';
 import { fakeBucket } from '../../control-plane-api/test/fake-r2-bucket.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
