@@ -230,7 +230,7 @@ export class SubAssistant extends SubstratElement {
   #subscribedTo: AssistantModel | undefined;
   #unsubscribe: (() => void) | undefined;
   #following = true;
-  /** Where the follow last left the transcript. Content growing never moves it up; a reader does. */
+  /** Where the follow, or a reader near the end, last left the transcript. Content growing never moves it up; a reader does. */
   #pinnedAt = 0;
   #observer: ResizeObserver | undefined;
   #silence: ReturnType<typeof setTimeout> | undefined;
@@ -384,6 +384,7 @@ export class SubAssistant extends SubstratElement {
     const transcript = this.#transcript;
     if (!transcript) return;
     this.#following = this.#distanceFromEnd(transcript) <= FOLLOW_WITHIN_PX;
+    if (this.#following) this.#pinnedAt = transcript.scrollTop;
     this.showJump = !this.#following;
   }
 
