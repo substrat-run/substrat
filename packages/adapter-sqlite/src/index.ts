@@ -287,6 +287,7 @@ import {
   type DumpObjectsPlan,
   delegatedReadRecord,
   ownerTransferAudit,
+  issuerRewindAudit,
   memberChangeAudit,
   fleetRegionPauseAudit,
   peerBindingAudit,
@@ -18226,6 +18227,11 @@ export class SqliteScopeHost implements ScopeHost {
       recordMemberChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = memberChangeAudit.parse(entry);
         this.recordAdmin(actor, 'manageScopeMember', { tenantId, scopeId }, null, after);
+      },
+      /** One phase of an issuer's rewind, or of its end, written around the issuer's own. */
+      recordIssuerRewind: async (actor, entry) => {
+        const { tenantId, scopeId, ...after } = issuerRewindAudit.parse(entry);
+        this.recordAdmin(actor, after.change === 'rewind' ? 'rewindIssuer' : 'endIssuerRewind', { tenantId, scopeId }, null, after);
       },
       recordConnectionBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = connectionBindingAudit.parse(entry);

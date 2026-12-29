@@ -29773,6 +29773,16 @@
                       "roleStateUnjudged": {
                         "type": "boolean"
                       },
+                      "openRewinds": {
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        }
+                      },
                       "entitlementChange": {
                         "type": "boolean"
                       },

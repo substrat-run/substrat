@@ -171,6 +171,15 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect((await serve(v2.id)).status).toBe(409);
     expect(puts.length).toBe(pushed);
     await host.admin.releaseEnvironmentServe(staff, input, held);
+    // Nor while its preview is back at an earlier point and staff have not ended that (K-87).
+    const at = { id: 'p1', takenAt: new Date().toISOString() };
+    const back = { change: 'rewind' as const, tenantId: t, scopeId: stage, operationId: ulid(), point: at, undo: at, note: '' };
+    await host.admin.recordIssuerRewind(staff, { ...back, phase: 'intent' });
+    const closed = await serve(v2.id);
+    expect(closed.status).toBe(409);
+    expect(await closed.text()).toContain('nothing was moved');
+    expect(puts.length).toBe(pushed);
+    await host.admin.recordIssuerRewind(staff, { ...back, phase: 'refused', error: 'it did not go back' });
 
     // The first serve: a fresh script with its full class set, and the data moved onto it once.
     const first = await serve(v2.id);
