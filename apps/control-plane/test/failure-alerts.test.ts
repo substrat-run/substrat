@@ -197,20 +197,22 @@ describe('sendFailureDigest', () => {
           origin: 'platform',
           code: 'unavailable',
         }),
+        failure('2026-09-18T09:58:10.000Z', 'Ada Example said no', { operation: 'webhook.connector:acme.hub', stage: 'webhook' }),
+        failure('2026-09-18T09:58:20.000Z', 'Ada Example said no', { operation: 'webhook.connector:Ada Example', stage: 'webhook' }),
         // Fixed ids, so no random one can spell what the mail must not hold.
-      ].map((f, i) => ({ ...f, id: `01K5000000000000000000000${i}` })),
+      ].map((f, i) => ({ ...f, id: `01K500000000000000000000${String(i).padStart(2, '0')}` })),
     });
     const transport = new MockEmailTransport();
     const out = await runPhase(stub, transport, { recipients: 'ops@example.com, oncall@example.com', consoleUrl: 'https://console.example.com/' });
 
-    expect(out).toMatchObject({ status: 'sent', since: previousPass, failures: 8, reportErrors: 0 });
+    expect(out).toMatchObject({ status: 'sent', since: previousPass, failures: 10, reportErrors: 0 });
     expect(stub.calls.opsFilters).toEqual([{ since: previousPass, order: 'asc' }]);
 
     expect(transport.sent).toHaveLength(1);
     const mail = transport.last!;
     expect(mail.to.map((a) => a.email)).toEqual(['ops@example.com', 'oncall@example.com']);
     expect(mail.from).toEqual(FROM);
-    expect(mail.subject).toBe(`[substrat] 8 failures since ${previousPass}`);
+    expect(mail.subject).toBe(`[substrat] 10 failures since ${previousPass}`);
     // A row links to its reference. One without, or whose reference is no id, links to its own id.
     const failures = 'https://console.example.com/failures';
     const rows = [
@@ -224,6 +226,9 @@ describe('sendFailureDigest', () => {
       ['2026-09-18T09:56:00.000Z intent.connector/terminal vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000006`],
       ['2026-09-18T09:57:00.000Z intent.send-email/terminal vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000007`],
       ['2026-09-18T09:58:00.000Z GET /scopes/:scopeId vertical=todo [unavailable platform]', `${failures}/row/01K50000000000000000000008`],
+      // A delivery that failed names its connection's provider too, and only what reads as one.
+      ['2026-09-18T09:58:10.000Z webhook.connector:acme.hub/webhook vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000009`],
+      ['2026-09-18T09:58:20.000Z webhook.connector/webhook vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000010`],
     ];
     for (const [said, href] of rows) {
       expect(mail.text).toContain(`  - ${said} ${href}\n`);

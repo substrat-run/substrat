@@ -3,7 +3,7 @@ id: K-87
 date: 2026-12-29
 layer: kernel
 title: "An auth server is taken back to an earlier point by staff, and stays closed until what came back has ended"
-status: proposed
+status: accepted
 aliases: []
 amends: ["K-33", "K-71"]
 tracking: []
@@ -11,7 +11,7 @@ tracking: []
 
 # K-87 — An auth server is taken back to an earlier point by staff, and stays closed until what came back has ended
 
-> **Proposed on 2026-12-29. Awaiting the owner.** It amends two records.
+> **Proposed and ratified on 2026-12-29.** It amends two records.
 > [K-33](./K-033-verticals-serve-in-place-from-one-stable-script-per-version-.md) gave every scope a rewind, which
 > its tenant may ask for. An auth server gets a way of its own, and only the platform's staff may use it.
 > [K-71](./K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) made the partition

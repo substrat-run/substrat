@@ -1,0 +1,22 @@
+// The iCal connector as its own script (docs/rfc/connector-scripts.md, D-73). Uploaded into the vertical
+// dispatch namespace, never as a standalone worker, and deployed nowhere yet: the control plane's
+// `REMOTE_CONNECTORS` names no environment's iCal probes.
+//
+// It declares NO bindings — no storage, no secret, no vars, no service — and must keep declaring none: the
+// address and the configuration arrive in each call, and nothing outlives one.
+//
+// The signed door (docs/rfc/connector-scripts.md §3.5, src/wire-door.ts) reads two PUBLIC values from
+// `vars` per environment, committed by a reviewed PR as the other connector scripts' are; without them
+// the script is `legacy-only`. The block names the script itself, or wrangler deploys an environment as
+// `<name>-<env>` and the router would not find it:
+//
+//   "env": { "<name>": {
+//     "name": "substrat-connector-ics",
+//     "vars": { "SUBSTRAT_WIRE_ROUTER_KEYS": "<in use>,<standby>", "SUBSTRAT_WIRE_STATE": "dual" } } }
+{
+	"name": "substrat-connector-ics",
+	"main": "src/script.ts",
+	"compatibility_date": "2025-01-01",
+	"workers_dev": false,
+	"observability": { "enabled": true, "logs": { "invocation_logs": false } }
+}

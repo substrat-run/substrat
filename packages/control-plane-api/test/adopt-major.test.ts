@@ -1,5 +1,5 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -282,6 +282,27 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
     const again = await post(installer, s, 'adopt-major', { major: 2 }, asInstaller);
     expect(await again.json()).toMatchObject({ alreadyOnMajor: true, servingRef: m2 });
     expect((await forksOf(s)).length).toBe(1);
+  });
+
+  it('keeps the rollback point when the route has changed and what follows it fails', async () => {
+    const apart = 'shelf-r';
+    const from = stableDeploymentRefFor(apart);
+    const to = majorServingRefFor(apart, 2);
+    await host.admin.registerVertical(staff, { slug: apart, name: 'Shelf R', source: 'cli', ownerTenant: other, listed: true });
+    const one = await publish(apart, '1.0.0', [MIGRATION_1]);
+    const two = await publish(apart, '2.0.0', [MIGRATION_1, MIGRATION_2]);
+    await host.admin.setVerticalServing(staff, apart, { ref: from, versionId: one, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+    const s = await install(apart, from, one, rows('r'));
+    await releaseMajor(apart, to, two, 1);
+    const reassert = vi.spyOn(host.admin, 'reassertSystemSwitches').mockRejectedValue(new ControlPlaneError(503, 'the deployment did not answer'));
+    try {
+      expect((await post(installer, s, 'adopt-major', { major: 2 })).status).toBe(503);
+    } finally {
+      reassert.mockRestore();
+    }
+    expect(await scope(s)).toMatchObject({ servingRef: to });
+    const [kept] = await forksOf(s);
+    expect(storeOf(from).get(kept!.id)).toEqual(rows('r'));
   });
 
   it('refuses a move whose newer major does not continue from the migrations the scope applied', async () => {

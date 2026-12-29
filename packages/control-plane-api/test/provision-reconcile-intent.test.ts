@@ -107,7 +107,7 @@ describe('the provision-reconcile intent handler (K-69)', () => {
   it('reconciles an install that slept through several promotes against the version it runs, and writes that receipt', async () => {
     const { calls, handler } = world();
     await expect(handler()(ctx, ask())).resolves.toEqual({ status: 'done', result: { outcome: 'reconciled', versionId: 'v4' } });
-    expect(calls).toEqual(['read', 'reconcile v4', 'mark v4 {"retirementsFinished":true}']);
+    expect(calls).toEqual(['read', 'reconcile v4', 'mark v4 {"retirementsFinished":true,"routedBy":{"ref":"acme-live"}}']);
   });
 
   it('runs nothing for an install already reconciled, a copy, a 501 (no receipt), or with the switch off', async () => {
@@ -203,7 +203,7 @@ describe('the provision-reconcile intent handler (K-69)', () => {
     }
     const last = await drainOnce(handler(), { ...intent, attempts: 2 });
     expect(last.report).toMatchObject({ done: 1 });
-    expect(calls).toEqual(['read', 'reconcile v4', 'read', 'reconcile v4', 'read', 'reconcile v4', 'mark v4 {"retirementsFinished":true}']);
+    expect(calls).toEqual(['read', 'reconcile v4', 'read', 'reconcile v4', 'read', 'reconcile v4', 'mark v4 {"retirementsFinished":true,"routedBy":{"ref":"acme-live"}}']);
   });
 
   it("carries the app's own words as one capped line, labelled as theirs, into the journal, the row and the log", async () => {
@@ -265,13 +265,19 @@ describe('an install reconciled from its tenant alarm (K-69, RECONCILE_OWNER)', 
     const refused = world({}, async () => {
       throw roleOutsideType('v4');
     });
-    await expect(runOwnedReconcile(refused.deps, T, S)).resolves.toBe('done');
+    const said: string[] = [];
+    const cannotReconcile = async (versionId: string) => void said.push(versionId);
+    await expect(runOwnedReconcile({ ...refused.deps, cannotReconcile }, T, S)).resolves.toBe('done');
     expect(refused.calls).toEqual(['read', 'reconcile v4']);
+    await expect(runOwnedReconcile({ ...world({}, async () => 'unsupported').deps, cannotReconcile }, T, S)).resolves.toBe('done');
+    // A version with no reconcile is not one: nothing failed.
+    expect(said).toEqual(['v4']);
     // A transient refusal still throws, so the alarm backs off and tries again.
     const transient = world({}, async () => {
       throw new ControlPlaneError(503, 'the deployment answered 503');
     });
-    await expect(runOwnedReconcile(transient.deps, T, S)).rejects.toThrow('503');
+    await expect(runOwnedReconcile({ ...transient.deps, cannotReconcile }, T, S)).rejects.toThrow('503');
+    expect(said).toHaveLength(1);
   });
 
   it('a contract binding the install has not delivered makes it due, and once delivered it is settled', async () => {

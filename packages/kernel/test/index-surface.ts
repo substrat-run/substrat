@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_INDEXES_SQL',
   'ADMIN_LOG_INDEX_DDL',
   'ADMIN_LOG_LAKE_KEEP',
+  // The bound of a host's `afterScopeReturns`, and with it the function that runs one; both adapters call it.
+  'AFTER_SCOPE_RETURNS_MS',
   // K-70: the records an admin row is the source of, caught up in the unit that writes it; both adapters run them.
   // D-88: a paused scope is read-only and runs no background work; both read the delivered pause.
   'ALLOWANCE_PAUSE_REASON',
@@ -118,11 +120,15 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how many scopes one comparison read covers.
   // #2732: the live-connection key, owner included, as both adapters build it.
   'CONNECTIONS_LIVE_INDEX',
+  // The connection grants taken back on one scope, read over either adapter's directory.
+  'CONNECTION_GRANTS_TAKEN_BACK_SQL',
   // #5412: the health line's write-on-change rule, one for both hosts (the SQL and the window).
   'CONNECTION_USE_WINDOW',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
   // #4141: the text of the row a connection gets when no scope it lands in is active.
   'CONNECTOR_SWEEP_SCOPES_INACTIVE',
+  // One read of each connection's run of failed sweeps, for both adapters: the statement, its row, its bound.
+  'CONNECTOR_SWEEP_STREAK_MAX',
   'CONNECT_LINKS_DDL',
   'CONTAINER_OBJECT_CLASS',
   // D-85 (#3752): the container pass's door, its local runner and the box's registry, which both adapters reach.
@@ -382,6 +388,7 @@ export const INDEX_VALUE_EXPORTS = [
   'OLDEST_WRAPPED_SECRET_SQL',
   // K-65 (#3539 part 2): whether a scope runs an earlier major.
   'ON_EARLIER_MAJOR_SQL',
+  'OPS_FAILURE_HELD_SQL',
   'OPS_FAILURE_RETENTION_DAYS',
   'ORPHAN_ATTACHMENT_SWEEP_BATCH',
   'ORPHAN_SWEEP_DRY_RUN_WINDOW_MS',
@@ -706,6 +713,8 @@ export const INDEX_VALUE_EXPORTS = [
   'WatermarkPruned',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'WriteNotes',
+  // K-24: the checked shipment a drain's admin entry carries, run by both adapters.
+  'accessLogShipmentFields',
   // K-70: the directory outbox's statements, run by both adapters; so are advanceDirectoryLakeBackfill,
   // ensureDirectoryLakeTriggers, readDirectoryLakeBackfill, readDirectoryLakeCapture, readDirectoryOutbox
   // and setDirectoryLakeCapture.
@@ -716,6 +725,8 @@ export const INDEX_VALUE_EXPORTS = [
   'addStatePlans',
   // #2166: the host's hold on the updated stamps — both adapters call it, nothing else does.
   'addUpdatedStampPlans',
+  // The admin log's condition on the action; both adapters read the log with it.
+  'adminActionCondition',
   'adminArchiveKeyRecords',
   'adminArchiveOwnerOf',
   // K-70: the catch-ups an admin row is followed by, in its unit.
@@ -735,6 +746,7 @@ export const INDEX_VALUE_EXPORTS = [
   'advanceStoreDriverRebuildIn',
   'afterMigration',
   'afterRuntimeDdl',
+  'afterScopeReturns',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'allRequirementsQuery',
   'allowancePauseWriteRefusal',
@@ -811,6 +823,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertSessionUsable',
   'assertSpineTablesBuilt',
   'assertSupportGrantWindow',
+  'assertSweepStreakBound',
   // RFC wire-signing §7: a capability-record read's filter, judged before the read (and before the RPC).
   // D-90: an operation declared to wait names a process of its own module.
   'assertWaitsNameProcesses',
@@ -967,6 +980,9 @@ export const INDEX_VALUE_EXPORTS = [
   'connectionUsableBy',
   'connectionsLiveIndexHasOwner',
   'connectorCallRecord',
+  'connectorSweepAttemptsStatement',
+  'connectorSweepStreakOf',
+  'connectorSweepStreaksStatement',
   'connectorUploadBody',
   // #3105: the entitlement refusal and its server-side line.
   'consoleEntitlementDenialSink',
@@ -1996,6 +2012,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530): an environment's own settings, recorded by both adapters' directories.
   'setEnvironmentSettingIn',
   'setFindingStatus',
+  // The connector sweep's failure back-off, ended where a person stores a credential again.
+  'setSweepFailing',
   'settleConnectionUse',
   'settleCopiedWork',
   // K-68 (directory split), step 3a: a crossing's settle, run by both directory objects.

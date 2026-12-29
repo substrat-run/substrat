@@ -174,6 +174,7 @@ import {
   type RedactionSql,
   assertRowLimit,
   type TelemetryPruneReport,
+  OPS_FAILURE_HELD_SQL,
   type StoredMailMode,
   clearMailFailureText,
   OPS_FAILURE_RETENTION_DAYS,
@@ -359,12 +360,14 @@ import {
   type SettleIntentRow,
   ADMIN_LOG_INDEX_DDL,
   ADMIN_LOG_INDEXES_SQL,
+  adminActionCondition,
   readAuditedOperations,
   type AuditedOperationRef,
   type AuditedOperationRow,
   type AuditedOperationSqlRow,
   type DirectoryDumpRows,
 } from '@substrat-run/kernel';
+import { connectorSweepAttemptsStatement, type ConnectorSweepAttemptRow, type ConnectorSweepStreakQuery, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import {
   MARKUP_INSERT_SQL,
   MARKUP_SELECT_FOR_TENANT_SQL,
@@ -472,6 +475,8 @@ const SCRIPT_HOLDS_DRAIN_MAX = 10;
 /** K-68 3f, B3: the largest page of the fleet's scopes one read of the install indexes answers, and how many it reads at once. */
 const FLEET_SCOPES_PAGE_MAX = 200;
 const FLEET_SCOPES_FANOUT = 8;
+/** Tenant objects `listConnectorSweepStreaks` asks at a time. */
+const SWEEP_STREAK_FANOUT = 8;
 /**
  * The slug index as this code wants it, the whole statement: partial, so a tombstoned scope releases its
  * name (§4.4). Written as `sqlite_master` keeps it (no IF NOT EXISTS), so the one in place is compared
@@ -606,6 +611,7 @@ import {
   upstreamReferencesIn,
   expireOpsFailuresIn,
   listSweepRunsIn,
+  connectorSweepStreaksIn,
   markupRowsOf,
   modelUsageMeterIn,
   OPS_FAILURES,
@@ -853,6 +859,7 @@ import type {
 import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, isAutoAdmissionNote, publishedAdmission, type VersionAdmissionBasis, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import { shippedAccessIds } from './shipped-access-ids.js';
+import { accessLogShipmentFields, type AccessLogShipment } from '@substrat-run/kernel';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -1300,6 +1307,8 @@ export interface OpsFailureRow {
    */
   detail?: string | null;
   detail_id?: string;
+  /** `OpsFailureInput.once`: nothing is written where the ledger holds a row like it. */
+  once?: boolean;
 }
 
 /** One issue row as stored (#1233) — see the issueEntry contract for field semantics. */
@@ -8903,7 +8912,7 @@ export class ControlPlaneDO extends DurableObject {
       return this.armingReconciles(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), [scopeId, ...this.environmentsBoundFrom(cut, [scopeId])], { wrote: (moved) => moved });
     }
     const now = new Date().toISOString();
-    const { sql: setSql, args: setArgs } = scopeMoveSetSql(set);
+    const { sql: setSql, args: setArgs } = scopeMoveSetSql(set, cond.confirmMove !== undefined);
     let confirmedTenant: string | undefined;
     const written = this.writeAndAudit(() => {
       const tenant = (this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { tenant_id: string } | undefined)?.tenant_id;
@@ -9510,7 +9519,7 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The fleet's list, from this copy; one tenant's, when cut over, from its object. */
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
-    after?: { scriptRef: string; moveId: string } }): ScopeScriptCopyRow[] | Promise<ScopeScriptCopyRow[]> {
+    after?: { scriptRef: string; moveId: string }; afterCopy?: { scopeId: string; scriptRef: string } | null }): ScopeScriptCopyRow[] | Promise<ScopeScriptCopyRow[]> {
     const bounded = { ...filter, limit: assertRowLimit('limit', filter.limit ?? 100) };
     if (filter.tenantId && this.copiesCutOver(filter.tenantId)) return this.copyRead(filter.tenantId, { kind: 'copies', filter: bounded });
     return listScopeCopiesIn(this.sql, bounded);
@@ -9551,7 +9560,7 @@ export class ControlPlaneDO extends DurableObject {
    * for a repair that failed, which is the one outcome that must keep being retried.
    */
   markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[],
-    audit?: AdminEntryInput, contracts?: string[], entitlements?: string[]): void | Promise<void> {
+    audit?: AdminEntryInput, contracts?: string[], entitlements?: string[], routedBy?: { ref: string | null }): void | Promise<void> {
     // #2045: a scope owed a switch re-assert keeps no receipt, so the sweep reconciles it again
     // until its re-assert has settled every mark — including a mark written while this
     // reconcile ran, after its re-assert had read none.
@@ -9569,7 +9578,7 @@ export class ControlPlaneDO extends DurableObject {
         const kept = withheld ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
           kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
-          entitlements: entitlements ?? null,
+          entitlements: entitlements ?? null, routedBy: routedBy ?? null,
           audit: (withheld ? withheldReceiptEntry(audit, versionId) : audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined), scopeId, { receipt });
@@ -9578,7 +9587,7 @@ export class ControlPlaneDO extends DurableObject {
       audit = withheldReceiptEntry(audit, versionId);
       versionId = null;
     }
-    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements), audit);
+    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements, routedBy), audit);
     return this.armingReconcile(undefined, scopeId, { receipt });
   }
 
@@ -11272,10 +11281,14 @@ export class ControlPlaneDO extends DurableObject {
     clearSwitchOwedIn(this.switchStore(), subject, fence);
   }
 
-  /** The tenant's LIVE connection grants (#592) — the provision/reconcile gather read; a cut-over tenant's from its object. */
-  listConnectionGrants(tenantId: string): ConnectionGrantDoRow[] | Promise<ConnectionGrantDoRow[]> {
-    if (this.grantsCutOver(tenantId)) return this.connectionRead<ConnectionGrantDoRow[]>(tenantId, { kind: 'connectionGrants' });
-    return listConnectionGrantsIn(this.sql, tenantId);
+  /**
+   * The tenant's LIVE connection grants (#592) — the provision/reconcile gather read; a cut-over tenant's from
+   * its object. With `takenBackOn`, the ones taken back on that scope instead.
+   */
+  listConnectionGrants(tenantId: string, takenBackOn?: string): ConnectionGrantDoRow[] | Promise<ConnectionGrantDoRow[]> {
+    const of = takenBackOn === undefined ? {} : { takenBackOn };
+    if (this.grantsCutOver(tenantId)) return this.connectionRead<ConnectionGrantDoRow[]>(tenantId, { kind: 'connectionGrants', ...of });
+    return listConnectionGrantsIn(this.sql, tenantId, takenBackOn);
   }
 
   /**
@@ -11660,15 +11673,16 @@ export class ControlPlaneDO extends DurableObject {
    * holds, by id: a row is removed only once its own shipment is confirmed. A row an earlier release stamped is `pruneAccessLog`'s. Both admin entries are
    * required, and written in their usual shapes in the delete's transaction, or neither.
    */
-  deleteShippedAccessLog(ids: readonly string[], drainedAt: string, drainAudit: AdminEntryInput, pruneAudit: AdminEntryInput): number {
+  deleteShippedAccessLog(ids: readonly string[], drainedAt: string, drainAudit: AdminEntryInput, pruneAudit: AdminEntryInput, shipment?: AccessLogShipment): number {
     const upToId = shippedAccessIds(ids);
+    const stored = accessLogShipmentFields(shipment);
     let left = 0;
     this.writeAndAudit(() => {
       for (const id of ids) {
         left += this.sql.exec('DELETE FROM _substrat_access_log WHERE id = ? AND drained_at IS NULL', id).rowsWritten > 0 ? 1 : 0;
       }
       // The egress first, as the stamp wrote it; the prune's entry is the unit's own, after it.
-      if (left > 0) this.recordAdmin({ ...drainAudit, after: { drained: left, upToId, drainedAt } });
+      if (left > 0) this.recordAdmin({ ...drainAudit, after: { drained: left, upToId, drainedAt, ...stored } });
       return left > 0;
     }, () => ({ ...pruneAudit, after: { pruned: left } }));
     return left;
@@ -11913,10 +11927,10 @@ export class ControlPlaneDO extends DurableObject {
     }
     if (query.action) {
       if (query.action.length === 0) return []; // no action is acceptable — match nothing
-      // ONE bound JSON array, not a `?` per entry (#1776): a DO binds at most 100
-      // parameters, and nothing bounds this list's length (an action may repeat).
-      where.push('action IN (SELECT value FROM json_each(?))');
-      params.push(JSON.stringify(query.action));
+      // The four filters above are the only ones pushed so far: each has an index of its own.
+      const condition = adminActionCondition(query.action, where.length > 0);
+      where.push(condition.sql);
+      params.push(...condition.params);
     }
     if (query.since) {
       where.push('at >= ?');
@@ -12321,6 +12335,7 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The body of `recordOpsFailure`, for a caller already inside a transaction. */
   private insertOpsFailure(row: OpsFailureRow): void {
+    if (row.once && row.tenant_id === null && this.sql.exec(OPS_FAILURE_HELD_SQL, row.fingerprint, row.scope_id, row.vertical, row.version).toArray().length > 0) return;
     recordOpsFailureIn(this.ledgerStore(), row, this.hereOnly);
     this.recordOpsFailureIssue(row);
   }
@@ -12460,6 +12475,39 @@ export class ControlPlaneDO extends DurableObject {
     return this.ledgersCutOver(query.tenantId)
       ? this.ledgerRead(query.tenantId, { kind: 'sweepRuns', query })
       : listSweepRunsIn(this.sql, query);
+  }
+
+  /**
+   * `listConnectorSweepStreaks`: one statement for every connection whose rows are here. A cut-over
+   * tenant's outcome rows are in its own object, so it is asked there, once, and handed the attempt
+   * rows this directory keeps (they carry no tenant). At most `SWEEP_STREAK_FANOUT` tenants are asked
+   * at a time.
+   */
+  listConnectorSweepStreaks(query: ConnectorSweepStreakQuery): ConnectorSweepStreakRow[] | Promise<ConnectorSweepStreakRow[]> {
+    const byTenant = new Map<string, string[]>();
+    for (const c of query.connections) byTenant.set(c.tenantId, [...(byTenant.get(c.tenantId) ?? []), c.id]);
+    const here: string[] = [];
+    const moved: [string, string[]][] = [];
+    for (const [tenantId, units] of byTenant) {
+      if (this.ledgersCutOver(tenantId)) moved.push([tenantId, units]);
+      else here.push(...units);
+    }
+    const own = connectorSweepStreaksIn(this.sql, here, query.succeededSince);
+    if (moved.length === 0) return own;
+    const read = connectorSweepAttemptsStatement(moved.flatMap(([, units]) => units));
+    const attempts = this.sql.exec(read.sql, ...read.params).toArray() as unknown as ConnectorSweepAttemptRow[];
+    const ask = ([tenantId, units]: [string, string[]]) =>
+      this.ledgerRead<ConnectorSweepStreakRow[]>(tenantId, {
+        kind: 'sweepStreaks', units, succeededSince: query.succeededSince,
+        attempts: attempts.filter((a) => units.includes(a.unit)),
+      });
+    return (async () => {
+      const theirs: ConnectorSweepStreakRow[] = [];
+      for (let i = 0; i < moved.length; i += SWEEP_STREAK_FANOUT) {
+        theirs.push(...(await Promise.all(moved.slice(i, i + SWEEP_STREAK_FANOUT).map(ask))).flat());
+      }
+      return [...own, ...theirs];
+    })();
   }
 
   /** The fingerprint-grouped failure classes (#1233), most recently seen first. */

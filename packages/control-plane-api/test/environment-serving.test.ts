@@ -52,18 +52,27 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     if (!stores.has(ref)) stores.set(ref, new Map());
     return stores.get(ref)!;
   };
+  /** Run once, as a scope is read for a move; and the loads that landed on a copy, which its marker counts. */
+  let reading: (() => void) | undefined;
+  const loads = new Map<string, number>();
   const deployment = (ref: string): VerticalClient =>
     ({
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
-      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      exportScopeStamped: async (sid: string) => {
+        const run = reading;
+        reading = undefined;
+        run?.();
+        return { tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: String(loads.get(sid) ?? 0) };
+      },
       databaseSize: async () => 1024,
       ...NO_SERVICE_ACCOUNTS,
-      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
+      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { expect?: { revision: string | null } }) => {
+        if (opts?.expect && opts.expect.revision !== String(loads.get(sid) ?? 0)) throw new ControlPlaneError(412, 'scope store changed since it was read; nothing was loaded');
         storeOf(ref).set(sid, tables);
         return { tables: tables.length };
       },
       configureInstance: async () => undefined,
-      loadMarker: async () => 'unfenced',
+      loadMarker: async (sid: string) => ({ loadStamp: null, revision: String(loads.get(sid) ?? 0) }),
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
@@ -220,6 +229,29 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(await host.admin.getScopeRecord(staff, t, stage)).toBeUndefined();
     // Its own script, once, with its classes: never production's, never a version's archive script.
     expect(deletes).toEqual([`${ref}?force=true`]);
+  });
+
+  it('refuses a move whose script changed while the data was read, routes nothing, and the next serve moves it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const v1 = await push('4.5.0');
+    const slug = v1.verticalSlug;
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const late: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: late, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'late') });
+    await host.admin.activateScope(staff, t, late);
+    await host.admin.bindScopeVersion(staff, t, late, v1.id);
+    storeOf(await archiveOf(slug, v1.id)).set(late, rows('a'));
+    expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'late' }) })).status).toBe(201);
+    const serve = () => app.request(`${base}/environments/late/serve`, { method: 'POST', headers: asBuilder(t), body: JSON.stringify({ versionId: v1.id }) });
+
+    reading = () => void loads.set(late, 1);
+    const refused = await serve();
+    expect(refused.status, await refused.clone().text()).toBe(412);
+    expect(await refused.json()).toMatchObject({ detail: expect.stringContaining('changed while its data was being moved') });
+    expect((await host.admin.getScopeRecord(staff, t, late))!.servingRef ?? null).toBeNull();
+
+    expect((await serve()).status).toBe(200);
+    expect(storeOf((await host.admin.getScopeRecord(staff, t, late))!.servingRef!).get(late)).toEqual(rows('a'));
   });
 
   it('keeps the script when the reap leaves storage stranded on it, and still takes the name off (D-83, #3530)', async () => {

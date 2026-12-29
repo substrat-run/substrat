@@ -66,18 +66,31 @@ function Monogram({ text, size = 36 }: { text: string; size?: number }) {
 export interface LapsedFrom {
   provider: string;
   apps: { name: string; hostname?: string | null }[];
+  /** The team whose connection it is, where this page may start the sign-in again itself. */
+  teamId?: string;
 }
 
 /**
  * #4806: the provider ended the grant of a connection the platform's consent round made for an app's own
  * connector. The connection, what it fetched and what the app filed from it stay; a new round for the same
- * account renews it in place, and that round starts in the app, not here.
+ * account renews it in place. The team's connection is signed in to again from here; an app's own is that
+ * app's to renew (#2732), so the line sends the person there.
  */
-function LapsedLine({ from }: { from: LapsedFrom | undefined }) {
+function LapsedLine({ conn, from }: { conn: ConnectionView; from: LapsedFrom | undefined }) {
   const apps = from?.apps ?? [];
+  const provider = from?.provider ?? 'this provider';
+  const style = { fontSize: 11.5, color: 'var(--status-warning-fg)' };
+  if (from?.teamId && conn.ownerScopeId === null) {
+    return (
+      <div style={style}>
+        The sign-in to {provider} has ended. Nothing that was fetched is lost; sign in again with the same account.{' '}
+        <ReconnectButton teamId={from.teamId} connectionId={conn.id} />
+      </div>
+    );
+  }
   return (
-    <div style={{ fontSize: 11.5, color: 'var(--status-warning-fg)' }}>
-      The sign-in to {from?.provider ?? 'this provider'} has ended. Nothing that was fetched is lost; connect it again from{' '}
+    <div style={style}>
+      The sign-in to {provider} has ended. Nothing that was fetched is lost; connect it again from{' '}
       {apps.length === 0
         ? 'the app'
         : apps.map((a, i) => (
@@ -91,9 +104,72 @@ function LapsedLine({ from }: { from: LapsedFrom | undefined }) {
   );
 }
 
+/** Starts the round that renews one connection; however it ends, it comes back to this page (`useReconnectReturn`). */
+function ReconnectButton({ teamId, connectionId }: { teamId: string; connectionId: string }) {
+  const [starting, setStarting] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const start = async () => {
+    setStarting(true);
+    setErr(null);
+    try {
+      const { url } = await teamApi(teamId).reconnectConnection({ connectionId, returnPath: window.location.pathname });
+      window.location.assign(url);
+    } catch (e) {
+      setErr(isApiError(e) ? e.message : String(e));
+      setStarting(false);
+    }
+  };
+  return (
+    <>
+      <Button variant="secondary" size="sm" disabled={starting} onClick={() => void start()}>
+        Reconnect
+      </Button>
+      {err && <span style={{ color: 'var(--status-danger-fg)' }}> Couldn’t start the sign-in — {err}</span>}
+    </>
+  );
+}
+
+const RECONNECT_ENDED: Record<string, string> = {
+  oauth_declined: 'The sign-in was not approved, so nothing was changed. Press Reconnect to try again.',
+  oauth_exchange_failed: 'The provider did not complete the sign-in, so nothing was changed. Press Reconnect to try again.',
+  oauth_store_failed: 'The sign-in went through, but it could not be saved. Press Reconnect to try again.',
+  oauth_other_account:
+    'That sign-in was for another account, or the connection was disconnected meanwhile, so nothing was changed. Press Reconnect and sign in with the account the connection already uses.',
+  oauth_unpaired: 'The sign-in was started in another browser, so nothing was changed. Press Reconnect in this one.',
+  oauth_refused: 'This connection cannot be renewed here now, so nothing was changed.',
+};
+
+/** How a round started by `ReconnectButton` ended, read once off the address it came back to and taken out of it. */
+function useReconnectReturn(): { ok: boolean; text: string } | null {
+  const [ended, setEnded] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const error = url.searchParams.get('error');
+    const ok = url.searchParams.get('connected') === '1';
+    if (!ok && !error?.startsWith('oauth_')) return;
+    for (const key of ['connected', 'account', 'error']) url.searchParams.delete(key);
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    setEnded(
+      ok
+        ? { ok, text: 'Signed in again. The connection is renewed.' }
+        : { ok, text: RECONNECT_ENDED[error!] ?? 'The sign-in did not finish, so nothing was changed. Press Reconnect to try again.' },
+    );
+  }, []);
+  return ended;
+}
+
+function ReconnectEnded({ ended }: { ended: ReturnType<typeof useReconnectReturn> }) {
+  if (!ended) return null;
+  return (
+    <div role="status" style={{ ...card, padding: 12, fontSize: 12.5, color: ended.ok ? 'var(--status-success-fg)' : 'var(--status-warning-fg)' }}>
+      {ended.text}
+    </div>
+  );
+}
+
 /** One line of connection health — last success, or the last error when unhealthy. */
 function HealthLine({ conn, lapsedFrom }: { conn: ConnectionView; lapsedFrom?: LapsedFrom }) {
-  if (conn.lapsed) return <LapsedLine from={lapsedFrom} />;
+  if (conn.lapsed) return <LapsedLine conn={conn} from={lapsedFrom} />;
   if (conn.failing) {
     const reconnect = conn.status === 'expired' ? 'Credential expired; reconnect it. ' : '';
     return <div style={{ fontSize: 11.5, color: 'var(--status-danger-fg)' }}>{reconnect}{failingText(conn.failing)}</div>;
@@ -1615,7 +1691,8 @@ function PerSpaceCard({
 
 /** The per-app Settings → Integrations tab. */
 export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }) {
-  const lapsedFrom = (p: { name: string }): LapsedFrom => ({ provider: p.name, apps: [{ name: app.name, hostname: app.hostname ?? null }] });
+  const lapsedFrom = (p: { name: string }): LapsedFrom => ({ provider: p.name, apps: [{ name: app.name, hostname: app.hostname ?? null }], teamId });
+  const reconnected = useReconnectReturn();
   const [view, setView] = useState<AppIntegration[] | null>(null);
   const [unchecked, setUnchecked] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -1693,6 +1770,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
         secret, which is enough to recognise a credential and not enough to use one; replacing it means rotating.
         Disconnecting is permanent, and reconnecting creates a new connection.
       </HonestyBanner>
+      <ReconnectEnded ended={reconnected} />
       {unchecked && <SyncUnchecked />}
       {chooseErr && <div style={{ ...card, padding: 12, fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{chooseErr}</div>}
       {view.length === 0 && (
@@ -1877,6 +1955,7 @@ function OpenCheckoutsNote() {
 
 /** The account-level Integrations page: every provider, every connection, every app that can connect one. */
 export function Integrations({ teamId }: { teamId: string }) {
+  const reconnected = useReconnectReturn();
   const [view, setView] = useState<AccountIntegration[] | null>(null);
   const [unchecked, setUnchecked] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -1960,6 +2039,7 @@ export function Integrations({ teamId }: { teamId: string }) {
         subtitle="Connections your apps can use. Credentials are stored sealed; a secret is never shown again, only recognised by its last four characters."
       />
       {err && <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load integrations — {err}</div>}
+      <ReconnectEnded ended={reconnected} />
       {unchecked && <SyncUnchecked />}
       {!err && !view && <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading integrations…</div>}
       {view && (
@@ -2001,7 +2081,7 @@ export function Integrations({ teamId }: { teamId: string }) {
                           Disconnect
                         </Button>
                       </div>
-                      <HealthLine conn={c} lapsedFrom={{ provider: p.name, apps: c.apps }} />
+                      <HealthLine conn={c} lapsedFrom={{ provider: p.name, apps: c.apps, teamId }} />
                       {/* #4315 (rfc §25): only an app-defined connector that takes uploads has folders with a mode. */}
                       {isVerticalConnectorProvider(p.provider) && p.takesUploads === true && !formless && <ConnectionFolders teamId={teamId} provider={p.provider} connection={c} />}
                       {c.ownerScopeId === null && !formless && <ConnectionShares teamId={teamId} connection={c} />}
@@ -2053,6 +2133,7 @@ export function Integrations({ teamId }: { teamId: string }) {
           lapsedFrom={{
             provider: detail.provider.name,
             apps: detail.connection.apps ?? [],
+            teamId,
           }}
           onRotate={(keys, stored) => {
             setRotation({ scopeId: detail.scopeId, held: keys, stored });

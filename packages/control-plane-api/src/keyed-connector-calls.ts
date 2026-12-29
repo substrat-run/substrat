@@ -10,6 +10,7 @@ import {
   type Connection,
   type ConnectionId,
   type ConnectionProbe,
+  type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
   type DomainEvent,
@@ -96,6 +97,13 @@ export interface KeyedCallIo {
    * failed answer is rethrown here as a {@link ConnectorCallFailed}, which the drain reads as the throw.
    */
   rethrow?: boolean;
+  /**
+   * Record one use against the connection the call is for, for a connector that answers its probe from
+   * its own script: the use the script reports is recorded here, since that call's own `fetch` is not
+   * this one. Handed to a stored connection's probe only; a connector served in this process never
+   * calls it, as its `fetch` already records.
+   */
+  recordUse?: (use: ConnectionUseOutcomeWire) => Promise<void>;
 }
 
 /**
@@ -408,7 +416,7 @@ export interface KeyedSweepResult {
   /** What every binding landed together: the count the pass reads to tell a sweep that changed nothing. */
   landed: number;
   /** `error` is staff's; `said`, when present, is what the binding's tenant may read about it (#3235). */
-  failed: { scopeId: string; error: string; said?: string }[];
+  failed: { scopeId: string; error: string; said?: string; whole?: true }[];
 }
 
 /**
@@ -475,7 +483,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
         if (!response.ok) throw new Error(response.error);
         const { landed, outcome } = keyedSweepResult.parse(response.result);
         if (!outcome.ok) {
-          result.failed.push({ scopeId: outcome.scopeId, error: outcome.error, ...(outcome.said === undefined ? {} : { said: outcome.said }) });
+          result.failed.push({ scopeId: outcome.scopeId, error: outcome.error, ...(outcome.said === undefined ? {} : { said: outcome.said }), ...(landed === 0 ? { whole: true as const } : {}) });
         } else if (landed > 0) {
           result.landed += landed;
           const { ok: _, ...synced } = outcome;
@@ -484,7 +492,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
           result.unchanged += 1;
         }
       } catch (err) {
-        result.failed.push({ scopeId: binding.scopeId, error: message(err) });
+        result.failed.push({ scopeId: binding.scopeId, error: message(err), whole: true });
       }
     }
     return result;
@@ -610,7 +618,11 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
       const open = await openRow(host, row);
       const response = await spec.serve(
         { role: 'probe', provider: spec.provider, connection: callConnection(spec.provider, open, row.externalAccountRef), state: [] },
-        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, egressOfConnection(open, deps.fetch), open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }), rethrow: true },
+        {
+          fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, egressOfConnection(open, deps.fetch), open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
+          rethrow: true,
+          recordUse: (use) => host.admin.recordConnectionUse(open.id, use, { tenantId: tenantIdSchema.parse(open.tenantId) }),
+        },
       );
       for (const { key, value } of written(response)) await host.admin.putConnectorState(open.id, key, value, { tenantId: tenantIdSchema.parse(open.tenantId) });
       return probeOf(response);

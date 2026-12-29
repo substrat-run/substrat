@@ -60,6 +60,7 @@ import {
   DECLARED_ROLES_FIXTURE,
   DECLARED_ENTITLEMENTS_FIXTURE,
 } from '@substrat-run/contract-tests';
+import { SCOPE_PROMPTS_BINDING } from '@substrat-run/contracts/wire-headers';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
@@ -1208,6 +1209,42 @@ export class ShadowWakeScopeDO extends ShadowWakeBase {
 }
 
 /**
+ * Two deployed scripts of one app, for moving a scope between them (moved-scope-reconcile.test.ts): the
+ * schedules on the scope's own alarm, the wake's ask of the control plane (recorded, answered `live`) and a
+ * delivery broker, as a hosted script has them. The classes are identical, as `PreviewV1ScopeDO`'s are.
+ */
+export const MOVED_ASKS = Symbol.for('substrat.test.moved-asks');
+export const movedAsks = (): { scopeId: string }[] => ((globalThis as Record<symbol, { scopeId: string }[]>)[MOVED_ASKS] ??= []);
+type MovedEnv = ScopeDoEnv & CadenceDueEnv & { MOVED_FROM_SCOPE: DurableObjectNamespace; MOVED_TO_SCOPE: DurableObjectNamespace; SHADOW_DELIVERY_BROKER: DurableObjectNamespace };
+const movedScriptEnv = (env: MovedEnv, own: DurableObjectNamespace) => ({
+  ...env,
+  CADENCE_DUE_SCOPE: own,
+  SUBSTRAT_PURGE_DUE: 'event',
+  SUBSTRAT_CADENCE_DUE: 'alarm',
+  SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm',
+  SWEEPER: env.CADENCE_DUE_SWEEPER,
+  SUBSTRAT_DELIVERY_BROKER: env.SHADOW_DELIVERY_BROKER,
+  SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP,
+  [SCOPE_PROMPTS_BINDING]: {
+    fetch: async (_url: string, init: { body: string }) => {
+      movedAsks().push(JSON.parse(init.body) as { scopeId: string });
+      return Response.json({ wake: { platformRequests: 'scope', events: 'scope', broker: 'live' } });
+    },
+  },
+}) as unknown as ScopeDoEnv;
+const MovedBase = defineScopeDO([scheduleMod, dueMod], {});
+export class MovedFromScopeDO extends MovedBase {
+  constructor(ctx: DurableObjectState, env: MovedEnv) {
+    super(ctx, movedScriptEnv(env, env.MOVED_FROM_SCOPE));
+  }
+}
+export class MovedToScopeDO extends MovedBase {
+  constructor(ctx: DurableObjectState, env: MovedEnv) {
+    super(ctx, movedScriptEnv(env, env.MOVED_TO_SCOPE));
+  }
+}
+
+/**
  * #3471 (A5): the class the uploader supplies, forwarding to the broker this bundle's `defineScopeDO`
  * registered. Its control plane is an origin the suite answers itself (`fetch` is spied on), so
  * the live receiver's real ask is what a test sees.
@@ -1783,15 +1820,22 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
 
 /**
  * A coalescer whose pass records what it was asked for and then throws, until the log says
- * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost.
+ * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost. Once the log says
+ * `gone:<scope>` it stores a key of its own and answers that the producer is gone; once it says `held:<scope>`,
+ * and until `back:<scope>`, it rests for a day.
  */
 /** Set to make `KickThrowDO`'s `onError` hook throw too. */
 export const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
 export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
-  run: async (env, producer, wants) => {
+  run: async (env, producer, wants, _returns, storage) => {
     const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
     await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
+    if ((await log.lines()).includes(`gone:${producer.scopeId}`)) {
+      await storage.put('own', 1);
+      return { gone: true };
+    }
+    if ((await log.lines()).includes(`held:${producer.scopeId}`) && !(await log.lines()).includes(`back:${producer.scopeId}`)) return { rest: { ms: 86_400_000, wants: ['waiting'] } };
     if (!(await log.lines()).includes(`heal:${producer.scopeId}`)) throw new Error('the pass failed');
     await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
   },

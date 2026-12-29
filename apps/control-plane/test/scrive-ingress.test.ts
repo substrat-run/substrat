@@ -149,11 +149,17 @@ describe('scrive webhook ingress (#574 phase 2)', () => {
   });
 
   it('answers 500 when the provider fails after verification, so Scrive retries', async () => {
-    expectFetch('GET', '/api/v2/documents/doc-2/get', () => new Response('provider down', { status: 500 }));
-
-    const res = await post(`/hooks/scrive/${conn}/inst-2/${TOKEN}`);
-    expect(res.status).toBe(500);
-    expect(await res.json()).toMatchObject({ error: 'reconcile failed', detail: 'reconcile failed' });
+    expectFetch('GET', '/api/v2/documents/doc-2/get', () => new Response('no document for buyer@example.com', { status: 500 }));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await post(`/hooks/scrive/${conn}/inst-2/${TOKEN}`);
+      expect(res.status).toBe(500);
+      expect(await res.json()).toMatchObject({ error: 'reconcile failed', detail: 'reconcile failed' });
+      // The line has the connection, the failure's status and its class, and none of what the provider wrote.
+      expect(log.mock.calls).toEqual([['[scrive-callback] reconcile failed', { connectionId: conn, status: 500, type: 'ConnectorCallFailed', code: null }]]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   /**

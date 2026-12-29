@@ -7,6 +7,7 @@ import { connectionLandingOperation, connectionLandingOptions } from './connecti
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
 import { recordedConnector } from './dev-recording.js';
+import { CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS } from './connector-call-limits.js';
 import { connectorWebhookDeclaration, connectorWebhookDelivery } from './connector-webhook.js';
 import { connectorFieldInjection, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
@@ -275,8 +276,6 @@ export const CONNECTOR_CALL_STATE_MAX_BYTES = 512 * 1024;
 export const CONNECTOR_CALL_STATE_MAX_KEYS = 2000;
 /** Recorded uses one call may report. */
 export const CONNECTOR_CALL_MAX_USES = 100;
-/** Bindings one `sweep-connection` call carries (#3376). A connection with more is swept per binding. */
-export const CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS = 100;
 /** Landing inputs one `sweep-connection` answer may carry, across every scope (#3376). More waits for `more`. */
 export const CONNECTOR_CONNECTION_SWEEP_MAX_LANDS = 500;
 

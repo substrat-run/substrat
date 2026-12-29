@@ -25,6 +25,7 @@ export type {
   ConnectionOfTenant,
   ServingCheckClaim,
   MigrateScopeOutcome,
+  ConnectionGrantsOf,
   ReconcileOutcome,
   MigrationFrontier,
   ModuleRegistration,
@@ -133,6 +134,7 @@ export { assertReapLeavesNoneManaged, refuseUnderDeletedManager, refuseWhileMana
 export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain, SERVING_PAYERS_DUE_OF_SQL } from './payer.js';
 export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
+export { CONNECTION_GRANTS_TAKEN_BACK_SQL } from './connection-grants-read.js';
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
 export {
   isUpgradeRequest,
@@ -326,6 +328,8 @@ export {
   parseValidationRecords,
   EMITTED_REPORT_CAP,
   SHIPPED_ACCESS_IDS_MAX,
+  accessLogShipmentFields,
+  type AccessLogShipment,
 } from './scope-host.js';
 export {
   noteTransitionInto,
@@ -926,6 +930,7 @@ export {
   assertFindingRuleExpiry,
   createFindingRule,
   findingOfOpsFailure,
+  OPS_FAILURE_HELD_SQL,
   findingOfSweepRun,
   pruneFindings,
   listFindingRules,
@@ -1299,6 +1304,7 @@ export type {
   SystemSwitchRecordRow,
 } from './system-switch-record.js';
 export { ADMIN_LOG_INDEX_DDL, ADMIN_LOG_INDEXES_SQL } from './admin-log-ddl.js';
+export { adminActionCondition } from './admin-log-read.js';
 export {
   AUDITED_CHANGE_ACTIONS,
   SETTLE_INTENT_SQL,
@@ -1913,7 +1919,18 @@ export {
   LAKE_SEAL_KEY_MISSING,
 } from './platform-sweep.js';
 export { SWEEP_REPEAT, type SweepRepeatEntry, type SweepRepeatNewest, type SweepRepeatRule } from './sweep-repeat.js';
-export { readSweepMarker, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
+export { readSweepMarker, setSweepFailing, type SweepFailing, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
+export {
+  CONNECTOR_SWEEP_STREAK_MAX,
+  assertSweepStreakBound,
+  connectorSweepAttemptsStatement,
+  connectorSweepStreakOf,
+  connectorSweepStreaksStatement,
+  type ConnectorSweepAttemptRow,
+  type ConnectorSweepStreak,
+  type ConnectorSweepStreakQuery,
+  type ConnectorSweepStreakRow,
+} from './connector-sweep-streaks.js';
 // K-69 (#3650): when a reap is due, for the pass and for the owner whose alarm runs it instead.
 export {
   OWNED_REAP_HORIZON_MS,
@@ -1934,6 +1951,8 @@ export {
 export type { OwnedReap, OwnedReapKind, OwnedReapsOptions } from './owned-reaps.js';
 // #4315 (§5.8): work done as a connection just before it ends; both adapters run the hook through it.
 export { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from './connections-ending.js';
+// Work done once an unsuspended or unarchived scope is active again; both adapters run the hook through it.
+export { AFTER_SCOPE_RETURNS_MS, afterScopeReturns, type AfterScopeReturns, type ReturnedScope } from './scope-returned.js';
 // The hostnames of a scope that is ending, released: both adapters' forced reap and the control plane's.
 export { releaseScopeHostnames } from './release-hostnames.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.

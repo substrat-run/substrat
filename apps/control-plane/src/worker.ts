@@ -15,7 +15,8 @@ import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type 
  * Routing (per request; the coordinator is stateless):
  *   - `/api/auth/*` → the OIDC relying party (login/callback/logout) + `/session`
  *   - `/api/*`      → the control-plane router, behind `sessionPlatformAuth` — a
- *                     request with no rostered staff session is refused
+ *                     request with no rostered staff session is refused, and a method and path no
+ *                     route owns is a 404 problem document
  *   - everything else → the console SPA (assets binding, SPA fallback)
  *
  * The module-less `ScopeDO` is bound only because `CloudflareScopeHost.provisionScope`
@@ -139,10 +140,12 @@ import {
   reapTenantThroughScopes,
   type OwnedReap,
   runConnectorSweep,
+  setSweepFailing,
   drainScopeEvents,
   type ConnectorSweepOptions,
   type OpsFailureInput,
   runCrossVerticalFrom,
+  HOME_SCOPE_TYPE,
   isPrimaryScope,
   StorageReadUnsupported,
   takeScopeStorageReading,
@@ -292,6 +295,11 @@ import {
   executorFirstDueApps,
   sweepNetApps,
   scopeFacetMoveApps,
+  SUPERVISOR_SIGNED_PATH_NAMES,
+  SUPERVISOR_SIGNED_PATHS,
+  supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
+  type SupervisorSignedApps,
   facetEgressApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
@@ -533,6 +541,8 @@ import { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWeb
 import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
+import { tellCopyFailures, type FailedCopy } from './copy-failure.js';
+import { failureInOurWords, tellCannotReconcile, tellReconcileFailure } from './reconcile-failure.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { assistantFor } from './assistant.js';
 import { backstopPriceOf, modelUsageBackstopOn } from './model-backstop.js';
@@ -563,6 +573,7 @@ import {
   rotateMailInAddress,
 } from '@substrat-run/connector-mail-in';
 import { DIGEST_MARK_KEY, failureDigestWatermark, sendFailureDigest, type DigestMark, type DigestMarkStore } from './failure-alerts.js';
+import { calledFailureFacts } from './failure-facts.js';
 import { fileCostJumpAlert } from './cost-alerts.js';
 import { fileScriptDriftAlert } from './script-drift-alert.js';
 import { fileBuilderMemoryAlert, readBuilderStatuses } from './builder-memory-alert.js';
@@ -588,6 +599,7 @@ import {
   connectFlowsFor,
   connectorSweepersFor,
   connectorSweepEveryMinutesFor,
+  connectorSweepNeverWaitedOutFor,
   connectionBindersFor,
   paymentCheckoutsFor,
   stripeBillingCardDoors,
@@ -677,6 +689,7 @@ import {
   RECONCILE_WARMUP_CHECK_MS,
   GATEWAY_PROVIDERS,
   BROKER_INTENT_RETURNS_MS,
+  HELD_SCOPE_REST_MS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
@@ -741,6 +754,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     const more: string[] = [];
     const keep: string[] = [];
     let intentsLeft = true;
+    let held = false;
     // Taken whatever the run does, so a record is never held past the run it was carried to.
     const carried = takeCarried(t, s, returns, Date.now());
     if (asked('intents')) {
@@ -755,7 +769,11 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
         // D-90 (§5): but for the queued peer calls the broker's peer receiver owns, unless handed back.
         peerReturned: peerCallsReturnedIn(wants),
         brokerSeed: wants?.has(BROKER_SEED_KICK) === true,
+        leaveHeld: true,
       });
+      // The scope is reaped: nothing is left to drain, now or later, so its drain object ends.
+      if (report.gone) return { gone: true };
+      held = report.held === true;
       // #3540: what this drain left pending, in the tenant due index, where the setting selects the app.
       await noteIntentDue(env, storage, t, s, report);
       // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
@@ -780,13 +798,26 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // asks again on its back-off.
       const backlog = wants?.has(LAKE_BACKLOG_KICK) === true;
       const byBroker = brokerAskedFor(wants, 'events');
+      let failed = false;
       const full = await drainScopeLake(env, t, s, { byBroker, backlog }, storage).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
+        failed = true;
         return false;
       });
+      // A scope that is reaped asks no more, and its drain object ends. The intents' drain above has read the
+      // record where it ran; a record that cannot be read here says nothing.
+      if (failed && !asked('intents')) {
+        const rec = await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s).catch(() => undefined);
+        if (rec?.status === 'reaped') return { gone: true };
+      }
       // A full batch continues the lake alone: the next pass ships events and runs no intent. The rest of
       // a broker's ask is still the broker's, as for its intents above: a retired scope would hold it otherwise.
       if (full) more.push('events', ...(byBroker ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
+    }
+    if (held) {
+      // The intents of a held scope wait, with every name they were asked under; the lake's part was served above.
+      const waiting = wants === null ? ['intents'] : [...wants].filter((w) => w !== 'events' && w !== BROKER_LAKE_KICK && w !== LAKE_BACKLOG_KICK);
+      return more.length > 0 ? { more: [...more, ...waiting] } : { rest: { ms: HELD_SCOPE_REST_MS, wants: waiting } };
     }
     return { more, ...(intentsLeft ? {} : { later: false as const }), ...(keep.length > 0 ? { keep } : {}) };
   },
@@ -1202,6 +1233,19 @@ export async function armUpsertedConnections(env: Env, upserted: { tenantId: Ten
     console.log('connector-upsert-arm', { tenantId: upserted.tenantId, provider: upserted.provider, ...check });
   } catch (err) {
     console.error('connector upsert arm failed; the walk arms it', err);
+  }
+}
+
+/**
+ * A person stored a connection's credential, so what its failing sweeps were being waited out for may
+ * be gone: the wait ends, and the next pass or alarm sweeps it. Never throws.
+ */
+async function endSweepWaits(env: Env, upserted: { tenantId: TenantId; vertical: string; provider: string }): Promise<void> {
+  try {
+    const host = hostFor(env);
+    for (const c of await host.admin.listConnections(SWEEP_ACTOR, upserted)) await setSweepFailing(host, c, null);
+  } catch (err) {
+    console.error('connector sweep wait not ended at a credential write; it ends on its own', err);
   }
 }
 
@@ -2652,6 +2696,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   FACET_EGRESS_APPS?: string;
   /**
+   * Track B (#3466): `all`, or exact registry app IDs, comma-separated, whose scope supervisors verify a
+   * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
+   * release cannot take the path is refused, with the reason in the log, and so is every app where this
+   * worker's own settings rule the path out (`supervisorSignedHeld`). Takes effect at the app's next
+   * upload or serve. The peer one selects no app yet, whatever it
+   * names (`SUPERVISOR_SIGNED_PEER_HELD`).
+   */
+  SUPERVISOR_SIGNED_RELAY_APPS?: string;
+  SUPERVISOR_SIGNED_PEER_APPS?: string;
+  SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -2949,6 +3004,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...scopeFacetMoveUploadOptions(env),
     // §8 (D-91): no app unless named; no wrangler config sets it.
     ...facetEgressUploadOptions(env),
+    // #3466: no app unless named.
+    ...supervisorSignedUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
@@ -3128,6 +3185,25 @@ function facetEgressUploadOptions(env: Pick<Env, 'FACET_EGRESS_APPS'>): { facetE
     console.warn(`No pushed app's scope facets reach the egress gate. FACET_EGRESS_APPS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { facetEgressApps: selection.apps } : {};
+}
+
+const supervisorSignedRefusalLogged = new Set<string>();
+
+/** #3466: the apps whose supervisors verify a signed call themselves, per path; a refused setting names none, once logged. */
+function supervisorSignedUploadOptions(
+  env: Pick<Env, 'SUPERVISOR_SIGNED_RELAY_APPS' | 'SUPERVISOR_SIGNED_PEER_APPS' | 'SUPERVISOR_SIGNED_PLATFORM_APPS' | 'ENVIRONMENT_BROKER_RELAY' | 'WIRE_SIGN'>,
+): Pick<Parameters<typeof createWfpUploader>[0], 'supervisorSigned'> {
+  const apps: SupervisorSignedApps = {};
+  for (const path of SUPERVISOR_SIGNED_PATH_NAMES) {
+    const { setting } = SUPERVISOR_SIGNED_PATHS[path];
+    const selection = supervisorSignedApps(env[setting]);
+    if (selection.state === 'selected') apps[path] = selection.apps;
+    if (selection.state === 'refused' && !supervisorSignedRefusalLogged.has(setting)) {
+      supervisorSignedRefusalLogged.add(setting);
+      console.warn(`No pushed app's scope supervisor verifies its signed calls. ${setting}: ${selection.reason}`);
+    }
+  }
+  return Object.keys(apps).length > 0 ? { supervisorSigned: { apps, environment: supervisorSignedEnvironmentOf(env) } } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;
@@ -3974,12 +4050,13 @@ function connectorOAuthRoundDepsFor(env: Env, waitUntil: (p: Promise<unknown>) =
     client: (vertical, provider) => connectorOAuthClientIn(clients, vertical, provider),
     now: () => Date.now(),
     fetch: (request) => fetch(request),
-    store: async (input) => {
+    store: async ({ renews, ...input }) => {
       const result = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, input, {
         ...upsert,
         accountFromProbe: (provider) => provider === input.provider || upsert.accountFromProbe?.(provider) === true,
         // #5269: the round's half of a connection that also takes a webhook; the signing secret is kept.
         oauthRound: true,
+        ...(renews !== undefined ? { renews } : {}),
       });
       return { account: result.probe?.accountRef ?? null };
     },
@@ -4141,6 +4218,7 @@ function connectionUpsertOptionsFor(
           kickConnectionDrains(env, t, vertical).catch(() => undefined),
           reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
           armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+          endSweepWaits(env, { tenantId: t, vertical, provider }),
         ]),
       ),
   };
@@ -5288,7 +5366,7 @@ function directoryHostFor(env: Env): CloudflareScopeHost {
 }
 
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
-function hostFor(env: Env): CloudflareScopeHost {
+export function hostFor(env: Env): CloudflareScopeHost {
   const stores = platformStoreClients(env);
   return new CloudflareScopeHost({
     scope: env.SCOPE,
@@ -5319,6 +5397,8 @@ function hostFor(env: Env): CloudflareScopeHost {
     // The lifecycle (#1713): a suspension reaches the deployment serving the scope, which holds
     // the scope's own timers, retries and background work by it.
     lifecycleDelegation: lifecycleDelegationFor(env),
+    // A scope back from a suspension or an archive: its drain object, which leaves a held scope alone, is kicked.
+    afterScopeReturns: async (scope) => void (await kickPlatformDrain(env, scope)),
     // K-69 (#3540): with the tenants' alarms owning it, a failed delivery's retry, and a first
     // delivery after a restore, are made due there.
     ...(tenantOwnsDueWork(env, 'lifecycle') ? { lifecycleRetryOwner: lifecycleRetryOwnerFor(env) } : {}),
@@ -6263,11 +6343,22 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
           return 'retry';
         }
       }
-      return runOwnedReconcile({
-        admin,
-        actor: RECONCILE_ALARM_ACTOR,
-        reconcile: (tenantOf, scope, target) => reconcileOneScope(env, tenantOf, scope, target),
-      }, t, scopeId.parse(row.unit));
+      const install = scopeId.parse(row.unit);
+      let versionId: string | null = null;
+      try {
+        return await runOwnedReconcile({
+          admin,
+          actor: RECONCILE_ALARM_ACTOR,
+          reconcile: (tenantOf, scope, target) => ((versionId = target), reconcileOneScope(env, tenantOf, scope, target)),
+          cannotReconcile: (refusedBy) => tellCannotReconcile(admin, SWEEP_ACTOR, {
+            scopeId: install, vertical: record?.vertical ?? null, scopeType: record?.scopeType ?? HOME_SCOPE_TYPE, versionId: refusedBy,
+          }),
+        }, t, install);
+      } catch (err) {
+        await tellReconcileFailure(admin, SWEEP_ACTOR, { scopeId: install, versionId, tries: (row.thrownRuns ?? 0) + 1, err });
+        // Still a failed run: the object logs it whole and tries again on its back-off.
+        throw err;
+      }
     }
     if (row.kind === 'gauge') {
       // One scope's storage reading, handed over by the pass right after its drain woke the scope.
@@ -6293,8 +6384,19 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
         // A scope gone, inactive or a copy by now is the visit's own refusal, before any deployment is asked.
         outcome = await visitOrphanAttachmentScope(host, SWEEP_ACTOR, phase, { id: s, tenantId: t }, emptyOrphanAttachmentReport(phase.mode));
       } catch (err) {
-        // The pass's `attachment-sweep` error line; a later window draws the scope again.
-        console.error('orphan-attachment visit failed', { ...run, error: err instanceof Error ? err.message : String(err) });
+        // The pass's `attachment-sweep` error, which the failure digest mails; a later window draws the scope again.
+        const error = err instanceof Error ? err.message : String(err);
+        console.error('orphan-attachment visit failed', { ...run, error });
+        // Staff's row: one filed under the tenant is the tenant's to read (#2540). The digest prints no scope, so the
+        // message names it. One a UTC day for a scope: a small fleet's window draws the same scope every pass.
+        const operation = 'sweep.attachment-sweep';
+        const since = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+        try {
+          const told = await admin.listOpsFailures(SWEEP_ACTOR, { operation, scopeId: s, since, limit: 1 });
+          if (told.length === 0) await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation, tenantId: null, scopeId: s, code: null, message: `scope ${s}: ${failureInOurWords(err)}` });
+        } catch (e) {
+          console.error('orphan-attachment visit: the failure could not be recorded', { tenantId: t, scopeId: s, error: e instanceof Error ? e.message : String(e) });
+        }
         return 'done';
       }
       // One line for every visit that came to an answer, one that found nothing included: it writes no
@@ -6319,8 +6421,21 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       if (!resolveRef) return 'done';
       // A unit other than the tenant (a scoped probe's, from before #3540's probe was retired) is dropped unrun.
       if (row.unit !== tenant || !scopeCopyOwnedByTenant(env, tenant)) return 'done';
-      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: t });
-      if (result.failed) return 'retry';
+      // K-69: the copies a run could not wipe or settle. Every copy is tried first; the run then throws, so the
+      // object counts it, and from the third such run in a row staff are told, or at once for a pending copy whose
+      // move began long ago (`tellCopyFailures`).
+      const failed: FailedCopy[] = [];
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, {
+        tenantId: t,
+        onCopy: (copy, outcome) => {
+          if (outcome === 'failed') failed.push({ scopeId: copy.scopeId, moveId: copy.moveId, pending: copy.state === 'pending' });
+        },
+      });
+      if (result.failed) {
+        await tellCopyFailures(admin, SWEEP_ACTOR, { failed, tries: (row.thrownRuns ?? 0) + 1 });
+        // Still a failed run: the object logs it and tries again on its back-off.
+        throw new Error(`${result.failed} of the tenant's scope copies could not be wiped or settled; they are tried again on the back-off`);
+      }
       const checkedAt = Date.now();
       const next = await copyDueDirectory(env).nextScopeCopyDue(t, new Date(checkedAt).toISOString());
       if (next === null) return 'done';
@@ -6708,10 +6823,10 @@ async function reconcileOneScope(
 export async function reconcileReachedScope(
   admin: Parameters<typeof reconcileThenReassert>[0],
   node: { tenantId: TenantId; scopeId: ScopeId },
-  client: Pick<VerticalClient, 'reconcileInstance'>,
+  client: Pick<VerticalClient, 'reconcileInstance'> & Parameters<typeof reconcileThenReassert>[3],
   payload: Awaited<ReturnType<typeof reconcilePayloadFor>>,
 ): Promise<'unsupported' | ReconcileOutcome> {
-  const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, (carry) =>
+  const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, client, (carry) =>
     reconcileOrUnsupported(() =>
       client.reconcileInstance({
         ...node,
@@ -7816,6 +7931,9 @@ function drainFailureOptionsFor(host: ReturnType<typeof hostFor>): Pick<Platform
   };
 }
 
+/** A scope that runs nothing now and may come back with its intents. */
+const HELD_SCOPE_STATUSES: ReadonlySet<Scope['status']> = new Set(['suspended', 'archiving', 'archived']);
+
 async function drainOneScope(
   env: Env,
   t: TenantId,
@@ -7850,6 +7968,8 @@ async function drainOneScope(
     issuerMailReserve?: true;
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
     scopeWokeAt?: () => Promise<string | null>;
+    /** Leave an archived or suspended scope alone (`held`): its intents would only be listed and held. */
+    leaveHeld?: true;
   },
 ): Promise<ScopeDrainReport & {
   attempted: string[];
@@ -7859,10 +7979,20 @@ async function drainOneScope(
   /** #3540: the drained scope's vertical, and which script served it (`scopeScriptKey`), when a queue was reached. */
   vertical?: string;
   script?: string;
+  /** The scope is reaped, which is final: its queue went with its data, and its app was not called. */
+  gone?: true;
+  /** The scope is archived or suspended and was left alone (`leaveHeld`): its app was not called. */
+  held?: true;
 }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
-  const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
+  // A handed record that says held is read again: the scope may be back since, and to leave it alone is to do so for long.
+  const handed = opts?.rec && !(opts.leaveHeld && HELD_SCOPE_STATUSES.has(opts.rec.status)) ? opts.rec : undefined;
+  const record = handed ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
+  // `reaped` alone: an archived or suspended scope can come back with its intents, and a record that cannot
+  // be read throws here, which keeps the drain object's ask.
+  if (record?.status === 'reaped') return { drained: 0, done: 0, failed: 0, pending: 0, attempted: [], gone: true };
+  if (opts?.leaveHeld && record && HELD_SCOPE_STATUSES.has(record.status)) return { drained: 0, done: 0, failed: 0, pending: 0, attempted: [], held: true };
   // Keep the reserve and broker on one per-scope runner. The app setting stays in place
   // when cutting back, so an outstanding live kick cannot race an inline reserve send.
   if (opts?.issuerMailReserve && env.PLATFORM_DRAIN_KICK && env.AUTH_SERVER_MAIL_BROKER_APP &&
@@ -8375,6 +8505,17 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...(env.SOURCE_ITEM_UPLOAD === 'on' ? { sourceBindingModes: () => sourceBindingModesFor(env, SERVICE_ACTOR)! } : {}),
     // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
     connectState: connectStateKeysOf(env),
+    // #4806: the dashboard's reconnect of an app-defined connector's lapsed sign-in, on the same rounds.
+    ...(appConnectorOAuthOn(env)
+      ? {
+          connectorReconnect: {
+            ...(env.PLATFORM_CONNECT_URL ? { connectOrigin: env.PLATFORM_CONNECT_URL } : {}),
+            connectState: connectStateKeysOf(env),
+            flows: connectFlowsFor(),
+            ...appOAuthMintOptionFor(env),
+          },
+        }
+      : {}),
     // #2343: a mail connection's send test, through the senders the email relay uses.
     mailSenders: mailSendersFor(env),
     // #2611: a team's door to its apps' mail-in addresses (the dashboard's Integrations tab).
@@ -8401,6 +8542,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
         kickConnectionDrains(env, t, vertical),
         reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
         armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+        endSweepWaits(env, { tenantId: t, vertical, provider }),
       ]);
     },
     // #3365: a re-driven delivery is the scope's drain's to run now.
@@ -8514,6 +8656,7 @@ function connectorSweepOptionsFor(
       return outside ? outsideConnectorSweeper(outside, c) : undefined;
     },
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
+    sweepNeverWaitedOut: connectorSweepNeverWaitedOutFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running
     // version declares, before it is swept — so a company approved through a connect link lands
     // without anyone running `substrat connection bind`.
@@ -9654,6 +9797,8 @@ export default {
         return undefined;
       },
       manifestOf: regionManifestOf(env),
+      activeScopes: (actor, tenantId, vertical) => hostFor(env).admin.listScopes(actor, { tenantId, vertical, status: ['active'] }),
+      recordPause: (actor, entry) => hostFor(env).admin.recordRegionPause(actor, entry),
     }));
 
     // The members surface (console → Members): the staff roster (staff_actor) —
@@ -10613,7 +10758,7 @@ export default {
         } catch (err) {
           // Verified but the reconcile failed (provider hiccup, a vertical deployment out
           // of reach): 500 so the provider retries; the poll floor covers what push drops.
-          console.error(`[${tag}] reconcile failed`, err);
+          console.error(`[${tag}] reconcile failed`, calledFailureFacts(ref['connectionId'], err));
           // By status, not `internal`: the sentence is ours and fixed, and the provider's
           // retry reads the status alone, so the body keeps saying what it always said.
           return refuseStatus(500, 'reconcile failed');
@@ -10630,26 +10775,29 @@ export default {
     // sweep's latency, never replaces it.
     app.post(CONNECTOR_WEBHOOK_ROUTE, async (c) => {
       if (c.env.CONNECTOR_WEBHOOKS !== 'on') return refuse('not_found', 'not found');
-      if (!WEBHOOK_ADMISSION.admitSource(webhookSourceKey(c.req.raw), Date.now())) return refuseStatus(429, 'too many requests');
+      const place = WEBHOOK_ADMISSION.enterSource(webhookSourceKey(c.req.raw), c.req.param('connectionId'), Date.now());
+      if (!place) return refuseStatus(429, 'too many requests');
       try {
         const deps = verticalConnectorDepsFor(c.env, hostFor(c.env), SWEEP_ACTOR);
         // The body is read by the ingress, after the connection's own limit and the directory: an id it
         // refuses costs no read.
         const body = () => readConnectorWebhookBody(c.req.raw);
-        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION });
+        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION, place });
         console.log(`[connector-webhook] ${ingress.log}`);
         if (ingress.run) {
           c.executionCtx.waitUntil(
             ingress
               .run()
-              .then((report) => console.log(JSON.stringify({ connectorWebhook: 'ran', ...report })))
-              .catch((err) => console.error('[connector-webhook] the delivery did not run', err)),
+              // The scopes that failed, not why: an app's connector writes that text.
+              .then(({ failed, ...report }) =>
+                console.log(JSON.stringify({ connectorWebhook: 'ran', connectionId: c.req.param('connectionId'), ...report, failed: failed.map((f) => f.scopeId) })))
+              .catch((err) => console.error('[connector-webhook] the delivery did not run', calledFailureFacts(c.req.param('connectionId'), err))),
           );
         }
         return connectorWebhookResponse(ingress);
       } catch (err) {
         // Not verified, or not remembered: 500, so the provider retries; nothing of the app's ran.
-        console.error('[connector-webhook] failed before the answer', err);
+        console.error('[connector-webhook] failed before the answer', calledFailureFacts(c.req.param('connectionId'), err));
         return refuseStatus(500, 'webhook failed');
       }
     });
@@ -11072,6 +11220,11 @@ export default {
     // the reach its edge-health read uses (#1705 PR 3), not one each.
     const apiHost = hostFor(env);
     app.route('/api', createControlPlaneApi(controlPlaneApiOptionsFor(env, apiHost)));
+
+    // Last under /api: a method and path no route above owns is a 404 problem document. Without
+    // this it reaches the assets below, whose SPA fallback answers 200 with the console's page
+    // (Hono never calls a mounted app's `notFound`).
+    app.all('/api/*', (c) => refuse('not_found', `no such route: ${c.req.method} ${c.req.path}`));
 
     // The console SPA for everything else; the assets binding does the SPA fallback.
     if (env.ASSETS) {
