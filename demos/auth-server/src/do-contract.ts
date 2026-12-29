@@ -117,7 +117,7 @@ export type AuthServerStub = {
   rewindPoint(input: import('@substrat-run/contracts').IssuerPointTake): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerPoint>>;
   rewindStart(input: import('@substrat-run/contracts').IssuerRewindStart): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerRewindStarted>>;
   rewindSettle(input: import('@substrat-run/contracts').IssuerRewindSettle): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerRewindSettled>>;
-  rewindEnd(at: import('@substrat-run/contracts').IssuerRewindAddress): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerRewindEnded>>;
+  rewindEnd(input: import('@substrat-run/contracts').IssuerRewindEnd): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerRewindEnded>>;
   /**
    * Platform sign-in's self-heal (#1544, `social-relay-heal.ts`): claim an automatic attempt —
    * null when this install cannot ask, or asked inside the interval — and record what it came to,

@@ -253,6 +253,7 @@ import {
   pushedIssuerScopeProblems,
   INSTALL_REVIEW_REASONS,
   issuerRewindAsk,
+  issuerRewindKeep,
 } from '@substrat-run/contracts';
 import type { DeploymentWireAuth, WireAuthRecord } from '@substrat-run/contracts';
 import type {
@@ -16588,7 +16589,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   issuerRewindRoute('post', '', ['suspended'], async (deps, c) => rewindIssuer(deps, await readJsonBody(c, issuerRewindAsk)));
   // An archive of a closed issuer is possible, so what opens it again must be too.
   issuerRewindRoute('post', '/:rewindId/settle', ['suspended', 'archived'], async (deps, c) => ({ outcome: await settleIssuerRewind(deps, String(c.req.param('rewindId'))) }));
-  issuerRewindRoute('post', '/end-everything', ['suspended', 'archived'], endIssuerRewind);
+  // The body is optional: it names what came back and stays (the overview's `returned` lists it).
+  issuerRewindRoute('post', '/end-everything', ['suspended', 'archived'], async (deps, c) => {
+    const text = (await c.req.text()).trim();
+    return endIssuerRewind(deps, text === '' ? undefined : issuerRewindKeep.strict().parse(jsonOrUndefined(text)));
+  });
 
   // #286's backout: rewind a scope to a pre-migration bookmark — schema AND data,
   // discarding every write since. Audited below the seam BEFORE the rewind runs;

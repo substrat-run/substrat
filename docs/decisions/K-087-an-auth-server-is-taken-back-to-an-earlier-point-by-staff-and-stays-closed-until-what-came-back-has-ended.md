@@ -35,12 +35,16 @@ as one.
 4. Work through what is still to do, and unsuspend.
 
 **It answers nobody between 2 and 3**, and neither unsuspend nor unarchive is possible. Step 3 is one transaction. It
-ends every session, token, code and link, and cancels every waiting message. It shuts out again whoever was
-shut out just before, with the same end. Then the auth server is open. Everyone signs in again.
+ends every session, token, code and link, and cancels every waiting message. It takes away again what was gone just
+before the rewind: whoever was shut out is shut out, with the same end; whoever was no administrator is none; a
+client that was off, paused or removed is off. Staff see that list first, and may name administrators and clients
+that stay, for when their removal was itself the mistake. Somebody must be left to administer it. Then the auth server
+is open. Everyone signs in again.
 
 **Beside it, a keeper holds what must survive.** That is every point the auth server was ever taken back to, the points
-that undo it, and, until step 3, who was shut out, who administered and which one-time proofs were used. It is
-keyed by the auth server and deleted with it, and holds ids and times only.
+that undo it, and, until step 3, who was shut out, who administered, which clients were on and which one-time
+proofs were used. It is keyed by the auth server and deleted with it. It holds ids and times, and no name, address
+or secret.
 
 **It is undone in the same way**, to the point step 2 recorded, under the same rules.
 

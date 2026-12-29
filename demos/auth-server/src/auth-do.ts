@@ -148,6 +148,7 @@ import type {
   IssuerPoint,
   IssuerPointTake,
   IssuerRewindAddress,
+  IssuerRewindEnd,
   IssuerRewindCheck,
   IssuerRewindEnded,
   IssuerRewindSettle,
@@ -1266,9 +1267,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return this.rewindCall(input, (door) => door.settle(input.rewindId));
   }
 
-  async rewindEnd(at: IssuerRewindAddress): Promise<IssuerRewindOutcome<IssuerRewindEnded>> {
-    return this.rewindCall(at, async (door) => {
-      const ended = await door.end();
+  async rewindEnd(input: IssuerRewindEnd): Promise<IssuerRewindOutcome<IssuerRewindEnded>> {
+    return this.rewindCall(input, async (door) => {
+      const ended = await door.end(input.keep);
       // The alarm did nothing while this was closed, and may have been restored to any time.
       this.pruneAlarmAt = Date.now() + PRUNE_DEFAULTS.intervalMs;
       await this.rearmAlarm();

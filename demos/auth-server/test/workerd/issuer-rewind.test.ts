@@ -136,7 +136,7 @@ it('goes back, stays closed until everything it brought back has ended, and can 
   expect(await settled(i, rewindId)).toBe('rewound');
   expect(await objectOf(i).rewindEnd(at(i))).toMatchObject({ ok: false, status: 409 });
   const report = await end(i);
-  expect(report).toMatchObject({ rewindIds: [rewindId], shutOutAgain: 1, administratorsReturned: [], administratorsLost: [], shutOutByRewind: [] });
+  expect(report).toMatchObject({ rewindIds: [rewindId], shutOutAgain: 1, administratorsRemoved: [], administratorsLost: [], clientsStopped: [], clientsLost: [], shutOutByRewind: [] });
   expect(report.signInsEnded).toBeGreaterThan(0);
 
   expect(await settled(i, rewindId)).toBe('ended');
@@ -170,6 +170,49 @@ it('taken back again while closed, shuts out whoever was shut out before the fir
   expect(await state(i)).toBe('rewound');
   expect(await end(i)).toMatchObject({ rewindIds: [one.rewindId, two.rewindId], shutOutAgain: 1 });
   expect(await person(i, id)).toMatchObject({ banned: 1, ban_expires: expires });
+});
+
+it('takes away again the administrators and clients that were gone, but for those staff name', async () => {
+  const i = await issuer(false);
+  const { restart } = await provider(i);
+  const { id: bo } = await provisionBo(i, await i.signIn(ANN));
+  const [paused, off, removed] = await Promise.all(['a', 'b', 'c'].map(async (n) => (await i.platformApp(`${n}.example.com`)).clientId));
+  const run = (statement: string, ...values: unknown[]) => i.inPeople((sql) => sql.exec(statement, ...values).toArray());
+  const role = async (id: string) => (await run('SELECT role FROM user WHERE id = ?', id))[0]![0]!.role;
+  const disabled = async (id: string) => (await run('SELECT coalesce(disabled, 0) AS off FROM oauth_client WHERE client_id = ?', id))[0]![0]!.off;
+  await run('INSERT INTO managed_client (app_scope_id, app_tenant_id, client_id) VALUES (?, ?, ?)', ulid(), ulid(), paused);
+  await run("UPDATE user SET role = 'admin,user' WHERE id = ?", bo);
+  const good = await point(i, 'staff');
+  await run("UPDATE user SET role = 'user' WHERE id = ?", bo);
+  await run('UPDATE managed_client SET paused_disabled_before = 0');
+  await run('UPDATE oauth_client SET disabled = 1 WHERE client_id IN (?, ?)', paused, off);
+  await run('DELETE FROM oauth_client WHERE client_id = ?', removed);
+  const { undoId } = await goBack(i, good);
+  await expect(async () => run('UPDATE oauth_client SET disabled = 1')).rejects.toThrow('being taken back');
+  await restart();
+
+  const back = (await ok(objectOf(i).rewindState(at(i)))).returned!;
+  expect(back.administrators).toEqual([bo]);
+  expect(back.clients.map((c) => c.clientId).sort()).toEqual([paused, off, removed].sort());
+  await waited(i);
+  expect(await objectOf(i).rewindEnd({ ...at(i), keep: { administrators: ['nobody'], clients: [] } })).toMatchObject({ ok: false, status: 409 });
+  const report = await ok(objectOf(i).rewindEnd({ ...at(i), keep: { administrators: [], clients: [off!] } }));
+  expect(report).toMatchObject({ administratorsRemoved: [bo], administratorsLost: [], clientsLost: [], kept: 1 });
+  expect([...report.clientsStopped].sort()).toEqual([paused, removed].sort());
+  expect([await role(bo), await disabled(paused!), await disabled(off!), await disabled(removed!)]).toEqual(['user', 1, 0, 1]);
+  // The platform's pause is the platform's again, so its own resume lifts it.
+  expect((await run('SELECT paused_disabled_before AS p FROM managed_client'))[0]).toEqual([{ p: 0 }]);
+
+  // Everybody's role was the damage: the end does not leave the issuer to nobody.
+  await run("UPDATE user SET role = 'user'");
+  const ann = String((await run('SELECT id FROM user WHERE email = ?', ANN.email))[0]![0]!.id);
+  await goBack(i, undoId);
+  await restart();
+  await objectOf(i).rewindState(at(i));
+  await waited(i);
+  expect(await objectOf(i).rewindEnd(at(i))).toMatchObject({ ok: false, status: 409 });
+  await ok(objectOf(i).rewindEnd({ ...at(i), keep: { administrators: [ann], clients: [] } }));
+  expect(await role(ann)).toBe('admin');
 });
 
 it('refuses a point from before a deletion, and one it did not record', async () => {
@@ -208,6 +251,12 @@ it('says that it did not go back only where its storage shows it, and closes whe
   const { calls, restart } = await provider(i);
   const pointId = await point(i, 'staff');
   const { restore } = calls;
+  const late = { ...at(i), rewindId: ulid(), pointId, undoId: await point(i, 'undo') };
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  expect(await settled(i, late.rewindId)).toBe('not-rewound');
+  expect(await objectOf(i).rewindStart(late)).toMatchObject({ ok: false, status: 409 });
+  expect(await state(i)).toBe('open');
+
   calls.restore = async () => {};
   const never = await goBack(i, pointId);
   await restart();
@@ -215,7 +264,6 @@ it('says that it did not go back only where its storage shows it, and closes whe
   expect(await state(i)).toBe('open');
 
   calls.restore = restore;
-  vi.spyOn(console, 'error').mockImplementation(() => {});
   const { rewindId } = await goBack(i, pointId);
   await restart(NOTE);
   expect(await settled(i, rewindId)).toBe('rewound');

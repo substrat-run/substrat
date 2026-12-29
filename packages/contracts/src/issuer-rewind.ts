@@ -39,11 +39,22 @@ export type IssuerPoint = z.infer<typeof issuerPoint>;
 export const issuerRewindAddress = z.object(address);
 export type IssuerRewindAddress = z.infer<typeof issuerRewindAddress>;
 
+/** What came back with a rewind and was gone just before it. The end takes it away again, but for what staff name. */
+export const issuerRewindReturned = z.object({
+  /** People who are administrators again. Ids only. */
+  administrators: z.array(z.string()),
+  /** Clients that are enabled again: turned off, paused or removed before the rewind. */
+  clients: z.array(z.object({ clientId: z.string(), name: z.string().nullable() })),
+});
+export type IssuerRewindReturned = z.infer<typeof issuerRewindReturned>;
+
 export const issuerRewindState = z.object({
   /** `open` serves. `rewound` waits for `end-everything`. `rewinding` is about to restart. `unknown`: it could not find out. */
   state: z.enum(['open', 'rewound', 'rewinding', 'unknown']),
   /** While `rewound`: from when `end-everything` is taken. */
   endFrom: z.string().nullable(),
+  /** While `rewound`: what the end takes away again. */
+  returned: issuerRewindReturned.nullable(),
   /** Newest first. */
   points: z.array(issuerPoint),
 });
@@ -68,6 +79,15 @@ export const issuerRewindSettled = z.object({
 });
 export type IssuerRewindSettled = z.infer<typeof issuerRewindSettled>;
 
+/** Of what came back, what stays: for when its removal was itself the mistake. Ids and client ids. */
+export const issuerRewindKeep = z.object({
+  administrators: z.array(id).max(1_000).default([]),
+  clients: z.array(z.string().min(1).max(200)).max(1_000).default([]),
+});
+export type IssuerRewindKeep = z.infer<typeof issuerRewindKeep>;
+export const issuerRewindEnd = z.object({ ...address, keep: issuerRewindKeep.optional() });
+export type IssuerRewindEnd = z.infer<typeof issuerRewindEnd>;
+
 /** What `end-everything` did, and what it saw that staff have to look at. People are ids only. */
 export const issuerRewindEnded = z.object({
   /** Every rewind this ended: more than one when the issuer was taken back again before it was opened. */
@@ -76,9 +96,16 @@ export const issuerRewindEnded = z.object({
   signInsEnded: z.number().int(),
   mailCancelled: z.number().int(),
   shutOutAgain: z.number().int(),
-  /** Administrators now who were none before the rewind, and the reverse. */
-  administratorsReturned: z.array(z.string()),
+  /** Came back as administrators, and are none now. */
+  administratorsRemoved: z.array(z.string()),
+  /** Came back enabled, and are turned off. Client ids. */
+  clientsStopped: z.array(z.string()),
+  /** Administrators and clients that came back and stay, because staff named them. */
+  kept: z.number().int(),
+  /** Administrators before the rewind who are none now. */
   administratorsLost: z.array(z.string()),
+  /** Clients enabled before the rewind that are off or unknown now. */
+  clientsLost: z.array(z.string()),
   /** Shut out now, and not before the rewind. */
   shutOutByRewind: z.array(z.string()),
 });
@@ -100,6 +127,7 @@ export const issuerRewindAudit = z.discriminatedUnion('change', [
     change: z.literal('end'), phase: auditPhase, ...auditRow,
     rewindIds: z.array(id).optional(),
     signInsEnded: z.number().int().optional(), mailCancelled: z.number().int().optional(), shutOutAgain: z.number().int().optional(),
+    administratorsRemoved: z.number().int().optional(), clientsStopped: z.number().int().optional(), kept: z.number().int().optional(),
   }).strict(),
 ]);
 export type IssuerRewindAudit = z.infer<typeof issuerRewindAudit>;

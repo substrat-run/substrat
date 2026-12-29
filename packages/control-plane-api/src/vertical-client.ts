@@ -140,6 +140,7 @@ import {
   type IssuerPointTake,
   type IssuerRewindAddress,
   type IssuerRewindCheck,
+  type IssuerRewindEnd,
   type IssuerRewindEnded,
   type IssuerRewindSettle,
   type IssuerRewindSettled,
@@ -2487,8 +2488,8 @@ export class VerticalClient {
   async settleIssuerRewind(input: IssuerRewindSettle): Promise<IssuerRewindSettled> {
     return this.issuerRewindCall('POST', '/settle', input, issuerRewindSettled, 'settle');
   }
-  async endIssuerRewind(at: IssuerRewindAddress): Promise<IssuerRewindEnded> {
-    return this.issuerRewindCall('POST', '/end-everything', at, issuerRewindEnded, 'end');
+  async endIssuerRewind(input: IssuerRewindEnd): Promise<IssuerRewindEnded> {
+    return this.issuerRewindCall('POST', '/end-everything', input, issuerRewindEnded, 'end');
   }
 
   private async issuerRewindCall<T>(

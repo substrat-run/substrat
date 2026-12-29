@@ -239,6 +239,8 @@ it('answers a rewind as the issuer does, and 503 for any door of a closed one', 
   const headers = { 'x-substrat-platform': PLATFORM_SECRET };
   const get = (path: string) => app.request(`${path}?tenantId=${ulid()}&scopeId=${ulid()}`, { headers }, env);
   expect((await get('/internal/issuer-rewind')).status).toBe(200);
+  auth.rewindAnswer.next = Promise.reject(new Error('the object restarted'));
+  expect((await get('/internal/issuer-rewind')).status).toBe(503);
   auth.rewindAnswer.next = { ok: false, status: 409, error: 'not to this point' };
   expect((await get('/internal/issuer-rewind')).status).toBe(409);
   const stub = auth.namespace.get('x');

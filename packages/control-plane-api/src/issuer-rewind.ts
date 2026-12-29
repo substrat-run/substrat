@@ -1,4 +1,4 @@
-import { AUDIT_ERROR_MAX, provesNothingChanged, type AdminAction, type AdminLogEntry, type IssuerPoint, type IssuerRewindAudit, type IssuerRewindEnded, type IssuerRewindEntry, type IssuerRewindOverview, type IssuerRewindSettled, type IssuerRewindTodo, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { AUDIT_ERROR_MAX, provesNothingChanged, type AdminAction, type AdminLogEntry, type IssuerPoint, type IssuerRewindAudit, type IssuerRewindEnded, type IssuerRewindEntry, type IssuerRewindKeep, type IssuerRewindOverview, type IssuerRewindSettled, type IssuerRewindTodo, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { VerticalClient } from './vertical-client.js';
@@ -130,20 +130,23 @@ export async function settleIssuerRewind(deps: IssuerRewindDeps, rewindId: strin
 }
 
 /** End everything the rewind brought back. Repeated after a lost answer, the issuer tells it again, and the row is written. */
-export async function endIssuerRewind(deps: IssuerRewindDeps): Promise<IssuerRewindEnded> {
+export async function endIssuerRewind(deps: IssuerRewindDeps, keep?: IssuerRewindKeep): Promise<IssuerRewindEnded> {
   const { issuer, admin, actor } = deps;
   const row = { change: 'end' as const, ...at(deps), operationId: ulid() };
   await admin.recordIssuerRewind(actor, { ...row, phase: 'intent' });
   let report: IssuerRewindEnded;
   try {
-    report = await issuer.endIssuerRewind(at(deps));
+    report = await issuer.endIssuerRewind({ ...at(deps), ...(keep ? { keep } : {}) });
   } catch (error) {
     if (provesNothingChanged(error)) await admin.recordIssuerRewind(actor, { ...row, phase: 'refused', error: messageOf(error) });
     throw error;
   }
   // Counts and the rewinds' ids: the log is kept for good, and says nothing about a person.
-  const { rewindIds, signInsEnded, mailCancelled, shutOutAgain } = report;
-  await admin.recordIssuerRewind(actor, { ...row, phase: 'applied', rewindIds, signInsEnded, mailCancelled, shutOutAgain });
+  const { rewindIds, signInsEnded, mailCancelled, shutOutAgain, administratorsRemoved, clientsStopped, kept } = report;
+  await admin.recordIssuerRewind(actor, {
+    ...row, phase: 'applied', rewindIds, signInsEnded, mailCancelled, shutOutAgain, kept,
+    administratorsRemoved: administratorsRemoved.length, clientsStopped: clientsStopped.length,
+  });
   return report;
 }
 
@@ -157,9 +160,9 @@ const TOLD_TO_ISSUERS: AdminAction[] = [
 ];
 const CHECK = [
   'Rotate again every secret that was changed since: app secrets, the sign-in providers’ and the mail provider’s.',
-  'Send the auth server its settings again, and pause or remove again every app and client that was paused or removed.',
+  'Send the auth server its settings again. A client that was off or removed is turned off by the end; remove the ones that were removed.',
   'Look at what was narrowed since: sign-up, the rules of each app, outside apps, delegations and members of places.',
-  'Look at the administrators: the end’s answer names, by id, who came back as one and who is none now.',
+  'Look at the end’s answer: it names, by id, the administrators and the clients that were there before and are not now.',
   'People who signed up since are gone from it, and so are new passwords and withdrawn consents. A new sign-up is a new person in the apps.',
   'Apps installed since sign nobody in until they are registered again. Apps keep their own sessions until those end.',
 ];

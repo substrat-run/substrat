@@ -63,6 +63,7 @@ import {
   ISSUER_REWIND_PATH,
   issuerPointTake,
   issuerRewindAddress,
+  issuerRewindEnd,
   issuerRewindCheck,
   issuerRewindSettle,
   issuerRewindStart,
@@ -815,9 +816,14 @@ app.post('/internal/platform-requests/settle', async (c) => {
 /**
  * Going back to an earlier point (`src/rewind-door.ts`; the protocol is contracts' `issuer-rewind.ts`).
  * The control plane asks, for its staff alone; the issuer judges, and no answer here overrides it.
+ * Only its own refusal is a 4xx, which says that nothing was changed. A call that broke off, as the
+ * restart breaks one off, may have changed everything: 503, and the control plane asks again.
  */
 async function answerRewind<T>(c: Context<{ Bindings: Env }>, outcome: Promise<IssuerRewindOutcome<T>>) {
-  const out = await outcome;
+  const out = await outcome.catch((error: unknown) => {
+    log.error('a rewind call broke off', { error });
+    throw new HTTPException(503, { message: 'the issuer did not finish its answer: ask what became of it' });
+  });
   if (!out.ok) throw new HTTPException(out.status, { message: out.error });
   return c.json(out.value as object);
 }
@@ -849,7 +855,7 @@ app.post(`${ISSUER_REWIND_PATH}/settle`, async (c) => {
 });
 app.post(`${ISSUER_REWIND_PATH}/end-everything`, async (c) => {
   assertPlatform(c.env, c.req.raw);
-  const body = issuerRewindAddress.parse(await c.req.json());
+  const body = issuerRewindEnd.parse(await c.req.json());
   return answerRewind(c, stubFor(c.env, body.scopeId).rewindEnd(body));
 });
 

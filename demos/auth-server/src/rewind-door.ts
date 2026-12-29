@@ -1,10 +1,10 @@
-import type { IssuerPoint, IssuerRewindEnded, IssuerRewindSettled, IssuerRewindStarted, IssuerRewindState } from '@substrat-run/contracts';
+import type { IssuerPoint, IssuerRewindEnded, IssuerRewindKeep, IssuerRewindSettled, IssuerRewindStarted, IssuerRewindState } from '@substrat-run/contracts';
 import { ISSUER_CLOSED } from './do-contract.js';
 import { log } from './log.js';
 import { partitionCount } from './partition-switch.js';
 import {
   ASKED, CLOSED_AT, CLOSED_AT_LEAST_MS, DAILY_POINT_MS, ENDED, NOTE,
-  endEverything, keepPoint, lock, noteSchema, ownPoints, publicPoint, readLists, refusalOf, schemaMoved, takeBookmark, undoHorizon, unlock,
+  endEverything, keepPoint, keepRefusal, lock, noteSchema, ownPoints, publicPoint, readLists, refusalOf, returned, schemaMoved, takeBookmark, undoHorizon, unlock,
   type Note, type PointInTime, type RewindStorage,
 } from './rewind.js';
 import type { KeeperOp, KeeperOps, StoredPoint } from './rewind-keeper.js';
@@ -158,9 +158,11 @@ export class RewindDoor {
     const { storage: { sql, kv }, now } = this.deps;
     const state = await this.gate();
     const closedAt = kv.get<number>(CLOSED_AT);
+    const lists = state === 'rewound' ? (await this.#ask('forEnd')).lists : null;
     return {
       state,
       endFrom: state === 'rewound' && closedAt !== undefined ? new Date(closedAt + CLOSED_AT_LEAST_MS).toISOString() : null,
+      returned: lists && returned(sql, lists),
       points: (await this.#points()).map((p) => publicPoint(sql, p, now())),
     };
   }
@@ -233,6 +235,7 @@ export class RewindDoor {
       return { outcome: 'restarting' };
     }
     const entry = await this.#ask('find', rewindId);
+    if (!entry) await this.#ask('notRewound', rewindId);
     if (!entry || entry.state === 'not-rewound') return { outcome: 'not-rewound' };
     if (entry.state === 'ended') return { outcome: 'ended' };
     const state = await this.gate();
@@ -257,7 +260,7 @@ export class RewindDoor {
   }
 
   /** End what the rewind brought back, and open. Repeated, it answers what the first one did. */
-  async end(): Promise<IssuerRewindEnded> {
+  async end(keep: IssuerRewindKeep = { administrators: [], clients: [] }): Promise<IssuerRewindEnded> {
     const { storage, now } = this.deps;
     const state = await this.gate();
     if (state === 'open') {
@@ -271,7 +274,9 @@ export class RewindDoor {
     if (now() < from) throw new RewindRefused(409, `not before ${new Date(from).toISOString()}: signed calls from before the rewind could still be sent again`);
     const { lists, rewindIds } = await this.#ask('forEnd');
     if (!lists) throw new RewindRefused(503, 'who was shut out could not be read, so this issuer stays closed');
-    const report = endEverything(storage, lists, rewindIds, now());
+    const refusal = keepRefusal(storage.sql, lists, keep, now());
+    if (refusal) throw new RewindRefused(409, refusal);
+    const report = endEverything(storage, lists, rewindIds, keep, now());
     this.#note = undefined;
     this.#confirmed = false;
     await this.#ask('ended', rewindIds);

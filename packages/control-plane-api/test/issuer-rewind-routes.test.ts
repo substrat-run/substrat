@@ -36,6 +36,7 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
   let fail: Record<string, ControlPlaneError>;
   let settles: IssuerRewindSettled['outcome'][];
   let started: string[];
+  let kept: unknown;
   const verb = <T>(name: string, answer: (input: { rewindId: string; pointId: string }) => T) => async (input: { rewindId: string; pointId: string }): Promise<T> => {
     asked.push(name);
     if (name === 'start') started.push(input.rewindId);
@@ -43,14 +44,14 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     return answer(input);
   };
   const fakeIssuer = {
-    issuerRewindState: verb('state', () => ({ state: 'open', endFrom: null, points: [point('p1')] })),
+    issuerRewindState: verb('state', () => ({ state: 'open', endFrom: null, returned: null, points: [point('p1')] })),
     checkIssuerRewind: verb('check', ({ pointId }) => point(pointId)),
     takeIssuerPoint: verb('point', () => point('u1', 'undo')),
     startIssuerRewind: verb('start', ({ rewindId }) => ({ rewindId, point: point('p1') })),
     settleIssuerRewind: verb('settle', () => ({ outcome: settles.length > 1 ? settles.shift()! : settles[0]! })),
-    endIssuerRewind: verb('end', () => ({
+    endIssuerRewind: verb('end', (input) => (kept = (input as { keep?: unknown }).keep, {
       rewindIds: started, endedAt: takenAt, signInsEnded: 3, mailCancelled: 1, shutOutAgain: 1,
-      administratorsReturned: ['person-a'], administratorsLost: [], shutOutByRewind: [],
+      administratorsRemoved: ['person-a'], clientsStopped: [], kept: 1, clientsLost: [], administratorsLost: [], shutOutByRewind: [],
     })),
   } as unknown as VerticalClient;
 
@@ -107,7 +108,9 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     expect(await call('issuer-rewind/end-everything', {})).toMatchObject({ status: 409 });
     expect(await call('unarchive', {})).toMatchObject({ status: 409 });
     fail = {};
-    expect(await call('issuer-rewind/end-everything', {})).toMatchObject({ status: 200, body: { administratorsReturned: ['person-a'] } });
+    expect((await call('issuer-rewind/end-everything', { keep: {}, clients: ['app-1'] })).status).toBe(400);
+    expect(await call('issuer-rewind/end-everything', { clients: ['app-1'] })).toMatchObject({ status: 200, body: { administratorsRemoved: ['person-a'] } });
+    expect(kept).toEqual({ administrators: [], clients: ['app-1'] });
     expect(await rows()).toEqual([
       'rewindIssuer intent', 'rewindIssuer applied', 'endIssuerRewind intent', 'endIssuerRewind refused', 'endIssuerRewind intent', 'endIssuerRewind applied',
     ]);

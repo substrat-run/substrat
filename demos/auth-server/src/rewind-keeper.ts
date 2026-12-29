@@ -9,7 +9,7 @@ import type { IssuerPointReason } from '@substrat-run/contracts';
  *    whether its point is one. Asking for the LAST one would be wrong: the storage a second rewind
  *    is undone to carries the note of the first.
  *  - **The points that undo a rewind.** The issuer's own list goes back with it.
- *  - **Who was shut out, who administered, and which one-time client proofs were used**, as they were
+ *  - **Who was shut out, who administered, which clients were on, and which one-time client proofs were used**, as they were
  *    just before the rewind. Dropped when the rewind is ended, or turns out never to have happened.
  */
 export const keeperName = (issuer: string): string => `${issuer}/keeper`;
@@ -26,6 +26,8 @@ export interface Lists {
   /** Id, when it ends (ms) or null, and whether SCIM set it: SCIM lifts only its own. */
   shutOut: [id: string, expires: number | null, scim: boolean][];
   administrators: string[];
+  /** Every client. `paused` is off by the platform, which turns it on again itself; `off` is off by hand. */
+  clients: [id: string, state: 'on' | 'paused' | 'off'][];
   /** Used and not expired: id and expiry (ms). */
   proofs: [id: string, expires: number][];
 }
@@ -40,7 +42,7 @@ export interface Armed {
 
 /** One call; every method answers at once, so an object runs each to its end. */
 export interface KeeperOps {
-  /** Stored BEFORE the restore is armed. Without `lists` the ones it holds stay, and it must hold some. */
+  /** Stored BEFORE the restore is armed. Without `lists` the ones it holds stay, and it must hold some. Once for each rewind. */
   arm(entry: Omit<Armed, 'state'>, lists: Lists | null): void;
   /** Whether the point was EVER armed, and when any was armed last. */
   armedEver(pointId: string): { armed: boolean; lastAt: number };
@@ -50,6 +52,7 @@ export interface KeeperOps {
   /** For the end: the lists, and the rewinds it ends. */
   forEnd(): { lists: Lists | null; rewindIds: string[] };
   ended(rewindIds: string[]): void;
+  /** Final: a rewind it never heard of is written down too, so one still on its way here is refused by `arm`. */
   notRewound(rewindId: string): void;
 }
 export type KeeperOp = keyof KeeperOps;
@@ -86,7 +89,7 @@ export function keeperOps(storage: KeeperStorage): KeeperOps {
         if (!part) throw new Error(`the keeper's ${kind} list is not whole`);
         return part;
       }).flat() as Lists[K];
-    return { shutOut: read('shutOut'), administrators: read('administrators'), proofs: read('proofs') };
+    return { shutOut: read('shutOut'), administrators: read('administrators'), clients: read('clients'), proofs: read('proofs') };
   };
   const dropLists = () => {
     for (const key of Array.from(kv.list({ prefix: LISTS }), ([k]) => k)) kv.delete(key);
@@ -99,7 +102,7 @@ export function keeperOps(storage: KeeperStorage): KeeperOps {
       for (let i = 0; i < parts; i++) kv.put(`${LISTS}${kind}:${i}`, rows.slice(i * PER_VALUE, (i + 1) * PER_VALUE));
       return parts;
     };
-    kv.put(`${LISTS}head`, { parts: { shutOut: put('shutOut'), administrators: put('administrators'), proofs: put('proofs') } });
+    kv.put(`${LISTS}head`, { parts: { shutOut: put('shutOut'), administrators: put('administrators'), clients: put('clients'), proofs: put('proofs') } });
   };
   /** Settle `ids`; with no rewind left open the lists have done their work. */
   const settle = (ids: string[], state: Armed['state']) => {
@@ -111,6 +114,7 @@ export function keeperOps(storage: KeeperStorage): KeeperOps {
 
   return {
     arm: whole((entry, given) => {
+      if (armed().some((a) => a.rewindId === entry.rewindId)) throw new Error('what became of this rewind was already said');
       if (given) putLists(given);
       else if (!lists()) throw new Error('the keeper holds no list of who was shut out');
       kv.put(ARMED, [...armed(), { ...entry, state: 'armed' }]);
@@ -126,7 +130,10 @@ export function keeperOps(storage: KeeperStorage): KeeperOps {
     undoPoints: () => kv.get<StoredPoint[]>(UNDO) ?? [],
     forEnd: () => ({ lists: lists(), rewindIds: armed().filter((a) => a.state === 'armed').map((a) => a.rewindId) }),
     ended: whole((ids) => settle(ids, 'ended')),
-    notRewound: whole((id) => settle([id], 'not-rewound')),
+    notRewound: whole((id) => {
+      if (armed().some((a) => a.rewindId === id)) settle([id], 'not-rewound');
+      else kv.put(ARMED, [...armed(), { rewindId: id, pointId: '', at: 0, state: 'not-rewound' } satisfies Armed]);
+    }),
   };
 }
 
