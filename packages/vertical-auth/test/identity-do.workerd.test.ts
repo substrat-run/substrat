@@ -40,6 +40,24 @@ const source = `
           signedIn: await sweep.sessionRefresh('sid-new'),
         });
       }
+      if (path === '/unbinding') {
+        const directory = env.IDENTITY.get(env.IDENTITY.idFromName('tenant-unbinding'));
+        const subs = ['ann', 'both', 'cached', 'bob'];
+        for (const sub of subs) await directory.putSessionRefresh('sid-' + sub, { sub, refreshToken: 'rt' });
+        const kept = async () => (await Promise.all(subs.map(async (sub) => ((await directory.sessionRefresh('sid-' + sub)) ? sub : null)))).filter(Boolean);
+        await directory.bindPersona('scope-a', 'ann', 'P-ann');
+        await directory.bindPersona('scope-a', 'both', 'P-ann');
+        await directory.bindPersona('scope-b', 'both', 'P-x');
+        await directory.bindPersona('scope-a', 'bob', 'P-bob');
+        // A login no binding names, which only the copy of the master's answer still does.
+        await directory.savePersonLogin('scope-a', 'cached', { principal: 'P-ann', status: 'active', expiresAt: '2027-01-01T00:00:00.000Z' });
+        await directory.unbindPrincipal('scope-a', 'P-ann');
+        const unboundPrincipal = await kept();
+        await directory.forgetPerson('scope-a', 'P-ann');
+        const forgotten = await kept();
+        await directory.unbind('scope-a', 'bob');
+        return Response.json({ unboundPrincipal, forgotten, unboundLogin: await kept() });
+      }
       if (path === '/sign-up-rate') {
         // #2773: over real RPC, in the object's own memory: two of two admitted, the third refused, another
         // scope of the same tenant admitted, and a limit of 0 refused.
@@ -231,4 +249,14 @@ it("takes an open sign-up's per-minute admissions in the object's memory, per sc
   const response = await runtime.dispatchFetch('https://acme.example/sign-up-rate');
   expect(response.status, await response.clone().text()).toBe(200);
   expect(await response.json()).toEqual({ scopeA: [true, true, false], scopeB: true, zero: false });
+});
+
+it('keeps a refresh token only while its login is bound somewhere in the directory', async () => {
+  const res = await runtime.dispatchFetch('https://acme.example/unbinding');
+  expect(await res.json()).toEqual({
+    // `both` is still bound in another scope. `cached` was never bound here, so the copy's removal finds it.
+    unboundPrincipal: ['both', 'cached', 'bob'],
+    forgotten: ['both', 'bob'],
+    unboundLogin: ['both'],
+  });
 });
