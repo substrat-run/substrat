@@ -3794,7 +3794,9 @@ export interface HostAdmin {
   listScopeScriptCopies(
     actor: PlatformActorId,
     filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: ScopeScriptCopy['state']; limit?: number;
-      after?: { scriptRef: string; moveId: string } },
+      after?: { scriptRef: string; moveId: string };
+      /** The whole ledger in scope and script order, past every entry of this one; `null` for its first page. */
+      afterCopy?: { scopeId: ScopeId; scriptRef: string } | null },
   ): Promise<ScopeScriptCopy[]>;
   /**
    * #5265: what the directory holds of these script names, across every tenant, read by name (kernel
