@@ -2100,6 +2100,14 @@ class MajorMoveRefused extends ControlPlaneError {
  * request may run, which is what the serve runs inside.
  */
 const ENVIRONMENT_SERVE_LEASE_MS = 15 * 60_000;
+/**
+ * Track B: the hold on one earlier major of an app, in the store-driver hold table under a key no driver
+ * id can be. A move's registration takes it shared, a release of a version without the supervisor class
+ * into that major takes it exclusive, so neither acts between the other's check and its end.
+ */
+const earlierMajorHoldKey = (slug: string, major: number): string => `major:${slug}@${major}`;
+/** How long that hold lives if its holder dies; a release renews it before each upload. */
+const EARLIER_MAJOR_HOLD_MS = 15 * 60_000;
 
 class EnvironmentServeBehindScript extends ControlPlaneError {
   constructor(slug: string, name: string) {
@@ -11283,7 +11291,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // registration and again after it: a promote moves its channel before it judges the scopes and
     // uploads, so either it sees this registration or this door sees its channel, and a registration
     // that loses is withdrawn. On a named environment's preview the environment's serve lease is held
-    // around the registration, as a serve holds it from its check to its bind.
+    // around the registration, as a serve holds it from its check to its bind. A release into an earlier
+    // major records nothing before its upload is done, so on such a major's script the registration
+    // holds the major, which that release takes for itself (`withEarlierMajorHeld`).
     const scope = action === 'request' ? await c.var.admin.getScopeRecord(c.get('actor'), at.tenantId, at.scopeId) : null;
     const strandedBy = async () => (scope ? facetMoveIntentRefusal(c.var.admin, c.get('actor'), scope) : null);
     if (scope) {
@@ -11295,9 +11305,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (lease && !(await c.var.admin.claimEnvironmentServe(c.get('actor'), lease.input, lease.claim, ENVIRONMENT_SERVE_LEASE_MS))) {
       return { ok: false, outcome: 'environment-serving', error: new ControlPlaneError(409, `a serve of the environment '${environment}' is in progress: ask again once it finishes; nothing was registered`) };
     }
+    const major = scope?.vertical && scope.servingRef
+      ? (await verticalOf(c.var.admin, c.get('actor'), scope.vertical))?.earlierMajors?.find((m) => m.ref === scope.servingRef)?.major
+      : undefined;
+    const hold = scope?.vertical && major !== undefined ? { driver: earlierMajorHoldKey(scope.vertical, major), holder: ulid() } : null;
     try {
+      if (hold && !(await c.var.admin.holdStoreDriver(c.get('actor'), { ...hold, mode: 'shared', ttlMs: EARLIER_MAJOR_HOLD_MS }))) {
+        return { ok: false, outcome: 'major-releasing', error: new ControlPlaneError(409, `a release into major ${major} of this app is in progress: ask again once it finishes; a hold left by a release that stopped lapses within 15 minutes. Nothing was registered`) };
+      }
       return await facetMoveStepAsked(c, at, action, record, unwritten, strandedBy);
     } finally {
+      if (hold) await c.var.admin.releaseStoreDriverHold(c.get('actor'), hold).catch(() => undefined);
       if (lease) await c.var.admin.releaseEnvironmentServe(c.get('actor'), lease.input, lease.claim).catch(() => undefined);
     }
   };
@@ -19129,6 +19147,45 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * Track B: run a release into an earlier major with that major held, when the version has no supervisor
+   * class and the major's script has run it. Such a release moves no channel and writes the major's record
+   * only after its upload, so the move door has nothing to read meanwhile: a move registered between this
+   * release's judgement and its upload would strand the scope. Held, no move registers on the major until
+   * the release ends, and a release that meets one registering is refused before it uploads. `renew`
+   * extends the hold, and refuses once it lapsed. Every other release takes no hold.
+   */
+  const withEarlierMajorHeld = async <T>(
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    versionId: string,
+    major: number,
+    release: (renew?: () => Promise<void>) => Promise<T>,
+  ): Promise<T> => {
+    const script = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === major);
+    if (!declaresSupervisedClass(script?.doClasses) || declaresSupervisedClass(await versionClassesOf(admin, actor, slug, versionId))) return release();
+    const hold = { driver: earlierMajorHoldKey(slug, major), holder: ulid() };
+    const take = (renew: boolean) => admin.holdStoreDriver(actor, { ...hold, mode: 'exclusive', ttlMs: EARLIER_MAJOR_HOLD_MS, ...(renew ? { renew } : {}) });
+    const refused = (why: string, again: string) => substratError(
+      'conflict',
+      `This version has no supervisor class (SupervisedScopeDO), and ${why}. Nothing was moved or changed. ${again}, or release a version that has the class.`,
+      { reason: FACET_SCOPES_NEED_CLASS_REASON },
+    );
+    if (!(await take(false))) {
+      throw refused(
+        `an install on major ${major} of this app is being registered for a move into a facet, or another release into that major is in progress`,
+        'Try again once it finishes; a hold left by one that stopped lapses within 15 minutes');
+    }
+    try {
+      return await release(async () => {
+        if (!(await take(true))) throw refused(`its hold on major ${major} of this app lapsed before the upload`, 'Try again');
+      });
+    } finally {
+      await admin.releaseStoreDriverHold(actor, hold).catch(() => undefined);
+    }
+  };
+
+  /**
    * scope-facets.md §8: whether a version's own bundle ships the supervised broker's facet, judged as
    * `serveVersionInPlace` judges it onto a script that has run `scriptClasses`. For a version whose push
    * recorded nothing (pushed before the record, or through an older control plane). A version that
@@ -19277,6 +19334,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
        * (`retryingSlowStartup`). Not for the other callers, which re-serve what already runs.
        */
       promoting?: true;
+      /** Runs right before each try's upload; a throw uploads nothing. A release into a held earlier major renews its hold here. */
+      beforeUpload?: () => Promise<void>;
     } = {},
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) return; // not configured: pre-#286 behavior
@@ -19477,6 +19536,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Refused in words, never uploaded over: it can hold data the platform no longer knows of.
     const uploadOnce = async (): Promise<WireUpload> => {
       try {
+        await opts.beforeUpload?.();
         return await upload();
       } catch (e) {
         if (!prior && isMigrationTagRefusal(e)) throw new UnrecordedServingScript(slug, ref);
@@ -20910,7 +20970,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // reads that major's declaration, after the serve moved its entry, and mints for the
         // installs on its script alone.
         if (earlierMajor !== undefined) {
-          await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor, promoting: true });
+          await withEarlierMajorHeld(c.var.admin, c.get('actor'), slug, versionId, earlierMajor, (beforeUpload) =>
+            serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor, promoting: true, ...(beforeUpload ? { beforeUpload } : {}) }));
           served = true;
           const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
           const majorPeople = await peopleBindingsAfterPromote(c, slug, versionId);
@@ -20955,7 +21016,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (!served && isFacetClassRefusal(e)) {
           const said = e.message.replace(
             'Nothing was moved or changed.',
-            'Nothing was uploaded: the version that ran before still serves, though the channel now names this one; promote the running version again to put the channel back.',
+            // A release into an earlier major moves no channel (K-65).
+            earlierMajor !== undefined
+              ? 'Nothing was uploaded: the version that ran before still serves.'
+              : 'Nothing was uploaded: the version that ran before still serves, though the channel now names this one; promote the running version again to put the channel back.',
           );
           return refuse(c, 'conflict', said, { reason: FACET_SCOPES_NEED_CLASS_REASON });
         }
