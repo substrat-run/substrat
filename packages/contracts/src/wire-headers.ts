@@ -73,6 +73,16 @@ export const PLATFORM_REQUEST_HEADER = 'x-substrat-platform-request';
 export const EXPORTED_EVENTS_HEADER = 'x-substrat-exported-events';
 
 /**
+ * The RESPONSE header a vertical sets when the copy of a scope it was handed is no longer the one served, and
+ * nothing of the request ran: its value is that scope's id. Set only where the platform knows the request was
+ * one call into the store (a derived route, a peer or connector door), on the refusal `conflict` with reason
+ * `scope_moved`. The router reads it beside {@link PLATFORM_REQUEST_HEADER} and never hands it on: once per
+ * request, and only when it names the scope the router itself resolved, it asks the directory for the route
+ * again and, where another script now serves the scope, sends the request once more.
+ */
+export const SCOPE_MOVED_HEADER = 'x-substrat-scope-moved';
+
+/**
  * Set on every refusal a live-read door returns, so a client can tell "no push here,
  * poll" from "your request was wrong" without parsing a body or guessing from a status.
  *
