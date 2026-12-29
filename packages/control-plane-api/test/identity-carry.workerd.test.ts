@@ -236,7 +236,8 @@ describe('one scope’s identity rows, from one script to another', () => {
     const now = await read(a);
     expect(now['marks']).toEqual({ arrived: null, left: null });
     expect((await a.call('look', { scopeId: SCOPE, digest: now['digest'], leaving: 'M1' })).body['unchanged']).toBe(true);
-    expect(await read(a)).toMatchObject({ digest: now['digest'], marks: { left: { moveId: 'M1', digest: now['digest'] } } });
+    // Rows no move brought here: `left` says nothing about how they came.
+    expect(await read(a)).toMatchObject({ digest: now['digest'], marks: { arrived: null, left: { moveId: 'M1', digest: now['digest'] } } });
   });
 
   it('a digest stored before a new column holds after it', async () => {
@@ -300,11 +301,21 @@ describe('one scope’s identity rows, from one script to another', () => {
   it('an erasure mark is only added, and takes what is held about the person with it', async () => {
     const [a, b] = [script('a6'), script('b6')];
     await filled(a);
+    for (const principal of ['P-ann', 'P-bob']) {
+      await a.sql('INSERT INTO identity (scope_id, sub, principal) VALUES (?, ?, ?)', SCOPE, `sub|${principal}`, principal);
+      await a.sql('INSERT INTO invite (token_hash, scope_id, principal, role_key, email) VALUES (?, ?, ?, ?, ?)', `hash-${principal}`, SCOPE, principal, 'editor', 'person@acme.example');
+    }
     await b.sql('INSERT INTO person_erased (scope_id, principal) VALUES (?, ?)', SCOPE, 'P-ann');
     const there = await read(b);
-    await b.call('replace', carried((await read(a))['rows'], 'M1', { kind: 'digest', digest: there['digest'] }));
-    const people = () => b.sql('SELECT principal FROM person_seat UNION SELECT principal FROM person_profile UNION SELECT principal FROM person_login');
+    const put = await b.call('replace', carried((await read(a))['rows'], 'M1', { kind: 'digest', digest: there['digest'] }));
+    // One mark more than was sent is not a failed write: the digest is of what the store holds now.
+    const now = await read(b);
+    expect(put).toMatchObject({ status: 200, body: { scopes: [{ scopeId: SCOPE, digest: now['digest'] }] } });
+    expect(now['marks']['arrived']).toEqual({ moveId: 'M1', digest: now['digest'] });
+    const people = () =>
+      b.sql(`SELECT principal FROM (${['person_seat', 'person_profile', 'person_login', 'identity', 'invite'].map((t) => `SELECT principal FROM ${t}`).join(' UNION ')}) WHERE principal IN ('P-ann', 'P-bob')`);
     expect(await people()).toEqual([{ principal: 'P-bob' }]);
+    expect(await b.store('resolvePrincipal', SCOPE, 'sub|owner')).toBe('P-owner');
     expect((await b.call('append', { scopeId: SCOPE, erased: ['P-bob'] })).status).toBe(200);
     expect(await people()).toEqual([]);
     expect(await b.sql('SELECT principal FROM person_erased ORDER BY principal')).toEqual([{ principal: 'P-ann' }, { principal: 'P-bob' }]);

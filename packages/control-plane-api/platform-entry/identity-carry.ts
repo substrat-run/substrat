@@ -44,8 +44,11 @@ const MARKS_DDL = `CREATE TABLE IF NOT EXISTS ${MARKS_TABLE} (scope_id TEXT NOT 
   digest TEXT NOT NULL, PRIMARY KEY (scope_id, kind))`;
 /** Short-lived answers of the app the people come from: a missing row is asked for again. Deleted, never carried. */
 const NOT_CARRIED: readonly string[] = ['person_login', 'person_call_login'];
-/** What an erasure removes about a person beside its mark in `person_erased`. */
-const PERSON_TABLES: readonly string[] = [...NOT_CARRIED, 'person_seat', 'person_profile'];
+/**
+ * What goes with a person's mark in `person_erased`: what the app's erasure removes (vertical-auth's
+ * `erasePerson`: their logins, unbound in `identity`, and the rows its `forget` names), and any invite to them.
+ */
+const PERSON_TABLES: readonly string[] = [...NOT_CARRIED, 'person_seat', 'person_profile', 'identity', 'invite'];
 const ERASED_TABLE = 'person_erased';
 /** The tenant's own tables, which name no scope. Any other table without one is not known here. */
 const TENANT_TABLES: readonly string[] = ['config', 'session_refresh', 'ended_session'];
