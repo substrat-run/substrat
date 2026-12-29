@@ -18459,7 +18459,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // How to read it. (1) A well-formed id of a tenant that does not exist answers like a tenant with nothing due
     // (`read`, no rows, no alarm): check the id first. (2) A lost alarm is rows > 0 and no alarm, or an alarm well
     // before `readAt`, seen on two reads some minutes apart; one null can be the first moment of a run. Rows past
-    // their time under a FUTURE alarm are normal: a run in progress or a back-off.
+    // their time under a FUTURE alarm are normal: a run in progress or a back-off. (3) WRITE DOWN THE FIRST READ. A
+    // due-work object runs nothing at its start, so reading it changes nothing. The directory object does: waking it
+    // runs its schema pass and, in its constructor, arms its alarm (+1 s) where work waits and none is set, so a
+    // read that wakes it can show an alarm it was woken into; one already awake shows what it had. Nothing is
+    // done to a tenant's own object, and no object is given more than one call, with no time limit on it.
     const named = tenantDueObjectsOf(c.req.queries('tenant') ?? [], (id) => tenantIdSchema.parse(id));
     if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
     const wantsDirectory = c.req.query('directory') === '1';
@@ -18468,10 +18472,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (named.length > 0 && !objects) return refuseStatus(c, 501, 'this control plane cannot read a tenant due-work object');
     const directory = options.directoryArmedWork;
     if (wantsDirectory && !directory) return refuseStatus(c, 501, 'this control plane cannot read its directory object\'s alarm');
+    // Read independently: an index that fails does not hide the objects, which is what a hunt in an incident needs.
+    const [evidence, namedObjects, directoryObject] = await Promise.all([
+      read(range).then(
+        (r) => r,
+        (err: unknown) => ({ evidence: 'unread' as const, reason: err instanceof Error ? err.message.slice(0, 200) : 'the index did not answer' }),
+      ),
+      named.length > 0 ? objects!(named) : undefined,
+      wantsDirectory ? directory!() : undefined,
+    ]);
     return c.json({
-      ...(await read(range)),
-      ...(named.length > 0 ? { objects: await objects!(named) } : {}),
-      ...(wantsDirectory ? { directory: await directory!() } : {}),
+      ...evidence,
+      ...(namedObjects ? { objects: namedObjects } : {}),
+      ...(directoryObject ? { directory: directoryObject } : {}),
     });
   });
 

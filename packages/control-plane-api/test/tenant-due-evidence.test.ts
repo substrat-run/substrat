@@ -40,13 +40,14 @@ describe('GET /tenant-due/evidence (K-69 safety net)', () => {
   let dir: string;
   let host: SqliteScopeHost;
   const objectsAsked: (readonly string[])[] = [];
+  let indexDown = false;
   const appWith = (wired: boolean, objects = false, directory = false) => createControlPlaneApi({
     host,
     authenticate: UNSAFE_devPlatformActorAuth(),
     authenticateTenantService: tenantTokenAuth(SECRET, platformActorId.parse('01JZ00000000000000000000SV')),
     authenticateBuilder: (req: Request) =>
       req.headers.get(BUILDER_HEADER) === T ? { actor: platformActorId.parse(ulid()), tenantId: T, tenantSlug: 'due-co' } : null,
-    ...(wired ? { tenantDueEvidence: async (q: TenantDueEvidenceQuery) => (asked.push(q), reading(q)) } : {}),
+    ...(wired ? { tenantDueEvidence: async (q: TenantDueEvidenceQuery) => { if (indexDown) throw new Error('the index is down'); return (asked.push(q), reading(q)); } } : {}),
     ...(directory
       ? {
           directoryArmedWork: async (): Promise<DirectoryArmedWorkReading> => ({
@@ -138,5 +139,20 @@ describe('GET /tenant-due/evidence (K-69 safety net)', () => {
     expect(await (await app.request('/tenant-due/evidence', { headers: asStaff })).json()).not.toHaveProperty('directory');
     expect((await appWith(true).request('/tenant-due/evidence?directory=1', { headers: asStaff })).status).toBe(501);
     expect((await app.request('/tenant-due/evidence?directory=1', { headers: { [BUILDER_HEADER]: T } })).status).toBe(403);
+  });
+
+  it('shows the objects and the directory when the index read fails, and still fails a read that asked for nothing else', async () => {
+    const app = appWith(true, true, true);
+    const a = ulid();
+    indexDown = true;
+    try {
+      const res = await app.request(`/tenant-due/evidence?tenant=${a}&directory=1`, { headers: asStaff });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({ evidence: 'unread', reason: 'the index is down', objects: [{ tenantId: a, read: 'read' }], directory: { read: 'read' } });
+      expect((await app.request('/tenant-due/evidence', { headers: asStaff })).status).toBe(500);
+    } finally {
+      indexDown = false;
+    }
   });
 });
