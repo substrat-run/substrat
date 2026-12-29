@@ -881,16 +881,17 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 
   /** #4364: each run of a handed-over backlog renews the hold the pass asks about, as it starts and as it ends. */
-  override async alarm(): Promise<void> {
+  override async alarm(info?: AlarmInvocationInfo): Promise<void> {
     const renew = async () => {
       if (await this.ctx.storage.get(LAKE_BACKLOG_AT_KEY)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     };
     const asked = (await this.ctx.storage.get<{ wants?: string[] | null }>('state'))?.wants?.includes(LAKE_BACKLOG_KICK) === true;
-    if (!asked) return super.alarm?.();
+    // The runtime's `info` is handed on: the coalescer's next alarm is later than the time this one runs for.
+    if (!asked) return super.alarm?.(info);
     await renew();
     this.#inRun = true;
     try {
-      await super.alarm?.();
+      await super.alarm?.(info);
     } finally {
       this.#inRun = false;
       await renew();
