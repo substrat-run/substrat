@@ -38,6 +38,10 @@ async function partitionPeople(scope: string): Promise<{ email: string; role: st
 const ownUsers = (scope: string) =>
   runInDurableObject(stubOf(scope), (_i, state) => Number([...state.storage.sql.exec('SELECT count(*) AS n FROM user')][0]!.n));
 
+/** Since when the issuer object records its deletions (`src/erasure-mark.ts`). */
+const recordedSince = (scope: string) =>
+  runInDurableObject(stubOf(scope), (_i, state) => [...state.storage.sql.exec("SELECT value FROM config WHERE key = 'erasures_recorded_since'")].map((r) => Number(r.value)));
+
 /** What a wiped object holds: its tables and its alarm. */
 const left = (stub: DurableObjectStub<AuthPartitionDO> | DurableObjectStub<AuthServerDO>) =>
   runInDurableObject(stub as DurableObjectStub, async (_i, state) => ({
@@ -172,6 +176,10 @@ describe('the partition switch', () => {
 
     await expect(() => stub.setInstanceConfig([{ key: 'substrat:partitions', value: '4' }])).rejects.toThrow(/re-splitting is not built/);
     await expect(() => stub.exportDump()).rejects.toThrow(/export is not built/);
+    // Its people are deleted in other objects, so it claims no record of that, after a restart either.
+    expect(await recordedSince(scope)).toEqual([]);
+    await evictDurableObject(stub as unknown as DurableObjectStub);
+    expect(await recordedSince(scope)).toEqual([]);
   });
 
   it('refuses an issuer that already holds people, and leaves it on its own SQLite', async () => {
@@ -184,5 +192,10 @@ describe('the partition switch', () => {
     // Its schema too: a client's registrant is still held to a person in this object.
     const held = await runInDurableObject(stub, (_i, state) => [...state.storage.sql.exec('PRAGMA foreign_key_list("oauth_client")')].map((r) => `${String(r.from)} -> ${String(r.table)}`));
     expect(held).toEqual(['user_id -> user']);
+    // It records when it deletes a person, from its first start on.
+    const since = await recordedSince(scope);
+    expect(since).toEqual([expect.any(Number)]);
+    await evictDurableObject(stub as unknown as DurableObjectStub);
+    expect(await recordedSince(scope)).toEqual(since);
   });
 });

@@ -25,6 +25,7 @@ import type { WireNonceMemo } from '@substrat-run/kernel';
 import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { mergeAccounts } from './account-merge.js';
+import { recordErasures } from './erasure-mark.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
@@ -254,6 +255,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         log.info('schema upgraded', { upgrade });
       }
       for (const stmt of SCHEMA_STATEMENTS) ctx.storage.sql.exec(stmt);
+      recordErasures(ctx.storage.sql);
       // Once per install, after the DDL that creates its tables (`user-activity.ts`).
       if (backfillActivity(ctx.storage.sql)) log.info('backfilled sign-in activity');
       const rewritten = rewritePlaceholderAddresses(ctx.storage.sql, Date.now());
@@ -1044,7 +1046,13 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (entry === undefined) return undefined;
     if (!this.env.AUTH_PARTITION) return 'This entry binds no partitions.';
     try {
-      if (this.ctx.storage.transactionSync(() => switchOnPartitions(this.ctx.storage.sql, entry.value))) log.info('partition switch on', { count: Number(entry.value) });
+      const turnedOn = this.ctx.storage.transactionSync(() => {
+        const on = switchOnPartitions(this.ctx.storage.sql, entry.value);
+        // From here on people are deleted in other objects: this one stops claiming a record.
+        recordErasures(this.ctx.storage.sql);
+        return on;
+      });
+      if (turnedOn) log.info('partition switch on', { count: Number(entry.value) });
       return undefined;
     } catch (error) {
       if (error instanceof PartitionSwitchRefused) return error.message;
