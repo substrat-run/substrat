@@ -724,11 +724,15 @@ stops with more to do runs again at the end of the object's two-second window. K
 window cost one drain and a trailing one.
 
 A drain that throws (its app or the directory did not answer) keeps what it was asked for and is tried
-again after a wait that doubles with each failure in a row, up to fifteen minutes. A drain that runs
-through starts the steps over, and so does a new kick. The object ends only with its scope: a run that
-reads the scope's record as `reaped` calls no app, deletes the object's alarm and everything it stored.
-An archived or suspended scope keeps its ask at those steps, since it can come back with its intents, and
-so does one whose record could not be read.
+again after a wait that doubles with each failure in a row, up to fifteen minutes. Only a drain that runs
+through starts the steps over. The object ends with its scope: a run that reads the scope's record as
+`reaped` calls no app and deletes the object's alarm and everything it stored. A record that could not be
+read says nothing about the scope, so the ask is kept at those steps.
+
+An archived or suspended scope can come back with its intents. Its drain object keeps the ask, does not
+call the app for it and reads the record again a day later. Unarchiving or unsuspending the scope kicks the
+object as its last step (`afterScopeReturns`, a host option both adapters run), so the kept ask runs then
+and not at that day's end. Events asked for the lake are still shipped while a scope is held.
 
 **What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
 `Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object

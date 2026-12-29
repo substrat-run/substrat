@@ -1,17 +1,18 @@
 /**
  * A scope's drain object (`PlatformDrainKickDO`) ends with its scope. A run that finds the scope reaped drops
- * what it was asked for, its alarm and everything it stored; any other scope's ask is kept and tried again, and
- * so is one whose record could not be read.
+ * what it was asked for, its alarm and everything it stored. One that finds it archived or suspended leaves its
+ * app alone, keeps the ask and looks again a day on, or at once when the scope is brought back. Any other
+ * scope's ask is kept and tried again, and so is one whose record could not be read.
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { PLATFORM_DRAIN_KICK_WINDOW_MS } from '../src/constants.js';
+import { HELD_SCOPE_REST_MS, PLATFORM_DRAIN_KICK_WINDOW_MS } from '../src/constants.js';
 import { BROKER_KICK } from '../src/delivery-broker-switch.js';
 import { LAKE_BACKLOG_KICK, SCOPE_WAKE_KICK } from '../src/scope-wake.js';
-import { PlatformDrainKickDO } from '../src/worker.js';
+import { PlatformDrainKickDO, hostFor } from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /** The longest step between two tries of a failed ask. */
@@ -50,11 +51,12 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-async function scopeAs(status: 'active' | 'archived' | 'reaped'): Promise<ScopeId> {
+async function scopeAs(status: 'active' | 'suspended' | 'archived' | 'reaped'): Promise<ScopeId> {
   const s = scopeId.parse(ulid());
   await host().provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, kind: 'served' } as never);
   await host().admin.activateScope(staff, t, s);
-  if (status !== 'active') await host().admin.archiveScope(staff, t, s);
+  if (status === 'suspended') await host().admin.suspendScope(staff, t, s);
+  if (status === 'archived' || status === 'reaped') await host().admin.archiveScope(staff, t, s);
   if (status === 'reaped') await host().admin.reapScope(staff, t, s, { force: true } as never);
   return s;
 }
@@ -63,14 +65,16 @@ async function scopeAs(status: 'active' | 'archived' | 'reaped'): Promise<ScopeI
 const LOOPING = { dirty: true, wants: ['intents'], failures: 40 };
 /** A broker's ask, which comes back as the object's own return rather than as a failed ask. */
 const RETURNING = { dirty: false, wants: [], later: { at: 1, wants: ['intents', BROKER_KICK], returns: 9 } };
-async function runDue(s: ScopeId, state: Record<string, unknown>, over?: Record<string, unknown>) {
+async function runDue(s: ScopeId, state: Record<string, unknown>, over?: Record<string, unknown>, standing = true) {
   return runInDurableObject(drains.get(drains.idFromName(kickCoalescerName(t, s))), async (_i, ctx) => {
     const now = Date.now();
     const drain = new PlatformDrainKickDO(ctx, bindings(over) as never);
     await drain.claimIntent(ulid() as never, 'holder');
     await drain.kick(t, s, ['events', LAKE_BACKLOG_KICK, SCOPE_WAKE_KICK]);
     await ctx.storage.put('state', { producer: { tenantId: t, scopeId: s }, lastStartedAt: now - KICK_FAILED_PASS_MAX_MS, ...state });
-    await ctx.storage.setAlarm(now + 60_000);
+    // None stands while an alarm runs, and one set since does: the object that ends must take it along.
+    if (standing) await ctx.storage.setAlarm(now + 60_000);
+    else await ctx.storage.deleteAlarm();
     await drain.alarm({ scheduledTime: now, retryCount: 0 } as AlarmInvocationInfo);
     const after = { alarm: await ctx.storage.getAlarm(), keys: [...(await ctx.storage.list()).keys()], state: await ctx.storage.get<Record<string, unknown>>('state'), now };
     await ctx.storage.deleteAlarm();
@@ -98,8 +102,6 @@ it('a lake backlog alone, whose shipment fails, ends the object of a reaped scop
 
 it.each([
   ['an active scope', 'active', undefined],
-  // It can be restored with its data, so what it was asked for still stands.
-  ['an archived scope', 'archived', undefined],
   ['a reaped scope whose record cannot be read', 'reaped', { CONTROL_PLANE: { idFromName: () => 'x', get: () => { throw new Error('the directory did not answer'); } } }],
 ] as const)('%s keeps its ask, tried again no later than the longest step', async (_name, status, over) => {
   const s = await scopeAs(status);
@@ -113,15 +115,40 @@ it.each([
   }
 });
 
-it('a new kick for a scope whose drain keeps failing is served at the next window, not at the end of the step', async () => {
-  const s = await scopeAs('active');
-  await runInDurableObject(drains.get(drains.idFromName(kickCoalescerName(t, s))), async (_i, ctx) => {
-    const now = Date.now();
-    await ctx.storage.put('state', { producer: { tenantId: t, scopeId: s }, lastStartedAt: now, ...LOOPING });
-    await ctx.storage.setAlarm(now + KICK_FAILED_PASS_MAX_MS);
-    await new PlatformDrainKickDO(ctx, bindings() as never).kick(t, s, ['intents']);
-    expect(await ctx.storage.getAlarm()).toBeLessThanOrEqual(now + PLATFORM_DRAIN_KICK_WINDOW_MS);
+it.each([
+  ['archived', 'unarchiveScope'],
+  ['suspended', 'unsuspendScope'],
+] as const)('one that is %s keeps its ask without a call to its app, looked at a day on, and %s runs it at once', async (status, bringBack) => {
+  const s = await scopeAs(status);
+  for (const state of [LOOPING, RETURNING]) {
+    const after = await runDue(s, state, undefined, false);
+    expect(asked).toEqual([]);
+    expect(after.state).toMatchObject({ dirty: true, wants: state === LOOPING ? ['intents'] : expect.arrayContaining(['intents', BROKER_KICK]) });
+    expect(after.state).not.toHaveProperty('failures');
+    expect(after.state).not.toHaveProperty('later');
+    expect(after.alarm! - after.now).toBeGreaterThan(HELD_SCOPE_REST_MS - 60_000);
+  }
+  // The object rests, and the control plane's own host brings the scope back.
+  const stub = drains.get(drains.idFromName(kickCoalescerName(t, s)));
+  await runInDurableObject(stub, async (_i, ctx) => {
+    await ctx.storage.put('state', { producer: { tenantId: t, scopeId: s }, lastStartedAt: Date.now(), dirty: true, wants: ['intents', BROKER_KICK], restsUntil: Date.now() + HELD_SCOPE_REST_MS });
+    await ctx.storage.setAlarm(Date.now() + HELD_SCOPE_REST_MS);
+  });
+  const heldRecord = await hostFor(bindings() as never).admin.getScopeRecord(staff, t, s);
+  expect(heldRecord?.status).toBe(status);
+  await hostFor(bindings() as never).admin[bringBack](staff, t, s);
+  await runInDurableObject(stub, async (_i, ctx) => {
+    const kicked = await ctx.storage.get<Record<string, unknown>>('state');
+    expect(kicked).toMatchObject({ dirty: true, wants: [BROKER_KICK, 'intents'] });
+    expect(await ctx.storage.getAlarm()).toBeLessThanOrEqual(Date.now() + PLATFORM_DRAIN_KICK_WINDOW_MS);
+    await ctx.storage.put('state', { ...kicked, lastStartedAt: 1 });
+    asked.length = 0;
+    const object = new PlatformDrainKickDO(ctx, bindings() as never);
+    // A request that read the scope just before it came back may kick after: its old record does not hold the scope.
+    await object.kick(t, s, ['intents'], heldRecord);
+    await object.alarm({ scheduledTime: Date.now(), retryCount: 0 } as AlarmInvocationInfo);
     await ctx.storage.deleteAlarm();
     await ctx.storage.deleteAll();
   });
+  expect(asked).toContain('/internal/platform-requests');
 });

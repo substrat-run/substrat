@@ -1,5 +1,8 @@
 ---
-"@substrat-run/adapter-cloudflare": patch
+"@substrat-run/kernel": minor
+"@substrat-run/contract-tests": minor
+"@substrat-run/adapter-sqlite": minor
+"@substrat-run/adapter-cloudflare": minor
 ---
 
-A kick coalescer's pass can answer `gone`: its producer no longer exists, so the object deletes its alarm and everything it stored. A new kick starts the steps of a failing pass over, so it is served at the end of one window.
+A host option `afterScopeReturns` runs work once a suspended or archived scope is active again. A kick coalescer's pass can answer `gone`, which ends its object, or `rest`, which keeps the ask for a held producer until a kick or a set time.

@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_INDEXES_SQL',
   'ADMIN_LOG_INDEX_DDL',
   'ADMIN_LOG_LAKE_KEEP',
+  // The bound of a host's `afterScopeReturns`, and with it the function that runs one; both adapters call it.
+  'AFTER_SCOPE_RETURNS_MS',
   // K-70: the records an admin row is the source of, caught up in the unit that writes it; both adapters run them.
   // D-88: a paused scope is read-only and runs no background work; both read the delivered pause.
   'ALLOWANCE_PAUSE_REASON',
@@ -735,6 +737,7 @@ export const INDEX_VALUE_EXPORTS = [
   'advanceStoreDriverRebuildIn',
   'afterMigration',
   'afterRuntimeDdl',
+  'afterScopeReturns',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'allRequirementsQuery',
   'allowancePauseWriteRefusal',
