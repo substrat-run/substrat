@@ -154,11 +154,11 @@ const shutOut = (sql: SqlExec, now: number): Lists['shutOut'] =>
 
 /** The platform's own records of a client it registered, each with what it saved when it paused one. */
 const PAUSED_IN = ['managed_client', 'app_machine_client'];
-const clients = (sql: SqlExec): { id: string; name: string | null; state: Lists['clients'][number][1] }[] =>
+const clients = (sql: SqlExec): { id: string; name: string | null; off: boolean; saved: number | null }[] =>
   sql.exec(`SELECT client_id, name, coalesce(disabled, 0) AS disabled,
-      ${PAUSED_IN.map((t) => `EXISTS (SELECT 1 FROM ${t} p WHERE p.client_id = c.client_id AND p.paused_disabled_before IS NOT NULL)`).join(' OR ')} AS paused
+      coalesce(${PAUSED_IN.map((t) => `(SELECT max(p.paused_disabled_before) FROM ${t} p WHERE p.client_id = c.client_id)`).join(', ')}) AS saved
     FROM oauth_client c ORDER BY client_id`).toArray()
-    .map((r) => ({ id: String(r.client_id), name: r.name === null ? null : String(r.name), state: !r.disabled ? 'on' : r.paused ? 'paused' : 'off' }));
+    .map((r) => ({ id: String(r.client_id), name: r.name === null ? null : String(r.name), off: !!r.disabled, saved: r.saved === null ? null : Number(r.saved) }));
 
 const methods = (sql: SqlExec): { id: string; userId: string; passwordSetAt: number | null }[] =>
   sql.exec(`SELECT id, user_id, CASE WHEN provider_id = 'credential' THEN updated_at END AS set_at FROM account WHERE ${METHOD_IS_USABLE}`).toArray()
@@ -183,7 +183,8 @@ export async function readLists(sql: SqlExec, now: number): Promise<Lists> {
     key,
     shutOut: shutOut(sql, now),
     administrators: administrators(sql),
-    clients: clients(sql).map((c) => [c.id, c.state]),
+    administered: ableToAdminister(sql, now),
+    clients: clients(sql).map((c) => [c.id, c.off, c.saved]),
     methods: methods(sql).map((m) => [m.id, m.passwordSetAt]),
     proofs: sql.exec('SELECT id, expires_at FROM oauth_client_assertion WHERE expires_at > ?', now).toArray().map((r) => [String(r.id), Number(r.expires_at)]),
     people: await people(sql, key),
@@ -200,12 +201,12 @@ type Returned = Omit<IssuerRewindReturned, 'accounts'> & { accounts: string[] };
  */
 export async function returned(sql: SqlExec, lists: Lists): Promise<Returned> {
   const were = new Set(lists.administrators);
-  const on = new Set(lists.clients.filter(([, state]) => state === 'on').map(([id]) => id));
+  const on = new Set(lists.clients.filter(([, off]) => !off).map(([id]) => id));
   const [addresses, setAt] = [new Map(lists.people), new Map(lists.methods)];
   const theirs = methods(sql).filter((m) => addresses.has(m.userId));
   return {
     administrators: administrators(sql).filter((id) => !were.has(id)),
-    clients: clients(sql).filter((c) => c.state === 'on' && !on.has(c.id)).map((c) => ({ clientId: c.id, name: c.name })),
+    clients: clients(sql).filter((c) => !c.off && !on.has(c.id)).map((c) => ({ clientId: c.id, name: c.name })),
     passwords: theirs.filter((m) => m.passwordSetAt !== null && setAt.get(m.id) !== m.passwordSetAt).map((m) => m.userId),
     accounts: theirs.filter((m) => m.passwordSetAt === null && !setAt.has(m.id)).map((m) => m.id),
     addresses: (await people(sql, lists.key)).filter(([id, address]) => addresses.has(id) && addresses.get(id) !== address).map(([id]) => id),
@@ -213,9 +214,9 @@ export async function returned(sql: SqlExec, lists: Lists): Promise<Returned> {
 }
 
 /** Who can sign in and administer: not shut out, and with a way to sign in that needs no mail first. */
-const ableToAdminister = (sql: SqlExec, now: number): number =>
+const ableToAdminister = (sql: SqlExec, now: number): boolean =>
   sql.exec(`SELECT 1 FROM user WHERE ',' || role || ',' LIKE '%,admin,%' AND NOT (coalesce(banned, 0) = 1 AND (ban_expires IS NULL OR ban_expires > ?))
-    AND EXISTS (SELECT 1 FROM account WHERE user_id = user.id AND ${METHOD_IS_USABLE})`, now).toArray().length;
+    AND EXISTS (SELECT 1 FROM account WHERE user_id = user.id AND ${METHOD_IS_USABLE}) LIMIT 1`, now).toArray().length > 0;
 
 /** What a ban says when the storage it was made in, and so its own reason, is gone. No person's words. */
 const SHUT_OUT_AGAIN = 'Shut out before this issuer was taken back to an earlier point';
@@ -233,7 +234,7 @@ export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: s
   const unknown = [...keep.administrators.filter((id) => !back.administrators.includes(id)), ...keep.clients.filter((id) => !back.clients.some((c) => c.clientId === id))];
   if (unknown.length) throw new RewindRefused(409, `these did not come back with the rewind, so there is nothing to keep: ${unknown.join(', ')}`);
   return storage.transactionSync(() => {
-    const able = ableToAdminister(sql, now);
+    const administered = lists.administered || ableToAdminister(sql, now);
     const count = (statement: string) => sql.exec(`${statement} RETURNING 1`).toArray().length;
     // An access token references its refresh token, so it goes first. `verification` holds the codes, the
     // reset and invitation links, and sign-ins under way.
@@ -267,13 +268,14 @@ export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: s
       sql.exec("UPDATE user SET role = coalesce(nullif(trim(replace(',' || role || ',', ',admin,', ','), ','), ''), 'user') WHERE id = ?", id);
     }
     const clientsStopped = back.clients.map((c) => c.clientId).filter((id) => !keep.clients.includes(id));
-    const was = new Map(lists.clients);
-    for (const id of clientsStopped) {
-      // Paused by the platform before: marked so again, and the platform's own resume turns it on.
-      if (was.get(id) === 'paused') {
-        for (const t of PAUSED_IN) sql.exec(`UPDATE ${t} SET paused_disabled_before = 0 WHERE client_id = ? AND paused_disabled_before IS NULL`, id);
-      }
-      sql.exec('UPDATE oauth_client SET disabled = 1, updated_at = ? WHERE client_id = ?', now, id);
+    for (const id of clientsStopped) sql.exec('UPDATE oauth_client SET disabled = 1, updated_at = ? WHERE client_id = ?', now, id);
+    // What was off is paused by the platform exactly as it was, so the platform's resume turns on no other. One
+    // that was on keeps the pause that came back: the resume that is still to do again lifts it.
+    const were = new Map(lists.clients.map(([id, off, saved]) => [id, { off, saved }]));
+    for (const { id, off } of clients(sql)) {
+      const was = were.get(id) ?? { off: true, saved: null };
+      if (!off || !was.off) continue;
+      for (const t of PAUSED_IN) sql.exec(`UPDATE ${t} SET paused_disabled_before = ?1 WHERE client_id = ?2 AND paused_disabled_before IS NOT ?1`, was.saved, id);
     }
 
     for (const id of back.accounts) sql.exec('DELETE FROM account WHERE id = ?', id);
@@ -281,12 +283,12 @@ export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: s
     for (const id of back.addresses) sql.exec('UPDATE user SET banned = 1, ban_expires = NULL, ban_reason = ? WHERE id = ?', ADDRESS_MOVED, id);
     // Thrown inside the transaction, so nothing above happened. At the point that undoes the rewind nothing is
     // taken away, so that way is always open here.
-    if (able && !ableToAdminister(sql, now)) {
+    if (administered && !ableToAdminister(sql, now)) {
       throw new RewindRefused(409, 'nobody who can sign in would be left to administer this issuer: name an administrator who stays, or undo it instead');
     }
 
     const are = administrators(sql);
-    const on = new Set(clients(sql).filter((c) => c.state === 'on').map((c) => c.id));
+    const on = new Set(clients(sql).filter((c) => !c.off).map((c) => c.id));
     const report: IssuerRewindEnded = {
       rewindIds,
       endedAt: new Date(now).toISOString(),
@@ -300,7 +302,7 @@ export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: s
       accountsRemoved: back.accounts.length,
       kept: keep,
       administratorsLost: lists.administrators.filter((id) => !are.includes(id)),
-      clientsLost: lists.clients.filter(([id, state]) => state === 'on' && !on.has(id)).map(([id]) => id),
+      clientsLost: lists.clients.filter(([id, off]) => !off && !on.has(id)).map(([id]) => id),
       shutOutByRewind,
     };
     kv.put(ENDED, report);

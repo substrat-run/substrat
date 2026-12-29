@@ -79,7 +79,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   copyScopeMembership: both(['principal', 'roles'], ['principal', 'roles', 'scopeId', 'position']),
   transferOwner: after(...PHASE, 'from', 'to', 'abandon', 'outcome', 'fromRevoked'),
   rewindIssuer: after(...PHASE, 'change', 'point.id', 'point.takenAt', 'undo.id', 'undo.takenAt'),
-  endIssuerRewind: after(...PHASE, 'change', 'rewindIds', 'signInsEnded', 'mailCancelled', 'shutOutAgain'),
+  endIssuerRewind: after(...PHASE, 'change', 'rewindIds', 'signInsEnded', 'mailCancelled', 'shutOutAgain', 'administratorsRemoved', 'clientsStopped',
+    'passwordsCleared', 'accountsRemoved', 'shutOutForAddress', 'kept.administrators', 'kept.clients'),
   manageScopeMember: after(...PHASE, 'change', 'caller', 'principal', 'roleKey', 'from', 'to', 'revoked', 'systemHeld'),
   // Kill switches and their restores: module, vertical and permission keys.
   reassertSystemSwitch: after(...SWITCH_SYSTEM, 'inUnit', 'staleCarry'),

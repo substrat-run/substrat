@@ -183,16 +183,27 @@ it('takes away again the administrators and clients that were gone, but for thos
   const i = await issuer(false);
   const { restart } = await provider(i);
   const { id: bo } = await provisionBo(i, await i.signIn(ANN));
-  const [paused, off, removed] = await Promise.all(['a', 'b', 'c'].map(async (n) => (await i.platformApp(`${n}.example.com`)).clientId));
+  const [paused, off, removed, both, byHand, resumed] = await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map(async (n) => (await i.platformApp(`${n}.example.com`)).clientId));
   const run = (statement: string, ...values: unknown[]) => i.inPeople((sql) => sql.exec(statement, ...values).toArray());
   const role = async (id: string) => (await run('SELECT role FROM user WHERE id = ?', id))[0]![0]!.role;
   const disabled = async (id: string) => (await run('SELECT coalesce(disabled, 0) AS off FROM oauth_client WHERE client_id = ?', id))[0]![0]!.off;
-  await run('INSERT INTO managed_client (app_scope_id, app_tenant_id, client_id) VALUES (?, ?, ?)', ulid(), ulid(), paused);
+  for (const id of [paused, both, byHand, resumed]) await run('INSERT INTO managed_client (app_scope_id, app_tenant_id, client_id) VALUES (?, ?, ?)', ulid(), ulid(), id);
+  /** The platform's pause of a client, with what it saves of it. */
+  const pause = async (id: string | undefined, saved: number | null) => {
+    await run('UPDATE managed_client SET paused_disabled_before = ? WHERE client_id = ?', saved, id);
+    await run('UPDATE oauth_client SET disabled = 1 WHERE client_id = ?', id);
+  };
+  await pause(byHand, 0);
+  await pause(resumed, 0);
   await run("UPDATE user SET role = 'admin,user' WHERE id = ?", bo);
   const good = await point(i, 'staff');
   await run("UPDATE user SET role = 'user' WHERE id = ?", bo);
-  await run('UPDATE managed_client SET paused_disabled_before = 0');
-  await run('UPDATE oauth_client SET disabled = 1 WHERE client_id IN (?, ?)', paused, off);
+  await pause(paused, 0);
+  await pause(both, 1);
+  await pause(byHand, null);
+  await run('UPDATE managed_client SET paused_disabled_before = NULL WHERE client_id = ?', resumed);
+  await run('UPDATE oauth_client SET disabled = 0 WHERE client_id = ?', resumed);
+  await run('UPDATE oauth_client SET disabled = 1 WHERE client_id = ?', off);
   await run('DELETE FROM oauth_client WHERE client_id = ?', removed);
   const { undoId } = await goBack(i, good);
   await expect(async () => run('UPDATE oauth_client SET disabled = 1')).rejects.toThrow('being taken back');
@@ -200,15 +211,16 @@ it('takes away again the administrators and clients that were gone, but for thos
 
   const back = (await ok(objectOf(i).rewindState(at(i)))).returned!;
   expect(back.administrators).toEqual([bo]);
-  expect(back.clients.map((c) => c.clientId).sort()).toEqual([paused, off, removed].sort());
+  expect(back.clients.map((c) => c.clientId).sort()).toEqual([paused, off, removed, both].sort());
   await waited(i);
   expect(await objectOf(i).rewindEnd({ ...at(i), keep: { administrators: ['nobody'], clients: [] } })).toMatchObject({ ok: false, status: 409 });
   const report = await ok(objectOf(i).rewindEnd({ ...at(i), keep: { administrators: [], clients: [off!] } }));
-  expect(report).toMatchObject({ administratorsRemoved: [bo], administratorsLost: [], clientsLost: [], kept: { administrators: [], clients: [off] } });
-  expect([...report.clientsStopped].sort()).toEqual([paused, removed].sort());
+  expect(report).toMatchObject({ administratorsRemoved: [bo], administratorsLost: [], clientsLost: [resumed], kept: { administrators: [], clients: [off] } });
+  expect([...report.clientsStopped].sort()).toEqual([paused, removed, both].sort());
   expect([await role(bo), await disabled(paused!), await disabled(off!), await disabled(removed!)]).toEqual(['user', 1, 0, 1]);
-  // The platform's pause is the platform's again, so its own resume lifts it.
-  expect((await run('SELECT paused_disabled_before AS p FROM managed_client'))[0]).toEqual([{ p: 0 }]);
+  // Each pause saves what it saved just before, so the platform's own resume turns on what was on, and no other.
+  const marks = (await run('SELECT client_id AS id, paused_disabled_before AS p FROM managed_client'))[0]!;
+  expect(Object.fromEntries(marks.map((m) => [String(m.id), m.p]))).toEqual({ [paused!]: 0, [both!]: 1, [byHand!]: null, [resumed!]: 0 });
 
   // Everybody's role was the damage: the end does not leave the issuer to nobody.
   await run("UPDATE user SET role = 'user'");
@@ -288,6 +300,17 @@ it('does not end where nobody could sign in to administer it, and can be undone 
   await restart();
   expect(await end(i)).toMatchObject({ passwordsCleared: [], shutOutForAddress: [], administratorsRemoved: [] });
   await i.signIn(changed);
+
+  // Nobody could at the point either, and somebody could just before.
+  const admins = (role: string) => i.inPeople((sql) => { sql.exec('UPDATE user SET role = ?', role); });
+  await admins('user');
+  const nobodys = await point(i, 'staff');
+  await admins('admin');
+  await goBack(i, nobodys);
+  await restart();
+  await objectOf(i).rewindState(at(i));
+  await waited(i);
+  expect(await objectOf(i).rewindEnd(at(i))).toMatchObject({ ok: false, status: 409, error: expect.stringContaining('undo it instead') });
 });
 
 it('refuses a point from before a deletion, and one it did not record', async () => {

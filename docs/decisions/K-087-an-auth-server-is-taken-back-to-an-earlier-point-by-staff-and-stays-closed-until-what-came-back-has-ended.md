@@ -47,8 +47,8 @@ refuses that.
   paused or removed is off.
 - A password that was changed or removed since is cleared. That person sets a new one by mail, and everybody else
   keeps theirs. A linked sign-in account that was removed is removed.
-- Whoever's address is another than just before is shut out, since the reset link would go to the older one. Staff
-  correct the address and let them in.
+- Whoever's address is another than just before is shut out, since the reset link would go to the older one. An
+  administrator of the auth server corrects the address and lets them in.
 
 Staff see the list first. They may name administrators and clients that stay, for when their removal was itself the
 mistake. For passwords, accounts and addresses there is no such choice yet.

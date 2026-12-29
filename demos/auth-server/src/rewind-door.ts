@@ -236,9 +236,8 @@ export class RewindDoor {
       if (this.#armed) this.deps.restart();
       return { outcome: 'restarting' };
     }
-    const entry = await this.#ask('find', rewindId);
-    if (!entry) await this.#ask('notRewound', rewindId);
-    if (!entry || entry.state === 'not-rewound') return { outcome: 'not-rewound' };
+    const entry = await this.#ask('answer', rewindId);
+    if (entry.state === 'not-rewound') return { outcome: 'not-rewound' };
     if (entry.state === 'ended') return { outcome: 'ended' };
     const state = await this.gate();
     if (state === 'rewound') return { outcome: 'rewound' };
