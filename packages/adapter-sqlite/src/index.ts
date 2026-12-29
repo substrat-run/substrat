@@ -288,6 +288,7 @@ import {
   delegatedReadRecord,
   ownerTransferAudit,
   memberChangeAudit,
+  fleetRegionPauseAudit,
   peerBindingAudit,
   connectionBindingAudit,
   connectionShareAudit,
@@ -15129,7 +15130,11 @@ export class SqliteScopeHost implements ScopeHost {
           args.push(filter.after.scriptRef, filter.after.scriptRef, filter.after.moveId);
         }
         const limit = assertRowLimit('limit', filter.limit ?? 100);
-        const order = filter.scopeId ? 'script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
+        if (filter.afterCopy) {
+          where.push('scope_id >= ? AND (scope_id > ? OR script_ref > ?)');
+          args.push(filter.afterCopy.scopeId, filter.afterCopy.scopeId, filter.afterCopy.scriptRef);
+        }
+        const order = filter.scopeId ? 'script_ref, move_id' : filter.afterCopy !== undefined ? 'scope_id, script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
         const rows = this.directory.prepare(
           `SELECT ${SCOPE_SCRIPT_COPY_COLUMNS} FROM scope_script_copies ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
            ORDER BY ${order} LIMIT ?`,
@@ -18194,6 +18199,11 @@ export class SqliteScopeHost implements ScopeHost {
         const { tenantId, scopeId, ...after } = connectionShareAudit.parse(entry);
         this.recordAdmin(actor, 'shareConnectionScope', { tenantId, scopeId }, null, after);
       },
+      recordRegionPause: async (actor, entry) => {
+        const { paused, ...after } = fleetRegionPauseAudit.parse(entry);
+        this.recordAdmin(actor, paused ? 'pauseRegion' : 'resumeRegion', { tenantId: null, scopeId: null }, null, after);
+      },
+
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
         this.recordAdmin(actor, 'setPeerBinding', { tenantId, scopeId }, null, after);

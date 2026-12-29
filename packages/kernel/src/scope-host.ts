@@ -64,6 +64,7 @@ import type {
   DelegatedReadRecord,
   OwnerTransferAudit,
   MemberChangeAudit,
+  FleetRegionPauseAudit,
   PeerBindingAudit,
   ConnectionBindingAudit,
   ConnectionShareAudit,
@@ -3793,7 +3794,9 @@ export interface HostAdmin {
   listScopeScriptCopies(
     actor: PlatformActorId,
     filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: ScopeScriptCopy['state']; limit?: number;
-      after?: { scriptRef: string; moveId: string } },
+      after?: { scriptRef: string; moveId: string };
+      /** The whole ledger in scope and script order, past every entry of this one; `null` for its first page. */
+      afterCopy?: { scopeId: ScopeId; scriptRef: string } | null },
   ): Promise<ScopeScriptCopy[]>;
   /**
    * #5265: what the directory holds of these script names, across every tenant, read by name (kernel
@@ -6442,6 +6445,12 @@ export interface HostAdmin {
    * cannot be written.
    */
   recordMemberChange(actor: PlatformActorId, entry: MemberChangeAudit): Promise<void>;
+
+  /**
+   * D-77: a deployment region paused or resumed by staff, as `pauseRegion` / `resumeRegion`. A platform row. The control
+   * plane writes it BEFORE the region's status moves and must not move it if this throws.
+   */
+  recordRegionPause(actor: PlatformActorId, entry: FleetRegionPauseAudit): Promise<void>;
 
   /** One intent or outcome of a tenant's peer-instance binding change (#1720). */
   recordConnectionBindingChange(actor: PlatformActorId, entry: ConnectionBindingAudit): Promise<void>;

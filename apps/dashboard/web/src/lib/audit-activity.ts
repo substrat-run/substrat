@@ -19,7 +19,7 @@ const PAST: Record<string, string> = {
   activate: 'activated', add: 'added', admit: 'admitted', approve: 'approved', archive: 'archived', assign: 'assigned', backfill: 'backfilled',
   begin: 'began', bind: 'bound', clear: 'cleared', confirm: 'confirmed', consume: 'consumed', copy: 'copied', create: 'created', define: 'defined', delete: 'deleted',
   discard: 'discarded', drain: 'drained', end: 'ended', erase: 'erased', give: 'gave', grant: 'granted', import: 'imported', keep: 'kept', link: 'linked',
-  manage: 'managed', mark: 'marked', mint: 'minted', move: 'moved', promote: 'promoted', provision: 'provisioned',
+  manage: 'managed', mark: 'marked', mint: 'minted', move: 'moved', pause: 'paused', promote: 'promoted', provision: 'provisioned',
   prune: 'pruned', publish: 'published', put: 'put', reap: 'reaped', reassert: 'reasserted', reconcile: 'reconciled', record: 'recorded',
   rebuild: 'rebuilt', redrain: 'redrained', redrive: 'redrove', register: 'registered', reject: 'rejected', remove: 'removed', roll: 'rolled',
   request: 'requested', resend: 'resent', reset: 'reset', resolve: 'resolved', restore: 'restored', resume: 'resumed', revoke: 'revoked', rewind: 'rewound',
