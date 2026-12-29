@@ -6046,6 +6046,26 @@ export function scopeHostContractSuite(
         }
       });
 
+      it('writes a row marked `once` one time for its operation, stage, app and version, also when two writers meet', async () => {
+        const row = { actor: staff, operation: 'contract.once', stage: 'home', vertical: 'acme/once', version: 'v1', message: 'first', once: true };
+        await Promise.all([host.admin.recordOpsFailure(row), host.admin.recordOpsFailure(row)]);
+        const held = () => host.admin.listOpsFailures(staff, { operation: 'contract.once', order: 'asc' });
+        expect(await held()).toHaveLength(1);
+        const [issue] = await host.admin.listIssues(staff, { operation: 'contract.once' });
+        expect(issue!.count).toBe(1);
+        // Another version, stage, scope or tenant is another row, and so is one that does not ask for it.
+        await host.admin.recordOpsFailure({ ...row, version: 'v2' });
+        await host.admin.recordOpsFailure({ ...row, stage: 'site' });
+        await host.admin.recordOpsFailure({ ...row, scopeId: s1 });
+        await host.admin.recordOpsFailure({ ...row, tenantId: t1 });
+        await host.admin.recordOpsFailure({ ...row, tenantId: t1 });
+        await host.admin.recordOpsFailure({ ...row, once: false });
+        expect((await held()).map((r) => [r.version, r.stage, r.scopeId, r.tenantId])).toEqual([
+          ['v1', 'home', null, null], ['v2', 'home', null, null], ['v1', 'site', null, null], ['v1', 'home', s1, null],
+          ['v1', 'home', null, t1], ['v1', 'home', null, t1], ['v1', 'home', null, null],
+        ]);
+      });
+
       it('stamps and filters by version — the signals dimension that joins a failure to its push (#1231)', async () => {
         await host.admin.recordOpsFailure({
           actor: staff,

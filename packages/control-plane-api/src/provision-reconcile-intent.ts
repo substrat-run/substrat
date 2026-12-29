@@ -64,6 +64,14 @@ export interface InstallReconcileDeps {
   reconcile: (tenantId: TenantId, scopeId: ScopeId, target: string) => Promise<'unsupported' | ReconcileOutcome>;
 }
 
+export interface OwnedReconcileDeps extends InstallReconcileDeps {
+  /**
+   * Told of a run that ended because `versionId` seats a role the scope's type does not declare (#4137): the run
+   * is `done`, so nothing else says it. Not told of a version with no reconcile: nothing failed. Must not throw.
+   */
+  cannotReconcile?: (versionId: string) => Promise<void>;
+}
+
 export interface ProvisionReconcileIntentDeps extends InstallReconcileDeps {
   /** The switch (`PROVISION_RECONCILE_ON_WAKE`). Off: settled without reconciling, and the batched pass reconciles. */
   enabled: boolean;
@@ -220,7 +228,7 @@ async function reconcileInstall(deps: InstallReconcileDeps, tenantId: TenantId, 
  * throw. Everything else is `done`, an app that cannot reconcile at all included: the next bind or
  * promote makes it due again.
  */
-export async function runOwnedReconcile(deps: InstallReconcileDeps, tenantId: TenantId, scopeId: ScopeId): Promise<'done' | 'retry'> {
+export async function runOwnedReconcile(deps: OwnedReconcileDeps, tenantId: TenantId, scopeId: ScopeId): Promise<'done' | 'retry'> {
   let result: ProvisionReconcileResult;
   try {
     result = await reconcileInstall(deps, tenantId, scopeId);
@@ -228,8 +236,11 @@ export async function runOwnedReconcile(deps: InstallReconcileDeps, tenantId: Te
     if (!(e instanceof CannotReconcileVersion)) throw e;
     // #4137: no back-off can lift it; the next bind or promote makes the install due again.
     console.warn(JSON.stringify({ event: 'provision-reconcile.cannot-pass', tenantId, scopeId, versionId: e.versionId, message: e.message }));
+    await deps.cannotReconcile?.(e.versionId);
     return 'done';
   }
+  // Counted, not an error, as in the batched phase: the version answered exactly that it has no reconcile.
+  if (result.outcome === 'unsupported') console.log(JSON.stringify({ event: 'provision-reconcile.unsupported', tenantId, scopeId, versionId: result.versionId }));
   if (result.outcome !== 'reconciled') return 'done';
   return 'due' in (await judgeInstall(deps, tenantId, scopeId)) ? 'retry' : 'done';
 }

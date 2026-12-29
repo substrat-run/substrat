@@ -648,6 +648,7 @@ import {
   type ConnectLinkAudit,
   createFindingRule,
   findingOfOpsFailure,
+  OPS_FAILURE_HELD_SQL,
   findingOfSweepRun,
   pruneFindings,
   listFindingRules,
@@ -12047,6 +12048,10 @@ export class SqliteScopeHost implements ScopeHost {
     // a row with no tenant, which only staff read, carries the failure's own text. Counted once.
     const detail = entry.tenantId && typeof entry.detail === 'string' ? entry.detail : null;
     this.directory.transaction(() => {
+      if (
+        entry.once && !entry.tenantId &&
+        this.directory.prepare(OPS_FAILURE_HELD_SQL).get(fingerprint, entry.scopeId ?? null, entry.vertical ?? null, entry.version ?? null)
+      ) return;
       const insert = this.directory.prepare(
         `INSERT INTO _substrat_ops_failures
            (id, actor, operation, stage, tenant_id, scope_id, vertical, version, status, message, reference, origin, code, fingerprint, at)

@@ -1,6 +1,6 @@
-import { connectorCallFailureOf, connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
+import { connectorCallFailureOf, connectorScriptCallRequest, z, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type ConnectionContext, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
-import { SHOPIFY_PROVIDER, probeShopifyConnection, probeShopifySecret, sweepShopifyScope, type ShopifyCallOptions } from './index.js';
+import { SHOPIFY_PROVIDER, ShopifyKeyRefusal, prepareShopifyCandidate, probeShopifyConnection, probeShopifySecret, sweepShopifyScope, type ShopifyCallOptions } from './index.js';
 
 /**
  * Shopify over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`, #3377),
@@ -10,6 +10,9 @@ import { SHOPIFY_PROVIDER, probeShopifyConnection, probeShopifySecret, sweepShop
  * in its own process, one opened connection per call. Nothing else of the platform is handed in: no
  * `ScopeHost`, no `HostAdmin`, no tenant to choose. The roles served:
  *
+ * - `prepare` (contracts' `connectorPrepareCall`): a credential kept under the shop's own name, before
+ *   it is checked and stored ({@link prepareShopifyCandidate}), as WooCommerce's is: a credential it will
+ *   not store is the call's `result`, a `refusal`, and the call is made in the control plane's process alone.
  * - `probe-candidate` and `probe`: the connect-time check and the stored connection's.
  * - `sweep`: one bound scope's poll ({@link sweepShopifyScope}). Its `result` is a `connectorSweepResult`
  *   (`landed`, `more`) with the scope's outcome beside it.
@@ -48,17 +51,50 @@ export function shopifyCallOptionsOf(config: Record<string, string> | undefined)
 }
 
 /**
+ * The contract's `prepare` call (`connectorPrepareCall` in contracts), as this connector reads it. Its
+ * own copy because the role is newer than this connector's peer floor; as strict as the contract's.
+ */
+const prepareCall = z
+  .object({
+    role: z.literal('prepare'),
+    provider: z.literal('shopify'),
+    candidate: z.record(z.string(), z.string()),
+    previous: z.record(z.string(), z.string()).optional(),
+    config: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+
+const notACall = (error: { issues: readonly { path: readonly PropertyKey[]; message: string }[] }): Error => {
+  const issue = error.issues[0];
+  // Where, never the values: a call carries a credential.
+  return new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
+};
+
+/** A `prepare` call: the credential to store, or why it will not be, as the call's result. */
+async function runPrepare(body: object, deps: ShopifyCallDeps): Promise<ConnectorCallResponse> {
+  const { provider } = body as { provider?: unknown };
+  if (typeof provider === 'string' && provider !== SHOPIFY_PROVIDER) throw new Error(`this connector serves ${SHOPIFY_PROVIDER}, not ${provider}`);
+  const parsed = prepareCall.safeParse(body);
+  if (!parsed.success) throw notACall(parsed.error);
+  const { candidate, previous, config } = parsed.data;
+  const options = { ...deps.options, ...shopifyCallOptionsOf(config) };
+  try {
+    return { ok: true, result: await prepareShopifyCandidate({ ...options, fetch: deps.fetch })(candidate, previous), state: [], uses: [] };
+  } catch (e) {
+    if (e instanceof ShopifyKeyRefusal) return { ok: true, result: { refusal: { status: e.status, error: message(e) } }, state: [], uses: [] };
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
+  }
+}
+
+/**
  * Serve one call. A call the contract does not admit (malformed, another provider, a role this
  * connector does not serve here) throws, and the caller reports it as its own failure. A call that ran
  * answers the contract's response: a probe's verdict and a sweep's outcome are its `result`.
  */
 export async function runShopifyCall(body: unknown, deps: ShopifyCallDeps): Promise<ConnectorCallResponse> {
+  if (typeof body === 'object' && body !== null && (body as { role?: unknown }).role === 'prepare') return runPrepare(body, deps);
   const parsed = connectorScriptCallRequest.safeParse(body);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    // Where, never the values: a call carries a credential.
-    throw new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
-  }
+  if (!parsed.success) throw notACall(parsed.error);
   const req = parsed.data;
   if (req.provider !== SHOPIFY_PROVIDER) throw new Error(`this connector serves ${SHOPIFY_PROVIDER}, not ${req.provider}`);
   const served = ['probe-candidate', 'probe', ...(deps.scope && deps.state ? ['sweep'] : [])];

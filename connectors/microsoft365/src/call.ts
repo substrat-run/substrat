@@ -2,6 +2,7 @@ import {
   CONNECTOR_CALL_MAX_USES,
   connectorCallFailureOf,
   connectorScriptCallRequest,
+  z,
   type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
@@ -25,7 +26,8 @@ import {
   type Microsoft365Use,
 } from './connection.js';
 import { microsoft365FilesConnector, microsoft365SweptBinding, resolveMicrosoft365Folder, syncMicrosoft365Scope, type Microsoft365SyncResult } from './files.js';
-import { probeMicrosoft365Connection, probeMicrosoft365Secret, sendMicrosoft365Message } from './index.js';
+import { prepareMicrosoft365, probeMicrosoft365Connection, probeMicrosoft365Secret, sendMicrosoft365Message } from './index.js';
+import { Microsoft365CertificateRefusal } from './supplied.js';
 
 /**
  * Microsoft 365 over the one call contract (D-73: `connectorScriptCallRequest` →
@@ -34,6 +36,12 @@ import { probeMicrosoft365Connection, probeMicrosoft365Secret, sendMicrosoft365M
  * The control plane calls {@link runMicrosoft365Call} in its own process for the roles the contract
  * has and this connector serves:
  *
+ * - `prepare` (contracts' `connectorPrepareCall`): what a person entered, and the credential the connection
+ *   holds, finished before it is checked and stored: the connection's keypair, made, kept or rotated
+ *   ({@link prepareMicrosoft365}). It signs in only to ask whether a waiting successor certificate is
+ *   uploaded, against the hosts the call's `config` names, and records no use. A credential it will not
+ *   store is the call's `result`, a `refusal`; a prepared one carries the date it ends (`expiresAt`).
+ *   Its answer holds a private key, so the call is made in the control plane's process alone.
  * - `probe-candidate`: a credential not stored yet. Nothing is recorded.
  * - `probe`: the stored connection's. Its mail-verified rows arrive as the call's `state` (a read: a
  *   probe writes none). Each call of the sign-in and the site read is answered as a use; a successor
@@ -119,18 +127,54 @@ export interface Microsoft365CallDeps {
   delivery?: Pick<Microsoft365Delivery, 'openAttachmentStream'>;
 }
 
+/** The name on a certificate the platform generates, as Entra shows it. */
+export const MICROSOFT365_CERTIFICATE_NAME = 'Substrat';
+
+/**
+ * The contract's `prepare` call (`connectorPrepareCall` in contracts), as this connector reads it. Its
+ * own copy because the role is newer than this connector's peer floor; as strict as the contract's.
+ */
+const prepareCall = z
+  .object({
+    role: z.literal('prepare'),
+    provider: z.literal(MICROSOFT365_PROVIDER),
+    candidate: z.record(z.string(), z.string()),
+    previous: z.record(z.string(), z.string()).optional(),
+    config: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+
+const notACall = (error: { issues: readonly { path: readonly PropertyKey[]; message: string }[] }): Error => {
+  const issue = error.issues[0];
+  // Where, never the values: a call carries a credential.
+  return new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
+};
+
+/** A `prepare` call: the credential to store, or why it will not be, as the call's result. */
+async function runPrepare(body: object, deps: Microsoft365CallDeps): Promise<ConnectorCallResponse> {
+  const { provider } = body as { provider?: unknown };
+  if (typeof provider === 'string' && provider !== MICROSOFT365_PROVIDER) throw new Error(`this connector serves ${MICROSOFT365_PROVIDER}, not ${provider}`);
+  const parsed = prepareCall.safeParse(body);
+  if (!parsed.success) throw notACall(parsed.error);
+  const { candidate, previous, config } = parsed.data;
+  const options = { ...deps.options, ...optionsOf(config), fetch: deps.fetch, commonName: MICROSOFT365_CERTIFICATE_NAME };
+  try {
+    return { ok: true, result: await prepareMicrosoft365(options)(candidate, previous), state: [], uses: [] };
+  } catch (e) {
+    if (e instanceof Microsoft365CertificateRefusal) return { ok: true, result: { refusal: { status: e.status, error: message(e) } }, state: [], uses: [] };
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
+  }
+}
+
 /**
  * Serve one call. A call the contract does not admit (malformed, another provider, a role this
  * connector does not serve here) throws, and the caller reports it as its own failure. A call that
  * ran answers the contract's response: a probe's verdict is its `result`.
  */
 export async function runMicrosoft365Call(body: unknown, deps: Microsoft365CallDeps): Promise<ConnectorCallResponse> {
+  if (typeof body === 'object' && body !== null && (body as { role?: unknown }).role === 'prepare') return runPrepare(body, deps);
   const parsed = connectorScriptCallRequest.safeParse(body);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    // Where, never the values: a call carries a credential.
-    throw new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
-  }
+  if (!parsed.success) throw notACall(parsed.error);
   const req = parsed.data;
   if (req.provider !== MICROSOFT365_PROVIDER) throw new Error(`this connector serves ${MICROSOFT365_PROVIDER}, not ${req.provider}`);
   const served = [
