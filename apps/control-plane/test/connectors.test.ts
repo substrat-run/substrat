@@ -486,6 +486,27 @@ describe('connector registry', () => {
     }
   });
 
+  it("prepares a Shopify credential over the call contract, refusing in the relay's own terms (#3377)", async () => {
+    const prepare = connectionInspectorsFor({})['shopify']!.prepareCandidate!;
+    const mock = new ShopifyMock({ clientSecret: 'made-up-secret' });
+    vi.stubGlobal('fetch', mock.fetch);
+    try {
+      const prepared = await prepare({ ...mock.secret, shop: 'acme' }, undefined);
+      expect(prepared).toEqual({ secret: { ...mock.secret, shop: 'acme.myshopify.com' } });
+      const refusals: [Record<string, string>, Record<string, string> | undefined, number, RegExp][] = [
+        [{ ...mock.secret, clientSecret: 'made-up-wrong' }, undefined, 422, /^Shopify refused to mint a token \(/],
+        [mock.secret, { ...mock.secret, shop: 'other.myshopify.com' }, 422, /^this app reads the shop acme\.myshopify\.com, and this connection is for other\.myshopify\.com/],
+      ];
+      for (const [candidate, previous, status, words] of refusals) {
+        const refused = await prepare(candidate, previous).then(() => undefined, (e: Error) => e);
+        expect(refused).toMatchObject({ name: 'ConnectionRelayError', status, message: expect.stringMatching(words) });
+        expect(String(refused)).not.toContain('made-up');
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each<[string, ConnectorCallResponse, string]>([
     ['a failure', { ok: false, refused: false, error: 'it broke', uses: [] }, 'ConnectorCallFailed'],
     ['state written', { ok: true, result: { secret: { key: 'made-up' } }, state: [{ key: 'k', value: 'made-up' }], uses: [] }, 'Error'],

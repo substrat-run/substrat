@@ -109,8 +109,6 @@ import {
 import {
   SHOPIFY_CONNECTION_GRANTS,
   SHOPIFY_PROVIDER,
-  ShopifyKeyRefusal,
-  prepareShopifyCandidate,
   runShopifyCall,
   shopifyBindingHealth,
   shopifyConnectionActivity,
@@ -1074,14 +1072,7 @@ const SHOPIFY: ConnectorRegistration = {
       activity: async (h, row) => shopifyConnectionActivity(asShopify(await SHOPIFY_BINDINGS.list(h, row.id, ofRow(row)))),
       credential: async (h, row) => shopifyCredentialSummary(await inspection.secret(h, row)),
       probeCandidate: inspection.probeCandidate,
-      prepareCandidate: async (candidate, previous) => {
-        try {
-          return await prepareShopifyCandidate({ fetch: candidateFetch(env, SHOPIFY_PROVIDER, candidate) })(candidate, previous);
-        } catch (err) {
-          if (err instanceof ShopifyKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
-          throw err;
-        }
-      },
+      prepareCandidate: inProcessPrepare({ provider: SHOPIFY_PROVIDER, guard: guardFor(env, SHOPIFY_PROVIDER), serve: runShopifyCall }),
     };
   },
   sweep: (env) => keyedSweeper(shopifySpec(env)),
