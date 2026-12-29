@@ -1217,6 +1217,8 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
 
   let captured: { scopeId?: string; owner?: string; parentScopeId?: string; entitlements?: EntitlementGrant[] } | undefined;
   const fakeVertical = {
+    // A retry meets the scope its first pass activated, and that pass seated its owner.
+    ownerSeat: async () => ({ state: 'unclaimed', owner: null, firstSignIn: null, claimLink: null }),
     provisionInstance: async (input: { scopeId: string; owner: string; parentScopeId?: string; entitlements?: EntitlementGrant[] }) => {
       captured = input;
       return { tenantId: t, scopeId: input.scopeId, owner };
@@ -1385,6 +1387,8 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
   const drainCtx = () => ({ tenantId: t, scopeId: parent, vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE });
   let captured: { parentScopeId?: string; scopeType?: string; childOf?: string } | undefined;
   const fakeVertical = {
+    // A retry meets the scope its first pass activated, and that pass seated its owner.
+    ownerSeat: async () => ({ state: 'unclaimed', owner: null, firstSignIn: null, claimLink: null }),
     provisionInstance: async (input: { scopeId: string; parentScopeId?: string; scopeType?: string; childOf?: string }) => {
       captured = input;
       return { tenantId: t, scopeId: input.scopeId, owner };
