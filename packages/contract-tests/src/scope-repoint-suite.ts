@@ -578,6 +578,7 @@ export function scopeRepointContractSuite(adapterName: string, makeFixture: () =
           columns: ['id', 'body'],
           rows: [['n1', 'Hello']],
           objects: [],
+          objectKinds: ['index', 'trigger', 'view'],
         };
         const dest = await blank();
         await host.restoreScope(staff, t, dest, { ...planted, tables: [...planted.tables, note] });

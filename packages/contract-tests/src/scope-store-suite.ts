@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { errorCodeOf, platformActorId, principalId, scopeId, storeDriverDumpPageBytes, storeEraseInput, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { DUMP_OBJECT_KINDS, errorCodeOf, platformActorId, principalId, scopeId, storeDriverDumpPageBytes, storeEraseInput, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid, type ScopeHost, type ScopeStoreRunner, type StoreCallReport } from '@substrat-run/kernel';
 import { STORE_CALL_SINK_KEY, tallyStoreCall, type StoreCallTally } from '@substrat-run/kernel/invocation-line';
 import { counterScopeStoreRunner, invalidStoreInput, objectNameOf } from './counter-runner.js';
@@ -98,7 +98,7 @@ export function scopeStoreContractSuite(
     });
 
     /** A valid table no scope has: present after a restore only if the dump's tables loaded. */
-    const PROBE_TABLE = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], objects: [], rows: [['x']] };
+    const PROBE_TABLE = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], objects: [], objectKinds: [...DUMP_OBJECT_KINDS], rows: [['x']] };
     const tableNames = async (scope: typeof scopeA) =>
       (await host.admin.exportScope(staff, tenant, scope)).tables.map((table) => table.name);
 
