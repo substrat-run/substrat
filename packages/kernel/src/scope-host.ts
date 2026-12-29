@@ -3675,6 +3675,26 @@ export interface HostAdmin {
   abandonScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, hold: string): Promise<void>;
 
   /**
+   * Mark a delivery to the scope's instance (its settings, or a change to its people) as under way, until
+   * `releaseScopeSettings`; it ends on its own after a minute. Any number at once: a mark holds back no
+   * other delivery. Null while the scope is being moved to another script, so nothing is written into the
+   * one it leaves. `not_found` for a scope the tenant does not hold, or one reaped.
+   *
+   * Answers the version and the script the scope was bound to as the mark was given, in the same
+   * directory call: a caller that found the instance earlier finds it again when they differ.
+   *
+   * Optional, with `releaseScopeSettings`: a host without them moves no scope between scripts.
+   */
+  markScopeSettings?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+  ): Promise<{ readonly mark: string; readonly versionId: string | null; readonly servingRef: string | null } | null>;
+
+  /** The delivery under `mark` is over, whether it succeeded or not. */
+  releaseScopeSettings?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, mark: string): Promise<void>;
+
+  /**
    * K-67: the sign-in the directory records for a scope (`recordScopeSignIn`), null for none: the
    * issuer the router verifies a person's token against, and so the one a person's store actor was
    * signed under. An erasure reads it to find that actor. Audited as a read of the scope's record.

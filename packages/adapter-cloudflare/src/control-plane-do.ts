@@ -713,7 +713,7 @@ import {
   sameSignIn,
   signInElsewhereIn,
   signInFlipUntil,
-  signInHoldOfIn,
+  markSettingsIn, releaseSettingsIn, type SettingsMarked, signInHoldOfIn,
   signInRecordOfIn,
   undetached,
   type RecordedSignIn,
@@ -8540,6 +8540,24 @@ export class ControlPlaneDO extends DurableObject {
       return this.scopeStep(tenantId, () => this.scopeFirst<null>(tenantId, { kind: 'signInAbandon', scopeId, hold })).then(() => undefined);
     }
     abandonSignInIn(this.sql, tenantId, scopeId, hold, Date.now());
+  }
+
+  /**
+   * Mark a settings delivery to the scope as under way, until `releaseScopeSettings` or `SETTINGS_MARK_MS`:
+   * any number at once, refused only while the scope is being moved. Answers what the scope was bound to in
+   * the same call. No admin row: it changes nothing the directory records. K-68 step 3e (#4133): in the
+   * tenant's own object, for a tenant whose scopes are cut over, beside the row it reads.
+   */
+  markScopeSettings(tenantId: string, scopeId: string): SettingsMarked | Promise<SettingsMarked> {
+    if (this.scopesCutOver(tenantId)) return this.scopeStep(tenantId, () => this.scopeFirst<SettingsMarked>(tenantId, { kind: 'settingsMark', scopeId }));
+    return markSettingsIn(this.sql, tenantId, scopeId, Date.now());
+  }
+
+  releaseScopeSettings(tenantId: string, scopeId: string, mark: string): void | Promise<void> {
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, () => this.scopeFirst<null>(tenantId, { kind: 'settingsRelease', scopeId, mark })).then(() => undefined);
+    }
+    releaseSettingsIn(this.sql, tenantId, scopeId, mark);
   }
 
   /**

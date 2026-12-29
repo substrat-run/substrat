@@ -1942,6 +1942,20 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await holds()).toEqual([{ tainted: 1 }]);
   });
 
+  it('keeps the mark of a settings delivery in a cut-over tenant’s own object, beside the row it reads', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const marks = (at: DurableObjectStub) => runInDurableObject(at, (_i, state) =>
+      state.storage.sql.exec(`SELECT token FROM scope_sign_in_detached WHERE scope_id = ?`, world.scope).toArray().length);
+    const marked = await directory.markScopeSettings(t, world.scope) as { mark: string };
+    expect(marked).toMatchObject({ mark: expect.stringMatching(/^settings:/) });
+    expect([await marks(tenantObject(t)), await marks(directory)]).toEqual([1, 0]);
+    await directory.releaseScopeSettings(t, world.scope, marked.mark);
+    expect(await marks(tenantObject(t))).toBe(0);
+    expect(await directory.markScopeSettings(t, ulid())).toEqual({ refused: 'not_found' });
+  });
+
   it('writes nothing for a delivery into a version a cut-over tenant’s scope does not serve, and holds nobody back (#4134)', async () => {
     const { directory, world } = await verified();
     const t = world.t;

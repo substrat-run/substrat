@@ -37,6 +37,20 @@ export const SIGN_IN_TAINT_MS = 10 * 60_000;
  */
 export const DETACHED_SIGN_IN_HOLD = 'detached:';
 
+/**
+ * The mark of a settings delivery under way (`markScopeSettings`): any delivery the control plane makes to
+ * an instance, or a change to its people, whether or not it carries a sign-in. A row of
+ * `scope_sign_in_detached` naming no version, so no sign-in's judgement ever meets it, and any number at once.
+ */
+export const SETTINGS_MARK = 'settings:';
+/** The mark of a move of the scope to another script. While one is live no settings mark is given. */
+export const MOVE_MARK = 'move:';
+/** How long a settings mark stands when it is not released: past the delivery's own 45 s deadline. */
+export const SETTINGS_MARK_MS = 60_000;
+
+/** A settings mark, with the version and the script the scope was bound to as it was given; or why none was. */
+export type SettingsMarked = { mark: string; versionId: string | null; servingRef: string | null } | { refused: 'moving' | 'not_found' };
+
 /** K-67: a sign-in delivery's hold, or why none was taken. */
 export type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' | 'recorded' };
 
@@ -204,4 +218,30 @@ export function abandonSignInIn(sql: SqlStorage, tenantId: string, scopeId: stri
 export function forgetSignInHoldsIn(sql: SqlStorage, scopeId: string): void {
   sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ?', scopeId);
   sql.exec('DELETE FROM scope_sign_in_detached WHERE scope_id = ?', scopeId);
+}
+
+/**
+ * Mark a settings delivery to the scope as under way. It holds back no other delivery and no sign-in: only
+ * a move is refused while one is live, as this is refused while a move is. Rows past their time go here.
+ */
+export function markSettingsIn(sql: SqlStorage, tenantId: string, scopeId: string, now: number): SettingsMarked {
+  const row = sql.exec("SELECT vertical_version_id, serving_ref FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'", scopeId, tenantId)
+    .toArray()[0] as { vertical_version_id: string | null; serving_ref: string | null } | undefined;
+  if (row === undefined) return { refused: 'not_found' };
+  const at = iso(now);
+  // By the index's leading columns: neither mark names a version.
+  const moving = sql.exec("SELECT token FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = '' AND taint_until > ?", scopeId, at)
+    .toArray().some((r) => (r as { token: string }).token.startsWith(MOVE_MARK));
+  if (moving) return { refused: 'moving' };
+  const mark = `${SETTINGS_MARK}${ulid()}`;
+  sql.exec("DELETE FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = '' AND taint_until <= ?", scopeId, at);
+  sql.exec("INSERT INTO scope_sign_in_detached (token, scope_id, tenant_id, version_id, taint_until) VALUES (?, ?, ?, '', ?)",
+    mark, scopeId, tenantId, iso(now + SETTINGS_MARK_MS));
+  return { mark, versionId: row.vertical_version_id, servingRef: row.serving_ref };
+}
+
+/** The delivery under `mark` is over. A token that is no settings mark, or one this store does not hold, changes nothing. */
+export function releaseSettingsIn(sql: SqlStorage, tenantId: string, scopeId: string, mark: string): void {
+  if (!mark.startsWith(SETTINGS_MARK)) return;
+  sql.exec('DELETE FROM scope_sign_in_detached WHERE token = ? AND scope_id = ? AND tenant_id = ?', mark, scopeId, tenantId);
 }

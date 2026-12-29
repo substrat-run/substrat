@@ -1506,6 +1506,9 @@ export interface ControlPlaneStub {
   /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`); #4134: none for a version the scope does not serve. */
   beginScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, versionId?: string, unrecorded?: boolean): Promise<{ hold: string } | { refused: 'busy' | 'not_found' | 'recorded' }>;
   abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): Promise<void>;
+  /** A settings delivery under way (`SETTINGS_MARK_MS`): any number at once, none while the scope is being moved. */
+  markScopeSettings(tenantId: string, scopeId: string): Promise<{ mark: string; versionId: string | null; servingRef: string | null } | { refused: 'moving' | 'not_found' }>;
+  releaseScopeSettings(tenantId: string, scopeId: string, mark: string): Promise<void>;
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
   /** #2555: `onlyWhile` removes the scope only if still in that status, judged in the DO's unit. */
@@ -12885,6 +12888,15 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       abandonScopeSignIn: async (_actor, tenantId, scopeId, hold) => {
         await this.cp.abandonScopeSignIn(tenantId, scopeId, hold);
+      },
+      markScopeSettings: async (_actor, tenantId, scopeId) => {
+        const marked = await this.cp.markScopeSettings(tenantId, scopeId);
+        if ('mark' in marked) return { mark: marked.mark, versionId: marked.versionId, servingRef: marked.servingRef };
+        if (marked.refused === 'moving') return null;
+        throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      },
+      releaseScopeSettings: async (_actor, tenantId, scopeId, mark) => {
+        await this.cp.releaseScopeSettings(tenantId, scopeId, mark);
       },
       scopeSignIn: async (actor, tenantId, scopeId) => {
         const row = await this.cp.getScopeRecord(tenantId, scopeId);

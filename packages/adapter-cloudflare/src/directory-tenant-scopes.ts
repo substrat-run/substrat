@@ -60,6 +60,8 @@ import {
   signInElsewhereIn,
   signInHoldOfIn,
   signInRecordOfIn,
+  markSettingsIn,
+  releaseSettingsIn,
   taintSignInHoldsIn,
   undetached,
   type RecordedSignIn,
@@ -868,6 +870,9 @@ export type ScopeOp =
   | { kind: 'signInRecord'; scopeId: string; signIn: ScopeSignIn | null; heldAs: string | null; versionId: string | null; audit: ScopeAdminEntry | null; flipUntil: string | null }
   | { kind: 'signInTaint'; scopeId: string }
   | { kind: 'signInAbandon'; scopeId: string; hold: string }
+  // A settings delivery under way (`markSettingsIn`), beside the holds.
+  | { kind: 'settingsMark'; scopeId: string }
+  | { kind: 'settingsRelease'; scopeId: string; mark: string }
   | { kind: 'fenceStores'; scopeId: string; archivedBy: string | null; tenantRefusal: WireFailure | null; audit: ScopeAdminEntry | null }
   // `unlessEnvironment` (D-83): a push's claim, refused in this unit for a named environment's preview.
   | { kind: 'claimReap'; scopeId: string; expiredBy: string | null; copiesPending: boolean; unlessEnvironment?: boolean }
@@ -926,6 +931,11 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       return null;
     case 'signInAbandon':
       abandonSignInIn(store.sql, tenantId, op.scopeId, op.hold, Date.now());
+      return null;
+    case 'settingsMark':
+      return markSettingsIn(store.sql, tenantId, op.scopeId, Date.now());
+    case 'settingsRelease':
+      releaseSettingsIn(store.sql, tenantId, op.scopeId, op.mark);
       return null;
     case 'fenceStores':
       return fenceScopeStoresIn(
