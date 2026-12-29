@@ -83,7 +83,7 @@ const provider = async (request: Request): Promise<Response> => {
 
 export default defineConfig(async () => ({
   define: {
-    __REGION_DDL__: JSON.stringify(['0004_regions.sql', '0005_region_credentials.sql', '0006_region_withheld.sql']
+    __REGION_DDL__: JSON.stringify(['0004_regions.sql', '0005_region_credentials.sql', '0006_region_withheld.sql', '0007_region_status.sql']
       .map(file => readFileSync(fileURLToPath(new URL('./migrations/' + file, import.meta.url).href), 'utf8')).join('\n')),
     __PROBE_REDACTION_COST__: JSON.stringify(process.env.SUBSTRAT_PROBE_REDACTION_COST === '1'),
   },
@@ -134,9 +134,9 @@ export default defineConfig(async () => ({
           // code, for the connector-script suite (see `bundle` above).
           CONNECTOR_CALLS: { name: 'connector-calls-router', entrypoint: 'ConnectorCalls' },
           CONNECTOR_HARNESS: harnessBinding,
-          // #3530 step 5: the router's `PeerCalls`, separately deployed. Nothing here places a call
-          // through it (`ENVIRONMENT_QUEUED_PEER_CALLS` is unset); the handler that does is driven in
-          // control-plane-api's suite against a fake router.
+          // #3530 step 5: the router's `PeerCalls`, separately deployed. No suite here drains a named
+          // environment's queued call, the only one placed through it; the handler that does is driven
+          // in control-plane-api's suite against a fake router.
           PEER_CALLS: () => Response.json({ error: 'peer calls not available in tests' }, { status: 501 }),
         },
         workers: [
@@ -191,6 +191,8 @@ export default defineConfig(async () => ({
     // vitest 5.0.4+ turns the module cache on by default, which crashes the workerd pool (WebSocket 1009).
     fsModuleCache: false,
     include: ['test/**/*.test.ts'],
+    // The idle day counts everything every object does, so it runs alone (vitest.idle-day.config.ts).
+    exclude: ['test/idle-day/**'],
     // When the pool reloads the shared worker between test files, the first in-flight
     // Durable Object fetch can fail with "…invalidating this Durable Object. Please
     // retry" — a transient the runtime explicitly tells you to retry. One retry absorbs

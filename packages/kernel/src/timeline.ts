@@ -248,18 +248,15 @@ export function readSubjectEvents(
   after: string | undefined,
   limit: number,
 ): (ScopeHistoryEntry & { erased: boolean })[] {
-  const rows = ctx.sql.query<HistoryRow & ScopeRow>(
-    `SELECT ${HISTORY_COLUMNS}, ${SCOPE_COLUMNS} FROM _substrat_outbox WHERE subject_id = ?` +
+  const rows = ctx.sql.query<SubjectEventRow>(
+    `SELECT ${SUBJECT_EVENT_COLUMNS} FROM _substrat_outbox WHERE subject_id = ?` +
       (after === undefined ? '' : ' AND id > ?') +
       ' ORDER BY id ASC LIMIT ?',
     after === undefined ? [subjectId, limit + 1] : [subjectId, after, limit + 1],
   );
-  return rows.map((row) => {
-    const { entry } = decodeHistoryRow(row);
-    const d = rowDecoder(`outbox row ${JSON.stringify(row.id)}`, 'ScopeHistoryEntry');
-    return { ...d.finish<ScopeHistoryEntry>({ ...entry, entity: entityOfRow(d, row) }), erased: row.payload === null };
-  });
+  return rows.map(subjectEventOfRow);
 }
+
 
 /**
  * An entity's timeline — WHAT happened to it, WHEN, and BY WHOM.
@@ -1161,3 +1158,14 @@ const ENVELOPE_COLUMN: Record<string, string> = {
   // missing, because until the invocation id existed there was nothing to group on.
   invocation: 'invocation_id',
 };
+
+/** The outbox columns a person's event is read with: the subject access read's other sources select these. */
+export const SUBJECT_EVENT_COLUMNS = `${HISTORY_COLUMNS}, ${SCOPE_COLUMNS}`;
+export type SubjectEventRow = HistoryRow & ScopeRow;
+
+/** One outbox row selected with `SUBJECT_EVENT_COLUMNS`, decoded as `readSubjectEvents` decodes it. */
+export function subjectEventOfRow(row: SubjectEventRow): ScopeHistoryEntry & { erased: boolean } {
+  const { entry } = decodeHistoryRow(row);
+  const d = rowDecoder(`outbox row ${JSON.stringify(row.id)}`, 'ScopeHistoryEntry');
+  return { ...d.finish<ScopeHistoryEntry>({ ...entry, entity: entityOfRow(d, row) }), erased: row.payload === null };
+}

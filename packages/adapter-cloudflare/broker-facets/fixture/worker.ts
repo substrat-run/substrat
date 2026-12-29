@@ -13,16 +13,27 @@
  * `RelayBrokerDO` is the supervisor of a script that carries the relay (#3469): the relay's transport
  * bound, a recorder standing in for the router's `SupervisorRelayCalls` (`relaySink`), the version's
  * declared imports in their var, and the app's modules handed to the supervisor (none, here).
+ *
+ * `TwoFormBrokerDO` is the platform's supplied broker class in a script whose entry declares
+ * `scopes: "new-supervised"` beside the broker: the object broker registered first, as `defineScopeDO`
+ * registers it, then the supervisor with `keepObjectBrokers`, as the rendered entry calls it. Nothing
+ * else in this script registers a broker, so the isolate's slot is this class's alone.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { RELAY_IMPORTS_BINDING, SUPERVISOR_RELAY_BINDING } from '@substrat-run/contracts';
+import { PLATFORM_DELIVERY_BROKER_KEY, RELAY_IMPORTS_BINDING, SUPERVISOR_RELAY_BINDING } from '@substrat-run/contracts';
 import {
   BROKER_DELIVERY_LAKE_BINDING,
   BROKER_LAKE_BINDING,
   BROKER_TELEMETRY_BINDING,
   type IntentState,
 } from '@substrat-run/kernel';
-import { defineDeliveryBrokerSupervisorDO, type DeliveryBrokerSupervisorEnv } from '../../src/delivery-broker-supervisor-do.js';
+import { registerPlatformDeliveryBroker } from '../../src/delivery-broker-platform.js';
+import {
+  defineDeliveryBrokerSupervisorDO,
+  registerSupervisedDeliveryBroker,
+  type DeliveryBrokerSupervisorEnv,
+} from '../../src/delivery-broker-supervisor-do.js';
+import { SubstratDeliveryBrokerDO } from '../../src/supplied-delivery-broker.js';
 import type { ScopeClass, ServedCall } from '../../src/scope-facet-move.js';
 import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL, FIXTURE_PREARM_MS, FIXTURE_SECRET } from './constants.js';
 
@@ -36,6 +47,7 @@ export interface FixtureEnv extends DeliveryBrokerSupervisorEnv {
   FAKE_SUPERVISED_SCOPE: DurableObjectNamespace;
   SCRATCH: DurableObjectNamespace;
   RELAY_BROKER: DurableObjectNamespace;
+  TWO_FORM_BROKER: DurableObjectNamespace;
 }
 
 const supervisorOptions = {
@@ -62,6 +74,43 @@ export class BrokerDO extends Supervisor {
       CONTROL_PLANE_URL: FIXTURE_CONTROL_PLANE_URL,
       PLATFORM_SECRET: FIXTURE_SECRET,
     } as FixtureEnv);
+  }
+}
+
+const brokerSlot = globalThis as unknown as Record<symbol, unknown>;
+const brokerKey = Symbol.for(PLATFORM_DELIVERY_BROKER_KEY);
+registerPlatformDeliveryBroker();
+/** The object form alone: what the platform's broker class ran on every object before step A. */
+const objectFormOnly = brokerSlot[brokerKey];
+registerSupervisedDeliveryBroker(Supervisor, { keepObjectBrokers: true });
+
+/**
+ * The broker names the suite wants constructed as the release before step A constructed them, so an
+ * object broker can take rows before the two-form registration first reads it. The suite and the objects
+ * share one isolate.
+ */
+export function beforeStepA(): Set<string> {
+  const g = globalThis as unknown as Record<symbol, Set<string> | undefined>;
+  return (g[Symbol.for('broker-facets.before-step-a')] ??= new Set());
+}
+
+/** The supplied broker class over both forms, with the bindings `BrokerDO` gets. */
+export class TwoFormBrokerDO extends SubstratDeliveryBrokerDO {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    const earlier = beforeStepA().has(ctx.id.name ?? '');
+    const chooser = brokerSlot[brokerKey];
+    if (earlier) brokerSlot[brokerKey] = objectFormOnly;
+    try {
+      super(ctx, {
+        ...env,
+        SCOPE: env.FAKE_SCOPE,
+        SCOPE_SUPERVISED: env.FAKE_SUPERVISED_SCOPE,
+        CONTROL_PLANE_URL: FIXTURE_CONTROL_PLANE_URL,
+        PLATFORM_SECRET: FIXTURE_SECRET,
+      });
+    } finally {
+      brokerSlot[brokerKey] = chooser;
+    }
   }
 }
 

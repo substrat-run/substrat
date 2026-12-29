@@ -2,9 +2,10 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
-  CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, SCOPE_COPY_LEASE_MS, carriedAwayDump, copyRestoreFenceLapsed, dumpMetaValue, ulid,
+  BACKFILL_MOVE_ID, CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, SCOPE_COPY_LEASE_MS, STRANDED_MOVE_ID, carriedAwayDump, copyRestoreFenceLapsed, dumpMetaValue, ulid,
   webCryptoSecretBox, type CopyRestoreFence, type LoadMarker,
 } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
@@ -65,6 +66,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     storesOf(ref).get(sid) ?? { tables: [], loadStamp: null, revision: null };
   const deployment = (ref: string): VerticalClient =>
     ({
+      scriptRef: ref,
       exportScope: async (sid: string) => storeOf(ref, sid).tables,
       exportScopeStamped: async (sid: string) => {
         const read = storeOf(ref, sid);
@@ -813,6 +815,148 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect((await host.admin.listOpsFailures(staff, { scopeId: clean })).filter((f) => f.stage === 'storage-stranded')).toEqual([]);
     } finally {
       noDeleteVerb.delete(old);
+    }
+  });
+
+  // #5537: an entry already stranded is neither asked again nor settled by a later reap's drain.
+  it('a reap leaves a stranded entry as it is: its script is not asked, and the entry stays named', async () => {
+    const old = `${slug}-stranded-before`;
+    noDeleteVerb.add(old);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      db.prepare("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')").run(t, sid, old, ulid());
+      expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: false });
+      expect(await ledgerByRef(sid)).toEqual({ [old]: 'stranded' });
+      expect((await host.admin.listOpsFailures(staff, { scopeId: sid })).filter((f) => f.stage === 'storage-stranded')).toEqual([]);
+    } finally {
+      db.close();
+      noDeleteVerb.delete(old);
+    }
+  });
+
+  // #5537: what a reap could not wipe stays in the ledger as `stranded`, and no settle takes it back.
+  it('a reap that strands storage leaves that script stranded, settles the rest, and nothing settles the stranded entry', async () => {
+    const old = `${slug}-predates-delete-ledgered`;
+    noDeleteVerb.add(old);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    const rows = (sid: ScopeId) => db.prepare(
+      'SELECT script_ref AS ref, move_id AS move, state, stranded_class AS class FROM scope_script_copies WHERE scope_id = ? ORDER BY script_ref, move_id',
+    ).all(sid);
+    try {
+      // The route, which no entry names, cannot delete; a backfilled copy elsewhere can.
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      await host.admin.setScopeServingRef(staff, t, sid, old);
+      const v1 = refOf.get(versions.v1)!;
+      expect(await host.admin.backfillScopeScriptCopy(staff, t, sid, v1)).toBe('recorded');
+      expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: true });
+      expect(rows(sid)).toEqual([
+        { ref: old, move: STRANDED_MOVE_ID, state: 'stranded', class: null },
+        { ref: v1, move: BACKFILL_MOVE_ID, state: 'done', class: null },
+      ].sort((a, b) => a.ref.localeCompare(b.ref)));
+      // No settle moves it, a `done` included; a second strand writes nothing.
+      for (const to of ['done', 'retained', 'stranded'] as const) {
+        expect(await host.admin.settleScopeScriptCopy(staff, t, sid, old, STRANDED_MOVE_ID, to)).toBe(false);
+      }
+      expect(rows(sid).find((r) => (r as { ref: string }).ref === old)).toMatchObject({ state: 'stranded' });
+
+      // A stranded backfilled entry is not superseded by a tracked entry of the same script settling done.
+      const other = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: other, vertical: slug });
+      db.prepare(`INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')`)
+        .run(t, other, old, BACKFILL_MOVE_ID);
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, other, old, move, { role: 'destination' });
+      expect(await host.admin.settleScopeScriptCopy(staff, t, other, old, move, 'done')).toBe(true);
+      expect(rows(other)).toEqual([
+        { ref: old, move: BACKFILL_MOVE_ID, state: 'stranded', class: null },
+        { ref: old, move, state: 'done', class: null },
+      ].sort((a, b) => a.move.localeCompare(b.move)));
+    } finally {
+      db.close();
+      noDeleteVerb.delete(old);
+    }
+  });
+
+  // #5537: one storage is one stranded entry and one record, however often the reap is tried.
+  it('a reap tried again after a strand on the route leaves one entry and one record for that storage', async () => {
+    const route = `${slug}-a-route-predates-delete`;
+    const other = `${slug}-z-other-away`;
+    noDeleteVerb.add(route);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      await host.admin.setScopeServingRef(staff, t, sid, route);
+      expect(await host.admin.backfillScopeScriptCopy(staff, t, sid, route)).toBe('recorded');
+      expect(await host.admin.backfillScopeScriptCopy(staff, t, sid, other)).toBe('recorded');
+      // The first try strands the route, then cannot reach the other script; the second reaches it.
+      const away = { ...cleanup(), resolveRef: async (ref: string) => (ref === other ? null : deployment(ref)) };
+      await expect(reapScopeScriptCopies(away, t, sid)).rejects.toThrow(/cannot be reached/);
+      expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: true });
+      expect(db.prepare('SELECT script_ref AS ref, move_id AS move, state FROM scope_script_copies WHERE scope_id = ? ORDER BY script_ref').all(sid)).toEqual([
+        { ref: route, move: BACKFILL_MOVE_ID, state: 'stranded' },
+        { ref: other, move: BACKFILL_MOVE_ID, state: 'done' },
+      ]);
+      expect((await host.admin.listOpsFailures(staff, { scopeId: sid })).filter((f) => f.stage === 'storage-stranded')).toHaveLength(1);
+    } finally {
+      db.close();
+      noDeleteVerb.delete(route);
+    }
+  });
+
+  // #5537: an old strand does not hide a script used again since: its new copy is asked like any other.
+  it('a reap asks a script that holds a new live entry beside its stranded one', async () => {
+    const used = `${slug}-used-again`;
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      await host.admin.setScopeServingRef(staff, t, sid, used);
+      db.prepare("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')").run(t, sid, used, ulid());
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, sid, used, move, { role: 'destination' });
+      expect(await host.admin.settleScopeScriptCopy(staff, t, sid, used, move, 'retained')).toBe(true);
+      storesOf(used).set(sid, { tables: notes('again'), loadStamp: ulid(), revision: '1' });
+      expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: false });
+      expect(storesOf(used).has(sid)).toBe(false);
+      expect(db.prepare('SELECT state FROM scope_script_copies WHERE scope_id = ? ORDER BY state').all(sid)).toEqual([{ state: 'done' }, { state: 'stranded' }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  // #5537: the slug fallback does not ask or record again a script the drain before it stranded.
+  it('the slug fallback after the drain stranded the same script leaves one entry and one record', async () => {
+    const { sid } = await unrouted({ fork: true });
+    expect(await host.admin.backfillScopeScriptCopy(staff, t, sid, SERVING)).toBe('recorded');
+    noDeleteVerb.add(SERVING);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      const res = await bySlug.request(`/tenants/${t}/scopes/${sid}`, { method: 'DELETE', headers: asStaff });
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await res.json()).toMatchObject({ storageStranded: true });
+      expect(db.prepare('SELECT move_id AS move, state FROM scope_script_copies WHERE scope_id = ?').all(sid)).toEqual([{ move: BACKFILL_MOVE_ID, state: 'stranded' }]);
+      expect((await host.admin.listOpsFailures(staff, { scopeId: sid })).filter((f) => f.stage === 'storage-stranded')).toHaveLength(1);
+    } finally {
+      db.close();
+      noDeleteVerb.delete(SERVING);
+    }
+  });
+
+  // #5537: the reap's slug fallback strands under the script its client names.
+  it('a reap through the deployment the app resolves to records the stranded entry under that script', async () => {
+    const { sid } = await unrouted({ fork: true });
+    noDeleteVerb.add(SERVING);
+    try {
+      const res = await bySlug.request(`/tenants/${t}/scopes/${sid}`, { method: 'DELETE', headers: asStaff });
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await res.json()).toMatchObject({ storageStranded: true });
+      expect(await ledgerByRef(sid)).toEqual({ [SERVING]: 'stranded' });
+    } finally {
+      noDeleteVerb.delete(SERVING);
     }
   });
 

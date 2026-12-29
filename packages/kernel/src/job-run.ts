@@ -236,6 +236,10 @@ export const JOB_RUN_DDL = `
     -- JOB_RUN_MISS_SQL. Not attempts: no handler ran. At JOB_ADMISSION_MISS_MAX the run
     -- fails, its lease too short for where it runs.
     admission_misses INTEGER,
+    -- #3823: when a pass of this run first had to wait for a slot of its job: it is then in that job's queue
+    -- (JOB_RUN_AHEAD_SQL), parked an hour at a time (JOB_RUN_PARK_MS). Cleared when a pass is admitted.
+    -- NULL = not waiting. Not an attempt.
+    queued_at TEXT,
     -- D-85: the definition version of the declared job this run started under. NULL = a run of a
     -- job no module declares (host code, the kernel's own), or one started before the column.
     definition_version INTEGER,
@@ -467,6 +471,91 @@ export const JOB_RUN_RENEW_SQL = `UPDATE _substrat_job_runs SET next_attempt_at 
 export const JOB_RUN_LIVE_PASSES_SQL = `SELECT COUNT(*) AS n FROM _substrat_job_runs
    WHERE status = 'running' AND next_attempt_at > ? AND module_id = ? AND job = ? AND id <> ?
      AND lease_began_at IS NOT NULL`;
+
+/**
+ * #3823: how long a run whose pass waits for a slot is parked: its `next_attempt_at` is this far out. What
+ * makes it due sooner is a pass of its job ending (`releaseFreeSlots`). What makes it due at the latest is
+ * this hour, so a run is never left for good: code that does not know the queue (a rolled-back app), a job
+ * a promote removed or took its container from, and a host with no launcher all meet it as any run that
+ * comes due, and a placed job's queue is looked at once an hour per waiter however its slots were lost.
+ */
+export const JOB_RUN_PARK_MS = 3_600_000;
+
+/** What a run asking for a slot is told. `ahead` counts the runs of its job that asked first and still wait their turn. */
+export interface PassSlot {
+  readonly admitted: boolean;
+  readonly live: number;
+  readonly ahead: number;
+}
+
+/** The reads and writes `takePassSlot` and `releaseFreeSlots` need, over either adapter's SQL. `run` answers the rows it wrote. */
+export interface PassSlotSql {
+  first<T>(sql: string, ...params: unknown[]): T | undefined;
+  run(sql: string, ...params: unknown[]): number;
+}
+
+/**
+ * #3823: the runs of a job asked before this one that have no pass yet and will take a slot ahead of it:
+ * due and unclaimed, or waiting in the queue (`queued_at`). A run that has ended, one a claim holds, and
+ * one in a retry's backoff are none of these. Every run of one job is placed, declared and switched on or off
+ * alike, so no run is ahead that a later one could start without. Params: module_id, job, id, now.
+ */
+export const JOB_RUN_AHEAD_SQL = `SELECT COUNT(*) AS n FROM _substrat_job_runs
+   WHERE status = 'running' AND lease_owner IS NULL AND module_id = ? AND job = ? AND id < ?
+     AND (queued_at IS NOT NULL OR next_attempt_at IS NULL OR next_attempt_at <= ?)`;
+
+/**
+ * #3823: a run's pass asks for a slot of its job: admitted when the passes running and the runs asked
+ * before it, still to start, are fewer than `max`. Asked order is the run's id, which both adapters mint in
+ * order. A refused run takes its place in the queue (`queued_at`, once), and an admitted one leaves it.
+ */
+export function takePassSlot(db: PassSlotSql, now: string, moduleId: string, job: string, runId: string, max: number): PassSlot {
+  const live = db.first<{ n: number }>(JOB_RUN_LIVE_PASSES_SQL, now, moduleId, job, runId)?.n ?? 0;
+  const ahead = live >= max ? 0 : (db.first<{ n: number }>(JOB_RUN_AHEAD_SQL, moduleId, job, runId, now)?.n ?? 0);
+  const admitted = live < max && live + ahead < max;
+  if (admitted) db.run('UPDATE _substrat_job_runs SET queued_at = NULL WHERE id = ? AND queued_at IS NOT NULL', runId);
+  else db.run('UPDATE _substrat_job_runs SET queued_at = ? WHERE id = ? AND queued_at IS NULL', now, runId);
+  return { admitted, live, ahead };
+}
+
+/** #3823: the runs of a job due now with no pass yet, asked before `id`. Params: module_id, job, now, id. */
+export const JOB_RUN_DUE_BEFORE_SQL = `SELECT COUNT(*) AS n FROM _substrat_job_runs
+   WHERE status = 'running' AND lease_owner IS NULL AND module_id = ? AND job = ?
+     AND (next_attempt_at IS NULL OR next_attempt_at <= ?) AND id < ?`;
+
+/**
+ * #3823: the waiting run of a job, not yet due, asked next after `id`. Params: module_id, job, now, id.
+ */
+export const JOB_RUN_NEXT_PARKED_SQL = `SELECT id FROM _substrat_job_runs
+   WHERE status = 'running' AND queued_at IS NOT NULL AND lease_owner IS NULL AND module_id = ? AND job = ?
+     AND next_attempt_at > ? AND id > ?
+   ORDER BY id LIMIT 1`;
+
+/**
+ * #3823: make due, oldest first, the waiting runs the job's free slots fit: a run is released while the
+ * passes running and the runs asked before it that are due and still to start leave it a slot. Each
+ * released run counts for the next, so two ends that meet cannot start more than the cap, and a cap a
+ * promote lowered lets the passes running finish (no run is released until fewer than the new cap run).
+ * Younger runs due before it take no slot ahead of it: a run's pass is admitted only behind every older
+ * one (`takePassSlot`). Returns how many it made due.
+ *
+ * Due as of when the run was started, not now: the drive takes due runs in the order they became due
+ * (`JOB_RUN_DUE_AT`), so a released run comes before every run asked after it.
+ */
+export function releaseFreeSlots(db: PassSlotSql, now: string, moduleId: string, job: string, max: number): number {
+  const live = db.first<{ n: number }>(JOB_RUN_LIVE_PASSES_SQL, now, moduleId, job, '')?.n ?? 0;
+  let released = 0;
+  let after = '';
+  for (let i = 0; i < max; i += 1) {
+    const next = db.first<{ id: string }>(JOB_RUN_NEXT_PARKED_SQL, moduleId, job, now, after);
+    if (!next) break;
+    const older = db.first<{ n: number }>(JOB_RUN_DUE_BEFORE_SQL, moduleId, job, now, next.id)?.n ?? 0;
+    if (live + older >= max) break;
+    released += db.run('UPDATE _substrat_job_runs SET next_attempt_at = started_at WHERE id = ?', next.id);
+    after = next.id;
+  }
+  return released;
+}
 
 /**
  * Record one step attempt — only while its run is still `running` (#1632) and the pass
@@ -910,6 +999,8 @@ export interface JobPassResult {
  * the owner token is the lease, and whoever holds it may write the run's outcome.
  */
 export interface DetachedPassTicket {
+  /** #3823: the job's cap, when its passes take slots: the pass's end frees its slot in the write that ends it. */
+  readonly slots?: number;
   readonly runId: string;
   readonly moduleId: ModuleId;
   readonly job: string;
@@ -1039,6 +1130,13 @@ export interface JobRegistration {
    * (`containerPassRegistration`); a handler cannot defer itself.
    */
   readonly admit?: () => Promise<string | null>;
+  /**
+   * #3823: the job's cap, when its passes take slots. A pass refused by `admit` is then parked, not
+   * due again after a minute, and a write that ends a pass frees its slot (`JobRunPatch.releaseSlots`).
+   */
+  readonly slots?: number;
+  /** #3823: whether the store behind `slots` frees what it parks. Absent: it does. False parks nothing: the run waits its minute. */
+  readonly parks?: () => boolean;
 }
 
 /** What `runDueJobs` did in one call. */
@@ -1112,6 +1210,8 @@ export interface JobRunRow {
   readonly lease_began_at?: string | null;
   /** #2042 r3: consecutive claims that did not begin. Optional for the same reason. */
   readonly admission_misses?: number | null;
+  /** #3823: when the run first waited for a slot of its job; NULL = not waiting. Optional for the same reason. */
+  readonly queued_at?: string | null;
   /** D-85: the declared job's definition version. Optional for the same reason. */
   readonly definition_version?: number | null;
   /** Process v0: who started a process run. Optional for the same reason. */
@@ -1162,6 +1262,17 @@ export interface JobRunPatch {
   readonly updatedAt: string;
   readonly nextAttemptAt: string | null;
   readonly endedAt: string | null;
+  /**
+   * #3823: the job's cap, on a write that frees a container pass's slot. The adapter then runs
+   * `releaseFreeSlots` for the run's job in the same transaction as the write.
+   */
+  readonly releaseSlots?: number;
+  /**
+   * #3823: the pass this ends FAILED, so a run that waited for a slot is no longer waiting: the write
+   * clears its `queued_at`, and the run in backoff neither counts as ahead of the queue nor is made due
+   * before its backoff is out. A deferral leaves it set, since the run still waits.
+   */
+  readonly leavesQueue?: boolean;
 }
 
 /**
@@ -1284,6 +1395,18 @@ export interface JobRunStore {
    * store's clock (`JOB_RUN_LIVE_PASSES_SQL`). Absent: nothing is counted, and no pass waits for a slot.
    */
   livePasses?(moduleId: string, job: string, exceptRunId: string): Promise<number>;
+  /**
+   * #3823: take a slot of the job for run `runId` (`takePassSlot`), by the store's clock. Absent:
+   * `livePasses` alone, and no order. Null: the object behind the store does not know the question (an older
+   * one), so the caller asks `livePasses` and parks nothing.
+   */
+  passSlot?(moduleId: string, job: string, runId: string, max: number): Promise<PassSlot | null>;
+  /**
+   * #3823: make the waiting runs of the job that fit its free slots due now (`releaseFreeSlots`), and let
+   * the host's drive know. The scope's one look before a drive: it is what finds a slot whose end nothing
+   * reported (a container that died, its lease run out). Answers how many. Absent: none wait.
+   */
+  releaseSlots?(moduleId: string, job: string, max: number): Promise<number>;
   /** D-85: a page of the scope's pass records (`JOB_PASS_LIST_SQL`). Absent: none. */
   listPasses?(page: JobPassPage): Promise<JobPassRow[]>;
   /**
@@ -1327,6 +1450,8 @@ class PassDeferred extends Error {
   constructor(
     readonly pass: object,
     readonly cause: unknown,
+    /** #3823: the wait is for a slot of the job, so the run is parked until one is free. */
+    readonly forSlot = false,
   ) {
     super(message(cause));
   }
@@ -1643,6 +1768,8 @@ function settle(
   owner: string,
   at: string,
   outcome: Pick<JobRunPatch, 'status' | 'attempts' | 'lastError' | 'nextAttemptAt'>,
+  slots?: number,
+  leavesQueue = false,
 ): Promise<boolean> {
   return store.patch(
     run.id,
@@ -1652,6 +1779,8 @@ function settle(
       counters: run.counters,
       updatedAt: at,
       endedAt: outcome.status === 'running' ? null : at,
+      ...(slots !== undefined ? { releaseSlots: slots } : {}),
+      ...(leavesQueue ? { leavesQueue: true } : {}),
     },
     owner,
   );
@@ -1725,6 +1854,13 @@ export async function runJobPass(options: {
   /** #3823: the registration's `admit`, asked just before the handler. */
   admit?: () => Promise<string | null>;
   /**
+   * #3823: the job's cap, when its passes take slots (`JobRegistration.slots`). A pass that waits for
+   * one is parked (`JOB_RUN_PARK_MS`) and every write that ends a pass frees its slot in its own transaction.
+   */
+  slots?: number;
+  /** #3823: `JobRegistration.parks`. */
+  parks?: () => boolean;
+  /**
    * Process v0 (`process.ts`): why the process may not take its next step, or null. Asked before
    * the handler runs and before every step that has not already committed; an answer fails the run
    * at once, with no retry, which ends its hold. Absent for a run that is not a process.
@@ -1737,7 +1873,7 @@ export async function runJobPass(options: {
    */
   process?: ProcessPassHooks;
 }): Promise<JobPassOutcome> {
-  const { store, run, owner, handler, now, openScope } = options;
+  const { store, run, owner, handler, now, openScope, slots } = options;
   const leaseMs = options.leaseMs ?? JOB_LEASE_MS;
   // This pass's token, and nothing else's: the door's refusals are tied to it.
   const passToken = {};
@@ -1875,7 +2011,7 @@ export async function runJobPass(options: {
           (done.row?.result != null ? undone : left).push(`'${c.step}'`);
         }
         const steps = `not undone: ${left.join(', ')}${undone.length > 0 ? `; already undone: ${undone.join(', ')}` : ''}`;
-        return await failOutcome(store, run, owner, `${reason}; ${PROCESS_NOT_COMPENSATED_NOTE} (${steps})`, PROCESS_REFUSAL_POLICY, undefined, now);
+        return await failOutcome(store, run, owner, `${reason}; ${PROCESS_NOT_COMPENSATED_NOTE} (${steps})`, PROCESS_REFUSAL_POLICY, undefined, now, slots);
       }
       // Marked before anything is undone: every later pass then only finishes this, and fails with
       // `reason`, even when what stopped the process has cleared in between.
@@ -1909,7 +2045,7 @@ export async function runJobPass(options: {
       }
       if (notApplied.length > 0) {
         const note = `${reason}; ${PROCESS_NEEDS_ACTION_NOTE}: ${PROCESS_UNDO_NOT_APPLIED_NOTE} (${notApplied.join('; ')})`;
-        return await failOutcome(store, run, owner, note, PROCESS_REFUSAL_POLICY, undefined, now);
+        return await failOutcome(store, run, owner, note, PROCESS_REFUSAL_POLICY, undefined, now, slots);
       }
       return null;
     } catch (err) {
@@ -2025,6 +2161,7 @@ export async function runJobPass(options: {
           counters: { ...counters },
           committed: { cursor: run.cursor, counters: run.counters, attempts: run.attempts, lastError: run.last_error },
           definitionVersion: run.definition_version ?? null,
+          ...(slots !== undefined ? { slots } : {}),
         };
         return detached;
       },
@@ -2152,7 +2289,7 @@ export async function runJobPass(options: {
     }
     // #3823: no slot for this pass now. The kernel's own wait, tied to this pass, so it defers.
     const wait = !halt.by && options.admit ? await options.admit() : null;
-    if (wait !== null) throw new PassDeferred(passToken, new Error(wait));
+    if (wait !== null) throw new PassDeferred(passToken, new Error(wait), true);
     const result = (await handler(pass)) ?? {};
     if (halt.by) throw halt.by;
     if (proc && result.done !== true) throw stop(new ProcessStepRefused(PROCESS_UNFINISHED_NOTE));
@@ -2168,14 +2305,14 @@ export async function runJobPass(options: {
       }
       return { status: 'detached' };
     }
-    return await commitOutcome(store, run.id, run.cursor, owner, result, counters, now);
+    return await commitOutcome(store, run.id, run.cursor, owner, result, counters, now, slots);
   } catch (err) {
     // #2034: this pass lost the run at a step boundary. Nothing to write: any write would be refused.
     if (err instanceof LeaseLost && err.pass === passToken) return { status: 'superseded' };
     // Process: a park, or a refusal — whatever the handler threw or returned after it was said.
     const stoppedBy = halt.by;
     if (stoppedBy instanceof ProcessWaiting) return park(stoppedBy);
-    if (stoppedBy) return (await compensate(stoppedBy.message)) ?? failOutcome(store, run, owner, stoppedBy.message, PROCESS_REFUSAL_POLICY, undefined, now);
+    if (stoppedBy) return (await compensate(stoppedBy.message)) ?? failOutcome(store, run, owner, stoppedBy.message, PROCESS_REFUSAL_POLICY, undefined, now, slots);
     // #1834: the host's system door said wait, so the call did not run. The run keeps what the last
     // commit wrote (its attempts and its last error included); only when it is next due moves.
     if (deferral(err)) {
@@ -2184,12 +2321,14 @@ export async function runJobPass(options: {
         status: 'running',
         attempts: run.attempts,
         lastError: run.last_error,
-        nextAttemptAt: plusMs(at, JOB_DEFER_MS),
-      });
+        // A pass waiting for a slot is parked an hour (`JOB_RUN_PARK_MS`), not walked each minute; any other "not now" waits its minute.
+        nextAttemptAt:
+          slots !== undefined && err instanceof PassDeferred && err.forSlot && (options.parks?.() ?? true) ? plusMs(at, JOB_RUN_PARK_MS) : plusMs(at, JOB_DEFER_MS),
+      }, slots);
       return patched ? { status: 'deferred', error: message(err) } : { status: 'superseded' };
     }
     // Process v0: a refused step is not a transient failure, and is not retried.
-    if (err instanceof ProcessStepRefused) return failOutcome(store, run, owner, err.message, PROCESS_REFUSAL_POLICY, undefined, now);
+    if (err instanceof ProcessStepRefused) return failOutcome(store, run, owner, err.message, PROCESS_REFUSAL_POLICY, undefined, now, slots);
     const stepFailure = err instanceof JobStepFailure ? err : null;
     const policy = stepFailure?.policy ?? jobPolicy;
     // Process: a failure that ends the run undoes what came before it first.
@@ -2197,7 +2336,7 @@ export async function runJobPass(options: {
       const undoing = await compensate(message(err));
       if (undoing) return undoing;
     }
-    return failOutcome(store, run, owner, message(err), policy, stepFailure?.stepAttempts, now);
+    return failOutcome(store, run, owner, message(err), policy, stepFailure?.stepAttempts, now, slots);
   }
 }
 
@@ -2219,6 +2358,7 @@ async function commitOutcome(
   result: JobPassResult,
   counters: Record<string, number>,
   now: () => string,
+  slots?: number,
 ): Promise<JobPassOutcome> {
   const keepsCursor = !('cursor' in result);
   // NOT `result.cursor ?? null`. An explicitly supplied `cursor: undefined` is a supplied cursor —
@@ -2239,6 +2379,7 @@ async function commitOutcome(
       // Cleared, never left at the lease's expiry: the lease ends with the pass (#2034).
       nextAttemptAt: null,
       endedAt: done ? at : null,
+      ...(slots !== undefined ? { releaseSlots: slots } : {}),
     },
     owner,
   );
@@ -2262,6 +2403,7 @@ async function failOutcome(
   policy: Required<ExecutorRetryPolicy>,
   stepAttempts: number | undefined,
   now: () => string,
+  slots?: number,
 ): Promise<JobPassOutcome> {
   const attempts = run.attempts + 1;
   const against = stepAttempts ?? attempts;
@@ -2273,7 +2415,7 @@ async function failOutcome(
     lastError: error,
     // The backoff, never the lease's expiry the claim wrote: the lease ends with the pass (#2034).
     nextAttemptAt: exhausted ? null : backoffAt(against, policy, new Date(at)),
-  });
+  }, slots, true);
   if (!patched) return { status: 'superseded' };
   return { status: exhausted ? 'failed' : 'retrying', error };
 }
@@ -2359,7 +2501,7 @@ export async function detachedPassCommit(
   counters: Readonly<Record<string, unknown>>,
   now: () => string,
 ): Promise<JobPassOutcome> {
-  return commitOutcome(store, ticket.runId, ticket.committed.cursor, ticket.owner, result, countersOfPass(counters), now);
+  return commitOutcome(store, ticket.runId, ticket.committed.cursor, ticket.owner, result, countersOfPass(counters), now, ticket.slots);
 }
 
 /**
@@ -2376,7 +2518,7 @@ export async function detachedPassFail(
 ): Promise<JobPassOutcome> {
   const policy = step ? { ...ticket.retry, maxAttempts: stepMaxAttempts(ticket, step.maxAttempts) } : ticket.retry;
   const run = { id: ticket.runId, cursor: ticket.committed.cursor, counters: ticket.committed.counters, attempts: ticket.committed.attempts };
-  return failOutcome(store, run, ticket.owner, String(error).slice(0, JOB_DETACHED_ERROR_MAX), policy, step?.attempts, now);
+  return failOutcome(store, run, ticket.owner, String(error).slice(0, JOB_DETACHED_ERROR_MAX), policy, step?.attempts, now, ticket.slots);
 }
 
 /** The longest error a detached pass may leave on its record, so a pass cannot fill the row. */
@@ -2545,7 +2687,7 @@ export async function runDueJobRuns(options: {
         attempts: won.run.attempts,
         lastError: JOB_LEASE_EXPIRED_NOTE,
         nextAttemptAt: null,
-      });
+      }, registered.slots);
       count(id, settled ? { status: 'failed', error: JOB_LEASE_EXPIRED_NOTE } : { status: 'superseded' });
       return null;
     }
@@ -2628,6 +2770,8 @@ export async function runDueJobRuns(options: {
         ...(openAttachments ? { openAttachments: (pass: object) => openAttachments(run, pass) } : {}),
         deferral: options.deferral,
         ...(registered.admit ? { admit: registered.admit } : {}),
+        ...(registered.slots !== undefined ? { slots: registered.slots } : {}),
+        ...(registered.parks ? { parks: registered.parks } : {}),
       });
       count(run.id, outcome);
       if (outcome.status !== 'advanced') break;

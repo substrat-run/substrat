@@ -125,9 +125,17 @@ describe('directory backfill (K-68 step 3c)', () => {
     expect(await directory.directoryMirrorStatus()).toMatchObject({ queued: 0, claimsDue: 0 });
 
     // A restore replaces the directory: the next pass starts a new run and fills every owner again.
+    const epochsBefore = await rowsOf(directory, `SELECT scope_id, COALESCE(erasure_epoch, 0) AS e FROM scopes WHERE tenant_id = ? ORDER BY scope_id`, world.t);
     await directory.importDump(await directory.exportDump());
     await directory.settleDirectoryBackfill();
     expect(await directory.directoryBackfillStatus()).toMatchObject({ run: 2, phase: 'done', registryFilled: true, filled: 3 });
+    // #37: the restore raised every scope's erasure epoch, outside the triggers; this refill is what carries
+    // the raised epochs to the tenant's object, so its copy of the fence never trails the directory's.
+    expect(epochsBefore.length).toBeGreaterThan(0);
+    const epochs = await rowsOf(tenantObject(world.t), `SELECT scope_id, COALESCE(erasure_epoch, 0) AS e FROM scopes ORDER BY scope_id`);
+    expect(epochs).toEqual(epochsBefore.map((r) => ({ ...r, e: Number(r.e) + 1 })));
+    const { fromDirectory, fromObject } = await bothSides(directory, world.t, 'scopes');
+    expect(fromObject).toEqual(fromDirectory);
   });
 
   it('a row that changes mid-fill is carried by the dual-write, and the fill never brings back an older copy', async () => {

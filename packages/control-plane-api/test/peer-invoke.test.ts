@@ -389,7 +389,7 @@ describe('peerInvokeHandler (#1706)', () => {
         intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }),
       );
       expect(outcome).toMatchObject({ status: 'failed', failure: { code: 'permission_denied' } });
-      expect(String(outcome.error)).toMatch(/substrat\.calls/);
+      expect(String(outcome.error)).toMatch(/substrat\.dependencies/);
       expect(calls).toHaveLength(0);
     });
 

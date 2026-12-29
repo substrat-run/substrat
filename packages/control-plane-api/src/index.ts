@@ -66,6 +66,7 @@ export {
   CONNECT_STATE_KEY_MIN_LENGTH,
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
+export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
 export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
@@ -253,15 +254,21 @@ export {
   INTENT_DRAIN_NET_SETTING,
   intentDrainNetCompare,
   intentDrainNetOf,
+  intentDrainNetOn,
   intentDrainNetSelects,
   noteScopeDue,
   SCOPE_DUE_NOTED_KEY,
   SCOPE_DUE_NOTE_TIMEOUT_MS,
+  SCOPE_DUE_UNSETTLEABLE_AT,
+  scopeDueLate,
   scopeDueOf,
   scopeScriptKey,
   unreachedRowFate,
+  walkedWakeOf,
   type IntentDrainNet,
   type IntentDrainNetComparison,
+  type IntentDrainNetMissed,
+  type IntentDrainNetMissedWhy,
   type ScopeDue,
   type ScopeDueIndex,
   type ScopeDueRef,
@@ -412,7 +419,7 @@ export {
   type DeclaredScopeStore,
   declaredStoresOf,
 } from './platform-scope-stores.js';
-export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
+export { dependentsOf, erasePersonAtScope, OWN_DATA_AFTER_DOOR, ownDataOfReceipt } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
 export {
   contractBindingTargets,
@@ -542,8 +549,7 @@ export {
   type BrokerDeliveryLakeReadiness,
 } from './broker-delivery-lake.js';
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
-export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
-export { READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
+export { READ_SIGNALS_OFF, READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
 export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
@@ -551,6 +557,8 @@ export type { AppSelection } from './app-selection.js';
 export {
   LAKE_CUTOFF_SKEW_MS,
   LAKE_PASS_NET_NAMED,
+  LAKE_PASS_NET_COMPARE_DAYS,
+  LAKE_PASS_NET_COMPARED_SINCE_SETTING,
   LAKE_PASS_NET_SETTING,
   LakePassNetTally,
   lakePassNetOf,
@@ -558,6 +566,7 @@ export {
   lakePassWouldSkip,
   lakePruneDifference,
   type LakePassNet,
+  type LakeBehindVisit,
   type LakePassNetVisit,
   type LakePruneDifference,
 } from './lake-pass-net.js';
@@ -620,6 +629,12 @@ export {
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
+  platformLakePruneAskDecision,
+  platformKernelScopeDecision,
+  kernelScopeRunning,
+  kernelFreeMoveRefusal,
+  versionsNotKnownKernelFree,
+  platformLakePruneHandOffDecision,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,
@@ -864,6 +879,7 @@ export {
   prunableDirectoryDatasets,
   readAdminLogHistory,
   readWholeAdminLog,
+  type DirectoryHistoryNotRead,
   type DirectoryLakeReads,
   type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
@@ -894,8 +910,22 @@ export { createPseudonymizer, kindOf, kindUnder } from './pseudonymize.js';
 export type { PiiKind, Pseudonymizer } from './pseudonymize.js';
 
 // D-90: the read of which deployed apps make a synchronous call that is not a query.
-export { peerCallReport, peerCallVerdict, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
+export {
+  addPeerCallCounts,
+  peerCallFailureOf,
+  peerCallParts,
+  peerCallReport,
+  peerCallVerdict,
+  readPeerCallsInParts,
+  PEER_CALL_PART_HOURS,
+  PEER_CALL_PARTS_PER_REQUEST,
+  PEER_CALL_READ_BUDGET_MS,
+  PEER_CALL_READ_HOURS_MAX,
+} from './peer-call-read.js';
+export type { PeerCallFailureCause, PeerCallPart, PeerCallPartFailure, PeerCallPartsRead } from './peer-call-read.js';
 export type { PeerCallCountRow, PeerCallCounts, PeerCallQueuedRow, PeerCallReport, PeerCallUnnamedRow, PeerCallVerdict } from './peer-call-read.js';
+export { LOG_COUNT_NAMES, readLogCountsInParts } from './log-counts-read.js';
+export type { LogCount, LogCountName, LogCountRead, LogCountRow, LogCountsPart, LogCountsRead, LogCountUnread } from './log-counts-read.js';
 export { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 export type { ObservabilityWindow, ObservabilityWindowInput } from './observability-window.js';
 
@@ -945,10 +975,14 @@ export {
   platformS3UploadCalls,
   type PlatformS3Options,
   type PlatformS3Target,
+  type PlatformS3Step,
   type PlatformS3Use,
 } from './source-upload-s3.js';
+export { SOURCE_UPLOAD_LAST_FAILURE_KEY, readSourceUploadFailure, recordSourceUploadFailure, sourceUploadLastFailure, type SourceUploadLastFailure } from './source-upload-failure.js';
 export { sendToTypedHost, type TypedHostAnswer, type TypedHostFetch, type TypedHostSender } from './typed-host-fetch.js';
 export {
+  connectionTakesUploads,
+  listSourceBindingFolders,
   readSourceBindingMode,
   setSourceBindingMode,
   type SourceBindingModeOptions,

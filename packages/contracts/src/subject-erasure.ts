@@ -172,6 +172,19 @@ export const erasureRemainder = z.object({
     columns: z.array(sqlName).max(KEPT_TEXT_NAMED),
     more: z.number().int().nonnegative(),
   })),
+  /**
+   * Events the scope still holds that record a file added to or removed from one of the subject's
+   * records, or a link to such a file, plus those naming the subject as the file's uploader or as the
+   * link's minter or revoker, less any recorded as the subject's own data (`pii_class` not `none`, keyed
+   * to the subject), which the erasure empties. It leaves the rest as written, older events included: one about a file carries its name, size,
+   * content hash and uploader and the record it is on; one about a link carries the record and the minter
+   * or revoker, and an upload link the file name it was minted for, if one was given. Counted over the events the scope holds, so events it no longer
+   * keeps, and copies of them outside it, are not in the count, nor an event that does not name the subject
+   * about a record an earlier erasure deleted (nothing left ties that record to them) or on a `custom` or
+   * `unreached` entity (`notCounted`), which has no subject match to read. `null`: not counted, because a reached
+   * entity has no single-column key or the read failed. Absent: the app was deployed before this count.
+   */
+  attachmentEvents: z.number().int().nonnegative().nullable().optional(),
 });
 export type ErasureRemainder = z.infer<typeof erasureRemainder>;
 
@@ -203,6 +216,10 @@ export function mergeErasureRemainders(answers: readonly { readonly remaining?: 
     for (const line of one.keptText) if (!kept.has(key(line))) kept.set(key(line), line);
   }
   const outside = parsed.map((p) => p.uploaded.outsideReached);
+  const events = parsed.map((p) => p.attachmentEvents);
+  const attachmentEvents = events.some((e) => e === undefined) ? undefined
+    : events.some((e) => e === null) ? null
+    : Math.max(...(events as number[]));
   return {
     attachmentsOnReached: [...onReached.values()],
     notCounted: [...uncounted.values()],
@@ -211,10 +228,49 @@ export function mergeErasureRemainders(answers: readonly { readonly remaining?: 
       outsideReached: outside.some((o) => o === null) ? null : Math.max(...(outside as number[])),
     },
     keptText: [...kept.values()],
+    ...(attachmentEvents === undefined ? {} : { attachmentEvents }),
   };
 }
 
 const files = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`;
+
+/** What each kind of file event an erasure keeps holds, said in each sentence about them. */
+const FILE_EVENT_KINDS =
+  "An event recorded as the person's own data is emptied by the erasure and not counted here. " +
+  "Older events, and those recorded as someone else's, are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
+  "and the record it is on; one recording a link holds the record and the link's minter or revoker, and for an upload link the " +
+  'file name it was minted for, if one was given.';
+
+function fileEventNote(events: number | null | undefined): string | undefined {
+  if (events === 0) return undefined;
+  if (events === undefined) {
+    return 'Events recording a file added or removed, or a link to one, were not counted: the app was deployed before the erasure counted them. ' +
+      `${FILE_EVENT_KINDS} Push the app again and erase again to count them.`;
+  }
+  if (events === null) {
+    return 'Events recording a file added or removed, or a link to one, were not counted: a record type above has no single-column key, or a read the count needs failed. ' +
+      FILE_EVENT_KINDS;
+  }
+  return `${events} ${events === 1 ? 'event' : 'events'} recording a file added to or removed from the person's records, uploaded by them, or a link to one ` +
+    `${events === 1 ? 'is' : 'are'} kept. ${FILE_EVENT_KINDS} Not counted: events the scope no longer holds, copies of them outside it, ` +
+    'and events that do not name the person about a record an earlier erasure deleted or on a record type named below as not counted.';
+}
+
+/**
+ * The sentences every receipt carries about what the platform itself keeps, whatever the app's version:
+ * its own records in the scope, which the remainder does not count, and the directory's, which the
+ * receipt does not cover.
+ */
+export const PLATFORM_RECORDS_KEPT_NOTE =
+  "The platform's own records in the scope are not counted here: they keep the person's id where it records who acted, " +
+  'minted or was granted access, and some can keep an address or text about the person that the erasure does not search, ' +
+  'such as a message to be sent, an error message or a label.';
+export const DIRECTORY_RECORDS_NOTE = "The platform's directory keeps records of its own, which this receipt does not cover.";
+/**
+ * Every receipt, whatever the app's version or the environment's switches: a lake copy shipped in the
+ * clear is beyond the erasure (kernel-design §13.1, limit 6). It says nothing of what an environment does.
+ */
+export const LAKE_CLEAR_COPY_NOTE = 'A copy of an event shipped to the lake in the clear is not reached by the erasure: it keeps its payload there.';
 
 /** A remainder in words, one sentence a line: what a receipt's `remainingNotes` carries. */
 export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): string[] {
@@ -222,6 +278,10 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
     return [
       'Files and kept text were not counted: the app answered without a count, because it was deployed before the erasure counted ' +
         'them or because a read the count needs failed. If the app is older, push it again and erase again to count them.',
+      `Events recording a file added or removed, or a link to one, were not counted either. ${FILE_EVENT_KINDS}`,
+      PLATFORM_RECORDS_KEPT_NOTE,
+      DIRECTORY_RECORDS_NOTE,
+      LAKE_CLEAR_COPY_NOTE,
     ];
   }
   const notes: string[] = [];
@@ -245,11 +305,14 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
   }
   if (remaining.keptText.length > 0) notes.push(KEPT_TEXT_RULE);
   if (notes.length === 0) notes.push('No file and no free-text column was found on the records the erasure blanked or deleted.');
+  const events = fileEventNote(remaining.attachmentEvents);
+  if (events) notes.push(events);
   for (const line of remaining.notCounted) {
     notes.push(line.mode === 'custom'
-      ? `Files and text on ${line.entityType} records were not counted: the app erases that record type in its own way.`
-      : `Files and text on ${line.entityType} records were not counted: no erasure reaches that record type.`);
+      ? `Files, file events that do not name the person, and text on ${line.entityType} records were not counted: the app erases that record type in its own way.`
+      : `Files, file events that do not name the person, and text on ${line.entityType} records were not counted: no erasure reaches that record type.`);
   }
+  notes.push(PLATFORM_RECORDS_KEPT_NOTE, DIRECTORY_RECORDS_NOTE, LAKE_CLEAR_COPY_NOTE);
   return notes;
 }
 
@@ -257,4 +320,56 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
 export function erasureRemainderFields(answers: readonly { readonly remaining?: unknown }[]): { remaining?: ErasureRemainder; remainingNotes: string[] } {
   const remaining = mergeErasureRemainders(answers);
   return { ...(remaining ? { remaining } : {}), remainingNotes: erasureRemainderNotes(remaining) };
+}
+
+/**
+ * The status's words on the receipt's counts: they are the try that landed. A try that failed partway records only its
+ * reason, so what it erased before it failed is in no count, and a retried erasure's receipt can say less than was erased.
+ */
+export const SHRED_RECEIPT_LAST_TRY_NOTE =
+  "The receipt's counts are those of the try that landed here: if an earlier try failed partway, what that try erased is in no count.";
+
+/**
+ * What an erasure's status says beside `done` and `done-here`, always: what done covers, that some records
+ * are kept and an address or text can be among them, and, when the receipt could not count the file events
+ * the erasure keeps, why. True of a receipt of any age: one minted before `remainingNotes` existed is not
+ * pointed at them.
+ *
+ * `open` is the opening of a `done-here` status (`shredStillOwedNoteOf`): this scope is done and what is still owed or not
+ * known. Given, it comes first and "Done means" reads "Done here means", so the note is never taken for finished.
+ *
+ * `of: 'dependent'` is the same words on a dependent app's line of another scope's status: the receipt its reader
+ * holds is the master's, whose `remainingNotes` are about the master's scope, so the line points at the app's own
+ * erasure status, the same read at the app's scope, whose receipt carries the app's own.
+ */
+export function shredStatusNoteOf(
+  receipt: { readonly remaining?: ErasureRemainder; readonly remainingNotes?: readonly string[] },
+  of: 'scope' | 'dependent' = 'scope',
+  open?: string,
+  /** Say that the receipt's counts are its landing try's only (the status of a scope: a try that failed partway kept none). */
+  lastTry = false,
+): string {
+  const notes = [
+    (open === undefined ? 'Done means' : `${open} Done here means`) + ' that what the app declares for erasure and the platform\'s classified events are erased in this scope. ' +
+      'Some records are kept, and an address or text about the person can be among them' +
+      (receipt.remainingNotes && receipt.remainingNotes.length > 0
+        ? of === 'dependent'
+          ? ": see remainingNotes on this app's own erasure status, the same status read at its scope (the line's scopeId)."
+          : ": see the receipt's remainingNotes."
+        : '.'),
+  ];
+  if (lastTry) notes.push(SHRED_RECEIPT_LAST_TRY_NOTE);
+  const events = receipt.remaining?.attachmentEvents;
+  if (receipt.remaining === undefined) {
+    // No remainder at all: an app version that counts nothing, or a read the count needs that failed. The
+    // receipt does not say which, so neither does this.
+    notes.push(
+      "The file events the erasure keeps were not counted: the app's version at that erasure could not count them, " +
+        'or a read the count needs failed. If the app has been pushed again since, or the read failed, erase again to count them.',
+    );
+  } else if (events === null) notes.push('The file events the erasure keeps were not counted: the count could not be made.');
+  else if (events === undefined) {
+    notes.push("The file events the erasure keeps were not counted: this app's version cannot count them (push it again and erase again to count them).");
+  }
+  return notes.join(' ');
 }

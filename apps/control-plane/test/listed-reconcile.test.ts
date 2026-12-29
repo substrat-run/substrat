@@ -355,6 +355,8 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       store.set(s, 'on');
       return { rewindingTo: bookmark };
     },
+    // The route reads the bookmark's time where the scope's data lives (#37); this one recorded none.
+    migrationBookmarks: async () => [],
   } as unknown as VerticalClient;
 
   const hostOf = () =>
@@ -622,7 +624,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
         headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' },
         body: JSON.stringify({ bookmark: 'before-the-incident' }),
       });
-      expect(res.status).toBe(200);
+      expect(res.status, await res.clone().text()).toBe(200);
       return s;
     };
     const sweepOnly = (s: ScopeId) =>

@@ -9,6 +9,7 @@ import { ulid } from '@substrat-run/kernel';
 import { pollRegion } from '../src/region-health.js';
 import { regionalConfig } from '../src/region-configure.js';
 import { publishRegionDirectories } from '../src/region-directory.js';
+import { regionNodeDifference, regionRunsOf } from '../src/region-support.js';
 
 declare const __REGION_DDL__: string;
 
@@ -53,7 +54,7 @@ it('refreshes both regions on the three-minute cron with one access summary and 
   const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 204 }));
   try {
     await worker.scheduled({ cron: '*/3 * * * *' } as ScheduledController, { ...env, ...secrets } as never);
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(4); // a health probe and a directory for each region
     expect(await host.admin.accessLog(actor, { method: 'listHostnames' })).toHaveLength(0);
     expect(await host.admin.accessLog(actor, { method: 'summarizedReads' })).toHaveLength(1);
   } finally {
@@ -128,7 +129,7 @@ it('holds back a release that uses what regions do not support yet, scope by sco
   const sent: string[] = [];
   let status = 204;
   const publish = () => publishRegionDirectories(db, admin, actor, secrets, async (url, init) => {
-    if (!String(url).includes('west')) return new Response(null, { status: 204 });
+    if (!String(url).includes('west') || !String(url).includes('region-directory')) return new Response(null, { status: 204 });
     if (status === 204) sent.push(String(init?.body));
     return new Response(null, { status });
   });
@@ -288,6 +289,105 @@ it('a scope a check skips for one pass, or whose names are not active, keeps its
   await db.prepare('DELETE FROM fleet_region_releases').run();
 });
 
+it('judges a release by what the region says its build runs: a region that says nothing, or said it long ago, runs nothing, and what is served is never taken away', async () => {
+  const { db, actor, west, scope, secrets, westKey } = fixture;
+  await db.prepare('DELETE FROM fleet_region_releases').run();
+  await db.prepare('DELETE FROM fleet_region_status').run();
+  await db.prepare("INSERT OR IGNORE INTO fleet_region_nodes (region_id, node_id) VALUES ('west', 'a'), ('west', 'b')").run();
+  let route = 'r1';
+  const manifests: Record<string, string> = { r1: '{"declaredEvents":[]}', r2: JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }), r3: JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }) };
+  const admin = {
+    manifestOf: async (_v: string, id: string) => manifests[id] ?? null,
+    listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId === west ? [{ hostname: 'west', scopeId: scope }] : [],
+    listScopes: async () => [{ id: scope }],
+    readRegionRoute: async () => ({ release: route, target: { tenantId: west, scopeId: scope, verticalSlug: 'todo', surface: 'app', region: null, primary: true, hostnames: ['west'], deploymentRef: 'serving' } }),
+  } as unknown as Parameters<typeof publishRegionDirectories>[1];
+  // What the region says when probed: a build claim, none (an old region), or nothing at all (unreachable).
+  let says: { runs: string[] } | 'old' | 'down' = 'old';
+  let served: Record<string, string> = {};
+  const send = async (url: RequestInfo | URL, init?: RequestInit) => {
+    const target = String(url);
+    if (!target.includes('west.example.test')) return new Response(null, { status: 204 });
+    if (target.includes('region-health')) {
+      if (says === 'down') return new Response(null, { status: 503 });
+      const key = await fleetHealthKey('west', westKey);
+      const { payload } = await jwtDecrypt(String(init?.body), key, { audience: 'west', subject: 'probe' });
+      const claims = says === 'old' ? { state: 'ready' } : { state: 'ready', build: { version: '2.0', runs: says.runs, runsBy: Object.fromEntries(says.runs.map(n => [n, ['a', 'b']])), nodes: 2, registered: ['a', 'b'], held: [] } };
+      return new Response(await new EncryptJWT(claims).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' }).setAudience('west').setSubject('health').setJti(String(payload.jti)).setIssuedAt().setExpirationTime('30s').encrypt(key));
+    }
+    const { payload } = await jwtDecrypt(String(init?.body), await fleetDirectoryKey('west', westKey), { audience: 'west' });
+    served = Object.fromEntries(fleetDirectory.parse(payload.directory).entries.map(e => [e.hostname, e.release]));
+    return new Response(null, { status: 204 });
+  };
+  const pass = () => publishRegionDirectories(db, admin, actor, secrets, send as typeof fetch);
+  const status = () => db.prepare('SELECT build, answered_at a, accepted_pass_at p FROM fleet_region_status WHERE region_id = ?').bind('west').first<{ build: string | null; a: string | null; p: string | null }>();
+  const row = () => db.prepare('SELECT serving_release s, held_release h FROM fleet_region_releases WHERE tenant_id = ?').bind(west).first();
+
+  await pass();
+  expect(served).toEqual({ west: 'r1' });
+  expect(await status()).toMatchObject({ build: null, a: expect.any(String), p: expect.any(String) });
+  // An old region (no build claim) runs nothing: a release with schedules is held and r1 keeps serving.
+  route = 'r2';
+  await pass();
+  expect(served).toEqual({ west: 'r1' });
+  expect(await row()).toEqual({ s: 'r1', h: 'r2' });
+  // The region says it now runs schedules (its build was upgraded): the held release goes out on the next pass.
+  says = { runs: ['schedules'] };
+  await pass();
+  expect(served).toEqual({ west: 'r2' });
+  expect(await row()).toEqual({ s: 'r2', h: null });
+  expect(JSON.parse((await status())!.build!)).toMatchObject({ runs: ['schedules'], nodes: 2 });
+  // Silent for more than a quarter hour counts as running nothing, for a NEW release only: r2 stays served, r3 is held.
+  says = 'down';
+  await db.prepare("UPDATE fleet_region_status SET answered_at = ? WHERE region_id = 'west'").bind(new Date(Date.now() - 16 * 60_000).toISOString()).run();
+  route = 'r3';
+  await pass();
+  expect(served).toEqual({ west: 'r2' });
+  expect(await row()).toEqual({ s: 'r2', h: 'r3' });
+  // Silent for less than that, the last answer still stands.
+  await db.prepare("UPDATE fleet_region_status SET answered_at = ? WHERE region_id = 'west'").bind(new Date(Date.now() - 60_000).toISOString()).run();
+  await pass();
+  expect(served).toEqual({ west: 'r3' });
+  await db.prepare('DELETE FROM fleet_region_releases').run();
+  await db.prepare('DELETE FROM fleet_region_status').run();
+});
+
+it('credits a region with a name only when every node expected for it says it runs it', async () => {
+  const { db } = fixture;
+  await db.prepare('DELETE FROM fleet_region_status').run();
+  await db.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'").run();
+  await db.prepare("INSERT INTO fleet_region_nodes (region_id, node_id) VALUES ('west', 'a'), ('west', 'b')").run();
+  const say = (runsBy: Record<string, string[]>, registered = [...new Set(Object.values(runsBy).flat())]) => db.prepare(`INSERT INTO fleet_region_status (region_id, build, answered_at) VALUES ('west', ?, ?)
+    ON CONFLICT (region_id) DO UPDATE SET build = excluded.build, answered_at = excluded.answered_at`)
+    .bind(JSON.stringify({ version: '2.0', runs: [], runsBy, nodes: registered.length, registered, held: [] }), new Date().toISOString()).run();
+  // Two expected and one says it runs the name: the other could be an old build or have had no request yet.
+  await say({ schedules: ['a'] });
+  expect(await regionRunsOf(db, 'west')).toEqual([]);
+  await say({ schedules: ['a', 'b'] });
+  expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
+  // One replaced by a new id: the one expected is missing.
+  await say({ schedules: ['a', 'c'] });
+  expect(await regionRunsOf(db, 'west')).toEqual([]);
+  expect(regionNodeDifference(['a', 'b'], ['a', 'c'])).toEqual({ missing: ['b'], unexpected: ['c'] });
+  // A node recorded but not expected that runs the name never helps; one that lacks it takes it away (a live older server not listed yet could host a release that needs it).
+  await say({ schedules: ['a', 'b', 'c'] }, ['a', 'b', 'c']);
+  expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
+  await say({ schedules: ['a', 'b'] }, ['a', 'b', 'c']);
+  expect(await regionRunsOf(db, 'west')).toEqual([]);
+  expect(regionNodeDifference(['a', 'b'], ['a', 'b', 'c'])).toEqual({ missing: [], unexpected: ['c'] });
+  // Forgotten, it holds nothing back.
+  await say({ schedules: ['a', 'b'] }, ['a', 'b']);
+  expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
+  // Who runs what, but nobody registered: a clipped claim cannot be judged.
+  await say({ schedules: ['a', 'b'] }, []);
+  expect(await regionRunsOf(db, 'west')).toEqual([]);
+  // A region that expects no nodes cannot be checked.
+  await db.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'").run();
+  await say({ schedules: ['a', 'b'] });
+  expect(await regionRunsOf(db, 'west')).toEqual([]);
+  await db.prepare('DELETE FROM fleet_region_status').run();
+});
+
 it('encrypts configuration for the placed app only and never falls back when its key is missing', async () => {
   const { db, west, scope, secrets } = fixture;
   const app = { id: scope, tenantId: west, vertical: 'todo', status: 'active', jurisdiction: 'global' } as Scope;
@@ -314,6 +414,19 @@ it('encrypts configuration for the placed app only and never falls back when its
   }
   send.mockRejectedValueOnce(new Error('offline'));
   await expect(placed!.configureInstance(input)).rejects.toMatchObject({ status: 503 });
+});
+
+it('reads a node that lacks the region\'s addresses as incomplete, and a state it does not know as unreachable (what a control plane built before reads of incomplete)', async () => {
+  const region = { id: 'west', baseDomain: 'west.example.test', platformSecretRef: 'REGION_WEST_PLATFORM_SECRET' };
+  const key = await fleetHealthKey('west', fixture.secrets[region.platformSecretRef]!);
+  const poll = (state: string) => pollRegion(region, fixture.secrets, async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const { payload } = await jwtDecrypt(String(init?.body), key, { subject: 'probe', audience: 'west' });
+    return new Response(await new EncryptJWT({ state }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setAudience('west').setSubject('health').setJti(payload.jti!).setIssuedAt().setExpirationTime('30s').encrypt(key));
+  });
+  expect(await poll('incomplete')).toBe('incomplete');
+  // The enum an older control plane parses with has no such state: `parse` throws and the poll's catch answers unreachable.
+  expect(await poll('a-state-no-control-plane-knows')).toBe('unreachable');
 });
 
 it('accepts only a verified health reply to this poll and isolates failures', async () => {

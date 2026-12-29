@@ -84,11 +84,11 @@ of the 32-intent cap) so the scope can keep accepting intents during delivery tr
 fixed: a scope whose caps are lifted (below) is drained by the drain itself from 16 pending rows on,
 judged by its whole pending count, which every page of the drain's read carries.
 
-The caps can be lifted for the apps the broker delivers for (B18, owner decisions 2026-12-08 and
-2026-12-11). The control plane's `VERTICAL_INTENT_CAPS_BROKER` names exact app IDs, or `all`, and the
-uploader binds `SUBSTRAT_INTENT_CAPS=broker` on their scripts at their next upload; the issuer whose
-mail the broker carries is never bound. Under any value, a scope in shadow, of a named environment or
-not told yet keeps the caps. A scope of a named app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
+The caps are lifted for the apps the broker delivers for (B18, owner decisions 2026-12-08 and
+2026-12-11). The uploader binds `SUBSTRAT_INTENT_CAPS=broker` on every app's script at each upload; the
+issuer whose mail the broker carries is never bound, and a script uploaded before the uploader bound
+every app keeps the caps until its next upload. A scope in shadow, of a named environment or not told
+yet keeps the caps. A scope of a bound app stops refusing at `MAX_PENDING_PLATFORM_REQUESTS` and
 `MAX_PENDING_CONNECTOR_DISPATCHES` only while its intents are its broker's, and it then refuses at
 nothing. Every control-plane read of a scope's pending intents is bounded however many it holds: the
 drain reads them in pages (#4183) of at most 50 rows and 1 MiB of stored bytes, a larger row read
@@ -324,8 +324,13 @@ Five additions to the general mechanism, each usable by later kinds:
   refusal as an attempt. After that it is dead-lettered and `last_error` says the quota was still spent.
   One call per pass asks the quota again. At most `EMAIL_QUOTA_WAIT_ROOM` mails of a scope wait (8, a
   quarter of its pending cap), oldest first, so the app's other requests keep their places. Mail past
-  that, mail with `clearOnSettle` (a link or a code, whose validity the request does not name) and mail
-  from a tenant's own address keep the ten attempts.
+  that, mail with `clearOnSettle` (a link or a code) that names no `expiresAt`, and mail from a tenant's own
+  address keep the ten attempts. A mail with `expiresAt` (#5488, at most 48 hours ahead, judged by
+  `requestEmail`) waits for the quota as any mail does, and is refused (`email.refused`) once that time has
+  passed, whatever kept it, so a link or code is never sent late. The time is read when the row is picked up and again right before the
+  send. The link or code stays in the waiting request until the mail is sent or the time passes, and a settle
+  clears it either way. The platform must be on this version before an app sets the field: an older one refuses
+  the whole mail as invalid, for good.
 - **A part of the quota is kept for sign-in mail (#4374).** With `PLATFORM_MAIL_DAILY_QUOTA` set on the
   control plane, one object (`MailQuotaDO`) counts what it sends as the platform over the last 24 hours,
   and an app's mail stops at `APP_MAIL_SHARE` (80%) of the number. An app's mail is then refused with the
@@ -744,7 +749,7 @@ The intent phase is the scopes' wherever the control plane binds the drain objec
 it ran behind `SCOPE_WAKE_PHASES=platform-requests` in production from 2026-12-11, and the switch
 was removed after the wait. The lake is the pass's, fixed in code (`LAKE_DRAIN_OWNER` in
 `apps/control-plane/src/scope-wake.ts`): a scope's own kick for it is answered `pass`, and nothing
-changes for it but that kick. `SCOPE_WAKE_PHASES` once named whether the scopes owned it too
+changes for it but that kick (but under `LAKE_PASS_NET=on`, for a scope the pass leaves outside its own hour, the answer is `scope` while its drain can ship, and `pass` again for a retired drain or one holding only rows the lake refuses). `SCOPE_WAKE_PHASES` once named whether the scopes owned it too
 (`events`), and it is no longer read, whatever value an environment still holds. Handing the
 lake to the scopes would first need the `unwoken` split below for events, which the lake's check
 never had; the lake leaves the pass per install through its broker instead (K-74, A6,

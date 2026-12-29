@@ -158,6 +158,8 @@ async function kickWith(
   await invoke(scope.t, scope.s, 'facets/touch', { noteId: ulid() }, on);
   expect(await stubIn(ns, scope.s).wakeNow()).toBe(true);
   await runDurableObjectAlarm(stubIn(ns, scope.s) as DurableObjectStub);
+  // The pre-armed alarm may have fired by itself first, leaving nothing for the call above to run while its kick is still on its way.
+  await until(async () => kicks.filter((k) => k.body.scopeId === scope.s).length, (n) => n > before, 5_000);
   expect(kicks.filter((k) => k.body.scopeId === scope.s).length).toBeGreaterThan(before);
 }
 
@@ -256,6 +258,18 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       secret: PLATFORM_FIXTURE_SECRET,
       body: expect.objectContaining({ tenantId: t, scopeId: s, source: 'scope' }),
     });
+  });
+
+  it('a look stored in the past with the alarm gone is run by the scope\'s next call: the supervisor pre-arms it', async () => {
+    const { t, s } = await pinnedScope();
+    await invoke(t, s, 'facets/touch', { noteId: 'second' });
+    expect(await stub(s).wakeNow()).toBe(true);
+    // What a failed wake left: the look due, and no alarm behind it.
+    await runInDurableObject(stub(s) as DurableObjectStub, (_i, state) => state.storage.deleteAlarm());
+    const before = kicks.filter((k) => k.body.scopeId === s).length;
+    await invoke(t, s, 'facets/touch', { noteId: 'third' });
+    await until(async () => kicks.filter((k) => k.body.scopeId === s).length, (n) => n > before, 5_000);
+    expect(kicks.filter((k) => k.body.scopeId === s).length).toBeGreaterThan(before);
   });
 
   it('a commit hands off to the broker of this scope\'s own tenant and app, and no other tenant\'s', async () => {
@@ -365,6 +379,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'noteObjectCopy',
       'facetRollbackCopy',
       'wipeObjectCopy',
+      'noteKeptCopy',
       'isCopy',
       'isCleanRoomCopy',
       'keptCopy',

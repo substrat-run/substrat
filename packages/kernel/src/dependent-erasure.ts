@@ -69,8 +69,20 @@ export interface OwedLedgerSql {
   settle: string;
   /** The owed erasures due at `now`, oldest due first: now, limit. */
   due: string;
+  /**
+   * One tenant's owed erasures due at `now`, oldest due first: tenant, now, limit. Read on the key's
+   * tenant prefix, so it needs no index of its own. With a `now` far ahead it answers the earliest.
+   */
+  dueOf: string;
   /** One owed erasure: key. */
   row: string;
+  /**
+   * Claim a due row for one try: count the try (`attempts + 1`) and move its `next_at` to that try's
+   * rung, only while it still holds the `next_at` the starter read. Answers the row when claimed,
+   * nothing when another starter (or a request's own try) moved it first: until, key, next_at read.
+   * The try's own record must know it was claimed, or it counts the try twice.
+   */
+  claim: string;
 }
 
 /** The statements of `ledger`. */
@@ -91,7 +103,10 @@ export function owedLedgerSql(ledger: OwedLedger): OwedLedgerSql {
     settle: `DELETE FROM ${ledger.table} WHERE ${keyed}`,
     due: `SELECT ${columns.join(', ')}
   FROM ${ledger.table} WHERE next_at <= ? ORDER BY next_at, ${keyList} LIMIT ?`,
+    dueOf: `SELECT ${columns.join(', ')}
+  FROM ${ledger.table} WHERE tenant_id = ? AND next_at <= ? ORDER BY next_at, ${keyList} LIMIT ?`,
     row: `SELECT ${columns.join(', ')} FROM ${ledger.table} WHERE ${keyed}`,
+    claim: `UPDATE ${ledger.table} SET next_at = ?, attempts = attempts + 1 WHERE ${keyed} AND next_at = ? RETURNING ${keyList}`,
   };
 }
 
@@ -108,8 +123,10 @@ export const DEPENDENT_ERASURE_OWE_SQL = DEPENDENT_SQL.owe;
 
 /**
  * Hold an erasure as owed before anything is erased, so it is found by the scheduled pass whatever
- * happens after: tenant, subject, scope, vertical, next_at (now), first_at (now). Zero attempts. A
- * row already owed keeps its attempts and its next try.
+ * happens after: tenant, subject, scope, vertical, next_at, first_at (now). Zero attempts. A row
+ * already owed keeps its attempts and its next try. `next_at` is the first retry's rung
+ * (`nextDependentErasureAt(now, 1)`), not now: the request asks the door itself straight after, and a
+ * row due at once would let the pass or the tenant's alarm claim it and ask the same door beside it.
  */
 export const DEPENDENT_ERASURE_HOLD_SQL = DEPENDENT_SQL.hold;
 
@@ -118,6 +135,20 @@ export const DEPENDENT_ERASURE_SETTLE_SQL = DEPENDENT_SQL.settle;
 
 /** The owed erasures due at `now`, oldest due first: now, limit. */
 export const DEPENDENT_ERASURE_DUE_SQL = DEPENDENT_SQL.due;
+
+/**
+ * One tenant's owed erasures due at `now`, oldest due first: tenant, now, limit. With a `now` far ahead it
+ * answers the tenant's earliest (its alarm's `erasures` item, K-69).
+ */
+export const DEPENDENT_ERASURE_DUE_OF_SQL = DEPENDENT_SQL.dueOf;
+
+/**
+ * Claim a due row for one try, so two starters at once (the scheduled pass and the tenant's alarm) ask its
+ * door once: until, tenant, subject, scope, next_at read. Answers the key when claimed. The try's own record
+ * writes its attempts from the count read (`reachDependents`), so the claim's `attempts + 1` and the record
+ * agree, and the try is counted once.
+ */
+export const DEPENDENT_ERASURE_CLAIM_SQL = DEPENDENT_SQL.claim;
 
 /** The dependents a tenant is owed, oldest first: tenant. */
 export const DEPENDENT_ERASURE_LIST_SQL = `SELECT tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at
@@ -139,10 +170,17 @@ export function nextDependentErasureAt(now: string, attempts: number): string {
   return new Date(Date.parse(now) + wait).toISOString();
 }
 
+/** Where a claim leaves a row read with `attempts` tries: the rung its next try would. */
+export function dependentErasureClaimUntil(now: string, attempts: number): string {
+  return nextDependentErasureAt(now, attempts + 1);
+}
+
 /** A dependent scope: an app of the tenant that takes its people from the erased person's master. */
 export interface DependentScope {
   vertical: string;
   scopeId: ScopeId;
+  /** The app it takes its people from, when it is further down the chain than the erased app's own dependents. */
+  via?: string;
 }
 
 /**
@@ -196,7 +234,7 @@ export async function reachDependents(input: {
   const outcomes: DependentErasure[] = [];
   for (const dependent of input.dependents) {
     const attempts = (dependent.attempts ?? 0) + 1;
-    const at = { vertical: dependent.vertical, scopeId: dependent.scopeId };
+    const at = { vertical: dependent.vertical, scopeId: dependent.scopeId, ...(dependent.via === undefined ? {} : { via: dependent.via }) };
     try {
       const removed = personErasure.parse(await input.erase(at, input.subjectId));
       outcomes.push({
@@ -219,25 +257,43 @@ export async function reachDependents(input: {
 }
 
 /**
- * The scheduled pass's half: ask again about the owed erasures due now, at most `limit`, grouped by
- * erased subject so each group is one admin row. Answers how many were reached and how many are
- * still owed. A host without the ledger has nothing owed.
+ * The scheduled pass's half, and the tenant alarm's (K-69): ask again about the owed erasures due now, at most
+ * `limit` (or the rows `due` the caller read, one tenant's for its alarm), grouped by erased subject so each
+ * group is one admin row. Answers how many were reached and how many are still owed. A host without the
+ * ledger has nothing owed.
+ *
+ * Two starters run it, so each row is claimed before its door is asked (`claimDependentErasure`): a row
+ * another starter, or a request's own try, has moved since it was read is left to that one and counted
+ * nowhere. A host without claims asks it unclaimed, as before. A claim that throws leaves that row for a
+ * later run; the rest are still asked, and one door that is down holds up no other (`reachDependents`).
  */
 export async function retryOwedDependentErasures(input: {
-  admin: Pick<HostAdmin, 'recordDependentErasures' | 'dueDependentErasures'>;
+  admin: Pick<HostAdmin, 'recordDependentErasures' | 'dueDependentErasures' | 'claimDependentErasure'>;
   actor: PlatformActorId;
   now: string;
   limit?: number;
+  due?: readonly OwedDependentErasure[];
   erase: (owed: OwedDependentErasure, principal: string) => Promise<unknown>;
 }): Promise<{ erased: number; outstanding: number }> {
-  if (!input.admin.dueDependentErasures) return { erased: 0, outstanding: 0 };
-  const due = await input.admin.dueDependentErasures(input.actor, input.now, input.limit ?? DEPENDENT_ERASURE_PASS_MAX);
+  const tally = { erased: 0, outstanding: 0 };
+  if (!input.due && !input.admin.dueDependentErasures) return tally;
+  const due = input.due ?? await input.admin.dueDependentErasures!(input.actor, input.now, input.limit ?? DEPENDENT_ERASURE_PASS_MAX);
+  const claim = input.admin.claimDependentErasure;
   const groups = new Map<string, OwedDependentErasure[]>();
   for (const owed of due) {
+    if (claim && owed.nextAt !== undefined) {
+      try {
+        const mine = await claim(input.actor, owed.tenantId, owed.subjectId, owed.scopeId, owed.nextAt, dependentErasureClaimUntil(input.now, owed.attempts));
+        if (!mine) continue;
+      } catch {
+        // Not claimed and not asked: the row keeps its next try, so a later run asks it. Counted as still owed.
+        tally.outstanding += 1;
+        continue;
+      }
+    }
     const key = `${owed.tenantId}\u0000${owed.subjectId}`;
     groups.set(key, [...(groups.get(key) ?? []), owed]);
   }
-  const tally = { erased: 0, outstanding: 0 };
   for (const owed of groups.values()) {
     const byScope = new Map(owed.map((o) => [o.scopeId as string, o]));
     const outcomes = await reachDependents({

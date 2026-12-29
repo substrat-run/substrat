@@ -82,6 +82,8 @@ export {
 export {
   defineDeliveryBrokerSupervisorDO,
   registerSupervisedDeliveryBroker,
+  chooseBrokerForm,
+  type SupervisedDeliveryBrokerOptions,
   brokerFacetEntrySource,
   brokerFacetCodeFrom,
   BROKER_FACET_EXPORT,
@@ -399,3 +401,4 @@ export {
 export type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 
 export { signV4 } from './directory-object-export.js';
+export { SCOPE_WAKE_LAKE_HOLD_MS } from './scope-wake.js';

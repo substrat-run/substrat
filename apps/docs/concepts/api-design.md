@@ -159,7 +159,10 @@ wants a report rather than a list.
 the trade for correctness under concurrent writes — so a total is a second query per
 request. Business software asks for it constantly (a table of work orders with no `1–20 of
 340` reads as broken), so the platform supports it rather than pretending nobody needs it.
-It just declines to charge every list for it:
+It just declines to charge every list for it. The second query counts every row the filter matches,
+on every page and every refresh, so it costs more as the list grows while the page itself does not.
+Ask for it where a screen shows the number, and not in a read that runs in a loop, on a schedule, or
+is [kept current](/reference/app-client) while a page is open:
 
 ```ts
 paged: { sortKey: 'id', total: true },
@@ -209,7 +212,7 @@ supplies the envelope, the query parameters and the handler's return type:
 ```ts
 'acme/list-customers': {
   output: entities.customer.fields,   // the ENTRY, not an array
-  paged: { sortKey: 'id', order: 'desc', total: true },
+  paged: { sortKey: 'id', order: 'desc' },
   http: { method: 'GET', path: '/customers' },
 },
 ```

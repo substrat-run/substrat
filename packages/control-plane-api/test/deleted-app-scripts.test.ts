@@ -300,6 +300,7 @@ describe('deletedAppScriptDeleteRefusal: what keeps a deleted app\'s script (#52
     ['another app\'s scope served from it', stem, { scopes: [scope('active', { vertical: 'acme/other', servingRef: stem })] }, /served from it/],
     ['a copy not done, of another app\'s scope', stem, { scopes: [scope('active', { vertical: 'acme/other' })], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'kept' }] }, /kept copy/],
     ['a done copy of a reaped scope', stem, { scopes: [scope('reaped')], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, null],
+    ['a stranded copy of a reaped scope (#5537)', stem, { scopes: [scope('reaped')], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'stranded' }] }, null],
     ['a done copy of a live scope', stem, { scopes: [scope('active', { vertical: 'acme/other' })], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, /is active/],
     ['a done copy of a scope no longer listed', stem, { copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, /not listed/],
   ] as const)('%s', (_name, ref, over, expected) => {

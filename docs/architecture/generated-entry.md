@@ -166,7 +166,7 @@ platform's version. The generated entry is the app's, at the version it pinned.
 - `delegations` is not a field. An app without `people` whose registered modules delegate to another
   app on the `peer` channel takes the calls that app makes for a person (D-96): the entry hands the
   door those declarations, and such a call reads as a person this app already knows and never writes.
-  The door asks the caller which client it is, so that app must be in `substrat.calls`. An app that
+  The door asks the caller which client it is, so that app must be a dependency (`substrat.dependencies`, folded into `calls`). An app that
   declares no such delegation gets the entry it had.
   The same holds for the `mcp` channel, on the door's own `mcpDelegations` option (#4532): an app
   without `people` whose registered modules delegate to another app on `mcp` (a delegation naming no
@@ -174,7 +174,7 @@ platform's version. The generated entry is the app's, at the version it pinned.
   issuer minted for that endpoint, whose actor is the client of an app such an entry names, is taken
   as the person this app's own directory binds the login to, never admitting, seating or joining
   anyone, and its keys are capped to the ones this version declares for that app. Everywhere else
-  the token is refused as before. That app must be in `substrat.calls`, since the door asks it which
+  the token is refused as before. That app must be a dependency (`substrat.dependencies`), since the door asks it which
   client it is. The master's half is `mcpApps`, above.
   For a target to be reached, its install must also be marked as signing in at the team's shared
   issuer (`substrat:auth:shared-issuer`), and its delegation must name `peer` beside `mcp`, or the
@@ -239,9 +239,9 @@ whose input is not `{ displayName }`, a `world`, `document` or `routes` module w
 defines or that is the owner's or a service account's, a `signUp` record operation that is not
 declared or takes input, a `signUp` setting its `envSpec` does not declare or declares secret,
 `signUp` beside `people`, `people` without a
-`substrat.people` to take the master from, a master `substrat.calls` does not name, or no
+`substrat.people` to take the master from, a master no dependency names, or no
 `rolesFromMaster`, a `substrat.people` the entry does not take its people from, a delegation on the
-`peer` or `mcp` channel to an app `substrat.calls` does not name, and `refreshTokens` in an app whose `substrat.calls` names nothing to call.
+`peer` or `mcp` channel to an app no dependency names, and `refreshTokens` in an app that depends on no app to call.
 
 ## Routes of an app's own
 
@@ -463,13 +463,13 @@ signs each app in as, so a dev issuer's `--delegations`, keyed by client id, hol
 `substrat serve --peer ../todo=<port>`, and its `issuer` script starts the dev issuer with Todo's cast
 and Notes' `--delegations`, keyed by the client ids above. Notes seats no world: its people are
 Todo's, so its scope starts empty and a person is let in as Todo answers, with the roles
-`rolesFromMaster` maps Todo's to, kept for the `ttlSeconds` its `substrat.people` declares (30 here,
+`rolesFromMaster` maps Todo's to, kept for the `ttlSeconds` its dependency on Todo declares (30 here,
 so a switch flipped at Todo shows within the minute). Todo, served as the peer, seats its own world.
 Notes' item-note routes ask Todo to vouch with a peer call as Notes (`peerClient('todo')`), and the
 same routes are mounted by the node app its suites drive (`src/item-notes.ts`). Todo declares
-`refreshTokens` and `substrat.calls: ["notes"]`, and serves the notepad at
-`/api/plugins/notes/notes` and the item notes beside it through `door.peerAs`, capped to what
-Notes' `delegations` give it.
+`refreshTokens`, uses Notes' `@notes/notepad@1` as the person and names Notes nowhere, and serves the
+notepad at `/api/plugins/notes/notes` and the item notes beside it through `door.peerAs`, capped to
+the keys that offer opens for a person.
 
 Run in workerd this way, each app signs a person in through the issuer's round trip as its own
 client, Notes' principal for a person is Todo's, a member without plugin access holds nothing, a

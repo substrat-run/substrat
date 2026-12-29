@@ -1,5 +1,6 @@
 /* Substrat color tokens */
 :root {
+  color-scheme: light; /* native controls and scrollbars follow the theme */
   /* Brand — substrat indigo */
   --brand-50:#F1F2FE; --brand-100:#E3E5FD; --brand-200:#CBCEFA;
   --brand-300:#A8ABF5; --brand-400:#8683EE; --brand-500:#6A63E6;
@@ -64,6 +65,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --surface-page:var(--gray-950);
   --surface-card:#141721;
   --surface-raised:#1A1E2B;
@@ -75,8 +77,8 @@
 
   --text-primary:#F2F3F7;
   --text-secondary:#A7ADBE;
-  --text-tertiary:#7C8397;
-  --text-placeholder:#5A6175;
+  --text-tertiary:#8A91A5;
+  --text-placeholder:#868DA1;
   --text-inverse:var(--gray-900);
   --text-brand:var(--brand-300);
   --text-link:var(--brand-300);
@@ -88,12 +90,12 @@
   --border-brand:var(--brand-700);
 
   --action-primary-bg:var(--brand-500);
-  --action-primary-bg-hover:var(--brand-400);
+  --action-primary-bg-hover:var(--brand-600); /* white text: brand-400 is 3.2:1, brand-600 6.3:1 */
   --focus-ring:0 0 0 2px var(--surface-card),0 0 0 4px var(--brand-500);
 
   --status-success-fg:#4ADE80; --status-success-bg:#12291B;
   --status-warning-fg:#FBBF24; --status-warning-bg:#2C2210;
   --status-danger-fg:#F87171;  --status-danger-bg:#301717;
   --status-info-fg:#22D3EE;    --status-info-bg:#0E2830;
-  --status-neutral-fg:#A7ADBE; --status-neutral-bg:#222738; --status-neutral-dot:#5A6175;
+  --status-neutral-fg:#A7ADBE; --status-neutral-bg:#222738; --status-neutral-dot:#6B7386;
 }

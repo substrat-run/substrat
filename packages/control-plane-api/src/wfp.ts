@@ -279,18 +279,10 @@ export interface WfpUploaderOptions {
    */
   storeCallPersonApps?: ReadonlySet<string>;
   /**
-   * B18 (K-74): the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_INTENT_CAPS`
-   * bound `broker`, so a scope of theirs that its broker serves live refuses at nothing instead of at
-   * the pending-intent caps (`intentCapsBrokerApps`). Undefined, or an app not in it, binds nothing: the caps refuse as
-   * before. Never the issuer-mail app (`issuerMailBroker`). Plain text, so it follows the setting at
-   * each upload and serve.
-   */
-  intentCapsBrokerApps?: ReadonlySet<string> | 'all';
-  /**
-   * #4361 row 6: the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_READ_SIGNALS`
-   * bound `on`, so their scopes open the signal socket of `GET /api/reads` (`readSignalsApps`). Undefined,
-   * or an app not in it, binds nothing: the socket answers `501` and pages poll. Plain text, so it
-   * follows the setting at each upload and serve.
+   * K-78: the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_READ_SIGNALS` bound `on`,
+   * so their scopes open the signal socket of `GET /api/reads` (`readSignalsApps`). Undefined is every app,
+   * as the setting's default is; an empty set (the setting `off`) binds nothing, and the socket answers `501`
+   * and pages poll. Plain text, so it follows the setting at each upload and serve.
    */
   readSignalsApps?: ReadonlySet<string> | 'all';
   /**
@@ -545,16 +537,17 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const gateProps = servedProps && 'supply' in host && host.supply && host.state === 'trusted'
       ? { ...servedProps, isolated: true as const, hostDigest: host.digest }
       : servedProps;
-    // B18: only for an app the setting names, and never the issuer whose mail the broker carries:
-    // until the issuer acknowledges the live mail binding, the drain holds none of its intents for
-    // the broker, so they are still the drain's however the scope was told.
+    // B18 (K-74): every app's script gets `SUBSTRAT_INTENT_CAPS=broker`, so a scope of it that its broker
+    // serves live for production refuses at nothing instead of at the pending-intent caps; a scope on the
+    // drain path keeps them (`intentCapsLifted`). Never the issuer whose mail the broker carries: until
+    // the issuer acknowledges the live mail binding, the drain holds none of its intents for the broker,
+    // so they are still the drain's however the scope was told. Plain text, bound at every upload and serve.
     const bindIntentCaps =
       app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' &&
-      (opts.intentCapsBrokerApps === 'all' || (opts.intentCapsBrokerApps?.has(app.text) ?? false)) &&
       app.text !== issuerMailBroker?.app;
-    // #4361 row 6: only for an app the setting names. The app is the upload's own reserved binding.
-    const bindReadSignals = relayApp !== undefined &&
-      (opts.readSignalsApps === 'all' || (opts.readSignalsApps?.has(relayApp) ?? false));
+    // K-78: every app unless the setting says otherwise. The app is the upload's own reserved binding.
+    const readSignals = opts.readSignalsApps ?? 'all';
+    const bindReadSignals = relayApp !== undefined && (readSignals === 'all' || readSignals.has(relayApp));
     // K-69: only for an app the setting names. The app is the upload's own reserved binding.
     const bindExecutorFirstDue = relayApp !== undefined &&
       (opts.executorFirstDueApps === 'all' || (opts.executorFirstDueApps?.has(relayApp) ?? false));

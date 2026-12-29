@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { connectionLandingsOfManifestJson, exportsOfManifestJson, importsOfManifestJson } from './deploy.js';
+import { fleetRegionBuild } from './fleet-directory.js';
 import { scopeId, tenantId, verticalSlug } from './ids.js';
 
 // Deployment regions are independent of hostnameRegion (Cloudflare TLS geography).
@@ -38,6 +39,11 @@ export interface FleetRegistry {
     status: string; bucketKeyRef: string; platformSecretRef: string; encrypted?: boolean;
     /** A null deployment is unreadable. A null prefix within a readable deployment means the bucket root. */
     deployment?: { fleetPrefix: string | null; publicKey: string } | null;
+    /**
+     * What the region last said about its build (`build`: what it runs, and which nodes hold it back; null when it never said, which is
+     * an old region), when (`answeredAt`), and when it last accepted a directory. `nodeDifference` is how the nodes that registered differ from the nodes the control plane expects: an expected node that is missing takes every name away, and one that is not expected is ignored. Null before the control plane first heard from it.
+     */
+    report?: { build: z.infer<typeof fleetRegionBuild> | null; answeredAt: string | null; acceptedPassAt: string | null; nodeDifference?: { missing: string[]; unexpected: string[] } } | null;
   })[];
   /**
    * `held`, one entry per scope of the app whose current release uses something regions do not support yet. `reasons` are
@@ -58,8 +64,11 @@ export interface FleetRegistry {
  * recorded them and "unknown" from an older one. The sign that tells them apart is `declaredEvents`, which a push has always
  * written since the platform began recording schedules (an empty list when there are none): a manifest with neither is too old
  * to judge, and is refused with "push it again".
+ *
+ * `runs` is what the region's build says it runs (`fleetRegionBuild`): a feature the region runs is not refused for it. A region that
+ * has said nothing runs nothing, which is the default.
  */
-export function regionUnsupportedOf(manifestJson: string | null | undefined): string[] {
+export function regionUnsupportedOf(manifestJson: string | null | undefined, runs: readonly string[] = []): string[] {
   const unreadable = ['the release’s manifest cannot be read'];
   if (!manifestJson) return unreadable;
   let manifest: unknown;
@@ -71,7 +80,7 @@ export function regionUnsupportedOf(manifestJson: string | null | undefined): st
     reasons.push('the release was pushed before the platform recorded its schedules: push it again');
   } else if (m.schedules !== undefined) {
     if (!Array.isArray(m.schedules)) reasons.push('its declared schedules cannot be read');
-    else if (m.schedules.length > 0) reasons.push('it declares schedules (including a purge of binned rows)');
+    else if (m.schedules.length > 0 && !runs.includes('schedules')) reasons.push('it declares schedules (including a purge of binned rows)');
   }
   if (m.requires !== undefined) {
     if (!Array.isArray(m.requires)) reasons.push('its required capabilities cannot be read');

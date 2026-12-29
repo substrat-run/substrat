@@ -63,6 +63,10 @@ import {
   UPL_READ,
   UPL_WRITE,
   attachmentBytesContractSuite,
+  fileEventSubjectContractSuite,
+  subjectFileAccessContractSuite,
+  subjectRunAccessContractSuite,
+  subjectRequestAccessContractSuite,
   attachmentRefusalContractSuite,
   entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
@@ -99,6 +103,7 @@ import {
   heldVersion,
   entityStateContractSuite,
   entityStateMigrationContractSuite,
+  unreadableIndexContractSuite,
   entityTrashContractSuite,
   derivedHandlersContractSuite,
   updatedStampsContractSuite,
@@ -107,7 +112,9 @@ import {
   subjectAccessContractSuite,
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
+  schemaCarryContractSuite,
   generatedColumnsContractSuite,
+  dumpValuesContractSuite,
   manyMigrationsContractSuite,
   untypedScopeTypeContractSuite,
   migrationFenceContractSuite,
@@ -467,6 +474,25 @@ capabilityAttachmentContractSuite('adapter-cloudflare', attachmentHostFixture);
 // Upload links, on the DO path: the link row and the spend live in the ScopeDO, the bytes in the bucket.
 uploadLinkContractSuite('adapter-cloudflare', attachmentHostFixture);
 downloadLinkContractSuite('adapter-cloudflare', attachmentHostFixture);
+// A kernel-written file event's subject: the record's person, else the person who acted.
+fileEventSubjectContractSuite('adapter-cloudflare', attachmentHostFixture);
+subjectFileAccessContractSuite('adapter-cloudflare', attachmentHostFixture);
+subjectRequestAccessContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
+subjectRunAccessContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
 
 // #2314: the orphan-byte sweep, judged by the real ScopeDO (the tombstone, the insert's and the
 // load's refusals, the copy refusal) over a bucket whose puts a test can hold. Its listing
@@ -556,6 +582,10 @@ containerPassContractSuite('adapter-cloudflare', async (containerPasses) => ({
   forgetJobSeats: (_tenant, scope, moduleId) =>
     runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(scope)), (_, state) => {
       state.storage.sql.exec('DELETE FROM _substrat_tuples WHERE subject = ?', `system:${moduleId}`);
+    }),
+  abandonRun: (_tenant, scope, runId) =>
+    runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(scope)), (_, state) => {
+      state.storage.sql.exec("UPDATE _substrat_job_runs SET status = 'failed', lease_owner = NULL, lease_began_at = NULL, ended_at = updated_at WHERE id = ?", runId);
     }),
 }));
 
@@ -1655,6 +1685,27 @@ entityStateMigrationContractSuite(
   },
 );
 
+// A text index whose content table is gone, in workerd's SQLite: the listing, the export, the paged copy,
+// its estimate and an in-place restore go on without it.
+let unreadableHost: CloudflareScopeHost | undefined;
+unreadableIndexContractSuite(
+  'adapter-cloudflare',
+  async () => {
+    const host = new CloudflareScopeHost({
+      scope: env.SCOPE,
+      controlPlane: env.CONTROL_PLANE,
+      secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    });
+    unreadableHost = host;
+    return { host, cleanup: async () => host.close() };
+  },
+  {
+    sql: (_tenant, scope, sql) =>
+      runInDurableObject(scopeStub(scope), (_, state) => state.storage.sql.exec(sql).toArray() as Record<string, unknown>[]),
+  },
+  (_tenant, scope) => unreadableHost!.estimateScopeCopyLocal(scope),
+);
+
 // #1773: the handlers the platform derives from a declaration, on a Durable Object's SQL. The
 // DEFAULT tuple checker, for the pure suite's reason. `derivedMod` is in `contractTestModules`.
 derivedHandlersContractSuite('adapter-cloudflare', async () => {
@@ -1819,8 +1870,38 @@ moduleObjectsContractSuite(
   { audited: false },
 );
 
+// A copied scope keeps its tables, indexes, triggers and views. `schemaCarryMod` is in `contractTestModules`.
+schemaCarryContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+  });
+  return { host, cleanup: async () => host.close() };
+}, [
+  [
+    "a deployment's own restore (`/internal/restore`: adopt-serving, a rebind, a carry)",
+    async (host, staff, t, s) => {
+      await (host as CloudflareScopeHost).restoreScopeLocal(s, (await host.admin.exportScope(staff, t, s)).tables, { tenantId: t, sourceScopeId: s });
+      return s;
+    },
+  ],
+]);
+
 // A table with generated columns across export, restore and copy. `generatedColumnsMod` is in `contractTestModules`.
 generatedColumnsContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
+// Each kind of value SQLite stores, across export, restore, copy and snapshot. `dumpValuesMod` is in `contractTestModules`.
+dumpValuesContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,

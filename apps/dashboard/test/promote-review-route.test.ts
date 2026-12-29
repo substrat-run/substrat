@@ -591,6 +591,22 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       expect(classifyRefusal(problem.detail ?? '', problem.reason, problem.copySkipped)).toEqual({ kind: 'copy-skipped', summary: said, installs: copySkipped });
     });
 
+    it('installs with no safety copy reach the dialog in counts, and the ones left held reach the page (K-79)', async () => {
+      const said = 'nothing was changed: no safety copy is taken of 2 installs in 1 team it migrates';
+      const noCopy = { installs: 2, teams: 1 };
+      sabotage = (p) =>
+        p.endsWith('/promote') ? Response.json({ error: said, detail: said, code: 'precondition_failed', reason: 'pre_promote_no_copy', noCopy }, { status: 412 }) : undefined;
+      const res = await post({ channel: 'prod', versionId: v.v1 });
+      expect(res.status).toBe(412);
+      const problem = (await res.json()) as { reason?: string; detail?: string; noCopy?: unknown };
+      expect(classifyRefusal(problem.detail ?? '', problem.reason, undefined, problem.noCopy)).toEqual({ kind: 'no-copy', counts: noCopy });
+
+      const heldInstalls = { suspended: 0, archived: 1, otherTeams: 0 };
+      sabotage = (p) => (p.endsWith('/promote') ? Response.json({ heldInstalls }) : undefined);
+      const ok = await post({ channel: 'prod', versionId: v.v1 });
+      expect(await ok.json()).toEqual({ promoted: true, heldInstalls });
+    });
+
     it('a viewer cannot promote, bound or not', async () => {
       await promoteTo(v.v1);
       const shown = ((await (await get(subs.viewer, reviewPath(v.v3))).json()) as PromoteReviewWire).review!;

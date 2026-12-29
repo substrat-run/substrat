@@ -756,6 +756,11 @@ export interface ObservabilityReader {
    * `peer-call-read.ts` judges. Optional: without it the read answers 501, never an empty fleet.
    */
   peerCallCounts?(window: { readonly since: string; readonly until: string }): Promise<import('./peer-call-read.js').PeerCallCounts>;
+  /**
+   * One part of the log-counts read (`log-counts-read.ts`): the fixed list of counts over the window,
+   * each read on its own and answered as read or failed. Optional: without it the read answers 501.
+   */
+  logCounts?(window: { readonly since: string; readonly until: string }): Promise<import('./log-counts-read.js').LogCountsPart>;
   /** Sampled, vertical-asserted output-field counts, joined to router-owned dispatches. */
   fieldCoverage?(input: {
     tenantId: string;

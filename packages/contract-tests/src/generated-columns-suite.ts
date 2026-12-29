@@ -76,6 +76,20 @@ export function generatedColumnsContractSuite(adapterName: string, makeFixture: 
       await holdsAsBefore(await host.getScope(anyone, t, copy));
     });
 
+    // The rule is `assertReplayableDump`'s, the same for any table; this fixture is only at hand.
+    it('refuses a dump holding a value no column can hold, changing nothing; the same cell as bytes comes back as bytes', async () => {
+      const { s, stub, dump } = await seeded();
+      const holding = (cell: unknown): ScopeDump => ({
+        ...dump,
+        tables: dump.tables.map((table) => (table.name === 'gen_items' ? { ...table, rows: [[cell, 2, 5]] } : table)),
+      });
+      await expect(host.restoreScope(staff, t, s, holding({}))).rejects.toThrow(/table "gen_items", column "id" holds a value no database column can hold/);
+      await holdsAsBefore(stub);
+      await host.restoreScope(staff, t, s, holding(new Uint8Array([0, 255, 7])));
+      const back = (await host.admin.exportScope(staff, t, s)).tables.find((table) => table.name === 'gen_items')!.rows;
+      expect(back.map(([id, ...rest]) => [Array.from(new Uint8Array(id as ArrayBuffer)), ...rest])).toEqual([[[0, 255, 7], 2, 5]]);
+    });
+
     it('restores and copies a dump that names the generated columns, taking their values from the table', async () => {
       const { s, stub, dump } = await seeded(oldStyle);
       await host.restoreScope(staff, t, s, dump);

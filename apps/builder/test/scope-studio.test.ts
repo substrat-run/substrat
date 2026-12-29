@@ -3,6 +3,7 @@ import { BUILT_FOR_SCOPE_HEADER, scopeId, tenantId, verticalSlug } from '@substr
 import { ControlPlaneError } from '@substrat-run/control-plane-api';
 import { PLACE_OFFERS_CHARS_MAX, placeContext, scopeProjectSlug, scopeStudio, type ScopeStudioDeps, type StudioPlace } from '../src/scope-studio.js';
 import { resetStandingCache } from '../src/billing-standing.js';
+import { checkedDependencies } from '@substrat-run/cli/dist/push.js';
 import type { TenantPerson } from '../src/tenant-sign-in.js';
 
 /**
@@ -70,7 +71,7 @@ describe('the studio of a person building for one scope (D-94)', () => {
 
 	it.each([
 		['POST /api/preview', 403], ['POST /api/preview/data', 403], ['POST /api/preview/sign-in', 403],
-		['GET /api/usage', 404], ['GET /api/project-source', 404], ['GET /api/release/01JZ0000000000000000000B01', 404], ['DELETE /api/projects', 404],
+		['GET /api/usage', 404], ['GET /api/project-source', 404], ['DELETE /api/projects', 404],
 	])('refuses %s, asking neither the agent nor the plane', async (route, status) => {
 		expect((await send(route)).status).toBe(status);
 		expect(agent).not.toHaveBeenCalled();
@@ -78,21 +79,35 @@ describe('the studio of a person building for one scope (D-94)', () => {
 	});
 
 	it('pushes a release of the base with the person’s own credential, which no answer carries', async () => {
+		planeAnswer = (path) => path.endsWith('/change-standing') ? Response.json({ standing: 'ok' }) : Response.json({ buildId: 'b1', slug: 'acme/orders', status: '/verticals/acme%2Forders/deploy/b1' }, { status: 202 });
 		const released = await send('POST /api/release', { version: '1.0.0' });
-		expect(released.status).toBe(201);
+		expect(released.status).toBe(202);
 		expect(await released.text()).not.toContain(PUSH);
 		const pushes = plane.mock.calls.filter(([, path]) => path.includes('/deploy'));
 		expect(pushes).toHaveLength(1);
 		const [credential, path, init] = pushes[0]!;
 		expect([credential, path]).toEqual([PUSH, '/verticals/acme%2Forders/deploy']);
 		expect(JSON.parse(init!.body as string)).toEqual({ version: '1.0.0', revision, tenant });
-		expect(new Headers(init!.headers).has('prefer')).toBe(false);
+		expect(new Headers(init!.headers).get('prefer')).toBe('respond-async');
 
 		// The credential ended on the way: no sign-out, which a 401 would say to the browser.
 		planeAnswer = (p) => p.endsWith('/change-standing') ? Response.json({}) : new Response(null, { status: 401 });
 		expect((await send('POST /api/release', { version: '1.0.1' })).status).toBe(503);
 		agentAnswers['/api/project-source'] = () => Response.json({ slug: 'acme/orders', baseRevision: null });
 		expect((await send('POST /api/release', { version: '1.0.1' })).status).toBe(409);
+	});
+
+	it('follows the build the plane accepted with the same credential, for its own scope alone, and names no other', async () => {
+		const progress = Response.json({ state: 'building', buildId: '01JZ0000000000000000000B01' });
+		planeAnswer = (path) => (path.includes('/deploy/') ? progress.clone() : Response.json({}));
+		const followed = await send('GET /api/release/01JZ0000000000000000000B01?slug=acme%2Forders');
+		expect(followed.status).toBe(200);
+		const reads = plane.mock.calls.filter(([, path]) => path.includes('/deploy/'));
+		expect(reads.map(([credential, path]) => [credential, path])).toEqual([[PUSH, `/verticals/acme%2Forders/deploy/01JZ0000000000000000000B01?tenantId=${tenant}`]]);
+		// A slug or a build id that is no name of either is refused before the plane is asked.
+		plane.mockClear();
+		expect([(await send('GET /api/release/01JZ0000000000000000000B01')).status, (await send('GET /api/release/..%2Fx?slug=acme%2Forders')).status]).toEqual([400, 400]);
+		expect(plane).not.toHaveBeenCalled();
 	});
 
 	it('creates a project under a name of this scope’s own, and never from a repository of the team’s', async () => {
@@ -135,7 +150,7 @@ describe('the studio of a person building for one scope (D-94)', () => {
 describe('what a turn is told about the place (D-94)', () => {
 	it('names the app whole and the contracts with their shapes, without the shapes past the bound, and says when there are none', () => {
 		const told = placeContext(place);
-		expect(told).toContain('`["acme/shop"]`');
+		expect(told).toContain('`[{ "app": "acme/shop" }]`');
 		expect(told).toContain("peerClient('acme/shop')");
 		// D-90: a write in the app is queued from module code, and the direct call is for reads.
 		expect(told).toContain("ctx.requestPlatform({ kind: PEER_INVOKE_KIND, payload: { vertical: 'acme/shop'");
@@ -146,5 +161,15 @@ describe('what a turn is told about the place (D-94)', () => {
 		expect(bounded.length).toBeLessThan(PLACE_OFFERS_CHARS_MAX);
 		expect(bounded).toContain('onOrder');
 		expect(placeContext({ ...place, offers: {} })).toContain('offers no contract a plugin may use');
+	});
+
+	// D-89: the build runner pushes through the CLI's `buildRelease`, so what the studio tells the model to
+	// write is what that push takes, as the dependency alone, with or without its people, and nothing warned.
+	it('tells the model a declaration the push takes as written', () => {
+		const written = JSON.parse(/`substrat\.dependencies` in package\.json is `(\[.*?\])`/.exec(placeContext(place))![1]!);
+		const warn = vi.fn();
+		expect(checkedDependencies({ dependencies: written }, warn)).toMatchObject({ calls: ['acme/shop'], people: undefined });
+		expect(checkedDependencies({ dependencies: [{ ...written[0], people: {} }] }, warn)).toMatchObject({ calls: ['acme/shop'], people: { master: 'acme/shop' } });
+		expect(warn).not.toHaveBeenCalled();
 	});
 });

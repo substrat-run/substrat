@@ -1,5 +1,11 @@
 # @substrat-run/connector-fortnox
 
+## 0.18.2
+
+### Patch Changes
+
+- 6da24e8: Unchanged books are no longer landed again each day: the content hash leaves out the SIE `#GEN` and `#KSUMMA` lines (each bound year is landed once more after upgrading).
+
 ## 0.18.1
 
 ### Patch Changes

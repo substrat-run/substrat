@@ -27,6 +27,31 @@ const staging = (tenantId: string, vertical: string, reach?: FleetScope['reach']
 });
 
 describe('drain retirement readiness (#3473)', () => {
+  it('a version recorded as carrying no kernel scope has nothing to deliver: no blocker on either part, never read as a broker', () => {
+    const none: FleetScope = { scope: scope(a, CRM), platformBroker: false, noKernelScope: true };
+    const r = retirementReadiness({}, [none], { shipsLakeFromDrainObject: true });
+    expect(r.entries[0]).toMatchObject({ intents: { path: 'none', why: 'no-kernel-scope' }, lake: { path: 'none', why: 'no-kernel-scope' } });
+    expect(r.blockers).toEqual([]);
+    // Without the record the same install, a version with no broker, is careful: unknown.
+    const careful = retirementReadiness({}, [{ scope: scope(a, CRM), platformBroker: false }], { shipsLakeFromDrainObject: true });
+    expect(careful.entries[0]).toMatchObject({ intents: { path: 'unknown', why: 'no-platform-broker' } });
+  });
+
+  it('judges an inactive install by its version, never as a copy; a scope naming no app is excluded with a line', () => {
+    const suspended = (platformBroker?: boolean): FleetScope => ({ scope: scope(a, CRM, { status: 'suspended' }), ...(platformBroker === undefined ? {} : { platformBroker, handsOffReports: platformBroker }) });
+    const env = { DELIVERY_BROKER_LAKE: `${a}:${CRM}` };
+    const old = retirementReadiness(env, [suspended()], { shipsLakeFromDrainObject: true });
+    expect(old.entries[0]).toMatchObject({ intents: { path: 'drain', why: 'inactive-needs-old-path' } });
+    expect(old.blockers.some((x) => x.part === 'intents')).toBe(true);
+    // On a new version it is the install it will be on resume: no more a blocker than an active one.
+    const fresh = retirementReadiness(env, [suspended(true)], { shipsLakeFromDrainObject: true });
+    expect(fresh.entries[0]!.intents).not.toMatchObject({ why: 'copy-record-kinds' });
+    expect(fresh.entries[0]!.intents).not.toMatchObject({ why: 'inactive-needs-old-path' });
+    const none = retirementReadiness(env, [{ scope: scope(a, CRM, { vertical: null as never }) }], { shipsLakeFromDrainObject: true });
+    expect(none.entries).toEqual([]);
+    expect(none.excluded).toEqual([expect.stringMatching(/names no app/)]);
+  });
+
   it('names, per app and reach, what still needs the drain or cannot be told, including issuer mail and the older fleet', () => {
     const fleet: FleetEntry[] = [
       install(a, CRM, true), // live, lake: the broker's on both
@@ -54,12 +79,14 @@ describe('drain retirement readiness (#3473)', () => {
       ['acme/own-broker', 'prod', { path: 'unknown', why: 'no-platform-broker' }, { path: 'unknown', why: 'no-platform-broker' }],
       [CRM, 'staging', { path: 'unknown', why: 'environment-adapter-unrecorded' }, { path: 'unknown', why: 'environment-adapter-unrecorded' }],
       [CRM, null, { path: 'unknown', why: 'reach-not-read' }, { path: 'unknown', why: 'reach-not-read' }],
-      [CRM, null, { path: 'drain', why: 'hands-off-nothing' }, { path: 'drain', why: 'hands-off-nothing' }],
-      [CRM, null, { path: 'drain', why: 'hands-off-nothing' }, { path: 'drain', why: 'hands-off-nothing' }],
+      [CRM, null, { path: 'drain', why: 'copy-record-kinds' }, { path: 'drain', why: 'hands-off-nothing' }],
+      [CRM, null, { path: 'drain', why: 'copy-record-kinds' }, { path: 'drain', why: 'hands-off-nothing' }],
       [ISSUER, null, { path: 'unsupported', why: 'issuer-mail-shadow-only' }, { path: 'unknown', why: 'issuer-runs-no-scope' }],
     ]);
-    // Every part that is not the broker's is a blocker, and only those: the first entry has none.
+    // Every part that is not the broker's is a blocker, and only those: the first entry has none. A copy's intents have no
+    // outward effect (#2005) but its record kinds only the drain handles, so they are counted as a requirement of their own.
     expect(r.blockers).toHaveLength(2 * fleet.length - 3);
+    expect(r.blockers.filter((x) => x.part === 'intents' && x.path.path === 'drain' && x.path.why === 'copy-record-kinds')).toHaveLength(2);
     expect(r.blockers.some((x) => x.tenantId === a && x.app === CRM && x.environment === 'prod')).toBe(false);
   });
 

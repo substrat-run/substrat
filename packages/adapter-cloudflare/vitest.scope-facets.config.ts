@@ -94,6 +94,10 @@ writeFileSync(
         { name: 'FIRST_DUE_FACET_SWEEPER', class_name: 'FirstDueFacetSweeperDO' },
         // `alarm-writes.test.ts`: a supervised scope whose alarm runs are noted, under a short pre-arm.
         { name: 'ALARM_LOG_SCOPE', class_name: 'AlarmLogScopeDO' },
+        // `move-rounds.test.ts`: the object form whose wake holds the scope's calls for 50 ms at most.
+        { name: 'OBJECT_SCOPE_SHORT_HOLD', class_name: 'ObjectScopeShortHoldDO' },
+        // `kept-copy.test.ts`: the object form whose wake wipes a copy left unserved after 200 ms.
+        { name: 'OBJECT_SCOPE_KEPT_COPY', class_name: 'ObjectScopeKeptCopyDO' },
       ],
     },
     migrations: [
@@ -119,6 +123,8 @@ writeFileSync(
       { tag: 'v20', new_sqlite_classes: ['PinScopeDO', 'PinObjectScopeDO', 'PinSweeperDO'] },
       { tag: 'v21', new_sqlite_classes: ['AlarmLogScopeDO'] },
       { tag: 'v22', new_sqlite_classes: ['FirstDueFacetScopeDO', 'FirstDueObjectScopeDO', 'FirstDueFacetSweeperDO'] },
+      { tag: 'v23', new_sqlite_classes: ['ObjectScopeShortHoldDO'] },
+      { tag: 'v24', new_sqlite_classes: ['ObjectScopeKeptCopyDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

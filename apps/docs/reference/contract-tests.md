@@ -217,6 +217,10 @@ adapter gets it wrong:
   cases: a dump missing kernel-spine tables, a child table sorting before its parent,
   a target already holding FK-related rows, and scope-level grants that must be re-pointed
   at the destination;
+- a dump names each module table's indexes, triggers and views and says which of those kinds it
+  looked for, and a copy, import or restore keeps them; a load that cannot keep them is refused
+  before anything is dropped, naming what the scope has that would be gone, unless a person gives
+  a reason (`schemaCarryContractSuite` and `moduleObjectsContractSuite` hold the rest of it);
 - `bindScopeVersion` snapshots a migration-changing rebind **and only that** — the
   digest is the gate;
 - the GC sweep reaps exactly the expired forks, and `gcSnapshots: false` skips it.

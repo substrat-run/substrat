@@ -9,7 +9,7 @@
  * Kept as `tools/boundary-lint.mjs` because CI, CLAUDE.md, and
  * `.claude/settings.local.json` all name this path.
  */
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -17,7 +17,7 @@ import {
   loadConfig,
   formatViolations,
 } from '../packages/boundary-lint/dist/index.js';
-import { syncTemplate } from './template-sync.mjs';
+import { templates } from './template-sync.mjs';
 import { repoRoot } from './repo-path.mjs';
 
 const root = repoRoot(import.meta.url);
@@ -53,25 +53,54 @@ report('workspace', lint(root, loadConfig(root)));
 //
 // This is the gate that caught `config-do.ts` missing from DEFAULT_HARNESS — after
 // the release, on a user's machine, because nothing here had ever looked.
-const templateRoot = syncTemplate();
-
-// A standalone lint whose engines did not resolve passes by scanning nothing, which
-// is the one way this check could go quietly useless. The scaffold declares two.
-const engineDir = join(templateRoot, 'node_modules', '@substrat-run');
-const engines = existsSync(engineDir)
-  ? readdirSync(engineDir).filter((n) => n.startsWith('engine-'))
-  : [];
-if (engines.length === 0) {
-  console.error(
-    'boundary-lint: the template check resolved NO engines — R5 would pass by scanning\n' +
-      '  nothing. Run `pnpm install`, and `pnpm -r build` so the engines have a dist.',
-  );
+const checked = templates();
+if (checked.length === 0) {
+  console.error('boundary-lint: no template to check — a gate that checked nothing.');
   process.exit(2);
 }
 
-report('create-substrat template', lint(templateRoot), 'packages/create-substrat/template');
+// A standalone lint whose engines did not resolve passes by scanning nothing, which is the one way
+// this check could go quietly useless. A template that composes engines (the sample declares two) must
+// resolve them. One that says it composes none (`engines: false` in the list) is held to it the other
+// way: it names no engine in its package.json and imports none, so the mark cannot hide a real one.
+let engines = [];
+for (const t of checked) {
+  if (t.engines) {
+    const engineDir = join(t.dir, 'node_modules', '@substrat-run');
+    engines = existsSync(engineDir) ? readdirSync(engineDir).filter((n) => n.startsWith('engine-')) : [];
+    if (engines.length === 0) {
+      console.error(
+        'boundary-lint: the template check resolved NO engines — R5 would pass by scanning\n' +
+          '  nothing. Run `pnpm install`, and `pnpm -r build` so the engines have a dist.',
+      );
+      process.exit(2);
+    }
+  } else {
+    const named = enginesNamedIn(t.dir);
+    if (named.length > 0) {
+      console.error(`boundary-lint: ${t.rel} is marked \`engines: false\` in tools/template-sync.mjs but names ${named.join(', ')}.\n  Mark it \`engines: true\` so the layer rules resolve them.`);
+      process.exit(2);
+    }
+  }
+  report(`create-substrat ${t.id} template`, lint(t.dir), t.rel);
+}
+
+/** The engine packages a materialized template names, in its package.json or in any source file it holds. */
+function enginesNamedIn(dir) {
+  const found = new Set();
+  const visit = (path) => {
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue;
+      const file = join(path, entry.name);
+      if (entry.isDirectory()) visit(file);
+      else if (/\.(m?[jt]sx?|json)$/.test(entry.name)) for (const m of readFileSync(file, 'utf8').matchAll(/@substrat-run\/(engine-[a-z-]+)/g)) found.add(m[1]);
+    }
+  };
+  visit(dir);
+  return [...found];
+}
 
 if (failed) process.exit(1);
 console.log(
-  `boundary-lint: all layer rules hold (workspace + the create-substrat template, ${engines.length} engines)`,
+  `boundary-lint: all layer rules hold (workspace + ${checked.length} create-substrat template(s): ${checked.map((t) => t.id).join(', ')}; ${engines.length} engines)`,
 );

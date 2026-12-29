@@ -306,6 +306,135 @@ export function reapplyConnectionRevocations(
 }
 
 /**
+ * The key tombstones a directory holds, read by a directory restore inside its transaction BEFORE it
+ * drops anything, as `HELD_CONNECTION_REVOCATIONS_SQL` is: every shredded subject key (#37) and every
+ * shredded admin-archive key (K-70). Each is one statement over its own table, so a directory with
+ * no tombstones costs two reads that return nothing.
+ */
+export const HELD_SUBJECT_KEY_TOMBSTONES_SQL =
+  'SELECT scope_id, subject_id, tenant_id, shredded_at FROM _substrat_subject_keys WHERE shredded_at IS NOT NULL';
+export const HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL =
+  'SELECT owner, shredded_at FROM _substrat_admin_archive_keys WHERE shredded_at IS NOT NULL';
+/**
+ * And every scope's erasure epoch (the copy fence, `scopes.erasure_epoch`): a restored directory's epochs
+ * are older, so a copy taken before an erasure would match "the epoch now" again. Written back raised
+ * (`reapplyKeyTombstones`), never lowered.
+ */
+export const HELD_SCOPE_EPOCHS_SQL = 'SELECT tenant_id, scope_id, COALESCE(erasure_epoch, 0) AS erasure_epoch FROM scopes';
+/**
+ * And every subject erasure still owed (`_substrat_owed_erasures`, #37): one held as owed after the copy
+ * was taken may have erased the scope and not yet shredded the key, so it has no tombstone to keep, and
+ * losing its row would leave the key live with nothing left to finish it.
+ */
+export const HELD_OWED_ERASURES_SQL =
+  'SELECT tenant_id, scope_id, subject_id, actors, attempts, next_at, last_error, first_at FROM _substrat_owed_erasures';
+/**
+ * And every erasure still owed to a dependent app (`_substrat_dependent_erasures`, K-63): one owed after
+ * the copy was taken is in no dump, and losing its row leaves the dependent's logins and roles for the
+ * person with nothing asking its door again.
+ */
+export const HELD_DEPENDENT_ERASURES_SQL =
+  'SELECT tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at FROM _substrat_dependent_erasures';
+
+/** What the two reads above return, as a directory restore holds them across its replace. */
+export interface HeldKeyTombstones {
+  subjects: readonly { scope_id: string; subject_id: string; tenant_id: string; shredded_at: string }[];
+  archives: readonly { owner: string; shredded_at: string }[];
+  /** Every scope's erasure epoch before the replace (`HELD_SCOPE_EPOCHS_SQL`); absent on a caller that holds none. */
+  epochs?: readonly { tenant_id: string; scope_id: string; erasure_epoch: number }[];
+  /** The owed erasures (`HELD_OWED_ERASURES_SQL`); absent on a caller that holds none. */
+  owed?: readonly {
+    tenant_id: string;
+    scope_id: string;
+    subject_id: string;
+    actors: string | null;
+    attempts: number;
+    next_at: string;
+    last_error: string;
+    first_at: string;
+  }[];
+  /** The erasures owed to dependent apps (`HELD_DEPENDENT_ERASURES_SQL`); absent on a caller that holds none. */
+  dependents?: readonly {
+    tenant_id: string;
+    subject_id: string;
+    scope_id: string;
+    vertical: string;
+    attempts: number;
+    next_at: string;
+    last_error: string;
+    first_at: string;
+  }[];
+}
+
+/**
+ * Write each tombstone `HeldKeyTombstones` holds again, after a directory restore has loaded the dump
+ * and inside the same transaction: a key shredded after the copy was taken stays shredded, as a
+ * tenant's own directory object keeps it (`loadTenantExport`). A key the dump holds live loses its
+ * wrapped key and takes the shred's time; a key the dump does not hold is written as a tombstone, so a
+ * later mint cannot hand the subject a working key again; a tombstone the dump already holds keeps its
+ * own time. Each owed erasure, and each erasure owed to a dependent, is written back as this directory held it, over any row the dump carries
+ * for the same tenant, scope and subject (the held row is the later state); one the dump holds that has
+ * settled since comes back and is tried again, which finds nothing left. Every scope's erasure epoch is
+ * raised past both what the copy held and what this directory held, when `epochs` is given: one more than
+ * the higher. Higher than this directory's is not enough on its own, since an erasure after the copy may be
+ * one this directory has also lost; one more than both means no copy recorded before the restore counts as
+ * taken after the erasures it may predate, at the cost of one fresh copy per scope before its reap.
+ * Returns how many keys the dump held live.
+ */
+export function reapplyKeyTombstones(
+  run: (sql: string, ...params: unknown[]) => number,
+  held: HeldKeyTombstones,
+): number {
+  let reapplied = 0;
+  for (const t of held.subjects) {
+    reapplied += run(
+      'UPDATE _substrat_subject_keys SET key_id = NULL, wrapped_dek = NULL, shredded_at = ? WHERE scope_id = ? AND subject_id = ? AND shredded_at IS NULL',
+      t.shredded_at, t.scope_id, t.subject_id,
+    ) > 0 ? 1 : 0;
+    run(
+      `INSERT OR IGNORE INTO _substrat_subject_keys (scope_id, subject_id, tenant_id, key_id, wrapped_dek, created_at, shredded_at)
+       VALUES (?, ?, ?, NULL, NULL, ?, ?)`,
+      t.scope_id, t.subject_id, t.tenant_id, t.shredded_at, t.shredded_at,
+    );
+  }
+  for (const t of held.archives) {
+    reapplied += run(
+      'UPDATE _substrat_admin_archive_keys SET key_id = NULL, wrapped_dek = NULL, shredded_at = ? WHERE owner = ? AND shredded_at IS NULL',
+      t.shredded_at, t.owner,
+    ) > 0 ? 1 : 0;
+    run(
+      'INSERT OR IGNORE INTO _substrat_admin_archive_keys (owner, key_id, wrapped_dek, created_at, shredded_at) VALUES (?, NULL, NULL, ?, ?)',
+      t.owner, t.shredded_at, t.shredded_at,
+    );
+  }
+  if (held.epochs) {
+    // Every scope one past the copy's epoch, then one past this directory's where that is higher.
+    run('UPDATE scopes SET erasure_epoch = COALESCE(erasure_epoch, 0) + 1');
+    for (const e of held.epochs) {
+      run(
+        'UPDATE scopes SET erasure_epoch = ? WHERE tenant_id = ? AND scope_id = ? AND COALESCE(erasure_epoch, 0) < ?',
+        e.erasure_epoch + 1, e.tenant_id, e.scope_id, e.erasure_epoch + 1,
+      );
+    }
+  }
+  for (const o of held.owed ?? []) {
+    run(
+      `INSERT OR REPLACE INTO _substrat_owed_erasures (tenant_id, scope_id, subject_id, actors, attempts, next_at, last_error, first_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      o.tenant_id, o.scope_id, o.subject_id, o.actors, o.attempts, o.next_at, o.last_error, o.first_at,
+    );
+  }
+  for (const d of held.dependents ?? []) {
+    run(
+      `INSERT OR REPLACE INTO _substrat_dependent_erasures (tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      d.tenant_id, d.subject_id, d.scope_id, d.vertical, d.attempts, d.next_at, d.last_error, d.first_at,
+    );
+  }
+  return reapplied;
+}
+
+/**
  * A dumped table's rows as a directory restore reads them (#3494): an array, or a source read
  * lazily that knows how many rows it holds. The paged restore hands the loader the rows it staged,
  * read a batch at a time, so a directory larger than an isolate's memory still loads in one

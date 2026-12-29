@@ -108,6 +108,7 @@ import { selectRateLimits, type RateLimitEnv } from './rate-limit-policy.js';
 import { legacyWithheldFor, routerCall, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
 import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 import { signLandingDoor } from './connector-landing-door.js';
+import { connectorScriptWireOn, logConnectorScriptWire, signConnectorScriptCall, type ConnectorScriptSigning } from './connector-script-wire.js';
 
 export interface Env {
   /**
@@ -244,6 +245,14 @@ export interface Env {
    * unset or unusable then, nothing is signed and an alarm line is written per request.
    */
   WIRE_ROUTER_KEY?: string;
+  /**
+   * A connector script's signed door (docs/rfc/connector-scripts.md §3.5, `connector-script-wire.ts`):
+   * `on` signs a call to a `substrat-connector-*` script with this router's K-58 key, for the roles the
+   * door covers (contracts' `CONNECTOR_SCRIPT_SIGNED_ROLES`), and writes one `connector-script-wire` line
+   * per script call. Effective only beside `WIRE_SIGN` and a usable `WIRE_ROUTER_KEY`. A call the router does
+   * not sign goes as it does today. Anything else is off.
+   */
+  CONNECTOR_SCRIPT_WIRE?: string;
   /**
    * §5.1 (docs/rfc/connector-scripts.md, owner decision 2026-12-08): the control plane's
    * `ConnectorLandingCalls` entrypoint, which lands what a connector script's reconcile lands through the
@@ -383,8 +392,9 @@ const bindingNameFor = (slug: string): string =>
 
 /**
  * Who answers a resolved request, and as what: `aud` is the name a deployment in the namespace is
- * dispatched as, which is what its route envelope names (RFC wire-signing), and `null` for a static
- * binding, which no platform entry wraps and nothing signs for.
+ * dispatched as, and `null` for a static binding. `envelopeFor` is the audience a route envelope names
+ * (RFC wire-signing), and `null` where nothing is signed: a static binding, which no platform entry
+ * wraps, and a region node, which hands the request to its app inside the node (`region.ts`).
  */
 function verticalFor(
   env: Env,
@@ -392,10 +402,10 @@ function verticalFor(
   hostname: string,
   /** The chain position this dispatch runs at: 0 off the internet, deeper for an MCP line delivery (#3360). */
   depth = 0,
-): { fetcher: { fetch(request: Request): Promise<Response> }; aud: string | null } | undefined {
+): { fetcher: { fetch(request: Request): Promise<Response> }; aud: string | null; envelopeFor: string | null } | undefined {
   const region = env.regionDispatch;
   if (typeof region === 'function') {
-    return { fetcher: { fetch: (request) => region(target, request) }, aud: target.deploymentRef };
+    return { fetcher: { fetch: (request) => region(target, request) }, aud: target.deploymentRef, envelopeFor: null };
   }
   // Dispatch on the scope's bound version, if the namespace is bound and the scope
   // has one (orchestration.md §5.4). `get` returns a stub unconditionally; a script
@@ -425,14 +435,14 @@ function verticalFor(
       deploymentRef: target.deploymentRef,
     };
     const fetcher = env.DISPATCH.get(target.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
-    return { fetcher, aud: target.deploymentRef };
+    return { fetcher, aud: target.deploymentRef, envelopeFor: target.deploymentRef };
   }
   // Fallback: the milestone-one static service binding, for a route with no version.
   if (!target.verticalSlug) return undefined;
   const binding = env[bindingNameFor(target.verticalSlug)];
   // A Fetcher is an object with .fetch; anything else in this slot is misconfiguration.
   return binding && typeof (binding as Fetcher).fetch === 'function'
-    ? { fetcher: binding as Fetcher, aud: null }
+    ? { fetcher: binding as Fetcher, aud: null, envelopeFor: null }
     : undefined;
 }
 
@@ -924,30 +934,32 @@ async function dispatch(
   // termination and processing at the edge, ahead of this worker, and the DO
   // jurisdiction pins storage and execution (K-7). Both halves are configuration.
   // Re-checking it in code would be a third enforcement point that can disagree.
-  const { fetcher: vertical, aud } = reached;
+  const { fetcher: vertical, aud, envelopeFor } = reached;
   // K-58 step 7: to an app the router's `WIRE_LEGACY_WITHHOLD` names, a route into the namespace goes on
   // the envelope alone, as a signed-only one does: no shared router credential beside it, and one that
-  // cannot be signed is refused, never sent with neither. A binding outside the namespace (no `aud`)
-  // carries no entry to verify, so it keeps its legacy headers whatever the setting says.
-  if (aud !== null && legacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, target.verticalSlug)) signedOnly = true;
-  const assertion = { secret: env.ROUTER_SECRET, legacy: !signedOnly, fieldCoverageId, ...(trace ? { trace } : {}) };
+  // cannot be signed is refused, never sent with neither. Where nothing is signed (no `envelopeFor`) the
+  // request keeps its legacy headers whatever the setting says.
+  if (envelopeFor !== null && legacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, target.verticalSlug)) signedOnly = true;
+  // A region node's app is handed no shared router credential, whatever the router's environment holds.
+  const secret = typeof env.regionDispatch === 'function' ? undefined : env.ROUTER_SECRET;
+  const assertion = { secret, legacy: !signedOnly, fieldCoverageId, ...(trace ? { trace } : {}) };
   const make = () => assertNode(request, target, assertion);
   // RFC wire-signing step 2: a route envelope beside the legacy headers, for the deployment the
-  // request is dispatched to (`aud`), minted again for the retry. Only a dispatch into the namespace
+  // request is dispatched to (`envelopeFor`), minted again for the retry. Only a dispatch into the namespace
   // is signed, since only those deployments carry the platform's entry; and a request to a path the
   // entry reads as the internal surface is never signed, as a route or as a call.
-  const signer = aud === null ? null : routerSignerOf(env);
+  const signer = envelopeFor === null ? null : routerSignerOf(env);
   // A route the signer cannot sign still goes with its legacy headers (`src/wire-version.ts`); a
   // signed-only request is refused rather than sent unsigned.
   const forward = async (): Promise<Request> => {
-    if (aud === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') {
-      if (signedOnly) throw new WireVersionRefused(aud === null ? 'no-deployment' : !signer ? 'unsigned' : 'not-a-route');
+    if (envelopeFor === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') {
+      if (signedOnly) throw new WireVersionRefused(envelopeFor === null ? 'no-deployment' : !signer ? 'unsigned' : 'not-a-route');
       return make();
     }
     const result = await signer(make(), {
       iss: 'router',
       kind: 'route',
-      aud,
+      aud: envelopeFor,
       tenantId: target.tenantId,
       scopeId: target.scopeId,
       surface: target.surface,
@@ -957,10 +969,10 @@ async function dispatch(
     });
     signing.outcome = result.outcome;
     if (signedOnly && result.outcome === 'failed') {
-      console.error(JSON.stringify({ router: 'wire-sign-refused', kind: 'route', aud, v: 2, reason: result.reason }));
+      console.error(JSON.stringify({ router: 'wire-sign-refused', kind: 'route', aud: envelopeFor, v: 2, reason: result.reason }));
       throw new WireVersionRefused(result.reason);
     }
-    return sent(result, 'route', aud);
+    return sent(result, 'route', envelopeFor);
   };
   let forwarded: Request;
   try {
@@ -1882,9 +1894,10 @@ export async function handleConnectorCall(
  * What differs from {@link handleConnectorCall}, on purpose. The policy's `hosts` are the
  * connector's declared egress for this call, and its `slug` is the script's name, so the egress
  * worker meters the connector under its own name; the empty scope gives it no identity at the
- * relay, a peer or a store. Nothing is sent but the call: no platform secret and no signed
- * envelope, because the script holds nothing a caller could reach through it. Every value it uses
- * arrives in the request, which only the control plane makes.
+ * relay, a peer or a store. Nothing is sent but the call: no platform secret, because the script holds
+ * nothing a caller could reach through it. Every value it uses arrives in the request, which only the
+ * control plane makes. Behind `CONNECTOR_SCRIPT_WIRE`, a role the signed door
+ * covers also carries this router's K-58 envelope over the exact bytes sent (§3.5, `connector-script-wire.ts`).
  *
  * Connection-level roles, and one scoped role: a `dispatch` the platform opened everything for
  * (`opened`, #3377), since such a call is handed no door and is answered from what it carries. Its
@@ -1994,12 +2007,21 @@ export async function handleConnectorScriptCall(
   // The exact bytes a send's nonce is bound to (§5.2): the parsed call, serialized as the control plane digested it.
   const body = connectorScriptCallBody(door ? { ...request, door } : request);
   const framed = attachments.length > 0;
+  // A scoped role takes the call path and a connection-level one the probe path, as a vertical's do.
+  const path = request.role === 'dispatch' || request.role === 'reconcile' ? CONNECTOR_CALL_PATH : CONNECTOR_PROBE_PATH;
+  // The signed door (§3.5), behind its switch: a covered role's envelope over the exact bytes sent. A covered
+  // role carries no attachments, so a framed call is never signed.
+  const wire = connectorScriptWireOn(env);
+  const signing: ConnectorScriptSigning | null = wire
+    ? framed
+      ? { signed: false, reason: 'uncovered' }
+      : await signConnectorScriptCall(env, { script: target.script, role: request.role, path, body })
+    : null;
   const headers = {
     'content-type': framed ? CONNECTOR_CALL_FRAME_CONTENT_TYPE : 'application/json',
     [TRACEPARENT_HEADER]: traceparentFor(rawContext),
+    ...(signing?.signed ? signing.headers : {}),
   };
-  // A scoped role takes the call path and a connection-level one the probe path, as a vertical's do.
-  const path = request.role === 'dispatch' || request.role === 'reconcile' ? CONNECTOR_CALL_PATH : CONNECTOR_PROBE_PATH;
   const call = () =>
     script.fetch(
       new Request(`https://connector${path}`, {
@@ -2012,6 +2034,7 @@ export async function handleConnectorScriptCall(
     );
   const notFound = (): ConnectorCallTransportResult => {
     console.error(`router: connector script '${target.script}' not found`);
+    if (signing) logConnectorScriptWire({ script: target.script, role: request.role }, signing, null);
     return { status: 503, body: { error: `the connector script '${target.script}' did not answer: it is not deployed, or a deploy is still propagating. Nothing ran.` } };
   };
   // The one retry the vertical path takes, for the same reason: a script not found ran nothing. A framed
@@ -2029,6 +2052,7 @@ export async function handleConnectorScriptCall(
       return notFound();
     }
   }
+  if (signing) logConnectorScriptWire({ script: target.script, role: request.role }, signing, response);
   const answered: unknown = await response.json().catch(() => null);
   return { status: response.status, body: answered };
 }

@@ -9,8 +9,13 @@
  *   bookmark of its storage as it was, before it runs them. A fresh object has nothing to keep.
  * - **a rewind is a staff action, audited before it acts and time-boxed.** Without `force` the target
  *   must be a bookmark this object recorded, younger than 24 hours: the backout window where "nothing
- *   happened since" is plausible. `force` admits any bookmark Cloudflare still holds, or a time in the
- *   past 30 days. The audit row is the directory's (`ControlPlaneDO.rewindDirectoryObject`).
+ *   happened since" is plausible. `force` admits any bookmark Cloudflare still holds. The audit row is
+ *   the directory's (`ControlPlaneDO.rewindDirectoryObject`).
+ * - **a time is only approximately a point.** Cloudflare gives a bookmark "approximately" at a time, in no
+ *   stated direction, and nothing reads back the time a bookmark stands for. Bookmarks do compare as strings
+ *   in time order: the read for a time (`listDirectoryObjectBookmarks` with `at`) shows the answer and the
+ *   recorded bookmarks it sorts before. Until it is understood how far before the time the answer can lie, a
+ *   rewind to a time is held, and the rewind names the bookmark that read showed.
  * - **it can be undone.** The answer carries the bookmark of the storage just before the restore; a
  *   forced rewind to it undoes the rewind.
  *
@@ -28,6 +33,9 @@ import { tableExists } from './table-exists.js';
 
 /** The prefix of a refusal, so the directory can tell a refusal from a failure across the hop. */
 export const DIRECTORY_OBJECT_REWIND_REFUSED = 'directory object rewind refused: ';
+/** Until it is understood how far before a time Cloudflare's bookmark for it can lie, a rewind names a bookmark. */
+export const DIRECTORY_OBJECT_REWIND_TIME_HELD =
+  'a rewind to a time is held: Cloudflare gives a bookmark only approximately at a time, and it can lie earlier. Read the bookmarks with this time, compare, and rewind to a bookmark';
 /** Without `force`: how old a recorded bookmark may be (a scope's rewind keeps the same window). */
 export const DIRECTORY_OBJECT_REWIND_WINDOW_MS = 24 * 3_600_000;
 /** How far back Cloudflare holds a SQLite object's history. */
@@ -120,13 +128,64 @@ export const currentBookmark = async (storage: DurableObjectStorage): Promise<st
   return typeof pitr.getCurrentBookmark === 'function' ? pitr.getCurrentBookmark() : null;
 };
 
-export async function listDirectoryObjectBookmarks(storage: DurableObjectStorage): Promise<DirectoryObjectBookmarks> {
-  const sql = storage.sql;
-  const recorded = tableExists(sql, BOOKMARKS)
+const recordedIn = (sql: SqlStorage): DirectoryObjectBookmark[] =>
+  tableExists(sql, BOOKMARKS)
     ? (sql.exec(`SELECT bookmark, taken_at, reason FROM ${BOOKMARKS} ORDER BY taken_at DESC`).toArray() as { bookmark: string; taken_at: string; reason: string }[])
         .map((r) => ({ bookmark: r.bookmark, takenAt: r.taken_at, reason: r.reason }))
     : [];
-  return { recorded, current: await currentBookmark(storage) };
+
+/**
+ * What Cloudflare answers for a time, without restoring anything. It promises a bookmark only "approximately"
+ * at the time, in no stated direction, and the platform cannot read the time a bookmark stands for. What it can
+ * say: bookmarks compare as strings in time order, so an answer that sorts before a bookmark this object
+ * recorded at or before the time lies earlier than that recording, and a rewind to it also discards what was
+ * written between them.
+ */
+export interface DirectoryObjectBookmarkForTime {
+  at: string;
+  bookmark: string;
+  /** Bookmarks this object recorded at or before `at` that the answer sorts before, newest first. */
+  earlierThanRecorded: DirectoryObjectBookmark[];
+}
+
+export async function listDirectoryObjectBookmarks(
+  storage: DurableObjectStorage,
+  at?: string,
+  nowMs = Date.now(),
+): Promise<DirectoryObjectBookmarks & { forTime?: DirectoryObjectBookmarkForTime }> {
+  const recorded = recordedIn(storage.sql);
+  const current = await currentBookmark(storage);
+  if (at === undefined) return { recorded, current };
+  const pitr = pitrOf(storage);
+  if (typeof pitr.getBookmarkForTime !== 'function') refuse(NOT_AVAILABLE);
+  const t = timeOf(at, nowMs);
+  const bookmark = await pitrCall(() => pitr.getBookmarkForTime!(t));
+  return { recorded, current, forTime: { at, bookmark, earlierThanRecorded: earlierThan(bookmark, t, recorded) } };
+}
+
+/** The recorded bookmarks taken at or before `t` that `bookmark` sorts before (Cloudflare: lexical order is time order). */
+const earlierThan = (bookmark: string, t: number, recorded: DirectoryObjectBookmark[]): DirectoryObjectBookmark[] =>
+  recorded.filter((r) => Date.parse(r.takenAt) <= t && bookmark < r.bookmark);
+
+const NOT_AVAILABLE = 'point-in-time recovery is not available on this host (it is production-plane only)';
+
+/** workerd carries the calls and throws from them: that is the same "not here" as their absence. */
+async function pitrCall<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('does not implement point-in-time recovery')) refuse(NOT_AVAILABLE);
+    throw err;
+  }
+}
+
+/** A time a rewind or the read for one names: parsed, not in the future, within the 30 days Cloudflare holds. */
+function timeOf(at: string, nowMs: number): number {
+  const t = Date.parse(at);
+  if (!Number.isFinite(t)) refuse(`${at} is not a time`);
+  if (t > nowMs) refuse('the time is in the future');
+  if (nowMs - t > PITR_HORIZON_MS) refuse('the time is older than the 30 days point-in-time recovery holds');
+  return t;
 }
 
 /** A rewind's target: a bookmark, or (forced only) a time. */
@@ -140,6 +199,11 @@ export interface DirectoryObjectRewindInput {
 export interface DirectoryObjectRewound {
   /** The bookmark the storage is restored to on restart. */
   rewindingTo: string;
+  /**
+   * When this object recorded `rewindingTo`, the one time the platform knows a bookmark stands for; null for
+   * any other bookmark, Cloudflare's answer for a time included, whose time is "approximately" the one asked.
+   */
+  recordedAt?: string | null;
   /** The storage just before the restore: a forced rewind to it undoes this one. */
   undo: string;
   /**
@@ -162,6 +226,9 @@ function refuse(why: string): never {
 /**
  * Judge the target, arm the restore, and schedule the abort that completes it. Refusals throw with
  * `DIRECTORY_OBJECT_REWIND_REFUSED` and arm nothing.
+ *
+ * #37: subject-key tombstones, erasure epochs and owed erasures are decided by the directory, not this object;
+ * this rewind holds them across it before any of those families moves here.
  */
 export async function rewindDirectoryObjectStorage(
   ctx: DurableObjectState,
@@ -169,31 +236,25 @@ export async function rewindDirectoryObjectStorage(
   nowMs: number,
 ): Promise<DirectoryObjectRewound> {
   const pitr = pitrOf(ctx.storage);
-  if (typeof pitr.onNextSessionRestoreBookmark !== 'function' || typeof pitr.getBookmarkForTime !== 'function') {
-    refuse('point-in-time recovery is not available on this host (it is production-plane only)');
-  }
+  if (typeof pitr.onNextSessionRestoreBookmark !== 'function' || typeof pitr.getBookmarkForTime !== 'function') refuse(NOT_AVAILABLE);
   if ((input.bookmark === undefined) === (input.at === undefined)) refuse('name exactly one of a bookmark or a time');
-  let bookmark = input.bookmark;
+  const recorded = recordedIn(ctx.storage.sql);
+  const bookmark = input.bookmark;
   if (input.at !== undefined) {
     if (!input.force) refuse('a time is not a bookmark this object recorded: rewinding to one needs force');
-    const t = Date.parse(input.at);
-    if (!Number.isFinite(t)) refuse(`${input.at} is not a time`);
-    if (t > nowMs) refuse('the time is in the future');
-    if (nowMs - t > PITR_HORIZON_MS) refuse('the time is older than the 30 days point-in-time recovery holds');
-    bookmark = await pitr.getBookmarkForTime!(t);
+    timeOf(input.at, nowMs);
+    // Held until it is understood how far before the time Cloudflare's answer can lie (the read shows it).
+    refuse(DIRECTORY_OBJECT_REWIND_TIME_HELD);
   } else if (!input.force) {
-    const sql = ctx.storage.sql;
-    const row = tableExists(sql, BOOKMARKS)
-      ? (sql.exec(`SELECT taken_at FROM ${BOOKMARKS} WHERE bookmark = ?`, bookmark!).toArray()[0] as { taken_at: string } | undefined)
-      : undefined;
+    const row = recorded.find((r) => r.bookmark === bookmark);
     if (!row) refuse('not a bookmark this object recorded before a schema change (force admits any bookmark Cloudflare holds)');
-    const age = nowMs - Date.parse(row!.taken_at);
+    const age = nowMs - Date.parse(row!.takenAt);
     if (age > DIRECTORY_OBJECT_REWIND_WINDOW_MS) {
       refuse(`the bookmark is ${Math.round(age / 3_600_000)}h old, and rewinding discards every write since it: force if that loss is intended`);
     }
   }
-  const undo = await pitr.onNextSessionRestoreBookmark!(bookmark!);
+  const undo = await pitrCall(() => pitr.onNextSessionRestoreBookmark!(bookmark!));
   // Answer first, then restart to complete the restore: an immediate abort would take the answer with it.
   setTimeout(() => ctx.abort(), 100);
-  return { rewindingTo: bookmark!, undo };
+  return { rewindingTo: bookmark!, recordedAt: recorded.find((r) => r.bookmark === bookmark)?.takenAt ?? null, undo };
 }

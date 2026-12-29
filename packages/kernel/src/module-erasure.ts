@@ -33,6 +33,13 @@
  * written down in kernel-design.md §13.1 rather than implied.
  */
 import {
+  ATTACHMENT_ADDED,
+  ATTACHMENT_DOWNLOAD_LINK_MINTED,
+  ATTACHMENT_DOWNLOAD_LINK_REVOKED,
+  ATTACHMENT_REMOVED,
+  ATTACHMENT_UPLOAD_LINK_MINTED,
+  ATTACHMENT_UPLOAD_LINK_REDEEMED,
+  ATTACHMENT_UPLOAD_LINK_REVOKED,
   namesSpineTable,
   substratError,
   subjectErasureDeclaration,
@@ -577,6 +584,26 @@ const NOT_FREE_TEXT = /^(id|.*_id|.*_ids|.*_at|.*_by|.*_on)$/i;
 const NOT_TEXT_TYPE = /\b(INT|INTEGER|TINYINT|SMALLINT|MEDIUMINT|BIGINT|INT2|INT8|REAL|DOUBLE|FLOAT|NUMERIC|DECIMAL|BOOL|BOOLEAN|DATE|DATETIME|TIMESTAMP|TIME)\b/i;
 
 /**
+ * The events the kernel writes about a file: one added or removed, an upload link minted, redeemed or
+ * revoked, and a download link minted or revoked. One about a file names it (its name, size, content
+ * hash) and its uploader; one about a link names its minter or revoker, and an upload link may name the
+ * file it was minted for. Each names the record it is on. One classified to the person is emptied by
+ * the erasure; the erasure leaves every other as it is (`attachmentEvents`).
+ */
+export const FILE_EVENT_TYPES: readonly string[] = [
+  ATTACHMENT_ADDED,
+  ATTACHMENT_REMOVED,
+  ATTACHMENT_UPLOAD_LINK_MINTED,
+  ATTACHMENT_UPLOAD_LINK_REDEEMED,
+  ATTACHMENT_UPLOAD_LINK_REVOKED,
+  ATTACHMENT_DOWNLOAD_LINK_MINTED,
+  ATTACHMENT_DOWNLOAD_LINK_REVOKED,
+];
+
+/** Where each file event's payload names a person: the uploader, a link's minter, a link's revoker. */
+const FILE_EVENT_PEOPLE = ['$.attachment.createdBy', '$.mintedBy', '$.revokedBy'] as const;
+
+/**
  * What one erasure leaves in the scope (`erasureRemainder`), read inside its transaction before it
  * writes. Every attachment read is by the `(entity_type, entity_id)` index, with an `entity_type` probe
  * first so an entity no file names costs one index seek. The uploader total has no index: one pass
@@ -589,6 +616,10 @@ function remainderOf(sql: ScopedSql, plans: readonly ModuleErasurePlan[], subjec
   const out: ErasureRemainder = { attachmentsOnReached: [], notCounted: [], uploaded: { total: 0, outsideReached: 0 }, keptText: [] };
   let mineOnReached = 0;
   let split = true;
+  // The file events about a reached record, matched by the record the event's envelope names, which the
+  // outbox indexes; `null` once a reached entity has no single-column key, as its files are not counted.
+  const onRecords: { entityType: string; where: string; params: SqlValue[] }[] = [];
+  let eventsCountable = true;
   for (const plan of plans) {
     for (const entity of plan.declaration.entities) {
       if (entity.mode === 'custom' || entity.mode === 'unreached') {
@@ -598,8 +629,10 @@ function remainderOf(sql: ScopedSql, plans: readonly ModuleErasurePlan[], subjec
       const mode = entity.mode;
       const table = ident(entity.table);
       const { where: match, params } = subjectMatchOf(entity, subjectId);
+      const key = entity.primaryKey?.length === 1 ? ident(entity.primaryKey[0]!) : null;
+      if (key === null) eventsCountable = false;
+      else onRecords.push({ entityType: entity.entityType, where: `(entity_type = ? AND entity_id IN (SELECT ${key} FROM ${table} WHERE ${match}))`, params: [entity.entityType, ...params] });
       if (attachments) {
-        const key = entity.primaryKey?.length === 1 ? ident(entity.primaryKey[0]!) : null;
         if (key === null) {
           out.attachmentsOnReached.push({ module: plan.moduleId, entityType: entity.entityType, mode, files: null });
           split = false;
@@ -631,5 +664,44 @@ function remainderOf(sql: ScopedSql, plans: readonly ModuleErasurePlan[], subjec
     out.uploaded.total = Number(row?.n ?? 0);
     out.uploaded.outsideReached = split ? Math.max(0, out.uploaded.total - mineOnReached) : null;
   }
+  out.attachmentEvents = eventsCountable ? fileEventsOf(sql, onRecords, subjectId) : null;
   return out;
+}
+
+/**
+ * The file events (`FILE_EVENT_TYPES`) in the scope's outbox that are about the person: on a record the
+ * erasure reached, or naming them as a file's uploader or a link's minter or revoker. They are counted
+ * whether or not the file is still there, since a removed file's events stay too. Only the outbox is
+ * read: an event older than its retention is no longer in the scope and is not counted. A read over the
+ * file events alone (the outbox's type index); a failure is `null`, not counted, and the rest of the
+ * remainder stands.
+ */
+function fileEventsOf(
+  sql: ScopedSql,
+  onRecords: readonly { entityType: string; where: string; params: SqlValue[] }[],
+  subjectId: string,
+): number | null {
+  const people = FILE_EVENT_PEOPLE.map((path) => `json_extract(payload, '${path}') = ?`);
+  const types = FILE_EVENT_TYPES.map(() => '?').join(', ');
+  try {
+    // Only the record types that have a file event are matched, which keeps the count's parameters
+    // within a statement's limit however many record types the erasure reached.
+    const withEvents = new Set(sql.query<{ t: string }>(
+      `SELECT DISTINCT entity_type AS t FROM _substrat_outbox WHERE type IN (${types}) AND payload IS NOT NULL`,
+      [...FILE_EVENT_TYPES],
+    ).map((r) => r.t));
+    if (withEvents.size === 0) return 0;
+    const reached = onRecords.filter((r) => withEvents.has(r.entityType));
+    const [row] = sql.query<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM _substrat_outbox
+        WHERE type IN (${types}) AND payload IS NOT NULL
+          AND (${[...reached.map((r) => r.where), ...people].join(' OR ')})
+          -- One classified to the person is emptied by this erasure, so it is not kept: never both.
+          AND NOT (COALESCE(subject_id, '') = ? AND pii_class != 'none')`,
+      [...FILE_EVENT_TYPES, ...reached.flatMap((r) => r.params), ...FILE_EVENT_PEOPLE.map(() => subjectId), subjectId],
+    );
+    return Number(row?.n ?? 0);
+  } catch {
+    return null;
+  }
 }

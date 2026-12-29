@@ -1,5 +1,78 @@
 # @substrat-run/dashboard-web
 
+## 0.23.65
+
+### Patch Changes
+
+- 5b4fff8: The findings inbox is kept current by the same live reads as the rest of the dashboard, on the clock of the other failure reads (five minutes, nothing while the tab is hidden), instead of a refresh of its own. Opening the page asks for each tab's first page and the active rules once, as before. A page walked with "Load more" keeps its rows, and a change made while a look is in flight still wins over the look.
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [7d695f3]
+- Updated dependencies [8393ef7]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [7b36667]
+- Updated dependencies [d57ed61]
+  - @substrat-run/contracts@0.295.0
+
+## 0.23.64
+
+### Patch Changes
+
+- 79ed376: Dark mode follows the system by default. The top bar has an Appearance menu (System, Light, Dark), remembered in this browser; an old stored "light" from the dashboard reads as System. Dark text and the primary button's hover meet WCAG AA.
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [9374b9c]
+- Updated dependencies [ede3f7e]
+- Updated dependencies [10de5af]
+- Updated dependencies [39f0070]
+- Updated dependencies [14d9eb4]
+- Updated dependencies [985a6a6]
+- Updated dependencies [ae30017]
+- Updated dependencies [14d9eb4]
+- Updated dependencies [b99d21e]
+- Updated dependencies [1b262e0]
+- Updated dependencies [7b8491f]
+- Updated dependencies [610c984]
+- Updated dependencies [79ed376]
+- Updated dependencies [721fb23]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/elements@0.15.0
+  - @substrat-run/model-view@0.20.0
+
+## 0.23.63
+
+### Patch Changes
+
+- Updated dependencies [2840c18]
+- Updated dependencies [fa0059f]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [76b91ff]
+- Updated dependencies [aa84aa8]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [64771e3]
+- Updated dependencies [0be1dcd]
+- Updated dependencies [98d7898]
+- Updated dependencies [abd45a0]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [ac1843a]
+- Updated dependencies [a2fd25f]
+- Updated dependencies [c241505]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [be108bd]
+- Updated dependencies [a117541]
+  - @substrat-run/contracts@0.293.0
+
 ## 0.23.62
 
 ### Patch Changes

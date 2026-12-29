@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useAppearance } from '@substrat-run/ui/use-appearance';
 import { deleteUnfinished } from '../lib/fleet-rows';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
@@ -531,11 +532,14 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
     setNote(null);
     try {
       if (value === null) {
-        const r = DEV_MOCK ? { note: undefined } : await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
+        const r = DEV_MOCK ? { removedFromApp: true, fromProduction: false, note: undefined } : await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
         onSetting(key, null);
         dropDraft(key);
-        // The plane stops delivering it; nothing takes the value off the running app (#4209 review).
-        setNote(r.note ? `Removed ${environmentLabel(env.name)}’s own ${key}: ${r.note}.` : `Removed ${environmentLabel(env.name)}’s own ${key}. The running app keeps the value it was given until another delivery replaces it, which a serve does only if the app carries ${key} from production.`);
+        // The plane stops delivering it and removes it from the running app; its note says when the app did not confirm that.
+        setNote(r.note ? `Removed ${environmentLabel(env.name)}’s own ${key}: ${r.note}.`
+          : r.fromProduction ? `Removed ${environmentLabel(env.name)}’s own ${key}; the running app now has production’s value.`
+          : r.removedFromApp ? `Removed ${environmentLabel(env.name)}’s own ${key} here and from the running app.`
+          : `Removed ${environmentLabel(env.name)}’s own ${key} here, but the running app did not confirm it no longer holds it. Set a new value to replace it there.`);
       } else {
         const r = DEV_MOCK
           ? { key, changed: true, delivered: true, secret: !!view.spec.find((s) => s.key === key)?.secret }
@@ -1929,12 +1933,14 @@ function Model({ teamId, app, scopeId }: { teamId: string; app: AppRow; scopeId?
     };
   }, [teamId, scope]);
 
+  const { dark } = useAppearance();
   const running = view?.running;
   const html = useMemo(() => {
     if (!running?.model) return null;
     const coordinate = `${app.vertical_slug}@${running.version ?? running.versionId ?? 'unknown'}`;
-    return renderModelHtml(running.model, { source: coordinate, title: coordinate });
-  }, [running, app.vertical_slug]);
+    // Pinned to the page's theme: the frame's own media query would answer for the system.
+    return renderModelHtml(running.model, { source: coordinate, title: coordinate, theme: dark ? 'dark' : 'light' });
+  }, [running, app.vertical_slug, dark]);
 
   if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load the model — {err}</div>;
   if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading model…</div>;
@@ -2761,6 +2767,10 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
   );
 }
 
+/** The rows of a dump's tables. One holding bytes writes them under `tagged`, and a file may hold anything. */
+const dumpRowCount = (tables: readonly { rows: unknown[][] | { tagged: unknown[][] } }[]): number =>
+  tables.reduce((n, t) => n + ((Array.isArray(t.rows) ? t.rows : t.rows?.tagged)?.length ?? 0), 0);
+
 /**
  * Export & import (preview-and-snapshots.md §8 — the dashboard half of the CLI's
  * `scope pull`/`scope restore`). Export downloads the app's data as a `.dump.json`
@@ -2772,7 +2782,7 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
 function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow; canRestore: boolean }) {
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  const [pending, setPending] = useState<{ name: string; tables: DumpTable[]; stores: DumpStore[]; rows: number } | null>(null);
+  const [pending, setPending] = useState<{ name: string; tables: DumpTable[]; stores: DumpStore[]; rows: number; masked: boolean } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -2785,7 +2795,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         return;
       }
       const dump = await downloadAppExport(teamId, app.app_scope_id);
-      const rows = dump.tables.reduce((n, t) => n + t.rows.length, 0);
+      const rows = dumpRowCount(dump.tables);
       setNote(
         dump.masked
           ? `Exported ${dump.tables.length} tables (${rows} rows). Recognized personal data is pseudonymized — plausible fake values, not real ones — and free text reads [masked]. It is not anonymized: a rare combination can still re-identify, so treat the file as personal data. Full-fidelity export is a CLI/staff affordance.`
@@ -2802,12 +2812,12 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
     setNote(null);
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text()) as { tables?: DumpTable[]; stores?: DumpStore[] };
+      const parsed = JSON.parse(await file.text()) as { tables?: DumpTable[]; stores?: DumpStore[]; masked?: unknown };
       if (!Array.isArray(parsed.tables) || parsed.tables.length === 0) {
         throw new Error(`${file.name} is not a scope dump (no tables) — expected a .dump.json export`);
       }
-      const rows = parsed.tables.reduce((n, t) => n + (Array.isArray(t.rows) ? t.rows.length : 0), 0);
-      setPending({ name: file.name, tables: parsed.tables, stores: parsed.stores ?? [], rows });
+      const rows = dumpRowCount(parsed.tables);
+      setPending({ name: file.name, tables: parsed.tables, stores: parsed.stores ?? [], rows, masked: parsed.masked === true });
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -2824,7 +2834,13 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         setNote('Import is not available in the preview.');
       } else {
         const r = await teamApi(teamId).restoreInstalledApp({ scopeId: app.app_scope_id, tables: pending.tables, stores: pending.stores });
-        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data. The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
+        // What the app had that the file does not carry, as the load recorded it: named, so nobody reads the import as whole.
+        const missing = r.notPutBack?.length ? ` The file does not carry these, and they were not put back: ${r.notPutBack.join(', ')}.` : '';
+        // A masked file's names and free text are made up and it carries nobody's access: said, so nobody reads it as the app put back.
+        const masked = pending.masked
+          ? ' This was a masked file: names and free text are made up, and nobody’s access to the app came back with it. It is for a copy to look at, not for putting an app back.'
+          : '';
+        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data.${missing}${masked} The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
       }
       setPending(null);
     } catch (e) {
@@ -2866,6 +2882,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
           <div>→ ALL current data in {app.name} is replaced by the file’s</div>
           <div>→ a preview of today’s data is created first (kept 7 days)</div>
           <div>→ a pseudonymized export restores fake names, emails and phones over real ones</div>
+          {pending?.masked && <div>→ this file is masked: everyone loses access to the app, the owner too</div>}
         </div>
       </Dialog>
     </div>
@@ -3419,7 +3436,7 @@ function TablePage({
  * write-only: never sent back, shown as "set" and left blank to keep. Values are stored
  * on the account; saving also attempts live delivery to the running app.
  */
-function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
+export function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
   const [view, setView] = useState<AppEnvView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [inputs, setInputs] = useState<Record<string, string>>({});
@@ -3505,7 +3522,15 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
 
   const remove = async (key: string) => {
     if (DEV_MOCK) return;
-    await teamApi(teamId).deleteAppEnv({ scopeId: app.app_scope_id, key }).catch(() => {});
+    setNote(null);
+    try {
+      const r = await teamApi(teamId).deleteAppEnv({ scopeId: app.app_scope_id, key });
+      // Said either way: removed from the running app too, or removed here while the app still holds it.
+      setNote(r.removedFromApp ? `Removed ${key} here and from the running app.`
+        : (r.note ?? `Removed ${key} here, but the running app did not confirm it no longer holds it. Save a new value to replace it there.`));
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    }
     setNonce((n) => n + 1);
   };
 

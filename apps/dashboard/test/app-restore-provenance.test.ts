@@ -6,6 +6,8 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, problemDetail, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, ROLES, provisionDashboard } from '../src/index.js';
+import { UNNAMED_NOT_PUT_BACK, UNNAMED_VIEWS_NOT_PUT_BACK } from '../src/provision.js';
+import { walkAll } from '../src/walk-all.js';
 
 /**
  * `POST /api/teams/:teamId/apps/:scopeId/restore` (#1869): the uploaded file's `sourceScopeId` reaches the
@@ -64,7 +66,10 @@ describe('the app restore and rewind routes', () => {
   let restores: Record<string, unknown>[];
   /** Every path the plane was asked for. */
   let planeCalls: string[];
+  /** The plane's answer to a restore, when a test sets one. */
+  let restoreAnswer: (() => Response) | undefined;
   let env: Record<string, unknown>;
+  let dashOwner: ReturnType<typeof principalId.parse>;
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'substrat-app-restore-'));
@@ -73,8 +78,10 @@ describe('the app restore and rewind routes', () => {
     for (const m of MODULES) host.registerModule(m);
     restores = [];
     planeCalls = [];
+    restoreAnswer = undefined;
 
     const owner = principalId.parse(ulid());
+    dashOwner = owner;
     const node = await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner, slug: 'restores', name: 'Restores' });
     await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
     const link = (sub: string, principal: typeof owner) =>
@@ -96,12 +103,12 @@ describe('the app restore and rewind routes', () => {
       CONTROL_PLANE_SVC: {
         fetch: async (url: string | URL | Request, init?: RequestInit) => {
           const path = new URL(String(url)).pathname.replace(/^\/api/, '');
-          planeCalls.push(path);
+          planeCalls.push(`${init?.method === 'DELETE' ? 'DELETE ' : ''}${path}`);
           if (path === '/tenant-tokens') return Response.json({ token: 'tenant-token' });
           if (path.endsWith('/snapshots')) return Response.json({ id: ulid() }, { status: 201 });
           if (path.endsWith('/restore')) {
             restores.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-            return Response.json({ restored: appScope, tables: 1 });
+            return restoreAnswer?.() ?? Response.json({ restored: appScope, tables: 1 });
           }
           if (path.endsWith('/rewind')) {
             return Response.json({ rewindingTo: 'bookmark-1' });
@@ -138,6 +145,52 @@ describe('the app restore and rewind routes', () => {
       },
       env,
     );
+
+  /** The `data-restored` rows the team's dashboard holds for the app. */
+  const restoredRows = async () => {
+    const dash = await host.getScope(dashOwner, tenant, dashScope);
+    return (await walkAll(dash, 'dashboard/app-events', { appScopeId: appScope })).filter((e) => e.kind === 'data-restored');
+  };
+  const problem = (status: number, detail: string) =>
+    () => new Response(JSON.stringify({ type: 'about:blank', title: 'refused', status, detail }), { status, headers: { 'content-type': 'application/problem+json' } });
+
+  it("an uploaded file that names none of the app's schema loads for the owner, and says what it could not name", async () => {
+    const res = await upload({});
+    expect(res.status).toBe(200);
+    // The plane sets the upload's reason itself: the dashboard sends no override.
+    expect(restores[0]).not.toHaveProperty('acceptSchemaLoss');
+    // This plane answers no record of what it did not put back, so it is said rather than named.
+    expect(((await res.json()) as { notPutBack?: string[] }).notPutBack).toEqual([UNNAMED_NOT_PUT_BACK]);
+    expect(await restoredRows()).toHaveLength(1);
+  });
+
+  it('a file naming a trigger that writes is refused, with no data-restored row and no safety copy', async () => {
+    const trigger = { type: 'trigger', name: 't_w', ddl: 'CREATE TRIGGER t_w AFTER INSERT ON t BEGIN INSERT INTO t VALUES (1); END' };
+    const res = await upload({ tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], rows: [], objects: [trigger], objectKinds: ['index', 'trigger', 'view'] }] });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(await res.text()).toContain('t_w');
+    expect(planeCalls.filter((p) => p.endsWith('/snapshots') || p.endsWith('/restore'))).toEqual([]);
+    expect(await restoredRows()).toHaveLength(0);
+  });
+
+  it('once the safety copy is made it stays: a refusal from the plane or a lost answer writes the row and names the preview', async () => {
+    const refusal = 'load refused: it names trigger t_w, which a load cannot put back; nothing was loaded. A person can load it anyway with acceptSchemaLoss and a reason, which the admin log records';
+    const lost = () => { throw new TypeError('network connection lost'); };
+    for (const [i, answer] of [problem(422, refusal), lost].entries()) {
+      restoreAnswer = answer;
+      const res = await upload({});
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(await res.text()).toMatch(/The data from before the import is kept as preview \S+ in the Previews tab\./);
+      expect(planeCalls.filter((p) => p.startsWith('DELETE '))).toEqual([]);
+      expect(await restoredRows()).toHaveLength(i + 1);
+    }
+  });
+
+  it('an answer with no record says only views may be gone when every module table named its objects', async () => {
+    const res = await upload({ tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], rows: [], objects: [{ type: 'index', name: 't_x', ddl: 'CREATE INDEX t_x ON t (x)' }] }] });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { notPutBack?: string[] }).notPutBack).toEqual([UNNAMED_VIEWS_NOT_PUT_BACK]);
+  });
 
   it('a viewer is refused rewind with 403 before any plane call', async () => {
     const res = await rewind('viewer');

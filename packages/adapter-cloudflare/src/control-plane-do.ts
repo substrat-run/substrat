@@ -213,12 +213,15 @@ import {
   environmentRecordedConnectorIn,
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
+  DEPENDENT_ERASURE_DUE_OF_SQL,
+  nextDependentErasureAt,
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_LIST_SQL,
   OWED_ERASURES_DDL,
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
   OWED_ERASURE_SUBJECTS_SQL,
+  claimOwedErasureIn,
   dueOwedErasureOf,
   holdOwedErasureIn,
   owedErasureOf,
@@ -330,6 +333,13 @@ import {
   loadDirectoryDump,
   HELD_CONNECTION_REVOCATIONS_SQL,
   reapplyConnectionRevocations,
+  HELD_SUBJECT_KEY_TOMBSTONES_SQL,
+  HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL,
+  HELD_OWED_ERASURES_SQL,
+  HELD_DEPENDENT_ERASURES_SQL,
+  HELD_SCOPE_EPOCHS_SQL,
+  reapplyKeyTombstones,
+  type HeldKeyTombstones,
   REAP_CONNECTIONS_PER_UNIT,
   reapConnectionsLeftRefusal,
   type HeldConnectionRevocation,
@@ -388,7 +398,8 @@ import {
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { SCRIPT_HOLDS_INDEX_DDL, retentionWindowDays, scopeRetentionDays, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
-import { canonicalInstant, payerSql, provisionedParent, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { canonicalInstant, payerSql, provisionedParent, SERVING_PAYERS_DUE_OF_SQL, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
   ROUTE_READ_MODEL_TABLE_GLOB,
@@ -414,6 +425,7 @@ import {
   appInstallIndexStub,
   compareInstallPage,
   installIndexReadsOf,
+  installIndexReadsModeOf,
   installIntentsOn,
   installIndexWalksOn,
   INSTALL_INDEX_CLOSED,
@@ -421,6 +433,7 @@ import {
   DIRECTORY_INSTALL_INTENTS_SWITCH,
   DIRECTORY_INSTALL_INDEX_WALKS_SWITCH,
   type InstallIntent,
+  type HeldRead,
   type InstallsHeld,
   type IntentTruth,
   installProjectionConfigOf,
@@ -505,6 +518,7 @@ import {
 import {
   clearSwitchOwedIn,
   forgetSwitchesIn,
+  claimDependentErasureIn,
   holdDependentErasuresIn,
   recordDependentErasuresIn,
   restoreSwitchRecordIn,
@@ -790,7 +804,7 @@ import { platformAccessPairs, type AccessPairs } from './platform-access-pairs.j
 import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type DirectorySummaryRequestOutcome, type TenantDirectoryDO } from './directory-objects.js';
 // D-78: point-in-time restore of a directory object, the first recovery tool.
 import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjectRestored, type DirectoryObjectRestoreInput, type DirectoryRefill } from './directory-object-restore.js';
-import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
+import { DIRECTORY_OBJECT_REWIND_REFUSED, DIRECTORY_OBJECT_REWIND_TIME_HELD, type DirectoryObjectBookmarkForTime, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
   AdminLogEntry,
@@ -1198,6 +1212,8 @@ export interface VersionRow {
 export type VersionListRow = Omit<VersionRow, 'manifest_json'> & {
   outbound_json: string | null;
   calls_json: string | null;
+  /** `platformKernelScope` as JSON text: `false`, or null. */
+  kernel_scope_json: string | null;
 };
 
 export interface ChannelRow {
@@ -2886,7 +2902,7 @@ export class ControlPlaneDO extends DurableObject {
       quiet: () => this.routeCallDepth === 0,
       armRetry: async (at) => {
         const current = await ctx.storage.getAlarm();
-        if (current === null || current > at) await ctx.storage.setAlarm(at);
+        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
       },
     });
     this.directoryBackfill = directoryBackfillFor(env, this.directoryMirror, this.directoryBackfillLimits());
@@ -2901,7 +2917,7 @@ export class ControlPlaneDO extends DurableObject {
       applyCarried: (write) => this.applyCarried(write),
       armRetry: async (at) => {
         const current = await ctx.storage.getAlarm();
-        if (current === null || current > at) await ctx.storage.setAlarm(at);
+        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
       },
       // #4122: the alarm pass's rotation resumes where it stood after a restart.
       rotation: {
@@ -2916,12 +2932,12 @@ export class ControlPlaneDO extends DurableObject {
       if (this.directoryMirror?.backfillWanted() || this.directoryCutover?.wanted()) {
         const current = await ctx.storage.getAlarm();
         const at = Date.now() + 1_000;
-        if (current === null || current > at) await ctx.storage.setAlarm(at);
+        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
       } else if (this.directoryCutover?.readsWants()) {
         // K-68 3e: the registry decides, and may hold a want nothing local knows of; one pass reads them.
         const current = await ctx.storage.getAlarm();
         const at = Date.now() + CUTOVER_RETRY_MS;
-        if (current === null || current > at) await ctx.storage.setAlarm(at);
+        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
       }
     });
   }
@@ -3177,7 +3193,7 @@ export class ControlPlaneDO extends DurableObject {
   private directoryObjectOf(target: string):
     | {
         stub: {
-          bookmarks(): Promise<DirectoryObjectBookmarks>;
+          bookmarks(at?: string): Promise<DirectoryObjectBookmarks & { forTime?: DirectoryObjectBookmarkForTime }>;
           rewind(input: DirectoryObjectRewindInput, session?: string, appliedSeq?: number): Promise<DirectoryObjectRewound>;
           rewindState(): Promise<{ session: string; rewinding?: boolean; rewound?: boolean }>;
           exports: TenantDirectoryDO['exports'];
@@ -3198,11 +3214,21 @@ export class ControlPlaneDO extends DurableObject {
     return { stub: tenantDirectoryStub(tenants, target, 'global') as never, tenantId: target };
   }
 
-  /** Staff: the bookmarks a directory object recorded before its schema changes, and its storage's now. Reads only. */
-  async directoryObjectBookmarks(target: string): Promise<DirectoryObjectBookmarks | { refused: string }> {
+  /**
+   * Staff: the bookmarks a directory object recorded before its schema changes, and its storage's now. With
+   * `at`, also the bookmark Cloudflare gives for that time and the recorded ones it sorts before, so a time
+   * can be looked at before a rewind names it. Reads only.
+   */
+  async directoryObjectBookmarks(target: string, at?: string): Promise<(DirectoryObjectBookmarks & { forTime?: DirectoryObjectBookmarkForTime }) | { refused: string }> {
     const object = this.directoryObjectOf(target);
     if ('refused' in object) return object;
-    return object.stub.bookmarks();
+    try {
+      return await object.stub.bookmarks(at);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
+      throw err;
+    }
   }
 
   /**
@@ -3220,6 +3246,8 @@ export class ControlPlaneDO extends DurableObject {
   ): Promise<(DirectoryObjectRewound & { installs?: InstallReprojection; owedLost?: number; refill: DirectoryRefill }) | { refused: string }> {
     const object = this.directoryObjectOf(target);
     if ('refused' in object) return object;
+    // Known before anything runs: no audit row and no forgotten comparison for a rewind that cannot happen.
+    if (input.at !== undefined) return { refused: DIRECTORY_OBJECT_REWIND_TIME_HELD };
     if (object.tenantId !== null && !input.force) {
       const flag = cutoverFlagIn(this.sql, object.tenantId);
       if (flag && flag.state !== 'off') {
@@ -3525,7 +3553,7 @@ export class ControlPlaneDO extends DurableObject {
 
   private async armAlarmBy(at: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+    if (current === null || current > at) await setAlarmAfterRunning(this.ctx.storage, at);
   }
 
   /** The object a restore names: a tenant's. The registry holds every tenant's keys, and its recovery is a rewind. */
@@ -3703,7 +3731,7 @@ export class ControlPlaneDO extends DurableObject {
   private async armRouteReadModelRetry(): Promise<void> {
     const at = Date.now() + ROUTE_PUBLISH_RETRY_MS;
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+    if (current === null || current > at) await setAlarmAfterRunning(this.ctx.storage, at);
   }
 
   /** The current flush, for a caller (and a test) that must see it land. */
@@ -3775,7 +3803,7 @@ export class ControlPlaneDO extends DurableObject {
     // An alarm already set is kept: it is the backfill's own next run, and a backoff retry
     // pulled forward to 1 s by any ordinary request would make the backoff meaningless.
     if ((await this.ctx.storage.getAlarm()) !== null) return;
-    await this.ctx.storage.setAlarm(Date.now() + BACKFILL_PAUSE_MS);
+    await setAlarmAfterRunning(this.ctx.storage, Date.now() + BACKFILL_PAUSE_MS);
   }
 
   /**
@@ -3787,7 +3815,12 @@ export class ControlPlaneDO extends DurableObject {
    * backfill would then stay stopped until the DO was next constructed. Nothing is lost
    * meanwhile, because a version the backfill has not reached reads from its manifest.
    */
-  override async alarm(): Promise<void> {
+  /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+  override async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    await runAlarm(this.ctx.storage, info, () => this.#alarm());
+  }
+
+  async #alarm(): Promise<void> {
     // #3395: the routing read model's retry. It lifts the backoff (and redoes a failed namespace
     // check); the flush itself starts when this alarm returns, as after any directory method.
     await this.retryRouteReadModel().catch((err: unknown) => console.error('route read model: retry failed', err));
@@ -3825,13 +3858,13 @@ export class ControlPlaneDO extends DurableObject {
           console.error('substrat: could not record the version-migrations backfill failure', recordErr);
         }
       }
-      await this.ctx.storage.setAlarm(Date.now() + delay);
+      await setAlarmAfterRunning(this.ctx.storage, Date.now() + delay);
       return;
     }
     if ((await this.ctx.storage.get<number>(BACKFILL_FAILURES_KEY)) !== undefined) {
       await this.ctx.storage.delete(BACKFILL_FAILURES_KEY);
     }
-    if (more) await this.ctx.storage.setAlarm(Date.now() + BACKFILL_PAUSE_MS);
+    if (more) await setAlarmAfterRunning(this.ctx.storage, Date.now() + BACKFILL_PAUSE_MS);
   }
 
   /**
@@ -4262,6 +4295,9 @@ export class ControlPlaneDO extends DurableObject {
     // K-63: 1 where the tenant bound the target as the caller's people master; NULL on every other row and
     // on every row written before it, which the people-binding backfill records (nothing here rewrites one).
     this.addColumn('peer_bindings', 'people INTEGER');
+    // #5537: the storage class of the script a stranded copy is in (the scope binding's `class_name` in the
+    // version's stored manifest), written only with a `stranded` entry; NULL on every other row and where unknown.
+    this.addColumn('scope_script_copies', 'stranded_class TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -4646,6 +4682,16 @@ export class ControlPlaneDO extends DurableObject {
       // #4828 (1): the revocations this directory holds, read before the drops take them, and applied
       // again once the dump has landed: a copy older than a revoke never brings it back.
       const revocations = this.sql.exec(HELD_CONNECTION_REVOCATIONS_SQL).toArray() as unknown as HeldConnectionRevocation[];
+      // The key tombstones too: a key shredded after the copy was taken stays shredded.
+      const tombstones: HeldKeyTombstones = {
+        subjects: this.sql.exec(HELD_SUBJECT_KEY_TOMBSTONES_SQL).toArray() as unknown as HeldKeyTombstones['subjects'],
+        archives: this.sql.exec(HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL).toArray() as unknown as HeldKeyTombstones['archives'],
+        // And the erasures still owed, which may have no tombstone yet.
+        owed: this.sql.exec(HELD_OWED_ERASURES_SQL).toArray() as unknown as NonNullable<HeldKeyTombstones['owed']>,
+        dependents: this.sql.exec(HELD_DEPENDENT_ERASURES_SQL).toArray() as unknown as NonNullable<HeldKeyTombstones['dependents']>,
+        // And the copy fence: no scope's erasure epoch falls back to the copy's.
+        epochs: this.sql.exec(HELD_SCOPE_EPOCHS_SQL).toArray() as unknown as NonNullable<HeldKeyTombstones['epochs']>,
+      };
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
       // The runtime's own tables stay: dropping one is refused (SQLITE_AUTH), as `exportDump` says.
       // The routing read model's ledger survives too (#3395): it says what KV holds, which the
@@ -4682,6 +4728,10 @@ export class ControlPlaneDO extends DurableObject {
         },
       });
       reapplyConnectionRevocations((sql, ...params) => this.sql.exec(sql, ...params).rowsWritten, revocations);
+      // #37: the epoch raise and the held rows are written before the mirror's triggers are back (below), so no
+      // change is sent for them; `markRestored` starts a new refill of every tenant object instead, and that
+      // refill carries the raised epochs (directory-backfill.test.ts holds it), so no object keeps a lower fence.
+      reapplyKeyTombstones((sql, ...params) => this.sql.exec(sql, ...params).rowsWritten, tombstones);
       // #1713: a restore is a new history. Its lifecycle counters went back with it, so it
       // mints an epoch newer than the one this store was in — and than any minted on a store it
       // no longer remembers (a fresh directory restored from a copy), since an epoch is a time.
@@ -4714,7 +4764,7 @@ export class ControlPlaneDO extends DurableObject {
     try {
       await this.ctx.storage.delete(BACKFILL_FAILURES_KEY);
       if (versionsAwaitSplit(this.kernelSql) || versionsAwaitDigest(this.kernelSql)) {
-        await this.ctx.storage.setAlarm(Date.now() + BACKFILL_PAUSE_MS);
+        await setAlarmAfterRunning(this.ctx.storage, Date.now() + BACKFILL_PAUSE_MS);
       }
     } catch (err) {
       console.error('substrat: the restore committed, but its version-migrations backfill was not armed', err);
@@ -5531,6 +5581,12 @@ export class ControlPlaneDO extends DurableObject {
     ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
   }
 
+  /** D-88: `servingPayersDue` with who pays for each asked tenant (`HostAdmin.servingPayersDueOf`), one statement both directories run. */
+  servingPayersDueOf(tenantIds: readonly string[], notBefore: string): { tenantId: string; payer: string }[] {
+    return (this.sql.exec(SERVING_PAYERS_DUE_OF_SQL, JSON.stringify(tenantIds), notBefore).toArray() as { tenantId: string; payer: string }[])
+      .map((r) => ({ tenantId: r.tenantId, payer: r.payer }));
+  }
+
   /** D-88: the notice a payer's owners are sent, and whether it changed (`HostAdmin.recordServingNotice`). */
   recordServingNotice(payer: string, notice: string): boolean | Promise<boolean> {
     if (this.tenantRowCutOver(payer)) return this.scopeStep(payer, () => this.tenantRowFirst<boolean>(payer, { kind: 'notice', notice }));
@@ -6133,6 +6189,8 @@ export class ControlPlaneDO extends DurableObject {
       vertical?: string;
       /** #2995: the children of this scope only. */
       parentScopeId?: string;
+      /** K-68 3f: a read of one app's installs that only shows its answer, by name (`ScopeFilter.unsettled`). Without it, refused while one is being added, where the index answers alone. */
+      unsettled?: string;
     } & ListPage,
   ): ScopeRow[] | Promise<ScopeRow[]> {
     // K-68 step 3e: one cut-over tenant's scopes are its object's; the fleet's are read here, the fallback.
@@ -6140,10 +6198,34 @@ export class ControlPlaneDO extends DurableObject {
     // K-68 step 3f, part B: one app's installs across tenants are its install index's.
     if (!filter.tenantId && filter.vertical) {
       const vertical = filter.vertical;
-      return this.fromInstallIndex('listScopes', vertical, (index) => index.listScopes(filter) as Promise<ScopeRow[]>, () => listScopesIn(this.sql, filter),
-        (copy, index) => diffScopePages(copy, index, filter));
+      const { unsettled, ...page } = filter;
+      return this.fromInstallIndex('listScopes', vertical, (index) => index.listScopes(page) as Promise<ScopeRow[]>, () => listScopesIn(this.sql, page),
+        (copy, index) => diffScopePages(copy, index, page),
+        { held: (index) => index.listScopesHeld(page) as Promise<HeldRead<ScopeRow[]>>, settled: unsettled === undefined });
     }
     return listScopesIn(this.sql, filter);
+  }
+
+  /**
+   * K-68 step 3f: the app's install index's mark (`HostAdmin.appInstallsMark`), for a walk in pages that must not
+   * miss an install. Null unless the index answers alone (`DIRECTORY_INSTALL_INDEX_READS=index`): elsewhere the
+   * copy answers, which holds an install's row as it commits. Refused, as the reads it brackets are, without
+   * `DIRECTORY_INSTALL_INTENTS` or when the index cannot be read.
+   */
+  async appInstallsMark(vertical: string): Promise<string | null> {
+    const ns = installIndexReadsOf(this.env);
+    if (!ns || installIndexReadsModeOf(this.env) !== 'index') return null;
+    if (!installIntentsOn(this.env)) {
+      throw substratError('unavailable',
+        `the installs of app '${vertical}' are read from its install index alone, which needs ${DIRECTORY_INSTALL_INTENTS_SWITCH} on; ` +
+          'it is off, so the index can lack an install and the read is refused');
+    }
+    try {
+      return await appInstallIndexStub(ns, vertical).installsMark();
+    } catch (err) {
+      console.error(`install index: appInstallsMark of '${vertical}' could not be read, and the read was refused`, err);
+      throw substratError('unavailable', `the install index of app '${vertical}' could not be read. Try again.`);
+    }
   }
 
   /**
@@ -6157,8 +6239,9 @@ export class ControlPlaneDO extends DurableObject {
    *
    * D-101: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
    * here to decide that no install of an app is left, and deletes the app's store script on that answer.
-   * The step that stops writing the copy moves that reader first, to an answer that cannot lack an install
-   * (the tenants' own objects, or an index whose feed is known complete); `app-install-index.test.ts` pins it.
+   * Its read is settled, as every read of one app's installs is unless it names itself `unsettled`, so where the index answers alone (`=index`, `fromInstallIndexAlone`) it gets
+   * index rows plus no open intent or a refusal, never a list lacking an install; `app-install-index.test.ts`
+   * pins the shadow half and `app-install-index-alone.test.ts` the other.
    */
   private fromInstallIndex<T>(
     what: string,
@@ -6166,9 +6249,11 @@ export class ControlPlaneDO extends DurableObject {
     fromIndex: (index: DurableObjectStub<AppInstallIndexDO>) => Promise<T>,
     fromCopy: () => T,
     diff: (copy: T, index: T) => InstallReadDiff,
+    alone: { held: (index: DurableObjectStub<AppInstallIndexDO>) => Promise<HeldRead<T>>; settled: boolean },
   ): T | Promise<T> {
     const ns = installIndexReadsOf(this.env);
     if (!ns) return fromCopy();
+    if (installIndexReadsModeOf(this.env) === 'index') return this.fromInstallIndexAlone(what, vertical, ns, alone, fromCopy, diff);
     return fromIndex(appInstallIndexStub(ns, vertical)).then(
       (index) => {
         // The copy is read after the index answered, in one synchronous step, so it is never older than the index's read.
@@ -6181,6 +6266,46 @@ export class ControlPlaneDO extends DurableObject {
         return fromCopy();
       },
     );
+  }
+
+  /**
+   * K-68 step 3f, `DIRECTORY_INSTALL_INDEX_READS=index`: the app's install index answers alone, and the copy is
+   * compared with it in shadow, by counts, as the other mode compares the index. It is what a read is once the
+   * copy is no longer written, so it never falls back to the copy:
+   * - without `DIRECTORY_INSTALL_INTENTS` the index can lack an install that has landed in its tenant's object and
+   *   not yet been projected, so every such read is refused;
+   * - an index that cannot be read refuses the read;
+   * - a read whose caller acts on a complete answer (`settled`) is refused while an install of the app is being
+   *   added (an open intent, counted in the same read), since that install is not yet a row here.
+   * Each refusal is `unavailable`, to be tried again. A late row errs one way only: an install moved, removed or
+   * reaped in its object is still held here until its tenant's next projection, which only refuses more.
+   */
+  private async fromInstallIndexAlone<T>(
+    what: string,
+    vertical: string,
+    ns: DurableObjectNamespace<AppInstallIndexDO>,
+    alone: { held: (index: DurableObjectStub<AppInstallIndexDO>) => Promise<HeldRead<T>>; settled: boolean },
+    fromCopy: () => T,
+    diff: (copy: T, index: T) => InstallReadDiff,
+  ): Promise<T> {
+    if (!installIntentsOn(this.env)) {
+      throw substratError('unavailable',
+        `the installs of app '${vertical}' are read from its install index alone, which needs ${DIRECTORY_INSTALL_INTENTS_SWITCH} on; ` +
+          'it is off, so the index can lack an install and the read is refused');
+    }
+    let read: HeldRead<T>;
+    try {
+      read = await alone.held(appInstallIndexStub(ns, vertical));
+    } catch (err) {
+      console.error(`install index: ${what} of '${vertical}' could not be read, and the read was refused`, err);
+      throw substratError('unavailable', `the install index of app '${vertical}' could not be read. Try again.`);
+    }
+    if (alone.settled && read.adding > 0) {
+      throw substratError('unavailable', `app '${vertical}' has ${read.adding} install(s) being added — try again once they have settled`);
+    }
+    // The copy, while it is still written, is compared after the index answered: counts only, as the shadow mode logs them.
+    logInstallDiff(what, diff(fromCopy(), read.value), Date.now());
+    return read.value;
   }
 
   /**
@@ -6236,7 +6361,9 @@ export class ControlPlaneDO extends DurableObject {
     // major reaches. A DO from before ignores it and judges every scope, which only refuses more.
     // K-68 step 3f, part B: the app's install index, where its reads are on.
     return this.fromInstallIndex('scopeTypesHeldBy', vertical, (index) => index.scopeTypesHeldBy(vertical, servingRef) as Promise<string[]>,
-      () => scopeTypesHeldIn(this.sql, vertical, servingRef), diffScopeTypes);
+      () => scopeTypesHeldIn(this.sql, vertical, servingRef), diffScopeTypes,
+      // A promote judges its incoming types against this: an install being added may hold one, so it is settled.
+      { held: (index) => index.scopeTypesHeld(vertical, servingRef) as Promise<HeldRead<string[]>>, settled: true });
   }
 
   /**
@@ -6247,7 +6374,9 @@ export class ControlPlaneDO extends DurableObject {
     return this.fromInstallIndex('provisionedVersionsOf', vertical,
       (index) => index.provisionedVersionsOf(vertical, serving, ownerTenant) as Promise<InstallsReconciled[]>,
       () => installsReconciledOf(this.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams(vertical, serving, ownerTenant)).toArray()),
-      diffProvisionedVersions);
+      diffProvisionedVersions,
+      // A promote's reconcile count: an install being added is not counted yet, so it is settled.
+      { held: (index) => index.provisionedVersionsHeld(vertical, serving, ownerTenant) as Promise<HeldRead<InstallsReconciled[]>>, settled: true });
   }
 
   /**
@@ -8428,7 +8557,8 @@ export class ControlPlaneDO extends DurableObject {
           `SELECT id, vertical_slug, version, manifest_digest, permission_digest, migration_digest,
                   migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, retires_at, bundle_pruned_at, created_at,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.outbound' END AS outbound_json,
-                  CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.calls' END AS calls_json
+                  CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.calls' END AS calls_json,
+                  CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.platformKernelScope' END AS kernel_scope_json
              FROM vertical_versions WHERE ${where.join(' AND ')}${tail}`,
           ...params,
         )
@@ -8922,13 +9052,17 @@ export class ControlPlaneDO extends DurableObject {
    */
   recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntryInput): void | Promise<void> {
     if (outcomes.length === 0) return;
+    // K-69: an outcome still owed arms the tenant's `erasures` item at its next try, once the ledger has it.
+    const owedAt = outcomes.filter((o) => o.outcome === 'outstanding').map((o) => nextDependentErasureAt(audit.at, o.attempts)).sort()[0];
     if (this.switchesCutOver(tenantId)) {
-      return this.switchFirst(tenantId, { kind: 'erasures', subjectId, outcomes: [...outcomes], audit: audit as unknown as SwitchAdminEntry & { at: string } }).then(() => undefined);
+      return this.switchFirst(tenantId, { kind: 'erasures', subjectId, outcomes: [...outcomes], audit: audit as unknown as SwitchAdminEntry & { at: string } })
+        .then(() => { if (owedAt) this.armOwedErasures(tenantId, owedAt); });
     }
     this.writeAndAudit(() => {
       recordDependentErasuresIn(this.switchStore(), tenantId, subjectId, outcomes, audit.at);
       return true;
     }, audit);
+    if (owedAt) this.armOwedErasures(tenantId, owedAt);
   }
 
   /**
@@ -8937,21 +9071,46 @@ export class ControlPlaneDO extends DurableObject {
    */
   holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): void | Promise<void> {
     const now = new Date().toISOString();
+    // K-69: the request asks each door itself straight after; the item is armed for the try after that, so a
+    // request that dies before its outcomes are kept is retried from the tenant's alarm, not only the pass.
+    const retryAt = nextDependentErasureAt(now, 1);
     if (this.switchesCutOver(tenantId)) {
-      return this.switchFirst(tenantId, { kind: 'holdErasures', subjectId, dependents: [...dependents], now }).then(() => undefined);
+      return this.switchFirst(tenantId, { kind: 'holdErasures', subjectId, dependents: [...dependents], now })
+        .then(() => this.armOwedErasures(tenantId, retryAt));
     }
     holdDependentErasuresIn(this.switchStore(), tenantId, subjectId, dependents, now);
+    this.armOwedErasures(tenantId, retryAt);
   }
 
-  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, the whole fleet's: from this copy. */
-  dueDependentErasures(now: string, limit: number): OwedDependentErasure[] {
-    return this.sql.exec(DEPENDENT_ERASURE_DUE_SQL, now, limit).toArray().map((r) => ({
+  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, the whole fleet's or one tenant's: from this copy. */
+  dueDependentErasures(now: string, limit: number, tenantId?: string): OwedDependentErasure[] {
+    const rows = tenantId === undefined
+      ? this.sql.exec(DEPENDENT_ERASURE_DUE_SQL, now, limit)
+      : this.sql.exec(DEPENDENT_ERASURE_DUE_OF_SQL, tenantId, now, limit);
+    return rows.toArray().map((r) => ({
       tenantId: r.tenant_id as OwedDependentErasure['tenantId'],
       subjectId: r.subject_id as string,
       scopeId: r.scope_id as OwedDependentErasure['scopeId'],
       vertical: r.vertical as string,
       attempts: r.attempts as number,
+      nextAt: r.next_at as string,
     }));
+  }
+
+  /**
+   * K-63 with K-69: claim a due owed dependent erasure for one try, where the tenant's ledger is written: its
+   * own object once cut over (an object that predates the claim answers none, and the claim throws, leaving
+   * the row for a later run), this directory otherwise.
+   */
+  claimDependentErasure(tenantId: string, subjectId: string, scopeId: string, readNextAt: string, until: string): boolean | Promise<boolean> {
+    if (this.switchesCutOver(tenantId)) {
+      return this.directoryCutover!.tupleWrite<SwitchOpResult>(tenantId, { kind: 'switch', op: { kind: 'claimErasure', subjectId, scopeId, readNextAt, until } })
+        .then((r) => {
+          if (typeof r?.claimed !== 'boolean') throw new Error(`tenant object did not claim a dependent erasure for ${tenantId}: it predates the claim`);
+          return r.claimed;
+        });
+    }
+    return claimDependentErasureIn(this.switchStore(), tenantId, subjectId, scopeId, readNextAt, until);
   }
 
   /**
@@ -8961,7 +9120,22 @@ export class ControlPlaneDO extends DurableObject {
    */
   holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): DueOwedErasure {
     const now = new Date().toISOString();
-    return this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now));
+    const held = this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now));
+    this.armOwedErasures(tenantId, held.nextAt);
+    return held;
+  }
+
+  /**
+   * K-69: the tenant's alarm owes its `erasures` item from a row's next try, after the ledger committed,
+   * as a copy's is armed. The item tries the tenant's due rows and re-arms at the earliest left; the pass
+   * keeps its own phase, so an arm that is lost here is the pass's to find.
+   */
+  private armOwedErasures(tenantId: string, nextAt: string): void {
+    const dueAt = Date.parse(nextAt);
+    // The item runs only where the alarm reaches what an erasure calls: the copy cleanup's rule.
+    if (Number.isFinite(dueAt) && scopeCopyOwnedByTenant(this.env as ScopeCopyOwnerEnv, tenantId)) {
+      this.armTenantDueWork(tenantId, [{ kind: 'erasures', unit: tenantId, dueAt }]);
+    }
   }
 
   /** #37: one try at an owed erasure, with its admin row when the try is worth one, in one unit. */
@@ -8971,12 +9145,21 @@ export class ControlPlaneDO extends DurableObject {
       recorded = recordOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, attempt, audit.at);
       return recorded.audit !== null;
     }, () => ({ ...audit, after: recorded.audit }));
+    if (recorded.owed) this.armOwedErasures(tenantId, recorded.owed.nextAt);
     return recorded.owed;
   }
 
-  /** #37: the owed subject erasures due at `now`, the whole fleet's, oldest due first. */
-  dueOwedErasures(now: string, limit: number): DueOwedErasure[] {
-    return (this.sql.exec(OWED_ERASURE_SQL.due, now, limit).toArray() as unknown as OwedErasureRow[]).map(dueOwedErasureOf);
+  /** #37: the owed subject erasures due at `now`, oldest due first: the whole fleet's, or one tenant's. */
+  dueOwedErasures(now: string, limit: number, tenantId?: string): DueOwedErasure[] {
+    const rows = tenantId === undefined
+      ? this.sql.exec(OWED_ERASURE_SQL.due, now, limit)
+      : this.sql.exec(OWED_ERASURE_SQL.dueOf, tenantId, now, limit);
+    return (rows.toArray() as unknown as OwedErasureRow[]).map(dueOwedErasureOf);
+  }
+
+  /** #37: claim a due owed erasure for one try (`claimOwedErasureIn`). */
+  claimOwedErasure(tenantId: string, scopeId: string, subjectId: string, readNextAt: string, until: string): boolean {
+    return claimOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, readNextAt, until);
   }
 
   /** #37: what a tenant is owed in erasures, at its scopes and at its masters' dependents, as rows. */
@@ -9206,10 +9389,10 @@ export class ControlPlaneDO extends DurableObject {
 
   async settleScopeScriptCopy(
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
-    loadStamp: string | null, revision: string | null, claimedBy?: string,
+    loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null,
   ): Promise<boolean> {
     const key = { scopeId, scriptRef, moveId };
-    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null };
+    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null, ...(state === 'stranded' ? { strandedClass: strandedClass ?? null } : {}) };
     const written = this.copiesCutOver(tenantId)
       ? await this.copyFirst<boolean>(tenantId, { kind: 'settle', key, to })
       : this.ctx.storage.transactionSync(() => settleScopeCopyIn(this.copyStore(), tenantId, key, to));
@@ -10483,7 +10666,7 @@ export class ControlPlaneDO extends DurableObject {
    * holds `from`. False writes nothing, the admin row included. A cut-over tenant's moves in its object.
    */
   selectConnectorReleaseAndAudit(id: string, from: string | null, to: string, audit: AdminEntryInput): boolean | Promise<boolean> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, audit.tenantId ?? undefined, 'selectConnectorReleaseAndAudit');
     if (cut !== null) {
       return this.connectionFirst(cut, { kind: 'selectConnectorRelease', id, from, to, audit: audit as unknown as ConnectionAdminEntry })
         .then((r) => 'changed' in r && r.changed);
@@ -10685,7 +10868,7 @@ export class ControlPlaneDO extends DurableObject {
       }
       return this.grantConnectionGrantFirst(row, audit);
     }
-    if (this.connectionCutOverTenant(row.connectionId) !== null || (!row.scopeId && this.tuplesCutOver(row.tenantId))) {
+    if (this.connectionCutOverTenant(row.connectionId, row.tenantId, 'grantConnectionInDirectory') !== null || (!row.scopeId && this.tuplesCutOver(row.tenantId))) {
       return this.grantConnectionFirst(row, audit);
     }
     return this.ctx.storage.transactionSync(() => this.grantConnectionHere(row, this.judgedConnection(row, readConnectionIn(this.sql, row.connectionId)), audit));
@@ -10734,7 +10917,7 @@ export class ControlPlaneDO extends DurableObject {
    */
   private grantConnectionFirst(row: ConnectionGrantInput, audit: AdminEntryInput): Promise<{ vertical: string }> {
     return this.exclusive(async () => {
-      const cut = this.connectionCutOverTenant(row.connectionId);
+      const cut = this.connectionCutOverTenant(row.connectionId, row.tenantId, 'grantConnectionInDirectory');
       const conn = this.judgedConnection(
         row,
         cut !== null
@@ -10851,7 +11034,7 @@ export class ControlPlaneDO extends DurableObject {
         return { changed: 'changed' in r && r.changed };
       });
     }
-    const cut = this.connectionCutOverTenant(row.connectionId);
+    const cut = this.connectionCutOverTenant(row.connectionId, row.tenantId, 'revokeConnectionGrantInDirectory');
     if (cut !== null && !readConnectionIn(this.sql, row.connectionId)) {
       return this.directoryCutover!.drain(cut).then(() => {
         if (!readConnectionIn(this.sql, row.connectionId)) throw new Error(`connection not found: ${row.connectionId}`);

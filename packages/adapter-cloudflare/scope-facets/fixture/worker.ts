@@ -61,6 +61,10 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_SMALL_LIMIT: DurableObjectNamespace;
   /** The same, switch on, whose call waits a moment for a rollback's route back (`ObjectScopeQuickRouteBackDO`). */
   OBJECT_SCOPE_QUICK_ROUTE_BACK: DurableObjectNamespace;
+  /** The same, switch on, whose wake holds the scope's calls for 50 ms at most (`ObjectScopeShortHoldDO`). */
+  OBJECT_SCOPE_SHORT_HOLD: DurableObjectNamespace;
+  /** The same, switch on, whose wake wipes a copy left unserved after 200 ms (`ObjectScopeKeptCopyDO`). */
+  OBJECT_SCOPE_KEPT_COPY: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
   OLDER_FACET_BUNDLE: string;
@@ -132,7 +136,7 @@ export class AlarmLogScopeDO extends ScopeDO {
 
 export class ScratchDO extends DurableObject {}
 
-/** #4361 row 9: the same supervised scope with signals for reads on, as `SUBSTRAT_READ_SIGNALS=on` binds it in TEST. */
+/** #4361 row 9: the same supervised scope with signals for reads on, as the uploader binds `SUBSTRAT_READ_SIGNALS=on` on an app's script. */
 export class SignalsScopeDO extends ScopeDO {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_READ_SIGNALS: 'on' });
@@ -222,6 +226,34 @@ export class ObjectScopeSmallLimitDO extends defineScopeDO(MODULES, {}, { permis
 export class ObjectScopeQuickRouteBackDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { routeBackWaitMs: 60 } }) {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * The object form whose wake holds the calls for 50 ms, not `FACET_MOVE_CALL_HOLD_MS` (`move-rounds.test.ts`), so a
+ * window longer than the hold need not outlast the production bound.
+ */
+export class ObjectScopeShortHoldDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { holdCallsMs: 50 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * The object form whose wake wipes a copy left unserved after `KEPT_COPY_TEST_MS`, not `KEPT_COPY_MS`
+ * (`kept-copy.test.ts`), so the timer's end need not wait the production window.
+ */
+export const KEPT_COPY_TEST_MS = 200;
+/** Set on `globalThis` by `kept-copy.test.ts` to turn `ObjectScopeKeptCopyDO`'s move switch off: a registered move that cannot run. */
+export const KEPT_COPY_SWITCH_OFF = Symbol.for('substrat.test.kept-copy-switch-off');
+export class ObjectScopeKeptCopyDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { keptCopyMs: KEPT_COPY_TEST_MS } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    const own = { ...env, SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv;
+    Object.defineProperty(own, 'SUBSTRAT_SCOPE_FACET_MOVE', {
+      get: () => ((globalThis as Record<symbol, unknown>)[KEPT_COPY_SWITCH_OFF] === true ? 'off' : 'on'),
+      enumerable: true,
+    });
+    super(ctx, own);
   }
 }
 

@@ -118,7 +118,8 @@ import {
 } from './supervisor-identity.js';
 import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
-import { CallDoor } from './call-door.js';
+import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 /** Listed methods the doors never serve: the doors themselves, and the hold on them, which is this object's own. */
 const NOT_SERVED_HERE: ReadonlySet<string> = new Set(['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']);
@@ -182,8 +183,8 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_SCOPE_WORK?: AnalyticsEngineDatasetLike;
   SUBSTRAT_SCRIPT_KIND?: string;
   /**
-   * #4361 row 9: `on` turns signals for reads on (`ScopeDoEnv.SUBSTRAT_READ_SIGNALS`), bound in TEST
-   * only. The supervisor holds the signal sockets and the facet, told by each call, runs the reads.
+   * #4361 row 9: `on` turns signals for reads on (`ScopeDoEnv.SUBSTRAT_READ_SIGNALS`), bound on
+   * an app's script by default. The supervisor holds the signal sockets and the facet, told by each call, runs the reads.
    */
   SUBSTRAT_READ_SIGNALS?: string;
   /**
@@ -379,6 +380,7 @@ export const BROKER_GUARD_CLEARED_BY: ReadonlySet<string> = new Set([
   'releaseKeptCopyPlatform',
   'loadStagedStep',
   'applyLoadedChanges',
+  'takeLoadedAttachmentText',
   'discardStagedDump',
   'wipeCarried',
   'markCopy',
@@ -592,8 +594,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     this.#pinned('a drain kick', body?.tenantId, body?.scopeId);
     const ask = scopePromptOf(this.#pins.env);
     if (!ask) throw new Error('scope supervisor: a drain kick refused: no control plane is bound');
-    const signal = typeof timeoutMs === 'number' && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
-    const answer = await kickControlPlane(ask, body, signal);
+    const answer = await kickControlPlane(ask, body, typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : undefined);
     // The environment pin (#3466): the scope's broker environment comes from the control plane's own
     // answer to this kick, which the supervisor made, never from the facet. A mode that hands off
     // confirms it (absent is production's, recorded as such); an answer turning the mode off, or
@@ -916,6 +917,12 @@ export function defineScopeSupervisorDO(
       return v === null ? null : Number(v);
     }
 
+    /** The facet's wake, deferred to `at` (a hold's end): nothing it wants runs before. */
+    #deferUntil(at: number): void {
+      const want = this.#wantAt();
+      this.#write(KEY_WANT_AT, String(Math.max(want ?? at, at)));
+    }
+
     #want(at: number): void {
       const current = this.#wantAt();
       if (current === null || at < current) this.#write(KEY_WANT_AT, String(at));
@@ -1075,7 +1082,7 @@ export function defineScopeSupervisorDO(
       const before = this.#alarmBefore(current);
       let wrote: number | null = null;
       if (current === null || current > at) {
-        await this.ctx.storage.setAlarm(at);
+        await setAlarmAfterRunning(this.ctx.storage, at);
         this.#prearmed = { at, found: before };
         wrote = at;
       }
@@ -1136,12 +1143,14 @@ export function defineScopeSupervisorDO(
         if (current === null && this.#inflight > 0) {
           const at = Date.now() + prearmMs;
           if (target === null || at < target) {
-            await this.ctx.storage.setAlarm(at);
+            await setAlarmAfterRunning(this.ctx.storage, at);
             this.#prearmed = { at, found: target };
             return;
           }
         }
-        if (target !== null && (current === null || target < current)) await this.ctx.storage.setAlarm(target);
+        // The facet's wake as its scope would set it (`exact`): a request's due one fires at once; one set while this
+        // object's alarm runs, interleaved or inside it, is set after the time that run is for.
+        if (target !== null && (current === null || target < current)) await setAlarmAfterRunning(this.ctx.storage, target, { exact: true });
         else if (target !== null && this.#prearmed !== null && current === this.#prearmed.at) {
           // A wake the pre-arm already covers is one the alarm stands for, as it would without the pre-arm.
           const found = this.#prearmed.found;
@@ -1154,7 +1163,7 @@ export function defineScopeSupervisorDO(
       if (target === null) {
         if (current !== null) await this.ctx.storage.deleteAlarm();
       } else if (current !== target) {
-        await this.ctx.storage.setAlarm(target);
+        await setAlarmAfterRunning(this.ctx.storage, target, { exact: true });
       }
     }
 
@@ -1333,12 +1342,18 @@ export function defineScopeSupervisorDO(
       }
     }
 
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
     async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm(info));
+    }
+
+    async #alarm(info?: AlarmInvocationInfo): Promise<void> {
       if (this.#fenced !== null) return;
       this.#inflight += 1;
       // Whatever stood, pre-arm or not, has fired: the run settles the alarm anew.
       this.#prearmed = null;
       let reply: SupervisedReply | undefined;
+      let deferred = false;
       try {
         // The runtime runs an alarm again when its run does not finish, so a first run arms nothing:
         // if this object resets inside it, the runtime's retry is the wake. A retry arms first, as
@@ -1348,21 +1363,44 @@ export function defineScopeSupervisorDO(
         const want = this.#wantAt();
         if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
         this.#closeEnded();
-        reply = await this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall()));
-        this.#warm = reply.warm === true;
+        // Track B, decision (a): while a rollback holds this scope's calls (`holdCalls`), the facet's alarm is not
+        // forwarded, so it runs nothing and writes nothing: what it wanted waits for the hold's end at the latest,
+        // which the hold's bound caps (`FACET_MOVE_CALL_HOLD_MAX_MS`). One already forwarded when a hold begins
+        // counts as a call inside. This object's own rows (the pre-arm, the wake) are not the scope's store.
+        const ran = await this.#door.unlessHeld(() => this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall())));
+        if ('heldUntil' in ran) {
+          deferred = true;
+          this.#deferUntil(ran.heldUntil + HOLD_END_SLACK_MS);
+        } else {
+          reply = ran.value;
+          this.#warm = reply.warm === true;
+        }
       } catch (err) {
         // A failure it caught is asked for again `prearmMs` out (`#note`), as before.
         console.error('substrat: scope facet alarm failed; armed again', err);
       } finally {
         this.#inflight -= 1;
+        // K-69: the error of a settle that did not finish, rethrown below. The alarm that ran is spent, so a settle that
+        // threw may have left none standing; failing the run makes the runtime run it again, and that retry pre-arms first
+        // (`isRetry`), so the scope is never left without one. What the facet wanted is in `KEY_WANT_AT`, kept for it.
+        let unsettled: { readonly err: unknown } | null = null;
         try {
-          this.#note(reply);
+          // A deferred alarm did not fail: what it wanted is kept for the hold's end, which the full settle arms.
+          if (!deferred) this.#note(reply);
           await this.#settleAlarm(true);
         } catch (err) {
-          console.error('substrat: scope supervisor could not settle its alarm', err);
+          console.error('substrat: scope supervisor could not settle its alarm; the runtime runs the alarm again', err);
+          unsettled = { err };
         }
-        this.#readsNote(reply);
-        await this.#catchUp();
+        try {
+          this.#readsNote(reply);
+          await this.#catchUp();
+        } catch (err) {
+          // Its own failure fails the run, as before; behind an unsettled alarm it is logged, so the settle's error is the one thrown.
+          if (unsettled === null) throw err;
+          console.error('substrat: scope supervisor could not finish its alarm after an unsettled alarm', err);
+        }
+        if (unsettled !== null) throw unsettled.err;
       }
     }
 
@@ -1715,7 +1753,7 @@ export function defineScopeSupervisorDO(
 
     // -- signals for reads (#4361 row 9, RFC live-client §9) ----------------------------------
 
-    /** Whether signals for reads are on: `SUBSTRAT_READ_SIGNALS=on`, bound in TEST only. */
+    /** Whether signals for reads are on: `SUBSTRAT_READ_SIGNALS=on`, bound on an app's script by default. */
     #readsOn(): boolean {
       return this.env.SUBSTRAT_READ_SIGNALS === READ_SIGNALS_ON;
     }

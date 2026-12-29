@@ -201,6 +201,12 @@ export const platformRequestFilter = z.object({
   kind: z.string().min(1).optional(),
   status: platformRequestStatus.optional(),
   limit: z.number().int().min(1).max(200).optional(),
+  /**
+   * Only rows older than this id (exclusive), still newest first: pass the id of the oldest row of the page before to
+   * read the next one. A reader asking for a page checks that every row it gets is older than the id it named, since a
+   * deployment from before this field answers the newest window again.
+   */
+  before: z.string().min(1).max(64).optional(),
 });
 export type PlatformRequestFilter = z.infer<typeof platformRequestFilter>;
 

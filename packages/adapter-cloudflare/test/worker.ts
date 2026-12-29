@@ -63,7 +63,7 @@ import {
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
-import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
+import { SWEEP_NET_INTERVAL_MS, defineScopeSweeperDO, type ScopeSweeperDoConfig } from '../src/scope-sweeper-do.js';
 import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
 import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
@@ -533,11 +533,28 @@ interface PurgeDueEnv {
 }
 // #3540: `dueMod` too, for schedule-due.test.ts — a `due: 'event'` schedule beside the purges.
 const PurgeDueBase = defineScopeDO([...contractTestModules, dueMod], contractTestBareOps);
+/**
+ * outbox-prune-handoff.test.ts: while a suite sets this global, the scopes constructed over `PurgeDueScopeDO` have the broker bound and
+ * hand off (`SUBSTRAT_DELIVERY_HANDOFF=always`), so their prune keeps what the broker has not acknowledged. Read at construction only.
+ */
+export const PRUNE_BROKER_FLAG = Symbol.for('substrat.test.prune-broker');
+/**
+ * outbox-prune-ask.test.ts: while a suite sets this global to a function, the scopes constructed over `PurgeDueScopeDO` have the
+ * control plane's drain door bound, and every ask over it is answered by that function with the ask's JSON body. Read at construction only.
+ */
+export const PRUNE_ASK_DOOR = Symbol.for('substrat.test.prune-ask-door');
 export class PurgeDueScopeDO extends PurgeDueBase {
-  constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv) {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace }) {
+    const door = (globalThis as Record<symbol, unknown>)[PRUNE_ASK_DOOR] as ((body: unknown) => unknown) | undefined;
     // Metered too (#3316, K-69): purge-due.test.ts reads which trigger its scheduled points carry.
     super(ctx, {
       ...env,
+      ...(typeof door === 'function'
+        ? { SUBSTRAT_SCOPE_PROMPTS: { fetch: async (_url: string, init: RequestInit) => Response.json(door(JSON.parse(String(init.body)))) } }
+        : {}),
+      ...((globalThis as Record<symbol, unknown>)[PRUNE_BROKER_FLAG] === true
+        ? { SUBSTRAT_DELIVERY_BROKER: env.TEST_DELIVERY_BROKER, SUBSTRAT_DELIVERY_HANDOFF: 'always' as const }
+        : {}),
       SUBSTRAT_PURGE_DUE: 'event',
       SWEEPER: env.PURGE_DUE_SWEEPER,
       SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
@@ -1527,6 +1544,8 @@ export interface SweepNetTestState {
   version: string | null;
   answers: Record<string, SweepNetAnswer>;
   visits: Record<string, number>;
+  /** Set to make the next pass's `onPass` throw once. */
+  onPassThrows?: boolean;
   /** Whether a pass falls in the pulse window (`schedulePulseDue`); in it unless a test says not. */
   pulse?: boolean;
   /** The sweep-run entries each scope's visits reported, in order. */
@@ -1549,11 +1568,17 @@ export interface SweepNetTestState {
 export const sweepNetTest = (): SweepNetTestState =>
   ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
 export const SWEEP_NET_TEST_INTERVAL_MS = 60_000;
-const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
-  intervalMs: 3_600_000,
-  netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS,
+const netSweeperConfig = (timing: { intervalMs: number; netIntervalMs: number; sleepToNet?: boolean }): ScopeSweeperDoConfig<{ SUBSTRAT_SWEEP_NET?: string }> => ({
+  ...timing,
   schedulePulse: () => sweepNetTest().pulse !== false,
   scriptPulse: () => sweepNetTest().scriptPulse !== false,
+  // A pass's report hook that throws once when asked (`onPassThrows`): the pass then ends in an error outcome.
+  onPass: (outcome) => {
+    if (sweepNetTest().onPassThrows && !('error' in outcome)) {
+      sweepNetTest().onPassThrows = false;
+      throw new Error('the report hook threw');
+    }
+  },
   pulsesPerReport: () => sweepNetTest().perReport ?? 1000,
   versionId: () => sweepNetTest().version,
   host: () => {
@@ -1594,23 +1619,37 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
     };
   },
 });
+/** The env the net sweepers read their switches from: the shared state, on every read. */
+const netSweeperEnv = (env: Record<string, never>) => ({
+  ...env,
+  get SUBSTRAT_SWEEP_NET() {
+    return sweepNetTest().mode;
+  },
+  get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+    return sweepNetTest().switches.firstDue;
+  },
+  get SUBSTRAT_CADENCE_DUE() {
+    return sweepNetTest().switches.cadence;
+  },
+  get SUBSTRAT_PURGE_DUE() {
+    return sweepNetTest().switches.purge;
+  },
+});
+const NetSweeperBase = defineScopeSweeperDO(netSweeperConfig({ intervalMs: 3_600_000, netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS }));
 export class NetSweeperDO extends NetSweeperBase {
   constructor(ctx: DurableObjectState, env: Record<string, never>) {
-    super(ctx, {
-      ...env,
-      get SUBSTRAT_SWEEP_NET() {
-        return sweepNetTest().mode;
-      },
-      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
-        return sweepNetTest().switches.firstDue;
-      },
-      get SUBSTRAT_CADENCE_DUE() {
-        return sweepNetTest().switches.cadence;
-      },
-      get SUBSTRAT_PURGE_DUE() {
-        return sweepNetTest().switches.purge;
-      },
-    });
+    super(ctx, netSweeperEnv(env));
+  }
+}
+/**
+ * K-69 (`sleepToNet`): the same fake host with the platform sweeper's timing, a two-minute gap and the
+ * twenty-minute net, and the loop sleeping to its earliest mark.
+ */
+export const SLEEP_NET_TEST_GAP_MS = 120_000;
+const SleepNetSweeperBase = defineScopeSweeperDO(netSweeperConfig({ intervalMs: SLEEP_NET_TEST_GAP_MS, netIntervalMs: SWEEP_NET_INTERVAL_MS, sleepToNet: true }));
+export class SleepNetSweeperDO extends SleepNetSweeperBase {
+  constructor(ctx: DurableObjectState, env: Record<string, never>) {
+    super(ctx, netSweeperEnv(env));
   }
 }
 

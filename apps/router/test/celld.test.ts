@@ -288,6 +288,35 @@ it('authenticates health probes and reports the same directory expiry used by ro
   }
 });
 
+it('answers incomplete, never ready, from a node that needs the region\'s addresses and lacks them; the directory\'s own states come first', async () => {
+  const secret = crypto.randomUUID();
+  const key = await fleetHealthKey('west', secret);
+  const snapshot = { regionId: 'west', startedAt: Date.now(), entries: [] };
+  const stateOf = async (extra: Record<string, unknown>, stored: unknown = snapshot) => {
+    const env = { REGION_ID: 'west', REGION_PLATFORM_SECRET: secret, ROUTES: { get: async () => stored }, ...extra } as unknown as Parameters<typeof region.fetch>[1];
+    const body = await new EncryptJWT().setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setAudience('west').setSubject('probe').setJti('c').setIssuedAt().setExpirationTime('30s').encrypt(key);
+    const response = await region.fetch(new Request('https://control.example.test/internal/region-health', { method: 'POST', body, headers: { 'content-length': String(body.length) } }), env, {} as ExecutionContext);
+    return (await jwtDecrypt(await response.text(), key, { subject: 'health', audience: 'west' })).payload.state;
+  };
+  const four = '10.0.0.1,10.0.0.2,203.0.113.5,203.0.113.6';
+  // Not a node of a cluster (the list is not bound, egress off): nothing to know.
+  expect(await stateOf({})).toBe('ready');
+  // Bound by the node's config and left unset (workerd gives null), or short: two of four public addresses is not enough.
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: null, REGION_NODE_COUNT: '2' })).toBe('incomplete');
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: '10.0.0.1,10.0.0.2,203.0.113.5', REGION_NODE_COUNT: '2' })).toBe('incomplete');
+  expect(await stateOf({ REGION_EGRESS: 'on' })).toBe('incomplete');
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: four, REGION_NODE_COUNT: '2' })).toBe('ready');
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: null, REGION_NODE_COUNT: '2' }, null)).toBe('missing');
+  // The addresses are there, egress is on, and the network answers where it should refuse (a connect that is not "not allowed"):
+  // the node is not ready, and the state names it. A network that refuses every one is ready.
+  const net = (refuses: boolean) => ({ fetch: async () => { throw new Error(refuses ? 'Connection to the host is not allowed' : 'connect failed'); } });
+  const egress = { REGION_EGRESS: 'on', REGION_CLUSTER_ADDRESSES: four, REGION_NODE_COUNT: '2' };
+  expect(await stateOf({ ...egress, EGRESS_NET: net(false) })).toBe('egress-closed');
+  expect(await stateOf({ ...egress, EGRESS_NET: net(true) })).toBe('ready');
+  expect(await stateOf(egress)).toBe('egress-closed'); // egress on, no network bound: no outbound at all
+});
+
 it('only stages the regional seat for its own installation and local issuer', async () => {
   const secret = crypto.randomUUID();
   const issuer = 'https://issuer.example.test';
@@ -328,6 +357,7 @@ it('waits, with Retry-After, when the directory owner does not answer: a request
   const secret = crypto.randomUUID();
   const env = {
     REGION_ID: 'west', REGION_PLATFORM_SECRET: secret,
+    REGION_DIRECTORY_RETRY_MS: '0',
     DIRECTORY: { getByName: () => ({ read: async () => { throw new Error('owner unreachable'); } }) },
   } as unknown as Parameters<typeof region.fetch>[1];
   const asked = await region.fetch(new Request('https://app.example.test/'), env, {} as ExecutionContext);
@@ -337,4 +367,45 @@ it('waits, with Retry-After, when the directory owner does not answer: a request
     .setJti('n1').setIssuedAt().setExpirationTime('30s').encrypt(await fleetHealthKey('west', secret));
   const health = await region.fetch(new Request('https://control.example.test/internal/region-health', { method: 'POST', body: probe, headers: { 'content-length': String(probe.length) } }), env, {} as ExecutionContext);
   expect([health.status, health.headers.get('retry-after')]).toEqual([503, '1']);
+});
+
+it('retries only its own directory read while the owner moves, and dispatches an app call at most once', async () => {
+  const target = { tenantId: 'team', scopeId: 'scope', primary: true, verticalSlug: 'todo', region: null, surface: 'app', deploymentRef: 'ref' };
+  const snapshot = { regionId: 'west', startedAt: Date.now(), entries: [{ hostname: 'app.example.test', target, release: 'r1' }] };
+  let failures = 2;
+  let reads = 0;
+  const appFetch = vi.fn(async (_request: Request): Promise<Response> => new Response('ok'));
+  const env = {
+    ...managedRegion(crypto.randomUUID() + crypto.randomUUID()),
+    DIRECTORY: { getByName: () => ({ read: async () => { reads++; if (failures-- > 0) throw new Error('owner moving'); return snapshot; } }) },
+    APPS: { getByName: () => ({ fetch: appFetch }) },
+  } as unknown as Parameters<typeof region.fetch>[1];
+  const ask = () => region.fetch(new Request('https://app.example.test/'), env, {} as ExecutionContext);
+
+  const served = await ask();
+  expect([served.status, await served.text()]).toEqual([200, 'ok']);
+  expect(reads).toBe(3); // two failed reads retried, the third answered
+  expect(appFetch).toHaveBeenCalledTimes(1);
+
+  // A request with a body reaches the app whole after the retried reads: the body is not read before them.
+  // workerd's identity stream, which node lacks, is an ordinary transform here.
+  vi.stubGlobal('IdentityTransformStream', TransformStream);
+  failures = 2;
+  const posted = await region.fetch(new Request('https://app.example.test/', { method: 'POST', body: 'payload-body' }), env, { waitUntil: () => undefined } as unknown as ExecutionContext);
+  expect(posted.status).toBe(200);
+  expect(await appFetch.mock.calls.at(-1)![0].text()).toBe('payload-body');
+  vi.unstubAllGlobals();
+  expect(appFetch).toHaveBeenCalledTimes(2);
+
+  // A failure after dispatch is the app's: the call is not made a second time.
+  appFetch.mockRejectedValueOnce(new Error('node gone'));
+  const lost = await ask().catch((e: unknown) => e);
+  expect(lost instanceof Response ? lost.status : 'threw').not.toBe(200);
+  expect(appFetch).toHaveBeenCalledTimes(3);
+
+  // An owner that stays away costs the budget and no more: 503 with Retry-After, the app never called.
+  failures = Infinity;
+  const gone = await region.fetch(new Request('https://app.example.test/'), { ...env, REGION_DIRECTORY_RETRY_MS: '120' } as never, {} as ExecutionContext);
+  expect([gone.status, gone.headers.get('retry-after')]).toEqual([503, '1']);
+  expect(appFetch).toHaveBeenCalledTimes(3);
 });

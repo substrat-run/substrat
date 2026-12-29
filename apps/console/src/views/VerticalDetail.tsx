@@ -31,10 +31,10 @@ import {
 } from '../components';
 import type { TableColumn } from '../components';
 import { walkAll } from '../lib/api';
-import type { InstallReview } from '@substrat-run/control-plane-api/browser';
+import type { InstallReview, RetirePlan } from '@substrat-run/control-plane-api/browser';
 import { ReconcileProgress } from './ReconcileProgress';
 import type { Api, EgressReport } from '../lib/api';
-import { retireScope } from '../lib/retire';
+import { bulkRetireApart, retireOutcomeWords, retireScope, type RetireOutcome } from '../lib/retire';
 import { afterWrite } from '../lib/write-cycle';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
@@ -159,7 +159,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   // (terminal, they never block the delete). The retire dialog target + its hostnames,
   // plus a type-to-confirm guard because retiring a primary scope reaps it.
   const [boundScopes, setBoundScopes] = useState<Scope[]>([]);
-  const [retire, setRetire] = useState<{ scope: Scope; hostnames: string[] } | null>(null);
+  const [retire, setRetire] = useState<{ scope: Scope; hostnames: string[]; plan: RetirePlan } | null>(null);
   const [retireInput, setRetireInput] = useState('');
 
   // Bulk selection over the bound scopes, keyed by id so a reload never carries a stale
@@ -180,7 +180,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   } | null>(null);
   // Bulk retire: every selected scope with the hostnames each will release, armed by
   // typing the count (the Scopes-view convention for storage-wiping bulk actions).
-  const [bulkRetire, setBulkRetire] = useState<{ scopes: Scope[]; hostnames: Map<ScopeId, string[]> } | null>(null);
+  const [bulkRetire, setBulkRetire] = useState<{ scopes: Scope[]; hostnames: Map<ScopeId, string[]>; plans: Map<ScopeId, RetirePlan> } | null>(null);
   const [bulkArmed, setBulkArmed] = useState('');
 
   // What every mutation control on the page is disabled by. Both halves matter: a bulk
@@ -280,13 +280,16 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
    * `key` is what the spinner is pinned to — a per-row string (`admit:<id>`) where the
    * action repeats down a table, a plain name where it does not.
    */
-  async function run(key: string, fn: () => Promise<unknown>, title: string, detail?: string) {
+  // `notClean`: words for a write that landed but is not a plain success (#5537), shown instead of `title`.
+  async function run(key: string, fn: () => Promise<unknown>, title: string, detail?: string, notClean?: () => { title: string; detail: string } | null) {
     setBusy(key);
     try {
       // Read again after a refusal too: a write can fail after a step that landed (a retire's archive).
       const outcome = await afterWrite(fn, () => loadDetail(vertical.slug));
       onChanged();
-      if (outcome.ok) toastAfter(outcome.stale, title, detail);
+      const words = outcome.ok ? (notClean?.() ?? null) : null;
+      if (words) toastAfter(outcome.stale, words.title, words.detail, 'danger');
+      else if (outcome.ok) toastAfter(outcome.stale, title, detail);
       else onToast('Refused', (outcome.error as Error).message, 'danger');
     } finally {
       setBusy(null);
@@ -299,9 +302,10 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   async function openRetire(s: Scope) {
     setBusy(`open-retire:${s.id}`);
     try {
-      const hs = await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }));
+      // #4696: the plan this confirmation is about (the family, its states, every name), which the plane holds the retire to.
+      const plan = await api.retirePlan(s.tenantId, s.id);
       setRetireInput('');
-      setRetire({ scope: s, hostnames: hs.map((h) => h.hostname) });
+      setRetire({ scope: s, hostnames: plan.hostnames.map((h) => h.hostname), plan });
     } catch (e) {
       onToast('Failed to load hostnames', (e as Error).message, 'danger');
     } finally {
@@ -313,11 +317,15 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   async function confirmRetire() {
     if (!retire) return;
     const s = retire.scope;
+    let left: RetireOutcome = 'done';
     await run(
       'retire',
-      () => retireScope(api, s, { archived: s.status === 'archived', hostnames: retire.hostnames }),
+      async () => {
+        left = await retireScope(api, s, { archived: s.status === 'archived', plan: retire.plan });
+      },
       s.forkedFrom ? 'Snapshot deleted' : 'Scope retired',
       s.slug,
+      () => retireOutcomeWords(left, s.slug),
     ).then(() => setRetire(null));
   }
 
@@ -414,12 +422,14 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     setBusy('open-bulk-retire');
     try {
       const hostnames = new Map<ScopeId, string[]>();
+      const plans = new Map<ScopeId, RetirePlan>();
       for (const s of selectedScopes) {
-        const hs = await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }));
-        hostnames.set(s.id, hs.map((h) => h.hostname));
+        const plan = await api.retirePlan(s.tenantId, s.id);
+        hostnames.set(s.id, plan.hostnames.map((h) => h.hostname));
+        plans.set(s.id, plan);
       }
       setBulkArmed('');
-      setBulkRetire({ scopes: selectedScopes, hostnames });
+      setBulkRetire({ scopes: selectedScopes, hostnames, plans });
     } catch (e) {
       onToast('Failed to load hostnames', (e as Error).message, 'danger');
     } finally {
@@ -434,10 +444,18 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     setBulkBusy(true);
     let ok = 0;
     let failed = 0;
+    // #5537: shown apart from the retired count, so staff see what needs a second look.
+    let stranded = 0;
+    let unconfirmed = 0;
     for (const s of bulkRetire.scopes) {
       try {
-        await retireScope(api, s, { archived: s.status === 'archived', hostnames: bulkRetire.hostnames.get(s.id) ?? [] });
-        ok++;
+        const plan = bulkRetire.plans.get(s.id);
+        // Every scope in the selection had its plan read when the dialog opened; one without is not retired.
+        if (!plan) throw new Error(`no confirmed plan for ${s.id}`);
+        const left = await retireScope(api, s, { archived: s.status === 'archived', plan });
+        if (left === 'stranded') stranded++;
+        else if (left === 'unconfirmed') unconfirmed++;
+        else ok++;
       } catch {
         failed++;
       }
@@ -447,12 +465,8 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     onChanged();
     const stale = await loadDetail(vertical.slug);
     setBulkBusy(false);
-    toastAfter(
-      stale,
-      `${ok} scope${ok === 1 ? '' : 's'} retired`,
-      failed > 0 ? `${failed} failed` : undefined,
-      failed > 0 ? 'danger' : 'success',
-    );
+    const apart = bulkRetireApart({ failed, stranded, unconfirmed });
+    toastAfter(stale, `${ok} scope${ok === 1 ? '' : 's'} retired`, apart ?? undefined, apart ? 'danger' : 'success');
   }
 
   const versionById = (id: string) => versions.find((v) => v.id === id);
@@ -589,6 +603,19 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
           </span>
         );
       },
+    },
+    // K-74: `false` is what the platform read off the upload at push: no kernel scope, nothing to deliver, so the delivery-broker gate does not apply. Anything else says nothing of the code.
+    {
+      header: 'Kernel scope',
+      render: (v) =>
+        v.kernelScope === false ? (
+          <span title="The platform read this upload as carrying no kernel scope: it has nothing to deliver, so the delivery-broker gate does not apply to it. The scheduled pass still holds its pair.">
+            <Badge status="neutral">no kernel scope</Badge>
+          </span>
+        ) : (
+          <span style={{ color: 'var(--text-placeholder)' }}>—</span>
+        ),
+      width: 'auto',
     },
     {
       // The declared outbound surface (#303, D-46) — part of what admitting means, so it

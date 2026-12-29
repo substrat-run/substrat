@@ -416,6 +416,13 @@ export const BUILD_READS = [
     packages: ['@substrat-run/builder'],
     suite: 'apps/dashboard/test/deployments-role-gate.test.ts',
   },
+  // The kernel-scope suite reads the built adapter, and the platform host's prebuilt module, off disk (#5613).
+  // Not devDependencies: each of them depends on control-plane-api for its own tests, which would be a cycle.
+  {
+    reader: '@substrat-run/control-plane-api',
+    packages: ['@substrat-run/adapter-cloudflare', '@substrat-run/platform-host'],
+    suite: 'packages/control-plane-api/test/kernel-scope-bundle.test.ts',
+  },
 ];
 
 /**
@@ -485,6 +492,24 @@ export const READS = [
     reader: '@substrat-run/control-plane-api',
     paths: /^examples\/environment-recorded\/recordings\//,
     suite: 'packages/control-plane-api/test/environment-recorded-fixture.test.ts',
+  },
+  // The environment-signing fixture's module and model, run against the Scrive mock through the real dispatch (D-83).
+  {
+    reader: '@substrat-run/connector-scrive',
+    paths: /^examples\/environment-signing\/(spec|src|public)\//,
+    suite: 'connectors/scrive/test/environment-signing-fixture.test.ts',
+  },
+  // The connector-callbacks fixture's connectors and module, run through the control plane's webhook ingress (D-100, D-91).
+  {
+    reader: '@substrat-run/control-plane-api',
+    paths: /^examples\/connector-callbacks\/(spec\/|src\/|package\.json$)/,
+    suite: 'packages/control-plane-api/test/connector-callbacks-fixture.test.ts',
+  },
+  // The same app's worker entry, bundled and called as the platform calls it: it has to mount the connectors.
+  {
+    reader: '@substrat-run/control-plane-api',
+    paths: /^examples\/connector-callbacks\/(spec\/|src\/|package\.json$)/,
+    suite: 'packages/control-plane-api/test/connector-callbacks-entry.test.ts',
   },
   // D-88's not-billable mark: every place that judges a payer asks contracts' one rule, listed by file.
   {

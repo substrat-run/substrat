@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { dataSubjectId, platformActorId, scopeId, tenantId, type OwedErasureList, type ScopeId, type SubjectShredOwed, type SubjectShredStatus } from '@substrat-run/contracts';
+import { nextOwedErasureAt, OWED_ERASURE_ALERT_MS, ulid, ulidFloor, webCryptoSecretBox } from '@substrat-run/kernel';
+import { dataSubjectId, platformActorId, scopeId, tenantId, type OwedErasureList, type ScopeId, type SubjectShredOwed, type SubjectShredStatus, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
 /**
@@ -204,6 +204,73 @@ describe('a subject erasure the platform owes (#37)', () => {
     expect(await alerts()).toHaveLength(1);
   });
 
+  it("two starters at once (the pass and the tenant's alarm) try a row read by both once; a row a request moved since is left to it", async () => {
+    deployment.state = 'unreachable';
+    const subject = dataSubjectId.parse(ulid());
+    expect((await shred(subject)).status).toBe(202);
+    // Both starters read the same due row, as the pass's fleet read and the tenant's own read would.
+    const due = (await host.admin.dueOwedErasures!(staff, LATER, 100, t)).filter((o) => o.subjectId === subject);
+    expect(due).toHaveLength(1);
+    deployment.state = 'reachable';
+    const before = deployment.redacted;
+    const [a, b] = await Promise.all([
+      app.retryOwedErasures({ actor: staff, due }),
+      app.retryOwedErasures({ actor: staff, due }),
+    ]);
+    expect(deployment.redacted - before).toBe(1);
+    expect([a, b]).toEqual(expect.arrayContaining([{ erased: 1, settled: 0, owed: 0 }, { erased: 0, settled: 0, owed: 0 }]));
+    expect(await triesOf(subject)).toEqual(['owed', 'done']);
+
+    // Read by a starter, then tried by a second request first: the starter leaves it to the request's rung.
+    deployment.state = 'unreachable';
+    const moved = dataSubjectId.parse(ulid());
+    expect((await shred(moved)).status).toBe(202);
+    const stale = (await host.admin.dueOwedErasures!(staff, LATER, 100, t)).filter((o) => o.subjectId === moved);
+    expect((await shred(moved)).status).toBe(202);
+    expect(await app.retryOwedErasures({ actor: staff, due: stale })).toEqual({ erased: 0, settled: 0, owed: 0 });
+    expect((await owedList()).erasures.find((e) => e.subjectId === moved)).toMatchObject({ attempts: 2 });
+  });
+
+  it('a run that dies after its claim keeps the try counted and the week alert where it falls', async () => {
+    deployment.state = 'unreachable';
+    const subject = dataSubjectId.parse(ulid());
+    expect((await shred(subject)).status).toBe(202);
+    // Three tries in, first asked a week and an hour and a half ago: the week passed an hour and a half ago.
+    const now = Date.now();
+    const db = new Database(join(dir, '_directory.sqlite'));
+    const read = new Date(now - 3 * 3_600_000).toISOString();
+    db.prepare('UPDATE _substrat_owed_erasures SET first_at = ?, attempts = 3, next_at = ? WHERE subject_id = ?')
+      .run(new Date(now - OWED_ERASURE_ALERT_MS - 90 * 60_000).toISOString(), read, subject);
+    db.close();
+    // A starter claimed it two hours ago, before the week passed, and died before its try recorded anything.
+    const claimedAt = new Date(now - 2 * 3_600_000).toISOString();
+    expect(await host.admin.claimOwedErasure!(staff, t, scoped, subject, read, nextOwedErasureAt(claimedAt, 4))).toBe(true);
+    expect((await owedList()).erasures.find((e) => e.subjectId === subject)).toMatchObject({ attempts: 4 });
+    const alerts = async () => (await host.admin.listOpsFailures(staff, { tenantId: t })).filter((f) => f.message.includes(subject) && f.stage === 'owed');
+    expect(await alerts()).toEqual([]);
+
+    // Due again at the claimed rung: the next try is the fifth, on the fifth rung, and it is the one that crosses the week.
+    const tried = Date.now();
+    expect(await pass(subject)).toMatchObject({ owed: 1 });
+    const row = (await owedList()).erasures.find((e) => e.subjectId === subject)!;
+    expect(row.attempts).toBe(5);
+    expect(Date.parse(row.nextAt)).toBeGreaterThanOrEqual(Date.parse(nextOwedErasureAt(new Date(tried).toISOString(), 5)));
+    expect(await alerts()).toHaveLength(1);
+  });
+
+  it('a host without claims retries as before: every starter tries, each try counted once', async () => {
+    deployment.state = 'unreachable';
+    const subject = dataSubjectId.parse(ulid());
+    expect((await shred(subject)).status).toBe(202);
+    const { claimOwedErasure: _claim, ...older } = host.admin;
+    const olderApp = createControlPlaneApi({ host: new Proxy(host, { get: (h, k) => (k === 'admin' ? older : Reflect.get(h, k, h)) }), authenticate: UNSAFE_devPlatformActorAuth() });
+    const due = (await host.admin.dueOwedErasures!(staff, LATER, 100, t)).filter((o) => o.subjectId === subject);
+    expect(await olderApp.retryOwedErasures({ actor: staff, due })).toEqual({ erased: 0, settled: 0, owed: 1 });
+    expect(await olderApp.retryOwedErasures({ actor: staff, due })).toEqual({ erased: 0, settled: 0, owed: 1 });
+    expect((await owedList()).erasures.find((e) => e.subjectId === subject)).toMatchObject({ attempts: 3 });
+    expect(await triesOf(subject)).toEqual(['owed', 'owed', 'owed']);
+  });
+
   it('settles an erasure owed at a scope that is gone: nothing is left to erase there', async () => {
     const gone = scopeId.parse(ulid());
     const subject = dataSubjectId.parse(ulid());
@@ -229,6 +296,63 @@ describe('a subject erasure the platform owes (#37)', () => {
       db.prepare(`UPDATE scopes SET status = 'active' WHERE scope_id = ?`).run(scoped);
       db.close();
     }
+  });
+
+  it('settles one owed at a reaped scope whose storage a reap stranded with a reason saying so, and staff list the copy (#5537)', async () => {
+    deployment.state = 'unreachable';
+    const subject = dataSubjectId.parse(ulid());
+    expect((await shred(subject)).status).toBe(202);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    const ref = 'old-script-before-delete';
+    const move = ulid();
+    db.prepare(`UPDATE scopes SET status = 'reaped' WHERE scope_id = ?`).run(scoped);
+    db.prepare("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')").run(t, scoped, ref, move);
+    try {
+      expect(await pass(subject)).toMatchObject({ settled: 1 });
+      const tries = (await host.admin.auditLog(staff, { tenantId: t, action: 'subjectShredOwed' }))
+        .map((e) => e.after as { subjectId?: string; outcome?: string; reason?: string })
+        .filter((a) => a.subjectId === subject && a.outcome === 'refused');
+      expect(tries.map((a) => a.reason)).toEqual([expect.stringContaining('recorded as stranded; no erasure can reach it')]);
+      const listed = (await (await app.request('/scope-copies/stranded', { headers: auth })).json()) as { copies: unknown[]; truncated: boolean };
+      expect(listed).toEqual({ copies: [{ tenantId: t, scopeId: scoped, scriptRef: ref, moveId: move }], truncated: false });
+    } finally {
+      db.prepare('DELETE FROM scope_script_copies WHERE move_id = ?').run(move);
+      db.prepare(`UPDATE scopes SET status = 'active' WHERE scope_id = ?`).run(scoped);
+      db.close();
+    }
+  });
+
+  it('answers unknown, not none, once the directory was restored from a copy older than the erasure', async () => {
+    deployment.state = 'reachable';
+    const subject = dataSubjectId.parse(ulid());
+    const copy = await host.admin.exportDirectory(staff);
+    expect((await shred(subject)).status).toBe(200);
+    expect(await status(subject)).toMatchObject({ state: 'done' });
+    await host.admin.restoreDirectory(staff, copy);
+    // The receipt went with the restore, but the key's tombstone was kept: erased, receipt lost.
+    expect(await status(subject)).toEqual({ state: 'erased', receipt: null, note: SHRED_STATUS_ERASED_NOTE, stillOwed: { forks: [], dependents: [] } });
+    // A person never erased here: nothing in the record, which a restore may have emptied.
+    expect(await status(dataSubjectId.parse(ulid()))).toEqual({
+      state: 'unknown',
+      gaps: [{ from: copy.capturedAt, to: expect.any(String) }],
+      note: SHRED_STATUS_UNKNOWN_NOTE,
+    });
+    // An erasure asked after the restore is in the record again.
+    expect((await shred(subject)).status).toBe(200);
+    expect(await status(subject)).toMatchObject({ state: 'done' });
+    // A scope provisioned after the restore had no erasure in its gap: none, not unknown.
+    const later = scopeId.parse(ulid());
+    const scopeRow = (await host.admin.listScopes(staff, { tenantId: t })).find((s) => s.id === scoped)!;
+    await host.provisionScope(staff, { tenantId: t, scopeId: later, vertical: scopeRow.vertical! });
+    const fresh = await (await app.request(`/tenants/${t}/scopes/${later}/subjects/${dataSubjectId.parse(ulid())}/shred`, { headers: auth })).json();
+    expect(fresh).toEqual({ state: 'none' });
+    // A scope minted inside the gap whose directory row is re-created after the restore: its provision row is
+    // new, but its id says it existed in the gap, so the gap stays.
+    // ulid() is monotonic and never mints an earlier time, so the in-gap id is the floor of that millisecond.
+    const inGap = scopeId.parse(ulidFloor(Date.parse(copy.capturedAt) + 1));
+    await host.provisionScope(staff, { tenantId: t, scopeId: inGap, vertical: scopeRow.vertical! });
+    const reborn = await (await app.request(`/tenants/${t}/scopes/${inGap}/subjects/${dataSubjectId.parse(ulid())}/shred`, { headers: auth })).json();
+    expect(reborn).toMatchObject({ state: 'unknown', gaps: [{ from: copy.capturedAt }] });
   });
 
   it('keeps ids alone: the row has no column beyond what is owed', async () => {

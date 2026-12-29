@@ -1280,11 +1280,13 @@ const listAppEnvOp: OperationHandler<z.infer<typeof listAppEnvInput> & PagedInpu
 
 const deleteAppEnvInput = z.object({ appScopeId: z.string().min(1), key: envKey });
 
-/** Remove one env var (same authority as setting it). Idempotent. */
+/** Remove one env var (same authority as setting it). Idempotent; recorded on the Activity trail when it removed one (the key, never the value). */
 const deleteAppEnvOp: OperationHandler<z.infer<typeof deleteAppEnvInput>, { ok: true }> = async (ctx, raw) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   const input = deleteAppEnvInput.parse(raw);
+  const held = storedEnvValue(ctx, input.appScopeId, input.key) !== undefined;
   ctx.sql.exec('DELETE FROM dashboard_app_env WHERE app_scope_id = ? AND key = ?', [input.appScopeId, input.key]);
+  if (held) recordAppEvent(ctx, input.appScopeId, 'updated', `env removed: ${input.key}`);
   return { ok: true };
 };
 

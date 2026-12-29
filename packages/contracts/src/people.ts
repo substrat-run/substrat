@@ -186,23 +186,150 @@ export type PersonLogins = z.infer<typeof personLogins>;
  *   reported as erased before it has. `attempts` counts the tries so far, and `error` is the last
  *   one's reason, in the platform's words.
  */
+/**
+ * K-63: every round of a dependent's own data in the erasure the line belongs to, summed over the app's receipts since
+ * that erasure began: its first try at the master, which can come well before its receipt when that try failed and the
+ * dependents were run meanwhile, or the app's first door line since the person's previous receipt at the master, where
+ * that is older (a first try that stopped before it left a record; the app's own data is erased only after its door's
+ * line). Where the status has no master receipt, since the newest door row. The line's own counts are the newest round's;
+ * these are all of them. Only receipts are summed: a try that failed before its receipt left no counts, and an erasure of
+ * the person asked at the app's scope directly in that time is a receipt there too, and counted. A door line names the
+ * tenant, not the master, so one written for the person from another of the tenant's scopes moves the start too.
+ * Present only when there was more than one round and the record was read back to the start.
+ */
+export const ownDataAllRounds = z.object({
+  rounds: z.number().int().min(2),
+  eventsRedacted: z.number().int().nonnegative(),
+  rowsErased: z.number().int().nonnegative(),
+  alsoErased: z.number().int().nonnegative(),
+});
+export type OwnDataAllRounds = z.infer<typeof ownDataAllRounds>;
+
+/**
+ * K-63: what the rounds of a dependent's own data that already landed erased, while the line is still owed (an app with
+ * no people door is erased at once, and its line stays owed for the round after its door first answers). Summed over the
+ * app's receipts since the erasure began, as `ownDataAllRounds`. Absent when no round has landed yet.
+ */
+export const ownDataErasedSoFar = z.object({
+  rounds: z.number().int().min(1),
+  eventsRedacted: z.number().int().nonnegative(),
+  rowsErased: z.number().int().nonnegative(),
+  alsoErased: z.number().int().nonnegative(),
+});
+export type OwnDataErasedSoFar = z.infer<typeof ownDataErasedSoFar>;
+
+/**
+ * What became of the dependent app's OWN data about the person (K-63): the rows its running version
+ * declares as the person's, its event payloads, its stores, its subject key and tombstone — the same
+ * erasure the master's scope had, run at the dependent's scope after its door answered.
+ *
+ * - `erased`: it ran, and the version declares an erasure (an entity naming the person, or a hook).
+ * - `nothing-declared`: it ran, and the version declares no erasure of its own: the event payloads,
+ *   the key and the tombstone were written, and no row of the app's own tables was looked at. Never
+ *   reported as `erased`.
+ *   Both carry `note`, the same words the master's status carries beside `done`, read from the app's own receipt, so
+ *   a line that reads done also says what was kept in that app's scope.
+ * - `owed`: not yet, for `reason`, of `kind` (the app runs no people door, the door has not answered, or the erasure
+ *   did not land). The platform keeps it and tries again until it lands; it blocks no other app's erasure.
+ *
+ * Absent: not reached, as for an erasure made before dependents' own data was.
+ */
+export const dependentOwnData = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('erased'),
+    eventsRedacted: z.number().int().nonnegative(),
+    /** Rows of the app's own tables blanked or deleted, its hooks' included. Zero on a re-run. */
+    rowsErased: z.number().int().nonnegative(),
+    keyDestroyed: z.boolean(),
+    /** Scope store records, platform intents and job runs erased under the person's id. Absent when none, and on a line from before it. */
+    alsoErased: z.number().int().positive().optional(),
+    /**
+     * `shredStatusNoteOf` over the app's own receipt: what done covers in the app's scope, that some records are kept
+     * there, and why its file events were not counted when they were not. Absent on a line written before it.
+     */
+    note: z.string().optional(),
+    /** The counts above are the newest round's; this is every round's, and any erasure asked at the app directly since (`ownDataAllRounds`). */
+    allRounds: ownDataAllRounds.optional(),
+  }),
+  z.object({
+    outcome: z.literal('nothing-declared'),
+    eventsRedacted: z.number().int().nonnegative(),
+    keyDestroyed: z.boolean(),
+    /** As on `erased`. */
+    alsoErased: z.number().int().positive().optional(),
+    /** As on `erased`. */
+    note: z.string().optional(),
+    /** As on `erased`. */
+    allRounds: ownDataAllRounds.optional(),
+  }),
+  z.object({
+    outcome: z.literal('owed'),
+    reason: z.string(),
+    /**
+     * Why it is owed: `door-missing` (the app's version runs no people door: the data is erased at once and once more
+     * after a kept sign-in has run out, and stays owed for the round after a door first answers), `door-down` (the door
+     * did not answer, which passes; the data waits for it), `erasure` (the door answered; the erasure did not land).
+     * Absent on an answer from before it.
+     */
+    kind: z.enum(['door-missing', 'door-down', 'erasure']).optional(),
+    /** The rounds that landed so far, as numbers (`ownDataErasedSoFar`); the reason may say them in words too. */
+    erasedSoFar: ownDataErasedSoFar.optional(),
+  }),
+  /**
+   * An app further down the chain (one with `via`) whose door knew no login and no seat under the person's id, and whose
+   * own erasure found nothing under it either. The app it takes its people from may have given the person an id of its
+   * own, which an erasure under this id cannot reach, so the receipt does not say erased: `reason` says so.
+   */
+  z.object({
+    outcome: z.literal('not-found'),
+    reason: z.string(),
+  }),
+]);
+export type DependentOwnData = z.infer<typeof dependentOwnData>;
+
+/**
+ * K-63: an app the erasure did not reach because the link to it ran through the past: an uninstalled install's last
+ * version, or every version of an app whose running one cannot be read, named this chain's app, while a live install of
+ * the same app now names a different one. Named on the receipt so the walk leaves nothing out in silence.
+ */
+export const dependentNotReached = z.object({
+  vertical: verticalSlug,
+  scopeId,
+  /** The app of the chain the past link named. */
+  via: verticalSlug,
+  reason: z.string().min(1),
+});
+export type DependentNotReached = z.infer<typeof dependentNotReached>;
+
 export const dependentErasure = z.discriminatedUnion('outcome', [
   z.object({
     vertical: verticalSlug,
     scopeId,
+    /**
+     * The app it takes its people from, when that is not the app the person was erased at: an app further down the chain
+     * (`people.master` followed to its end). Absent for an app that takes them from the erased app itself.
+     */
+    via: verticalSlug.optional(),
     outcome: z.literal('erased'),
     logins: z.number().int().nonnegative(),
     seats: z.number().int().nonnegative(),
     /** The profile copies removed with them; absent when the dependent's door did not say. */
     profiles: z.number().int().nonnegative().optional(),
     attempts: z.number().int().positive(),
+    ownData: dependentOwnData.optional(),
   }),
   z.object({
     vertical: verticalSlug,
     scopeId,
+    /**
+     * The app it takes its people from, when that is not the app the person was erased at: an app further down the chain
+     * (`people.master` followed to its end). Absent for an app that takes them from the erased app itself.
+     */
+    via: verticalSlug.optional(),
     outcome: z.literal('outstanding'),
     attempts: z.number().int().positive(),
     error: z.string(),
+    ownData: dependentOwnData.optional(),
   }),
 ]);
 export type DependentErasure = z.infer<typeof dependentErasure>;
@@ -215,5 +342,7 @@ export const owedDependentErasure = z.object({
   scopeId,
   /** Tries so far. Zero is one held before the master's erasure ran and not asked yet. */
   attempts: z.number().int().nonnegative(),
+  /** When it is next asked about, as the ledger holds it: what a claim compares (K-69). Absent from an older host. */
+  nextAt: z.string().optional(),
 });
 export type OwedDependentErasure = z.infer<typeof owedDependentErasure>;

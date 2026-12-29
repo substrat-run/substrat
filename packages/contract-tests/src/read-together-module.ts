@@ -58,6 +58,11 @@ export const readTogetherMod: ModuleRegistration = {
       'together/count': op(async (ctx, _input: { label: string }) => ({
         n: ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM together_notes')[0]!.n,
       })),
+      // Allowed by `together:use` held on this one record, and by nothing narrower: a per-entity grant (#4586).
+      'together/entity-note': op(async (ctx) => {
+        assertAllowed(await ctx.check(READ_TOGETHER_USE, { entityType: 'togethernote', entityId: '000001' }));
+        return { ok: true };
+      }),
       'together/clock': op(async (ctx) => ({ at: ctx.now() })),
       // Two runs over the same data may differ (#4361 row 6: a read the live filter must poll).
       'together/shuffled': op(async (ctx) => ({

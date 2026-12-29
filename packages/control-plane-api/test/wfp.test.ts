@@ -64,7 +64,6 @@ async function metadataOf(
     egressGate?: { service: string };
     platformHostBuilds?: readonly PlatformHostBuild[];
     storeCallPersonApps?: ReadonlySet<string>;
-    intentCapsBrokerApps?: ReadonlySet<string> | 'all';
     readSignalsApps?: ReadonlySet<string> | 'all';
     executorFirstDueApps?: ReadonlySet<string> | 'all';
     sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
@@ -100,7 +99,6 @@ async function metadataOf(
     ...(extra.egressGate ? { egressGate: extra.egressGate } : {}),
     ...(extra.platformHostBuilds ? { platformHostBuilds: extra.platformHostBuilds } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
-    ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
     ...(extra.readSignalsApps !== undefined ? { readSignalsApps: extra.readSignalsApps } : {}),
     ...(extra.executorFirstDueApps !== undefined ? { executorFirstDueApps: extra.executorFirstDueApps } : {}),
     ...(extra.sweepNet !== undefined ? { sweepNet: extra.sweepNet } : {}),
@@ -432,29 +430,22 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('acme/todo')).toEqual([]);
   });
 
-  it('binds the intent-caps switch only on an app the setting names, and never on the issuer-mail app (B18)', async () => {
-    const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
+  it('binds the intent-caps switch on every app, and never on the issuer-mail app or a script with no app of its own (B18)', async () => {
+    const switched = async (slug: string | undefined) => {
       const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
       const meta = await metadataOf({}, {
         bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
-        ...(apps ? { intentCapsBrokerApps: apps } : {}),
         issuerMailBroker: { app: 'acme/auth-server', service: 'control-plane' },
       });
       return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_INTENT_CAPS');
     };
-    const selected = new Set(['acme/todo', 'acme/auth-server']);
-    expect(await switched('acme/todo', selected)).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_INTENT_CAPS', text: 'broker' }]);
-    expect(await switched('other/todo', selected)).toEqual([]);
-    expect(await switched(undefined, selected)).toEqual([]);
-    expect(await switched('acme/todo')).toEqual([]);
-    expect(await switched('acme/auth-server', selected)).toEqual([]);
-    // `all` names every app, and still neither the issuer nor a script with no app of its own.
-    expect(await switched('other/todo', 'all')).toHaveLength(1);
-    expect(await switched(undefined, 'all')).toEqual([]);
-    expect(await switched('acme/auth-server', 'all')).toEqual([]);
+    expect(await switched('acme/todo')).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_INTENT_CAPS', text: 'broker' }]);
+    expect(await switched('other/todo')).toHaveLength(1);
+    expect(await switched(undefined)).toEqual([]);
+    expect(await switched('acme/auth-server')).toEqual([]);
   });
 
-  it('binds the read-signals switch only on an app the setting names (#4361 row 6)', async () => {
+  it('binds the read-signals switch on every app by default, and only on an app the setting names when it names some (K-78)', async () => {
     const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
       const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
       const meta = await metadataOf({}, {
@@ -466,7 +457,9 @@ describe('createWfpUploader — version identity (#1242)', () => {
     const on = [{ type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' }];
     expect(await switched('acme/todo', new Set(['acme/todo']))).toEqual(on);
     expect(await switched('other/todo', new Set(['acme/todo']))).toEqual([]);
-    expect(await switched('acme/todo')).toEqual([]);
+    // Unset is every app; the setting `off` reaches the uploader as an empty set.
+    expect(await switched('acme/todo')).toEqual(on);
+    expect(await switched('acme/todo', new Set())).toEqual([]);
     expect(await switched('other/todo', 'all')).toEqual(on);
     expect(await switched(undefined, 'all')).toEqual([]);
   });

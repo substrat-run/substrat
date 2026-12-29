@@ -169,12 +169,32 @@ describe('history from the lake equals the directory (K-70)', () => {
 
   it('a scan that reaches its bound ends the page short with a cursor, and the walk still finds every row', async () => {
     // Three lake rows a step, one step a read: a filter matching one row in three ends pages early.
+    // Model usage: the lake answers it (sweep runs, the example before, are projected since #3481 step 5).
     const bounded = deps('on', { scan: { page: 3, pages: 1 } });
-    const filter = { kind: 'connector' as const, unit: 'conn-2', limit: 3 };
-    const first = await readDirectoryHistory(bounded, SWEEP_RUN_HISTORY, filter, sweeps);
+    const filter = { vertical: 'acme/crm', limit: 3 };
+    const first = await readDirectoryHistory(bounded, MODEL_USAGE_HISTORY, filter, usage);
     expect(first.entries.length).toBeLessThan(3);
     expect(first.resume).not.toBeNull();
-    expect(await walk(bounded, SWEEP_RUN_HISTORY, filter, sweeps)).toEqual(await sweeps({ kind: 'connector', unit: 'conn-2' }));
+    expect(await walk(bounded, MODEL_USAGE_HISTORY, filter, usage)).toEqual(await usage({ vertical: 'acme/crm' }));
+  });
+
+  it('the ops failures and sweep runs: on reads them from the directory, text and all, and the lake is only compared (#3481)', async () => {
+    // Their lake rows leave out the text, so the lake answers no page of them: each entry keeps its message.
+    const reported: Record<string, unknown>[] = [];
+    const failures = await readDirectoryHistory(deps('on', { report: (l) => reported.push(l) }), OPS_FAILURE_HISTORY, { limit: 50 }, ops);
+    expect(failures.entries).toEqual(await ops({ limit: 50 }));
+    expect(failures.entries.every((e) => e.message.length > 0)).toBe(true);
+    const runs = await readDirectoryHistory(deps('on', { report: (l) => reported.push(l) }), SWEEP_RUN_HISTORY, { outcome: 'failed', limit: 50 }, sweeps);
+    expect(runs.entries).toEqual(await sweeps({ outcome: 'failed', limit: 50 }));
+    // The comparison reads the lake rows without the text and finds every directory row there.
+    expect(reported).toEqual([]);
+    const shipped = (await host.admin.directoryOutbox!(staff, 10_000)).filter((r) => r.dataset === 'ops_failures' || r.dataset === 'sweep_runs');
+    expect(shipped.length).toBeGreaterThan(0);
+    for (const r of shipped) expect(Object.keys(JSON.parse(r.row)).filter((k) => ['message', 'reference', 'error'].includes(k))).toEqual([]);
+    // A filter on the reference reads a column the lake does not hold: the lake is not asked at all.
+    queries.length = 0;
+    await readDirectoryHistory(deps('on'), OPS_FAILURE_HISTORY, { reference: 'UP-1', referenceInText: true, limit: 5 }, ops);
+    expect(queries).toEqual([]);
   });
 
   it('records one lake read per page under the data set, naming the tenant asked about', async () => {

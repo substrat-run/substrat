@@ -1,3 +1,4 @@
+import type { AcceptSchemaLoss } from './load-schema-guard.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -159,6 +160,7 @@ import type {
   DnsRecord,
   HostnameBinding,
   HostnameStatus,
+  PromoteSafetyCopy,
   PromotionAcknowledgement,
   BindAcknowledgement,
   StoredVersionInput,
@@ -184,6 +186,7 @@ import type {
   DependentErasure,
   OwedDependentErasure,
   OwedErasureList,
+  ForkErasure,
   SubjectReadPage,
   SubjectReadRequest,
   SubjectAccessReceipt,
@@ -282,7 +285,7 @@ import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type PersonProfile, type ProcessRunStatus, type ScopeSignIn, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type HeldScopeCopy, type HeldScopeUnverified, type PersonProfile, type ProcessRunStatus, type ScopeSignIn, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -3120,6 +3123,9 @@ export interface HostAdmin {
    * copies the data a promote is about to migrate, so a version that would be refused costs no copy.
    * It is no reservation. The promote that follows is judged again, in full. What only the unit that
    * moves the channel reads (a listing or a promote that lands meanwhile) is judged there alone.
+   *
+   * **`safetyCopies` (K-79)** are the copies the caller took of the installs this promote migrates. They
+   * are recorded on its admin row as given, so the row names what the data can be restored from.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -3127,7 +3133,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[] },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the
@@ -3711,14 +3717,21 @@ export interface HostAdmin {
   ): Promise<void>;
   /** When `markScopeStoresFenced` was asked for this scope, or null: never, or no such scope. */
   scopeStoresFencedAt(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
-  /** Only a confirmed move makes a source eligible for a nonterminal wipe. */
+  /**
+   * Only a confirmed move makes a source eligible for a nonterminal wipe. A `done` entry settles only to
+   * `done` again, and a `stranded` one never settles (`COPY_SETTLE_GUARD_SQL`).
+   *
+   * #5537: `stranded` is a reap's: the script answered that it cannot delete the scope. It records
+   * `strandedClass`, and under `STRANDED_MOVE_ID` it writes the entry when none is there (a script no
+   * move named: the scope's route, or the deployment its app resolves to).
+   */
   settleScopeScriptCopy(
     actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
     scriptRef: string, moveId: string,
-    state: 'eligible' | 'retained' | 'kept' | 'done',
+    state: 'eligible' | 'retained' | 'kept' | 'done' | 'stranded',
     marker?: { loadStamp: string | null; revision: string | null },
     /** A sweep's own claim: the entry settles only while it is still pending under that owner. */
-    opts?: { claimedBy?: string },
+    opts?: { claimedBy?: string; strandedClass?: string | null },
   ): Promise<boolean>;
   /**
    * Record a copy made before this ledger existed (#1722's backfill) as `retained`: reached by reap
@@ -3737,7 +3750,7 @@ export interface HostAdmin {
   touchScopeScriptCopy(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, scriptRef: string, moveId: string): Promise<void>;
   listScopeScriptCopies(
     actor: PlatformActorId,
-    filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: 'pending' | 'eligible' | 'retained' | 'kept' | 'done'; limit?: number;
+    filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: ScopeScriptCopy['state']; limit?: number;
       after?: { scriptRef: string; moveId: string } },
   ): Promise<ScopeScriptCopy[]>;
   /**
@@ -3814,13 +3827,24 @@ export interface HostAdmin {
    * audits without touching this host's own namespace — the route sets it when the
    * rewind is delegated to a dispatch vertical's `/internal/rewind`, whose DO
    * actually holds the data. Hosts without PITR throw.
+   *
+   * #37: refused, local or delegated and whatever `force` says, when a subject erasure reached the
+   * scope at or after the bookmark's time (`rewindErasureRefusal`). `bookmarkTakenAt` is that time,
+   * as the caller read it from the scope's bookmarks (null: not known, so any erasure refuses);
+   * unset, a local rewind reads it here and a delegated one judges it not known. `promoteCopy`
+   * names the copy taken before the promote for the refusal's sentence (null: none is held).
    */
   rewindScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     bookmark: string,
-    opts?: { force?: boolean; localApply?: boolean },
+    opts?: {
+      force?: boolean;
+      localApply?: boolean;
+      bookmarkTakenAt?: string | null;
+      promoteCopy?: { capturedAt: string } | null;
+    },
   ): Promise<{ rewindingTo: string }>;
 
   // -- the hostname map (K-26; control-plane.md §4.7) -------------------------
@@ -4223,6 +4247,13 @@ export interface HostAdmin {
    */
   servingPayersDue?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<TenantId[]>;
   /**
+   * `servingPayersDue` with who pays for each: one pair per tenant of `tenantIds` whose payer a check is due
+   * for, in the payer order `servingPayersDue` answers (the longest unchecked first, one never checked before
+   * any other), so a caller can weigh each payer by its tenants' cost. Reads only, the same rows. An id no
+   * tenant has is left out. Optional: a caller without it walks `servingPayersDue`'s order.
+   */
+  servingPayersDueOf?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<{ tenantId: TenantId; payer: TenantId }[]>;
+  /**
    * D-88's serving ceiling: record the notice a payer's owners are sent (`'YYYY-MM:warn'`,
    * `'YYYY-MM:stop'`), answering whether it changed. The caller sends only on true, so each notice
    * goes once a month however many checks see it. Not audited: the hold it accompanies is.
@@ -4302,6 +4333,14 @@ export interface HostAdmin {
 
   /** The scope inventory. Ordered by scope_id (ULID = chronological); cursor = scope id. */
   listScopes(actor: PlatformActorId, filter?: ScopeFilter): Promise<Scope[]>;
+  /**
+   * K-68 step 3f: a mark of one app's installs as the host's install index holds them, which changes whenever
+   * an install lands there or starts being added. A walk over the app's installs in pages that must not miss
+   * one reads it before its first page and after its last, and refuses if the two differ: an install that
+   * started and landed between two pages, before the cursor, is in no page. Null where no index answers the
+   * app's installs (the copy, or a host that reads every row in one place), so the walk needs no mark.
+   */
+  appInstallsMark?(actor: PlatformActorId, vertical: string): Promise<string | null>;
   /**
    * K-68 step 3f, part B3: every tenant's scopes, read from the apps' install indexes rather than from
    * the directory's copy, one page in `listScopes`' order and cursor. A host with no install indexes has
@@ -5078,8 +5117,8 @@ export interface HostAdmin {
 
   /** active → suspended. Reversible containment (incident, dispute). */
   suspendScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
-  /** suspended → active. */
-  unsuspendScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  /** suspended → active. `opts.copy`, for the audit row: what the caller copied before the scope's data migrates. */
+  unsuspendScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { copy?: HeldScopeCopy }): Promise<void>;
   /**
    * provisioning|active|suspended → archived. Stops the active-scope meter (§9). A status
    * change only: the storage stays until `reapScope`. Records the status it left as
@@ -5090,9 +5129,10 @@ export interface HostAdmin {
   /**
    * archived → active. A RESTORE, never a flag flip (control-plane.md §4.2):
    * §9's meter can only charge on "active scope" if un-archiving is a deliberate,
-   * audited act. Jurisdiction is untouched — it is fixed at provisioning (K-7).
+   * audited act. Jurisdiction is untouched — it is fixed at provisioning (K-7). `opts.copy` as `unsuspendScope`'s;
+   * `opts.unverified`, for the audit row too: why nobody could say that its data is there.
    */
-  unarchiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  unarchiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { copy?: HeldScopeCopy; unverified?: HeldScopeUnverified }): Promise<void>;
 
   /**
    * archived → reaped. The terminal reap (control-plane.md §4.4): wipe the scope DO's
@@ -5247,13 +5287,15 @@ export interface HostAdmin {
    * `subjectAccess` row with the receipt as `after` (an attributed view adds `onBehalfOf`, the
    * signed-in member the request was made for). The receipt carries counts, a reference and the
    * identity confirmation, never content. The read itself is in the access log already, one
-   * `readSubject` row per page, whichever side served it.
+   * `readSubject` row per page, whichever side served it. `opts.copy`, in the row's `before`: what stood
+   * behind the migration a held scope's read ran.
    */
   recordSubjectAccess(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     receipt: SubjectAccessReceipt,
+    opts?: { copy?: HeldScopeCopy },
   ): Promise<void>;
   /**
    * Subjects whose key row is tombstoned (`shredded_at` set), in subject-id order. With `owed`, also
@@ -5310,8 +5352,33 @@ export interface HostAdmin {
     subjectId: string,
     dependents: readonly { vertical: string; scopeId: ScopeId }[],
   ): Promise<void>;
-  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, at most `limit`. */
-  dueDependentErasures?(actor: PlatformActorId, now: string, limit: number): Promise<OwedDependentErasure[]>;
+  /**
+   * K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, at most `limit`: the whole
+   * fleet's, or one tenant's when `tenantId` is named (its alarm's `erasures` item, K-69).
+   */
+  dueDependentErasures?(actor: PlatformActorId, now: string, limit: number, tenantId?: TenantId): Promise<OwedDependentErasure[]>;
+  /**
+   * K-63 with K-69: claim a due owed dependent erasure for one try (`DEPENDENT_ERASURE_CLAIM_SQL`): its next
+   * try moves to `until`, only while it still holds the `readNextAt` the starter read. True when this starter
+   * has it; false when another starter, or a request's own try, moved or settled it first. Not audited: the
+   * try is.
+   */
+  claimDependentErasure?(actor: PlatformActorId, tenantId: TenantId, subjectId: string, scopeId: ScopeId, readNextAt: string, until: string): Promise<boolean>;
+  /**
+   * #37: record which forks of an erased scope the erasure held as owed (`forksReaching`), and what was
+   * true of each when it was asked, as one `eraseAtForks` admin row on the erased scope: the fork outcomes
+   * and their notes as `after`. Its own row, as `recordDependentErasures` writes one, because the
+   * erasure's receipt is written by the erasure before the forks are tried. Optional so a host without it
+   * still compiles; the route then answers no `forks` (not searched).
+   */
+  recordForkErasures?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    subjectId: string,
+    forks: readonly ForkErasure[],
+    notes: readonly string[],
+  ): Promise<void>;
   /**
    * Hold a subject erasure as owed BEFORE anything is erased (`owed-erasure.ts`), and answer the row
    * as it stands: a new one, or the one already owed for the same tenant, scope and subject, with
@@ -5339,8 +5406,17 @@ export interface HostAdmin {
     subjectId: string,
     attempt: OwedErasureAttempt,
   ): Promise<DueOwedErasure | null>;
-  /** The owed subject erasures due at `now`, the whole fleet's, oldest due first, at most `limit`. */
-  dueOwedErasures?(actor: PlatformActorId, now: string, limit: number): Promise<DueOwedErasure[]>;
+  /**
+   * The owed subject erasures due at `now`, oldest due first, at most `limit`: the whole fleet's, or
+   * one tenant's when `tenantId` is named (its alarm's `erasures` item, K-69).
+   */
+  dueOwedErasures?(actor: PlatformActorId, now: string, limit: number, tenantId?: TenantId): Promise<DueOwedErasure[]>;
+  /**
+   * Claim a due owed erasure for one try (`claimOwedErasureIn`): its next try moves to `until`, only
+   * while it still holds the `readNextAt` the starter read. True when this starter has it; false when
+   * another starter, or a request's own try, moved or settled it first. Not audited: the try is.
+   */
+  claimOwedErasure?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, subjectId: string, readNextAt: string, until: string): Promise<boolean>;
   /** Everything a tenant is owed in erasures, at its scopes and at its masters' dependents, oldest first. */
   owedErasures?(actor: PlatformActorId, tenantId: TenantId): Promise<OwedErasureList>;
   /** Finish an orchestrated erasure only after every script holding a copy has redacted it.
@@ -6855,6 +6931,16 @@ export interface ScopeFilter extends ListPage {
   vertical?: string;
   /** #2995: the children of this scope only. A reap path lists those to reap before their parent. */
   parentScopeId?: ScopeId;
+  /**
+   * K-68 step 3f: with `vertical` and no tenant, a list of one app's installs is by default one that must not
+   * lack an install, since its caller may act on an empty or a complete answer (delete a script, pass a gate,
+   * refuse a push). A host that answers one app's installs from an index whose newest installs are registered
+   * before their row lands there refuses such a read, as `unavailable`, while one is being added. A read that
+   * only shows its answer, or tolerates one install missing until its next pass, names itself here
+   * (`unsettled: 'reconcile progress'`) and is answered as it stands. A host that reads every scope row in one
+   * place ignores it. A read that decides never sets it.
+   */
+  unsettled?: string;
 }
 
 /** `listFleetScopes`' filter: a whole fleet's, so no tenant and no app, and always a page. */
@@ -7060,12 +7146,18 @@ export interface ScopeScriptCopy {
   scopeId: ScopeId;
   scriptRef: string;
   moveId: string;
-  state: 'pending' | 'eligible' | 'retained' | 'kept' | 'done';
+  /** `stranded` (#5537): a copy a reap could not wipe, kept named; no live copy (`isLiveCopyState`). */
+  state: 'pending' | 'eligible' | 'retained' | 'kept' | 'done' | 'stranded';
   loadStamp: string | null;
   revision: string | null;
   role: ScopeCopyRole | null;
   /** Until when the pending entry belongs to its move (or to the sweep that claimed it). */
   leaseUntil: string | null;
+  /**
+   * #5537: on a stranded entry, the storage class of the script it is in (the class its version's manifest
+   * binds `SCOPE` to). Absent on every other entry, and where the class could not be read.
+   */
+  strandedClass?: string;
 }
 
 /** One staff resolution of a kept copy (#1722), as `recordKeptCopyResolution` logs it. */
@@ -7149,6 +7241,13 @@ export interface AuditLogFilter {
    */
   order?: 'asc' | 'desc';
 }
+
+/**
+ * What an import answers. `skippedObjects`: a copy (a fork, a preview, a snapshot) is never the only
+ * data, so it goes ahead past an object of the source's it cannot put back, a trigger that writes,
+ * and names each here and in its admin row.
+ */
+export type ImportAnswer = (StoreErasureReplay & { readonly skippedObjects?: readonly string[] }) | { readonly skippedObjects: readonly string[] };
 
 export interface ScopeHost {
   /**
@@ -7472,7 +7571,7 @@ export interface ScopeHost {
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<StoreErasureReplay | void>;
+  ): Promise<ImportAnswer | void>;
 
   /**
    * Load a `ScopeDump` into an EXISTING scope in place — the restore/backout half of
@@ -7495,13 +7594,20 @@ export interface ScopeHost {
    * source never refuses the restore; the result says `storeErasureSourceUnknown`. With nothing
    * re-erased and nothing missing (no store here, or no tombstone that applies) it returns
    * nothing, as a restore always did.
+   *
+   * A dump that does not say which indexes and triggers a module table had, or whether it holds the
+   * views the migrations its journal names make, or that names an object a load cannot put back, is
+   * refused before anything is dropped, naming them (`loadSchemaLoss`).
+   * `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a default: the load goes
+   * ahead and the admin row records the reason. Every load's admin row names what the scope held
+   * that the dump does not.
    */
   restoreScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
   ): Promise<StoreErasureReplay | void>;
 
   /**

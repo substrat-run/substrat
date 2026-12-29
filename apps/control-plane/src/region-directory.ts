@@ -1,5 +1,6 @@
 import { regionCredential } from './region-credentials.js';
-import { regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
+import { pollRegionStatus } from './region-health.js';
+import { regionRunsOf, regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
 import { EncryptJWT } from 'jose';
 import {
   FLEET_DIRECTORY_MAX_BYTES, FLEET_DIRECTORY_PATH, fleetDirectoryKey,
@@ -17,7 +18,7 @@ type Directory = Pick<HostAdmin, 'listHostnames' | 'listScopes'> & RegionReads &
   readRegionRoute(hostname: string, tenantId: TenantId): Promise<Omit<FleetDirectory['entries'][number], 'hostname'> | undefined>;
 };
 
-async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId, regionId: string): Promise<{ directory: FleetDirectory; record: () => Promise<void> }> {
+async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId, regionId: string, runs: readonly string[]): Promise<{ directory: FleetDirectory; record: () => Promise<void> }> {
   // Order overlapping builds by their first read. The JWT's iat starts the delivery
   // window separately, after the last read, so slow builds cannot jump the queue.
   const startedAt = Date.now();
@@ -43,7 +44,7 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
     const key = vertical + '\0' + release;
     let reasons = verdicts.get(key);
     if (!reasons) {
-      try { reasons = await regionUnsupportedOfRelease(admin, vertical, release); } catch (error) {
+      try { reasons = await regionUnsupportedOfRelease(admin, vertical, release, runs); } catch (error) {
         console.error(JSON.stringify({ event: 'region_directory_manifest_unread', region: regionId, app: vertical, release }));
         throw error;
       }
@@ -148,7 +149,15 @@ export async function publishRegionDirectories(
     try {
       const secret = await regionCredential(db, bindings, id, 'platform', platformSecretRef);
       if (!secret) continue; // Registration can precede provisioning.
-      const { directory, record } = await snapshot(db, admin, actor, id);
+      // What the region's build runs, asked before the pass is judged by it. A region that answers without a build is an old one and runs
+      // nothing. One that does not answer keeps what it last said, which ages out of use (`regionRunsOf`).
+      const status = await pollRegionStatus({ id, baseDomain, platformSecretRef }, { [platformSecretRef]: secret }, send);
+      if (status.state !== 'unreachable' && status.state !== 'unconfigured') {
+        await db.prepare(`INSERT INTO fleet_region_status (region_id, build, answered_at) VALUES (?, ?, ?)
+          ON CONFLICT (region_id) DO UPDATE SET build = excluded.build, answered_at = excluded.answered_at`)
+          .bind(id, status.build ? JSON.stringify(status.build) : null, new Date().toISOString()).run();
+      }
+      const { directory, record } = await snapshot(db, admin, actor, id, await regionRunsOf(db, id));
       const body = await new EncryptJWT({ directory })
         .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
         .setAudience(id).setIssuedAt().setExpirationTime('90s')
@@ -159,6 +168,10 @@ export async function publishRegionDirectories(
       });
       if (response.status !== 204) throw new Error('Region refused the directory');
       await record();
+      // The region has the directory by now: a failure to note it is its own line and does not read as a failed publication.
+      await db.prepare(`INSERT INTO fleet_region_status (region_id, accepted_pass_at) VALUES (?, ?)
+        ON CONFLICT (region_id) DO UPDATE SET accepted_pass_at = excluded.accepted_pass_at`).bind(id, new Date().toISOString()).run()
+        .catch(() => console.error('Region directory accepted, but the time of it could not be recorded', id));
     } catch {
       // One unavailable region must not suppress the next. Never log the payload or key.
       console.error('Region directory publication failed', id);

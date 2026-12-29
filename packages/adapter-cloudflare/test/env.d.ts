@@ -42,6 +42,7 @@ declare namespace Cloudflare {
     TICK_SWEEPER: DurableObjectNamespace;
     /** K-69: the sweeper's net over a fake host (sweep-net.test.ts), and over the first-due scopes (cadence-due.test.ts). */
     NET_SWEEPER: DurableObjectNamespace;
+    SLEEP_NET_SWEEPER: DurableObjectNamespace;
     FIRST_DUE_NET_SWEEPER: DurableObjectNamespace;
     /** …and its own scope namespace (same ScopeDO class, no directory). */
     LOCAL_SWEEP_SCOPE: DurableObjectNamespace;

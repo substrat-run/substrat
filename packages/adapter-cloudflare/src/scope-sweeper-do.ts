@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
+import { SCOPE_PROMPT_BOUND_MS, boundedCall, scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import type { ScopeId, TenantId, SweepRunsPayload } from '@substrat-run/contracts';
 import type {
   CADENCE_DUE_BY_ALARM,
@@ -349,7 +349,28 @@ export interface ScopeSweeperDoConfig<Env> {
    * said. Read only while the switch is on or comparing.
    */
   netIntervalMs?: number;
+  /**
+   * K-69: under the net's `on`, a pass after which every scope on the roster holds a mark it would skip
+   * leaves the next pass for the earliest of those marks instead of `intervalMs` on: never sooner than
+   * `intervalMs`, never later than the net's interval. A pass in between would skip every scope, so it is
+   * left out, not moved. A scope noted meanwhile (`noteScope`), during a pass too, brings the loop back to
+   * `intervalMs`, and so does the first call into an instance whose version, net switches or net mode differ
+   * from the ones it slept under (`SWEEP_SLEEP_KEY`). A changed binding needs that call: a sleeping loop
+   * learns of it no sooner than its next call or its alarm, at most the net's interval on. Off unless said: the
+   * platform's own sweeper says it, and a sweeper a vertical wires itself keeps its interval.
+   */
+  sleepToNet?: boolean;
 }
+
+/**
+ * K-69: what a sweeper last slept under (`sleepToNet`), written only when it changes: its version, the net
+ * switches its marks were proven under (`netSwitchesOf`) and the net's mode (`sweepNetOf`). A change in any
+ * of them means the marks it slept to may not hold.
+ */
+export const SWEEP_SLEEP_KEY = 'netsleep:under';
+/** K-69: the value `SWEEP_SLEEP_KEY` holds for this script. */
+export const sweepSleepUnderOf = (versionId: string | null, env: unknown): string =>
+  `${String(versionId)}|${netSwitchesOf(env)}|${String(sweepNetOf(env))}`;
 
 /** The RPC surface a `defineScopeSweeperDO` class exposes over its stub. */
 export interface ScopeSweeperDo {
@@ -464,6 +485,16 @@ export function defineScopeSweeperDO<Env>(
   return class ScopeSweeperDO extends DurableObject<Env> {
     /** The in-flight pass, when one is running — the overlap guard. */
     #pass: Promise<ScopeSweepOutcome> | null = null;
+    /** K-69 (`sleepToNet`): the earliest net mark the last pass left, when every scope holds one. */
+    #netSleepAt: number | null = null;
+    /** K-69 (`sleepToNet`): this instance has compared what it slept under. */
+    #sleepUnderSeen = false;
+    /**
+     * K-69 (`sleepToNet`): how many times something brought the loop back (`#wakeWithinInterval`). A pass
+     * sleeps only if it is unchanged since the pass began: a scope noted while it ran would otherwise be
+     * undone by the sleep the pass decided before it.
+     */
+    #woken = 0;
 
     async noteScope(tenantId: TenantId, scopeId: ScopeId): Promise<{ scopes: number }> {
       // Parse, don't trust: RPC delivers plain strings; a malformed id must fail
@@ -478,6 +509,8 @@ export function defineScopeSweeperDO<Env>(
       const mark = await this.ctx.storage.get<SweepNetMark>(markKey);
       if (mark !== undefined) await this.ctx.storage.put(markKey, { ...mark, at: 0 } satisfies SweepNetMark);
       await this.ensureArmed();
+      // K-69: a loop sleeping to its earliest mark comes back within one interval for the scope noted.
+      await this.#wakeWithinInterval();
       return { scopes: await this.#rosterSize() };
     }
 
@@ -493,6 +526,7 @@ export function defineScopeSweeperDO<Env>(
      * exactly where it is, so this is safe to call on every request.
      */
     async ensureArmed(): Promise<{ armed: boolean; alarmAt: number }> {
+      await this.#wakeIfVersionChanged();
       const existing = await this.ctx.storage.getAlarm();
       if (existing !== null) return { armed: false, alarmAt: existing };
       const alarmAt = Date.now() + config.intervalMs;
@@ -540,6 +574,7 @@ export function defineScopeSweeperDO<Env>(
     async #runScopeAlarm(tenantId: TenantId, scopeId: ScopeId, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
       const t = parseId<TenantId>(tenantId, 'tenantId');
       const s = parseId<ScopeId>(scopeId, 'scopeId');
+      await this.#wakeIfVersionChanged();
       if ((await this.ctx.storage.get<string>(`${ROSTER_PREFIX}${s}`)) !== t) {
         return { held: 'the scope is not on this sweeper\'s roster, and a scope off it (a copy among them) runs no schedule' };
       }
@@ -565,18 +600,42 @@ export function defineScopeSweeperDO<Env>(
       else await this.ctx.storage.delete(key);
     }
 
+    /** K-69 (`sleepToNet`): an alarm further off than one interval is brought back to it. Writes only then. */
+    async #wakeWithinInterval(): Promise<void> {
+      if (!config.sleepToNet) return;
+      this.#woken += 1;
+      const existing = await this.ctx.storage.getAlarm();
+      const within = Date.now() + config.intervalMs;
+      if (existing !== null && existing > within) await this.ctx.storage.setAlarm(within);
+    }
+
+    /**
+     * K-69 (`sleepToNet`): once per instance, on its first call, a loop that slept under another version, other
+     * net switches or another net mode wakes within one interval, since the marks it slept to were proven under
+     * the old ones. One read per instance.
+     */
+    async #wakeIfVersionChanged(): Promise<void> {
+      if (!config.sleepToNet || this.#sleepUnderSeen) return;
+      this.#sleepUnderSeen = true;
+      const slept = await this.ctx.storage.get<string>(SWEEP_SLEEP_KEY);
+      if (slept !== undefined && slept !== sweepSleepUnderOf(config.versionId?.(this.env) ?? null, this.env)) await this.#wakeWithinInterval();
+    }
+
     async #rosterSize(): Promise<number> {
       return (await this.ctx.storage.list({ prefix: ROSTER_PREFIX })).size;
     }
 
     async #run(): Promise<ScopeSweepOutcome> {
       if (this.#pass) return this.#pass;
+      const woken = this.#woken;
       this.#pass = (async (): Promise<ScopeSweepOutcome> => {
         try {
           const report = await this.#sweep();
           config.onPass?.(report, this.env);
           return report;
         } catch (err) {
+          // A pass that ends in an error sleeps no further than the gap, whatever it proposed before.
+          this.#netSleepAt = null;
           const outcome = { error: err instanceof Error ? err.message : String(err) };
           config.onPass?.(outcome, this.env);
           return outcome;
@@ -588,8 +647,21 @@ export function defineScopeSweeperDO<Env>(
         this.#pass = null;
         // Gap, not rate — and only while there is anything to sweep: the alarm
         // lapses on an empty roster, and `noteScope` restarts the loop.
-        if ((await this.#rosterSize()) > 0) {
-          await this.ctx.storage.setAlarm(Date.now() + config.intervalMs);
+        // The roster first: no await may come between the wake check below and the alarm it decides.
+        const rostered = (await this.#rosterSize()) > 0;
+        // A wake while the pass ran (a scope noted) cancels the sleep the pass decided before it.
+        const sleep = this.#woken === woken ? this.#netSleepAt : null;
+        this.#netSleepAt = null;
+        if (rostered) {
+          const now = Date.now();
+          const gap = now + config.intervalMs;
+          // K-69 (`sleepToNet`): to the earliest mark, at most the net's interval, and never sooner than the gap.
+          const at = sleep === null ? gap : Math.max(gap, Math.min(sleep, now + (config.netIntervalMs ?? SWEEP_NET_INTERVAL_MS)));
+          await this.ctx.storage.setAlarm(at);
+          if (at > gap) {
+            const under = sweepSleepUnderOf(config.versionId?.(this.env) ?? null, this.env);
+            if ((await this.ctx.storage.get<string>(SWEEP_SLEEP_KEY)) !== under) await this.ctx.storage.put(SWEEP_SLEEP_KEY, under);
+          }
         }
       }
     }
@@ -628,6 +700,10 @@ export function defineScopeSweeperDO<Env>(
       // report, one drain and one access-log read each.
       const idleScopes: { scopeId: ScopeId; tenantId: TenantId; operation: string }[] = [];
       let netRowsHeldAt: ScopeId | null = null;
+      // K-69 (`sleepToNet`): whether every scope holds a mark this pass skipped or wrote, and the earliest.
+      this.#netSleepAt = null;
+      let allMarked = config.sleepToNet === true && netMode === 'on';
+      let earliestMark = Number.POSITIVE_INFINITY;
       let next = 0;
       const worker = async (): Promise<void> => {
         while (next < entries.length) {
@@ -648,6 +724,7 @@ export function defineScopeSweeperDO<Env>(
             wouldSkip = mark !== undefined && mark.at > now && mark.at <= now + netIntervalMs && mark.version === netVersion && mark.switches === netSwitches;
             if (wouldSkip && net.mode === 'on') {
               net.skipped += 1;
+              earliestMark = Math.min(earliestMark, mark!.at);
               continue;
             }
             if (wouldSkip) net.wouldSkip! += 1;
@@ -661,12 +738,14 @@ export function defineScopeSweeperDO<Env>(
             try {
               if (await host.lifecycleHeld(scopeId)) {
                 report.held = (report.held ?? 0) + 1;
+                allMarked = false;
                 if (net && !wouldSkip && marked) await this.#markNet(scopeId, null);
                 continue;
               }
             } catch (err) {
               // Unread is not live: a scope whose hold cannot be read runs nothing this pass.
               report.errors.push({ kind: 'lifecycle', id: scopeId, error: message(err) });
+              allMarked = false;
               if (net && !wouldSkip && marked) await this.#markNet(scopeId, null);
               continue;
             }
@@ -866,10 +945,12 @@ export function defineScopeSweeperDO<Env>(
               // Marked only from a visit in the pulse window (`netMarkAt`); outside it, visited as before.
               await this.#markNet(scopeId, { at: netAt, version: netVersion, switches: netSwitches });
               net.proven += 1;
-            } else if (marked) {
-              await this.#markNet(scopeId, null);
+              earliestMark = Math.min(earliestMark, netAt);
+            } else {
+              allMarked = false;
+              if (marked) await this.#markNet(scopeId, null);
             }
-          }
+          } else allMarked = false;
           if (passRuns.length > 0 && host.enqueueSweepRuns) {
             try {
               await host.enqueueSweepRuns(scopeId, {
@@ -961,6 +1042,8 @@ export function defineScopeSweeperDO<Env>(
       if (net && ((net.missed ?? 0) > 0 || net.overdue > 0 || (net.repaired ?? 0) > 0 || schedulePulseDue(Date.now()))) {
         console.log(JSON.stringify({ substrat: 'scope-sweep-net', scopes: report.scopes, passMs: Date.now() - passStartedAt, ...net }));
       }
+      // A pass with an error (an unsent pulse among them) is followed at the gap, as before.
+      if (allMarked && report.errors.length === 0 && Number.isFinite(earliestMark)) this.#netSleepAt = earliestMark;
       return report;
     }
   };
@@ -1172,8 +1255,18 @@ export async function runScopeDueWork(
 }
 
 /** The router's existing per-scope drain call, also used after an unattended pass and a scope's due alarm. */
-export async function kickPlatformDrain<Env>(env: Env, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-  const res = await scopePromptOf(env as ScopePromptEnv)?.({ tenantId, scopeId, platformRequests: true, exports: false });
-  // The answer is not read: an unread body keeps the request open, and with it the object that made it.
-  await res?.body?.cancel().catch(() => undefined);
+export async function kickPlatformDrain<Env>(
+  env: Env,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  timeoutMs: number = SCOPE_PROMPT_BOUND_MS,
+): Promise<void> {
+  const ask = scopePromptOf(env as ScopePromptEnv);
+  if (!ask) return;
+  // Nobody awaits this (`waitUntil`), so nothing else would end a call that never answers.
+  await boundedCall(timeoutMs, async (signal) => {
+    const res = await ask({ tenantId, scopeId, platformRequests: true, exports: false }, signal);
+    // The answer is not read: an unread body keeps the request open, and with it the object that made it.
+    await res.body?.cancel().catch(() => undefined);
+  });
 }

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { connectorCalls, connectorTestFetch, resetConnectorCalls } from './connector-fixture.js';
 import {
+  DUMP_OBJECT_KINDS,
   MARKUP_SEED,
   markupPercentFor,
   connectionId,
@@ -84,6 +85,7 @@ import {
   rebindReviewRefusalOf,
   createUlid,
   ulid,
+  STRANDED_MOVE_ID,
   PRE_PROMOTE_SNAPSHOT_TTL_MS,
   WIRE_AUTH_FILTER_TEXT_MAX,
   type AuditLogFilter,
@@ -998,6 +1000,9 @@ export function scopeHostContractSuite(
       const rows = whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check' }));
       expect(rows.map((r) => r.id)).toEqual([second, first]);
       expect((whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check', limit: 1 })))[0]!.id).toBe(second);
+      // `before` is the next page: only rows older than the id, still newest first.
+      expect(whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check', before: second })).map((r) => r.id)).toEqual([first]);
+      expect(whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check', before: first }))).toEqual([]);
     });
 
     it('a vertical reads the outcome of its OWN intents in scope — ctx.platformRequests (#618)', async () => {
@@ -4717,6 +4722,8 @@ export function scopeHostContractSuite(
                   name: 'quoted_semi',
                   ddl: "CREATE TABLE quoted_semi (id TEXT, note TEXT DEFAULT 'a;b')",
                   columns: ['id', 'note'],
+                  objects: [],
+                  objectKinds: [...DUMP_OBJECT_KINDS],
                   rows: [['1', 'ok']],
                 },
               ],
@@ -5132,6 +5139,8 @@ export function scopeHostContractSuite(
               name: 'aaa_child',
               ddl: `CREATE TABLE aaa_child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES zzz_parent(id))`,
               columns: ['id', 'parent_id'],
+              objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['c1', 'p1']] as unknown[][],
             },
             ...backup.tables,
@@ -5139,6 +5148,8 @@ export function scopeHostContractSuite(
               name: 'zzz_parent',
               ddl: `CREATE TABLE zzz_parent (id TEXT PRIMARY KEY)`,
               columns: ['id'],
+              objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['p1']] as unknown[][],
             },
           ],
@@ -5183,12 +5194,16 @@ export function scopeHostContractSuite(
               name: 'aaa_parent',
               ddl: `CREATE TABLE aaa_parent (id TEXT PRIMARY KEY)`,
               columns: ['id'],
+              objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['p1']] as unknown[][],
             },
             {
               name: 'zzz_child',
               ddl: `CREATE TABLE zzz_child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES aaa_parent(id))`,
               columns: ['id', 'parent_id'],
+              objects: [],
+              objectKinds: [...DUMP_OBJECT_KINDS],
               rows: [['c1', 'p1']] as unknown[][],
             },
           ],
@@ -6346,6 +6361,14 @@ export function scopeHostContractSuite(
         expect(JSON.stringify(rows)).not.toContain('tok-live-do-not-log');
       });
 
+      it('narrows a metadata read to one connection by its id, and finds none for another id (#4806)', async () => {
+        const [only] = await host.admin.listConnections(staff, { tenantId: t1 });
+        expect((await host.admin.listConnections(staff, { tenantId: t1, connectionId: only!.id })).map((c) => c.id)).toEqual([only!.id]);
+        expect(await host.admin.listConnections(staff, { tenantId: t1, connectionId: connectionId.parse(ulid()) })).toEqual([]);
+        // An empty id names nothing: it is a filter that matches no row, never no filter.
+        expect(await host.admin.listConnections(staff, { tenantId: t1, connectionId: '' as never })).toEqual([]);
+      });
+
       it('never writes the credential into the append-only audit log', async () => {
         // This log can never be edited, so a secret written here would be
         // permanent. The redaction has to be structural, not remembered.
@@ -7198,6 +7221,30 @@ export function scopeHostContractSuite(
           .every((copy) => copy.scriptRef === ref && [first, next].includes(copy.moveId))).toBe(true);
       }
       expect(beforeClaim.map((copy) => copy.moveId).sort()).toEqual([first, next].sort());
+    });
+
+    it('a settle to stranded keeps the class, writes an entry under the fixed move id where none is, and nothing settles it again (#5537)', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      const [tracked, routed] = [`version-${ulid().toLowerCase()}`, `version-${ulid().toLowerCase()}`];
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t1, s, tracked, move);
+      expect(await host.admin.settleScopeScriptCopy(staff, t1, s, tracked, move, 'stranded', undefined, { strandedClass: 'ScopeDO' })).toBe(true);
+      // A script no entry names: written under the fixed move id, once; another move id writes nothing.
+      expect(await host.admin.settleScopeScriptCopy(staff, t1, s, routed, STRANDED_MOVE_ID, 'stranded', undefined, { strandedClass: null })).toBe(true);
+      expect(await host.admin.settleScopeScriptCopy(staff, t1, s, routed, STRANDED_MOVE_ID, 'stranded', undefined, { strandedClass: 'Late' })).toBe(false);
+      expect(await host.admin.settleScopeScriptCopy(staff, t1, s, routed, ulid(), 'stranded')).toBe(false);
+      for (const to of ['done', 'eligible', 'retained', 'kept'] as const) {
+        expect(await host.admin.settleScopeScriptCopy(staff, t1, s, tracked, move, to)).toBe(false);
+      }
+      expect((await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s }))
+        .map(({ scriptRef, moveId, state, strandedClass }) => ({ scriptRef, moveId, state, strandedClass }))
+        .sort((a, b) => a.scriptRef.localeCompare(b.scriptRef)))
+        .toEqual([
+          { scriptRef: tracked, moveId: move, state: 'stranded', strandedClass: 'ScopeDO' },
+          { scriptRef: routed, moveId: STRANDED_MOVE_ID, state: 'stranded', strandedClass: undefined },
+        ].sort((a, b) => a.scriptRef.localeCompare(b.scriptRef)));
+      expect(await host.admin.listScopeScriptCopies(staff, { state: 'stranded', tenantId: t1, scopeId: s })).toHaveLength(2);
     });
 
     it('a GC reap claim judges the expiry in its own write, and a pin cannot land once a reap holds the fork (#3314)', async () => {
@@ -8942,9 +8989,11 @@ export function scopeHostContractSuite(
         const recorded = async () => (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(c));
         expect(await recorded()).toEqual([]);
         // The promote itself is judged again, and records what it was given.
-        await host.admin.promoteVersion(staff, slug, 'prod', c, ack);
+        const safetyCopies = [{ kind: 'backup' as const, scopeId: scopeId.parse(ulid()), capturedAt: '2026-12-11T10:00:00.000Z', expiresAt: instant.parse('2027-01-10T10:00:00.000Z'), leftOut: ['t_upper'] }];
+        await host.admin.promoteVersion(staff, slug, 'prod', c, ack, { safetyCopies });
         expect(await prodOf(slug)).toBe(c);
-        expect((await recorded()).map((e) => (e.after as { acknowledged?: unknown }).acknowledged)).toEqual([ack]);
+        // With the copies it was handed, as they were handed to it.
+        expect((await recorded()).map((e) => e.after)).toMatchObject([{ acknowledged: ack, safetyCopies }]);
       });
 
       it('a permission change needs a bound review', async () => {

@@ -195,10 +195,12 @@ export interface PromoteResult {
   exportBreaks?: ExportBreaks;
   /**
    * K-79: the copies taken of the installs this version migrates, before it was served. A `backup` is
-   * restored by its `capturedAt`; a `snapshot` is a fork in the install's own deployment.
+   * restored by its `capturedAt`; a `snapshot` is a fork in the install's own deployment. `leftOut` names
+   * the app's own indexes and triggers a restore of that backup does not put back. Views are never in it: a copy
+   * carries them, and a restore puts them back.
    */
   safetyCopies?: (
-    | { kind: 'backup'; scopeId: string; capturedAt: string; expiresAt: string }
+    | { kind: 'backup'; scopeId: string; capturedAt: string; expiresAt: string; leftOut?: string[] | 'not known' }
     | { kind: 'snapshot'; scopeId: string; snapshotScopeId: string; expiresAt: string }
   )[];
   /**
@@ -210,6 +212,14 @@ export interface PromoteResult {
   safetyCopiesSkipped?: { scopeId: string; reason: string }[];
   /** K-79: how many installs, in how many teams, the promote migrated with no copy at all. */
   noCopyTaken?: { installs: number; teams: number };
+  /** K-79: how many of a private app's installs in how many other teams were copied before it was served. */
+  otherTeamsCopied?: { installs: number; teams: number };
+  /**
+   * K-79: the suspended and archived installs whose data this version changes and which the release did not
+   * copy: the owning team's own by status, and those of other teams as one number. Each is copied before it is
+   * made active again; an app built before adapter-cloudflare 0.308.0 may migrate one sooner.
+   */
+  heldInstalls?: { suspended: number; archived: number; otherTeams: number };
   /**
    * The installs of a private app this promote did NOT move onto the new version, each with why: the
    * script an install runs on serves a copy marked as carried away, which holds none of its data, so
@@ -231,6 +241,8 @@ export interface DumpTable {
   rows: unknown[][];
   /** #2820: the table's own indexes and triggers; absent from a dump that predates them. */
   objects?: { type: string; name: string; ddl: string }[];
+  /** The kinds of object the export looked for (`['index', 'trigger', 'view']`); absent from one that did not say it looked for views. */
+  objectKinds?: string[];
 }
 
 /** `GET …/scopes/:id/export` — a scope's data as the control plane released it. */
@@ -258,6 +270,8 @@ export interface RestoreBody {
   tables: DumpTable[];
   /** Absent means the restore does not touch scope stores. */
   stores?: StoreDump[];
+  /** A person's word to load a dump that does not say which indexes, triggers and views it had; the admin row records the reason. */
+  acceptSchemaLoss?: { reason: string };
 }
 
 export interface ScopeRecord {
