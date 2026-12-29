@@ -286,10 +286,10 @@ function keyOf(row: Record<string, unknown>, delivery: SenderDelivery): string |
 }
 
 /**
- * #3568: an intent row as the broker keeps it. A send-email intent that asked for its message to be
- * cleared once settled is handed off already cleared, and so is a mail-in address request's allowlist: no receiver reads an intent's body (the live
- * receiver reads the intent's state in its scope, the recorder keeps no body), and a broker keeps
- * what it holds for a day after delivery and two weeks as a dead letter, beyond the scope's clear.
+ * #3568: an intent row as the broker keeps it. A mail is handed off without its message and its
+ * recipient, and a mail-in address request without its allowlist: no receiver reads an intent's body
+ * (the live receiver reads the intent's state in its scope, the recorder keeps no body), and a broker
+ * keeps what it holds for a day after delivery and two weeks as a dead letter, beyond the scope's clear.
  */
 function intentForBroker(row: Record<string, unknown>, committedAt: string): Record<string, unknown> {
   if (typeof row.payload !== 'string') return row;

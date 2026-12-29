@@ -601,6 +601,21 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(await (await post(comparing, compare)).json()).toEqual({ pruned: 3, alarm: { state: 'armed' } });
     expect(comparing.calls).toEqual([]);
     expect(await (await post(host, compare)).json()).toEqual({ pruned: 3 });
+    // Settled mail: what the pass asks for reaches each verb, and its answer comes back beside the prune's. A word
+    // this version does not know is dropped, so it clears nothing.
+    const settledMail = { due: 1, dueMore: false };
+    const asked: unknown[] = [];
+    const mailing = fakeHost({
+      pruneDrainedEventsReportingLocal: async (_s, _b, _l, _d, storedMail) => (asked.push(storedMail), { pruned: 3, settledMail }),
+      pruneDrainedEventsComparedLocal: async (_s, _b, _l, _d, storedMail) => (asked.push(storedMail), { pruned: 3, alarm: {}, settledMail }),
+      takeOutboxPruneHandOffLocal: async (_s, _h, _b, _l, _d, storedMail) => (asked.push(storedMail), { pruned: 3, handedOver: true, settledMail }),
+    });
+    const visit = { scopeId: SCOPE, drainedBefore: '2026-09-16T00:00:00.000Z', limit: 500, due: true, storedMail: 'clear' };
+    for (const body of [visit, { ...visit, alarmCompare: true }, { ...visit, handOff: { versionId: 'v', leaseMs: 1000 } }]) {
+      expect(await (await post(mailing, body)).json()).toMatchObject({ pruned: 3, settledMail });
+    }
+    expect((await post(mailing, { ...visit, storedMail: 'everything' })).status).toBe(200);
+    expect(asked).toEqual(['clear', 'clear', 'clear', undefined]);
   });
 
   // #1722: the fenced wipe of a carried copy. Its own route, so a deployment built before it

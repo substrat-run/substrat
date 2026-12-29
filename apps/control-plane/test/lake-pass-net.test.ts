@@ -92,6 +92,8 @@ const baseEnv = (settings: Record<string, unknown>) => ({
 /** A scope whose plain prune answers what its alarm deleted, and the acknowledgements the pass sent. */
 let reportFrom: { scope: string; report: Record<string, unknown> } | undefined;
 const acks: Record<string, unknown>[] = [];
+/** What each scope answers about its settled mail in its hour; unset, as a deployment from before it. */
+let mailAnswer: Record<string, unknown> | undefined;
 const pass = async (settings: Record<string, string>, handOffAnswer: Record<string, unknown> | (() => Response) = { pruned: 0, handedOver: true }) => {
   const prunes = new Map<string, Record<string, unknown>[]>();
   const b = {
@@ -107,6 +109,7 @@ const pass = async (settings: Record<string, string>, handOffAnswer: Record<stri
             const body = (await request.json()) as Record<string, unknown>;
             prunes.set(body.scopeId as string, [...(prunes.get(body.scopeId as string) ?? []), body]);
             if (body.handOff) return typeof handOffAnswer === 'function' ? handOffAnswer() : Response.json(handOffAnswer);
+            if (mailAnswer) return Response.json({ pruned: 0, ...(body.due ? { settledMail: mailAnswer } : {}) });
             const planted = reportFrom;
             if (planted && body.scopeId === planted.scope) return Response.json({ pruned: 0, alarmPruned: planted.report });
             return Response.json(body.alarmCompare ? { pruned: 3, alarm: { state: 'ran' } } : { pruned: 3 });
@@ -125,13 +128,13 @@ const pass = async (settings: Record<string, string>, handOffAnswer: Record<stri
   const errors: unknown[] = [];
   vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => void errors.push(args));
   await worker.scheduled({} as ScheduledController, b as never);
-  const lines = (from: unknown[]) =>
+  const lines = (from: unknown[], name = 'lake-pass-net') =>
     from.flatMap((args) => {
       const first = (args as unknown[])[0];
-      if (typeof first !== 'string' || !first.includes('"lake-pass-net"')) return [];
+      if (typeof first !== 'string' || !first.includes(`"${name}"`)) return [];
       return [JSON.parse(first) as Record<string, unknown>];
     });
-  return { prunes, line: lines(logged), refused: lines(errors) };
+  return { prunes, line: lines(logged), refused: lines(errors), mail: lines(logged, 'settled-mail') };
 };
 
 it('asks only an owned scope to compare, prunes every scope once as before, and counts it on one line', async () => {
@@ -352,4 +355,34 @@ it("the drain object keeps the refused-only key while a lake run finds only refu
   await run(refused);
   await run('threw');
   expect(await has()).toBe(false);
+});
+
+it('asks a scope about stored mail in its own hour alone, counting once in it unless CLEAR_STORED_MAIL is `on`, and says what they answered', async () => {
+  const half = Date.now();
+  vi.setSystemTime(half - 25 * 60_000);
+  mailAnswer = { due: 1, dueMore: false, stored: { mode: 'count', mails: 2, erased: 0, unreadable: 0, oldest: null, more: false } };
+  try {
+    for (const [settings, asked] of [[{}, 'count'], [{ CLEAR_STORED_MAIL: 'on' }, 'clear'], [{ CLEAR_STORED_MAIL: 'yes' }, 'count']] as const) {
+      const { prunes, mail } = await pass(settings);
+      const sent = [...prunes.values()].flat();
+      const due = sent.filter((body) => body.due === true);
+      expect(due.length).toBeGreaterThan(0);
+      expect(due.length).toBeLessThan(sent.length);
+      for (const body of sent) expect(body.storedMail).toBe(body.due === true ? asked : undefined);
+      expect(mail).toEqual([expect.objectContaining({ mode: asked, answered: due.length, due: due.length, stored: { mails: 2 * due.length, erased: 0, unreadable: 0 } })]);
+    }
+    // Later in the hour a count would read the same mails again; clearing goes on with the next ones.
+    vi.setSystemTime(half);
+    const later = await pass({});
+    expect([...later.prunes.values()].flat().filter((body) => body.storedMail !== undefined)).toEqual([]);
+    expect(later.mail).toEqual([]);
+    expect((await pass({ CLEAR_STORED_MAIL: 'on' })).mail).toEqual([expect.objectContaining({ mode: 'clear' })]);
+    vi.setSystemTime(half - 25 * 60_000);
+    mailAnswer = undefined;
+    const { mail } = await pass({});
+    expect(mail).toEqual([expect.objectContaining({ answered: 0, unanswered: expect.any(Object) })]);
+  } finally {
+    mailAnswer = undefined;
+    vi.setSystemTime(half);
+  }
 });

@@ -889,6 +889,7 @@ import {
   handoffAfterFailure,
   handoffDue,
   handoffPending,
+  handoffUnchanged,
   mergeHandoff,
   sameMarks,
   type DeliveryModeState,
@@ -937,7 +938,7 @@ import {
 import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, SCOPE_WAKE_LAKE_HOLD_MS, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
-import { EXPIRING_TUPLES_INDEX_DDL, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
+import { EXPIRING_TUPLES_INDEX_DDL, SETTLED_MAIL_INDEX_DDL, clearSettledMail, type SettledMailAnswer, type StoredMailMode, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
   allRequirementsQuery,
   anyRequirementQuery,
@@ -1635,7 +1636,9 @@ const KERNEL_DDL = `
     last_failure TEXT,
     result TEXT,
     requested_at TEXT NOT NULL,
-    settled_at TEXT
+    settled_at TEXT,
+    -- A settled mail's next step (SETTLED_MAIL_INDEX_DDL). NULL = none taken yet, or not a mail.
+    mail_due TEXT
   );
   -- #4282: every read of the pending intents (the drain page, the caps, the alarm, the settle of a copy)
   -- filters on status = 'pending', and settled rows stay. Partial, so it holds the pending rows alone
@@ -3524,8 +3527,20 @@ function scopeClass(
      * below one already handed off (a clock stepped back across a restart) would never be handed off.
      * Per scope, never the process-wide mint: seeding that from one scope would move every other
      * scope's ids forward.
+     *
+     * The floor is read at the first mint of this load, not at its start: most wakes mint none. It is read in
+     * the writer's own turn, just before the id, so nothing can be written between the two.
      */
-    private readonly mintIntentId: UlidMint = createUlid();
+    private readonly intentIds: UlidMint = createUlid();
+    private intentFloorRead = false;
+    private readonly mintIntentId = (): string => {
+      if (!this.intentFloorRead) {
+        const highest = this.sql.exec('SELECT MAX(id) AS id FROM _substrat_platform_requests').toArray()[0]?.id;
+        if (typeof highest === 'string') this.intentIds.seedFrom(highest);
+        this.intentFloorRead = true;
+      }
+      return this.intentIds();
+    };
     /** `module@version` → the SQL digest its journal row recorded, null for a row from before #2066. */
     private appliedMap?: Map<string, string | null>;
     /** Read on first use, not at construction: a wake with a standing proof (`migration-proof.ts`) never reads the journal. */
@@ -3779,12 +3794,6 @@ function scopeClass(
         }[]
       )[0]?.id;
       if (highest) this.mintEventId.seedFrom(highest);
-      const highestIntent = (
-        this.sql.exec('SELECT MAX(id) AS id FROM _substrat_platform_requests').toArray() as unknown as {
-          id: string | null;
-        }[]
-      )[0]?.id;
-      if (highestIntent) this.mintIntentId.seedFrom(highestIntent);
 
       // #2263: a peer holds only what this code's declaration names, whatever the tuples say. The
       // union is this class's code-time module set, so a promote (new code) is a new union.
@@ -4923,8 +4932,35 @@ function scopeClass(
       limit: number,
       executors: readonly OutboxSubscriber[],
       due = true,
+      storedMail?: StoredMailMode,
     ): Promise<number> {
-      return (await this.pruneDrainedEventsReporting(drainedBefore, limit, executors, due)).pruned;
+      return (await this.pruneDrainedEventsReporting(drainedBefore, limit, executors, due, storedMail)).pruned;
+    }
+
+    /**
+     * This scope's settled mail (`clearSettledMail`), in a turn of its own: the one entry, whoever calls it.
+     *
+     * K-69: it DEPENDS on the pass. The one caller is the control plane's visit in the scope's prune hour, through each
+     * of the three verbs below, and every active scope still gets that visit, one that asks for its own prune (K-74)
+     * included. The change that ends those visits has to call this from the scope's own alarm, or a settled mail keeps
+     * who it was to until the scope settles more mail.
+     *
+     * The caller's prune is committed when this runs, so a failure is said and never costs the prune its answer.
+     */
+    private async settledMail(due: boolean, storedMail: StoredMailMode | undefined): Promise<{ settledMail?: SettledMailAnswer }> {
+      if (!due) return {};
+      try {
+        const settledMail = await this.queue.enqueue(() =>
+          // Each step in a transaction of its own (`clearSettledMail`): a step that throws keeps the ones before it. A reset keeps
+          // none of the turn, whose writes land together; its limit of characters read is what keeps a visit small enough to finish.
+          clearSettledMail(this.switchSql(), { now: new Date().toISOString(), stored: storedMail }, (step) => this.revision.transactionSync(step)),
+        );
+        // Answered to a pass that asked; an older one gets the answer it knows.
+        return storedMail === undefined ? {} : { settledMail };
+      } catch (err) {
+        console.error('substrat: a scope could not clear its settled mail; the next visit tries again', { scopeId: this.ctx.id.name, err });
+        return {};
+      }
     }
 
     /**
@@ -4940,7 +4976,8 @@ function scopeClass(
       limit: number,
       executors: readonly OutboxSubscriber[],
       due = true,
-    ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }> {
+      storedMail?: StoredMailMode,
+    ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned; settledMail?: SettledMailAnswer }> {
       const handedOffThrough = await this.pruneHandedOffThrough();
       const held = (await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined;
       const done = await this.queue.enqueue(() =>
@@ -4970,7 +5007,7 @@ function scopeClass(
         if (done.alarmPruned === undefined) await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
         else await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: 0, stopped: true } satisfies OutboxPruneAlarmState);
       }
-      return { pruned: done.n, ...(done.alarmPruned === undefined ? {} : { alarmPruned: done.alarmPruned }) };
+      return { pruned: done.n, ...(done.alarmPruned === undefined ? {} : { alarmPruned: done.alarmPruned }), ...(await this.settledMail(due, storedMail)) };
     }
 
     /**
@@ -5061,7 +5098,8 @@ function scopeClass(
       limit: number,
       executors: readonly OutboxSubscriber[],
       due = true,
-    ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }> {
+      storedMail?: StoredMailMode,
+    ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer; settledMail?: SettledMailAnswer }> {
       const scope = scopeIdOf.safeParse(this.ctx.id.name);
       const handedOffThrough = await this.pruneHandedOffThrough();
       const passSubscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...executors];
@@ -5128,7 +5166,7 @@ function scopeClass(
       if (done.compare) answer.compare = done.compare;
       if (done.alarmPruned !== undefined) answer.alarmPruned = done.alarmPruned;
       if (done.lapDays !== undefined) answer.lapDays = done.lapDays;
-      return { pruned: done.pruned, alarm: answer };
+      return { pruned: done.pruned, alarm: answer, ...(await this.settledMail(due, storedMail)) };
     }
 
     /**
@@ -5171,7 +5209,8 @@ function scopeClass(
       executors: readonly OutboxSubscriber[],
       due = true,
       retentionDays?: number,
-    ): Promise<OutboxPruneHandOffAnswer> {
+      storedMail?: StoredMailMode,
+    ): Promise<OutboxPruneHandOffAnswer & { settledMail?: SettledMailAnswer }> {
       const scope = scopeIdOf.safeParse(this.ctx.id.name);
       const handedOffThrough = await this.pruneHandedOffThrough();
       const passSubscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...executors];
@@ -5226,6 +5265,7 @@ function scopeClass(
         }),
       );
       const refused = refusal ?? done.inactive;
+      const mail = await this.settledMail(due, storedMail);
       const lap = {
         ...(done.lapDays === undefined ? {} : { lapDays: done.lapDays }),
         ...(done.undrainedHours === undefined ? {} : { undrainedHours: done.undrainedHours }),
@@ -5233,7 +5273,7 @@ function scopeClass(
       };
       if (refused !== null) {
         const late = state && outboxPruneAlarmStateOf(state, now) === 'overdue' ? { lateDays: outboxPruneLateDays(state, now) } : {};
-        return { pruned: done.pruned, handedOver: false, reason: refused.slice(0, 300), ...lap, ...late };
+        return { pruned: done.pruned, handedOver: false, reason: refused.slice(0, 300), ...lap, ...late, ...mail };
       }
       // Taken: the alarm prune is armed where nothing has, and a lost wake armed again.
       if (!state && scope.success) {
@@ -5241,7 +5281,7 @@ function scopeClass(
         await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
       }
       if (state) await this.armOutboxPrune(state.armedFor);
-      return { pruned: done.pruned, handedOver: true, ...lap };
+      return { pruned: done.pruned, handedOver: true, ...lap, ...mail };
     }
 
     /**
@@ -9085,6 +9125,9 @@ function scopeClass(
             retry = handoffPending(stored, marks, Date.now(), kept);
             await this.keepHandoff(retry);
             await this.armAlarmBy(retry.due!);
+          } else {
+            // The round before was acknowledged and another follows: its marks, before the next broker call.
+            await this.keepHandoff({ ...retry, marks });
           }
           inFlight = { sent, startedAt: Date.now() };
           const answer = await broker.handOff(sent, options);
@@ -9093,8 +9136,8 @@ function scopeClass(
           inFlight = null;
           // An answer that acknowledges nothing new: stop, and leave the retry armed.
           if (sameMarks(next, marks)) throw new Error('the broker acknowledged none of the handoff');
+          // Stored by what follows, with no wait between: the next round, the drained state or the round limit.
           marks = next;
-          await this.keepHandoff({ ...retry, marks });
         }
         if (drained) {
           await this.keepHandoff({ ...kept, marks });
@@ -9226,7 +9269,10 @@ function scopeClass(
      */
     private async keepHandoff(next: HandoffState): Promise<void> {
       const fresh = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
-      await this.ctx.storage.put(DELIVERY_HANDOFF_KEY, mergeHandoff(fresh, next));
+      const merged = mergeHandoff(fresh, next);
+      // Every operation reaches this, a read too: a state that has not changed is not written again.
+      if (handoffUnchanged(fresh, merged)) return;
+      await this.ctx.storage.put(DELIVERY_HANDOFF_KEY, merged);
     }
 
     /** K-74: the handoff's half of the alarm. Never throws. */
@@ -15579,6 +15625,8 @@ function scopeClass(
         // intent settled before this column reads as "nobody classified this" rather
         // than claiming an origin the drain never decided.
         'ALTER TABLE _substrat_platform_requests ADD COLUMN last_failure TEXT',
+        // A settled mail's next step. NULL on every row already there: none has been taken.
+        'ALTER TABLE _substrat_platform_requests ADD COLUMN mail_due TEXT',
         // K-42: the two-actor stamp on the three spine tables that record who did
         // what, for a scope DO created before impersonation existed. Nullable
         // everywhere, and the null means "nobody was impersonating" rather than
@@ -15653,6 +15701,8 @@ function scopeClass(
       // both adapters by the query-plan test rather than by that gate.
       this.sql.exec('CREATE INDEX IF NOT EXISTS _substrat_outbox_invocation ON _substrat_outbox (invocation_id, id)');
       this.sql.exec(GRANT_CHILDREN_INDEX_DDL);
+      // After its column, for the same reason.
+      this.sql.exec(SETTLED_MAIL_INDEX_DDL);
       // #2066: what they ran was never measured. KERNEL_DDL's fence keeps any other NULL out, so
       // the rows to mark are the ones present when the column arrives, which is this wake: the
       // alter above and this run in one synchronous constructor, so no wake sees the column

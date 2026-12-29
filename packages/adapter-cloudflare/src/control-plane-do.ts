@@ -174,6 +174,8 @@ import {
   type RedactionSql,
   assertRowLimit,
   type TelemetryPruneReport,
+  type StoredMailMode,
+  clearMailFailureText,
   OPS_FAILURE_RETENTION_DAYS,
   SWEEP_RUN_RETENTION_DAYS,
   SWEEP_RUNS_INTENT_INDEX,
@@ -850,6 +852,7 @@ import type {
 } from '@substrat-run/contracts';
 import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, isAutoAdmissionNote, publishedAdmission, type VersionAdmissionBasis, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
+import { shippedAccessIds } from './shipped-access-ids.js';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -1476,6 +1479,13 @@ export interface DirectoryInventory {
   /** Tenants by lifecycle status (`active`, `deleting`, …): a status with none is absent. */
   tenantsByStatus: Record<string, number>;
 }
+
+/**
+ * The admin row of a receipt that was not kept because the scope owes a switch re-assert (#2045). It names no
+ * version, as the scope's own row does, so no reader takes it for a receipt, and says which was withheld.
+ */
+const withheldReceiptEntry = (audit: AdminEntryInput | undefined, versionId: string | null): AdminEntryInput | undefined =>
+  audit && { ...audit, after: { versionId: null, withheldVersionId: versionId, withheldFor: 'switch-owed' } };
 
 /** The shape the coordinator hands `recordAdmin`; before/after are arbitrary JSON. */
 export interface AdminEntryInput {
@@ -2569,6 +2579,7 @@ export const REPLIED_METHODS = [
   'unlinkIdentityAndAudit',
   'markAccessLogDrainedAndAudit',
   'pruneAccessLogAndAudit',
+  'deleteShippedAccessLog',
   // K-70: the directory outbox's writes, each with its admin row in the same transaction.
   'setDirectoryLakeCapture',
   'ackDirectoryOutbox',
@@ -9554,15 +9565,19 @@ export class ControlPlaneDO extends DurableObject {
     if (cut !== null) {
       // K-68 step 3e: the owed mark is read here, in the same exclusive step as the object's write.
       return this.armingReconcile(this.scopeStep(cut, () => {
-        const kept = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
+        const withheld = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId);
+        const kept = withheld ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
           kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
           entitlements: entitlements ?? null,
-          audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
+          audit: (withheld ? withheldReceiptEntry(audit, versionId) : audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined), scopeId, { receipt });
     }
-    if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
+    if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) {
+      audit = withheldReceiptEntry(audit, versionId);
+      versionId = null;
+    }
     this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements), audit);
     return this.armingReconcile(undefined, scopeId, { receipt });
   }
@@ -11640,6 +11655,25 @@ export class ControlPlaneDO extends DurableObject {
     return result;
   }
 
+  /**
+   * The stamp and the prune of one confirmed shipment as one delete (K-24), of exactly the rows the sink
+   * holds, by id: a row is removed only once its own shipment is confirmed. A row an earlier release stamped is `pruneAccessLog`'s. Both admin entries are
+   * required, and written in their usual shapes in the delete's transaction, or neither.
+   */
+  deleteShippedAccessLog(ids: readonly string[], drainedAt: string, drainAudit: AdminEntryInput, pruneAudit: AdminEntryInput): number {
+    const upToId = shippedAccessIds(ids);
+    let left = 0;
+    this.writeAndAudit(() => {
+      for (const id of ids) {
+        left += this.sql.exec('DELETE FROM _substrat_access_log WHERE id = ? AND drained_at IS NULL', id).rowsWritten > 0 ? 1 : 0;
+      }
+      // The egress first, as the stamp wrote it; the prune's entry is the unit's own, after it.
+      if (left > 0) this.recordAdmin({ ...drainAudit, after: { drained: left, upToId, drainedAt } });
+      return left > 0;
+    }, () => ({ ...pruneAudit, after: { pruned: left } }));
+    return left;
+  }
+
   /** ONLY drained rows. Age alone is not a licence to delete evidence (K-24). */
   pruneAccessLog(limit: number, audit?: AdminEntryInput): number {
     let pruned = 0;
@@ -12430,12 +12464,16 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The fingerprint-grouped failure classes (#1233), most recently seen first. */
   /** #1632: the telemetry retentions, on the scheduled pass's clock — `telemetryRetentionStatements`. */
-  pruneTelemetry(limit: number): TelemetryPruneReport | Promise<TelemetryPruneReport> {
+  pruneTelemetry(limit: number, mailText?: StoredMailMode): TelemetryPruneReport | Promise<TelemetryPruneReport> {
     // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.
     assertRowLimit('limit', limit);
     const pruned: TelemetryPruneReport = { opsFailures: 0, issues: 0, sweepRuns: 0 };
     for (const { table, sql, params } of telemetryRetentionStatements(Date.now(), limit, (t) => (t === '_substrat_issues' ? undefined : this.hereOnly(t)))) {
       pruned[table] = this.sql.exec(sql, ...params).toArray().length;
+    }
+    if (mailText) {
+      pruned.mailFailures = this.ctx.storage.transactionSync(() =>
+        clearMailFailureText(switchSqlOver(this.sql), { now: new Date().toISOString(), mode: mailText, limit }));
     }
     // A cut-over tenant's rows are pruned by its object, which prunes on write; one with no write since is
     // found here by its copy's expired rows, so a tenant with nothing to prune is not asked.

@@ -12,11 +12,11 @@
  * own rule for a payload's shape (`scripts/lake/seal-rules.mjs`), the one the seal census reads.
  *
  * What it holds:
- *   - sealing on: the event reaches the lake once, on the broker's ask, its payload a sealed cell
+ *   - the event reaches the lake once, on the broker's ask, its payload a sealed cell
  *     (one row, its shape `sealed`), the drain then ships nothing, the cell opens under the
  *     subject's key to the event's payload, and after the subject is shredded it opens to nothing;
- *   - sealing off, the control: the same event lands in clear, and its shape is `clear`, so a pass
- *     above is the seal's doing and not the rule passing anything.
+ *   - the control: the event as committed has the shape `clear`, so a pass above is the seal's doing and
+ *     not the rule passing anything.
  *
  * The shared suite (`broker-lake-suite.ts`) holds the same path on both adapters with a test module;
  * this file holds it on a vertical's real operation, the one a person can run on a deployed install.
@@ -37,17 +37,15 @@ let dir: string;
 let host: SqliteScopeHost;
 let world: World;
 const brokers = new Map<string, InProcessDeliveryBroker>();
-/** Whether the control plane seals on the way (`LAKE_PAYLOAD_SEAL`), per tenant: one deployment each. */
-const sealFor = new Map<string, boolean>();
 /** What the lake receiver asked the control plane to ship, by event id. */
 const asked: string[] = [];
 /** Every row the stream took, as the production sink built it. */
 const stream: Record<string, unknown>[] = [];
 const sink = createPipelinesEventSink({ send: async (rows: Record<string, unknown>[]) => void stream.push(...rows) });
 
-/** One scope's ship, as the control plane's drain object runs it: read, seal or not, ship, stamp. */
+/** One scope's ship, as the control plane's drain object runs it: read, seal, ship, stamp. */
 const ship = (t: TenantId, s: ScopeId) =>
-  drainScopeEvents(host, { actor: world.staff, sealEventPayloads: sealFor.get(t) === true }, sink, { tenantId: t, scopeId: s, budget: 200 });
+  drainScopeEvents(host, { actor: world.staff }, sink, { tenantId: t, scopeId: s, budget: 200 });
 
 function brokerOf(t: string): InProcessDeliveryBroker {
   let b = brokers.get(t);
@@ -97,8 +95,7 @@ afterAll(async () => {
  * The trial in one scope, as the runbook runs it: a quiet scope (the seed's events already shipped),
  * switched to live with the lake the broker's, then one join by a test person and two delivery passes.
  */
-async function trial(t: TenantId, s: ScopeId, seal: boolean) {
-  sealFor.set(t, seal);
+async function trial(t: TenantId, s: ScopeId) {
   await ship(t, s);
   await host.applyDeliveryMode(t, s, 'live', true);
 
@@ -118,12 +115,13 @@ async function trial(t: TenantId, s: ScopeId, seal: boolean) {
 }
 
 describe('the seal proof’s controlled event: todo/join through the broker to the lake (#3472)', () => {
-  it('sealing on: lands once on the broker’s ask, sealed under the subject’s key, and the shred reaches the lake copy', async () => {
+  it('lands once on the broker’s ask, sealed under the subject’s key, and the shred reaches the lake copy', async () => {
     const { tenant: t, scope: s } = world;
-    const { person, event, rows } = await trial(t, s, true);
+    const { person, event, rows } = await trial(t, s);
 
     expect(asked).toContain(event.id);
-    // Once, in the scope it came from, with its subject beside a sealed cell.
+    // Once, in the scope it came from, with its subject beside a sealed cell; as committed it is clear.
+    expect(payloadShape(event.payload)).toBe('clear');
     expect(rows.map((r) => [r.scope_id, r.subject_id, payloadShape(r.payload)])).toEqual([[s, person, 'sealed']]);
     // Stamped by that ship: the drain has nothing of this scope's left.
     expect((await ship(t, s)).shipped).toBe(0);
@@ -134,13 +132,5 @@ describe('the seal proof’s controlled event: todo/join through the broker to t
     expect(JSON.parse(plain!)).toEqual(event.payload);
     await host.admin.shredSubject(world.staff, t, s, person);
     expect(await open()).toEqual([null]);
-  });
-
-  it('sealing off, the control: the same event lands in clear, and its shape says so', async () => {
-    const { otherTenant: t, otherScope: s } = world;
-    const { event, rows } = await trial(t, s, false);
-    expect(asked).toContain(event.id);
-    expect(rows.map((r) => r.payload)).toEqual([event.payload]);
-    expect(rows.map((r) => payloadShape(r.payload))).toEqual(['clear']);
   });
 });

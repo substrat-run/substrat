@@ -1466,14 +1466,6 @@ export interface ControlPlaneApiOptions {
    */
   fetchVerticalModules?: FetchVerticalModulesFn;
   /**
-   * K-64: whether a child scope follows its parent onto another script. With `'on'`, a move of a
-   * parent onto the newest major (`adopt-major`) or an environment's serve onto its own script moves
-   * the parent's live children after it, each judged before anything moves, and `adopt-major`
-   * refuses a child asked to move alone. Absent ⇒ a move takes the one scope it names, as it always
-   * has, and a child left on the earlier script reads as unknown to its parent's host code.
-   */
-  childScopesFollow?: 'on';
-  /**
    * D-80: whether a manager may read the usage of a tenant it provisioned
    * (`GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage`), amounts per meter and per
    * day with no app or model named. Absent ⇒ the route answers 501 (the default), and a managed
@@ -8618,9 +8610,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * export (#1722, #2347). The earlier script's copy is then left to the fenced sweep, as
    * adopt-serving leaves it.
    *
-   * K-64, with `childScopesFollow`: the scope's live children follow it, as a reap takes them
+   * K-64: the scope's live children follow it, as a reap takes them
    * (`child-scopes.ts`). Every one of them is judged as the scope is, under the same
-   * acknowledgement, before anything moves; a child that is not active refuses the move. The scope
+   * acknowledgement, before anything moves; a child that is not active refuses the move, by name, and so does the scope or
+   * a child standing in a facet when the newest major has no supervisor class (`scopesFacetRefusal`). The scope
    * moves first, then each child through the same steps, so a child is only ever left behind its
    * parent, never ahead of it; a move cut short part-way is finished by asking again, since the
    * scope, already on the newest major, goes on to the children still on the earlier one. A child is
@@ -8644,15 +8637,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     alreadyOnMajor?: true;
     snapshot?: ScopeId;
     tables?: number;
-    /** K-64, with `childScopesFollow`: the children this call moved after the scope. */
+    /** K-64: the children this call moved after the scope. */
     children?: { scopeId: ScopeId; snapshot?: ScopeId; tables?: number }[];
   }> => {
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) throw new ControlPlaneError(404, `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     await refuseWhileTakenBack(c, tenantId, scopeId);
-    const follow = options.childScopesFollow === 'on';
-    if (follow && scope.parentScopeId) {
+    if (scope.parentScopeId) {
       throw new ControlPlaneError(
         409,
         `scope ${scopeId} is a child of ${scope.parentScopeId}, and a child moves between majors with its parent, never alone: ` +
@@ -8660,10 +8652,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       );
     }
     const judged = await judgeMajorMove(c, scope, opts);
-    const children = follow ? await followingChildrenOf(c.var.admin, actor, tenantId, scopeId) : [];
+    const children = await followingChildrenOf(c.var.admin, actor, tenantId, scopeId);
     const childMoves: Awaited<ReturnType<typeof judgeMajorMove>>[] = [];
-    for (const child of children) childMoves.push(await judgeMajorMove(c, child, opts));
+    for (const child of children) {
+      if (child.status !== 'active') {
+        throw new ControlPlaneError(
+          409,
+          `the child ${child.id} of scope ${scopeId} is ${child.status}: a child follows its parent between majors only while ` +
+            'active, so the parent waits for it. Activate or archive the child, then ask again. Nothing was moved.',
+        );
+      }
+      childMoves.push(await judgeMajorMove(c, child, opts));
+    }
     const { slug, current, newest } = judged;
+    // Track B: every scope this moves runs the newest major from its flip, so none may stand in a facet, or be registered to
+    // move into one, while that version has no supervisor class. One already there runs it.
+    const moving = [judged, ...childMoves].flatMap((move) => ('already' in move ? [] : [move.scope]));
+    const held = await scopesFacetRefusal(c.var.admin, actor, moving, await versionClassesOf(c.var.admin, actor, slug, current.versionId));
+    if (held) throw held;
     let own: { from?: { major: number; ref: string; versionId: string }; alreadyOnMajor?: true; snapshot?: ScopeId; tables?: number };
     if ('already' in judged) {
       // A move retried after its flip landed: re-assert the recorded OFF positions, as adopt-serving does.
@@ -19249,7 +19255,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /**
    * Scopes about to run a version declaring `targetClasses` on a script of their own (an environment's
-   * preview and the children that follow it): refused while one stands in a facet, when that version does
+   * preview or an install moving between majors, and the children that follow it): refused while one stands in a facet, when that version does
    * not declare the class and the script the scope lives on has run it (or that script cannot be read).
    */
   const scopesFacetRefusal = async (
@@ -19666,7 +19672,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     tables?: number;
     major?: number;
     snapshot?: ScopeId;
-    /** K-64, with `childScopesFollow`: the preview's children this serve moved onto the script after it. */
+    /** K-64: the preview's children this serve moved onto the script after it. */
     children?: { scopeId: ScopeId; tables: number; snapshot?: ScopeId }[];
   };
 
@@ -19694,7 +19700,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * environment, a version with no archive script or retained manifest, a scope pinned to some other
    * script.
    *
-   * K-64, with `childScopesFollow`: the preview's live children follow it onto the script, each moved
+   * K-64: the preview's live children follow it onto the script, each moved
    * as the preview is, after it. Each is judged before the upload: active, and, when it is not on the
    * script yet, its script reachable and small enough to copy. A serve cut short part-way is finished
    * by serving again.
@@ -19800,7 +19806,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // K-64: the children that follow the preview, each judged here, once the script is known and before
     // anything is deleted, uploaded or moved. Every one must be active; only one that is not on the script
     // yet is copied, so only its data is reached and sized (a move's copy holds the same bound again).
-    const following = options.childScopesFollow === 'on' ? await followingChildrenOf(admin, actor, tenantId, scope.id) : [];
+    const following = await followingChildrenOf(admin, actor, tenantId, scope.id);
     const childSources = new Map<ScopeId, VerticalClient>();
     for (const child of following) {
       if (child.status !== 'active') {

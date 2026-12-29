@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ConnectorConnection } from '@substrat-run/kernel';
-import { shopDomain } from './shop-domain.js';
+import { maskKeyShapes, shopDomain } from './shop-domain.js';
 
 // The default `sleep` only. Every caller inside the platform injects its own, and a test always does.
 declare const setTimeout: (handler: () => void, timeout: number) => unknown;
@@ -83,8 +83,8 @@ export const SHOPIFY_REQUIRED_SCOPES = ['read_products', 'read_orders'] as const
  * - `shopWide`: a status that holds for every record of the shop — a rate limit Shopify kept
  *   answering, a shop frozen for an unpaid bill (402) or locked (423).
  *
- * Messages carry Shopify's own error text and code, never a request's headers or body, so no message
- * here can carry the client secret or a token.
+ * Messages carry Shopify's own error text and code, with the client secret and the token masked where
+ * it quotes them, never a request's headers or body, so no message here can carry either.
  */
 export class ShopifyApiError extends Error {
   readonly status: number;
@@ -316,6 +316,16 @@ function form(fields: Record<string, string>): string {
     .join('&');
 }
 
+/**
+ * What the shop wrote, fit to repeat: an answer may quote what it was sent, so each of `values` is
+ * masked, and then any part of a key still recognisable by its shape. Before the text is cut, since a
+ * cut could leave the start of one. A value shorter than eight characters would blot out ordinary words.
+ */
+function masked(text: string, values: readonly string[]): string {
+  const known = values.filter((v) => v.length >= 8).sort((a, b) => b.length - a.length);
+  return maskKeyShapes(known.reduce((t, v) => t.replaceAll(v, '••••'), text));
+}
+
 const clip = (s: string, n = 300): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 export class ShopifyApi {
@@ -371,10 +381,11 @@ export class ShopifyApi {
     }
     if (!res.ok) {
       const e = json as { error?: unknown; error_description?: unknown; errors?: unknown };
-      const code = typeof e.error === 'string' ? e.error : null;
+      const quoted = [clientSecret, encodeURIComponent(clientSecret)];
+      const code = typeof e.error === 'string' ? masked(e.error, quoted) : null;
       const said = [e.error_description, e.errors, e.error].find((v) => typeof v === 'string') as string | undefined;
       throw new ShopifyApiError(
-        `Shopify refused to mint a token (${res.status}${code ? ` ${code}` : ''}): ${clip(said ?? `HTTP ${res.status}`)}`,
+        `Shopify refused to mint a token (${res.status}${code ? ` ${code}` : ''}): ${clip(masked(said ?? `HTTP ${res.status}`, quoted))}`,
         res.status,
         code,
         // RFC 6749 §5.2: a bad client is a 400 as often as a 401. A 404 is no such shop.
@@ -412,9 +423,10 @@ export class ShopifyApi {
         continue;
       }
       const json = graphQlBody(body);
+      const quoted = [token, this.secret().clientSecret];
       if (!res.ok) {
         const said = typeof json?.errors === 'string' ? json.errors : `HTTP ${res.status}`;
-        throw new ShopifyApiError(`Shopify ${operation} failed (${res.status}): ${clip(said)}`, res.status, null, res.status === 404 ? { notStore: true, refused: false } : {});
+        throw new ShopifyApiError(`Shopify ${operation} failed (${res.status}): ${clip(masked(said, quoted))}`, res.status, null, res.status === 404 ? { notStore: true, refused: false } : {});
       }
       if (json === null) throw new ShopifyApiError(`Shopify ${operation} answered a page that is not JSON`, 502, null, { notStore: true, refused: false });
       const errors = Array.isArray(json.errors) ? (json.errors as GraphQlError[]) : [];
@@ -426,7 +438,8 @@ export class ShopifyApi {
         }
         const message = errors.map((e) => (typeof e.message === 'string' ? e.message : 'error')).join('; ');
         const status = code === 'THROTTLED' ? 429 : code === 'ACCESS_DENIED' ? 403 : 502;
-        throw new ShopifyApiError(`Shopify ${operation} failed${code ? ` (${code})` : ''}: ${clip(message)}`, status, code);
+        const shown = code === null ? null : masked(code, quoted);
+        throw new ShopifyApiError(`Shopify ${operation} failed${shown ? ` (${shown})` : ''}: ${clip(masked(message, quoted))}`, status, shown);
       }
       if (json.data === undefined || json.data === null) throw new ShopifyApiError(`Shopify ${operation} answered no data`, 502);
       const requested = Number((json.extensions as { cost?: { requestedQueryCost?: unknown } } | undefined)?.cost?.requestedQueryCost);

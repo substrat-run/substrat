@@ -16,7 +16,6 @@ describe('lake sealer (K-74)', () => {
     props: { app },
     record: async (tenant, scope) => ({ tenantId: tenant as never, id: scope as never, vertical: app }),
     ownsLake: async () => true,
-    sealing: true,
     seal: vi.fn<LakeSealerDeps['seal']>(async (_t, _s, batch) => batch.map((_, i) => (i === 1 ? null : { keyId: 'k1', ciphertext: 'c1' }))),
     ...over,
   });
@@ -29,13 +28,12 @@ describe('lake sealer (K-74)', () => {
     expect([lakeWriterAppsOf(undefined).size, lakeWriterAppsOf('off').size]).toEqual([0, 0]);
   });
 
-  it('seals positionally, a tombstoned subject as null, and answers off without sealing when the switch is off', async () => {
+  it('seals positionally, a tombstoned subject as null', async () => {
     const on = deps();
     expect(await sealForLakeWriter(on, t, s, items)).toEqual({ ok: true, seal: 'on', cells: [{ keyId: 'k1', ciphertext: 'c1' }, null] });
     expect(on.seal).toHaveBeenCalledWith(t, s, items);
-    const off = deps({ sealing: false });
-    expect(await sealForLakeWriter(off, t, s, items)).toEqual({ ok: true, seal: 'off' });
-    expect(off.seal).not.toHaveBeenCalled();
+    // The admission ask, which carries no payload: the field a writer from before reads is still there.
+    expect(await sealForLakeWriter(on, t, s, [])).toEqual({ ok: true, seal: 'on', cells: [] });
   });
 
   it.each([

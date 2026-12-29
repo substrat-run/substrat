@@ -7,6 +7,11 @@ export interface PlatformRetention {
   archivedScopeDays: number | null;
   /** Days a stored scope backup is kept before the sweep drops it. */
   scopeBackupDays: number | null;
+  /**
+   * Days a team marked for deletion waits before the sweep reaps it. `null`: no window is set, so the team
+   * is deleted only when a person presses. Absent: an older host that does not say.
+   */
+  deletedTenantDays?: number | null;
 }
 
 /**

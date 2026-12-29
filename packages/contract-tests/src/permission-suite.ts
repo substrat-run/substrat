@@ -2638,6 +2638,47 @@ export function permissionContractSuite(
       expect(prunes[prunes.length - 1]!.after).toMatchObject({ pruned: marked });
     });
 
+    it('deletes a confirmed shipment in one write, recorded as the drain and the prune it replaces (K-24)', async () => {
+      const filler = platformActorId.parse(ulid());
+      await host.admin.listTenants(filler);
+      await host.admin.listTenants(filler);
+      // A row an earlier release stamped and did not prune: not this shipment's, so left to the prune.
+      const oldest = await host.admin.accessLog(staff, { drained: false, order: 'asc', limit: 1 });
+      const stamped = oldest[0]!.id;
+      expect(await host.admin.markAccessLogDrained(staff, stamped, new Date().toISOString())).toBe(1);
+
+      const pending = await host.admin.accessLog(staff, { drained: false, order: 'asc', limit: 500 });
+      const upToId = pending[pending.length - 1]!.id;
+      const at = new Date().toISOString();
+      const left = await host.admin.deleteShippedAccessLog(staff, pending.map((r) => r.id), at);
+      expect(left).toBe(pending.length);
+
+      // Nothing undrained up to the watermark is left; what was read after it is the next shipment's.
+      const after = await host.admin.accessLog(staff, { drained: false, order: 'asc', limit: 500 });
+      expect(after.filter((r) => r.id <= upToId)).toEqual([]);
+      expect((await host.admin.accessLog(staff, { drained: true, limit: 500 })).map((r) => r.id)).toEqual([stamped]);
+
+      // The admin log reads as it did for a stamp and a prune: the egress, then the delete.
+      const drains = await host.admin.auditLog(staff, { action: 'drainAccessLog' });
+      expect(drains[drains.length - 1]!.after).toEqual({ drained: left, upToId, drainedAt: at });
+      const prunes = await host.admin.auditLog(staff, { action: 'pruneAccessLog' });
+      expect(prunes[prunes.length - 1]!.before).toBeNull();
+      expect(prunes[prunes.length - 1]!.after).toEqual({ pruned: left });
+
+      // A retried shipment deletes nothing and records nothing.
+      expect(await host.admin.deleteShippedAccessLog(staff, pending.map((r) => r.id), new Date().toISOString())).toBe(0);
+      // A shipment of nothing, or of more than one batch, is refused rather than read as anything.
+      for (const ids of [[], Array.from({ length: 501 }, () => ulid())]) {
+        await expect(host.admin.deleteShippedAccessLog(staff, ids, new Date().toISOString())).rejects.toMatchObject({ code: 'validation_failed' });
+      }
+      expect((await host.admin.auditLog(staff, { action: 'drainAccessLog' })).length).toBe(drains.length);
+      expect((await host.admin.auditLog(staff, { action: 'pruneAccessLog' })).length).toBe(prunes.length);
+
+      // The earlier stamp is the prune's, as before.
+      expect(await host.admin.pruneAccessLog(staff, 500)).toBe(1);
+      expect(await host.admin.accessLog(staff, { drained: true, limit: 500 })).toEqual([]);
+    });
+
     // -- control-plane audit trail (control-plane.md §4.4) --------------------
 
     it('records every admin mutation with actor and target, append-only (K-20)', async () => {

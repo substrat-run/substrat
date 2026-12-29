@@ -35,6 +35,7 @@ import {
   MAIL_IN_ADDRESS_APPLIED,
   MAIL_IN_ADDRESS_KIND,
   PLATFORM_REQUEST_ENTITY_TYPE,
+  CONNECT_LINK_SEND_KIND,
   SEND_EMAIL_KIND,
   type OrgId,
   isUndecodablePlatformRequest,
@@ -781,12 +782,12 @@ export function scopeHostContractSuite(
     });
 
     /**
-     * #3568: a send-email intent that asked to be cleared loses its message in the transaction that
-     * settles it — sent, refused, dead-lettered, inert, or not carried by a copy — and keeps its
-     * envelope. Pending, it is whole: the platform reads it to send. The twin that did not ask keeps
-     * its message, so "cleared" is the flag's doing, not every settle's.
+     * #3568: a mail loses its message in the transaction that settles it — sent, refused,
+     * dead-lettered, inert, or not carried by a copy — and keeps its envelope. Pending, it is whole:
+     * the platform reads it to send. The twins that did not ask (`plain`, a connect link mail) lose
+     * theirs too; what only the flag does is `clearAlso`.
      */
-    describe('an intent that clears is cleared once it settles: a mail that asked (#3568), an allowlist (#3374)', () => {
+    describe('an intent that clears is cleared once it settles: a mail (#3568), an allowlist (#3374)', () => {
       let s: ScopeId;
       const asked = {
         to: 'ada@example.com',
@@ -823,10 +824,11 @@ export function scopeHostContractSuite(
         await host.admin.activateScope(staff, t1, s);
       });
 
-      it('pending it is whole; a settle with its outcome event, or without one, clears it; the twin keeps its own', async () => {
+      it('pending it is whole; a settle with its outcome event, or without one, clears it, asked or not', async () => {
         const sent = await request(asked);
         const refused = await request(asked);
         const plain = await request({ ...asked, clearOnSettle: undefined, clearAlso: undefined });
+        const connect = await request({ provider: 'fortnox', to: 'ada@example.com', subject: 'Connect', message: asked.text }, CONNECT_LINK_SEND_KIND);
 
         // A transient settle leaves it pending, and whole.
         await host.settlePlatformRequest(t1, s, sent, { status: 'pending', lastError: 'try later' });
@@ -836,6 +838,7 @@ export function scopeHostContractSuite(
         // No event: the inert, unknown-kind and undecodable settles take this path.
         await host.settlePlatformRequest(t1, s, refused, { status: 'failed', lastError: 'not sent' });
         await host.settlePlatformRequest(t1, s, plain, { status: 'done', event: outcome(plain) });
+        await host.settlePlatformRequest(t1, s, connect, { status: 'done' });
 
         cleared(await payloadAt(s, sent));
         cleared(await payloadAt(s, refused));
@@ -843,7 +846,16 @@ export function scopeHostContractSuite(
           status: 'failed',
           lastError: 'not sent',
         });
-        expect(await payloadAt(s, plain)).toMatchObject({ subject: 'Confirm your address', text: asked.text });
+        expect(await payloadAt(s, plain)).toEqual({
+          to: 'ada@example.com',
+          fromName: 'Ada Desk',
+          _substratCleared: { reason: 'settled', at: expect.any(String), fields: ['subject', 'html', 'text'] },
+        });
+        expect(await payloadAt(s, connect)).toEqual({
+          provider: 'fortnox',
+          to: 'ada@example.com',
+          _substratCleared: { reason: 'settled', at: expect.any(String), fields: ['subject', 'message'] },
+        });
       });
 
       /**
@@ -3530,7 +3542,7 @@ export function scopeHostContractSuite(
 
         const lake: DrainedEvent[] = [];
         const sink = { ship: async (_scope: unknown, batch: DrainedEvent[]) => (lake.push(...batch), { ref: 'lake' }) };
-        const drain = () => drainScopeEvents(host, { actor: staff, sealEventPayloads: true }, sink, { tenantId: t1, scopeId: sLake, budget: 200 });
+        const drain = () => drainScopeEvents(host, { actor: staff }, sink, { tenantId: t1, scopeId: sLake, budget: 200 });
         const ofSubject = () => lake.filter((e) => e.subjectId === subject);
         expect((await drain()).shipped).toBe(2);
 
@@ -6026,6 +6038,12 @@ export function scopeHostContractSuite(
         expect(page1.length).toBe(1);
         expect(page2.length).toBe(1);
         expect(page2[0]!.id).not.toBe(page1[0]!.id);
+
+        // One row by its id, as the console's `/failures/row/<id>` reads it: nothing sorts between an id and
+        // that id with a character after it, so the page ending there begins with the row.
+        for (const { id } of recent) {
+          expect((await host.admin.listOpsFailures(staff, { limit: 1, cursor: `${id}0` })).map((f) => f.id)).toEqual([id]);
+        }
       });
 
       it('stamps and filters by version — the signals dimension that joins a failure to its push (#1231)', async () => {
@@ -6435,6 +6453,24 @@ export function scopeHostContractSuite(
         // Another version of the app is a row of its own, not the old one's time moved on.
         await host.admin.recordSweepRun({ ...base, outcome: 'skipped', version: 'v2', at: at(50) });
         expect(await times()).toEqual([at(50), at(40), at(20), at(9)]);
+      });
+
+      it('holds a failure and its scope\'s pulse of one schedule each against its own kind, so neither breaks the other\'s hold, on both hosts', async () => {
+        const t0 = Date.now() - 3_600_000;
+        const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
+        const unit = `${s1}:${ulid()}/tick`;
+        const base = { kind: 'schedule', unit, tenantId: t1, scopeId: s1, operation: 'acme/tick' } as const;
+        const failed = (min: number) => host.admin.recordSweepRun({ ...base, outcome: 'failed', error: 'the provider is down', at: at(min) });
+        const pulse = (min: number) => host.admin.recordSweepRun({ ...base, outcome: 'skipped', at: at(min) });
+        const rows = async () => (await host.admin.listSweepRuns(staff, { unit })).map((r) => `${r.outcome} ${r.at}`);
+        await failed(0);
+        await pulse(0.5); // the first pulse: written
+        await failed(2); // the newest run is the same failure: held, whatever pulse came after it
+        await pulse(2.5); // the newest pulse is two minutes old: held, whatever failure came after it
+        expect(await rows()).toEqual([`skipped ${at(0.5)}`, `failed ${at(0)}`]);
+        await host.admin.recordSweepRun({ ...base, outcome: 'ok', at: at(4) }); // a run that went ok
+        await failed(6); // the newest run is the ok one: written at once
+        expect(await rows()).toEqual([`failed ${at(6)}`, `ok ${at(4)}`, `skipped ${at(0.5)}`, `failed ${at(0)}`]);
       });
 
       it('bounds the recorded error — one runaway provider body never becomes a runaway row', async () => {
