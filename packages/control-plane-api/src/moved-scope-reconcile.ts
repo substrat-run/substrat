@@ -12,8 +12,8 @@
  * the sealing keys, and one that keeps a record and has none for the scope refuses the reconcile: a move into
  * either is told to staff, since no later pass carries what this one did not.
  *
- * A preview or a fork is reconciled by nothing (`isPrimaryScope`), a named environment's preview apart: only the
- * connection grants taken back are sent to its new copy.
+ * A named environment's scope is seated as one (`reconcileEnvironmentScope`). Any other preview or fork is reconciled
+ * by nothing (`isPrimaryScope`): only the connection grants taken back are sent to its new copy.
  */
 import type { ScopeId, TenantId } from '@substrat-run/contracts';
 import { isPrimaryScope, type HostAdmin } from '@substrat-run/kernel';
@@ -29,40 +29,49 @@ export interface MovedScopeDeps extends ReconcileNowDeps, EnvironmentScopeReconc
 /** How long one request spends reconciling the scopes it moved, however many they are. */
 export const MOVED_RECONCILE_MS = 10_000;
 
+type Node = { tenantId: TenantId; scopeId: ScopeId };
+
 /**
  * Run it for one scope, for `waitMs` at most. Never throws: the route has moved, and the receipt it cleared brings
- * the scheduled reconcile. A scope no scheduled reconcile reaches is told to staff when the time is up.
+ * the scheduled reconcile. No pass takes a scope that is not an install (a preview, a fork, a named environment),
+ * so for one of those a reconcile that failed or ran out of time is told to staff.
  */
-export async function reconcileMovedScope(deps: MovedScopeDeps, node: { tenantId: TenantId; scopeId: ScopeId }, moveId: string, waitMs: number): Promise<void> {
+export async function reconcileMovedScope(deps: MovedScopeDeps, node: Node, moveId: string, waitMs: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = waitMs <= 0 || await Promise.race([
     reconcileAtOnce(deps, node, moveId).then(() => false),
     new Promise<true>((up) => { timer = setTimeout(() => up(true), waitMs); }),
   ]).finally(() => clearTimeout(timer));
-  if (!late) return;
-  const { admin, actor } = deps;
-  console.warn('substrat: a moved scope was not reconciled within the move; the scheduled reconcile does it', { ...node, moveId });
+  if (late) await notReconciled(deps, node, moveId, new ControlPlaneError(504, 'its copy there was not reconciled in time'));
+}
+
+const tellStaff = ({ admin, actor }: MovedScopeDeps, node: Node, moveId: string, status: number, message: string): Promise<void> =>
+  admin.recordOpsFailure({
+    actor, operation: 'scope.move', stage: 'reconcile', tenantId: null, scopeId: node.scopeId, reference: moveId,
+    status, message: `scope ${node.scopeId} moved to another script ${message}`,
+  });
+
+/** A reconcile that did not complete: told to staff when no later one can answer for it. Never throws. */
+async function notReconciled(deps: MovedScopeDeps, node: Node, moveId: string, err: unknown): Promise<void> {
+  const failed = err instanceof Error ? err.message : String(err);
+  const status = err instanceof ControlPlaneError ? err.status : 500;
+  console.warn('substrat: a moved scope was not reconciled within its move', { ...node, moveId, err: failed });
   try {
-    const scope = await admin.getScopeRecord(actor, node.tenantId, node.scopeId);
-    if (!scope?.vertical || isPrimaryScope(scope) || await namedEnvironmentOf(admin, actor, scope)) return;
-    await admin.recordOpsFailure({
-      actor, operation: 'scope.move', stage: 'reconcile', tenantId: null, scopeId: node.scopeId, reference: moveId, status: 504,
-      message: `scope ${node.scopeId} moved to another script and its copy there did not answer in time, so the connection grants taken back ` +
-        'while it was being moved may still be held there. No scheduled reconcile reaches a preview or a fork',
-    });
-  } catch (err) {
-    console.error('substrat: a moved scope was not reconciled, and staff could not be told', { ...node, moveId, err: err instanceof Error ? err.message : String(err) });
+    const scope = await deps.admin.getScopeRecord(deps.actor, node.tenantId, node.scopeId);
+    if (scope && !isPrimaryScope(scope)) {
+      await tellStaff(deps, node, moveId, status, 'and what the platform changed while it was being moved may not have reached the new copy. ' +
+        `No scheduled reconcile takes a preview, a fork or a named environment; \`substrat scope provision\` seats a named environment again: ${failed}`);
+    } else if (status === 409 || status === 501) {
+      await tellStaff(deps, node, moveId, status, 'and its app refused the reconcile there, so nothing the platform removed while it was being ' +
+        `moved was taken off the new copy but the connection grants: ${failed}`);
+    }
+  } catch (again) {
+    console.error('substrat: a moved scope was not reconciled, and staff could not be told', { ...node, moveId, err: again instanceof Error ? again.message : String(again) });
   }
 }
 
-async function reconcileAtOnce(deps: MovedScopeDeps, node: { tenantId: TenantId; scopeId: ScopeId }, moveId: string): Promise<void> {
+async function reconcileAtOnce(deps: MovedScopeDeps, node: Node, moveId: string): Promise<void> {
   const { admin, actor } = deps;
-  const tell = async (status: number, message: string): Promise<void> => {
-    await admin.recordOpsFailure({
-      actor, operation: 'scope.move', stage: 'reconcile', tenantId: null, scopeId: node.scopeId, reference: moveId,
-      status, message,
-    });
-  };
   const resend = async (): Promise<void> => {
     const scope = await admin.getScopeRecord(actor, node.tenantId, node.scopeId);
     const reached = scope && await deps.deploymentFor(scope);
@@ -81,23 +90,16 @@ async function reconcileAtOnce(deps: MovedScopeDeps, node: { tenantId: TenantId;
     }
     const result = await reconcileNow(deps, node);
     if (result?.owner !== null) return;
-    await tell(409, `scope ${node.scopeId} moved to another script of an app that keeps no owner of record, so its reconcile carried the ` +
+    await tellStaff(deps, node, moveId, 409, 'of an app that keeps no owner of record, so its reconcile carried the ' +
       'entitlements, connection grants, contract bindings and switched-off modules and peers, and not the identity links or the connection ' +
       'sealing keys: compare those with what the app holds for the scope');
   } catch (err) {
-    const failed = err instanceof Error ? err.message : String(err);
-    console.warn('substrat: a moved scope was not reconciled at once; the scheduled reconcile does it', { ...node, moveId, err: failed });
-    try {
-      // The reconcile sends them after its own call, so one that was refused sent none.
-      await resend();
-      if (err instanceof ControlPlaneError && (err.status === 409 || err.status === 501)) {
-        await tell(err.status, `scope ${node.scopeId} moved to another script and its app refused the reconcile there, so nothing the platform ` +
-          `removed while it was being moved was taken off the new copy but the connection grants: ${failed}`);
-      }
-    } catch (again) {
+    // The reconcile sends them after its own call, so one that was refused sent none.
+    await resend().catch((again: unknown) => {
       console.error('substrat: a moved scope may still hold what was taken back while it was being moved', {
         ...node, moveId, err: again instanceof Error ? again.message : String(again),
       });
-    }
+    });
+    await notReconciled(deps, node, moveId, err);
   }
 }

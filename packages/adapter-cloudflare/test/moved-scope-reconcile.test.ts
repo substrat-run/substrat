@@ -277,7 +277,7 @@ describe('a moved scope is reconciled at its new script', () => {
     } finally {
       delete steps.before;
     }
-    expect(warned).toHaveBeenCalledWith(expect.stringContaining('not reconciled at once'), expect.objectContaining({ scopeId: at.s }));
+    expect(warned).toHaveBeenCalledWith(expect.stringContaining('not reconciled within its move'), expect.objectContaining({ scopeId: at.s }));
     warned.mockRestore();
     // The app kept the reconcile from landing, and the connection key comes off all the same.
     expect(await holds(TO, at.s, at.connection)).toMatchObject({ links: ['sub-1'], scopeWide: [], onEntity: ['doc:d1'] });
@@ -364,6 +364,26 @@ describe('a moved scope is reconciled at its new script', () => {
     });
   }
 
+  it('a connection key given again while a reconcile runs stays given', async () => {
+    const at = await install();
+    const grant = { connectionId: at.connection, permission: KEY, node: at.node };
+    await dir.admin.revokeFromConnection(staff, { ...grant, revokedBy: staff });
+    let given = false;
+    // After the removals were read, and before the copy says what it holds.
+    steps.before = async (path, _ref, s) => {
+      if (given || s !== at.s || !path.startsWith('/internal/connector-grants')) return;
+      given = true;
+      await dir.admin.grantToConnection(staff, { ...grant, grantedBy: staff });
+    };
+    try {
+      expect(await reconcile(at.node)).toBe(200);
+    } finally {
+      delete steps.before;
+    }
+    expect(given).toBe(true);
+    expect(await holds(FROM, at.s, at.connection)).toMatchObject({ scopeWide: [KEY] });
+  });
+
   it('a connection key given again while its removal is sent to the copy the scope moved to stays given', async () => {
     const at = await install();
     let moved = false;
@@ -413,7 +433,7 @@ describe('a moved scope is reconciled at its new script', () => {
     try {
       await moveWith(at.node);
       expect((await dir.admin.getScopeRecord(staff, at.t, at.s))?.provisionedVersionId ?? null).toBeNull();
-      expect(warned).toHaveBeenCalledWith(expect.stringContaining('not reconciled within the move'), expect.objectContaining({ scopeId: at.s }));
+      expect(warned).toHaveBeenCalledWith(expect.stringContaining('not reconciled within its move'), expect.objectContaining({ scopeId: at.s }));
     } finally {
       waitMs = undefined;
       delete steps.before;
@@ -432,6 +452,15 @@ describe('a moved scope is reconciled at its new script', () => {
     expect(atNew.indexOf('/internal/lifecycle')).toBeLessThan(atNew.indexOf('/internal/reconcile'));
     expect(await cadenceDueHost(TO).lifecycleHeld(at.s)).toBe(true);
     expect(await ranByAlarm(TO, at.s)).toEqual([]);
+  });
+
+  it('a scope resumed while it moves runs in the new copy, whatever the copy was read holding', async () => {
+    const at = await install();
+    await dir.admin.suspendScope(staff, at.t, at.s);
+    await moveWith(at.node, () => dir.admin.unsuspendScope(staff, at.t, at.s));
+    expect(await rows(TO, at.s, `SELECT 1 FROM _substrat_meta WHERE key = 'scope_lifecycle'`)).toHaveLength(1);
+    expect(await cadenceDueHost(TO).lifecycleHeld(at.s)).toBe(false);
+    expect(await ranByAlarm(TO, at.s)).toContain('sched/tick');
   });
 
   it('gives the copy a scope is adopted into, at the version it already runs, its schedules, wake, mode and marks', async () => {

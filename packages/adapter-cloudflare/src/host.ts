@@ -15574,8 +15574,9 @@ export class CloudflareScopeHost implements ScopeHost {
    * delivered even when the receipt says nothing changed (a failure is owed whatever the receipt), and
    * never handed over again.
    *
-   * `moved` is the write that routed one scope to another copy: a load brings no lifecycle, so a scope
-   * held or paused in the directory is told there at once, before anything arms that copy's own work.
+   * `moved` is the write that routed one scope to another copy: a load brings the lifecycle its source held
+   * when it was read, and the receipt says what the copy the scope left acknowledged. So the copy it runs in
+   * now is always told, live or held, before anything arms that copy's own work.
    */
   private async deliverLifecycles(
     actor: PlatformActorId,
@@ -15634,7 +15635,6 @@ export class CloudflareScopeHost implements ScopeHost {
       const tenantId = first.tenant_id as TenantId;
       const scopeId = first.scope_id as ScopeId;
       if (filter.retry && !owedToOwner(first)) continue;
-      if (filter.moved && !heldInDirectory(first) && !first.paused_until && !first.held_until) continue;
       // K-69 (#3540): the sweep's check. A scope owed a retry is its owner's, at once: the directory
       // only lists one whose back-off is over, or whose receipt or deployment moved since.
       if (filter.drift && owner && first.retry_at !== null) {
@@ -15681,6 +15681,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // delivered. A HOLD is always delivered, and so is a scope the heal asks for its tenant record.
       if (
         !filter.retry &&
+        !filter.moved &&
         !askTenant.has(scopeId) &&
         lifecycleRefusal(lifecycle) === null &&
         (t.delivered === null ? t.epoch === 0 : t.delivered === lifecycleReceipt(lifecycle))

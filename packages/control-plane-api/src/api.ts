@@ -8454,6 +8454,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * What a failed move does with the snapshot it took before the route changed: discarded only when the directory
+   * still routes the scope as it did, since the snapshot is then a copy of what is still there. A move that failed
+   * after its route changed keeps its way back, and so does one whose route cannot be read. It expires anyway.
+   */
+  const discardUnlessMoved = async (c: ReqCtx, scope: Scope, snapId: ScopeId | undefined): Promise<void> => {
+    if (!snapId) return;
+    const now = await c.var.admin.getScopeRecord(c.get('actor'), scope.tenantId, scope.id).catch(() => undefined);
+    if (!now || (now.servingRef ?? null) !== (scope.servingRef ?? null)) return;
+    await discardSnapshot(c, scope.tenantId, snapId).catch(() => undefined);
+  };
+
+  /**
    * The majors a vertical serves (K-65, #3539): the newest major's serving script, with the label of
    * the version it runs, and every earlier major's. `current` is null while nothing is served in
    * place, or when the served version cannot be read.
@@ -8591,9 +8603,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         },
       });
     } catch (e) {
-      // The flip was refused or never ran, so the scope is still served from the earlier script and
-      // the snapshot is a copy of what is still there. Reaped best-effort; it expires anyway.
-      if (snapId) await discardSnapshot(c, tenantId, snapId).catch(() => undefined);
+      await discardUnlessMoved(c, scope, snapId);
       // A promote, a bind, an erasure or the copy lease moved under the move (#1722, #2347): the
       // host's own sentence, under a reason that says what to do about it.
       if (errorCodeOf(e) === 'precondition_failed') {
@@ -9328,8 +9338,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // #1674: the scope now routes to a different store, so put the directory's recorded OFF positions back
     // there, cheap and idempotent when the dump or the restore did; then what the platform sent since the export.
-    await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId }, { appliedInUnit: restored.switchedOff });
-    if (moveId) await reconcileMoved(c, { tenantId, scopeId }, moveId);
+    try {
+      await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId }, { appliedInUnit: restored.switchedOff });
+    } finally {
+      if (moveId) await reconcileMoved(c, { tenantId, scopeId }, moveId);
+    }
     return restored;
   };
 
@@ -20093,8 +20106,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           : {}),
       });
     } catch (e) {
-      // The flip never ran, so the scope is still where it was and the snapshot copies what is there.
-      if (snapId) await discardSnapshot(c, tenantId, snapId).catch(() => undefined);
+      await discardUnlessMoved(c, scope, snapId);
       throw e;
     }
     const children = await followOntoEnvironment(c, tenantId, following, childSources, ref, versionId, earlierMajors, !!newMajor);
@@ -20153,7 +20165,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             : {}),
         });
       } catch (e) {
-        if (snapId) await discardSnapshot(c, tenantId, snapId).catch(() => undefined);
+        await discardUnlessMoved(c, child, snapId);
         throw e;
       }
       moved.push({ scopeId: child.id, tables: restored.tables, ...(snapId ? { snapshot: snapId } : {}) });
