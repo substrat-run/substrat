@@ -136,10 +136,12 @@ export function assertNoSchemaLoss(
       ...(loss.unknown.length > 0 ? [`the dump does not say which indexes, triggers and views ${listed(loss.unknown)} had`] : []),
       ...(loss.skipped.length > 0 ? [`it names ${listed(loss.skippedAs ?? loss.skipped)}, which a load cannot put back`] : []),
       ...(loss.unknownViews.length > 0 ? [`the dump does not say whether it holds the views ${listed(loss.unknownViews)}, which the app's migrations make`] : []),
+      // What the scope has now and the load would end without: said, never what makes the load refusable.
+      ...(loss.lacking.length > 0 ? [`the scope now has ${listed(loss.lacking.map((f) => `the ${f.kind} ${f.name}`))}, which would be gone`] : []),
     ];
     throw substratError(
       'precondition_failed',
-      `load refused: ${parts.join('; ')}; nothing was loaded. Platform staff can load it anyway with acceptSchemaLoss and a written reason, which the admin log records`,
+      `load refused: ${parts.join('; ')}; nothing was loaded. A person can load it anyway with acceptSchemaLoss and a reason, which the admin log records`,
     );
   }
   if (accept !== undefined && accept.reason.trim() === '') throw substratError('validation_failed', 'acceptSchemaLoss takes a reason');

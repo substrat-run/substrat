@@ -2782,7 +2782,7 @@ const dumpRowCount = (tables: readonly { rows: unknown[][] | { tagged: unknown[]
 function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow; canRestore: boolean }) {
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  const [pending, setPending] = useState<{ name: string; tables: DumpTable[]; stores: DumpStore[]; rows: number } | null>(null);
+  const [pending, setPending] = useState<{ name: string; tables: DumpTable[]; stores: DumpStore[]; rows: number; masked: boolean } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -2812,12 +2812,12 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
     setNote(null);
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text()) as { tables?: DumpTable[]; stores?: DumpStore[] };
+      const parsed = JSON.parse(await file.text()) as { tables?: DumpTable[]; stores?: DumpStore[]; masked?: unknown };
       if (!Array.isArray(parsed.tables) || parsed.tables.length === 0) {
         throw new Error(`${file.name} is not a scope dump (no tables) — expected a .dump.json export`);
       }
       const rows = dumpRowCount(parsed.tables);
-      setPending({ name: file.name, tables: parsed.tables, stores: parsed.stores ?? [], rows });
+      setPending({ name: file.name, tables: parsed.tables, stores: parsed.stores ?? [], rows, masked: parsed.masked === true });
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -2836,7 +2836,11 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         const r = await teamApi(teamId).restoreInstalledApp({ scopeId: app.app_scope_id, tables: pending.tables, stores: pending.stores });
         // What the app had that the file does not carry, as the load recorded it: named, so nobody reads the import as whole.
         const missing = r.notPutBack?.length ? ` The file does not carry these, and they were not put back: ${r.notPutBack.join(', ')}.` : '';
-        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data.${missing} The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
+        // A masked file's names and free text are made up and it carries nobody's access: said, so nobody reads it as the app put back.
+        const masked = pending.masked
+          ? ' This was a masked file: names and free text are made up, and nobody’s access to the app came back with it. It is for a copy to look at, not for putting an app back.'
+          : '';
+        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data.${missing}${masked} The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
       }
       setPending(null);
     } catch (e) {
@@ -2878,6 +2882,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
           <div>→ ALL current data in {app.name} is replaced by the file’s</div>
           <div>→ a preview of today’s data is created first (kept 7 days)</div>
           <div>→ a pseudonymized export restores fake names, emails and phones over real ones</div>
+          {pending?.masked && <div>→ this file is masked: everyone loses access to the app, the owner too</div>}
         </div>
       </Dialog>
     </div>

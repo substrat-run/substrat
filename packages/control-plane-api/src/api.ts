@@ -3111,7 +3111,7 @@ async function ledgerStoreBindings(admin: HostAdmin, actor: PlatformActorId, slu
 
 /** What a copy says of the objects it left out: a copy for trying runs without them, the source keeps them. */
 const skippedObjectsNote = (names: readonly string[]): string =>
-  `the copy runs without ${names.join(', ')}: a trigger that writes is not put back in a copy; the source keeps it`;
+  `the copy runs without ${names.join(', ')}, which the app's build could not put back; the source keeps it`;
 
 /** The objects a load's answer says it did not put back (`moduleObjects.skipped`), none when it does not say. */
 const loadSkippedObjects = (answer: unknown): string[] => {
@@ -15984,7 +15984,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     acceptSchemaLoss: z.object({ reason: z.string().trim().min(1).max(500) }).strict().optional(),
   });
 
-  /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
   /** The schema record this host's last restore of `scopeId` wrote in its admin row, as a load's answer carries it. */
   const hostSchemaRecord = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId): Promise<{ schemaRecord?: unknown }> => {
     const rows = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'restoreScope', order: 'desc', limit: 1 });
@@ -15992,6 +15991,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return after?.schemaRecord ? { schemaRecord: after.schemaRecord } : {};
   };
   const ACCEPT_SCHEMA_LOSS_STAFF = 'only platform staff can load a file past what it cannot put back (acceptSchemaLoss)';
+  /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
   const heldBackupRestoreBody = z.object({ sourceScopeId: scopeIdSchema.optional(), acceptSchemaLoss: restoreSourceHint.shape.acceptSchemaLoss }).strict();
   const HELD_BACKUP_BODY = 'a backup restore takes no body, or { "sourceScopeId": "<scope>", "acceptSchemaLoss": { "reason": "<why>" } }, each optional';
   /**

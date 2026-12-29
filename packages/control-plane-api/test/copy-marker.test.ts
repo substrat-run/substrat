@@ -204,7 +204,7 @@ describe('marking copies as copies, in their own storage (#2005)', () => {
         expect(res.status, await res.clone().text()).toBe(201);
         const body = (await res.json()) as { scopeId: string; notes: string[] };
         mine.add(body.scopeId);
-        expect(body.notes).toContain('the copy runs without t_log: a trigger that writes is not put back in a copy; the source keeps it');
+        expect(body.notes).toContain("the copy runs without t_log, which the app's build could not put back; the source keeps it");
       } finally {
         skipsOnLoad = [];
       }

@@ -1699,24 +1699,29 @@ export async function restoreAppData(
     appHostname: input.appHostname,
     controlPlane: input.controlPlane,
   });
+  const trail = () =>
+    scope.invoke('dashboard/restore-app-data', {
+      appScopeId: input.appScopeId,
+      detail: `${input.tables.length} tables; safety copy ${safety.id}`,
+    });
   let notPutBack: string[];
   try {
     notPutBack = await loadUpload(host, input, accept);
   } catch (e) {
-    // Refused for its schema, nothing was loaded: the copy of the unchanged app goes again.
-    if (e instanceof Error && /^load refused:/.test(e.message)) {
+    if (e instanceof Error && /\bload refused:/.test(e.message)) {
+      // Refused for its schema, nothing was loaded: the copy of the unchanged app goes again, and no row says it was restored.
       const staff = platformActorId.parse(ulid());
       const gone = input.controlPlane
         ? input.controlPlane.deleteSnapshot(scopeIdSchema.parse(safety.id))
         : host.deleteSnapshot(staff, input.node.tenantId, scopeIdSchema.parse(safety.id));
       await gone.catch(() => undefined);
+    } else {
+      // Any other failure (a timeout, a load that failed halfway) may have replaced the data: the row says it was tried.
+      await trail();
     }
     throw e;
   }
-  await scope.invoke('dashboard/restore-app-data', {
-    appScopeId: input.appScopeId,
-    detail: `${input.tables.length} tables; safety copy ${safety.id}`,
-  });
+  await trail();
   return { restored: input.appScopeId, tables: input.tables.length, safetyCopyId: safety.id, ...(notPutBack.length > 0 ? { notPutBack } : {}) };
 }
 
@@ -1736,6 +1741,8 @@ async function loadUpload(
       input.stores ?? [],
       input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined,
     ));
+    // An app on a build from before the record answers none: what it did not put back cannot be named, only said.
+    if (!answer.schemaRecord && accept) return [UNNAMED_NOT_PUT_BACK];
     return [...(answer.schemaRecord?.lacking ?? [])];
   } else {
     // No schedule-switch re-assert here (#1674): a CP-less host has no directory, so no switch
@@ -1761,6 +1768,9 @@ async function loadUpload(
   }
 }
 
+/** What was not put back, said for an app whose build answers no record of it. */
+export const UNNAMED_NOT_PUT_BACK = 'any indexes, triggers and views the app had';
+
 /** What a person importing in the dashboard can do about an upload refused for its schema: the dashboard sends no override. */
 export const UPLOAD_SCHEMA_ADVICE = 'Ask support, who can load it with a written reason.';
 
@@ -1771,7 +1781,7 @@ export const UPLOAD_SCHEMA_ADVICE = 'Ask support, who can load it with a written
 function withUploadAdvice<T>(load: () => T): T {
   const advise = (e: unknown): never => {
     if (e instanceof Error && /\bacceptSchemaLoss\b/.test(e.message)) {
-      e.message = e.message.replace(/\s*Platform staff can load it anyway with acceptSchemaLoss[^]*$/, '') + ` ${UPLOAD_SCHEMA_ADVICE}`;
+      e.message = e.message.replace(/\s*A person can load it anyway with acceptSchemaLoss[^]*$/, '') + ` ${UPLOAD_SCHEMA_ADVICE}`;
     }
     throw e;
   };
