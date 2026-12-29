@@ -3523,15 +3523,17 @@ describe('control-plane API', () => {
 
   it('holds a deployment that shares the zone to its own hostname domain (#4245)', async () => {
     const vId = ulid();
-    await host.admin.registerVertical(staff, { slug: 'shared-zone', name: 'Z', source: 'cli', ownerTenant: t1 });
+    const own = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: own, slug: `zone-${own.toLowerCase()}`, name: 'Z' });
+    await host.admin.registerVertical(staff, { slug: 'shared-zone', name: 'Z', source: 'cli', ownerTenant: own });
     await host.admin.publishVersion(staff, {
       id: vId, verticalSlug: 'shared-zone', version: '1.0.0',
       manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
     });
     const prod = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: t1, scopeId: prod, vertical: 'shared-zone' });
-    await host.admin.activateScope(staff, t1, prod);
-    await host.admin.bindScopeVersion(staff, t1, prod, vId);
+    await host.provisionScope(staff, { tenantId: own, scopeId: prod, vertical: 'shared-zone' });
+    await host.admin.activateScope(staff, own, prod);
+    await host.admin.bindScopeVersion(staff, own, prod, vId);
     const app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), platformBaseDomains: ['substrat.run'],
       platformHostnameDomain: 'test.substrat.run',
@@ -3542,7 +3544,7 @@ describe('control-plane API', () => {
       } as unknown as VerticalClient },
     });
     const post = (path: string, body: unknown) => app.request(path, { method: 'POST', headers: auth, body: JSON.stringify(body) });
-    const bind = (hostname: string) => post('/hostnames', { hostname, tenantId: t1, scopeId: prod, surface: 'app', region: null, canonical: false });
+    const bind = (hostname: string) => post('/hostnames', { hostname, tenantId: own, scopeId: prod, surface: 'app', region: null, canonical: false });
 
     const refused = await bind('zone-acme.global.substrat.run');
     expect(refused.status).toBe(422);
@@ -3551,7 +3553,7 @@ describe('control-plane API', () => {
 
     // A name bound before such binds were refused: a fork takes its label, under the domain that is answered here.
     await host.admin.bindHostname(staff, {
-      hostname: 'zone-old.global.substrat.run', tenantId: t1, scopeId: prod, surface: 'app', region: null, canonical: true,
+      hostname: 'zone-old.global.substrat.run', tenantId: own, scopeId: prod, surface: 'app', region: null, canonical: true,
     });
     const fork = await post('/verticals/shared-zone/previews', { tag: 'pr-1', versionId: vId });
     expect(fork.status, await fork.clone().text()).toBe(201);
