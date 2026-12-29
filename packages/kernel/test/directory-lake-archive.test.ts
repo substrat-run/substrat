@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { platformActorId } from '@substrat-run/contracts';
+import { ADMIN_LOG_INDEXES_SQL } from '../src/admin-log-ddl.js';
 import { ADMIN_ARCHIVE_KEYS_DDL, adminArchiveKeyRecords, type DirectoryLakeArchiveCell } from '../src/directory-lake-archive.js';
 import {
   DIRECTORY_LAKE_DDL,
@@ -38,6 +39,7 @@ function directory() {
       scope_id TEXT, vertical TEXT, before TEXT, after TEXT, caused_by TEXT, on_behalf_of TEXT, at TEXT NOT NULL);
     ${DIRECTORY_LAKE_DDL}
     ${ADMIN_ARCHIVE_KEYS_DDL}
+    ${ADMIN_LOG_INDEXES_SQL}
   `);
   const sql: RedactionSql = (q, params) => {
     const stmt = db.prepare(q);
@@ -258,6 +260,47 @@ describe('the admin log\'s whole archive in the lake (K-70)', () => {
     expect(d.sql(`SELECT id FROM _substrat_admin_log ORDER BY id`, [])).toEqual([{ id: 'B1' }, { id: 'B2' }, { id: 'B3' }, { id: 'B4' }]);
     // A rowid named as verified that is not older than the cut is kept all the same.
     expect(pruneDirectoryLakeWindow(d.sql, 'admin_log', '2026-01-01T00:00:00.000Z', 10, { verified: [1, 2, 3, 4] })).toEqual({ pruned: 0, refused: null });
+  });
+
+  it('keeps the rows of an auth server rewind that is not ended past the window, and prunes an ended or refused one as any other', async () => {
+    const d = directory();
+    await pass(d);
+    const row = (id: string, action: string, after: object) =>
+      d.sql(`INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES (?, 'staff', ?, 'T1', 'S1', ?, ?)`, [id, action, JSON.stringify(after), NOW]);
+    d.link('L1', 'T1');
+    // R1 went back and is open, R2 went back and was ended, R3 was refused, R4 was asked and never settled.
+    row('R1a', 'rewindIssuer', { change: 'rewind', operationId: 'R1', phase: 'intent' });
+    row('R1b', 'rewindIssuer', { change: 'rewind', operationId: 'R1', phase: 'applied' });
+    row('R2a', 'rewindIssuer', { change: 'rewind', operationId: 'R2', phase: 'intent' });
+    row('R2b', 'rewindIssuer', { change: 'rewind', operationId: 'R2', phase: 'applied' });
+    row('E2a', 'endIssuerRewind', { change: 'end', operationId: 'E2', phase: 'intent' });
+    row('E2b', 'endIssuerRewind', { change: 'end', operationId: 'E2', phase: 'applied', rewindIds: ['R2'] });
+    row('R3a', 'rewindIssuer', { change: 'rewind', operationId: 'R3', phase: 'intent' });
+    row('R3b', 'rewindIssuer', { change: 'rewind', operationId: 'R3', phase: 'refused' });
+    row('R4a', 'rewindIssuer', { change: 'rewind', operationId: 'R4', phase: 'intent' });
+    await pass(d);
+    advanceDirectoryLakeBackfill(d.sql, 'admin_log', { after: 0, next: 10, done: true }, NOW);
+    advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 0, done: true, archive: readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 20, { archive: true }).archive! }, NOW);
+    const prune = () => {
+      const ids = (d.sql(`SELECT rowid AS r FROM _substrat_admin_log`, []) as { r: number }[]).map((x) => x.r);
+      return pruneDirectoryLakeWindow(d.sql, 'admin_log', '2027-03-01T00:00:00.000Z', 100, { verified: ids }).pruned;
+    };
+    const left = () => (d.sql(`SELECT id FROM _substrat_admin_log ORDER BY id`, []) as { id: string }[]).map((x) => x.id);
+
+    // The first pass takes what has no rewind in it, the ended rewind's intent, and the refused one's.
+    expect(prune()).toBe(4);
+    expect(left()).toEqual(['E2b', 'R1a', 'R1b', 'R2b', 'R3b', 'R4a']);
+    // The second takes what only the first held: an outcome without its intent, and an end without its intents.
+    expect(prune()).toBe(3);
+    expect(left()).toEqual(['R1a', 'R1b', 'R4a']);
+    // The open and the unsettled one stay however many passes go by.
+    expect(prune()).toBe(0);
+    // Ended later, the open one goes as any other.
+    row('E1b', 'endIssuerRewind', { change: 'end', operationId: 'E1', phase: 'applied', rewindIds: ['R1'] });
+    await pass(d);
+    expect(prune()).toBe(1);
+    expect(prune()).toBe(2);
+    expect(left()).toEqual(['R4a']);
   });
 
   it('resumes its walk where the last pass stopped, so unprovable rows ahead of a provable one cannot take every pass', async () => {
