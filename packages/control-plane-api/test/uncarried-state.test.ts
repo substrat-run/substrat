@@ -1,0 +1,199 @@
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { heldManifest, SCOPE_STORE_BINDING } from './held-manifest.js';
+import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { uncarriedClassesOf } from '../src/uncarried-state.js';
+import { fakeBucket } from './fake-r2-bucket.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+
+/** A Durable Object binding of a pushed manifest. */
+const bound = (name: string, class_name: string, script_name?: string) => ({ type: 'durable_object_namespace', name, class_name, ...(script_name ? { script_name } : {}) });
+
+describe('uncarriedClassesOf', () => {
+  it.each([
+    ['the scope store alone', { doClasses: ['ScopeDO'], bindings: [SCOPE_STORE_BINDING] }, []],
+    ['a scope store under a class name of its own', { doClasses: ['LedgerDO'], bindings: [bound('SCOPE', 'LedgerDO')] }, []],
+    ['a class called ScopeDO that is not bound as SCOPE', { doClasses: ['ScopeDO', 'LedgerDO'], bindings: [bound('SCOPE', 'LedgerDO'), bound('OTHER', 'ScopeDO')] }, ['ScopeDO']],
+    ['the classes the platform supplies', { doClasses: ['ScopeDO', 'SweeperDO', 'SupervisedScopeDO', 'SubstratDeliveryBrokerDO', 'SubstratPassBox'], bindings: [SCOPE_STORE_BINDING, bound('SWEEPER', 'SweeperDO')] }, []],
+    ['a class of the app, whatever its binding is called', { doClasses: ['ScopeDO', 'IdentityDO'], bindings: [SCOPE_STORE_BINDING, bound('WHO', 'IdentityDO')] }, ['IdentityDO']],
+    ['a class declared and bound by nothing', { doClasses: ['ScopeDO', 'NotesDO'], bindings: [SCOPE_STORE_BINDING] }, ['NotesDO']],
+    ['a class bound and declared nowhere', { bindings: [SCOPE_STORE_BINDING, bound('N', 'NotesDO')] }, ['NotesDO']],
+    ["another script's class", { doClasses: ['ScopeDO'], bindings: [SCOPE_STORE_BINDING, bound('PEER', 'PeerDO', 'peer-script')] }, []],
+    ['no bindings recorded', { doClasses: ['ScopeDO'] }, null],
+    ['bindings that are no list', { doClasses: ['ScopeDO'], bindings: 'SCOPE' }, null],
+  ])('%s', (_what, manifest, classes) => {
+    expect(uncarriedClassesOf(JSON.stringify(manifest))).toEqual(classes);
+  });
+
+  it.each([[null], [undefined], [''], ['{ not json']])('cannot be read: %s', (json) => {
+    expect(uncarriedClassesOf(json)).toBeNull();
+  });
+});
+
+/**
+ * Every route that moves a scope to another script, over fake deployments that each hold their own store per
+ * scope: a refused move has recorded no move and put the data nowhere else.
+ * The moves with a harness of their own are held beside it: a major (`adopt-major`, `child-scopes-follow`),
+ * a named environment (`environment-serving`), a held scope brought back (`held-scope-old-delivery`).
+ */
+describe('a scope whose version holds state a move does not carry stays where it is', () => {
+  const staff = platformActorId.parse(ulid());
+  const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const t = tenantId.parse(ulid());
+  const ROWS: ScopeDumpTable[] = [{ name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: [['a']] }];
+  const OWN = ['IdentityDO'];
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const stores = new Map<string, Map<string, ScopeDumpTable[]>>();
+  const storeOf = (ref: string) => stores.get(ref) ?? stores.set(ref, new Map()).get(ref)!;
+  const deployment = (ref: string): VerticalClient =>
+    ({
+      ...NO_SERVICE_ACCOUNTS,
+      appliedMigrations: async () => [{ moduleId: 'fixture', version: '0001-fixture', appliedAt: null, durationMs: null, rowsChanged: null }],
+      listScopeTables: async () => [{ name: 'books', rowCount: 1, system: false }],
+      readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
+      exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
+      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      databaseSize: async () => 1024,
+      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => { storeOf(ref).set(sid, tables); return { tables: tables.length }; },
+      configureInstance: async () => undefined,
+      loadMarker: async () => 'unfenced',
+      wipeCarriedCopy: async () => 'unfenced',
+      keptCopy: async () => null,
+    }) as unknown as VerticalClient;
+  const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
+
+  const push = async (name: string, version: string, own: readonly string[] = []) => {
+    const fd = new FormData();
+    fd.set('manifest', JSON.stringify(await heldManifest({
+      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', ...own],
+      bindings: [SCOPE_STORE_BINDING, ...own.map((cls) => bound('AUTH', cls))],
+      digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
+      registry: { permissions: [], roles: [], entityGrants: [] },
+    })));
+    fd.set('tenant', 'acme');
+    fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+    const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
+    expect(res.status, await res.clone().text()).toBe(201);
+    const v = (await res.json()) as { id: string; verticalSlug: string };
+    return { slug: v.verticalSlug, id: v.id };
+  };
+  const post = async (path: string, body: unknown = {}) => {
+    const res = await app.request(path, { method: 'POST', headers, body: JSON.stringify(body) });
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  };
+  const promote = (slug: string, versionId: string) => post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId });
+  /** An install on the script of the version it is bound to, with its data there. */
+  const installed = async (slug: string, versionId: string, opts: { preview?: boolean } = {}): Promise<ScopeId> => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, ...(opts.preview ? { kind: 'preview' as const, slug: previewScopeSlug(slug, 'pr-1') } : {}) });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.bindScopeVersion(staff, t, s, versionId);
+    await host.admin.setScopeServingRef(staff, t, s, null);
+    storeOf(await archiveOf(slug, versionId)).set(s, ROWS);
+    return s;
+  };
+  const where = async (s: ScopeId) => {
+    const r = (await host.admin.getScopeRecord(staff, t, s))!;
+    return { servingRef: r.servingRef ?? null, versionId: r.verticalVersionId, moves: (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: s })).length, stores: [...stores.values()].filter((held) => held.has(s)).length };
+  };
+  const stayed = (versionId: string) => ({ servingRef: null, versionId, moves: 0, stores: 1 });
+  const why = "holds state the platform cannot move (IdentityDO)";
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-uncarried-state-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      fetchVerticalModules: async () => [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }],
+      resolveVerticalRef: async (ref: string) => deployment(ref),
+      resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await archiveOf(slug, versionId)),
+      scopeBackups: createR2BackupStore(fakeBucket().bucket),
+      provisionRetryDelaysMs: [],
+    });
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+  });
+  afterAll(async () => {
+    vi.unstubAllGlobals();
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('at a promote, which goes through, moves the installs it can and names the one it left; and at adopt-serving, of one or of all', async () => {
+    const own = await push('shelf', '1.0.0', OWN);
+    const plain = await push('shelf', '1.1.0');
+    const next = await push('shelf', '1.2.0');
+    const left = await installed(own.slug, own.id);
+    const moved = await installed(own.slug, plain.id);
+
+    const res = await promote(own.slug, next.id);
+    expect([res.status, res.body.installsNotMoved]).toEqual([200, [{ scopeId: left, reason: expect.stringContaining(why) }]]);
+    const serving = (await host.admin.verticalServing(staff, own.slug))!;
+    expect(serving.versionId).toBe(next.id);
+    expect(await where(left)).toEqual(stayed(own.id));
+    expect(await where(moved)).toMatchObject({ servingRef: serving.ref, versionId: next.id });
+
+    const one = await post(`/tenants/${t}/scopes/${left}/adopt-serving`);
+    expect([one.status, one.body.detail]).toEqual([409, expect.stringContaining(why)]);
+    const later = await installed(own.slug, plain.id);
+    const all = await post(`/verticals/${encodeURIComponent(own.slug)}/adopt-serving`);
+    expect([all.status, all.body]).toEqual([409, expect.objectContaining({
+      adopted: [later], alreadyAdopted: [moved], installsNotMoved: [{ scopeId: left, reason: expect.stringContaining(why) }],
+    })]);
+    expect(await where(left)).toEqual(stayed(own.id));
+  });
+
+  it('at a rebind onto another app, with its data or without it', async () => {
+    const own = await push('ledger', '1.0.0', OWN);
+    const target = await push('ledger-two', '1.0.0');
+    expect((await promote(target.slug, target.id)).status).toBe(200);
+    const s = await installed(own.slug, own.id);
+    for (const extra of [{}, { abandonData: true }]) {
+      const res = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug, ...extra });
+      expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining(why)]);
+      expect(await where(s)).toEqual(stayed(own.id));
+    }
+  });
+
+  it("at a bind that would carry an install to another version's script, and not at a preview's", async () => {
+    const own = await push('diary', '1.0.0', OWN);
+    const next = await push('diary', '1.1.0');
+    const s = await installed(own.slug, own.id);
+    const res = await post(`/tenants/${t}/scopes/${s}/version`, { versionId: next.id });
+    expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining(why)]);
+    expect(await where(s)).toEqual(stayed(own.id));
+
+    const preview = await installed(own.slug, own.id, { preview: true });
+    expect((await post(`/tenants/${t}/scopes/${preview}/version`, { versionId: next.id })).status).toBe(200);
+    expect(await where(preview)).toMatchObject({ versionId: next.id, stores: 2 });
+  });
+
+  it('where what its version holds cannot be read', async () => {
+    const own = await push('atlas', '1.0.0');
+    const next = await push('atlas', '1.1.0');
+    const s = await installed(own.slug, own.id);
+    expect((await promote(own.slug, next.id)).status).toBe(200);
+    const again = await installed(own.slug, own.id);
+    const read = vi.spyOn(host.admin, 'versionManifest').mockResolvedValue(null);
+    try {
+      const res = await post(`/tenants/${t}/scopes/${again}/adopt-serving`);
+      expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining('could not be read')]);
+      expect(await where(again)).toEqual(stayed(own.id));
+    } finally {
+      read.mockRestore();
+    }
+    // The twin: the same install, once its version can be read, moves.
+    expect((await post(`/tenants/${t}/scopes/${again}/adopt-serving`)).status).toBe(200);
+    expect(await where(s)).toMatchObject({ versionId: next.id });
+  });
+});

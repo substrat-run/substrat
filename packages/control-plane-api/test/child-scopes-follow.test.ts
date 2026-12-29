@@ -16,7 +16,7 @@ import {
   type ScopeDumpTable,
   type ScopeId,
 } from '@substrat-run/contracts';
-import { heldManifest } from './held-manifest.js';
+import { heldManifest, SCOPE_STORE_BINDING } from './held-manifest.js';
 import {
   createWfpUploader,
   DEV_ACTOR_HEADER,
@@ -96,6 +96,7 @@ describe('a child scope follows its parent between majors (K-64)', () => {
     // A stored manifest whole enough to read: provision-child reads the tenant's stores from it.
     const manifest = {
       version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses, migrations: [MIGRATION],
+      bindings: [SCOPE_STORE_BINDING],
       digests: { manifest: `m-${version}`, permission: 'p', migration: migrationDigest },
     };
     await host.admin.publishVersion(staff, {
@@ -210,17 +211,17 @@ describe("a child scope follows an environment's preview onto the environment's 
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
 
-  const push = async (version: string): Promise<{ id: string; verticalSlug: string }> => {
+  const push = async (version: string, own: readonly string[] = [], name = 'desk'): Promise<{ id: string; verticalSlug: string }> => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
-      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
-      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', ...own],
+      bindings: [SCOPE_STORE_BINDING, ...own.map((cls) => ({ type: 'durable_object_namespace', name: 'AUTH', class_name: cls }))],
       digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
       registry: { permissions: [], roles: [], entityGrants: [] },
     })));
     fd.set('tenant', 'acme');
     fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
-    const res = await app.request('/verticals/desk/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
+    const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     return (await res.json()) as { id: string; verticalSlug: string };
   };
@@ -282,5 +283,66 @@ describe("a child scope follows an environment's preview onto the environment's 
       expect(await host.admin.getScopeRecord(staff, t, s)).toMatchObject({ servingRef: ref, verticalVersionId: v2.id });
       expect(storeOf(ref).get(s)).toEqual(data);
     }
+  });
+
+  /** A scope on the script of the version it is bound to, with its data there. */
+  const born = async (v: { id: string; verticalSlug: string }, extra: { kind?: 'preview'; slug?: string; scopeType?: string; parentScopeId?: ScopeId } = {}): Promise<ScopeId> => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: v.verticalSlug, ...extra });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.setScopeServingRef(staff, t, s, null);
+    await host.admin.bindScopeVersion(staff, t, s, v.id);
+    storeOf(await archiveOf(v.verticalSlug, v.id)).set(s, rows('a'));
+    return s;
+  };
+  const refOf = async (s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))!.servingRef ?? null;
+  const post = async (path: string, body: unknown, as: Record<string, string> = headers) => {
+    const res = await app.request(path, { method: 'POST', headers: as, body: JSON.stringify(body) });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+
+  it('refuses a first serve while the preview, or the child that follows it, holds state the move does not carry, before anything is uploaded', async () => {
+    const uploads: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string }) => {
+      if (init?.method === 'PUT') uploads.push(url);
+      return new Response('{}', { status: 200 });
+    }));
+    const holds = await push('2.0.0', ['IdentityDO']);
+    const plain = await push('2.0.1');
+    const base = `/verticals/${encodeURIComponent(plain.verticalSlug)}`;
+    for (const [name, previewOn, childOn] of [['own', holds, plain], ['child', plain, holds]] as const) {
+      const preview = await born(previewOn, { kind: 'preview', slug: previewScopeSlug(plain.verticalSlug, name) });
+      const child = await born(childOn, { scopeType: 'record', parentScopeId: preview });
+      expect((await post(`${base}/environments`, { name })).status).toBe(201);
+      uploads.length = 0;
+      const served = await post(`${base}/environments/${name}/serve`, { versionId: previewOn.id }, { [BUILDER_HEADER]: t, 'content-type': 'application/json' });
+      expect([served.status, served.body.detail]).toEqual([409, expect.stringMatching(new RegExp(`scope ${name === 'own' ? preview : child} was not moved.*holds state the platform cannot move`))]);
+      expect(uploads).toEqual([]);
+      expect([await refOf(preview), await refOf(child)]).toEqual([null, null]);
+    }
+  });
+
+  it('is parted from its parent by no move that takes one scope alone: adopt-serving and a rebind refuse each of them', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const one = await push('3.0.0', [], 'pair');
+    const two = await push('3.0.0', [], 'pair-two');
+    for (const v of [one, two]) {
+      await host.admin.setVerticalServing(staff, v.verticalSlug, { ref: `${v.verticalSlug}-serving`, versionId: v.id, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+    }
+    const parent = await born(one);
+    const child = await born(one, { scopeType: 'record', parentScopeId: parent });
+    for (const [s, why] of [[parent, `does not take its child scopes along (1, the first ${child})`], [child, `its parent ${parent} is not on that script`]] as const) {
+      for (const [action, body] of [['adopt-serving', {}], ['rebind-vertical', { vertical: two.verticalSlug }], ['rebind-vertical', { vertical: two.verticalSlug, abandonData: true }]] as const) {
+        const res = await post(`/tenants/${t}/scopes/${s}/${action}`, body);
+        expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining(why)]);
+      }
+    }
+    expect([await refOf(parent), await refOf(child)]).toEqual([null, null]);
+    // An archived child does not follow its parent (K-64), so it holds no move; and a child joins a parent already there.
+    await host.admin.archiveScope(staff, t, child);
+    expect((await post(`/tenants/${t}/scopes/${parent}/adopt-serving`, {})).status).toBe(200);
+    await host.admin.unarchiveScope(staff, t, child);
+    expect((await post(`/tenants/${t}/scopes/${child}/adopt-serving`, {})).status).toBe(200);
+    expect(await refOf(child)).toBe(await refOf(parent));
   });
 });

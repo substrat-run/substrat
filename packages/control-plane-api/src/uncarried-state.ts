@@ -1,0 +1,93 @@
+import {
+  PLATFORM_BROKER_CLASS, PLATFORM_PASS_BOX_CLASS, PLATFORM_SWEEPER_CLASS, SUPERVISED_SCOPE_CLASS,
+  z, type PlatformActorId, type Scope,
+} from '@substrat-run/contracts';
+import type { HostAdmin } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { followingChildrenOf } from './child-scopes.js';
+import { runningVersionsOf } from './platform-entry.js';
+import { SCOPE_STORAGE_BINDING } from './scope-copy-cleanup.js';
+
+/**
+ * What a move between scripts carries is the scope's own store. A Durable Object lives in the script
+ * that declares its class, so anything a version keeps in a class of its own stays behind when the
+ * scope is routed to another script. This module judges, from the directory alone, whether the version
+ * a scope runs declares such a class, and a move is refused where it does or where nobody can tell.
+ */
+
+/** Classes the platform supplies or rebuilds on the script a scope moves to: nothing in them is the app's. */
+const PLATFORM_CLASSES: ReadonlySet<string> = new Set([
+  SUPERVISED_SCOPE_CLASS, PLATFORM_SWEEPER_CLASS, PLATFORM_BROKER_CLASS, PLATFORM_PASS_BOX_CLASS,
+]);
+
+const storedState = z.object({
+  doClasses: z.array(z.string()).optional(),
+  bindings: z.array(z.object({ type: z.string(), name: z.string(), class_name: z.string().optional(), script_name: z.string().optional() })),
+});
+
+/**
+ * The Durable Object classes a stored manifest names that a move does not carry, or `null` when the
+ * manifest is missing or unreadable. The scope's own store is the class bound as `SCOPE`, by the binding
+ * and never by a class name an app may choose. Every other class counts, whatever it is bound as.
+ */
+export function uncarriedClassesOf(manifestJson: string | null | undefined): readonly string[] | null {
+  if (!manifestJson) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(manifestJson);
+  } catch {
+    return null;
+  }
+  const parsed = storedState.safeParse(raw);
+  if (!parsed.success) return null;
+  // A binding with a `script_name` reaches another script's class, which no move of this scope touches.
+  const bound = parsed.data.bindings.filter((b) => b.type === 'durable_object_namespace' && b.class_name && !b.script_name);
+  const scopeClass = bound.find((b) => b.name === SCOPE_STORAGE_BINDING)?.class_name;
+  const named = new Set([...(parsed.data.doClasses ?? []), ...bound.map((b) => b.class_name!)]);
+  return [...named].filter((cls) => cls !== scopeClass && !PLATFORM_CLASSES.has(cls)).sort();
+}
+
+/** A move refused because it would leave something of the install behind, or nobody can tell. Nothing was moved. */
+export class InstallNotMovable extends ControlPlaneError {
+  constructor(readonly scopeId: string, readonly why: string) {
+    super(409, `scope ${scopeId} was not moved to another script: ${why}. Nothing was moved, and it stays as it was`);
+  }
+}
+
+/** {@link InstallNotMovable} for `scope`, judged by the version it runs now, or undefined when a move carries all it holds. Directory reads only. */
+export async function uncarriedStateRefusal(
+  admin: Pick<HostAdmin, 'verticalServing' | 'listEnvironments' | 'getVersion' | 'versionManifest'>,
+  actor: PlatformActorId,
+  scope: Pick<Scope, 'id' | 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>,
+): Promise<InstallNotMovable | undefined> {
+  const [versionId] = await runningVersionsOf(admin, actor, [scope]);
+  // By id alone: a scope may name its app under the bare spelling of a prefixed slug (#417).
+  const version = versionId ? await admin.getVersion(actor, versionId) : undefined;
+  if (!version) return new InstallNotMovable(scope.id, 'the platform has no record of the version it runs, so it cannot tell what that version holds');
+  const classes = uncarriedClassesOf(await admin.versionManifest(actor, version.verticalSlug, version.id));
+  if (classes === null) {
+    return new InstallNotMovable(scope.id, `what version ${version.version} of '${version.verticalSlug}' holds could not be read`);
+  }
+  if (classes.length === 0) return undefined;
+  return new InstallNotMovable(scope.id, `version ${version.version} of '${version.verticalSlug}' holds state the platform cannot move (${classes.join(', ')})`);
+}
+
+/**
+ * {@link InstallNotMovable} where moving `scope` alone onto the script `to` would part it from its parent or
+ * from a child (K-64: a parent and its children run on one script), or undefined. A move between majors and an
+ * environment's serve take the children along and do not ask this. One already on `to` is not parted from it.
+ */
+export async function familyRefusal(
+  admin: Pick<HostAdmin, 'listScopes' | 'getScopeRecord'>,
+  actor: PlatformActorId,
+  scope: Pick<Scope, 'id' | 'tenantId' | 'parentScopeId'>,
+  to: string,
+): Promise<InstallNotMovable | undefined> {
+  if (scope.parentScopeId) {
+    const parent = await admin.getScopeRecord(actor, scope.tenantId, scope.parentScopeId);
+    if (parent?.servingRef !== to) return new InstallNotMovable(scope.id, `its parent ${scope.parentScopeId} is not on that script, and this move does not take it along`);
+  }
+  const left = (await followingChildrenOf(admin, actor, scope.tenantId, scope.id)).filter((child) => child.servingRef !== to);
+  if (left.length === 0) return undefined;
+  return new InstallNotMovable(scope.id, `this move does not take its child scopes along (${left.length}, the first ${left[0]!.id})`);
+}
