@@ -97,7 +97,7 @@ import {
 } from './delivery-broker-platform.js';
 import { servingScopeStub } from './scope-facet-move.js';
 import { servedBySupervisor } from './scope-facets.js';
-import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 /** What the inert broker bundle is: modules as text, and the export `defineDeliveryBrokerFacet` produced. */
 export interface BrokerFacetCode {
@@ -625,9 +625,7 @@ export function defineDeliveryBrokerSupervisorDO(
 
     /** Arm no later than `prearmMs` from now, and wait until that is durable. */
     async #preArm(): Promise<void> {
-      const at = Date.now() + prearmMs;
-      const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > at) await setAlarmAfterRunning(this.ctx.storage, at);
+      await armAlarmNoLaterThan(this.ctx.storage, Date.now() + prearmMs);
       await this.ctx.storage.sync();
     }
 

@@ -196,12 +196,25 @@ describe('the note before the arm (K-69, indexOrder: note-first)', () => {
     expect((await index().row(t))?.earliestAt).toBe(now + H);
   });
 
-  it('loses no work when the alarm is lost after the note: the index names the tenant and its re-check arms', async () => {
+  it.each(['gone', 'standing 40 s past'] as const)('loses no work when the alarm is lost after the note (%s): the index names the tenant and its re-check arms', async (lost) => {
     const now = Date.now();
     const t = ulid();
     await objectOf(t).ensure(t, [item('later', now + 10 * 60_000)]);
-    // The alarm is lost after the note was taken (a failed `setAlarm`, or a crash between the two).
-    await runInDurableObject(stubOf(t), (_i, state) => state.storage.deleteAlarm());
+    // The alarm is lost after the note was taken (a failed `setAlarm`, or a crash between the two), or left standing past
+    // where the runtime will not fire it (read as such until the object sets one).
+    await runInDurableObject(stubOf(t), async (_i, state) => {
+      await state.storage.deleteAlarm();
+      if (lost === 'gone') return;
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const realGet = storage['getAlarm']!.bind(state.storage);
+      const realSet = storage['setAlarm']!.bind(state.storage);
+      storage['getAlarm'] = () => Promise.resolve(Date.now() - 40_000);
+      storage['setAlarm'] = (...a: unknown[]) => {
+        storage['getAlarm'] = realGet;
+        storage['setAlarm'] = realSet;
+        return realSet(...a);
+      };
+    });
 
     // Past the hour, the safety net's selection names it; the re-check it asks for arms the alarm.
     const later = now + 2 * H;
