@@ -939,7 +939,7 @@ import {
 } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, SCOPE_WAKE_LAKE_HOLD_MS, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
-import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
+import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isSameKeptMark, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { EXPIRING_TUPLES_INDEX_DDL, SETTLED_MAIL_INDEX_DDL, clearSettledMail, type SettledMailAnswer, type StoredMailMode, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
   allRequirementsQuery,
@@ -17376,7 +17376,7 @@ function scopeClass(
     /**
      * Release a kept copy that is the scope's live store after all (#1722, Codex #2008 r8): a carry
      * that protected its source when the route read elsewhere, while a rollback was about to bind
-     * it. Clears the marker only, fenced on the write revision read; the data stays as it is. The
+     * it. Clears the marker only, fenced on what was read; the data stays as it is. The
      * alarm did none of the scope's work while the copy was kept, so it is armed for now, and first:
      * a release that committed always has its wake.
      */
@@ -17387,12 +17387,16 @@ function scopeClass(
       /** The load stamp read with `revision` (Codex #2008 r13): a store a load replaced is refused.
        *  A kept copy refuses every load but its own resolution, so this holds by construction too. */
       loadStamp?: string | null,
+      /** The mark read, compared in place of `revision`: a live store takes the app's writes, and none of them
+       *  is a reason to keep it marked. A wipe refused since the read has written on the mark. */
+      mark?: KeptCopy,
     ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
       if (!this.metaValue(KEPT_DIVERGENT_KEY)) return { refused: 'not-kept' };
       await this.armAlarmBy(Date.now());
       return this.revision.transactionSync(() => {
-        if (!this.metaValue(KEPT_DIVERGENT_KEY)) return { refused: 'not-kept' } as const;
-        if (this.metaValue(WRITE_REVISION_KEY) !== revision) return { refused: 'changed' } as const;
+        const now = this.keptCopy();
+        if (!now) return { refused: 'not-kept' } as const;
+        if (mark ? !isSameKeptMark(now, mark) : this.metaValue(WRITE_REVISION_KEY) !== revision) return { refused: 'changed' } as const;
         if (loadStamp !== undefined && this.metaValue(LOAD_STAMP_KEY) !== loadStamp) return { refused: 'changed' } as const;
         this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, KEPT_DIVERGENT_KEY);
         this.servedHereAgain();
@@ -17556,10 +17560,10 @@ function scopeClass(
         }
         if (code === 'conflict') {
           // Already a kept copy, and the scope has been carried away from it again (Codex #2008
-          // r9). That is recorded on the marker, which is a write: it advances the revision, so a
-          // release (staff or a carry's auto-release) that read the revision before this, when the
-          // scope still routed here, fails its compare-and-set rather than clearing the marker of
-          // a copy the scope has just left.
+          // r9). That is recorded on the marker, which is a write: it changes the marker and advances
+          // the revision, so a release that read either before this (staff's the revision, the
+          // platform's own the marker), when the scope still routed here, fails its compare-and-set
+          // rather than clearing the marker of a copy the scope has just left.
           this.revision.transactionSync(() => {
             const raw = this.metaValue(KEPT_DIVERGENT_KEY);
             if (!raw) return;
@@ -17893,8 +17897,9 @@ function scopeClass(
       revision: string | null,
       markCopy?: boolean,
       loadStamp?: string | null,
+      mark?: KeptCopy,
     ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
-      return this.releaseKeptCopy(revision, markCopy, loadStamp);
+      return this.releaseKeptCopy(revision, markCopy, loadStamp, mark);
     }
 
     discardStagedDumpPlatform(stageId: string): { discarded: boolean } {

@@ -594,6 +594,8 @@ export interface VerticalScopeHost {
     markCopy?: ScopeLineage,
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`. */
     loadStamp?: string | null,
+    /** The mark read, compared in place of `revision`: a live store takes the app's writes. */
+    mark?: KeptCopy,
   ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   projectRolesLocal(tenantId: TenantId, scopeId: ScopeId, roles: RoleDefinition[]): Promise<void>;
   /**
@@ -1392,6 +1394,15 @@ const skippedConnectionGrantsAnswer = (skipped: { connectionId: string; permissi
   const parsed = skipped?.length ? z.array(z.object({ connectionId: z.string().min(1), permission: z.string().min(1) })).safeParse(skipped) : undefined;
   return parsed?.success ? { skippedConnectionGrants: parsed.data } : {};
 };
+
+/** A kept copy's mark, as `/internal/kept-copy` answers it. */
+const keptMark = z.object({
+  carriedTo: z.string(),
+  keptAt: z.string(),
+  revision: z.string().nullable(),
+  leftAgain: z.object({ to: z.string(), at: z.string() }).optional(),
+  clearedOnly: z.object({ revision: z.string().nullable() }).optional(),
+}) satisfies z.ZodType<KeptCopy>;
 
 const discardKeptBody = z.object({
   scopeId: scopeIdOf,
@@ -2659,18 +2670,16 @@ export function mountPlatformSurface<Env extends object>(
         markCopy: scopeLineage.optional(),
         // #1722 (Codex #2008 r13): the load stamp read with `revision`; absent from an older platform.
         loadStamp: z.string().min(1).nullable().optional(),
+        // The mark as `/internal/kept-copy` answered it, compared in place of `revision`; absent from staff's release.
+        mark: keptMark.optional(),
       })
       .parse(await c.req.json());
     const host = await signedHostFor(c);
     if (!host.releaseKeptCopyLocal) return refuseStatus(c, 501, 'this deployment keeps no copies (#1722) — redeploy it');
-    return c.json(
-      await host.releaseKeptCopyLocal(
-        body.scopeId,
-        body.revision,
-        body.markCopy,
-        ...(body.loadStamp !== undefined ? [body.loadStamp] : []),
-      ),
-    );
+    const { scopeId, revision, markCopy, loadStamp, mark } = body;
+    return c.json(await (mark
+      ? host.releaseKeptCopyLocal(scopeId, revision, markCopy, loadStamp, mark)
+      : host.releaseKeptCopyLocal(scopeId, revision, markCopy, ...(loadStamp !== undefined ? [loadStamp] : []))));
   });
 
   app.post('/internal/kept-copy/discard', async (c) => {

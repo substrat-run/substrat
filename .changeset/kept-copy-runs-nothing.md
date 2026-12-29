@@ -1,4 +1,5 @@
 ---
+'@substrat-run/kernel': patch
 '@substrat-run/adapter-cloudflare': patch
 '@substrat-run/vertical-host': patch
 '@substrat-run/control-plane-api': patch

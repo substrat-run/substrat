@@ -3251,7 +3251,7 @@ export class VerticalClient {
     };
   }
 
-  /** Release the marker of a kept copy that is the live store after all (#1722), at the revision read. */
+  /** Release the marker of a kept copy that is the live store after all (#1722), at the revision read, or at `mark`. */
   async releaseKeptCopy(input: {
     scopeId: ScopeId;
     revision: string | null;
@@ -3259,6 +3259,8 @@ export class VerticalClient {
     markCopy?: ScopeLineage;
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`. */
     loadStamp?: string | null;
+    /** The mark `keptCopy` answered, compared in place of `revision`. A deployment that predates it reads `revision`. */
+    mark?: KeptCopy;
   }): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
     const verb = 'kept-copy-release';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';

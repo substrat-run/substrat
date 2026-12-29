@@ -85,7 +85,7 @@ export async function hasCarriedAwayTombstone(holder: VerticalClient, scopeId: S
   return key >= 0 && meta.rows.some((r) => r[key] === CARRIED_AWAY_KEY);
 }
 
-/** How often a release is tried: a live store takes writes, and each one refuses the release that read before it. */
+/** How often a release is tried: a wipe refused in between writes on the mark, which refuses the release that read before it. */
 const RELEASE_TRIES = 3;
 
 /** What `releaseLiveCopy` needs of the directory, and of the deployment holding the store. */
@@ -101,8 +101,9 @@ export type LiveCopyHolder = Pick<VerticalClient, 'keptCopy' | 'loadMarker' | 'r
  *
  * `script` is where `holder`'s store is. Nothing is done where there is no mark (`unmarked`) or where the scope is
  * not routed to that script (`elsewhere`: a kept copy, for staff). The store is read before the route and the
- * release is fenced on what was read, since a wipe refused after it writes on the mark. A release goes to the
- * admin log, as staff's own does, and settles the script's `kept` entries.
+ * release is fenced on the mark and the load stamp read, since a wipe refused after it writes on the mark. What
+ * the app writes meanwhile refuses nothing, but in a deployment that compares the write revision alone. A release
+ * goes to the admin log, as staff's own does, and settles the script's `kept` entries.
  *
  * `marked`: it is live and the mark could not be taken off. Staff are told, with the request that does it.
  */
@@ -114,7 +115,7 @@ export async function releaseLiveCopy(
   /** Where the scope is routed now; a carry has its own reading (`currentRoute`). */
   routeNow?: () => Promise<string | null>,
 ): Promise<'unmarked' | 'elsewhere' | 'released' | 'marked'> {
-  const kept = await holder.keptCopy(scopeId);
+  let kept = await holder.keptCopy(scopeId);
   if (!kept) return 'unmarked';
   let revision: string | null = null;
   let owed: ScopeScriptCopy[] = [];
@@ -130,6 +131,7 @@ export async function releaseLiveCopy(
         scopeId,
         revision: marker.revision,
         loadStamp: marker.loadStamp,
+        mark: kept,
         ...(!isPrimaryScope(scope) ? { markCopy: { kind: scope.kind, forkedFrom: scope.forkedFrom } } : {}),
       });
       if ('released' in out) {
@@ -138,6 +140,9 @@ export async function releaseLiveCopy(
       }
       if (out.refused === 'not-kept') return 'unmarked';
       if (tries === RELEASE_TRIES) throw new ControlPlaneError(409, 'the copy changed since it was read');
+      const again = await holder.keptCopy(scopeId);
+      if (!again) return 'unmarked';
+      kept = again;
     }
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);

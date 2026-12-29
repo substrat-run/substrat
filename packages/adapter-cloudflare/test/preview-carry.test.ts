@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorCodeOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type TenantId } from '@substrat-run/contracts';
-import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, type CopyRestoreFence, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, type CopyRestoreFence, type KeptCopy, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
   createControlPlaneApi,
@@ -217,10 +217,10 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         await hooks.kept?.(ref, sid);
         return unfenced.has(ref) ? null : relay(() => host.keptCopyLocal(sid));
       },
-      releaseKeptCopy: (input: { scopeId: ScopeId; revision: string | null; markCopy?: ScopeLineage; loadStamp?: string | null }) =>
+      releaseKeptCopy: (input: { scopeId: ScopeId; revision: string | null; markCopy?: ScopeLineage; loadStamp?: string | null; mark?: KeptCopy }) =>
         relay(async () => {
           await hooks.release?.(ref, input.scopeId);
-          return host.releaseKeptCopyLocal(input.scopeId, input.revision, input.markCopy, input.loadStamp);
+          return host.releaseKeptCopyLocal(input.scopeId, input.revision, input.markCopy, input.loadStamp, input.mark);
         }),
       discardKeptCopy: (input: {
         scopeId: ScopeId; revision: string | null; carriedTo: string; at: string; markCopy?: ScopeLineage; loadStamp?: string | null;
@@ -1517,7 +1517,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       // B lands on v3 and leaves v1, meeting the kept marker.
       bHeld.release();
       expect((await b).status).toBe(200);
-      // A's release now fails its revision check: v1 stays kept with the late write.
+      // A's release now fails, since B's wipe wrote on the mark: v1 stays kept with the late write.
       aRelease.release();
       expect((await a).status).toBe(200);
       expect(await hostFor('v1').keptCopyLocal(p.scopeId)).not.toBeNull();
@@ -1945,7 +1945,9 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     // The same race, and the call that takes the mark off fails: a marked copy runs no schedules, so staff are told.
     it.each([
       ['does not answer', 500, () => Promise.reject(new Error('no answer'))],
-      ['is refused each time, since a write landed first', 409, (sid: ScopeId) => writeOn('v1', sid, `n-${ulid()}`, 'late').then(() => undefined)],
+      // As a wipe that is refused writes on the mark: each with a time of its own.
+      ['is refused each time, since another wipe wrote on it', 409, (sid: ScopeId) =>
+        hostFor('v1').wipeCarriedLocal(sid, 'not-the-stamp', { to: refOf.get(version.v2)!, at: ulid() }, { protectIfChanged: true }).then(() => undefined)],
     ] as const)('when taking the mark off the live copy %s, staff get one row that says what to send', async (_how, status, onRelease) => {
       const p = await fresh(`rb-marked-${status}`, 'rb data');
       const held = holdFirst((ref, sid) => ref === refOf.get(version.v1) && sid === p.scopeId);
@@ -1992,17 +1994,26 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     it('a clean-up whose wipe lands after a rollback is bound leaves no mark on the live copy', async () => {
       const p = await passBeforeItsWipe('pass-after');
       expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
-      // The live copy takes a write just as the first release is sent, which refuses that one.
+      // The live copy takes a write at every step from the reading of the mark on: none of them refuses the release.
+      const written: string[] = [];
+      const write = async (ref: string, sid: ScopeId) => {
+        if (!p.onV1(ref, sid)) return;
+        written.push(`late ${written.length}`);
+        await writeOn('v1', sid, `n-late-${written.length}`, written.at(-1)!);
+      };
       let sent = 0;
-      hooks.release = async (_ref, sid) => { if (++sent === 1) await writeOn('v1', sid, 'n-late', 'late'); };
+      hooks.wiped = async (ref, sid) => {
+        if (!p.onV1(ref, sid)) return;
+        Object.assign(hooks, { kept: write, marker: write, markerRead: write, release: async (r: string, s: ScopeId) => { sent += 1; await write(r, s); } });
+      };
       try {
         await p.landed();
       } finally {
-        delete hooks.release;
+        for (const at of ['wiped', 'kept', 'marker', 'markerRead', 'release'] as const) delete hooks[at];
       }
-      expect(sent).toBe(2);
+      expect([sent, written.length]).toEqual([1, 4]);
       expect(await p.seen()).toEqual({ marked: false, held: false, left: [], rows: [], released: 1 });
-      expect(await served(p.hostname)).toEqual({ ref: refOf.get(version.v1), bodies: ['rb data', 'late'] });
+      expect(await served(p.hostname)).toEqual({ ref: refOf.get(version.v1), bodies: ['rb data', ...written] });
     });
     it('a clean-up whose wipe lands between the load and the bind of a rollback leaves none either', async () => {
       const p = await passBeforeItsWipe('pass-between');
@@ -2043,7 +2054,17 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     };
     it('a late wipe whose answer was lost marks the live copy, and the next pass takes the mark off', async () => {
       const p = await lateWipeUnanswered('late-lost');
-      await p.pass();
+      // Another late wipe writes on the mark as the release is sent. The scope still runs here: read again, and released.
+      let sent = 0;
+      hooks.release = async (_ref, sid) => {
+        if (++sent === 1) await hostFor('v1').wipeCarriedLocal(sid, 'not-the-stamp', { to: refOf.get(version.v2)!, at: 'another' }, { protectIfChanged: true });
+      };
+      try {
+        await p.pass();
+      } finally {
+        delete hooks.release;
+      }
+      expect(sent).toBe(2);
       // The entry stays while another such wipe can be under way.
       expect(await p.seen()).toEqual({ marked: false, held: false, left: ['eligible'], rows: [], released: 1 });
     });

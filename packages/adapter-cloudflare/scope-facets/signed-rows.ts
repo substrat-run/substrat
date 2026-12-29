@@ -45,6 +45,7 @@ export const without = (args: Args, index: number, key: string): Args => {
 const TABLE = { name: 'notes', ddl: 'CREATE TABLE notes (id TEXT)', columns: ['id'], rows: [] };
 const OTHER_TABLE = { ...TABLE, name: 'other' };
 const WHEN = '2026-01-01T00:00:00.000Z';
+const KEPT_MARK = { carriedTo: 'script-b', keptAt: WHEN, revision: 'r0', leftAgain: { to: 'script-b', at: WHEN } };
 const SAMPLE = { fraction: 0.5 };
 const MARKER = { loadStamp: 'l1', revision: 'r1' };
 
@@ -431,9 +432,14 @@ export const ROWS: readonly Row[] = [
   { method: 'keptCopyPlatform', call: get((s) => `/internal/kept-copy?scopeId=${s}`), args: () => [], vary: {} },
   {
     method: 'releaseKeptCopyPlatform',
-    call: posted('/internal/kept-copy/release', (_t, s) => ({ scopeId: s, revision: 'r1', loadStamp: 'l1', markCopy: true })),
-    args: () => ['r1', true, 'l1'],
-    vary: { revision: (a) => at(a, 0, 'r2'), loadStamp: (a) => at(a, 2, 'l2'), markCopy: (a) => at(a, 1, false) },
+    call: posted('/internal/kept-copy/release', (_t, s) => ({ scopeId: s, revision: 'r1', loadStamp: 'l1', markCopy: true, mark: KEPT_MARK })),
+    args: () => ['r1', true, 'l1', KEPT_MARK],
+    vary: {
+      revision: (a) => at(a, 0, 'r2'),
+      loadStamp: (a) => at(a, 2, 'l2'),
+      markCopy: (a) => at(a, 1, false),
+      mark: (a) => at(a, 3, { ...KEPT_MARK, leftAgain: { to: 'script-b', at: '2026-01-02T00:00:00.000Z' } }),
+    },
   },
   {
     method: 'discardKeptCopy',

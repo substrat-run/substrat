@@ -3101,6 +3101,7 @@ interface ScopeStubRpc {
     revision: string | null,
     markCopy?: boolean,
     loadStamp?: string | null,
+    mark?: KeptCopy,
   ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   /** Wipe this scope's storage — the reap half of deleteSnapshot (§9). */
   destroyStorage(): Promise<void>;
@@ -6431,7 +6432,7 @@ export class CloudflareScopeHost implements ScopeHost {
     });
   }
 
-  /** Release a kept copy that is the live store after all (#1722), at the revision read. */
+  /** Release a kept copy that is the live store after all (#1722), at the mark read, else at the revision read. */
   async releaseKeptCopyLocal(
     scopeId: ScopeId,
     revision: string | null,
@@ -6439,9 +6440,13 @@ export class CloudflareScopeHost implements ScopeHost {
     markCopy?: ScopeLineage,
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`; a replaced store is refused. */
     loadStamp?: string | null,
+    /** The mark read, compared in place of `revision`: the app's own writes do not refuse this release. */
+    mark?: KeptCopy,
   ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
     if (markCopy) assertCopyLineage(markCopy);
-    return this.scopeStub(scopeId).releaseKeptCopyPlatform(revision, markCopy !== undefined, ...(loadStamp !== undefined ? [loadStamp] : []));
+    const stub = this.scopeStub(scopeId);
+    if (mark) return stub.releaseKeptCopyPlatform(revision, markCopy !== undefined, loadStamp, mark);
+    return stub.releaseKeptCopyPlatform(revision, markCopy !== undefined, ...(loadStamp !== undefined ? [loadStamp] : []));
   }
 
   /**

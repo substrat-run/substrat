@@ -452,12 +452,13 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
 
     it('a mark the deployment answers on the live copy is taken off, and only at the script the scope is routed to', async () => {
       const s = await switchedOffScope();
+      const mark = { carriedTo: 'elsewhere', keptAt: '2026-12-01T00:00:00.000Z', revision: '1' };
       const marked = async (servingRef: string) => {
         const released: unknown[] = [];
         const client = {
           ...deployment,
           reconcileInstance: async (input: Parameters<typeof deployment.reconcileInstance>[0]) => ({ ...(await deployment.reconcileInstance(input)), keptCopy: true as const }),
-          keptCopy: async () => ({ carriedTo: 'elsewhere', keptAt: '2026-12-01T00:00:00.000Z', revision: '1' }),
+          keptCopy: async () => mark,
           loadMarker: async () => ({ loadStamp: 'stamp', revision: '2' }),
           releaseKeptCopy: async (input: unknown) => (released.push(input), { released: true as const }),
         };
@@ -468,7 +469,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       await host.admin.setScopeServingRef(staff, t, s, `${VERT}-live`);
       // Chosen before the scope moved: the store it reached is one the scope has left.
       expect(await marked(`${VERT}-before`)).toEqual([]);
-      expect(await marked(`${VERT}-live`)).toEqual([{ scopeId: s, revision: '2', loadStamp: 'stamp' }]);
+      expect(await marked(`${VERT}-live`)).toEqual([{ scopeId: s, revision: '2', loadStamp: 'stamp', mark }]);
       expect(await host.admin.auditLog(staff, { scopeId: s, action: 'resolveKeptCopy' })).toHaveLength(1);
     });
 
