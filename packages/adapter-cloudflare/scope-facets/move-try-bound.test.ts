@@ -70,15 +70,17 @@ async function scopeWithNotes(host: CloudflareScopeHost, ns: DurableObjectNamesp
 async function failedTry(host: CloudflareScopeHost, s: ScopeId, n: number) {
   await vi.waitFor(async () => expect((await host.facetMoveStateLocal(s)).registration?.attempts).toBe(n), { timeout: 10_000, interval: 10 });
 }
-/** Makes the registration due and runs the wake now, as its backoff would later. */
+/** Makes the registration due and runs one wake, as its backoff would later. Returns once that wake has. */
 async function wakeNow(ns: DurableObjectNamespace, s: ScopeId) {
   const stub = ns.get(ns.idFromName(s));
   await runInDurableObject(stub, async (_i, state) => {
     const reg = await state.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
     if (reg) await state.storage.put(FACET_MOVE_KEY, { ...reg, lastTriedAt: new Date(0).toISOString() });
-    await state.storage.setAlarm(Date.now());
+    // Armed ahead, so only `runDurableObjectAlarm` runs it: one armed for now fires by itself, and the test's
+    // reads would race it.
+    await state.storage.setAlarm(Date.now() + 3_600_000);
   });
-  await runDurableObjectAlarm(stub);
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
 }
 const facetRows = async (s: ScopeId) =>
   unwrapReply(await (e.SCOPE.get(e.SCOPE.idFromName(s)) as unknown as FacetMoveSide).moveCheck())
@@ -203,8 +205,9 @@ it('stops a move at once, in its first try, when its last steps outlast the 50 m
   // armed (kept-copy.test.ts holds that case). Settled here by a wipe of the test's own, so the run is the same either way:
   // no copy is left, then the stopped move's wake arms nothing.
   expect((await (stub as unknown as { wipeFacetCopy(): Promise<{ wiped: boolean; reason?: string }> }).wipeFacetCopy()).reason ?? 'wiped').toMatch(/^(wiped|none)$/);
-  await runInDurableObject(stub, (_i, st) => st.storage.setAlarm(Date.now()));
-  await runDurableObjectAlarm(stub);
+  // Armed ahead: the read below follows the run, not one the runtime started by itself.
+  await runInDurableObject(stub, (_i, st) => st.storage.setAlarm(Date.now() + 3_600_000));
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
   const after = await runInDurableObject(stub, async (_i, st) => ({
     alarm: await st.storage.getAlarm(),
     marked: st.storage.kv.get(FACET_COPY_KEY) !== undefined,

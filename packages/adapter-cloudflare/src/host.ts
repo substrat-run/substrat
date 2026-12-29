@@ -1,3 +1,4 @@
+import { scopeMovedOf } from './scope-moved.js';
 import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
@@ -185,6 +186,7 @@ import {
   type EventCauseInput,
   delegatedReadRecord,
   ownerTransferAudit,
+  issuerRewindAudit,
   memberChangeAudit,
   fleetRegionPauseAudit,
   peerBindingAudit,
@@ -391,6 +393,7 @@ import {
   connectionId,
   studioBuilderAdmission,
   studioInstallConfirmation,
+  isMaskedDump,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
@@ -412,7 +415,7 @@ import {
   environmentReapRefusal,
 } from '@substrat-run/kernel';
 import { assertSweepStreakBound, connectorSweepStreakOf, type ConnectorSweepStreakQuery, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
-import type { AcceptSchemaLoss, LoadSchemaRecord } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, LoadSchemaRecord, RestoreScopeOptions } from '@substrat-run/kernel';
 import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, judgedBindingsOf, unjudgedAmong, type JudgedBinding, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { afterScopeReturns, type AfterScopeReturns } from '@substrat-run/kernel';
@@ -861,7 +864,7 @@ import {
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported, releaseScopeHostnames } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow, type ScriptHolds } from '@substrat-run/kernel';
-import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub, type ImportAnswer } from '@substrat-run/kernel';
+import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, refuseStrayStoreCells, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub, type ImportAnswer } from '@substrat-run/kernel';
 import { dumpObjectsPlan, PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { callTraceIdOf } from '@substrat-run/kernel';
@@ -1506,6 +1509,9 @@ export interface ControlPlaneStub {
   /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`); #4134: none for a version the scope does not serve. */
   beginScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, versionId?: string, unrecorded?: boolean): Promise<{ hold: string } | { refused: 'busy' | 'not_found' | 'recorded' }>;
   abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): Promise<void>;
+  /** A settings delivery under way (`SCOPE_MARK_MS`): any number at once, none while the scope is being moved. */
+  markScopeSettings(tenantId: string, scopeId: string): Promise<{ mark: string; versionId: string | null; servingRef: string | null } | { refused: 'moving' | 'not_found' }>;
+  releaseScopeMark(tenantId: string, scopeId: string, mark: string): Promise<void>;
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
   /** #2555: `onlyWhile` removes the scope only if still in that status, judged in the DO's unit. */
@@ -2999,7 +3005,7 @@ interface ScopeStubRpc {
   importDumpProjected(
     tables: ScopeDumpTable[],
     destScopeId: ScopeId,
-    opts: { switchOff?: RecordedOffCarry & { at: string }; sourceScopeId?: ScopeId; exact?: boolean; owedErasures?: readonly string[]; owedStage?: string; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts: { switchOff?: RecordedOffCarry & { at: string }; sourceScopeId?: ScopeId; exact?: boolean; owedErasures?: readonly string[]; owedStage?: string; acceptSchemaLoss?: AcceptSchemaLoss; servingObjects?: RestoreScopeOptions['servingObjects'] },
     projection: LoadProjection | null,
   ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>>;
   /** #2531: `commitStagedDumpChecked` with the role repair in the load's transaction. */
@@ -8082,7 +8088,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void> {
     // Read for the store hold only, so unaudited: the held body reads and audits it as before.
     const rec = await this.cp.getScopeRecord(tenantId, scopeId);
@@ -8094,7 +8100,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void> {
     // Restore never creates a scope (that is importScope) — an unknown target fails closed.
     const existing = await this.admin.getScopeRecord(actor, tenantId, scopeId);
@@ -8125,6 +8131,7 @@ export class CloudflareScopeHost implements ScopeHost {
         switchOff: carry ? { at: replayAt, ...carry } : undefined,
         sourceScopeId: opts?.sourceScopeId ?? (dump.scopeId as ScopeId),
         ...(opts?.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
+        ...(opts?.servingObjects ? { servingObjects: opts.servingObjects } : {}),
         ...(await owedLoadOptions(this.scopeStub(scopeId), owedSubjectsOf(shredded))),
       },
       projection,
@@ -8145,6 +8152,8 @@ export class CloudflareScopeHost implements ScopeHost {
         sourceScopeId: dump.scopeId,
         tables: dump.tables.length,
         capturedAt: dump.capturedAt,
+        ...(opts?.loadedFrom ? { loadedFrom: opts.loadedFrom } : {}),
+        masked: isMaskedDump(dump.tables),
         // A copy that left a text index out says so where it is loaded too, so nobody reads the load as whole.
         ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}),
         // #2820: only where this load IS the scope's store. A hosted scope is loaded again in its
@@ -8152,6 +8161,7 @@ export class CloudflareScopeHost implements ScopeHost {
         ...(ownStore ? { moduleObjects } : {}),
         // Asked is recorded whether or not this copy lost anything: a person said it, and a deployment may have.
         ...(opts?.acceptSchemaLoss ? { acceptSchemaLossAsked: opts.acceptSchemaLoss.reason } : {}),
+        ...(opts?.acceptEmptyCells ? { acceptEmptyCellsAsked: opts.acceptEmptyCells.reason, emptyCells: opts.acceptEmptyCells.cells } : {}),
         ...(schemaRecord ? { schemaRecord } : {}),
         ...replay,
         ...(reprojected ? { reprojected } : {}),
@@ -8310,7 +8320,7 @@ export class CloudflareScopeHost implements ScopeHost {
       } catch {
         // deliberately swallowed — the rethrow below is the real signal
       }
-      throw err;
+      throw scopeMovedOf(err) ?? err;
     }
   }
 
@@ -8691,7 +8701,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * unparsed dump would otherwise skip the driver comparison.
    */
   private refuseUnusableScopeStores(
-    stores: readonly { binding: string; driver?: string }[] | undefined,
+    stores: readonly { binding: string; driver?: string; tables: readonly ScopeDumpTable[] }[] | undefined,
     vertical?: string | null,
   ): void {
     const listed = stores ?? [];
@@ -8720,6 +8730,7 @@ export class CloudflareScopeHost implements ScopeHost {
           `dump's scope store '${store.binding}' is driver '${store.driver}', and this host binds driver '${driver ?? 'undeclared'}'`,
         );
       }
+      refuseStrayStoreCells(store.tables, store.binding);
     }
   }
 
@@ -9878,6 +9889,8 @@ export class CloudflareScopeHost implements ScopeHost {
       if (claim === null || (held !== null && held.lastRunAt !== last)) {
         if (held !== null) await this.releaseScheduleRun(stub, schedule.operation, held.token);
         report.skipped += 1;
+        // K-69: another caller's run holds it, which may end without recording one, or ran it meanwhile (`claimHeld`).
+        report.claimHeld = (report.claimHeld ?? 0) + 1;
         // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
@@ -12886,6 +12899,15 @@ export class CloudflareScopeHost implements ScopeHost {
       abandonScopeSignIn: async (_actor, tenantId, scopeId, hold) => {
         await this.cp.abandonScopeSignIn(tenantId, scopeId, hold);
       },
+      markScopeSettings: async (_actor, tenantId, scopeId) => {
+        const marked = await this.cp.markScopeSettings(tenantId, scopeId);
+        if ('mark' in marked) return { mark: marked.mark, versionId: marked.versionId, servingRef: marked.servingRef };
+        if (marked.refused === 'moving') return null;
+        throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      },
+      releaseScopeSettings: async (_actor, tenantId, scopeId, mark) => {
+        await this.cp.releaseScopeMark(tenantId, scopeId, mark);
+      },
       scopeSignIn: async (actor, tenantId, scopeId) => {
         const row = await this.cp.getScopeRecord(tenantId, scopeId);
         const found = row !== undefined && row.status !== 'reaped';
@@ -14858,6 +14880,11 @@ export class CloudflareScopeHost implements ScopeHost {
       recordMemberChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = memberChangeAudit.parse(entry);
         await this.recordAdmin(actor, 'manageScopeMember', { tenantId, scopeId }, null, after);
+      },
+      /** One phase of an issuer's rewind, or of its end, written around the issuer's own. */
+      recordIssuerRewind: async (actor, entry) => {
+        const { tenantId, scopeId, ...after } = issuerRewindAudit.parse(entry);
+        await this.recordAdmin(actor, after.change === 'rewind' ? 'rewindIssuer' : 'endIssuerRewind', { tenantId, scopeId }, null, after);
       },
       recordConnectionBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = connectionBindingAudit.parse(entry);

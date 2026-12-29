@@ -139,7 +139,8 @@ export const connectors = defineConnectors({
 
 `substrat push` imports the module, reads the static half (`connectors.declarations()`), validates
 it (§7.1) and sends it in the manifest. The worker mounts the same value:
-`mountPlatformSurface(app, { …, connectors })`. An app whose modules emit a declared event
+`mountPlatformSurface(app, { …, connectors })`. A generated entry writes both this and the event
+routing below when the app declares `substrat.entry.connectors: true` (#3525). An app whose modules emit a declared event
 routes it with `declareConnectorEvents(host, connectors)` on its scope host, so the delivery
 becomes a `connector:<provider>` intent as a first-party routed connector's does.
 
@@ -205,8 +206,10 @@ interface ScopedConnectionContext extends ConnectionContext {
 ```
 
 There is no tenant argument, no scope host and no admin. A connector that throws
-`ConnectorRefusal` fails terminally (an intent settles `failed`, a probe answers `refused: true`);
-any other throw is retried by whoever called it.
+`ConnectorRefusal` fails terminally (an intent settles `failed`, a probe answers `refused: true`).
+A sweep that throws `ConnectorWaitsForPerson` says that a person has to act at the provider first
+([scheduler.md](scheduler.md) says how long the platform then waits). Any other throw is retried by
+whoever called it.
 
 ## 6. How the platform runs it
 

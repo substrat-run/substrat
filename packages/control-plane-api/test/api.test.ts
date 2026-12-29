@@ -1027,7 +1027,7 @@ describe('control-plane API', () => {
   });
 
   it('gathers the tenant entitlements itself and delivers them WITH provisioning (#310)', async () => {
-    const sE = scopeId.parse(ulid());
+    const sE = await recordedScope('demo-vert');
     const owner = principalId.parse(ulid());
     // The tenant holds a plan on the shared control plane BEFORE the vertical is asked.
     await host.admin.grantEntitlement(staff, t1, 'housing', { quota: 25, plan: 'pro' });
@@ -1058,6 +1058,88 @@ describe('control-plane API', () => {
       quota: 25,
       plan: 'pro',
     });
+  });
+
+  it('calls nothing for a scope that is not recorded, or is another app’s', async () => {
+    let called = 0;
+    const vertical = {
+      ownerSeat: async () => ({ state: 'claimed', owner: null, firstSignIn: null, claimLink: null }),
+      provisionInstance: async () => {
+        called += 1;
+        return {};
+      },
+    } as unknown as VerticalClient;
+    const delegated = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': vertical, 'other-vert': vertical } });
+    const living = await recordedScope('demo-vert');
+    await host.admin.activateScope(staff, t1, living);
+    for (const [slug, scope, error] of [
+      ['other-vert', living, /is not an install of 'other-vert'/],
+      ['demo-vert', scopeId.parse(ulid()), /is recorded for this tenant/],
+    ] as const) {
+      const res = await delegated.request(`/verticals/${slug}/instances`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ tenantId: t1, scopeId: scope, owner: principalId.parse(ulid()), slug: 'held', name: 'Held' }),
+      });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toMatch(error);
+    }
+    expect(called).toBe(0);
+  });
+
+  it('asks and provisions a scope in use on the deployment it runs on, and a first install on the app’s', async () => {
+    const calls: string[] = [];
+    /** A deployment with its own records: what it answers about the seat is its own. */
+    const deployment = (name: string, state: 'claimed' | 'unknown', lose = 0) => {
+      let lost = lose;
+      return {
+        ownerSeat: async () => {
+          calls.push(`${name} asked`);
+          return { state, owner: null, firstSignIn: null, claimLink: null };
+        },
+        provisionInstance: async () => {
+          calls.push(`${name} provisioned`);
+          if (lost-- > 0) throw new ControlPlaneError(0, 'the answer was lost');
+          return {};
+        },
+      } as unknown as VerticalClient;
+    };
+    const appDefault = deployment('default', 'unknown', 1);
+    const earlier = deployment('earlier', 'claimed');
+    const delegated = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      verticals: { 'demo-vert': appDefault },
+      resolveVerticalRef: async (ref) => (ref === 'demo-vert-earlier' ? earlier : undefined),
+      provisionRetryDelaysMs: [],
+    });
+    const provision = (scope: string) =>
+      delegated.request('/verticals/demo-vert/instances', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ tenantId: t1, scopeId: scope, owner: principalId.parse(ulid()), slug: 'held', name: 'Held' }),
+      });
+
+    // A first install whose answer is lost, and its retry: still `provisioning`, nothing asked.
+    const fresh = await recordedScope('demo-vert');
+    expect((await provision(fresh)).status).toBeGreaterThanOrEqual(500);
+    expect((await provision(fresh)).status).toBe(201);
+    expect(calls.splice(0)).toEqual(['default provisioned', 'default provisioned']);
+
+    // In use, on an earlier version: that script holds the record, the app's default one holds none.
+    const desk = await recordedScope('demo-vert');
+    await host.admin.activateScope(staff, t1, desk);
+    await host.admin.setScopeServingRef(staff, t1, desk, 'demo-vert-earlier');
+    expect((await provision(desk)).status).toBe(201);
+    expect(calls.splice(0)).toEqual(['earlier asked', 'earlier provisioned']);
+
+    // In use with no record where it runs: refused, and nothing provisioned.
+    const bare = await recordedScope('demo-vert');
+    await host.admin.activateScope(staff, t1, bare);
+    const res = await provision(bare);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/Do not run it again/);
+    expect(calls).toEqual(['default asked']);
   });
 
   // -- #332: builder-triggerable recovery for a scope bricked to zero tuples ---
@@ -1249,6 +1331,7 @@ describe('control-plane API', () => {
       delegated.request(path, { method: 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
 
     // A NEW install receives the tenant-wide grant — and not the one targeting sA.
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sB, vertical: 'demo-vert' });
     const res = await dreq('/verticals/demo-vert/instances', { tenantId: t1, scopeId: sB, owner, slug: 'post-grant', name: 'Post Grant' });
     expect(res.status).toBe(201);
     expect(provisioned?.connectionGrants).toEqual([{ connectionId: connId, permission: RECORD }]);
@@ -4392,6 +4475,16 @@ describe('control-plane API', () => {
       expect(notWhole.note).not.toMatch(/switch off/);
       await put('2026-12-26T00:00:00.000Z', { whole: true, problems: [], tables: [{ table: 'tenants', kind: 'append-only', expected: 1, read: 1 }] });
       expect(await read()).toMatchObject({ verdict: 'whole', lastByReference: { capturedAt: '2026-12-26T00:00:00.000Z', whole: true, bookmark: false } });
+      // The note claims only what was checked: a log table with no count was not, one with a count was.
+      const sweep = { table: '_substrat_sweep_runs', kind: 'log' as const, expected: 9, read: 8 };
+      await put('2026-12-26T01:00:00.000Z', { whole: true, problems: [], tables: [sweep] });
+      expect((await read()).note).toContain('was not checked');
+      await put('2026-12-26T02:00:00.000Z', { whole: true, problems: [], tables: [{ ...sweep, left: 2 }] });
+      const counted = await read();
+      expect(counted.note).toContain('at least 2 row(s) had left them meanwhile');
+      expect(counted.note).not.toMatch(/not checked|every row it should/);
+      await store.delete({ capturedAt: '2026-12-26T01:00:00.000Z' });
+      await store.delete({ capturedAt: '2026-12-26T02:00:00.000Z' });
       // The copy's own count of each table, and how it was read.
       expect((await read()).newestSizes).toEqual({
         capturedAt: '2026-12-26T00:00:00.000Z',
@@ -4688,12 +4781,19 @@ describe('control-plane API', () => {
 
   // -- instances (K-31) -------------------------------------------------------
 
+  /** The row every caller of the route writes first: recorded, `provisioning`, of the app it names. */
+  const recordedScope = async (vertical: string) => {
+    const scope = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: scope, vertical });
+    return scope;
+  };
+
   it('501s for a vertical with no deployment bound, rather than pretending', async () => {
     // A control plane that silently does nothing is worse than one that says it
     // cannot: the caller would believe an instance exists.
     const res = await json('/verticals/ghost/instances', 'POST', {
       tenantId: t1,
-      scopeId: scopeId.parse(ulid()),
+      scopeId: await recordedScope('ghost'),
       owner: ulid(),
       slug: 'acme',
       name: 'Acme AB',
@@ -4724,7 +4824,7 @@ describe('control-plane API', () => {
       headers: auth,
       body: JSON.stringify({
         tenantId: t1,
-        scopeId: s1,
+        scopeId: await recordedScope('fsm'),
         owner: '01JZ00000000000000000000OW',
         slug: 'acme',
         name: 'Acme AB',
@@ -4753,7 +4853,7 @@ describe('control-plane API', () => {
       method: 'POST',
       headers: auth,
       body: JSON.stringify({
-        tenantId: t1, scopeId: s1, owner: '01JZ00000000000000000000OW', slug: 'acme', name: 'Acme AB',
+        tenantId: t1, scopeId: await recordedScope('fsm'), owner: '01JZ00000000000000000000OW', slug: 'acme', name: 'Acme AB',
         ownerEmail: 'installer@acme.com',
       }),
     });
@@ -4790,7 +4890,7 @@ describe('control-plane API', () => {
       headers: auth,
       body: JSON.stringify({
         tenantId: t1,
-        scopeId: s1,
+        scopeId: await recordedScope('pushed'),
         owner: '01JZ00000000000000000000OW',
         slug: 'acme',
         name: 'Acme AB',
@@ -4813,7 +4913,7 @@ describe('control-plane API', () => {
       headers: auth,
       body: JSON.stringify({
         tenantId: t1,
-        scopeId: s1,
+        scopeId: await recordedScope('ghost'),
         owner: '01JZ00000000000000000000OW',
         slug: 'x',
         name: 'X',
@@ -4844,7 +4944,7 @@ describe('control-plane API', () => {
       headers: auth,
       body: JSON.stringify({
         tenantId: t1,
-        scopeId: scopeId.parse(ulid()),
+        scopeId: await recordedScope('fsm'),
         owner: '01JZ00000000000000000000OW',
         slug: 'acme',
         name: 'Acme AB',
@@ -4881,10 +4981,10 @@ describe('control-plane API', () => {
     return { vertical, calls: () => calls };
   };
 
-  const installBody = () =>
+  const installBody = async () =>
     JSON.stringify({
       tenantId: t1,
-      scopeId: scopeId.parse(ulid()),
+      scopeId: await recordedScope('fsm'),
       owner: '01JZ00000000000000000000OW',
       slug: 'acme',
       name: 'Acme AB',
@@ -4904,7 +5004,7 @@ describe('control-plane API', () => {
     const res = await api.request('/verticals/fsm/instances', {
       method: 'POST',
       headers: auth,
-      body: installBody(),
+      body: await installBody(),
     });
     expect(res.status).toBe(201);
     expect(calls()).toBe(2);
@@ -4921,7 +5021,7 @@ describe('control-plane API', () => {
     const res = await api.request('/verticals/fsm/instances', {
       method: 'POST',
       headers: auth,
-      body: installBody(),
+      body: await installBody(),
     });
     expect(res.status).toBe(403);
     expect(calls()).toBe(1);
@@ -4938,7 +5038,7 @@ describe('control-plane API', () => {
     const res = await api.request('/verticals/fsm/instances', {
       method: 'POST',
       headers: auth,
-      body: installBody(),
+      body: await installBody(),
     });
     expect(res.status).toBe(503);
     expect(calls()).toBe(2);
@@ -8320,7 +8420,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
 
   // Set up a legacy scope: push v1, provision the scope BEFORE any prod promote (so it is
   // born servingRef-null), bind it to v1, and seed its data into v1's per-version script.
-  const legacyScope = async (pin: string) => {
+  const legacyScope = async (pin: string, { activate = true } = {}) => {
     const t = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: pin, name: pin });
     const v1res = await push(pin, manifest({ version: '0.1.0' }));
@@ -8328,7 +8428,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
     const slug: string = v1.verticalSlug;
     const sc = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: sc, vertical: slug });
-    await host.admin.activateScope(staff, t, sc);
+    if (activate) await host.admin.activateScope(staff, t, sc);
     await host.admin.bindScopeVersion(staff, t, sc, v1.id);
     ensure(deploymentRefFor(slug, v1.id)).set(sc, [customers]); // its data lives on v1's script
     return { t, slug, sc, v1: v1.id as string };
@@ -8909,8 +9009,9 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
     // The prod shape this exists for: a scope whose source script predates
     // `/internal/export` (#236) and so cannot be dumped at all. The scope stays
     // LEGACY (servingRef null) — the carried path would have to reach its
-    // per-version script; abandonData never touches it.
-    const { t, slug, sc, v1 } = await legacyScope('abandon-src');
+    // per-version script; abandonData never touches it. It is taken for a scope
+    // still `provisioning` alone.
+    const { t, slug, sc, v1 } = await legacyScope('abandon-src', { activate: false });
     // The target's migration history diverges (g2 ≠ g1): with no data carried the
     // frontier gate has nothing to protect, so no acknowledgement is demanded.
     const target = await targetLineage('abandon-dst', {
@@ -8933,6 +9034,23 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
     // re-provisioned), and the source script's copy is intact — it is the backout.
     expect(scripts.get(stableDeploymentRefFor(target.slug))?.has(sc)).toBeFalsy();
     expect(scripts.get(deploymentRefFor(slug, v1))?.get(sc)).toEqual([customers]);
+  });
+
+  it('refuses abandonData for a scope in use, leaving the row and the old script as they were', async () => {
+    const { t, slug, sc, v1 } = await legacyScope('abandon-used-src');
+    const target = await targetLineage('abandon-used-dst', {
+      version: '0.1.0',
+      digests: { manifest: 'm1', permission: 'p1', migration: 'g2' },
+    });
+    const before = await host.admin.getScopeRecord(staff, t, sc);
+
+    const res = await rebind(t, sc, { vertical: target.slug, abandonData: true });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { detail: string }).detail).toMatch(/is in use.*export and restore.*Nothing was moved/);
+    expect(await host.admin.getScopeRecord(staff, t, sc)).toEqual(before);
+    expect(scripts.get(deploymentRefFor(slug, v1))?.get(sc)).toEqual([customers]);
+    expect(scripts.get(stableDeploymentRefFor(target.slug))?.has(sc)).toBeFalsy();
+    expect(await host.admin.listScopeScriptCopies!(staff, { tenantId: t, scopeId: sc })).toEqual([]);
   });
 
   it('refuses a rebind to a lineage with no serving script, and an unknown scope (#389)', async () => {

@@ -1,4 +1,4 @@
-import type { AcceptSchemaLoss } from './load-schema-guard.js';
+import type { RestoreScopeOptions } from './load-schema-guard.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -63,6 +63,7 @@ import type {
   AccessLogEntry,
   DelegatedReadRecord,
   OwnerTransferAudit,
+  IssuerRewindAudit,
   MemberChangeAudit,
   FleetRegionPauseAudit,
   PeerBindingAudit,
@@ -1975,6 +1976,14 @@ export interface ScheduleRunReport {
   byAlarm?: number;
   /** K-69: the alarm's schedules this visit found already overdue, with the alarm unset or later (`ExecutorDrainReport.overdue`). */
   overdue?: number;
+  /**
+   * K-69: schedules this call found due and left because another caller's run of them held the scope's
+   * claim, or had run them by the time this call took it. Each is also in `skipped`. A caller that waits on its own clock asks again soon rather than a
+   * cadence on, since the holder may end without recording a run. Reported only by a host whose scopes
+   * run their schedules from their own alarm (the Durable Object host); absent when none, from a host
+   * that predates it, and from the SQLite host, which skips such a run the same way without counting it.
+   */
+  claimHeld?: number;
 }
 
 /**
@@ -3673,6 +3682,34 @@ export interface HostAdmin {
    * and records null, since the failed one may still land at the instance.
    */
   abandonScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, hold: string): Promise<void>;
+
+  /**
+   * Mark a delivery to the scope's instance (its settings, or a change to its people) as under way, until
+   * `releaseScopeSettings`; it ends on its own soon after the longest call made under one. Any number at
+   * once: a mark holds back no other delivery. Null while the scope is being moved to another script, so
+   * nothing is written into the one it leaves. `not_found` for a scope the tenant does not hold, or one
+   * reaped: a caller delivers only once the scope's row exists.
+   *
+   * Answers the version and the script the scope was bound to as the mark was given, in the same
+   * directory call: a caller that found the instance earlier finds it again when they differ.
+   *
+   * Optional, with `releaseScopeSettings`: a host without them moves no scope between scripts.
+   */
+  markScopeSettings?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+  ): Promise<{ readonly mark: string; readonly versionId: string | null; readonly servingRef: string | null } | null>;
+
+  /**
+   * The instance answered the delivery under `mark`, with a success or a refusal. Never call it for a delivery that
+   * ended without an answer (a timeout, an abort, a lost connection): it may still be carried out in the
+   * script the scope runs on now, so its mark is left to end on its own.
+   *
+   * One carried out later than that is past what a mark can hold back. It is found only when a move compares the
+   * copy it leaves behind with what it read from it, right before removing it: the marks do not make that superfluous.
+   */
+  releaseScopeSettings?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, mark: string): Promise<void>;
 
   /**
    * K-67: the sign-in the directory records for a scope (`recordScopeSignIn`), null for none: the
@@ -6483,6 +6520,12 @@ export interface HostAdmin {
   recordMemberChange(actor: PlatformActorId, entry: MemberChangeAudit): Promise<void>;
 
   /**
+   * Record one phase of taking a hosted issuer back to an earlier point (`rewindIssuer`), or of ending
+   * what that brought back (`endIssuerRewind`): `recordMemberChange`'s shape, for its reason.
+   */
+  recordIssuerRewind(actor: PlatformActorId, entry: IssuerRewindAudit): Promise<void>;
+
+  /**
    * D-77: a deployment region paused or resumed by staff, as `pauseRegion` / `resumeRegion`. A platform row. The control
    * plane writes it BEFORE the region's status moves and must not move it if this throws.
    */
@@ -7722,14 +7765,18 @@ export interface ScopeHost {
    * refused before anything is dropped, naming them (`loadSchemaLoss`).
    * `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a default: the load goes
    * ahead and the admin row records the reason. Every load's admin row names what the scope held
-   * that the dump does not.
+   * that the dump does not; for a scope another deployment serves, that is read from
+   * `opts.servingObjects`, since this host's own copy is not what is being replaced.
+   *
+   * `opts.acceptEmptyCells` changes nothing in the load: the caller has already made those cells NULL, on a
+   * person's word, and the admin row records the reason and the columns. A dump still holding one is refused.
    */
   restoreScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void>;
 
   /**

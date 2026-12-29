@@ -13,7 +13,7 @@
  * numeric `status` — so the drain never has to import a provider's error class to classify it,
  * and a connector gets the behaviour by raising the status it already knows.
  */
-import { isSubstratError } from '@substrat-run/contracts';
+import { isSubstratError, SCOPE_MOVED_HEADER } from '@substrat-run/contracts';
 
 /**
  * 4xx statuses that are nevertheless worth retrying: the provider is refusing this attempt,
@@ -45,7 +45,20 @@ export function providerErrorStatus(error: unknown): number | undefined {
  */
 export function isTerminalDispatchFailure(error: unknown): boolean {
   const status = providerErrorStatus(error);
-  return status !== undefined && status >= 400 && status < 500 && !RETRYABLE_CLIENT_STATUSES.has(status);
+  return status !== undefined && status >= 400 && status < 500 && !RETRYABLE_CLIENT_STATUSES.has(status) && !isScopeMovedAnswer(error);
+}
+
+/**
+ * The answer of a copy of a scope that is no longer the one served: a 409 whose response carries
+ * `SCOPE_MOVED_HEADER`, which only the store's own refusal at its entry may (the platform entry takes
+ * one the app set off). Nothing of the call ran and the scope is served elsewhere, so a later pass,
+ * which reads the route again, reaches it: never a final refusal. Read off the headers an error kept
+ * from the response (`ControlPlaneError.headers`), structurally, as the status is.
+ */
+export function isScopeMovedAnswer(error: unknown): boolean {
+  if (providerErrorStatus(error) !== 409) return false;
+  const headers = (error as { headers?: unknown }).headers;
+  return headers instanceof Headers && headers.get(SCOPE_MOVED_HEADER) !== null;
 }
 
 /**

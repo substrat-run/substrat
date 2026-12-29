@@ -472,6 +472,9 @@ describe('what a copy by reference holds of the tables it refers to (#3389)', ()
   const NOW = new Date('2026-12-27T00:00:00.000Z');
   const reference = (rows: number, kind: 'append-only' | 'log' = 'append-only') => (seq: number): Partial<DirectoryDumpPage> =>
     seq === 0 ? { referenceTables: [{ table: 'tenants', kind, rows }] } : {};
+  /** `tenants` as a log table of `rows` at the start, `remaining` of them still there when page 1 read it to its end. */
+  const log = (rows: number, remaining: number) => (seq: number): Partial<DirectoryDumpPage> =>
+    seq === 1 ? { referenceRemaining: [{ table: 'tenants', rows: remaining }] } : reference(rows, 'log')(seq);
 
   it('a whole copy carries its verdict, listed beside it, and a copy that read nothing by reference carries none', async () => {
     const { store } = fakeStore();
@@ -485,28 +488,69 @@ describe('what a copy by reference holds of the tables it refers to (#3389)', ()
     expect(off.taken?.reference).toBeUndefined();
   });
 
-  it('a missing referred part is not stored as a whole copy, and a log table that lost rows to a drain is', async () => {
+  it('a missing referred part is not stored as a whole copy', async () => {
     const lost = fakeStore();
     await expect(
       backupDirectoryIfDue({ admin: pagedAdmin(() => NOW, reference(4)), store: lost.store, actor: ACTOR, byReference: 'on', now: () => NOW }),
     ).rejects.toThrow(/tenants lost 1 row\(s\)/);
     expect(await lost.held()).toEqual([]);
+  });
 
-    const drained = fakeStore();
-    const result = await backupDirectoryIfDue({ admin: pagedAdmin(() => NOW, reference(5, 'log')), store: drained.store, actor: ACTOR, byReference: 'on', now: () => NOW });
-    expect(result.taken?.reference).toMatchObject({ whole: true, tables: [{ expected: 5, read: 3 }] });
+  // The pages carry three rows of `tenants`.
+  it.each([
+    ['rows left before they were read', 5, 3, 2],
+    ['rows left after they were read too', 5, 1, 4],
+    ['a prune took nearly all of a large table', 1_000_000, 2, 999_998],
+  ])('stores a copy whose log table was pruned while it was read, with how many left: %s', async (_name, rows, remaining, left) => {
+    const { store } = fakeStore();
+    const result = await backupDirectoryIfDue({ admin: pagedAdmin(() => NOW, log(rows, remaining)), store, actor: ACTOR, byReference: 'on', now: () => NOW });
+    const verdict = { whole: true, problems: [], tables: [{ table: 'tenants', kind: 'log', expected: rows, read: 3, left }] };
+    expect(result.taken?.reference).toEqual(verdict);
+    expect((await store.list())[0]!.reference).toEqual(verdict);
+  });
+
+  it('refuses a copy that skipped a page of a log table, keeps the copy before it, and takes a new one within hours', async () => {
+    const { store, held } = fakeStore();
+    const run = (admin: HostAdmin, at: Date) => backupDirectoryIfDue({ admin, store, actor: ACTOR, byReference: 'on', now: () => at });
+    const hours = (n: number) => new Date(NOW.getTime() + n * 3_600_000);
+    await run(pagedAdmin(() => NOW, log(3, 3)), NOW);
+    const before = await held();
+
+    // A row left meanwhile (4 at the start, 3 at the end), so fewer rows than at the start is not itself the fault.
+    const skipping = pagedAdmin(() => hours(24), log(4, 3));
+    const page = skipping.exportDirectoryPage!.bind(skipping);
+    skipping.exportDirectoryPage = async (actor, cursor, opts) => {
+      const p = await page(actor, cursor, opts);
+      return cursor === '1' ? { ...p, tables: p.tables.map((t) => ({ ...t, rows: [] })) } : p;
+    };
+    await expect(run(skipping, hours(24))).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('tenants lacks 1 row(s)') });
+    expect(await held()).toEqual(before);
+
+    expect(await run(pagedAdmin(() => hours(25), log(3, 3)), hours(25))).toMatchObject({ taken: null, waitingOutAttempt: hours(24).toISOString() });
+    expect((await run(pagedAdmin(() => hours(30), log(3, 3)), hours(30))).taken?.reference?.whole).toBe(true);
+    expect(await held()).toHaveLength(2);
+  });
+
+  it('refuses a copy whose log table nobody counted at its end', async () => {
+    const { store, held } = fakeStore();
+    await expect(
+      backupDirectoryIfDue({ admin: pagedAdmin(() => NOW, reference(3, 'log')), store, actor: ACTOR, byReference: 'on', now: () => NOW }),
+    ).rejects.toThrow(/tenants was not counted/);
+    expect(await held()).toEqual([]);
   });
 
   it('keeps counting across a pause, so a copy resumed in a later pass is judged on all its pages', async () => {
     const { store } = fakeStore();
     let clock = NOW;
-    const admin = pagedAdmin(() => clock, reference(3));
-    const paused = await backupDirectoryIfDue({ admin, store, actor: ACTOR, byReference: 'on', budgetMs: 0, now: () => clock });
-    expect(paused.paused).toBeDefined();
-    clock = new Date(NOW.getTime() + 60_000);
+    const admin = pagedAdmin(() => clock, log(5, 3));
+    // Paused after each of the first two pages: the second read the table to its end and counted it.
+    for (let pass = 0; pass < 2; pass++) {
+      expect((await backupDirectoryIfDue({ admin, store, actor: ACTOR, byReference: 'on', budgetMs: 0, now: () => clock })).paused).toBeDefined();
+      clock = new Date(clock.getTime() + 60_000);
+    }
     const done = await backupDirectoryIfDue({ admin, store, actor: ACTOR, byReference: 'on', budgetMs: 1e9, now: () => clock });
     expect(done.resumed).toBe(true);
-    expect(done.taken?.reference).toEqual({ tables: [{ table: 'tenants', kind: 'append-only', expected: 3, read: 3 }], whole: true, problems: [] });
+    expect(done.taken?.reference).toEqual({ tables: [{ table: 'tenants', kind: 'log', expected: 5, read: 3, left: 2 }], whole: true, problems: [] });
   });
 });
 

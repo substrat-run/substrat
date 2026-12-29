@@ -15,7 +15,7 @@
  * `--review` token printed binds an acknowledgement to exactly what is shown (#2333).
  */
 import { diffRegistries, hasRegistryChange, isPrereleaseVersion, promotionNeeds, reviewLine, type MigrationDiff, type PermissionRegistry, type PromotionNeeds, type StoreClassDiff } from '@substrat-run/contracts';
-import type { EntitlementRename, ExportBreaks, PromoteReviewBinding, VersionRow } from '@substrat-run/control-plane-client';
+import type { EntitlementRename, ExportBreaks, PromoteReviewBinding, RoleRefusals, VersionRow } from '@substrat-run/control-plane-client';
 import { exportBreakLines, formatMigrationDiff, formatRegistryDiff, formatStoreClasses, idOf, reviewToken, type PromotionWaiting } from './promote.js';
 import { planeFor, viaPlane, walkAll } from './plane.js';
 import { readRefused } from './problem.js';
@@ -42,6 +42,10 @@ export interface PromoteReview {
   entitlementRename?: EntitlementRename;
   /** Why those workspaces could not be read; the promote refuses then too. */
   entitlementRenameUnavailable?: string;
+  /** #3721: the scopes whose seats refuse this version's roles. The promote is refused, whatever is acknowledged. */
+  roleRefusals?: RoleRefusals;
+  /** Why the roles could not be judged, for some of the scopes or all. */
+  roleRefusalsUnavailable?: string;
   /** The `--review` token the acknowledgements answer, or null when the plane hands none out. */
   review: string | null;
   /** The flags a promote of `incoming` needs, in the order the CLI takes them. Empty: it promotes as is. */
@@ -145,7 +149,7 @@ export async function readPromoteReview(opts: {
     registry(servingId),
     same ? undefined : registry(incoming.id),
     same && !opts.copyWaiver ? undefined : migrations(),
-    same ? undefined : get(() => client.promotionImpact(opts.slug, opts.channel, incoming.id)),
+    same ? undefined : get(() => client.promotionImpact(opts.slug, opts.channel, incoming.id, { roles: true })),
   ]);
   const review: PromoteReviewBinding | undefined = read?.review;
   const partial = {
@@ -160,6 +164,8 @@ export async function readPromoteReview(opts: {
       : null,
     ...(impact?.entitlementRename ? { entitlementRename: impact.entitlementRename } : {}),
     ...(impact?.entitlementRenameUnavailable ? { entitlementRenameUnavailable: impact.entitlementRenameUnavailable } : {}),
+    ...(impact?.roleRefusals ? { roleRefusals: impact.roleRefusals } : {}),
+    ...(impact?.roleRefusalsUnavailable ? { roleRefusalsUnavailable: impact.roleRefusalsUnavailable } : {}),
     review: review ? reviewToken(review) : null,
   };
   const needs = needsOf(partial, read?.needs ?? judgedFromRows(versions.find((v) => v.id === servingId), incoming));
@@ -228,8 +234,21 @@ export function formatPromoteReview(r: PromoteReview): string[] {
     );
   }
   if (r.entitlementRenameUnavailable) lines.push('', `workspaces this promotion strands: not known. ${reviewLine(r.entitlementRenameUnavailable)}`);
+  if (r.roleRefusals) {
+    const { affected, otherTenants } = r.roleRefusals;
+    lines.push(
+      '',
+      "scopes that refuse this version's roles:",
+      ...affected.map((s) => `  ${idOf(s.scopeId)}: ${reviewLine(s.refusal)}`),
+      ...(otherTenants ? [`  …and scopes in ${otherTenants} other workspace(s)`] : []),
+      '  a role seat that is in the way is taken back by the platform\'s staff',
+    );
+  }
+  if (r.roleRefusalsUnavailable) lines.push('', `this version's roles are not judged everywhere: ${reviewLine(r.roleRefusalsUnavailable)}`);
   lines.push('');
-  if (r.needs.length === 0) {
+  if (r.roleRefusals) {
+    lines.push('a promote is refused until the scopes above are settled, whatever is acknowledged; then:', `  ${r.command}`);
+  } else if (r.needs.length === 0) {
     lines.push('nothing here needs acknowledging; promote with:', `  ${r.command}`);
   } else {
     lines.push(

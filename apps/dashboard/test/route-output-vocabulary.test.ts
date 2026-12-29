@@ -16,12 +16,21 @@ import { dashboardRoutes } from '../src/routes.js';
 const OWN_APP_ROW = 'an app row of the dashboard scope’s own table';
 const ACK = 'a literal the handler writes itself';
 const EXPLANATION_SOURCE = 'the source kinds `explain.ts` writes into the provenance it computes, filed in the team’s own scope (#1749)';
+const PERSON_WAIT = 'read off the connection’s error line by `connectionPersonWaitOf`, which answers null for a wait it does not know';
 
 const NOT_THE_PLANES: Record<string, string> = {
   'dashboard/list-apps entries[].status': OWN_APP_ROW,
   'dashboard/install-app status': OWN_APP_ROW,
   'dashboard/retry-app status': OWN_APP_ROW,
   'dashboard/resume-app status': OWN_APP_ROW,
+  'dashboard/get-app-integrations providers[].connection.waitsFor.code': PERSON_WAIT,
+  'dashboard/get-app-integrations providers[].connections[].waitsFor.code': PERSON_WAIT,
+  'dashboard/list-team-integrations providers[].connections[].waitsFor.code': PERSON_WAIT,
+  'dashboard/verify-app-integration connection.waitsFor.code': PERSON_WAIT,
+  'dashboard/verify-app-connection connection.waitsFor.code': PERSON_WAIT,
+  'dashboard/get-app-integration-activity connection.waitsFor.code': PERSON_WAIT,
+  'dashboard/get-app-connection-activity connection.waitsFor.code': PERSON_WAIT,
+  'dashboard/list-app-environment-connections connections[].waitsFor.code': PERSON_WAIT,
   'dashboard/get-app-integrations providers[].connectFlow': 'the worker advertises only the redirect flow it can serve on this deployment',
   'dashboard/list-team-integrations providers[].connectFlow': 'the worker advertises only the redirect flow it can serve on this deployment',
   'dashboard/get-app-integrations providers[].fields[].input': 'a field kind the dashboard’s own door declares (`integrations.ts`, #3281)',

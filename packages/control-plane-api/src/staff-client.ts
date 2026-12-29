@@ -804,9 +804,9 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * Create one instance of a vertical (K-31). The control plane calls the
    * vertical, because only it can create a usable scope DO.
    *
-   * Call this BEFORE `provisionScope`: the directory row should only exist once
-   * the vertical is ready, so a failure leaves an invisible orphan rather than a
-   * directory row promising a scope that is not there.
+   * Call this AFTER `provisionScope`: the plane reads the scope's row first and
+   * refuses one that is not recorded for this app. The row stays `provisioning`
+   * until `activateScope`, so a failure here leaves nothing serving.
    */
   provisionInstance = (
     verticalSlug: string,

@@ -132,7 +132,9 @@ export async function provisionBo(i: World, admin: string): Promise<{ id: string
   });
   expect(created.status, await created.clone().text()).toBe(201);
   const { id } = (await created.json()) as { id: string };
-  expect((await i.post('/admin/set-user-password', { userId: id, newPassword: BO.password }, admin)).status).toBe(200);
+  const set = await i.post('/admin/set-user-password', { userId: id, newPassword: BO.password }, admin);
+  // Read, as every answer above: one left open keeps the object from being evicted.
+  expect(set.status, await set.text()).toBe(200);
   const scim: ScimSet = (active, query = '') => at(`/scim/v2/Users/${id}${query}`, bearer, 'PATCH', {
     schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'], Operations: [{ op: 'replace', value: { active } }],
   });

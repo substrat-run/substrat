@@ -224,6 +224,11 @@ export async function backupDirectoryIfDue(
         const held = reference?.find((r) => r.table === t.name);
         if (held) held.read += t.rows.length;
       }
+      for (const r of page.referenceRemaining ?? []) {
+        const held = reference?.find((t) => t.table === r.table);
+        // Never below zero: a table emptied while it was read may hand its rowids out again under the horizon.
+        if (held) held.left = Math.max(0, held.expected - r.rows);
+      }
       if (page.next === null) {
         referenceCheck = page.referenceCheck;
         break;
@@ -290,12 +295,16 @@ export async function backupDirectoryIfDue(
 /**
  * What a by-reference copy holds of its tables (#3389). An append-only table holds exactly the rows it had at the
  * copy's instant (the host refuses the copy otherwise, so a difference here means the host's check did not run). A
- * log table may hold fewer, because rows leave it by drain and retention, and never more.
+ * log table's rows leave it by drain, retention and prune, so its copy may hold fewer than it started with, but never
+ * fewer than the table still held when it had been read to its end (`left`), and never more than it started with.
+ * One nobody counted at its end cannot be judged, and is a problem too.
  */
 export function referenceSummaryOf(reference: readonly DirectoryCopyReferenceTable[]): DirectoryCopyReferenceSummary {
   const problems: string[] = [];
   for (const t of reference) {
     if (t.kind === 'append-only' && t.read !== t.expected) problems.push(`${t.table} lost ${t.expected - t.read} row(s): the copy holds ${t.read} of the ${t.expected} it held at the copy's instant`);
+    if (t.kind === 'log' && t.left === undefined) problems.push(`${t.table} was not counted when it had been read to its end`);
+    if (t.kind === 'log' && t.left !== undefined && t.read < t.expected - t.left) problems.push(`${t.table} lacks ${t.expected - t.left - t.read} row(s): the copy holds ${t.read}, and the table still held ${t.expected - t.left} of its ${t.expected} when it had been read`);
     if (t.kind === 'log' && t.read > t.expected) problems.push(`${t.table}: the copy holds ${t.read} rows, more than the ${t.expected} it held at the copy's instant`);
   }
   return { tables: reference.map((t) => ({ ...t })), whole: problems.length === 0, problems };

@@ -9,5 +9,5 @@
     // `cloudflare:test` module, and no node — the suite runs inside workerd.
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src", "supervisor-relay", "request-body"]
+  "include": ["src", "supervisor-relay", "request-body", "scope-moved"]
 }

@@ -701,7 +701,7 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     expect(safetyCopyLines({ safetyCopies: [{ ...backup, leftOut: ['notes_upper'] }, { ...backup, leftOut: [] }, { ...backup, leftOut: 'not known' }] }).map((l) => l.split('2027-01-10')[1])).toEqual([
       '. A restore of it does not put back: notes_upper',
       '',
-      ". It names none of the app's own indexes and triggers, so a restore puts none back",
+      '. It does not say which indexes, triggers and views the app has, so a restore puts none back',
     ]);
     expect(safetyCopyLines({})).toEqual([]);
   });
@@ -734,7 +734,7 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
         'which holds none of its data. The migration runs on it without a copy',
       '  did NOT move install s3 onto the new version: the copy its script serves was moved into the scope\'s facet and holds only that mark; ' +
         'its data is not lost, it is held where it went. The release is live, and the installs that could move did. ' +
-        'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is',
+        'It keeps running on the version it had. Platform staff see it on an ops row (promote.serve, adopt-skipped)',
     ]);
   });
 });

@@ -5,6 +5,7 @@ import { instant, permissionKey, scopeId, tenantId } from './ids.js';
 import { connectionActivitySource, connectionId, connectionProvider } from './connections.js';
 import { connectionLandingOperation, connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
+import { connectorPersonWait } from './connection-person-wait.js';
 import { credentialBinding } from './credential-binding.js';
 import { recordedConnector } from './dev-recording.js';
 import { CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS } from './connector-call-limits.js';
@@ -1058,6 +1059,18 @@ export const connectorCallFailure = z
      * Read by that caller alone; every other caller of a failure ignores it, as it did before the field.
      */
     land: connectorCallLandings.optional(),
+    /**
+     * A failed `sweep` that had begun nothing in its scope: no landing, no operation, no upload. An app's
+     * connector lands in its own deployment, where the platform does not see it, so only the app's host can
+     * say so. Counted by what was begun, never by what succeeded: a landing whose answer was lost was begun.
+     * Absent says nothing either way.
+     */
+    nothingLanded: z.literal(true).optional(),
+    /**
+     * A failed `sweep` or `sweep-connection` that can only go on once a person has done something at the
+     * provider. The platform then stops the scheduled calls until that is done, and says so on the connection.
+     */
+    waitsForPerson: connectorPersonWait.optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {

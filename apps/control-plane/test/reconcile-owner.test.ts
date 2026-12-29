@@ -371,7 +371,7 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     const answered = (status: number, body: object) =>
       new ControlPlaneError(status, String((body as { detail?: string }).detail ?? 'x'), undefined, { body: JSON.stringify(body) });
     const said = "; the log has the words";
-    expect(reconcileFailureReason(answered(409, { detail: 'no owner of record for scope 01J — cannot reconcile; re-run the full install' }))).toMatch(/holds no owner of record.*re-run the full install$/);
+    expect(reconcileFailureReason(answered(409, { detail: 'no owner of record for scope 01J — cannot reconcile; re-run the full install' }))).toMatch(/holds no owner of record.*do not run it again/);
     expect(reconcileFailureReason(answered(500, { detail: 'Ada Lovelace' }))).toBe(`the app's deployment answered 500${said}`);
     expect(reconcileFailureReason(answered(409, { code: 'conflict', reason: 'ada_lovelace' }))).toBe(`the app's deployment answered 409 (conflict)${said}`);
     expect(reconcileFailureReason(answered(403, { code: 'ada_lovelace', reason: ROLE_NOT_ON_SCOPE_TYPE }))).toBe(`the app's deployment answered 403 (${ROLE_NOT_ON_SCOPE_TYPE})${said}`);
