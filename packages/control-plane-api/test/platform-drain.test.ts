@@ -40,6 +40,7 @@ import {
   setEntitlementsHandler,
   CarriedStateBusy,
   connectorDispatchHandler,
+  EMPTIED_DELIVERY_UNREAD,
   modelUsageHandler,
   modelBackstopAt,
   modelBackstopRequestId,
@@ -1096,6 +1097,27 @@ describe('connectorDispatchHandler — executes a routed connector delivery (#57
 
     expect(report).toEqual({ drained: 1, done: 0, failed: 0, pending: 1 });
     expect(settled).toEqual([]);
+  });
+
+  // #37: an erasure emptied the routed event's payload. A connector that parses it fails identically on
+  // every attempt, so the first settles it failed, with a fixed text that quotes nothing the parse said.
+  it('settles an emptied delivery its connector cannot read failed at the first attempt, with the fixed text', async () => {
+    const emptied = routedEvent({ piiClass: 'pseudonymous', subjectId: ulid(), payload: null });
+    const parseError = () => Object.assign(new Error('[{"path":["instanceId"],"message":"Required"}]'), { name: 'ZodError', issues: [{ path: ['instanceId'] }] });
+    const failures: Array<{ message: string }> = [];
+    for (const [event, settles] of [[emptied, 'failed'], [routedEvent({ payload: { other: 1 } }), 'pending']] as const) {
+      const { client, settled } = fakeTransport([intent('connector:scrive', { payload: { executorId: 'scrive', event } })]);
+      const { host } = recordingHost();
+      host.dispatchConnector = async () => {
+        throw parseError();
+      };
+      await drainScopePlatformRequests(client, ctx, { 'connector:scrive': connectorDispatchHandler({ host, connector }) }, { recordFailure: (e) => failures.push(e) });
+      expect(settled[0]).toMatchObject({ status: settles });
+      if (settles === 'failed') {
+        expect(settled[0]).toMatchObject({ lastError: EMPTIED_DELIVERY_UNREAD, failure: { origin: 'platform', code: 'validation_failed' } });
+        expect(JSON.stringify(failures)).not.toContain('instanceId');
+      }
+    }
   });
 
   // #618. The production case: three signature requests failed on a permanent 409 since

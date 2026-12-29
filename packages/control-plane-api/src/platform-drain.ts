@@ -46,6 +46,7 @@ import {
   provisionTenantPayload,
   setEntitlementsPayload,
   connectorDispatchPayload,
+  type ConnectorDispatchPayload,
   CONNECTOR_DISPATCH_KIND_PREFIX,
   MAX_PENDING_PLATFORM_REQUESTS,
   modelUsageLine,
@@ -2646,6 +2647,22 @@ export const ENVIRONMENT_FIRST_PARTY_DISPATCH_REFUSAL =
  * drained scope's is terminal: intents ride the scope's own spine table, so the drained
  * scope is the proven origin and a mismatched payload can only be a forgery or a bug.
  */
+/**
+ * The failure an emptied delivery settles with when its connector cannot read it (#37). A subject
+ * erasure empties a routed event's payload to `null` and leaves the delivery pending; a connector that
+ * reads only the envelope goes on. One that parses the payload throws, and that parse fails identically
+ * on every later attempt, so it is final at the first. The text is fixed, and names nothing the throw
+ * said: the settle keeps no text on an emptied delivery anyway (the kernel's `SETTLE_LAST_ERROR_SQL`).
+ */
+export const EMPTIED_DELIVERY_UNREAD = 'the connector could not go on without the event payload — not retried';
+
+/** An emptied delivery whose connector threw a parse error: a Zod error, read by shape. */
+function emptiedDeliveryUnread(event: ConnectorDispatchPayload['event'], e: unknown): boolean {
+  const emptied = event.payload === null && event.subjectId !== undefined && event.piiClass !== 'none';
+  if (!emptied || typeof e !== 'object' || e === null) return false;
+  return (e as { name?: unknown }).name === 'ZodError' && Array.isArray((e as { issues?: unknown }).issues);
+}
+
 export function connectorDispatchHandler(deps: ConnectorDispatchDeps): PlatformRequestHandler {
   return async (ctx, request) => {
     const payload = connectorDispatchPayload.parse(request.payload);
@@ -2683,6 +2700,9 @@ export function connectorDispatchHandler(deps: ConnectorDispatchDeps): PlatformR
       // signing instance, say). Nothing was read, sent or written, so it is no attempt: deferred, it runs on
       // a later pass once the lease clears, and never spends the attempt that would settle it failed.
       if (e instanceof CarriedStateBusy) return { status: 'deferred' };
+      if (emptiedDeliveryUnread(payload.event, e)) {
+        return { status: 'failed', error: EMPTIED_DELIVERY_UNREAD, failure: { origin: 'platform', code: 'validation_failed', permission: null } };
+      }
       // An environment's refusal (a connection not its own) is final: no later pass makes the tenant's
       // its own. Production's keeps the path below unchanged.
       if (own && isConnectorRefusal(e)) {

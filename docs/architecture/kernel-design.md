@@ -1726,8 +1726,9 @@ drain's parse needs the key. Because the row stays pending, the compare-and-set 
 stale pass, so a settle of such a row journals a fixed note in place of its text and keeps the
 row's `result` (`SETTLE_LAST_ERROR_SQL`, `SETTLE_RESULT_SQL`): the pass that read the payload before
 the erasure settles it once, and no reply is written back. A connector that cannot go on without
-the payload throws a parse error, which has no status, so the drain retries it to its attempt
-ceiling and then settles it `failed`, with its attribution. The drain's failure rows about such a
+the payload throws a parse error, which the hosted drain settles `failed` at the first attempt, as
+`validation_failed`: every later attempt would parse the same envelope. An outside connector's answer
+does not say it was a parse, so there such a delivery is retried to the attempt ceiling. The drain's failure rows about such a
 delivery are reached at erasure time as a tombstoned intent's are (`redactedIntentIds`). Not
 reached: the failure row the drain files in the directory, with the raw error on staff's row,
 before it settles a pass that read the payload before the erasure and failed after it.
