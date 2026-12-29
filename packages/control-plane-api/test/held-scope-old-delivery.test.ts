@@ -52,7 +52,7 @@ describe('an install brought back from a version that needs the drain (K-74)', (
       listScopeTables: async () => [{ name: 'books', rowCount: 1, system: false }],
       readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
-      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: revisionOf(ref, sid) }),
       databaseSize: async () => 1024,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { expect?: { revision: string | null } }) => {
         await landing?.(sid);
@@ -67,11 +67,11 @@ describe('an install brought back from a version that needs the drain (K-74)', (
     }) as unknown as VerticalClient;
   const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
 
-  const push = async (name: string, version: string, kind: keyof typeof BODIES): Promise<{ slug: string; id: string }> => {
+  const push = async (name: string, version: string, kind: keyof typeof BODIES, own: readonly string[] = []): Promise<{ slug: string; id: string }> => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
-      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
-      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', ...own],
+      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }, ...own.map((cls) => ({ type: 'durable_object_namespace', name: 'AUTH', class_name: cls }))],
       digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
       registry: { permissions: [], roles: [], entityGrants: [] },
     })));
@@ -86,10 +86,10 @@ describe('an install brought back from a version that needs the drain (K-74)', (
   const bodies = new Map<string, string>();
 
   /** An app serving `serves`, and an install of `t` on the script of the version it is bound to, held with its data there. */
-  const held = async (name: string, status: 'suspended' | 'archived', opts: { bound?: keyof typeof BODIES; serves?: keyof typeof BODIES; t?: typeof acme } = {}) => {
+  const held = async (name: string, status: 'suspended' | 'archived', opts: { bound?: keyof typeof BODIES; serves?: keyof typeof BODIES; t?: typeof acme; own?: readonly string[] } = {}) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
     const { bound = 'old', serves = 'current', t = acme } = opts;
-    const { slug, id: from } = await push(name, '1.0.0', bound);
+    const { slug, id: from } = await push(name, '1.0.0', bound, opts.own);
     const { id: to } = await push(name, '1.1.0', serves);
     const promoted = await today.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { method: 'POST', headers, body: JSON.stringify({ versionId: to }) });
     expect(promoted.status, await promoted.clone().text()).toBe(200);
@@ -168,6 +168,14 @@ describe('an install brought back from a version that needs the drain (K-74)', (
     expect(await res.json()).toMatchObject({ reason: 'scope_needs_drain', detail: expect.stringContaining('Push the app again and promote it') });
     expect(await record(w)).toEqual({ status: 'archived', servingRef: null, versionId: w.from });
     expect(await backups.list({ tenantId: w.t, scopeId: w.s })).toEqual([]);
+  });
+
+  it('stays held, its data where it was, while its version holds state the move does not carry', async () => {
+    const w = await held('holds-state', 'archived', { own: ['IdentityDO'] });
+    const res = await post(required, w, 'unarchive');
+    expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ detail: expect.stringContaining('holds state the platform cannot move (IdentityDO)') })]);
+    expect(await record(w)).toEqual({ status: 'archived', servingRef: null, versionId: w.from });
+    expect(storeOf(w.serving).has(w.s)).toBe(false);
   });
 
   it("another team's install is not moved for it: refused, until adopt-serving has moved it, which it may while archived", async () => {

@@ -2216,7 +2216,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Read and Workers Scripts Read.
    */
   CLOUDFLARE_COST_ROLLUP?: string;
-  /** #2314: scopes one orphan-attachment pass visits (kernel default 25). `0` pauses. Garbled is the default. */
+  /**
+   * #2314: the most scopes one orphan-attachment pass visits (kernel default 25). `0` pauses. Garbled is
+   * the default. Each scope is visited at most once a day whatever this is.
+   */
   ORPHAN_ATTACHMENT_SWEEP_BATCH?: string;
   /**
    * The archive-script retention (`pruneArchiveScripts`): `off` (the default, and any other value)
@@ -4319,6 +4322,8 @@ export function orphanAttachmentSweepFor(
   env: Pick<Env, 'ORPHAN_ATTACHMENT_SWEEP' | 'ORPHAN_ATTACHMENT_SWEEP_BATCH'>,
   admin: HostAdmin,
   resolveRef: ((ref: string, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined,
+  /** The slot the cron was due in: a pass that starts late still takes that slot's scopes, not the next one's. */
+  scheduledTime?: number,
 ): OrphanAttachmentSweepOptions | undefined {
   const mode = parseOrphanSweepMode(env.ORPHAN_ATTACHMENT_SWEEP);
   if (!mode || !resolveRef) return undefined;
@@ -4327,6 +4332,7 @@ export function orphanAttachmentSweepFor(
     mode,
     sweepScopeFn: (t, s, opts) => sweepScopeAttachments({ admin, actor: SWEEP_ACTOR, resolveRef }, t, s, opts),
     ...(batch !== undefined ? { batch } : {}),
+    ...(scheduledTime !== undefined && Number.isFinite(scheduledTime) ? { now: () => new Date(scheduledTime).toISOString() } : {}),
   };
 }
 
@@ -5789,7 +5795,7 @@ function storageGaugeOwnerFor(env: Env): StorageGaugeOwner {
 /**
  * K-69 (#3540): the scopes the orphan-attachment phase draws, made due now on their tenant's alarm.
  * Grouped by tenant; a tenant whose object cannot be reached is logged and answered as failed after
- * the rest are handed over, and its scopes are the pass's errors until a later window draws them.
+ * the rest are handed over, and its scopes are the pass's errors, visited when their slot comes round again.
  */
 function orphanAttachmentOwnerFor(env: Env): OrphanAttachmentOwner {
   return {
@@ -6384,11 +6390,11 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
         // A scope gone, inactive or a copy by now is the visit's own refusal, before any deployment is asked.
         outcome = await visitOrphanAttachmentScope(host, SWEEP_ACTOR, phase, { id: s, tenantId: t }, emptyOrphanAttachmentReport(phase.mode));
       } catch (err) {
-        // The pass's `attachment-sweep` error, which the failure digest mails; a later window draws the scope again.
+        // The pass's `attachment-sweep` error, which the failure digest mails; the scope's slot comes round again.
         const error = err instanceof Error ? err.message : String(err);
         console.error('orphan-attachment visit failed', { ...run, error });
         // Staff's row: one filed under the tenant is the tenant's to read (#2540). The digest prints no scope, so the
-        // message names it. One a UTC day for a scope: a small fleet's window draws the same scope every pass.
+        // message names it. One a UTC day for a scope: a run made again after its object was reset files no second.
         const operation = 'sweep.attachment-sweep';
         const since = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
         try {
@@ -8034,11 +8040,14 @@ async function drainOneScope(
   // `tenantProvisioner` flag — a staff grant read by admitManager at drain time. The
   // handlers are ALWAYS registered: an ungranted vertical's refusal settles `failed`
   // with a reason, where an absent handler would report the generic "no handler for kind".
+  // Read by every create whose scope id this pass did not mint: a scope id is used once.
+  const heldCopies = env.SCOPE_BACKUPS ? { scopeBackups: createR2BackupStore(env.SCOPE_BACKUPS) } : {};
   const managedTenantDeps: ManagedTenantDeps = {
     host,
     actor: SWEEP_ACTOR,
     resolveVerticalForScope,
     patchScriptBindings: patchScriptBindingsFor(env),
+    ...heldCopies,
     // Read only by a request that mints, so a bad setting fails that request and not the drain (#4245).
     get hostnameDomain() {
       return platformHostnameDomain(env);
@@ -8058,6 +8067,7 @@ async function drainOneScope(
         actor: SWEEP_ACTOR,
         resolveVerticalForScope,
         patchScriptBindings: patchScriptBindingsFor(env),
+        ...heldCopies,
       }),
       // #2995 (K-64): a child of the drained scope, of a type its type declares. The parent and the
       // tenant are the scope the intent was drained from, never the payload; the host judges the link.
@@ -8066,6 +8076,7 @@ async function drainOneScope(
         actor: SWEEP_ACTOR,
         resolveVerticalForScope,
         patchScriptBindings: patchScriptBindingsFor(env),
+        ...heldCopies,
       }),
       [ARCHIVE_SCOPE_KIND]: archiveScopeHandler({ host, actor: SWEEP_ACTOR }),
       // #1706: the asynchronous leg of a peer call. Module code runs inside the scope DO,
@@ -8839,7 +8850,7 @@ export default {
         console.error('owed erasures: retry failed', err);
       }
       const crossVertical = crossVerticalFor(env, host);
-      const orphanSweep = orphanAttachmentSweepFor(env, host.admin, resolveRef);
+      const orphanSweep = orphanAttachmentSweepFor(env, host.admin, resolveRef, _controller.scheduledTime);
       // K-69 (#3540): with ORPHAN_ATTACHMENT_OWNER, the window's visits are made on the tenants' alarms.
       const orphanAttachments = orphanSweep && tenantOwnsDueWork(env, 'orphans')
         ? { ...orphanSweep, owner: orphanAttachmentOwnerFor(env) }

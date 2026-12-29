@@ -44,6 +44,34 @@ describe('sweepIcsScope', () => {
     expect(new Set(w.landed.map((c) => c.eventId)).size).toBe(6);
   });
 
+  it('keeps every failing event of a placed pass, so the events behind more refused ones than any list holds are reached and none is tried past its attempts', async () => {
+    const event = (uid: string) => ['BEGIN:VEVENT', `UID:${uid}@example.com`, 'DTSTART:20261201T090000Z', `SUMMARY:${uid}`, 'END:VEVENT'];
+    const refused = Array.from({ length: 360 }, (_, i) => `r${String(i).padStart(3, '0')}`);
+    const good = Array.from({ length: 10 }, (_, i) => `g${i}`);
+    const feed = ['BEGIN:VCALENDAR', 'VERSION:2.0', ...[...refused, ...good].flatMap(event), 'END:VCALENDAR', ''].join('\r\n');
+    const tries: Record<string, number> = {};
+    const w = scopeWorld(feedServer(feed).raw, {
+      refuse: (input) => {
+        const uid = String((input as { eventId: string }).eventId).split('@')[0]!;
+        tries[uid] = (tries[uid] ?? 0) + 1;
+        return uid.startsWith('r') ? appRefusal('no room') : null;
+      },
+    });
+    // A pass as the platform makes it: calls of 50 tries under one pass id, up to ten, while the connector says more.
+    const pass = async (passId: string) => {
+      for (let call = 0; call < 10; call++) {
+        const outcome = await sweepIcsScope(w.ctx, { ...options, landingsPerPass: 50, passId });
+        if (outcome.ok && outcome.caughtUp) break;
+      }
+    };
+    await pass('pass-one-aaaaaaaaaaaa');
+    expect(w.landed.map((c) => c.eventId)).toEqual(good.map((uid) => `${uid}@example.com`));
+    expect(((await w.state.get(ICS_SYNC_STATE)) as IcsSync).failing).toHaveLength(360);
+    for (const id of ['pass-two-bbbbbbbbbbbbb', 'pass-three-cccccccccccc', 'pass-four-dddddddddddd']) await pass(id);
+    expect(Math.max(...Object.values(tries))).toBe(3);
+    expect(Object.keys(tries)).toHaveLength(370);
+  });
+
   it('deletes nothing on a cut-off feed or a reset address, and never repeats the address', async () => {
     const server = feedServer(GOOGLE);
     const w = scopeWorld(server.raw);

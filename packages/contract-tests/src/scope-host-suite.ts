@@ -63,6 +63,7 @@ import {
   type OutsideConnectorManifest,
   type OutsideConnectorReleaseAudit,
   MAIL_IN_PROVIDER,
+  MASKED_DUMP_MARKER,
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
@@ -5423,6 +5424,22 @@ export function scopeHostContractSuite(
         expect(child.rows).toHaveLength(1);
       });
 
+      it('a masked export’s mark loads into a copy and leaves with the copy’s own export', async () => {
+        const markScope = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t1, scopeId: markScope, jurisdiction: 'eu', vertical: 'connector-vertical' });
+        await host.admin.activateScope(staff, t1, markScope);
+        const copy = await host.snapshotScope(staff, t1, markScope, {});
+        const dump = await host.admin.exportScope(staff, t1, markScope);
+        await host.restoreScope(staff, t1, copy, { ...dump, tables: [...dump.tables, MASKED_DUMP_MARKER] });
+        const held = (await host.admin.exportScope(staff, t1, copy)).tables.find((x) => x.name === MASKED_DUMP_MARKER.name);
+        expect(held?.rows).toEqual([[1]]);
+        const restores = await host.admin.auditLog(staff, { scopeId: copy, action: 'restoreScope' });
+        expect(restores.at(-1)!.after).toMatchObject({ masked: true });
+        await host.restoreScope(staff, t1, copy, dump, { loadedFrom: 'held-backup' });
+        const again = await host.admin.auditLog(staff, { scopeId: copy, action: 'restoreScope' });
+        expect(again.map((row) => row.after)).toContainEqual(expect.objectContaining({ loadedFrom: 'held-backup', masked: false }));
+      });
+
       it('re-points scope-level grants at the destination scope, so restored roles still resolve', async () => {
         // Scope-level tuples name the scope they were captured from. Restored elsewhere
         // verbatim they insert cleanly and match nothing, so `/me` shows a role while every
@@ -7636,6 +7653,20 @@ export function scopeHostContractSuite(
           .every((copy) => copy.scriptRef === ref && [first, next].includes(copy.moveId))).toBe(true);
       }
       expect(beforeClaim.map((copy) => copy.moveId).sort()).toEqual([first, next].sort());
+    });
+
+    it('a settle asked for only while pending settles a pending entry, and leaves a settled one as it is (#1722)', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      const ref = `version-${ulid().toLowerCase()}`;
+      const move = ulid();
+      const settle = (to: 'eligible' | 'retained', ifPending: boolean) =>
+        host.admin.settleScopeScriptCopy(staff, t1, s, ref, move, to, undefined, { ifPending });
+      const state = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s })).map((c) => c.state);
+      await host.admin.recordScopeScriptCopy(staff, t1, s, ref, move);
+      expect([await settle('eligible', true), await state()]).toEqual([true, ['eligible']]);
+      expect([await settle('retained', true), await state()]).toEqual([false, ['eligible']]);
+      expect([await settle('retained', false), await state()]).toEqual([true, ['retained']]);
     });
 
     it('a settle to stranded keeps the class, writes an entry under the fixed move id where none is, and nothing settles it again (#5537)', async () => {

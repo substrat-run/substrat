@@ -293,6 +293,15 @@ describe('callReservedStoreOperation (#2207)', () => {
     await expect(answering(files(new ArrayBuffer(2)))).rejects.toThrow(/in table "files", column "body"/);
   });
 
+  it('refuses to stage a page holding a value no column can, before the store is called', async () => {
+    let calls = 0;
+    const staging = callReservedStoreOperation(async () => ((calls += 1), { result: { staged: true } }), 'substrat.stage-page', {
+      stageId: 's', seq: 0, tables: [{ name: 'files', ddl: 'CREATE TABLE files (id TEXT, body BLOB)', columns: ['id', 'body'], rows: [['a', {}]] }],
+    });
+    await expect(staging).rejects.toMatchObject({ code: 'conflict', message: expect.stringMatching(/table "files", column "body"/) });
+    expect(calls).toBe(0);
+  });
+
   it('refuses a paged operation whose input is not what it takes, before the store is called', async () => {
     const refuse = async (operation: 'substrat.export-page' | 'substrat.stage-page' | 'substrat.commit-stage' | 'substrat.discard-stage', input: unknown) => {
       let called = false;

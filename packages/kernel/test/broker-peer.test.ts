@@ -11,6 +11,7 @@ import { LAKE_RECEIVER } from '../src/broker-lake-receiver.js';
 import { RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
 import { PEER_FOLLOW_WAIT_MS, PEER_HELD_WAIT_MS, PEER_RECEIVER, peerIntentReceiver, type PeerIntentAnswer } from '../src/broker-peer.js';
 import { BrokerStore, messagesOf, runDeliveryPass, type BrokerMessage, type BrokerSql } from '../src/delivery-broker.js';
+import { DeliveryFailure } from '../src/delivery-policy.js';
 import type { HandOffOptions } from '../src/broker-modes.js';
 import type { PlatformRequestSettle } from '../src/email-intent.js';
 import { ulid } from '../src/ulid.js';
@@ -217,6 +218,27 @@ describe('the peer receiver (D-90)', () => {
     sql.run('DELETE FROM broker_receivers');
     const waits = Object.fromEntries(store.queue({}, now).deliveries.map((d) => [d.messageId, d.wait]));
     expect({ following: waits[call.id], slowed: waits[slowed.id] }).toEqual({ following: 'retry', slowed: 'scheduled' });
+  });
+
+  it.each([
+    [{ waitMs: 0 }, 1_000],
+    [{ waitMs: 2_500 }, 2_500],
+    [{ status: 429, retryAfterMs: 0 }, 1_000],
+    [{ status: 429, retryAfterMs: 2_500 }, 2_500],
+  ])('%o is asked again after %i ms', async (named, waits) => {
+    let now = Date.parse(AT);
+    const store = new BrokerStore(sqlOf(), { subscriptions: [{ name: PEER_RECEIVER }], now: () => now });
+    store.accept([intentOf(PEER_INVOKE_KIND)], now);
+    let asked = 0;
+    const receivers = { [PEER_RECEIVER]: { deliver: async () => { asked++; throw new DeliveryFailure('later', named); } } };
+    await runDeliveryPass(store, receivers, () => now);
+    expect(store.nextWakeAt()).toBe(now + waits);
+    now += waits - 1;
+    await runDeliveryPass(store, receivers, () => now);
+    expect(asked).toBe(1);
+    now += 1;
+    await runDeliveryPass(store, receivers, () => now);
+    expect(asked).toBe(2);
   });
 
   it('a delivery that throws (a crash before the settle) settles nothing and fails the attempt', async () => {

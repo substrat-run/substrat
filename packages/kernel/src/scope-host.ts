@@ -1,4 +1,4 @@
-import type { AcceptSchemaLoss } from './load-schema-guard.js';
+import type { RestoreScopeOptions } from './load-schema-guard.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -1975,6 +1975,14 @@ export interface ScheduleRunReport {
   byAlarm?: number;
   /** K-69: the alarm's schedules this visit found already overdue, with the alarm unset or later (`ExecutorDrainReport.overdue`). */
   overdue?: number;
+  /**
+   * K-69: schedules this call found due and left because another caller's run of them held the scope's
+   * claim, or had run them by the time this call took it. Each is also in `skipped`. A caller that waits on its own clock asks again soon rather than a
+   * cadence on, since the holder may end without recording a run. Reported only by a host whose scopes
+   * run their schedules from their own alarm (the Durable Object host); absent when none, from a host
+   * that predates it, and from the SQLite host, which skips such a run the same way without counting it.
+   */
+  claimHeld?: number;
 }
 
 /**
@@ -3789,8 +3797,10 @@ export interface HostAdmin {
     scriptRef: string, moveId: string,
     state: 'eligible' | 'retained' | 'kept' | 'done' | 'stranded',
     marker?: { loadStamp: string | null; revision: string | null },
-    /** A sweep's own claim: the entry settles only while it is still pending under that owner. */
-    opts?: { claimedBy?: string; strandedClass?: string | null },
+    /** `claimedBy`, a sweep's own claim: the entry settles only while it is still pending under that owner.
+     *  `ifPending`: only while it is pending at all, so a move that stopped never takes back what its bind
+     *  confirmed when only the answer to that bind was lost. */
+    opts?: { claimedBy?: string; strandedClass?: string | null; ifPending?: boolean },
   ): Promise<boolean>;
   /**
    * Record a copy made before this ledger existed (#1722's backfill) as `retained`: reached by reap
@@ -7720,14 +7730,18 @@ export interface ScopeHost {
    * refused before anything is dropped, naming them (`loadSchemaLoss`).
    * `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a default: the load goes
    * ahead and the admin row records the reason. Every load's admin row names what the scope held
-   * that the dump does not.
+   * that the dump does not; for a scope another deployment serves, that is read from
+   * `opts.servingObjects`, since this host's own copy is not what is being replaced.
+   *
+   * `opts.acceptEmptyCells` changes nothing in the load: the caller has already made those cells NULL, on a
+   * person's word, and the admin row records the reason and the columns. A dump still holding one is refused.
    */
   restoreScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void>;
 
   /**

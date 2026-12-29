@@ -116,7 +116,8 @@ Roles a host defines and seats itself are held to the same rule:
   the roles it stores and which of them are held there, and judges the release's roles the way
   each scope's reconcile would. If any scope would refuse them, the promote answers 409 and
   nothing is served, adopted or moved. Take those seats back, or ship a release that keeps the
-  role a person's, and promote again. A release with no system-held role is judged by no scope.
+  role a person's, and promote again. `substrat promote --review-only` names those scopes before you
+  try. A release with no system-held role is judged by no scope.
   A promote that would move more scopes than one promote reads is refused with a 503; the
   platform's staff can raise that limit, or promote with an acknowledgement that skips the read
   and is recorded in the promote's audit log.

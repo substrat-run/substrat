@@ -1890,6 +1890,7 @@ export const dashboardRoutes = defineRoutes({
     summary: 'Replace this app’s data from an uploaded dump after making a safety copy',
     input: scopeDump.pick({ tables: true, stores: true }).extend({
       scopeId: z.string().min(1), tables: scopeDump.shape.tables.min(1), sourceScopeId: z.unknown().optional(),
+      masked: z.unknown().optional(),
     }),
     // What the app held that the load did not put back, as the load records it: a file that names none
     // of the app's indexes, triggers and views loads without them.
@@ -2594,7 +2595,7 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({
       promoted: z.literal(true),
       safetyCopiesSkipped: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
-      installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string(), overtaken: z.boolean().optional() })).optional(),
+      installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string(), overtaken: z.boolean().optional(), intact: z.boolean().optional() })).optional(),
       heldInstalls: z.object({ suspended: z.number().int(), archived: z.number().int(), otherTeams: z.number().int() }).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/promote' },

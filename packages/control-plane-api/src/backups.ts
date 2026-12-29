@@ -38,12 +38,16 @@ import type {
   DirectoryCopyReferenceTable,
   DirectoryCopyTableSize,
   DirectoryDump,
+  PlatformActorId,
   ScopeBackup,
   ScopeDump,
   ScopeDumpChange,
   ScopeDumpPageTable,
   ScopeDumpTable,
+  ScopeId,
+  TenantId,
 } from '@substrat-run/contracts';
+import type { HostAdmin } from '@substrat-run/kernel';
 
 // `ScopeBackup` — the metadata shape a stored copy reports — is a WIRE shape (the reap
 // response, the backups list, the console's table), so it lives in `contracts` beside
@@ -169,6 +173,52 @@ export interface ScopeBackupStore {
    * so a delete that is retried moves none of them. Throws when any end could not be filed.
    */
   endAll(input: { tenantId: string; scopeId: string; expiresAt: string }): Promise<void>;
+}
+
+/** The `reason` of a create refused because its scope id was used before. */
+export const SCOPE_ID_USED_REASON = 'scope_id_used';
+export const scopeIdUsedRefusal = (scopeId: string): string =>
+  `scope id ${scopeId} has been used before: create the scope under a new id`;
+
+/** The scope a create makes under an id its caller named: what the directory's row says once it is made. */
+export interface NamedScope {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  /** Absent where a later attempt may finish the scope under another name, as an install may. */
+  slug?: string;
+  vertical: string | null;
+  /** A child's parent. Absent for a scope with none. */
+  parentScopeId?: ScopeId;
+  /** Absent for a scope of the home type. */
+  scopeType?: string;
+}
+
+/**
+ * A scope id is used once: a create goes on under an id nothing had, or under its own. With a row in
+ * the directory, true unless the row is the scope this create makes: the same app, parent and type,
+ * the same slug where the create gives one, and no fork. A retried create finds its own row, whatever
+ * its status and whatever is held. With no row, true while copies are held under the id: its scope
+ * was removed. Without a store that half asks nothing. Asked by every create whose caller names the
+ * id, before it calls an app.
+ */
+export async function scopeIdUsedBefore(
+  admin: Pick<HostAdmin, 'getScopeRecord'>,
+  store: Pick<ScopeBackupStore, 'list'> | undefined,
+  actor: PlatformActorId,
+  scope: NamedScope,
+): Promise<boolean> {
+  const { tenantId, scopeId } = scope;
+  const row = await admin.getScopeRecord(actor, tenantId, scopeId);
+  if (row) {
+    return (
+      (row.vertical ?? null) !== scope.vertical ||
+      (scope.slug !== undefined && row.slug !== scope.slug) ||
+      (row.parentScopeId ?? undefined) !== scope.parentScopeId ||
+      (row.scopeType ?? undefined) !== scope.scopeType ||
+      (row.forkedFrom ?? null) !== null
+    );
+  }
+  return store !== undefined && (await store.list({ tenantId, scopeId })).length > 0;
 }
 
 /** How long the copies of a deleted scope are kept (K-84): the 30 days a promote's safety copy gets (K-79). */

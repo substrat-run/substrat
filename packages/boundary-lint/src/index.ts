@@ -2347,6 +2347,95 @@ export function deployedEntryOf(dir: string, substrat: { runtimeNeeds?: { entry?
   return rel === '..' || rel.startsWith('../') ? 'src/worker.ts' : rel;
 }
 
+/**
+ * Every key `substrat.entry` reads, and the keys of the two that are objects. The one list the CLI
+ * (`substrat entry`, `push`, `serve`) and this repository's `lint:entry` warn from, so they agree about
+ * what is misspelt. The CLI's `EntryDeclaration` is held to it, so a key added there and not here does
+ * not compile. `docs/architecture/generated-entry.md` says what each one does.
+ */
+export const ENTRY_KEYS = {
+  entry: [
+    'out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'attachments', 'routes', 'door', 'host',
+    'mcpApps', 'connectors', 'services', 'people', 'refreshTokens', 'signUp', 'scopes', 'broker', 'routesFacet', 'platformHost',
+  ],
+  people: ['resolve', 'profile'],
+  signUp: ['role', 'admits', 'record', 'setting', 'rateSetting'],
+} as const;
+
+/** How many single-character edits turn `a` into `b`. */
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min(next[j - 1]! + 1, row[j]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    row = next;
+  }
+  return row[b.length]!;
+}
+
+/** The known key nearest to `key`, case aside. */
+function nearestKey(key: string, known: readonly string[]): string {
+  const far = (k: string) => editDistance(key.toLowerCase(), k.toLowerCase());
+  return known.reduce((best, k) => (far(k) < far(best) ? k : best));
+}
+
+/** The first source file under `src/` that exports a `defineConnectors(...)` value, relative to `dir`, or null. */
+function exportedConnectors(dir: string): string | null {
+  const src = join(dir, 'src');
+  if (!existsSync(src)) return null;
+  for (const file of [...walk(src, new Set(['node_modules', 'dist', 'test', 'tests', '__tests__']))].sort()) {
+    const text = readFileSync(file, 'utf8');
+    if (!text.includes('defineConnectors')) continue;
+    if (/\bexport\s+(?:default|const\s+\w+[^=;]*=)\s*defineConnectors\s*\(/.test(maskSource(text))) {
+      return relative(dir, file).split(sep).join('/');
+    }
+  }
+  return null;
+}
+
+/**
+ * What `substrat.entry` says that nothing will act on, for the vertical at `dir`: one sentence each,
+ * naming the remedy. Warnings and not refusals, because an app that carries such a key pushes today.
+ *
+ * - A key no emitter reads, under `substrat.entry` or its `people` and `signUp`: a misspelt one is
+ *   otherwise ignored without a word. Each names the nearest key that is read.
+ * - Connectors the app defines itself (`substrat.connectors`, or an exported `defineConnectors(...)`)
+ *   that the generated entry does not mount, since `connectors` is left out unless asked for (#3525).
+ */
+export function entryWarnings(dir: string, substrat: { entry?: unknown; connectors?: unknown }): string[] {
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  const entry = substrat.entry;
+  if (!isObject(entry)) return [];
+  const out: string[] = [];
+  for (const [at, declared, known] of [
+    ['substrat.entry', entry, ENTRY_KEYS.entry],
+    ['substrat.entry.people', entry.people, ENTRY_KEYS.people],
+    ['substrat.entry.signUp', entry.signUp, ENTRY_KEYS.signUp],
+  ] as const) {
+    if (!isObject(declared)) continue;
+    for (const key of Object.keys(declared)) {
+      if ((known as readonly string[]).includes(key)) continue;
+      out.push(`${at}.${key} is not a key this version reads, so it does nothing. The nearest one it reads is \`${nearestKey(key, known)}\`.`);
+    }
+  }
+  if (entry.connectors === undefined) {
+    const named = typeof substrat.connectors === 'string' && substrat.connectors !== '' ? substrat.connectors : null;
+    const file = named ?? exportedConnectors(dir);
+    if (file !== null) {
+      const says = named !== null
+        ? `substrat.connectors names ${file}, and the generated entry does not mount its connectors`
+        : `${file} exports connectors (defineConnectors), and package.json has no substrat.connectors, so no push declares them and the generated entry does not mount them`;
+      const remedy = entry.routesFacet !== undefined
+        ? 'An entry with substrat.entry.routesFacet can mount none.'
+        : `Remedy: set ${named !== null ? '' : `substrat.connectors to "${file}" and `}substrat.entry.connectors to true, then emit the entry again.`;
+      out.push(`${says}: the platform's calls into them are answered 501, unless a route of the app's own answers them. ${remedy}`);
+    }
+  }
+  return out;
+}
+
 /** A package is a deployable vertical when the entry it deploys sits beside a `substrat.slug`. */
 function deployableEntry(srcDir: string): string | null {
   let pkg: { substrat?: { slug?: unknown; runtimeNeeds?: { entry?: unknown } } };

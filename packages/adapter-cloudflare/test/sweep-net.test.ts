@@ -2,6 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { EXECUTOR_FIRST_DUE_BINDING as KERNEL_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM as KERNEL_FIRST_DUE_BY_ALARM, SWEEP_NET_BINDING as KERNEL_SWEEP_NET_BINDING, SWEEP_NET_MODES, ulid, type ScheduleRunReport } from '@substrat-run/kernel';
+import { STANDING_ALARM_STALE_MS } from '@substrat-run/kernel/alarm';
 import { EXECUTOR_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM } from '../src/scope-do.js';
 import { SWEEP_NET_BINDING, SWEEP_NET_INTERVAL_MS, SWEEP_SLEEP_KEY, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, netSwitchesOf, schedulePulseDue, sweepNetOf, sweepSleepUnderOf, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
 import { sweepReportCarriesPulses } from '../src/host.js';
@@ -595,6 +596,40 @@ describe('the platform sweeper sleeps to its earliest net mark (K-69, sleepToNet
     await noted(sweeper);
     await reportOf(sweeper);
     expect(await alarmOf(sweeper)).toBeGreaterThan(Date.now() + SWEEP_NET_TEST_INTERVAL_MS);
+  });
+
+  // The sweeper writes the kernel's `STANDING_ALARM_STALE_MS` out (its bundle carries no kernel): either side of it, by a second.
+  it.each([
+    ['beyond', STANDING_ALARM_STALE_MS + 1_000, true],
+    ['within', STANDING_ALARM_STALE_MS - 1_000, false],
+  ] as const)('ensureArmed and an alarm standing past by a second %s the kernel\'s stale mark (only beyond it does it arm again)', async (_side, pastBy, arms) => {
+    const stub = sleeperOf();
+    const undo = await runInDurableObject(stub, (_i, state) => {
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const realGet = storage['getAlarm']!.bind(state.storage);
+      const realSet = storage['setAlarm']!.bind(state.storage);
+      let set = false;
+      storage['getAlarm'] = (...a: unknown[]) => (set ? realGet(...a) : Promise.resolve(Date.now() - pastBy));
+      storage['setAlarm'] = (...a: unknown[]) => {
+        set = true;
+        return realSet(...a);
+      };
+      return () => {
+        delete storage['getAlarm'];
+        delete storage['setAlarm'];
+      };
+    });
+    try {
+      const before = Date.now();
+      const first = await stub.ensureArmed();
+      expect(first.armed).toBe(arms);
+      if (!arms) return;
+      expect(first.alarmAt).toBeGreaterThan(before);
+      // The one it set stands: asked again, it is left as it is.
+      expect(await stub.ensureArmed()).toEqual({ armed: false, alarmAt: first.alarmAt });
+    } finally {
+      await runInDurableObject(stub, () => undo());
+    }
   });
 });
 

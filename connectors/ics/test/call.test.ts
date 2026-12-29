@@ -1,6 +1,6 @@
 import { connectionProbe } from '@substrat-run/contracts';
 import { describe, expect, it } from 'vitest';
-import { probeIcsSecret, runIcsCall } from '../src/index.js';
+import { icsCallOptionsOf, probeIcsSecret, runIcsCall } from '../src/index.js';
 import { ADDRESS, boundFetch, feedServer, fixture, scopeWorld } from './world.js';
 
 const TOKEN = 'private-0f1e2d3c4b5a69788796a5b4c3d2e1f0';
@@ -69,5 +69,10 @@ describe('runIcsCall', () => {
     await expect(runIcsCall(sweep, { fetch })).rejects.toThrow(/sweep is not served/);
     await expect(runIcsCall({ role: 'probe-candidate', provider: 'shopify', secret: { url: ADDRESS } }, { fetch })).rejects.toThrow(/serves ics/);
     await expect(runIcsCall({ role: 'probe-candidate', provider: 'ics', secret: { url: ADDRESS }, config: { host: 'x' } }, { fetch })).rejects.toThrow(/unknown iCal configuration/);
+    // The one option a call configures is how many changes a pass lands, which a platform repeating a pass in chunks sets.
+    expect(icsCallOptionsOf({ landingsPerPass: '50' })).toEqual({ landingsPerPass: 50 });
+    expect(icsCallOptionsOf({ landingBytesPerPass: '262144' })).toEqual({ landingBytesPerPass: 262144 });
+    expect(() => icsCallOptionsOf({ landingBytesPerPass: '0' })).toThrow(/landingBytesPerPass/);
+    for (const bad of ['0', '501', '1.5', 'many']) expect(() => icsCallOptionsOf({ landingsPerPass: bad })).toThrow(/landingsPerPass/);
   });
 });
