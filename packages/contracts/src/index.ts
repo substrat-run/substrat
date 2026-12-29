@@ -102,6 +102,7 @@ export * from './connections.js';
 export * from './connection-landing.js';
 export * from './vertical-connector.js';
 export * from './connector-oauth.js';
+export * from './connector-call-limits.js';
 export * from './connector-webhook.js';
 export * from './credential-binding.js';
 export * from './credential-injection.js';

@@ -9,15 +9,18 @@ import {
   connectionId as connectionIdSchema,
   connectorWebhookDelivery,
   connectorWebhookSeen,
+  instant,
   isVerticalConnectorProvider,
   problemForStatus,
   substratError,
   toProblem,
   type Connection,
   type ConnectorWebhookScheme,
+  type ConnectorWebhookSeen,
 } from '@substrat-run/contracts';
 import type { WebhookAdmission } from './connector-webhook-admission.js';
-import { openVerticalConnection, runVerticalConnectorWebhook, type VerticalConnectorDeps, type WebhookRunReport } from './vertical-connectors.js';
+import { fileDeliveryOutcome } from './connector-webhook-failures.js';
+import { openVerticalConnection, runVerticalConnectorWebhook, webhookFactsOf, type VerticalConnectorDeps, type WebhookNoted, type WebhookRunReport } from './vertical-connectors.js';
 
 /**
  * #4806: webhook ingress for an app-defined connector (docs/architecture/vertical-connectors.md §6.5).
@@ -131,20 +134,20 @@ export async function readConnectorWebhookBody(request: Request): Promise<Uint8A
 }
 
 /**
- * Remember a verified delivery in the connection's one row of recent ids, by compare-and-set: `fresh`
- * the first time, `seen` when the row already holds it, `busy` when other deliveries kept winning the
+ * Remember a verified delivery in the connection's one row of recent ids, by compare-and-set: the row
+ * as it now stands the first time, `seen` when the row already holds it, `busy` when other deliveries kept winning the
  * row. Expired ids are dropped on every write and the oldest go past the cap, so the row never grows
  * with time.
  */
-async function rememberDelivery(deps: Pick<VerticalConnectorDeps, 'host'>, connection: Connection, id: string, now: number, windowSeconds: number): Promise<'fresh' | 'seen' | 'busy'> {
+async function rememberDelivery(deps: Pick<VerticalConnectorDeps, 'host'>, connection: Connection, id: string, now: number, windowSeconds: number): Promise<ConnectorWebhookSeen | 'seen' | 'busy'> {
   const of = { tenantId: connection.tenantId };
   for (let attempt = 0; attempt < 5; attempt++) {
     const held = await deps.host.admin.getConnectorState(connection.id, VERTICAL_CONNECTOR_WEBHOOK_SEEN_KEY, of);
     const parsed = connectorWebhookSeen.safeParse(held);
     const live = parsed.success ? parsed.data.ids.filter((e) => Date.parse(e.until) > now) : [];
     if (live.some((e) => e.id === id)) return 'seen';
-    const next = { ids: [...live, { id, until: new Date(now + windowSeconds * 1000).toISOString() }].slice(-CONNECTOR_WEBHOOK_SEEN_MAX) };
-    if (await deps.host.admin.swapConnectorState(connection.id, VERTICAL_CONNECTOR_WEBHOOK_SEEN_KEY, held, next, of)) return 'fresh';
+    const next: ConnectorWebhookSeen = { ...(parsed.data?.filed ? { filed: parsed.data.filed } : {}), ids: [...live, { id, until: instant.parse(new Date(now + windowSeconds * 1000).toISOString()) }].slice(-CONNECTOR_WEBHOOK_SEEN_MAX) };
+    if (await deps.host.admin.swapConnectorState(connection.id, VERTICAL_CONNECTOR_WEBHOOK_SEEN_KEY, held, next, of)) return next;
   }
   return 'busy';
 }
@@ -257,6 +260,16 @@ export async function receiveConnectorWebhook(
     status: 200,
     body: { ok: true },
     log: `${connection.id}: delivery ${verdict.id} verified`,
-    run: () => runVerticalConnectorWebhook(deps, connection, delivery.data),
+    run: async () => {
+      const noted: WebhookNoted = { failures: [], worked: [] };
+      try {
+        return await runVerticalConnectorWebhook(deps, connection, delivery.data, noted);
+      } catch (err) {
+        noted.failures.push({ scopeId: '*', ...webhookFactsOf(err) });
+        throw err;
+      } finally {
+        await fileDeliveryOutcome(deps, connection, remembered, noted);
+      }
+    },
   };
 }
