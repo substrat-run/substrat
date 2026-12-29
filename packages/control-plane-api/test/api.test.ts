@@ -7536,14 +7536,13 @@ describe('control-plane API — observability proxy', () => {
   });
 
   describe('why an empty read of one script is empty', () => {
-    /** Upload records as the uploader writes them: with the platform's entry, without it, and the app's own line. */
+    /** Upload records as the uploader writes them: with the platform's entry, and left off for the app's own line. */
     const scripts: Record<string, string | null> = {
       wrapped: null,
-      unwrapped: 'the bundle holds no module named by its entry',
       'own-line': 'the bundle writes the invocation line with a kernel that predates the platform stamp',
     };
     /** Scripts the invocation counts know, with what they counted; `uncounted` is a failed count read. */
-    const counted: Record<string, number> = { wrapped: 3, unwrapped: 3, 'own-line': 3, unrecorded: 3 };
+    const counted: Record<string, number> = { wrapped: 3, 'own-line': 3, unrecorded: 3 };
     const seriesAsked: unknown[] = [];
     const counting = {
       ...reader,
@@ -7580,8 +7579,7 @@ describe('control-plane API — observability proxy', () => {
 
     it.each([
       ['wrapped', 'mounted-with-calls'],
-      ['own-line', 'mounted-with-calls'],
-      ['unwrapped', 'not-mounted'],
+      ['own-line', 'unknown'],
       ['idle', 'no-calls'],
       ['never-seen', 'no-calls'],
       ['unrecorded', 'unknown'],
@@ -7603,7 +7601,6 @@ describe('control-plane API — observability proxy', () => {
 
     it('says unknown where the plane cannot count invocations', async () => {
       expect(await reasonFor('service=wrapped', reader)).toBe('unknown');
-      expect(await reasonFor('service=unwrapped', reader)).toBe('not-mounted');
     });
 
     it('says nothing for a read that is filtered, not of one script, incomplete or not empty', async () => {

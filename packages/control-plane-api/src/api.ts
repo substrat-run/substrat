@@ -748,7 +748,6 @@ import {
   platformSweeperDecision,
   ownReservedModule,
   reservedModuleName,
-  uploadedWithRequestLine,
 } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
@@ -22981,21 +22980,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   });
 
   /**
-   * Why an empty log read of one script is empty, from what the platform already holds: the script's
-   * upload record, and the invocation count for that script alone. It reads no scope. A half that is
-   * absent or fails to read is unknown; the log read has answered by then and is not failed by it.
+   * Why an empty log read of one script is empty, from what the platform already holds: the invocation
+   * count for that script alone and, when it counted some, the script's upload record. It reads no
+   * scope. A half that is absent or fails to read is unknown; the log read has answered by then and is
+   * not failed by it.
    */
   const logsEmptyReason = async (admin: HostAdmin, actor: PlatformActorId, service: string, hours: number): Promise<LogsEmptyReason> => {
-    const record = await admin
-      .listWireAuth?.(actor, { reach: { fleet: true }, deploymentRef: service, limit: 1 })
-      .then(([held]) => held?.record, () => undefined);
-    const mounted = record && uploadedWithRequestLine(record);
-    if (mounted === false) return 'not-mounted';
     const calls = await options.observability
       ?.serviceMetricsSeries?.({ hours, services: [service] })
       .then((rows) => rows.some((r) => r.service === service && r.requests > 0), () => undefined);
     if (calls === false) return 'no-calls';
-    return mounted && calls ? 'mounted-with-calls' : 'unknown';
+    if (!calls) return 'unknown';
+    const record = await admin
+      .listWireAuth?.(actor, { reach: { fleet: true }, deploymentRef: service, limit: 1 })
+      .then(([held]) => held?.record, () => undefined);
+    // Only the platform's own wrap is known to carry the line. A script uploaded without it is not.
+    return record?.entrySkipped === null ? 'mounted-with-calls' : 'unknown';
   };
 
   app.get('/observability/logs', async (c) => {

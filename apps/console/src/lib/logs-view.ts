@@ -40,9 +40,9 @@ export const LOGS_EMPTY_COMPLETE = 'No log events in this window.';
 export const LOGS_EMPTY_INCOMPLETE = 'No log events were found in the part of the window that could be read.';
 /** An empty page the plane gave a reason for says it, and says when the reason is not known. */
 export const LOGS_EMPTY_BECAUSE: Record<LogsEmptyReason, string> = {
-  'not-mounted': 'No log events: this script was uploaded without the request log line.',
   'no-calls': 'No log events: no invocations of this script were counted in this window, which does not say the app had no traffic.',
-  'mounted-with-calls': 'No log events, and why is not known: the script has the request log line and invocations were counted.',
+  'mounted-with-calls':
+    'No log events, and why is not known: the upload carried the request log line, and the counted invocations may be calls the router did not vouch for, which write none.',
   unknown: 'No log events, and why is not known.',
 };
 

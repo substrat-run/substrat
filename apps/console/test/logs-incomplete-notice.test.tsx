@@ -93,13 +93,13 @@ describe('what the recent-logs card shows', () => {
   });
 
   it('an empty page says the reason the plane gave, and an incomplete one does not claim it', () => {
-    for (const reason of ['not-mounted', 'no-calls', 'mounted-with-calls', 'unknown'] as const) {
+    for (const reason of ['no-calls', 'mounted-with-calls', 'unknown'] as const) {
       const answered = logsLoaded({ events: [], incomplete: false, emptyReason: reason });
       expect(logsPanelOf(answered).emptyRow).toBe(LOGS_EMPTY_BECAUSE[reason]);
       expect(logsLoading(answered).emptyReason).toBeUndefined();
     }
     expect(logsPanelOf(logsLoaded({ events: [], incomplete: true, emptyReason: 'no-calls' })).emptyRow).toBe(LOGS_EMPTY_INCOMPLETE);
-    expect(new Set(Object.values(LOGS_EMPTY_BECAUSE)).size).toBe(4);
+    expect(new Set(Object.values(LOGS_EMPTY_BECAUSE)).size).toBe(3);
   });
 
   it('a new read clears the flag, and a failed one never keeps it', () => {

@@ -103,14 +103,14 @@ export const logsIncompleteOf = (headers: Headers): boolean => headers.get(LOGS_
  * Why a list from `GET /observability/logs` is empty, as far as the platform knows. Sent only beside an
  * empty, complete read of one script with no level or search filter, to a caller not confined to a tenant.
  *
- * - `not-mounted`: the script's last recorded upload went without the request log line.
  * - `no-calls`: no invocation of the script was counted in the window. It speaks of the script, not of
  *   its app's traffic.
  * - `mounted-with-calls`: the upload carried the line and invocations were counted, so why is not known.
+ *   A call the router did not vouch for writes no line.
  * - `unknown`: what the platform holds does not say.
  */
 export const LOGS_EMPTY_REASON_HEADER = 'x-substrat-logs-empty-reason';
-const LOGS_EMPTY_REASONS = ['not-mounted', 'no-calls', 'mounted-with-calls', 'unknown'] as const;
+const LOGS_EMPTY_REASONS = ['no-calls', 'mounted-with-calls', 'unknown'] as const;
 export type LogsEmptyReason = (typeof LOGS_EMPTY_REASONS)[number];
 
 /** The reason a response states, or `undefined` when it states none this build knows. */
