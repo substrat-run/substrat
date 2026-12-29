@@ -31,7 +31,7 @@ import type { ReconciledInstance } from './vertical-client.js';
 export interface EnvironmentOwnReconcileDeps {
   admin: ReconcileGatherAdmin &
     SwitchCarryAdmin &
-    Pick<HostAdmin, 'getScopeRecord' | 'connectionReach' | 'verticalServing' | 'reassertSystemSwitches' | 'listEnvironments' | 'listScopes'>;
+    Pick<HostAdmin, 'listConnectionGrants' | 'getScopeRecord' | 'connectionReach' | 'verticalServing' | 'reassertSystemSwitches' | 'listEnvironments' | 'listScopes'>;
   actor: PlatformActorId;
   /** The deployment that serves the scope, by the ladder every reconcile climbs. */
   deploymentFor: (scope: Scope) => Promise<ScopeDeployment | undefined>;

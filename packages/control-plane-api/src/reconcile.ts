@@ -25,7 +25,8 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { seatedEntitlementsOf, switchSubjectOf, type ContractBindingTo, type HostAdmin, type ReconcileOutcome } from '@substrat-run/kernel';
-import { connectionEntityGrantsForScope, connectionGrantsForScope } from './vertical-client.js';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { connectionEntityGrantsForScope, connectionGrantsForScope, isRouteMiss, type VerticalClient } from './vertical-client.js';
 
 /** The slice of `HostAdmin` a gather needs. Narrow on purpose: this reads, never writes. */
 export interface ReconcileGatherAdmin {
@@ -230,6 +231,9 @@ export async function switchCarryFor(
  * deployment built before the field, and it is idempotent: it finds the carried modules
  * already off, and audits the moves the deployment reported instead (`appliedInUnit`).
  *
+ * And after it, the connection grants the directory took back on the scope (`resendConnectionRevocations`):
+ * the call seats the live ones and takes none away.
+ *
  * Every caller of `reconcileInstance`, and every `provisionInstance` whose directory row
  * already exists, goes through this, so no path can forget either half. A re-assert failure
  * throws, so a caller that records a receipt does not record one for a scope it left on.
@@ -237,14 +241,47 @@ export async function switchCarryFor(
  * Its own narrow admin slice: unlike the gather above, this one writes.
  */
 export async function reconcileThenReassert<T extends { switchedOff?: SwitchedOffInUnit[] } | 'unsupported'>(
-  admin: Pick<HostAdmin, 'reassertSystemSwitches'> & SwitchCarryAdmin,
+  admin: Pick<HostAdmin, 'reassertSystemSwitches' | 'listConnectionGrants'> & SwitchCarryAdmin,
   actor: PlatformActorId,
   node: { tenantId: TenantId; scopeId: ScopeId },
+  client: ConnectionRevocationClient,
   reconcile: (carry: SwitchCarry) => Promise<T>,
 ): Promise<T> {
   const result = await reconcile(await switchCarryFor(admin, actor, node));
   // What the deployment reported switching off in the unit, for the re-assert to audit.
   const appliedInUnit = result === 'unsupported' ? undefined : result.switchedOff;
   await admin.reassertSystemSwitches(actor, node, { appliedInUnit });
+  await resendConnectionRevocations(admin, actor, node, client);
   return result;
+}
+
+/** What `resendConnectionRevocations` asks the deployment serving the scope. */
+export type ConnectionRevocationClient = Pick<VerticalClient, 'connectorGrants' | 'connectorRevoke'>;
+
+/**
+ * Take off the scope's serving copy each connection key the directory holds a removal of on this scope and has
+ * not given again. A reconcile seats the live scope-wide keys and cannot tell one that was taken back from one it
+ * was never told of, so a copy read before the removal would keep it: the directory's tombstones are the proof.
+ *
+ * Nothing is asked of the deployment when nothing was taken back, and only keys the copy still holds are sent. A
+ * deployment built before either route is left as it is: `revokeFromConnection` refuses a removal it cannot take.
+ */
+export async function resendConnectionRevocations(
+  admin: Pick<HostAdmin, 'listConnectionGrants'>,
+  actor: PlatformActorId,
+  node: { tenantId: TenantId; scopeId: ScopeId },
+  client: ConnectionRevocationClient,
+): Promise<void> {
+  const takenBack = await admin.listConnectionGrants(actor, node.tenantId, { takenBackOn: node.scopeId });
+  if (takenBack.length === 0) return;
+  const keyOf = (g: { connectionId: string; permission: string }) => `${g.connectionId}\n${g.permission}`;
+  try {
+    const held = new Set((await client.connectorGrants(node)).map(keyOf));
+    for (const g of takenBack.filter((t) => held.has(keyOf(t)))) {
+      await client.connectorRevoke({ ...node, connectionId: g.connectionId, permission: g.permission } as Parameters<ConnectionRevocationClient['connectorRevoke']>[0]);
+    }
+  } catch (e) {
+    if (e instanceof ControlPlaneError && (e.status === 501 || isRouteMiss(e))) return;
+    throw e;
+  }
 }

@@ -73,6 +73,9 @@ const SHARED_SCOPES = [
   'CADENCE_DUE_SCOPE',
   // K-69, K-74: the same, with executor first attempts on the alarm too (cadence-due.test.ts) — CP-less as well.
   'FIRST_DUE_SCOPE',
+  // Two scripts of one app (moved-scope-reconcile.test.ts) — CP-less hosts, as a deployed app's are.
+  'MOVED_FROM_SCOPE',
+  'MOVED_TO_SCOPE',
   // #3540: scopes whose purges are due by event (purge-due.test.ts) — a CP-less host, so no directory is read.
   'PURGE_DUE_SCOPE',
   'REMOVED_PEER_SCOPE',

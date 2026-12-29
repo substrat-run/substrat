@@ -1,0 +1,406 @@
+/**
+ * A moved scope is reconciled at its new script. A scope that moves to another script of its app is copied
+ * first and routed second, so what the platform changes in between lands in the copy it leaves. The write that
+ * changes the route clears the scope's reconcile receipt, and the move reconciles the new copy at once; the
+ * scheduled reconcile finds it due whatever became of that.
+ *
+ * Driven over what is deployed: the control-plane API and its directory, the real `VerticalClient`, an app's
+ * mounted `/internal/*` surface, and one Durable Object namespace per script (`MovedFromScopeDO`,
+ * `MovedToScopeDO`). The scope is adopted at the version it already runs, the move no version change announces.
+ */
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { Hono } from 'hono';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  permissionKey, platformActorId, principalId, scopeId, tenantId,
+  type ConnectionId, type PrincipalId, type Scope, type ScopeId, type TenantId,
+} from '@substrat-run/contracts';
+import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient } from '@substrat-run/control-plane-api';
+import { heldVersion, scheduleMod } from '@substrat-run/contract-tests';
+import { mountPlatformSurface, type PlatformSurfaceDeps } from '@substrat-run/vertical-host';
+import { DELIVERY_MODE_KEY, DELIVERY_HANDOFF_KEY } from '../src/delivery-handoff.js';
+import { PURGE_ALARM_KEY } from '../src/scope-do.js';
+import { SCOPE_WAKE_KEY } from '../src/scope-wake.js';
+import { CloudflareScopeHost } from './test-host.js';
+import { warmControlPlane } from './do-warmup.js';
+import { cadenceDueHost, movedAsks } from './worker.js';
+
+const SECRET = 'moved-scope-platform-secret';
+const PROVIDER = `oidc:moved-${ulid().toLowerCase()}`;
+const SCHED = scheduleMod.manifest.id;
+const staff = platformActorId.parse(ulid());
+const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+const secretBox = webCryptoSecretBox('test-key', new Uint8Array(32).fill(7));
+const KEY = permissionKey.parse('due:write');
+const READ = permissionKey.parse('due:read');
+type Env = { CADENCE_DUE_SCOPE: DurableObjectNamespace };
+
+/** The two copies of a scope, by the script they are in. */
+const FROM = env.MOVED_FROM_SCOPE;
+const TO = env.MOVED_TO_SCOPE;
+const stub = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s));
+const rows = (ns: DurableObjectNamespace, s: ScopeId, q: string, ...params: unknown[]) =>
+  runInDurableObject(stub(ns, s), (_i, state) => state.storage.sql.exec(q, ...params).toArray());
+const stored = <T>(ns: DurableObjectNamespace, s: ScopeId, key: string) => runInDurableObject(stub(ns, s), (_i, state) => state.storage.get<T>(key));
+
+/**
+ * Fire one copy's own alarm with every schedule it holds long due, and say which of them it ran. The state rows
+ * travel with the copy, so what the copy it left ran is made old here first.
+ */
+const LONG_AGO = '2020-01-01T00:00:00.000Z';
+const ranByAlarm = async (ns: DurableObjectNamespace, s: ScopeId) => {
+  await rows(ns, s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, LONG_AGO);
+  await runDurableObjectAlarm(stub(ns, s));
+  return (await rows(ns, s, `SELECT schedule_op FROM _substrat_schedule_state WHERE kind = 'schedule' AND last_run_at <> ? ORDER BY schedule_op`, LONG_AGO)).map((r) => r['schedule_op']);
+};
+
+/** The truths a reconcile carries, as one copy of the scope holds them. */
+const holds = async (ns: DurableObjectNamespace, s: ScopeId, connection: ConnectionId) => {
+  const grants = await rows(ns, s, `SELECT relation, object FROM _substrat_tuples WHERE subject = ? AND revoked_at IS NULL ORDER BY relation, object`, `connection:${connection}`);
+  return {
+    links: (await rows(ns, s, 'SELECT external_id FROM _substrat_identity_links ORDER BY external_id')).map((r) => r['external_id']),
+    entitlements: (await rows(ns, s, 'SELECT entitlement_key FROM _substrat_entitlements ORDER BY entitlement_key')).map((r) => r['entitlement_key']),
+    sealing: (await rows(ns, s, 'SELECT provider FROM _substrat_connection_keys ORDER BY provider')).map((r) => r['provider']),
+    scopeWide: grants.filter((g) => g['object'] === `scope:${s}`).map((g) => String(g['relation']).replace('granted:', '')),
+    onEntity: grants.filter((g) => g['object'] !== `scope:${s}`).map((g) => g['object']),
+    schedules: (await cadenceDueHost(ns).systemGrantsStatusLocal(s)).find((m) => m.moduleId === SCHED)?.schedules,
+  };
+};
+
+type AppKind = 'keeps-an-owner' | 'unclaimed-seat' | 'no-owner-record';
+
+describe('a moved scope is reconciled at its new script', () => {
+  const slug = `moved-${ulid().toLowerCase()}`;
+  const live = `${slug}-live`;
+  const versionId = ulid();
+  /** The next version, which a scope that is bound to it runs in that version's own script. */
+  const nextVersionId = ulid();
+  /** A version's own script, as a push names it. */
+  const scriptOf = (id: string) => `${slug}-${id.toLowerCase()}`;
+  const pushed = scriptOf(versionId);
+  const home = tenantId.parse(ulid());
+  const owners = new Map<string, PrincipalId>();
+  const kinds = new Map<string, AppKind>();
+  let dir: CloudflareScopeHost;
+  let api: ReturnType<typeof createControlPlaneApi>;
+
+  /** What runs as one request reaches a script, by route: before the app sees it, or once it has answered. */
+  type Step = (path: string, ref: string, s: ScopeId | undefined) => Promise<void>;
+  const steps: { before?: Step; after?: Step } = {};
+  /** Every request a script was sent, in order. */
+  const sent: { path: string; ref: string; scopeId?: string }[] = [];
+
+  const surface = (kind: AppKind) => {
+    const app = new Hono<{ Bindings: Env }>();
+    mountPlatformSurface(app, {
+      platformSecret: () => SECRET,
+      hostFor: (e: Env) => cadenceDueHost(e.CADENCE_DUE_SCOPE),
+      roles: [{ key: 'boss', permissions: [KEY, READ], source: 'vertical' }],
+      ownerRoleKey: 'boss',
+      ...(kind === 'no-owner-record' ? {} : { resolveOwner: async (_e: Env, r: { scopeId: ScopeId }) => (kinds.get(r.scopeId) === 'unclaimed-seat' ? null : owners.get(r.scopeId) ?? null) }),
+    } satisfies PlatformSurfaceDeps<Env>);
+    return app;
+  };
+  const apps = { record: surface('keeps-an-owner'), none: surface('no-owner-record') };
+
+  /** The scope a request is about: its body's, else its query's. */
+  const scopeOf = async (req: Request) => {
+    const body = req.method === 'POST' ? ((await req.clone().json().catch(() => null)) as { scopeId?: ScopeId } | null) : null;
+    return body?.scopeId ?? (new URL(req.url).searchParams.get('scopeId') as ScopeId | null) ?? undefined;
+  };
+  const clientFor = (ref: string): VerticalClient =>
+    new VerticalClient({
+      platformSecret: SECRET,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const path = new URL(req.url).pathname;
+        const s = await scopeOf(req);
+        sent.push({ path, ref, ...(s ? { scopeId: s } : {}) });
+        await steps.before?.(path, ref, s);
+        const app = s && kinds.get(s) === 'no-owner-record' ? apps.none : apps.record;
+        const res = await app.fetch(req, { CADENCE_DUE_SCOPE: ref === pushed ? FROM : TO });
+        await steps.after?.(path, ref, s);
+        return res;
+      }) as typeof fetch,
+    });
+  /** The script a scope's requests reach, by the ladder every platform call climbs. */
+  const refOf = (scope: Pick<Scope, 'servingRef' | 'verticalVersionId'>) => scope.servingRef ?? scriptOf(scope.verticalVersionId!);
+  const serving = async (t: TenantId, s: ScopeId) => clientFor(refOf((await dir.admin.getScopeRecord(staff, t, s))!));
+
+  beforeAll(async () => {
+    await warmControlPlane(env.PC_CONTROL_PLANE);
+    dir = new CloudflareScopeHost({
+      scope: env.PC_SCOPE, controlPlane: env.PC_CONTROL_PLANE, secretBox,
+      connectorDelegation: {
+        invoke: async () => undefined, uploadAttachment: async () => { throw new Error('not used'); }, openAttachment: async () => null,
+        grants: async (a) => (await serving(a.tenantId, a.scopeId)).connectorGrants(a),
+        grant: async ({ entity, vertical: _vertical, ...a }) => {
+          const client = await serving(a.tenantId, a.scopeId);
+          await (entity ? client.connectorEntityGrant({ ...a, entity }) : client.connectorGrant(a));
+        },
+        revoke: async (a) => (await serving(a.tenantId, a.scopeId)).connectorRevoke(a),
+      },
+      systemSwitchDelegation: {
+        switch: async (a) => (await serving(a.tenantId, a.scopeId)).systemSwitch(a),
+        status: async (a) => (await serving(a.tenantId, a.scopeId)).systemGrantsStatus(a),
+        fenceSupported: async (a) => (await serving(a.tenantId, a.scopeId)).switchFence(a),
+      },
+      lifecycleDelegation: { deliver: async (a) => (await serving(a.tenantId, a.scopeId)).setLifecycle(a) },
+    });
+    await dir.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
+    await dir.admin.createTenant(staff, { id: home, slug: `home-${home.toLowerCase()}`, name: 'Home' });
+    await dir.admin.registerVertical(staff, { slug, name: 'Moved', source: 'cli', ownerTenant: home });
+    for (const [id, version, deploymentRef] of [[versionId, '1.0.0', pushed], [nextVersionId, '1.0.1', scriptOf(nextVersionId)]] as const) await dir.admin.publishVersion(staff, await heldVersion({
+      id, verticalSlug: slug, version, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef,
+      manifestJson: JSON.stringify({
+        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
+        bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+        digests: { manifest: 'm', permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
+      }),
+    }));
+    await dir.admin.setVerticalServing(staff, slug, { ref: live, versionId, doClasses: [], migrationTag: 't1' });
+    api = createControlPlaneApi({
+      host: dir,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      platformBaseDomains: ['global.substrat.run'],
+      provisionRetryDelaysMs: [1],
+      resolveVerticalVersion: async (_slug: string, id: string) => clientFor(scriptOf(id)),
+      resolveVerticalRef: async (ref: string) => clientFor(ref),
+    });
+  });
+  afterAll(async () => dir.close());
+
+  /** A scope of a tenant of its own, provisioned and reconciled in the script it will leave, with every kind of truth in it. */
+  const install = async (kind: AppKind = 'keeps-an-owner') => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const owner = principalId.parse(ulid());
+    const person = principalId.parse(ulid());
+    kinds.set(s, 'keeps-an-owner');
+    owners.set(s, owner);
+    await dir.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Acme' });
+    await dir.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+    await dir.admin.activateScope(staff, t, s);
+    await dir.admin.bindScopeVersion(staff, t, s, versionId);
+    await dir.admin.setScopeServingRef(staff, t, s, null);
+    await dir.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-1', principal: person, tenantId: t });
+    await dir.admin.grantEntitlement(staff, t, 'sched');
+    await dir.admin.grantEntitlement(staff, t, 'due');
+    const connection = ulid() as ConnectionId;
+    await dir.admin.createConnection(staff, { id: connection, tenantId: t, vertical: slug, provider: 'signer', label: 'Signer', secret: { token: 'x' } });
+    await clientFor(pushed).provisionInstance({ tenantId: t, scopeId: s, owner, slug: 'acme', name: 'Acme' } as Parameters<VerticalClient['provisionInstance']>[0]);
+    for (const grant of [{ permission: KEY }, { permission: READ, entity: { entityType: 'doc', entityId: 'd1' } }]) {
+      await dir.admin.grantToConnection(staff, { connectionId: connection, node: { tenantId: t, scopeId: s }, grantedBy: staff, ...grant } as Parameters<typeof dir.admin.grantToConnection>[1]);
+    }
+    const node = { tenantId: t, scopeId: s };
+    expect(await reconcile(node)).toBe(200);
+    kinds.set(s, kind);
+    expect(await holds(FROM, s, connection)).toMatchObject({ entitlements: ['due', 'sched'], scopeWide: [KEY], onEntity: ['doc:d1'], schedules: 'on' });
+    return { t, s, node, owner, person, connection };
+  };
+  const reconcile = async (n: { tenantId: TenantId; scopeId: ScopeId }) =>
+    (await api.request(`/tenants/${n.tenantId}/scopes/${n.scopeId}/provision`, { method: 'POST', headers: auth, body: '{}' })).status;
+  const adopt = (n: { tenantId: TenantId; scopeId: ScopeId }) =>
+    api.request(`/tenants/${n.tenantId}/scopes/${n.scopeId}/adopt-serving`, { method: 'POST', headers: auth });
+  /** Move the scope, with `change` run once its copy is loaded at the new script and before the route changes. */
+  const moveWith = async (n: { tenantId: TenantId; scopeId: ScopeId }, change?: () => Promise<unknown>) => {
+    let ran = false;
+    steps.after = async (path, ref, s) => {
+      if (ran || s !== n.scopeId || ref !== live || !path.startsWith('/internal/restore')) return;
+      ran = true;
+      expect((await dir.admin.getScopeRecord(staff, n.tenantId, n.scopeId))?.servingRef ?? null).toBeNull();
+      await change?.();
+    };
+    try {
+      const res = await adopt(n);
+      expect(res.status, await res.clone().text()).toBe(200);
+    } finally {
+      delete steps.after;
+    }
+    expect(ran).toBe(true);
+    expect((await dir.admin.getScopeRecord(staff, n.tenantId, n.scopeId))?.servingRef).toBe(live);
+  };
+  type Installed = Awaited<ReturnType<typeof install>>;
+  /** Every removal of a kind the reconcile answers for, made the way the platform makes it. */
+  const removeAll = async ({ t, s, node, person, connection }: Installed) => {
+    await dir.admin.unlinkIdentity(staff, t, person);
+    await dir.admin.revokeEntitlement(staff, t, 'due');
+    for (const permission of [KEY, READ]) await dir.admin.revokeFromConnection(staff, { connectionId: connection, permission, node, revokedBy: staff });
+    await dir.admin.revokeFromSystem(staff, { moduleId: SCHED, node: { tenantId: t, scopeId: s }, reason: 'stop it' });
+  };
+
+  it('takes off the new copy what was removed after the copy was made', async () => {
+    const at = await install();
+    const before = await holds(FROM, at.s, at.connection);
+    expect(before).toMatchObject({ links: ['sub-1'], sealing: ['signer'] });
+    await moveWith(at.node, () => removeAll(at));
+    expect(await holds(TO, at.s, at.connection)).toEqual({ ...before, links: [], entitlements: ['sched'], scopeWide: [], onEntity: [], schedules: 'off' });
+    // And the move wrote the receipt of that reconcile, for the script the scope is at now.
+    expect((await dir.admin.getScopeRecord(staff, at.t, at.s))?.provisionedVersionId).toBe(versionId);
+  });
+
+  it('takes off a withdrawn connection\'s sealing key and every grant it had', async () => {
+    const at = await install();
+    await moveWith(at.node, () => dir.admin.revokeConnection(staff, at.connection));
+    expect(await holds(TO, at.s, at.connection)).toMatchObject({ sealing: [], scopeWide: [], onEntity: [] });
+  });
+
+  it('holds the same after one reconcile when the removals come just after the route changed', async () => {
+    const at = await install();
+    await moveWith(at.node);
+    expect(await holds(TO, at.s, at.connection)).toMatchObject({ links: ['sub-1'], scopeWide: [KEY], schedules: 'on' });
+    await removeAll(at);
+    expect(await reconcile(at.node)).toBe(200);
+    expect(await holds(TO, at.s, at.connection)).toMatchObject({ links: [], entitlements: ['sched'], scopeWide: [], onEntity: [], schedules: 'off' });
+  });
+
+  it('a move whose own reconcile fails leaves the scope due, and the next reconcile takes the removals off', async () => {
+    const at = await install();
+    const receipt = async () => (await dir.admin.getScopeRecord(staff, at.t, at.s))?.provisionedVersionId ?? null;
+    expect(await receipt()).toBe(versionId);
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    steps.before = async (path, ref, s) => {
+      if (s === at.s && ref === live && path === '/internal/reconcile') throw new Error('the script did not answer');
+    };
+    try {
+      // A switch call would clear the receipt by itself, so none is made here.
+      await moveWith(at.node, async () => {
+        await dir.admin.unlinkIdentity(staff, at.t, at.person);
+        await dir.admin.revokeFromConnection(staff, { connectionId: at.connection, permission: KEY, node: at.node, revokedBy: staff });
+        expect(await receipt()).toBe(versionId);
+      });
+    } finally {
+      delete steps.before;
+    }
+    expect(warned).toHaveBeenCalledWith(expect.stringContaining('not reconciled at once'), expect.objectContaining({ scopeId: at.s }));
+    warned.mockRestore();
+    // The app kept the reconcile from landing, and the connection key comes off all the same.
+    expect(await holds(TO, at.s, at.connection)).toMatchObject({ links: ['sub-1'], scopeWide: [], onEntity: ['doc:d1'] });
+    // The receipt the scope held at this very version went with the route, so the scheduled reconcile finds it due.
+    expect(await receipt()).toBeNull();
+    expect(await reconcile(at.node)).toBe(200);
+    expect(await holds(TO, at.s, at.connection)).toMatchObject({ links: [], scopeWide: [] });
+    expect(await receipt()).toBe(versionId);
+  });
+
+  it('answers the same for a scope carried onto another version\'s own script', async () => {
+    const at = await install();
+    const before = await holds(FROM, at.s, at.connection);
+    // A carry refuses a source that changed since its export, so what can be missed is what is removed after its last look at it.
+    let loaded = false;
+    let changed = false;
+    steps.after = async (path, ref, s) => {
+      if (s !== at.s || changed) return;
+      if (ref !== pushed && path.startsWith('/internal/restore')) loaded = true;
+      else if (loaded && ref === pushed && path === '/internal/load-marker') {
+        changed = true;
+        await removeAll(at);
+      }
+    };
+    try {
+      const res = await api.request(`/tenants/${at.t}/scopes/${at.s}/version`, { method: 'POST', headers: auth, body: JSON.stringify({ versionId: nextVersionId }) });
+      expect(res.status, await res.clone().text()).toBe(200);
+    } finally {
+      delete steps.after;
+    }
+    expect(changed).toBe(true);
+    expect(refOf((await dir.admin.getScopeRecord(staff, at.t, at.s))!)).not.toBe(pushed);
+    expect(await holds(TO, at.s, at.connection)).toEqual({ ...before, links: [], entitlements: ['sched'], scopeWide: [], onEntity: [], schedules: 'off' });
+  });
+
+  it('a connection key taken back while the route changes is taken off both copies', async () => {
+    const at = await install();
+    // The revoke reaches the copy the scope leaves, the whole move runs, and only then is the removal recorded:
+    // the move's own reconcile read the grant as live.
+    let moved = false;
+    steps.after = async (path, ref, s) => {
+      if (moved || s !== at.s || path !== '/internal/connector-revoke') return;
+      moved = true;
+      expect(ref).toBe(pushed);
+      expect((await adopt(at.node)).status).toBe(200);
+      // The dump was taken after this revoke, so put the key back as a dump taken before it would hold it.
+      await clientFor(live).connectorGrant({ connectionId: at.connection, scopeId: at.s, permission: KEY, tenantId: at.t });
+    };
+    try {
+      await dir.admin.revokeFromConnection(staff, { connectionId: at.connection, permission: KEY, node: at.node, revokedBy: staff });
+    } finally {
+      delete steps.after;
+    }
+    expect(moved).toBe(true);
+    expect(await holds(TO, at.s, at.connection)).toMatchObject({ scopeWide: [] });
+  });
+
+  it('a scope suspended while it moves is held in the new copy before that copy\'s own work is armed', async () => {
+    const at = await install();
+    sent.length = 0;
+    await moveWith(at.node, () => dir.admin.suspendScope(staff, at.t, at.s));
+    const atNew = sent.filter((r) => r.scopeId === at.s && r.ref === live).map((r) => r.path);
+    expect(atNew.indexOf('/internal/lifecycle')).toBeGreaterThan(-1);
+    expect(atNew.indexOf('/internal/lifecycle')).toBeLessThan(atNew.indexOf('/internal/reconcile'));
+    expect(await cadenceDueHost(TO).lifecycleHeld(at.s)).toBe(true);
+    expect(await ranByAlarm(TO, at.s)).toEqual([]);
+  });
+
+  it('gives the copy a scope is adopted into, at the version it already runs, its schedules, wake, mode and marks', async () => {
+    const at = await install();
+    // Work that waits: an event no drain has taken, in the rows the move carries.
+    await vi.waitFor(async () => expect((await rows(FROM, at.s, 'SELECT id FROM _substrat_outbox WHERE drained_at IS NULL')).length).toBeGreaterThan(0), { timeout: 10_000, interval: 50 });
+    movedAsks().length = 0;
+    let armedByLoad: unknown[] = [];
+    await moveWith(at.node, async () => {
+      armedByLoad = [await stored(TO, at.s, DELIVERY_MODE_KEY), await stored(TO, at.s, DELIVERY_HANDOFF_KEY), await stored(TO, at.s, SCOPE_WAKE_KEY), await stored(TO, at.s, PURGE_ALARM_KEY)];
+    });
+    // The load brings the rows and none of these.
+    expect(armedByLoad).toEqual([undefined, undefined, undefined, undefined]);
+    expect(await stored(TO, at.s, PURGE_ALARM_KEY)).toMatchObject({ schedules: true, passDefers: true });
+    expect(await stored(TO, at.s, SCOPE_WAKE_KEY)).toMatchObject({ scopeId: at.s });
+    // The wake asks when its look is due (events wait minutes): brought forward, it asks once and hears the mode.
+    await runInDurableObject(stub(TO, at.s), async (instance, state) => {
+      const wake = (await state.storage.get<{ due: Record<string, number> }>(SCOPE_WAKE_KEY))!;
+      await state.storage.put(SCOPE_WAKE_KEY, { ...wake, due: Object.fromEntries(Object.keys(wake.due).map((k) => [k, Date.now() - 1])) });
+      await (instance as unknown as { runScopeWake(): Promise<void> }).runScopeWake();
+    });
+    expect(movedAsks().filter((a) => a.scopeId === at.s).length).toBeGreaterThan(0);
+    expect(await stored(TO, at.s, DELIVERY_MODE_KEY)).toMatchObject({ mode: 'live' });
+    expect(await stored(TO, at.s, DELIVERY_HANDOFF_KEY)).toMatchObject({ scopeId: at.s });
+    // Last, since a schedule that runs commits work of its own, which arms a wake.
+    expect(await ranByAlarm(TO, at.s)).toContain('sched/tick');
+  });
+
+  it('gives the new copy the app\'s own roles, whatever an earlier projection left in the old one', async () => {
+    const at = await install();
+    // A role projection that never landed: the old copy still holds the key its app took off the role.
+    await rows(FROM, at.s, `UPDATE _substrat_roles SET permissions = ? WHERE role_key = 'boss'`, JSON.stringify([KEY, READ, 'due:fire']));
+    await moveWith(at.node);
+    const [role] = await rows(TO, at.s, `SELECT permissions FROM _substrat_roles WHERE role_key = 'boss'`);
+    expect(JSON.parse(String(role!['permissions'])).sort()).toEqual([READ, KEY].sort());
+  });
+
+  describe('an app whose reconcile carries less tells staff', () => {
+    const told = async (s: ScopeId) => (await dir.admin.listOpsFailures(staff, { order: 'desc', limit: 50 })).filter((f) => f.operation === 'scope.move' && f.scopeId === s);
+
+    it('an app that keeps no owner of record: everything but the identity links and the sealing keys', async () => {
+      const at = await install('no-owner-record');
+      const before = await holds(FROM, at.s, at.connection);
+      await moveWith(at.node, () => removeAll(at));
+      expect(await holds(TO, at.s, at.connection)).toEqual({ ...before, entitlements: ['sched'], scopeWide: [], onEntity: [], schedules: 'off' });
+      expect(await told(at.s)).toMatchObject([{ stage: 'reconcile', status: 409, tenantId: null, message: expect.stringContaining('not the identity links or the connection sealing keys') }]);
+    });
+
+    it('an app whose record names no owner yet: the connection keys and the switches alone', async () => {
+      const at = await install('unclaimed-seat');
+      const before = await holds(FROM, at.s, at.connection);
+      await moveWith(at.node, () => removeAll(at));
+      expect(await holds(TO, at.s, at.connection)).toEqual({ ...before, scopeWide: [], onEntity: [], schedules: 'off' });
+      expect(await told(at.s)).toMatchObject([{ stage: 'reconcile', status: 409, tenantId: null, message: expect.stringContaining('refused the reconcile') }]);
+      expect((await dir.admin.getScopeRecord(staff, at.t, at.s))?.provisionedVersionId ?? null).toBeNull();
+    });
+
+    it('and an app that carries everything tells nothing', async () => {
+      const at = await install();
+      await moveWith(at.node, () => removeAll(at));
+      expect(await told(at.s)).toEqual([]);
+    });
+  });
+});

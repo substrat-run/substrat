@@ -1238,6 +1238,7 @@ describe('control-plane API', () => {
         reconciled = input;
         return { tenantId: t1, scopeId: sA, owner };
       },
+      connectorGrants: async () => [],
     } as unknown as VerticalClient;
     const delegated = createControlPlaneApi({
       host,
