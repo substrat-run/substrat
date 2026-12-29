@@ -365,23 +365,27 @@ export async function landConnectionSweep(
   conn: Pick<FirstPartyConnection, 'scope' | 'state'>,
   bindings: readonly { scopeId: string; operation: string }[],
   scopes: readonly ConnectionSweepScopeAnswer[],
-): Promise<{ landed: string[]; failed: { scopeId: string; error: string }[] }> {
+): Promise<{ landed: string[]; failed: { scopeId: string; error: string; whole?: true }[] }> {
   const operations = new Map(bindings.map((b) => [b.scopeId, b.operation]));
   const landed: string[] = [];
-  const failed: { scopeId: string; error: string }[] = [];
+  const failed: { scopeId: string; error: string; whole?: true }[] = [];
   for (const answer of scopes) {
     const operation = operations.get(answer.scopeId);
     if (operation === undefined) {
       failed.push({ scopeId: answer.scopeId, error: 'the connector answered for a scope this sweep did not carry; none of it was landed' });
       continue;
     }
+    let invoked = 0;
     try {
       const scope = await conn.scope(answer.scopeId);
-      for (const input of answer.land) await scope.invoke(operation, input);
+      for (const input of answer.land) {
+        await scope.invoke(operation, input);
+        invoked += 1;
+      }
       for (const [key, value] of Object.entries(answer.state ?? {})) await conn.state.put(key, value);
       landed.push(answer.scopeId);
     } catch (e) {
-      failed.push({ scopeId: answer.scopeId, error: e instanceof Error ? e.message : String(e) });
+      failed.push({ scopeId: answer.scopeId, error: e instanceof Error ? e.message : String(e), ...(invoked === 0 ? { whole: true as const } : {}) });
     }
   }
   return { landed, failed };
@@ -465,14 +469,14 @@ export async function sweepFirstPartyConnection<R extends { scopes: readonly unk
     /** How many bindings one call carries, at most {@link CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS} (the default). */
     bindingsPerCall?: number;
   },
-): Promise<{ found: number; results: R[]; landed: string[]; failed: { scopeId: string; error: string }[] }> {
+): Promise<{ found: number; results: R[]; landed: string[]; failed: { scopeId: string; error: string; whole?: true }[] }> {
   const door = firstPartyConnectionDoor(host, id, provider, io);
   const bindings = (await connector.bindings(door.state)).filter((b) => !connector.inactiveScopes?.has(b.binding.scopeId));
   const results: R[] = [];
   const landed: string[] = [];
-  const failed: { scopeId: string; error: string }[] = [];
+  const failed: { scopeId: string; error: string; whole?: true }[] = [];
   const failAll = (carried: readonly FirstPartyConnectionBinding[], error: string) => {
-    for (const b of carried) failed.push({ scopeId: b.binding.scopeId, error });
+    for (const b of carried) failed.push({ scopeId: b.binding.scopeId, error, whole: true });
   };
   if (bindings.length === 0) return { found: 0, results, landed, failed };
   let conn: FirstPartyConnection;
@@ -677,8 +681,8 @@ export async function sweepFirstPartyScopes<R = unknown>(
     inactiveScopes?: ReadonlySet<string>;
     binding(state: FirstPartyConnectionState, scopeId: string): Promise<FirstPartyScopeBinding | null>;
   },
-): Promise<{ found: number; results: R[]; failed: { scopeId: string; error: string }[] }> {
-  const out: { found: number; results: R[]; failed: { scopeId: string; error: string }[] } = { found: 0, results: [], failed: [] };
+): Promise<{ found: number; results: R[]; failed: { scopeId: string; error: string; whole?: true }[] }> {
+  const out: { found: number; results: R[]; failed: { scopeId: string; error: string; whole?: true }[] } = { found: 0, results: [], failed: [] };
   for (const scopeId of await connector.scopes(door.state)) {
     if (connector.inactiveScopes?.has(scopeId)) continue;
     out.found += 1;
@@ -688,13 +692,13 @@ export async function sweepFirstPartyScopes<R = unknown>(
         config: connector.config,
         serve: connector.serve,
       });
-      if (swept.outcome === 'unopened') out.failed.push({ scopeId, error: swept.error });
+      if (swept.outcome === 'unopened') out.failed.push({ scopeId, error: swept.error, whole: true });
       else if (swept.outcome === 'answered') {
         if (swept.response.ok) out.results.push(swept.response.result as R);
-        else out.failed.push({ scopeId, error: swept.response.error });
+        else out.failed.push({ scopeId, error: swept.response.error, whole: true });
       }
     } catch (e) {
-      out.failed.push({ scopeId, error: e instanceof Error ? e.message : String(e) });
+      out.failed.push({ scopeId, error: e instanceof Error ? e.message : String(e), whole: true });
     }
   }
   return out;

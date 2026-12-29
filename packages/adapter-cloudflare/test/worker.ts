@@ -1783,15 +1783,22 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
 
 /**
  * A coalescer whose pass records what it was asked for and then throws, until the log says
- * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost.
+ * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost. Once the log says
+ * `gone:<scope>` it stores a key of its own and answers that the producer is gone; once it says `held:<scope>`,
+ * and until `back:<scope>`, it rests for a day.
  */
 /** Set to make `KickThrowDO`'s `onError` hook throw too. */
 export const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
 export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
-  run: async (env, producer, wants) => {
+  run: async (env, producer, wants, _returns, storage) => {
     const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
     await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
+    if ((await log.lines()).includes(`gone:${producer.scopeId}`)) {
+      await storage.put('own', 1);
+      return { gone: true };
+    }
+    if ((await log.lines()).includes(`held:${producer.scopeId}`) && !(await log.lines()).includes(`back:${producer.scopeId}`)) return { rest: { ms: 86_400_000, wants: ['waiting'] } };
     if (!(await log.lines()).includes(`heal:${producer.scopeId}`)) throw new Error('the pass failed');
     await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
   },

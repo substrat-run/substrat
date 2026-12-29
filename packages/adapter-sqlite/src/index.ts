@@ -1519,6 +1519,7 @@ import {
   requireKeySql,
   type Requirement,
 } from '@substrat-run/kernel';
+import { afterScopeReturns, type AfterScopeReturns } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, HELD_SUBJECT_KEY_TOMBSTONES_SQL, HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL, HELD_OWED_ERASURES_SQL, HELD_DEPENDENT_ERASURES_SQL, HELD_SCOPE_EPOCHS_SQL, reapplyKeyTombstones, type HeldKeyTombstones, REAP_CONNECTIONS_PER_UNIT, reapConnectionsLeftRefusal, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
 import { ScopeActor } from './actor.js';
@@ -1884,6 +1885,12 @@ export interface SqliteScopeHostOptions {
   beforeConnectionsEnd?: BeforeConnectionsEnd;
   /** How long a change waits for `beforeConnectionsEnd`. Default `BEFORE_CONNECTIONS_END_MS`; a test passes a short one. */
   beforeConnectionsEndMs?: number;
+  /**
+   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`. Bounded
+   * (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
+   * with it, so what waited while the scope was held runs at once; absent, nothing runs.
+   */
+  afterScopeReturns?: AfterScopeReturns;
   /**
    * K-82: this host's scopes hold their roles as their own, so they effect membership in their own
    * store. At such a scope every door that gives or takes a person's scope role
@@ -3406,6 +3413,7 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly scheduleClaims = new ScheduleClaims();
   private readonly scheduleClaimMs: number;
   private readonly subjectScanRows: number | undefined;
+  private readonly onScopeReturned: AfterScopeReturns | undefined;
   private readonly connectionsEnding: { hook: BeforeConnectionsEnd | undefined; ms: number };
   /**
    * #3540: every registered schedule declared `due: 'event'`, by operation — what `ctx.scheduleDue`
@@ -3484,6 +3492,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
     this.subjectScanRows = options.subjectScanRows;
+    this.onScopeReturned = options.afterScopeReturns;
     this.connectionsEnding = { hook: options.beforeConnectionsEnd, ms: options.beforeConnectionsEndMs ?? BEFORE_CONNECTIONS_END_MS };
     this.versionId = options.versionId ?? null;
     this.ownRoles = options.ownRoles === true;
@@ -16715,8 +16724,10 @@ export class SqliteScopeHost implements ScopeHost {
       },
       suspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
-      unsuspendScope: async (actor, tenantId, scopeId, opts) =>
-        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy }),
+      unsuspendScope: async (actor, tenantId, scopeId, opts) => {
+        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy });
+        await afterScopeReturns(this.onScopeReturned, { tenantId, scopeId }, this);
+      },
       archiveScope: async (actor, tenantId, scopeId, opts) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
@@ -16757,6 +16768,7 @@ export class SqliteScopeHost implements ScopeHost {
         await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active', { copy: opts?.copy, unverified: opts?.unverified });
         // D-83 with D-89: an install returned is bound again, and so are the environments bound from it.
         await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
+        await afterScopeReturns(this.onScopeReturned, { tenantId, scopeId }, this);
       },
       reapScope: async (actor, tenantId, scopeId, opts) => {
         // #2995: a child does not outlive its parent, so a parent's reap reaps its children first,

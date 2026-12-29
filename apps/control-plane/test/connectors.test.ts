@@ -1887,8 +1887,8 @@ describe('a Microsoft 365 channel-file write, in process over the call contract 
       found: 2,
       synced: [],
       failed: [
-        { scopeId: missing, error: expect.stringMatching(/no longer exists/) },
-        { scopeId: S, error: expect.stringMatching(/Microsoft 365 sign-in failed/) },
+        { scopeId: missing, error: expect.stringMatching(/no longer exists/), whole: true },
+        { scopeId: S, error: expect.stringMatching(/Microsoft 365 sign-in failed/), whole: true },
       ],
     });
     // The missing folder's scope opened nothing; the other opened once, where its binding says.

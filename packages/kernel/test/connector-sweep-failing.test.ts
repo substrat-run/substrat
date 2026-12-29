@@ -1,0 +1,291 @@
+import { describe, expect, it } from 'vitest';
+import { connectionId, instant, platformActorId, SOURCE_CREDENTIAL_GENERATION_KEY, tenantId } from '@substrat-run/contracts';
+import type { SweepRunEntry } from '@substrat-run/contracts';
+import { runConnectorSweep, type ConnectorSweeper, type ConnectorSweepOptions } from '../src/platform-sweep.js';
+import type { FetchLike } from '../src/connector-transport.js';
+import type { ScopeHost, SweepRunFilter, SweepRunInput } from '../src/scope-host.js';
+import { setSweepFailing, SWEEP_MARKER_KEY, type SweepMarker } from '../src/connector-sweep-marker.js';
+
+/**
+ * A connection whose sweeps achieve nothing was swept at its usual cadence for as long as it kept
+ * failing, writing a failed row and filing a failure every time. These hold the sweep to: one retry at
+ * the usual cadence, then growing waits with a ceiling; every sweep that does run still filed; the wait
+ * ended by a success, a changed binding or a re-stored credential; and nothing that achieves something
+ * ever waited out.
+ */
+
+const ACTOR = platformActorId.parse('01JZ00000000000000000000SV');
+const T = tenantId.parse('01JZ00000000000000000000TN');
+const ID = connectionId.parse('01K00000000000000000000001');
+const MIN = 60_000;
+const PASS = 15 * MIN;
+/** Before the real now, so a provider's own interval (judged on the real clock) is always due. */
+const START = Date.parse('2026-01-05T00:00:00Z');
+
+function world() {
+  const clock = { now: START };
+  const ledger: SweepRunEntry[] = [];
+  const state = new Map<string, string>();
+  const bindings = [{ scopeId: 's1', operation: 'op', permission: 'p', boundAt: '2026-01-01T00:00:00.000Z' }];
+  const grants: unknown[] = [];
+  const rotate = (generation: number) =>
+    void state.set(SOURCE_CREDENTIAL_GENERATION_KEY, JSON.stringify({ generation, rotatedAt: '2026-01-05T00:00:00.000Z' }));
+  let seq = 0;
+  const write = async (e: SweepRunInput) => {
+    ledger.push({
+      id: '01Z' + String(++seq).padStart(23, '0'),
+      kind: e.kind, unit: e.unit, outcome: e.outcome, tenantId: e.tenantId ?? null, scopeId: null,
+      vertical: e.vertical ?? null, version: null, operation: e.operation ?? null, eventType: null, observedAt: null,
+      connectionId: e.connectionId ?? null, error: e.error ?? null, elapsedMs: e.elapsedMs ?? null,
+      at: instant.parse(e.at ?? new Date(clock.now).toISOString()),
+    });
+  };
+  const host = {
+    // The door a sweeper lands through; an operation named `refused` commits nothing.
+    getConnectorScope: async () => ({
+      invoke: async (operation: string) => {
+        if (operation === 'refused') throw new Error('the app refuses this record');
+      },
+    }),
+    admin: {
+      listScopes: async () => [],
+      listConnectionGrants: async () => grants,
+      listConnections: async () => [{ id: ID, provider: 'acme', tenantId: T, vertical: 'v', revokedAt: null, ownerScopeId: null }],
+      getConnectorState: async (_id: string, key: string) => {
+        const v = state.get(key);
+        return v === undefined ? undefined : JSON.parse(v);
+      },
+      swapConnectorState: async (_id: string, key: string, expected: unknown, value: unknown) => {
+        if ((expected === undefined ? undefined : JSON.stringify(expected)) !== state.get(key)) return false;
+        state.set(key, JSON.stringify(value));
+        return true;
+      },
+      listSweepRuns: async (_a: unknown, f: SweepRunFilter) =>
+        ledger
+          .filter((r) => (!f.kind || r.kind === f.kind) && (!f.unit || r.unit === f.unit) && (!f.outcome || r.outcome === f.outcome))
+          .reverse()
+          .slice(0, f.limit ?? 100),
+    },
+  } as unknown as ScopeHost;
+  const marker = (): SweepMarker | undefined => {
+    const v = state.get(SWEEP_MARKER_KEY);
+    return v === undefined ? undefined : JSON.parse(v);
+  };
+
+  /** Minutes after `START` at which the sweeper was called. */
+  const calls: number[] = [];
+  const filed: string[] = [];
+  const promised: number[] = [];
+  /** A binding connector's answer, or a throw. */
+  let answer: (door: ScopeHost) => unknown = () => { throw new Error('provider says no'); };
+  const sweeper: ConnectorSweeper = async (door) => {
+    calls.push((clock.now - START) / MIN);
+    return answer(door);
+  };
+  const run = (extra: Partial<ConnectorSweepOptions> = {}) =>
+    runConnectorSweep(host, {
+      actor: ACTOR,
+      fetch: (() => Promise.reject(new Error('unused'))) as unknown as FetchLike,
+      sweepers: { acme: sweeper },
+      clock: () => clock.now,
+      recordSweepRun: write,
+      recordSweepAttempt: write,
+      recordFailure: (f) => void filed.push(f.message),
+      onNextAttempt: (_id, at) => void promised.push(at),
+      connectionLandings: {
+        read: async () => ({ kind: 'none' }),
+        binders: { acme: { list: async () => bindings, bind: async () => undefined } },
+      },
+      ...extra,
+    });
+  /** A pass every quarter hour until `untilMinutes` after `START`. */
+  const passes = async (untilMinutes: number, extra?: Partial<ConnectorSweepOptions>) => {
+    for (; (clock.now - START) / MIN <= untilMinutes; clock.now += PASS) await run(extra);
+  };
+  return {
+    host, clock, ledger, bindings, grants, rotate, calls, filed, promised, marker, run, passes, write,
+    answers: (next: (door: ScopeHost) => unknown) => void (answer = next),
+  };
+}
+
+describe('a sweep that achieves nothing is waited out in growing steps', () => {
+  it('retries once at the usual cadence, then doubles up to six hours, filing every sweep that runs', async () => {
+    const w = world();
+    await w.passes(24 * 60);
+    expect(w.calls).toEqual([0, 15, 45, 105, 225, 465, 825, 1185]);
+    // Each sweep that ran has its row and its filed failure; a wait writes neither.
+    expect(w.ledger.filter((r) => r.kind === 'connector').map((r) => r.outcome)).toEqual(w.calls.map(() => 'failed'));
+    expect(w.filed).toHaveLength(w.calls.length);
+    expect(w.ledger.at(-1)?.error).toMatch(/8 sweeps in a row have landed nothing, so the next is not before 2026-01-06T01:45:00\.000Z/);
+    expect(w.ledger[0]?.error).not.toMatch(/in a row/);
+    // No time is promised to the connection's own alarm: it keeps waking, and sees a change at once.
+    expect(w.promised).toEqual([]);
+  });
+
+  it('counts a waited-out pass as backing off, and adds nothing to the pass errors the digest mails', async () => {
+    const w = world();
+    await w.passes(15);
+    const report = await w.run();
+    expect(report).toMatchObject({ connectionsBackingOff: 1, connectionsSkipped: 1, connectionsSwept: 0, errors: [] });
+  });
+
+  it("waits from the provider's own interval", async () => {
+    const w = world();
+    await w.passes(11 * 60, { sweepEveryMinutes: { acme: 120 } });
+    expect(w.calls).toEqual([0, 15, 255, 615]);
+  });
+
+  it.each([
+    ['the binding is made again', (w: ReturnType<typeof world>): void => { w.bindings[0]!.boundAt = '2026-01-05T00:20:00.000Z'; }],
+    ['a binding is added', (w: ReturnType<typeof world>): void => { w.bindings.push({ ...w.bindings[0]!, scopeId: 's2' }); }],
+    ['its credential is stored again', (w: ReturnType<typeof world>) => setSweepFailing(w.host, { id: ID, tenantId: T }, null)],
+    ['a poll of it succeeds some other way', (w: ReturnType<typeof world>) => w.write({ kind: 'connector', unit: ID, outcome: 'ok', tenantId: T })],
+    ['its credential is rotated', (w: ReturnType<typeof world>): void => w.rotate(2)],
+    ['it is granted a key', (w: ReturnType<typeof world>): void => void w.grants.push({ connectionId: ID, revokedAt: null, scopeId: 's1', permission: 'p', expiresAt: null })],
+  ] as const)('ends the wait when %s, and starts counting again', async (_name, change) => {
+    const w = world();
+    await w.passes(45);
+    expect(w.calls).toEqual([0, 15, 45]);
+    w.clock.now = START + 59 * MIN;
+    await change(w);
+    w.clock.now = START + 60 * MIN;
+    await w.passes(75);
+    // Swept at once though the wait ran to 105, and once more at the usual cadence.
+    expect(w.calls).toEqual([0, 15, 45, 60, 75]);
+  });
+
+  it('ends the run at a sweep that succeeds', async () => {
+    const w = world();
+    await w.passes(15);
+    w.answers(() => ({ found: 1, failed: [] }));
+    await w.passes(45);
+    expect(w.marker()?.failing).toBeUndefined();
+    expect(w.calls).toEqual([0, 15, 45]);
+  });
+
+  const REFUSED = { scopeId: 's1', error: 'refused', whole: true };
+
+  it.each([
+    ['one binding of two still lands', () => ({ found: 2, failed: [REFUSED] })],
+    ['the failed sweep landed something', () => ({ found: 1, failed: [REFUSED], landed: 3 })],
+    ['the sweeper says nothing about its bindings', () => ({})],
+    // One checkout of a binding's several, or one year of two: the rest of that binding may have landed.
+    ['a failure does not say its binding failed whole', () => ({ found: 1, landed: 0, failed: [{ scopeId: 's1', error: 'checkout cs_1: refused' }] })],
+    ['one scope fails twice and another binding does not', () => ({ found: 2, failed: [REFUSED, REFUSED] })],
+  ])('never waits out a connection where %s', async (_name, answer) => {
+    const w = world();
+    w.answers(answer);
+    await w.passes(75);
+    expect(w.calls).toEqual([0, 15, 30, 45, 60, 75]);
+  });
+
+  it('waits out a connection every binding of which fails whole', async () => {
+    const w = world();
+    w.answers(() => ({ found: 1, failed: [REFUSED] }));
+    await w.passes(75);
+    expect(w.calls).toEqual([0, 15, 45]);
+  });
+
+  it.each([
+    ['the sweep throws', (): unknown => { throw new Error('provider says no'); }],
+    ['the connection does not open', (): unknown => { throw new Error('the connection has no readable credential'); }],
+    ['a call fails for a whole binding', (): unknown => ({ found: 1, failed: [REFUSED] })],
+  ])('keeps the usual cadence for a provider declared never waited out, and writes no wait, where %s', async (_said, answer) => {
+    const w = world();
+    w.answers(answer);
+    await w.passes(75, { sweepNeverWaitedOut: new Set(['acme']) });
+    expect(w.calls).toEqual([0, 15, 30, 45, 60, 75]);
+    expect(w.marker()?.failing).toBeUndefined();
+    expect(w.filed).toHaveLength(w.calls.length);
+    expect(w.ledger.some((r) => /in a row/.test(r.error ?? ''))).toBe(false);
+  });
+
+  it('does not honour a wait already stored for a provider declared never waited out', async () => {
+    const w = world();
+    await w.passes(45);
+    expect(w.marker()?.failing?.count).toBe(3);
+    await w.passes(75, { sweepNeverWaitedOut: new Set(['acme']) });
+    expect(w.calls).toEqual([0, 15, 45, 60, 75]);
+    expect(w.marker()?.failing).toBeUndefined();
+  });
+
+  // A connector that takes payments lands each install through one connection (`exclusive`).
+  it('waits at most an hour for a provider that takes payments', async () => {
+    const w = world();
+    await w.passes(4 * 60, {
+      connectionLandings: {
+        read: async () => ({ kind: 'none' }),
+        binders: { acme: { exclusive: true, list: async () => w.bindings, bind: async () => undefined } },
+      },
+    });
+    expect(w.calls).toEqual([0, 15, 45, 105, 165, 225]);
+  });
+
+  it.each([
+    ['the hook alone', (w: ReturnType<typeof world>) => setSweepFailing(w.host, { id: ID, tenantId: T }, null)],
+    ['the rotation alone, its hook lost', async (w: ReturnType<typeof world>) => w.rotate(2)],
+  ])('does not wait after a credential stored while a sweep ran on the old one: %s', async (_name, store) => {
+    const w = world();
+    await w.passes(30);
+    w.clock.now = START + 45 * MIN;
+    let first = true;
+    w.answers(async () => {
+      if (!first) return { found: 1, failed: [] };
+      first = false;
+      await store(w);
+      throw new Error('old key');
+    });
+    await w.run();
+    w.clock.now = START + 60 * MIN;
+    await w.passes(75);
+    expect(w.calls).toEqual([0, 15, 45, 60, 75]);
+  });
+
+  it('never holds a sweep back over a state it cannot read', async () => {
+    const w = world();
+    await w.passes(45, {
+      connectionLandings: {
+        read: async () => ({ kind: 'none' }),
+        binders: { acme: { list: async () => { throw new Error('unreadable'); }, bind: async () => undefined } },
+      },
+    });
+    expect(w.calls).toEqual([0, 15, 30, 45]);
+  });
+
+  const allFailed = { found: 1, failed: [{ scopeId: 's1', error: 'record 3 is refused', whole: true }] };
+  const invoke = async (door: ScopeHost, operation: string) => (await door.getConnectorScope(ID, 's1' as never)).invoke(operation);
+
+  it.each([
+    ['answers that all of it failed', (): unknown => allFailed],
+    ['then throws', (): unknown => { throw new Error('rate limited on page 2'); }],
+  ])('is never waited out once something committed through its door, though the sweeper %s', async (_said, ends) => {
+    const w = world();
+    w.answers(async (door) => {
+      await invoke(door, 'land');
+      return ends();
+    });
+    await w.passes(75);
+    expect(w.calls).toEqual([0, 15, 30, 45, 60, 75]);
+    expect(w.ledger.at(-1)?.error).not.toMatch(/in a row/);
+  });
+
+  it('is waited out when everything it tried through its door was refused', async () => {
+    const w = world();
+    w.answers(async (door) => {
+      await invoke(door, 'refused').catch(() => undefined);
+      return allFailed;
+    });
+    await w.passes(75);
+    expect(w.calls).toEqual([0, 15, 45]);
+  });
+
+  it.each([
+    ['one checkout of three fails', { found: 1, checked: 3, landed: 0, failed: [{ scopeId: 's1', error: 'checkout cs_1: refused' }] }],
+    ['two years of one binding fail and others were synced', { found: 1, synced: [{ changed: true }], failed: [{ scopeId: 's1', error: 'year 1' }, { scopeId: 's1', error: 'year 2' }] }],
+  ])('is not waited out where %s', async (_said, result) => {
+    const w = world();
+    w.answers(() => result);
+    await w.passes(75);
+    expect(w.calls).toEqual([0, 15, 30, 45, 60, 75]);
+  });
+});
