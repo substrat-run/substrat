@@ -40,9 +40,10 @@ writeFileSync(
         { name: 'SCRATCH', class_name: 'ScratchDO' },
         { name: 'RELAY_BROKER', class_name: 'RelayBrokerDO' },
         { name: 'TWO_FORM_BROKER', class_name: 'TwoFormBrokerDO' },
+        { name: 'MOVING_BROKER', class_name: 'MovingBrokerDO' },
       ],
     },
-    migrations: [{ tag: 'v1', new_sqlite_classes: ['BrokerDO', 'ObservedBrokerDO', 'FakeScopeDO', 'FakeSupervisedScopeDO', 'ScratchDO', 'RelayBrokerDO'] }, { tag: 'v2', new_sqlite_classes: ['TwoFormBrokerDO'] }],
+    migrations: [{ tag: 'v1', new_sqlite_classes: ['BrokerDO', 'ObservedBrokerDO', 'FakeScopeDO', 'FakeSupervisedScopeDO', 'ScratchDO', 'RelayBrokerDO'] }, { tag: 'v2', new_sqlite_classes: ['TwoFormBrokerDO'] }, { tag: 'v3', new_sqlite_classes: ['MovingBrokerDO'] }],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     vars: {
       BROKER_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'facet.ts'), { nodeCompat: true })),

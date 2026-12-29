@@ -286,7 +286,8 @@ decision 2026-12-06), with its Durable Object classes and their storage, and onl
 `environmentScriptDeleteRefusal` finds nothing on it still wanted: the name has the shape only an
 environment's script has (`<stem>_e<ulid>`, never production's stable script, a major's or a version's
 archive script), no scope of the app in the tenant other than `reaped` is served from it, no copy-ledger
-entry other than `done` names it, and the reap stranded nothing. A scope or a copy that would keep it
+entry other than `done` names it, no living scope was moved from it, whichever app that scope belongs to
+now, and the reap stranded nothing. A scope or a copy that would keep it
 refuses the whole call before anything is reaped; stranded storage keeps the script and is reported
 (`scriptKept`). It all runs under the environment's serve lease, and the script goes before the name, so
 a delete that fails is finished by the same call retried. Per-version archive scripts are never deleted:
@@ -297,8 +298,9 @@ A **listed** app's environment has a script per major, as production does under 
 uploads it onto a fresh script of the environment's own (`<stem>_e<ulid>`, with its full class set) and
 moves the scope there once, data-first. Before the flip it takes a rollback snapshot on the script it
 leaves, kept as long as a pre-promote snapshot, and the record keeps that script as an earlier major
-(`earlier_majors` on `app_environments`). The snapshot and the move's copy hold the script, so the guard
-keeps it; at the environment's first serve after both are gone, it is deleted and the record forgets it.
+(`earlier_majors` on `app_environments`). The snapshot, the move's copy and the scope that was moved from it
+hold the script, so the guard keeps it for as long as that scope lives; `environment rm --delete-data` reaps
+the scope and deletes the script with it.
 `environment rm --delete-data` refuses while a rollback point is live, rather than leave a script nothing
 names. A serve cut short between the record and the move finishes the move at the next serve. A private
 app's environment serves every version on its one script, as its production does.

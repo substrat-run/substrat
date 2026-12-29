@@ -212,6 +212,14 @@ alarm and clears itself without polling the provider.
   sweep is held: a webhook, and a poll asked for, run as before. Nothing is written while it waits,
   so the failed row stays the newest, and every sweep that does run files its failure. Here the alarm
   keeps its interval and the run is skipped, so a change is seen at the next wake.
+- **A connection can wait for a person.** An app's own connector answers a sweep with a code for what a
+  person has to do at the provider (`ConnectorWaitsForPerson`: the sign-in ended, an approval is
+  needed, something on the account). Where every binding the pass polled says so, it is not filed as a
+  failure: the connection's error line says what is waited for and since when, the sweep row reads
+  `skipped` and is written once, and from the second such answer in a row the connection is swept once
+  a day, or once an hour for a provider that takes payments. Everything that ends the wait above ends
+  this one, and so does any use of the connection that works, since that clears the line. A pass where
+  some bindings wait and others landed or failed is recorded as any failed pass.
 - **A connector can declare that it is never waited out** (`sweepNeverWaitedOut` on its
   registration). Its failing sweeps then run at its usual cadence however often they fail, and
   nothing about a wait is written. The crash back-off above still holds for it. Fortnox and Planima

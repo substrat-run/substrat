@@ -78,6 +78,9 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   // K-82: a person's roles as a scope decided them, and that scope event's id.
   copyScopeMembership: both(['principal', 'roles'], ['principal', 'roles', 'scopeId', 'position']),
   transferOwner: after(...PHASE, 'from', 'to', 'abandon', 'outcome', 'fromRevoked'),
+  rewindIssuer: after(...PHASE, 'change', 'point.id', 'point.takenAt', 'undo.id', 'undo.takenAt'),
+  endIssuerRewind: after(...PHASE, 'change', 'rewindIds', 'signInsEnded', 'mailCancelled', 'shutOutAgain', 'administratorsRemoved', 'clientsStopped',
+    'passwordsCleared', 'accountsRemoved', 'shutOutForAddress', 'kept.administrators', 'kept.clients'),
   pauseRegion: after('regionId', 'placedScopes'),
   resumeRegion: after('regionId'),
   manageScopeMember: after(...PHASE, 'change', 'caller', 'principal', 'roleKey', 'from', 'to', 'revoked', 'systemHeld'),

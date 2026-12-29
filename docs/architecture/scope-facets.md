@@ -1227,8 +1227,8 @@ supervisor loads it through the scope facet's `SCOPE_LOADER`. Held by
 forwards to the registered supervisor, which loads the published broker facet through the loader.
 
 **Beside both scope classes** (step A). An app that declares `scopes: "new-supervised"` may declare the
-broker too. Its brokers may already hold rows, which the forward fence refuses, and moving a broker into a
-facet is not built, so each broker object takes one form when it is constructed (`chooseBrokerForm`):
+broker too. Its brokers may already hold rows, which the forward fence refuses, so each broker object
+takes one form when it is constructed (`chooseBrokerForm`):
 one whose own storage holds rows in a `broker_*` table, or a counter one left, and carries no supervisor marker stays the object
 broker, and every other runs through the supervisor. The generated entry asks for this
 (`registerSupervisedDeliveryBroker(DeliveryBrokerDO, { keepObjectBrokers: true })`), keeping the object
@@ -1247,6 +1247,21 @@ route refuses a two-class bundle whose adapter-cloudflare does not keep the obje
 (`packages/adapter-cloudflare/broker-facets/two-forms.test.ts`): an object holding rows stays one and
 serves, an empty broker over a tenant's object scopes delivers each intent once, the emptied broker
 wakes as the supervisor, and the read budget.
+
+**Moving a broker between the two forms** (step B, `broker-mover.ts`). The move is written and tested, and
+nothing asks for one: no route reaches `askMove`, so no broker changes form by it. Every broker of an app
+that keeps both forms is opened through `MovableBroker`, which answers through the form the storage chose.
+Asked, it stops at its own alarm: from there every call, an erasure included, is refused with
+`BrokerMoving`, which every caller takes as "ask again". The rows are copied into the other database and
+the two compared (`broker-move.ts`). Then one transaction in the object writes or drops the supervisor
+marker, carries the scopes the facet may reach and the next wake, and on the way into the facet deletes
+the object's rows, so there is never a second copy an erasure would have to know of. The object restarts
+itself, and the next call opens the new form. On the way back the facet's rows are deleted before the
+object answers. A stop at any point leaves one whole side: the next wake begins another copy, and past the
+deadline the source serves again. Two key-value entries in the object hold it, `broker:moving` while a
+move runs and `broker:last-move` after one, which also keeps a broker without rows in the object form it
+was moved to. A version from before the move does not know a half copy, so whoever comes to ask for one
+must hold the script while it runs. Held by `packages/adapter-cloudflare/broker-facets/mover.test.ts`.
 
 **A one-way step.** Once a version that serves its broker through the supervisor runs on a script, its
 brokers are facets, and the broker class as an object refuses every one of them. So pushing such a

@@ -167,8 +167,12 @@ function unreadableOf(raw: string | undefined): { unreadableIndexes?: string[] }
   }
 }
 
-export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?: number } = {}): ScopeBackupStore {
+export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?: number; now?: () => Date } = {}): ScopeBackupStore {
   const r2 = bucket as R2BucketLike;
+
+  /** A copy whose end has passed is gone to every reader, from that moment: the pass deletes its bytes later. */
+  const hasEnded = (meta: Record<string, string> | undefined): boolean =>
+    meta?.expiresAt !== undefined && Date.parse(meta.expiresAt) <= (opts.now?.() ?? new Date()).getTime();
 
   /** Every entry of the parts, read from the bucket and compared with the digest stored when it was put (#4698). */
   const readBackEntries = async (
@@ -200,6 +204,7 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
     async verify({ tenantId, scopeId, capturedAt }) {
       const obj = await r2.get(backupKey(tenantId, scopeId, capturedAt));
       if (!obj) throw new CopyUnverified('it has no manifest');
+      if (hasEnded(obj.customMetadata)) throw new CopyUnverified('it has ended');
       let m: z.infer<typeof backupManifest>;
       try {
         const raw: unknown = JSON.parse(await obj.text());
@@ -342,6 +347,7 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
         });
         for (const o of page.objects) {
           const meta = o.customMetadata ?? {};
+          if (hasEnded(meta)) continue;
           // The key is the fallback address: an object written before the metadata
           // existed (or by a manual upload) still lists rather than vanishing.
           const capturedAt = meta.capturedAt ?? o.key.slice(prefix.length).replace(/\.json$/, '');
@@ -364,9 +370,14 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       return out.sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1));
     },
 
+    async holds({ tenantId, scopeId }) {
+      // Every object under the prefix is part of a copy, so the first page answers.
+      return (await r2.list({ prefix: scopePrefix(tenantId, scopeId) })).objects.length > 0;
+    },
+
     async get({ tenantId, scopeId, capturedAt }) {
       const obj = await r2.get(backupKey(tenantId, scopeId, capturedAt));
-      if (!obj) return null;
+      if (!obj || hasEnded(obj.customMetadata)) return null;
       // Parsed through the contract on the way out: a corrupted or hand-edited object
       // fails HERE, loudly, rather than at the restore that trusted it. A manifest says so,
       // so a damaged one is refused as a manifest rather than as a whole dump.
