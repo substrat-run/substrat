@@ -3481,6 +3481,11 @@ export type CostDimension = z.infer<typeof costDimension>;
  *   twice) leaves the object `unmapped`, since which installation it serves is not guessed. A scope
  *   class's object stays `unmapped` until its id is recorded (`scope`).
  *
+ * - `test`: a script that belongs to the other environment of this account, told by the naming rule the
+ *   wrangler configs and the uploader already use: a platform worker named in `PLATFORM_SCRIPT_NAMES`
+ *   with the `-test` suffix, or a script the dispatch namespace `<namespace>-test` lists and this
+ *   environment's own directory and namespace do not. Never charged to a tenant. A script that fits
+ *   neither rule stays `unknown`.
  * - `bucket` (#3316): an R2 bucket the platform minted as one tenant's file store (#473): the tenant
  *   its ledger (`blob_stores`) records it for, or, for a tenant whose ledger is in its own directory
  *   object, the tenant id the platform wrote into the name it minted (`blobStoreBucketName`), only for
@@ -3490,7 +3495,7 @@ export type CostDimension = z.infer<typeof costDimension>;
  * `object`, `installation` and `bucket` name a tenant for the staff view only: they are in no tenant's
  * platform usage, allowance or charge (`UNBILLED_ATTRIBUTIONS`).
  */
-export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line', 'object', 'installation', 'bucket']);
+export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line', 'object', 'installation', 'bucket', 'test']);
 export type CostAttribution = z.infer<typeof costAttribution>;
 
 /**
@@ -3627,6 +3632,12 @@ export const cloudflareUsageDay = z.object({
    * list was, and for a backfilled day: a day without it says nothing of script count.
    */
   scripts: z.array(z.object({ script: z.string().min(1) })).optional(),
+  /**
+   * The scripts the other environment's dispatch namespace (`<namespace>-test`) lists, read with `scripts`.
+   * Only for attribution (`test`): a script named here and in neither this directory nor `scripts`.
+   * Absent when that list was not read; those scripts then stay `unknown`.
+   */
+  otherEnvironmentScripts: z.array(z.object({ script: z.string().min(1) })).optional(),
   /**
    * The scripts the platform's catalog holds live on the day (`wfp_catalog_script_days`): the versions'
    * archive scripts not marked pruned by then, and, for a day read within two days, the serving,
