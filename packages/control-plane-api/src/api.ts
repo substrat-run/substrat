@@ -20632,7 +20632,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * D-83 with K-65: delete each script in `left` (scripts a named environment left for a newer major)
    * that `environmentScriptDeleteRefusal` lets go, and answer the ones deleted, for the record to forget.
-   * One the guard keeps (its rollback point not yet expired, a copy not yet swept) is kept, and asked
+   * One the guard keeps (its rollback point not yet expired, a scope moved from it still living) is kept, and asked
    * again at the next serve. Nothing is deleted without a deleter. A delete that fails (a 5xx, a 429) is
    * logged and kept too: an old script must never fail the serve it rides on (the review on #4036).
    */
@@ -20645,7 +20645,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<string[]> => {
     if (!left.length || !options.deleteVerticalScript) return [];
     const actor = c.get('actor');
-    const inputs = await environmentScriptDeleteInputs(c.var.admin, actor, tenantId, slug);
+    const inputs = await environmentScriptDeleteInputs(c.var.admin, actor, tenantId, slug, left.map((e) => e.ref));
     const gone: string[] = [];
     for (const e of left) {
       const kept = environmentScriptDeleteRefusal({ slug, name, ref: e.ref, storageStranded: false, ...inputs });
@@ -25829,11 +25829,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         (s) => s.kind === 'preview' && s.slug === previewSlug(gate.slug, name) && s.status !== 'reaped',
       );
       if (ref || earlierRefs.length) {
-        const before = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug);
-        const others = {
-          scopes: before.scopes.filter((s) => s.id !== preview?.id),
-          copies: before.copies.filter((cp) => cp.scopeId !== preview?.id),
-        };
+        const others = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug, [...(ref ? [ref] : []), ...earlierRefs], preview?.id);
         for (const r of [...(ref ? [ref] : []), ...earlierRefs]) {
           const held = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref: r, storageStranded: false, ...others });
           // An earlier major's script is held by the rollback point its scope left there (owner decision
@@ -25857,7 +25853,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       let script: { scriptDeleted: string } | { scriptKept: string } | undefined;
       const earlierScripts: { deleted: string[]; kept: string[] } = { deleted: [], kept: [] };
       if (ref || earlierRefs.length) {
-        const after = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug);
+        const after = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug, [...(ref ? [ref] : []), ...earlierRefs]);
         const deleteOne = async (r: string): Promise<string | null> => {
           const kept = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref: r, storageStranded, ...after })
             ?? (options.deleteVerticalScript ? null : `the script '${r}' of the environment '${name}' is kept: this control plane deletes no scripts`);
