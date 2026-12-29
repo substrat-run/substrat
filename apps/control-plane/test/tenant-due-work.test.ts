@@ -16,6 +16,7 @@ import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid, ulidFloor } from '@substrat-run/kernel';
 import worker, { TenantDueWorkDO } from '../src/worker.js';
 import { GAUGE_HANDOFF_FRESH_MS } from '../src/constants.js';
+import { tellCopyFailures } from '../src/copy-failure.js';
 import { warmControlPlane } from './do-warmup.js';
 
 const actor = platformActorId.parse(ulid());
@@ -1276,6 +1277,29 @@ describe('K-69 tenant due work', () => {
         expect(await runs(other.t, second.s, ['fail', 'fail'])).toEqual([0, 0]);
       });
 
+      it('tells of eleven failing scopes: ten at the third run, and the eleventh at the next run that reads', async () => {
+        // The telling alone, on the real directory: the alarm's part is the tests around it.
+        const failed = Array.from({ length: 11 }, () => ({ scopeId: scopeId.parse(ulid()), moveId: ulid(), pending: false }));
+        const toldEach = async () => Promise.all(failed.map(async ({ scopeId: s }) => (await told(s)).length));
+        await tellCopyFailures(host().admin, actor, { failed, tries: 3 });
+        expect(await toldEach()).toEqual([...Array(10).fill(1), 0]);
+        // Run 7: the ten told today take no place, so the eleventh gets its row, and nobody a second.
+        await tellCopyFailures(host().admin, actor, { failed, tries: 7 });
+        expect(await toldEach()).toEqual(Array(11).fill(1));
+      });
+
+      it('tells of a second copy that starts to fail at run 4 within the hour, at run 7', async () => {
+        const at = await provision(false);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [at]);
+        expect(await runs(at.t, at.s, ['fail', 'fail', 'fail'])).toEqual([0, 0, 1]);
+        const second = { ...at, s: scopeId.parse(ulid()) };
+        await at.h.provisionScope(actor, { tenantId: tenantId.parse(at.t), scopeId: second.s });
+        await at.h.admin.activateScope(actor, tenantId.parse(at.t), second.s);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [second]);
+        expect(await runs(at.t, second.s, ['fail', 'fail', 'fail', 'fail'], 3)).toEqual([0, 0, 0, 1]);
+        expect((await told(second.s))[0]!.message).toContain("the tenant's copy clean-up has failed 7 runs in a row");
+      });
+
       /**
        * A move that died before its bind leaves a pending copy. A run that fails on it claims it for a lease, so the
        * next run finds nothing it may claim and clears the count: 1, 0, 1, 0, never three. Judged by its move's age.
@@ -1342,10 +1366,10 @@ describe('K-69 tenant due work', () => {
 
       /**
        * BUDGET: the rows one failing run writes in the directory, per table, counted with the SQL cursor's
-       * `rowsWritten` (index entries included). Only the third run in a row and every 96th after it read the
+       * `rowsWritten` (index entries included). Only the third run in a row and every 4th after it read the
        * ledger (one access-log row); only the first of those on a day writes the staff row.
        */
-      it('writes the staff row only on the third run, and reads the ledger again only on every 96th after it', async () => {
+      it('writes the staff row only on the third run, and reads the ledger again only on every 4th after it', async () => {
         // Another scope told first, so the issue its rows count on exists and every run below meets it the same way.
         const first = await provision(false);
         await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [first]);
@@ -1360,9 +1384,10 @@ describe('K-69 tenant due work', () => {
         // The third: one ledger read (its access row), one staff row, counted on the existing issue.
         expect(await run(2)).toEqual({ _substrat_access_log: 9, _substrat_issues: 2, _substrat_ops_failures: 8, scope_script_copies: 1 });
         expect(await run(3)).toEqual(failingRun);
-        expect(await run(97)).toEqual(failingRun);
-        // The 99th (3 + 96): the ledger is read again, and today's row is found, so nothing more is written.
-        expect(await run(98)).toEqual({ ...failingRun, _substrat_access_log: 9 });
+        expect(await run(5)).toEqual(failingRun);
+        // The 7th (3 + 4), about an hour on: the ledger is read again, and today's row is found, so nothing more is
+        // written. Some 24 such reads a day for one failing copy, each its access row.
+        expect(await run(6)).toEqual({ ...failingRun, _substrat_access_log: 9 });
         expect(await told(one.s)).toHaveLength(1);
       });
     });
