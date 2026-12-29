@@ -20,6 +20,7 @@ import {
   connectorPrepareResult,
   connectorScriptCallBody,
   connectorScriptCallRequest,
+  connectorScriptDescription,
   isConnectionLevelConnectorRole,
   connectorSendResult,
   connectorScriptCallTarget,
@@ -578,5 +579,28 @@ describe('connectorCallFailureOf: a throw read as the drain reads it (#3377)', (
       code: 'permission_denied',
       permission: 'protocol:read',
     });
+  });
+});
+
+describe("a first-party scope's sweep, placed on a script (§5.1)", () => {
+  const sweep = {
+    role: 'sweep',
+    provider: 'ics',
+    connection: { id: '01JDV6QZ1H9F8X3K2M4N5P6R7S', tenantId: '01JDV6QZ1H9F8X3K2M4N5P6R70', vertical: 'todo', provider: 'ics', externalAccountRef: null, expiresAt: null, secret: { url: 'https://example.test/feed.ics' } },
+    binding: { scopeId: '01JDV6QZ1H9F8X3K2M4N5P6R71', operation: 'calendar/land', permission: 'calendar:land', options: {}, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' },
+    state: [],
+  };
+  const door = { id: 'AAAAAAAAAAAAAAAAAAAAAA', envelope: 'e', signature: 's' };
+
+  it('takes a door and a credential binding as optional additions: a sweep that carries neither parses as it always did', () => {
+    expect(connectorScriptCallRequest.safeParse(sweep).success).toBe(true);
+    expect(connectorScriptCallRequest.safeParse({ ...sweep, door, credentialBinding: { url: { hosts: ['example.test'], methods: ['GET'] } } }).success).toBe(true);
+    // Strict still: a field it does not name is refused, as a script built before these fields refuses a sweep that carries them.
+    expect(connectorScriptCallRequest.safeParse({ ...sweep, door, extra: 1 }).success).toBe(false);
+  });
+
+  it("declares a script's sweep door as an optional word, absent meaning no", () => {
+    expect(connectorScriptDescription.parse({ provider: 'ics', credentialBinding: true })).toEqual({ provider: 'ics', credentialBinding: true });
+    expect(connectorScriptDescription.parse({ provider: 'ics', credentialBinding: true, sweepDoor: true })).toMatchObject({ sweepDoor: true });
   });
 });
