@@ -561,6 +561,17 @@ export { READ_SIGNALS_OFF, READ_SIGNALS_SETTING, readSignalsApps } from './read-
 export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
+export {
+  SUPERVISOR_SIGNED_PATH_NAMES,
+  SUPERVISOR_SIGNED_PATHS,
+  SUPERVISOR_SIGNED_PEER_HELD,
+  supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
+  supervisorSignedHeld,
+  supervisorSignedRefusal,
+  type SupervisorSignedApps,
+  type SupervisorSignedPath,
+} from './supervisor-signed-setting.js';
 export type { AppSelection } from './app-selection.js';
 export {
   LAKE_CUTOFF_SKEW_MS,

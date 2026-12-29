@@ -455,9 +455,21 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect((await call(sid)).status).toBe(200);
       const before = storeOf(from, sid);
       storesOf(from).set(sid, { ...before, tables: notes('kept', 'late write'), revision: '2' });
-      await sweepScopeScriptCopies(cleanup());
+      const { moveId } = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).find((c) => c.scriptRef === from)!;
+      // A row or a settle that cannot be written leaves the copy to the next sweep, and the row is filed once.
+      for (const verb of ['recordOpsFailure', 'settleScopeScriptCopy'] as const) {
+        const away = vi.spyOn(host.admin, verb).mockRejectedValueOnce(new Error('directory away'));
+        await sweepScopeScriptCopies(cleanup(), { tenantId: t, scopeId: sid });
+        away.mockRestore();
+        expect((await ledgerByRef(sid))[from]).toBe('eligible');
+      }
+      await sweepScopeScriptCopies(cleanup(), { tenantId: t, scopeId: sid });
       expect((await ledgerByRef(sid))[from]).toBe('kept');
       expect(storeOf(from, sid).tables).toEqual(notes('kept', 'late write'));
+      // Staff's own row, naming the scope and the move by id and nothing of the app's.
+      const told = await host.admin.listOpsFailures(staff, { scopeId: sid });
+      expect(told).toMatchObject([{ operation: 'scope.carry', stage: 'source-copy-kept', tenantId: null, vertical: null, status: 409, code: 'conflict', reference: moveId }]);
+      expect(told[0]!.message).not.toContain(slug);
     });
 
     it(`a ${move} that fails keeps its source, and the sweep leaves it`, async () => {
@@ -477,6 +489,24 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(storeOf(from, sid).tables).toEqual(notes('kept'));
     });
   }
+
+  it('two moves of one scope that each keep their old copy file a row each, in one sweep', async () => {
+    await servingOnce();
+    const sid = await install();
+    const leave = [
+      [refOf.get(versions.v1)!, await app.request(`/tenants/${t}/scopes/${sid}/adopt-serving`, { method: 'POST', headers: asStaff })],
+      [SERVING, await app.request(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { method: 'POST', headers: asStaff, body: JSON.stringify({ vertical: TARGET }) })],
+    ] as const;
+    for (const [from, res] of leave) {
+      expect(res.status, await res.clone().text()).toBe(200);
+      storesOf(from).set(sid, { ...storeOf(from, sid), tables: notes('kept', 'late write'), revision: '2' });
+    }
+    const moves = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((c) => c.role === 'source').map((c) => c.moveId);
+    expect(new Set(moves).size).toBe(2);
+    await sweepScopeScriptCopies(cleanup(), { tenantId: t, scopeId: sid });
+    const told = await host.admin.listOpsFailures(staff, { scopeId: sid });
+    expect(told.map((row) => row.reference).sort()).toEqual([...moves].sort());
+  });
 
   // A fork writes a copy into a script before anything routes the new scope there: the preview's
   // restore into the PR version's script, a snapshot's copy inside its source's script. Both are

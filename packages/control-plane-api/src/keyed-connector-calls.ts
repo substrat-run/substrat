@@ -408,7 +408,7 @@ export interface KeyedSweepResult {
   /** What every binding landed together: the count the pass reads to tell a sweep that changed nothing. */
   landed: number;
   /** `error` is staff's; `said`, when present, is what the binding's tenant may read about it (#3235). */
-  failed: { scopeId: string; error: string; said?: string }[];
+  failed: { scopeId: string; error: string; said?: string; whole?: true }[];
 }
 
 /**
@@ -475,7 +475,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
         if (!response.ok) throw new Error(response.error);
         const { landed, outcome } = keyedSweepResult.parse(response.result);
         if (!outcome.ok) {
-          result.failed.push({ scopeId: outcome.scopeId, error: outcome.error, ...(outcome.said === undefined ? {} : { said: outcome.said }) });
+          result.failed.push({ scopeId: outcome.scopeId, error: outcome.error, ...(outcome.said === undefined ? {} : { said: outcome.said }), ...(landed === 0 ? { whole: true as const } : {}) });
         } else if (landed > 0) {
           result.landed += landed;
           const { ok: _, ...synced } = outcome;
@@ -484,7 +484,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
           result.unchanged += 1;
         }
       } catch (err) {
-        result.failed.push({ scopeId: binding.scopeId, error: message(err) });
+        result.failed.push({ scopeId: binding.scopeId, error: message(err), whole: true });
       }
     }
     return result;

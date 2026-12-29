@@ -1,9 +1,9 @@
 import { env } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER, PREVIEW_CONNECTIONS_REFUSAL } from '@substrat-run/control-plane-api';
 import { platformActorId, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
-import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { readSweepMarker, setSweepFailing, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import worker from '../src/worker.js';
 import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -115,6 +115,14 @@ describe('previews and forks cannot send email or change connections (#2005)', (
       const res = await call('/internal/connections/upsert', upsert(scopes.install, 'INSTALL'));
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ created: true });
+    });
+
+    it('a credential stored through it ends the wait of a failing sweep', async () => {
+      expect((await call('/internal/connections/upsert', upsert(scopes.install, 'INSTALL'))).status).toBe(200);
+      const [stored] = await connections();
+      await setSweepFailing(hostFor(), stored!, { count: 3, at: new Date().toISOString(), notBefore: new Date(Date.now() + 3_600_000).toISOString(), against: 'x' });
+      expect((await call('/internal/connections/upsert', upsert(scopes.install, 'INSTALL'))).status).toBe(200);
+      await vi.waitFor(async () => expect((await readSweepMarker(hostFor(), stored!)).marker?.failing).toBeUndefined());
     });
 
     for (const shape of shapes) {

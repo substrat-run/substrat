@@ -2002,6 +2002,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530): an environment's own settings, recorded by both adapters' directories.
   'setEnvironmentSettingIn',
   'setFindingStatus',
+  // The connector sweep's failure back-off, ended where a person stores a credential again.
+  'setSweepFailing',
   'settleConnectionUse',
   'settleCopiedWork',
   // K-68 (directory split), step 3a: a crossing's settle, run by both directory objects.
