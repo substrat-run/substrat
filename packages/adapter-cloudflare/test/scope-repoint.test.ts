@@ -500,10 +500,14 @@ describe('a delivery to an app and a move of it, in the directory the host runs 
       runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (dir) =>
         (dir as unknown as Record<string, (...args: string[]) => Marked>)[verb]!(t, s, ...rest));
     const during: Marked[] = [];
+    let answer: ControlPlaneError | null = null;
     const plane = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
-      resolveVertical: async () => ({ configureInstance: async () => { during.push(await move('markScopeMove')); } }) as unknown as VerticalClient,
+      resolveVertical: async () => ({ configureInstance: async () => {
+        during.push(await move('markScopeMove'));
+        if (answer) throw answer;
+      } }) as unknown as VerticalClient,
       settingsMoveWaitMs: 0,
     });
     await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Acme' });
@@ -522,6 +526,16 @@ describe('a delivery to an app and a move of it, in the directory the host runs 
     expect(during).toHaveLength(1);
     await move('releaseScopeMark', taken.mark);
     expect((await configure()).status).toBe(200);
+
+    // The app's refusal frees the scope. A call without an answer may still be carried out: no move meanwhile.
+    answer = new ControlPlaneError(422, 'not a setting of this app');
+    expect((await configure()).status).toBe(422);
+    const again = await move('markScopeMove') as { mark: string };
+    expect(again.mark).toMatch(/^move:/);
+    await move('releaseScopeMark', again.mark);
+    answer = new ControlPlaneError(504, 'the app did not answer configure within 45 s');
+    expect((await configure()).status).toBe(504);
+    expect(await move('markScopeMove')).toEqual({ refused: 'delivering' });
     await host.close();
   });
 });

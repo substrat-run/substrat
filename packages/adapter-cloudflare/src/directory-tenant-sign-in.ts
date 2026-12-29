@@ -46,7 +46,12 @@ export const DETACHED_SIGN_IN_HOLD = 'detached:';
  */
 export const SETTINGS_MARK = 'settings:';
 export const MOVE_MARK = 'move:';
-/** How long a mark stands when it is not released: past the longest call made under one (`AUDITED_CALL_DEADLINE_MS`, 60 s). */
+/**
+ * How long a mark stands when it is not released: past the longest call made under one (`AUDITED_CALL_DEADLINE_MS`,
+ * 60 s). A delivery without an answer is never released and stands this long, since it may still land. One that
+ * lands later still is caught only when the copy left behind is compared with what was read from it, right before
+ * it is removed (`keepOrWipeSource` in control-plane-api): the marks do not make that comparison superfluous.
+ */
 export const SCOPE_MARK_MS = 90_000;
 
 /** A settings mark, with the version and the script the scope was bound to as it was given; or why none was. */

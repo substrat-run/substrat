@@ -3676,9 +3676,10 @@ export interface HostAdmin {
 
   /**
    * Mark a delivery to the scope's instance (its settings, or a change to its people) as under way, until
-   * `releaseScopeSettings`; it ends on its own soon after the longest call made under one. Any number at once: a mark holds back no
-   * other delivery. Null while the scope is being moved to another script, so nothing is written into the
-   * one it leaves. `not_found` for a scope the tenant does not hold, or one reaped.
+   * `releaseScopeSettings`; it ends on its own soon after the longest call made under one. Any number at
+   * once: a mark holds back no other delivery. Null while the scope is being moved to another script, so
+   * nothing is written into the one it leaves. `not_found` for a scope the tenant does not hold, or one
+   * reaped: a caller delivers only once the scope's row exists.
    *
    * Answers the version and the script the scope was bound to as the mark was given, in the same
    * directory call: a caller that found the instance earlier finds it again when they differ.
@@ -3691,7 +3692,14 @@ export interface HostAdmin {
     scopeId: ScopeId,
   ): Promise<{ readonly mark: string; readonly versionId: string | null; readonly servingRef: string | null } | null>;
 
-  /** The delivery under `mark` is over, whether it succeeded or not. */
+  /**
+   * The instance answered the delivery under `mark`, with a success or a refusal. Never call it for a delivery that
+   * ended without an answer (a timeout, an abort, a lost connection): it may still be carried out in the
+   * script the scope runs on now, so its mark is left to end on its own.
+   *
+   * One carried out later than that is past what a mark can hold back. It is found only when a move compares the
+   * copy it leaves behind with what it read from it, right before removing it: the marks do not make that superfluous.
+   */
   releaseScopeSettings?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, mark: string): Promise<void>;
 
   /**

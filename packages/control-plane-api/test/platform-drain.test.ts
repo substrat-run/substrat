@@ -2141,6 +2141,42 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
     ]);
   });
 
+  it('marks each instance it delivers to, and only once the directory holds its scope', async () => {
+    fresh();
+    const marked: string[] = [];
+    const released: string[] = [];
+    // As the hosted directory answers: a scope it does not hold cannot be marked.
+    const admin = new Proxy(host.admin, {
+      get(target, name) {
+        if (name === 'markScopeSettings') {
+          return async (actor: typeof staff, tenant: TenantId, scope: ScopeId) => {
+            const row = await target.getScopeRecord(actor, tenant, scope);
+            if (!row) throw Object.assign(new Error(`no scope ${scope}`), { code: 'not_found' });
+            marked.push(scope);
+            return { mark: `m${marked.length}`, versionId: row.verticalVersionId ?? null, servingRef: row.servingRef ?? null };
+          };
+        }
+        if (name === 'releaseScopeSettings') return async (_a: unknown, _t: unknown, scope: string) => void released.push(scope);
+        const value = Reflect.get(target, name, target) as unknown;
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const markingHost = new Proxy(host, {
+      get(target, name) {
+        if (name === 'admin') return admin;
+        const value = Reflect.get(target, name, target) as unknown;
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const p = { ...payloadFor(ulid(), ulid()), config: { 'app:theme': 'dark' } };
+    const outcome = await provisionTenantHandler({ ...deps(), host: markingHost })(ctx, intent('provision-tenant', { payload: p }));
+    expect(outcome).toMatchObject({ status: 'done' });
+    // The new scope for its config, then for its sign-in, and the manager's issuer for the client's addresses.
+    const app = p.instance.scopeId;
+    expect(marked).toEqual([app, app, issuerScope]);
+    expect(released).toEqual(marked);
+  });
+
   type Payload = ReturnType<typeof payloadFor>;
   it.each([
     ["another team's auth-server", (p: Payload) => payloadFor(p.tenant.id, p.instance.scopeId, 'https://auth.other.test'), /not an active team auth-server/],
