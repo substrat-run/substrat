@@ -283,6 +283,8 @@ Remove-ServicePrincipal -Identity <enterprise-app-object-id>
 
    Delete the mailboxes if you made them for this run. After part C, revoke the connection in the
    dashboard.
+   The test messages stay in the sender's and the recipient's mailboxes, and a run whose large message
+   failed may leave a draft in the sender's **Drafts**. Delete them by hand if you keep the mailboxes.
 4. In Entra, delete the QA app's client secret and certificates, then the QA app's registration. Delete
    the administrator's app too if you registered it only for this run.
 5. Delete the test team, or keep it for the next run.
