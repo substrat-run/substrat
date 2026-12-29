@@ -2241,6 +2241,31 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     expect(await holderOf(directory, kept)).toEqual([{ tenant_id: t }]);
   });
 
+  it('a cut-over team reaped keeps an archived app\'s name through the hand-back, and it goes to another team only once its hold lapses', async () => {
+    const [archived, kept] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived', archived_at: new Date().toISOString() });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, kept, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    await flip(directory, t, 'on');
+    await flip(directory, other, 'on');
+    await directory.setTenantStatus(other, 'deleting', entry(other, 'setTenantStatus') as never);
+    expect(await directory.reapTenant(other, entry(other, 'reapTenant') as never)).toBe('deleting');
+    await directory.settleDirectoryMirror();
+
+    expect(await holderOf(directory, kept)).toEqual([{ tenant_id: other }]);
+    expect(await directory.reply('bindHostnameInDirectory', [bindOf(t, world.scope, kept), entry(t, 'bindHostname')])).toMatchObject({
+      failure: { code: 'conflict' },
+    });
+    // Twelve months past the archive, the reaped team's name is free.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET archived_at = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, archived));
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, kept), entry(t, 'bindHostname') as never);
+    await directory.settleDirectoryMirror();
+    expect(await holderOf(directory, kept)).toEqual([{ tenant_id: t }]);
+    expect(await registryStub(env.DIRECTORY_REGISTRY).readClaim('hostname', kept)).toMatchObject({ holder: t });
+  });
+
   it('a name reclaimed from a released scope is bound only once that tenant\'s removal of it has landed here', async () => {
     const [archived, released] = [ulid(), freshName()];
     const { directory, world } = await verified((sql, w) => {
