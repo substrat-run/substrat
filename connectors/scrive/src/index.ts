@@ -578,6 +578,18 @@ function scriveAuthMethod(
 const signingWithdrawn = z.object({ instanceId: z.string().min(1) });
 
 /**
+ * The signing instance an event names. From its payload, or from the envelope when a delivery
+ * arrives without the payload (a subject erasure empties a marked event's: absent in process, null
+ * when routed): every event this connector answers is about the instance as its entity. Undefined
+ * when neither names one.
+ */
+function signingInstanceOf(event: { payload: unknown; entity?: { entityType: string; entityId: string } }): string | undefined {
+  if ((event.payload === undefined || event.payload === null) && event.entity?.entityType === 'protocol') return event.entity.entityId;
+  const parsed = signingWithdrawn.safeParse(event.payload);
+  return parsed.success ? parsed.data.instanceId : undefined;
+}
+
+/**
  * What one Scrive call carries of its connection's state when the platform carries it in the call
  * rather than handing the ledger beside it (#3377, D-73: control-plane-api's `withCarriedState`). Run in
  * the platform's process before the call, so it reads nothing but the call.
@@ -592,7 +604,11 @@ const signingWithdrawn = z.object({ instanceId: z.string().min(1) });
  * - **An activity read** carries every dispatch row and writes nothing, each row without its callback
  *   token, which a read has no use for.
  */
-export function scriveCallState(call: { role: string; event?: { payload: unknown }; record?: string }): {
+export function scriveCallState(call: {
+  role: string;
+  event?: { payload: unknown; entity?: { entityType: string; entityId: string } };
+  record?: string;
+}): {
   keys?: string[];
   prefix?: string;
   lease?: string;
@@ -608,8 +624,8 @@ export function scriveCallState(call: { role: string; event?: { payload: unknown
       },
     };
   }
-  const payload = call.role === 'dispatch' ? signingWithdrawn.safeParse(call.event?.payload) : undefined;
-  const instanceId = call.role === 'reconcile' ? call.record : payload?.success ? payload.data.instanceId : undefined;
+  const instanceId =
+    call.role === 'reconcile' ? call.record : call.role === 'dispatch' && call.event ? signingInstanceOf(call.event) : undefined;
   if (!instanceId) return {};
   const key = dispatchKey(instanceId);
   return call.role === 'reconcile' ? { keys: [key], lease: key } : { keys: [key, withdrawnKey(instanceId)], lease: key };
@@ -1050,13 +1066,9 @@ async function withdrawScriveDispatch(
   event: DomainEvent,
   baseUrl: string,
 ): Promise<void> {
-  // The withdrawal needs only the instance, and the envelope names it on both events. A
-  // delivery can arrive without the event's payload (a subject erasure empties a marked
-  // event's: absent in process, null when routed), and goes on from the envelope then.
-  const { instanceId } =
-    (event.payload === undefined || event.payload === null) && event.entity.entityType === 'protocol'
-      ? { instanceId: event.entity.entityId }
-      : signingWithdrawn.parse(event.payload);
+  // The withdrawal needs only the instance (`signingInstanceOf`). A payload that names none
+  // still fails its parse here, as it always did.
+  const instanceId = signingInstanceOf(event) ?? signingWithdrawn.parse(event.payload).instanceId;
   const by = event.type as ScriveWithdrawalEvent;
 
   const key = dispatchKey(instanceId);
