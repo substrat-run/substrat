@@ -1936,6 +1936,31 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await hostFor('v1').keptCopyLocal(p.scopeId)).toBeNull();
     });
 
+    // The same race, and the call that takes the mark off fails: a marked copy runs no schedules, so staff are told.
+    it.each([
+      ['does not answer', 500, () => Promise.reject(new Error('no answer'))],
+      ['is refused, since a write landed first', 409, (sid: ScopeId) => writeOn('v1', sid, 'n-late', 'late').then(() => undefined)],
+    ] as const)('when taking the mark off the live copy %s, staff get one row that says what to send', async (_how, status, onRelease) => {
+      const p = await fresh(`rb-marked-${status}`, 'rb data');
+      const held = holdFirst((ref, sid) => ref === refOf.get(version.v1) && sid === p.scopeId);
+      hooks.wipe = held.hook;
+      const a = bindTo(p.scopeId, 'v2');
+      await held.reached;
+      expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
+      hooks.release = async (_ref, sid) => { if (sid === p.scopeId) await onRelease(sid); };
+      held.release();
+      expect((await a).status).toBe(200);
+      hooks.release = undefined;
+      expect(await hostFor('v1').keptCopyLocal(p.scopeId)).not.toBeNull();
+      const rows = await dir.admin.listOpsFailures(staff, { scopeId: p.scopeId });
+      expect(rows.map((f) => [f.stage, f.status])).toEqual([['live-copy-marked', status]]);
+      // What the row says to send is what the route takes.
+      const [, path, body] = /POST (\S+) with (\{.*\})$/.exec(rows[0]!.message)!;
+      expect(path).toBe(`/tenants/${t}/scopes/${p.scopeId}/kept-copy/resolve`);
+      expect((await resolve(p.scopeId, JSON.parse(body!) as Parameters<typeof resolve>[1])).status).toBe(200);
+      expect(await hostFor('v1').keptCopyLocal(p.scopeId)).toBeNull();
+    });
+
     it('on a script that cannot fence the wipe, a rollback that lands first keeps the old script', async () => {
       const p = await fresh('rb-first', 'first data');
       unfenced.add(refOf.get(version.v1)!);

@@ -10172,6 +10172,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * keeps a changed source when it reads the route elsewhere; a rollback binding it a moment later
    * makes that store live, and a live store holds nothing divergent. Fenced on the revision read
    * now; re-reads the route first, so it never releases a copy the scope has left.
+   *
+   * A kept copy runs no schedules, so a mark that stays on the store the scope is served from is told to
+   * staff, who release it (`POST …/kept-copy/resolve`). It does not stop the carry, which has landed.
    */
   const releaseIfLive = async (
     c: ReqCtx,
@@ -10183,15 +10186,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<void> => {
     if (!(await holder.keptCopy(scope.id))) return;
     if ((await currentRoute(c, scope, versionId, carried)) !== script) return;
-    const marker = await holder.loadMarker(scope.id);
-    if (marker === 'unfenced') return;
-    const markCopy = copyLineageOf(scope);
-    await holder.releaseKeptCopy({
-      scopeId: scope.id,
-      revision: marker.revision,
-      loadStamp: marker.loadStamp, // Codex #2008 r13: the store read, not only its revision
-      ...(markCopy ? { markCopy } : {}),
-    });
+    const stillMarked = (status: number, why: string, cause?: unknown): void =>
+      recordCarryCleanup(c, scope, versionId, 'live-copy-marked', new ControlPlaneError(
+        status,
+        `scope ${scope.id} is served from its copy in '${script}', which is still marked as kept, so its schedules do ` +
+          `not run: taking the mark off failed (${why}). Release it: POST /tenants/${scope.tenantId}/scopes/${scope.id}` +
+          `/kept-copy/resolve with ${JSON.stringify({ script, action: 'release', acknowledge: { release: true } })}`,
+        undefined,
+        { cause },
+      ));
+    try {
+      const marker = await holder.loadMarker(scope.id);
+      if (marker === 'unfenced') return;
+      const markCopy = copyLineageOf(scope);
+      const out = await holder.releaseKeptCopy({
+        scopeId: scope.id,
+        revision: marker.revision,
+        loadStamp: marker.loadStamp, // Codex #2008 r13: the store read, not only its revision
+        ...(markCopy ? { markCopy } : {}),
+      });
+      if ('refused' in out && out.refused === 'changed') stillMarked(409, 'the copy changed since it was read');
+    } catch (e) {
+      stillMarked(mapError(e).status, e instanceof Error ? e.message : String(e), e);
+    }
   };
 
   /**
@@ -12972,6 +12989,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // not is skipped. A store that does not answer in time is listed with `kept: null`, never left out, and so
   // is one whose script is gone, which says so. Ids and times only. Staff only; one page of the ledger per
   // call, resumed with the `nextCursor` it answers, so a page may list nothing and still have a next.
+  // A kept copy runs no schedules. One that is also the copy its scope is served from (the scope was bound
+  // back to that script) must be released: `POST …/kept-copy/resolve`, action `release`.
   app.get('/scope-copies/kept', async (c) => {
     const actor = c.get('actor');
     const { cursor, limit } = keptCopiesQuery.parse(c.req.query());
