@@ -107,6 +107,7 @@ beforeEach(async () => {
     }),
     list: async () => [],
     get: async () => null,
+    holds: async () => false,
     endAll: async () => undefined,
   };
   const plane = tenantPlane(host, staff, { sourceBuilds: sourceBuildService({ fetch: builder }, SERVICE_TOKEN), scopeBackups });

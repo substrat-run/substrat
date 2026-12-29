@@ -1,7 +1,7 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { platformActorId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import worker from '../src/worker.js';
 import {
@@ -205,6 +205,26 @@ describe('the scheduled handler', () => {
       await deliver(Date.now(), { ...claimsOf(cut()), ...box });
       expect(await told(since)).toBe(1);
     });
+  });
+
+  it('closes a change whose outcome was never written on the first pass of an hour, not on the others', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { admin } = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const operationId = ulid();
+    const [tenant, scope] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+    const point = { id: ulid(), takenAt: '2026-12-29T10:00:00.000Z' };
+    await admin.recordIssuerRewind(staff, { change: 'rewind', tenantId: tenant, scopeId: scope, operationId, phase: 'intent', point, undo: point, note: 'n' });
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * MINUTE).toISOString();
+    await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_, state) => {
+      state.storage.sql.exec('UPDATE _substrat_admin_log SET at = ? WHERE scope_id = ?', twoHoursAgo, scope);
+    });
+    const phases = async () => (await admin.auditLog(staff, { tenantId: tenant, scopeId: scope, action: ['rewindIssuer'] })).map((r) => (r.after as { phase: string }).phase);
+    // Slots ahead of every other test's: a slot older than the last one run does nothing.
+    const hour = (Math.ceil(Date.now() / (60 * MINUTE)) + 2) * 60 * MINUTE;
+    for (const quarter of [1, 2, 3]) await deliver(hour + quarter * SLOT_EVERY_MS);
+    expect(await phases()).toEqual(['intent']);
+    await deliver(hour + 4 * SLOT_EVERY_MS);
+    expect(await phases()).toEqual(['intent', 'unknown']);
   });
 
   it('runs the pass when the claim cannot be asked for', async () => {

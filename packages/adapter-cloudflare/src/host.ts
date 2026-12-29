@@ -1,3 +1,4 @@
+import { scopeMovedOf } from './scope-moved.js';
 import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
@@ -185,6 +186,7 @@ import {
   type EventCauseInput,
   delegatedReadRecord,
   ownerTransferAudit,
+  issuerRewindAudit,
   memberChangeAudit,
   fleetRegionPauseAudit,
   peerBindingAudit,
@@ -8315,7 +8317,7 @@ export class CloudflareScopeHost implements ScopeHost {
       } catch {
         // deliberately swallowed — the rethrow below is the real signal
       }
-      throw err;
+      throw scopeMovedOf(err) ?? err;
     }
   }
 
@@ -14866,6 +14868,11 @@ export class CloudflareScopeHost implements ScopeHost {
       recordMemberChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = memberChangeAudit.parse(entry);
         await this.recordAdmin(actor, 'manageScopeMember', { tenantId, scopeId }, null, after);
+      },
+      /** One phase of an issuer's rewind, or of its end, written around the issuer's own. */
+      recordIssuerRewind: async (actor, entry) => {
+        const { tenantId, scopeId, ...after } = issuerRewindAudit.parse(entry);
+        await this.recordAdmin(actor, after.change === 'rewind' ? 'rewindIssuer' : 'endIssuerRewind', { tenantId, scopeId }, null, after);
       },
       recordConnectionBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = connectionBindingAudit.parse(entry);

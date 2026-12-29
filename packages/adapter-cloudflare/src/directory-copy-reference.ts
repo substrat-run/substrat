@@ -5,7 +5,8 @@
  * The copy's first page used to copy every directory table into a snapshot inside the directory
  * (#2868), so that pages read in later turns all read one instant. That wrote one row per directory
  * row every day, whatever had changed: 44 % of the directory's rows written, and twice its bytes
- * while a copy ran. Most of it was these five tables.
+ * while a copy ran. Most of it was five of these tables; once they were read by reference, four of five rows left
+ * were the cost days.
  *
  * A table here is read live instead, up to the largest rowid it held when the copy began (its
  * horizon). That is the same instant the snapshot gives, as long as nothing changes a row under the
@@ -17,9 +18,16 @@
  *   and the next pass takes a new one. No writer may UPDATE, REPLACE or upsert one; the adapter's
  *   suite scans every source for it (`directory-copy-by-reference.test.ts`).
  * - `log`: rows are added, and leave or change only in ways a restore does not need undone. Each
- *   entry says which, and where a row that left still is. A table that any prune can name is a `log`, never
+ *   entry says which, and where a row that left still is. When the table has been read to its end, the rows
+ *   it still holds under the horizon are counted (`referenceRemaining`), and a copy that carries fewer is refused,
+ *   however many rows a prune took meanwhile. It is a count: a gap no larger than the number of rows that left
+ *   after they were read is not seen. A table that any prune can name is a `log`, never
  *   `append-only`: `directory-copy-by-reference.test.ts` holds the registry to the tables the lake ships
  *   and to the retention windows, so a prune added later cannot leave a table here claiming otherwise.
+ *
+ * A `log` table whose writer deletes rows and writes them again is held to more: the new rows may take the same
+ * rowids in another order, which the count cannot see. Such a writer marks the open copy in its own transaction
+ * (`markReferenceReplaced`), and a copy that had not read the table to its end is refused. Only the cost days have one.
  *
  * Every row a by-reference read carries was in the table at the copy's instant; a row inserted
  * later sits above the horizon and is not read. A deploy that alters or rebuilds one of these
@@ -91,6 +99,19 @@ export const DIRECTORY_COPY_BY_REFERENCE: Readonly<Record<string, DirectoryRefer
       'before or after a move carries the earlier or the later time, and a restore of either is a true record: a ' +
       'pulse at some time. A new copy reads every table from its first row again. Rows leave only by that ' +
       'retention, and their error text changes only by subject erasure.',
+  },
+  _substrat_cost_days: {
+    kind: 'log',
+    rewrittenBy: ['cost-rollup.ts'],
+    why:
+      "The platform's cost per day and object. A read day's numbers are never written again. What changes in place, at " +
+      'any age, is whom a row is attributed to, when its object or its script is recorded (the suite holds the ' +
+      'rollup to those columns): the copy may carry a row before or after that, and recording the object again after ' +
+      "a restore attributes what is left. A day's rows are replaced only when the day is first read, over the script count an " +
+      'earlier pass took. A copy still reading the table then is refused (`markReferenceReplaced`): the new rows may take ' +
+      'the old ones\' rowids in another order. One that had read it holds the count, and the day unread, as the ledger ' +
+      '(`_substrat_cost_day_reads`) in its snapshot says, so the day is read again after a restore. Rows leave by a retention or the lake ' +
+      "window prune, both off unless configured.",
   },
 };
 
