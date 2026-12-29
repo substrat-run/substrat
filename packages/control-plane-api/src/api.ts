@@ -296,7 +296,7 @@ import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost, JudgedBinding } from '@substrat-run/kernel';
-import { rebindReviewRefusalOf, uploadedFileAccept } from '@substrat-run/kernel';
+import { rebindRaceRefusal, rebindReviewRefusalOf, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
@@ -9218,6 +9218,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           { role: 'destination', loadStamp: restoredStamp, leaseMs: copyLeaseMs });
       }
       const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, tenantId, scopeId);
+      // What the destination holds, read before the scope's data is: the restore sends it back, and the
+      // store refuses the load if anything was loaded or written there since. Staging moves neither.
+      const destMarker = await retryTransient(() => dest.loadMarker(scopeId));
       // #2450: a page at a time into the destination's stage, so a scope of any size moves.
       const { dump, loadStamp: sourceStamp, revision: sourceRevision, meta } = await transferScope(
         source, dest, { from: scopeId }, { retry: retryTransient, maxBytes: copyMaxBytes },
@@ -9226,17 +9229,39 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // data, so restoring it and routing the scope there would serve it empty while its rows stay
       // where nothing routes. Refused before anything is restored or routed.
       const mark = dumpMetaValue(meta, CARRIED_AWAY_KEY);
-      if (mark !== null) {
+      const abandonStage = async () => {
         if (!Array.isArray(dump)) await abandonCopy({ dest }, { from: scopeId, into: scopeId, stageId: dump.stageId });
+      };
+      if (mark !== null) {
+        await abandonStage();
         throw new CarriedAwaySource(
           `the copy of scope ${scopeId} in '${sourceRef}' was already ${carriedAwayPhrase(mark)} and wiped, so nothing ` +
             `was moved or bound (#1722). Reload the scope and retry.`,
           mark,
         );
       }
+      // In the words of a bind that lost the same race: a rebind's client reads its review again.
+      const changed = () => routeOpts.bind?.expectedServing
+        ? rebindRaceRefusal(routeOpts.bind.expectedServing.vertical)
+        : new ControlPlaneError(412, `scope ${scopeId} changed while its data was being moved, so nothing was moved or bound. Reload the scope and retry`);
+      // Read again after the marker, as the carry does: a move that landed first changed the binding,
+      // and a deployment that predates the marker has only this.
+      const now = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+      if (!now || (now.verticalVersionId ?? null) !== (scope.verticalVersionId ?? null) || (now.servingRef ?? null) !== (scope.servingRef ?? null)) {
+        await abandonStage();
+        throw changed();
+      }
       const restored = await restoreCarryingSwitches(c.var.admin, actor, dest, tenantId, scopeId, dump, {
         scopeId, exact: true, loadStamp: restoredStamp,
+        ...(destMarker === 'unfenced' ? {} : { expect: destMarker }),
         ...(moveId ? { fence: copyRestoreFence(moveId, recordedAt, copyLeaseMs, erasureEpoch), textFrom: source } : {}),
+      }).catch(async (e: unknown) => {
+        if (destMarker === 'unfenced' || !(e instanceof ControlPlaneError) || e.status !== 412) throw e;
+        // A 412 is the store's word for several refusals; this one is that it no longer holds what was read.
+        const held = await dest.loadMarker(scopeId).catch(() => destMarker);
+        if (held === 'unfenced' || (held.loadStamp === destMarker.loadStamp && held.revision === destMarker.revision)) throw e;
+        await abandonStage();
+        throw changed();
       });
       const flip = {
         acknowledge: routeOpts.acknowledge, expectedErasureEpoch: erasureEpoch,
@@ -10232,6 +10257,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // leave the scope serving a wiped copy. Its destination predates the fenced wipe (#1722),
         // and so the stage too: it takes the pages merged, the version-skew fallback. Its source
         // is not wiped under it: the carry the rollback overtook leaves that store alone (#3230).
+        // What the wiped store holds, and that it is still wiped, read before the dump: the restore sends the
+        // marker back. A wiped store takes no write, so one that moved since holds another load, which stands.
+        const destMarker = await retryTransient(() => carried.dest.loadMarker(scope.id));
+        const reloaded = () => new ControlPlaneError(412, `scope ${scope.id}'s store in '${carried.to}' changed while it was carried again; its source copy stays`);
+        if (!(await isCarriedAway(carried.dest, scope))) throw reloaded();
         // The epoch is read BEFORE the dump, so an erasure that lands between the two is on the fence's side of it.
         const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, scope.tenantId, scope.id);
         const { dump, loadStamp: stamp, revision, meta } = await transferScope(
@@ -10252,8 +10282,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             scopeId: scope.id,
             exact: true,
             loadStamp: restoredStamp,
+            ...(destMarker === 'unfenced' ? {} : { expect: destMarker }),
             fence: copyRestoreFence(recarryId, recordedAt, copyLeaseMs, erasureEpoch),
           });
+        } catch (e) {
+          // A refused load leaves its pages staged in the live store, where they refuse the next copy into it.
+          if (!Array.isArray(dump) && e instanceof ControlPlaneError && e.status === 412) {
+            await abandonCopy({ dest: carried.dest }, { from: scope.id, into: scope.id, stageId: dump.stageId });
+          }
+          throw e;
         } finally {
           // The scope routes to this store, so the route reaches whatever landed in it.
           await c.var.admin.settleScopeScriptCopy(actor, scope.tenantId, scope.id, carried.to, recarryId, 'done');
