@@ -4518,10 +4518,13 @@ function scopeClass(
       /** #2995: this scope's type and its parent (`null`: none), which a CP-less host's doors judge by. */
       type: string;
       parent: string | null;
+      /** #1722: this store is a kept copy, so no background work runs on it (`isKeptCopy`). */
+      keptCopy: boolean;
     } {
       return {
         verdict: this.tenantVerdict(tenantId).verdict,
         lifecycle: readLifecycle(this.switchSql()),
+        keptCopy: this.isKeptCopy(),
         type: this.scopeType(),
         parent: this.scopeParent(),
       };
@@ -7762,6 +7765,10 @@ function scopeClass(
             console.error('substrat: the live expiry could not be armed; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
             await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
           }
+          // A kept copy (#1722) does none of the scope's work: the scope runs where it was carried. What this copy
+          // was armed for stays recorded, and `releaseKeptCopy` arms the alarm again if it turns out to be the live
+          // store. What still runs here is an owed erasure (above) and closing a live socket whose time is up.
+          if (this.isKeptCopy()) return;
           await this.runScopeWake();
           await this.retryHandoff();
           // A held scope with a migration pending does nothing of the two below (`heldBehind`): what they were armed
@@ -13908,9 +13915,17 @@ function scopeClass(
       return closed;
     }
 
-    /** The lifecycle the platform last delivered to this scope (#1713), or null for none. */
-    lifecycle(): StoredScopeLifecycle | null {
-      return readLifecycle(this.switchSql());
+    /**
+     * The lifecycle the platform last delivered to this scope (#1713), or null for none. `background`: what a
+     * host's background pass holds this scope's work by, so whether it is a kept copy (#1722) as well. An
+     * argument and not a method of its own, because a host can be newer than the scope's code: code from
+     * before it answers the lifecycle alone.
+     */
+    lifecycle(): StoredScopeLifecycle | null;
+    lifecycle(background: true): { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean };
+    lifecycle(background?: true): StoredScopeLifecycle | null | { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean } {
+      const lifecycle = readLifecycle(this.switchSql());
+      return background ? { lifecycle, keptCopy: this.isKeptCopy() } : lifecycle;
     }
 
     /**
@@ -17292,16 +17307,20 @@ function scopeClass(
     /**
      * Release a kept copy that is the scope's live store after all (#1722, Codex #2008 r8): a carry
      * that protected its source when the route read elsewhere, while a rollback was about to bind
-     * it. Clears the marker only, fenced on the write revision read; the data stays as it is.
+     * it. Clears the marker only, fenced on the write revision read; the data stays as it is. The
+     * alarm did none of the scope's work while the copy was kept, so it is armed for now, and first:
+     * a release that committed always has its wake.
      */
-    releaseKeptCopy(
+    async releaseKeptCopy(
       revision: string | null,
       /** The directory says this scope is not primary (#2005): the released store is marked a copy. */
       markCopy?: boolean,
       /** The load stamp read with `revision` (Codex #2008 r13): a store a load replaced is refused.
        *  A kept copy refuses every load but its own resolution, so this holds by construction too. */
       loadStamp?: string | null,
-    ): { released: true } | { refused: 'changed' | 'not-kept' } {
+    ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
+      if (!this.metaValue(KEPT_DIVERGENT_KEY)) return { refused: 'not-kept' };
+      await this.armAlarmBy(Date.now());
       return this.revision.transactionSync(() => {
         if (!this.metaValue(KEPT_DIVERGENT_KEY)) return { refused: 'not-kept' } as const;
         if (this.metaValue(WRITE_REVISION_KEY) !== revision) return { refused: 'changed' } as const;
@@ -17347,6 +17366,20 @@ function scopeClass(
     /** This store's load stamp (#1722), or null when no load has written one. */
     private loadStamp(): string | null {
       return this.metaValue(LOAD_STAMP_KEY);
+    }
+
+    #notKept = false;
+    /**
+     * Whether this store is a kept copy (#1722): the scope was carried elsewhere and this copy holds a
+     * write the carry missed, so it waits for staff and runs no background work. Only "no" is
+     * remembered, for the instance: the one place that marks a store (`wipeCarried`) forgets it, and
+     * a kept copy reads the marker each time, so a release or a discard is seen at once.
+     */
+    private isKeptCopy(): boolean {
+      if (this.#notKept) return false;
+      if (this.hasTable('_substrat_meta') && this.metaValue(KEPT_DIVERGENT_KEY) !== null) return true;
+      this.#notKept = true;
+      return false;
     }
 
     private metaValue(key: string): string | null {
@@ -17460,6 +17493,7 @@ function scopeClass(
           if (!writtenSince && !(protectIfChanged && changedSince)) return;
           const kept: KeptCopy = { carriedTo: carriedAway.to, keptAt: carriedAway.at, revision: now.revision };
           this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, KEPT_DIVERGENT_KEY, JSON.stringify(kept));
+          this.#notKept = false;
           // Codex #2008 r12: changed ONLY by a staff clear of the copy marker — the clear's own
           // revisions span exactly the export's and the store's now — so the data is what the carry
           // copied, and only the fresher classification is not. Recorded on the marker with the
@@ -17767,7 +17801,7 @@ function scopeClass(
       revision: string | null,
       markCopy?: boolean,
       loadStamp?: string | null,
-    ): { released: true } | { refused: 'changed' | 'not-kept' } {
+    ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
       return this.releaseKeptCopy(revision, markCopy, loadStamp);
     }
 
