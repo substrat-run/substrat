@@ -15863,7 +15863,10 @@ function scopeClass(
       // rather than failing a restore over data about to be recomputed.
       // Matched without case, as SQLite resolves a table name (#1883 review).
       // #4361 row 6: a load replaces the data and may bring an older revision: signal sockets close first.
-      this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope is being loaded; open another');
+      // Not for a tombstone (`wipeCarried`): it may still be refused, which leaves the scope served here, and
+      // a page that reconnects before the seal is durable would be admitted and never closed. Its sockets
+      // close once the seal has committed, where `wipeCarried` calls it.
+      if (!isCarriedAwayDump(tables)) this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope is being loaded; open another');
       // #1686: a copy into another scope id loads no capability rows; a same-scope restore keeps them.
       // The wire nonce store is this store's own (RFC wire-signing §4): never replayed, so a load
       // starts it empty.
@@ -17436,6 +17439,11 @@ function scopeClass(
         });
         const stage = dropStage ? this.stageHead() : null;
         if (stage) this.discardStagedDump(stage.stageId);
+        // The seal is durable: the scope is served elsewhere, so an open live read here would hear nothing
+        // again. Closed with the code every other turn of the revision uses, so its client opens another
+        // through the route (one try, and it rests when that is refused). Never before the seal, and not
+        // when the wipe is refused: that leaves the scope served here.
+        this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope moved; open another');
         return true;
       } catch (e) {
         // A superseded move's tombstone: this store is not its to touch, so nothing is marked or kept.
