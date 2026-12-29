@@ -207,20 +207,26 @@ describe('a moved scope is reconciled at its new script', () => {
     (await api.request(`/tenants/${n.tenantId}/scopes/${n.scopeId}/provision`, { method: 'POST', headers: auth, body: '{}' })).status;
   const adopt = (n: { tenantId: TenantId; scopeId: ScopeId }) =>
     api.request(`/tenants/${n.tenantId}/scopes/${n.scopeId}/adopt-serving`, { method: 'POST', headers: auth });
-  /** Move the scope, with `change` run once its copy is loaded at the new script and before the route changes. */
+  /**
+   * Move the scope, with `change` run just before the route changes: after the move's last look at the copy it leaves,
+   * since a change before that look has the scope copied again, with the change in it.
+   */
   const moveWith = async (n: { tenantId: TenantId; scopeId: ScopeId }, change?: () => Promise<unknown>) => {
     let ran = false;
-    steps.after = async (path, ref, s) => {
-      if (ran || s !== n.scopeId || ref !== live || !path.startsWith('/internal/restore')) return;
-      ran = true;
-      expect((await dir.admin.getScopeRecord(staff, n.tenantId, n.scopeId))?.servingRef ?? null).toBeNull();
-      await change?.();
-    };
+    const bind = dir.admin.bindScopeVersion.bind(dir.admin);
+    const spy = vi.spyOn(dir.admin, 'bindScopeVersion').mockImplementation(async (...args) => {
+      if (!ran && args[2] === n.scopeId && args[4]?.servingRef === live) {
+        ran = true;
+        expect((await dir.admin.getScopeRecord(staff, n.tenantId, n.scopeId))?.servingRef ?? null).toBeNull();
+        await change?.();
+      }
+      return bind(...args);
+    });
     try {
       const res = await adopt(n);
       expect(res.status, await res.clone().text()).toBe(200);
     } finally {
-      delete steps.after;
+      spy.mockRestore();
     }
     expect(ran).toBe(true);
     expect((await dir.admin.getScopeRecord(staff, n.tenantId, n.scopeId))?.servingRef).toBe(live);
@@ -490,12 +496,13 @@ describe('a moved scope is reconciled at its new script', () => {
       return { tenantId: home, scopeId: s };
     }));
     waitMs = 1_500;
-    let loads = 0;
+    // Scopes, not loads: a new scope runs its first schedules by itself, and one that does so while it moves is copied again.
+    const loaded = new Set<string>();
     // The second scope's load alone takes longer than all the time there is for reconciles.
-    steps.before = async (path, ref) => {
-      if (ref !== live || !path.startsWith('/internal/restore')) return;
-      loads += 1;
-      if (loads === 2) await new Promise((loaded) => setTimeout(loaded, 1_600));
+    steps.before = async (path, ref, s) => {
+      if (ref !== live || !s || !path.startsWith('/internal/restore') || loaded.has(s)) return;
+      loaded.add(s);
+      if (loaded.size === 2) await new Promise((go) => setTimeout(go, 1_600));
     };
     try {
       const res = await api.request(`/verticals/${slug}/adopt-serving`, { method: 'POST', headers: auth, body: '{}' });
@@ -504,7 +511,7 @@ describe('a moved scope is reconciled at its new script', () => {
       waitMs = undefined;
       delete steps.before;
     }
-    expect(loads).toBe(2);
+    expect(loaded.size).toBe(2);
     for (const n of nodes) expect((await dir.admin.getScopeRecord(staff, home, n.scopeId))?.provisionedVersionId).toBe(versionId);
   });
 
