@@ -282,6 +282,11 @@ jobs:
           # Fortnox consent callback shipped green and failed every hosted round (#1291).
           # A source check is the only kind that can hold this rule.
           pnpm lint:bound-fetch
+          # An alarm() or #alarm() that hands the wake to another alarm (super.alarm, a forwarder) passes
+          # its info: without it the inner handler's next alarm is judged against now alone. The scanner's
+          # fixtures run first.
+          pnpm test:alarm-info
+          pnpm lint:alarm-info
           # A demo's Vite proxy passes Host through, because the API builds its OIDC
           # `redirect_uri` from the Host it is handed. The trap is that leaving
           # `changeOrigin` unset is the thing that breaks it — Vite's string shorthand

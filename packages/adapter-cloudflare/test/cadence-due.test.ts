@@ -174,7 +174,8 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
         }
       };
       await state.storage.deleteAlarm();
-      // Inside the run, which the runtime may answer as the alarm standing, once: the next work is a second away.
+      // Inside the run, a read answering the time being run as the alarm standing, once (a stand-in: the runtime never
+      // answers so by itself): the next work is a second away.
       const scheduledTime = Date.now() - 5;
       await answering(scheduledTime, () => runAlarm(state.storage, { scheduledTime }, () => scope.armAlarmBy(Date.now() + 1_000, false)));
       const afterRun = await getAlarm();

@@ -3645,6 +3645,8 @@ function scopeClass(
      * every alarm user re-arms from what the store holds.
      */
     #facetWakeAt: number | null = null;
+    /** Arms a call started and did not await (`armExecutorRetry`), awaited before its answer (`supervisedCall`). */
+    #arming: Promise<void> = Promise.resolve();
     /**
      * Track B: whether this facet has run a call since it started. Until it has, a call the supervisor
      * sent without its pre-arm (`unarmed`) is answered `cold` and runs nothing: a start writes before any
@@ -7639,9 +7641,12 @@ function scopeClass(
       await this.armAlarmBy(Date.parse(earliest));
     }
 
-    /** Whether no alarm is set: a facet's is its supervisor's, as it stood before this call. */
+    /**
+     * Whether no alarm stands that will fire: none, or one more than `STANDING_ALARM_STALE_MS` past
+     * (`noAlarmStanding`). A facet's is its supervisor's, as it stood before this call.
+     */
     private async alarmUnset(): Promise<boolean> {
-      return runtime === 'facet' ? (this.#currentPlatformCall()?.alarmAt ?? null) === null : (await this.ctx.storage.getAlarm()) === null;
+      return noAlarmStanding(runtime === 'facet' ? (this.#currentPlatformCall()?.alarmAt ?? null) : await this.ctx.storage.getAlarm());
     }
 
     /** The one alarm, moved only earlier: every user of it arms through here (#938, K-69). */
@@ -7831,9 +7836,12 @@ function scopeClass(
       const live = platform && typeof platform === 'object' ? platform : null;
       let value: unknown;
       try {
-        value = await this.#asPlatformCall(live, async () =>
-          (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []),
-        );
+        value = await this.#asPlatformCall(live, async () => {
+          const answer = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
+          // An arm the call left running is read inside the call, where its switches still are.
+          await this.#arming;
+          return answer;
+        });
       } finally {
         this.#facetServed = true;
       }
@@ -14093,9 +14101,13 @@ function scopeClass(
         // #1525: the call this attempt ran in, as the coordinator named it.
         invocationId,
       );
-      // K-69: a retry is the scope alarm's to run where a pass left retries to it. Not awaited: the
+      // K-69: a retry is the scope alarm's to run where a pass left retries to it. Not awaited here (a facet's
+      // call awaits it before it answers, `#arming`, so its wake is in the answer): the
       // journal row is the fact, and a retry not armed is armed by the next pass's drain (`leavesExecutorRetries`).
-      if (nextAttemptAt !== null) void this.armExecutorRetry(Date.parse(nextAttemptAt));
+      if (nextAttemptAt !== null) {
+        const arm = this.armExecutorRetry(Date.parse(nextAttemptAt));
+        this.#arming = Promise.all([this.#arming, arm]).then(() => undefined);
+      }
       return attempts;
     }
 

@@ -748,6 +748,12 @@ place the `FetchLike` cast lives — never as the bare global, in any spelling. 
 throws `Illegal invocation` when a connector calls the bare global as `input.fetch(…)`,
 and neither Node nor the workers vitest pool does, so no suite can catch it; the Fortnox
 consent callback shipped green and failed every hosted round that way, #1291),
+`lint:alarm-info` (`tools/alarm-info.mjs`, fixtures via `pnpm test:alarm-info`: an `alarm` method, or the
+private `#alarm` a handler hands its body to, that hands the wake on, by `super.alarm(…)` or by forwarding
+`'alarm'` to an inner object, takes the `AlarmInvocationInfo` and passes it. The kernel's `runAlarm` sets a
+handler's next alarm after the time the running one is for, and a handler handed no info is judged against
+now alone. An `alarm` that forwards nothing is its own handler and is not judged; a reasoned exception is
+`alarm-info-allow: <reason>` on the line above the method or the call),
 `lint:vite-proxy` (`tools/vite-proxy-host.mjs`: a demo's dev proxy passes Host through, in
 the object form with `changeOrigin: false` written out — the string shorthand expands to
 `changeOrigin: true`, and the API builds its OIDC `redirect_uri` from the Host it is handed,

@@ -919,7 +919,8 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
       // A kick waits for the window's end, a second away; the run comes early by this object's clock.
       await state.storage.put('state', { producer: { tenantId: t, scopeId: s }, lastStartedAt: Date.now() - 59_000, dirty: true, wants: ['waiting'] });
       const scheduledTime = Date.now() - 5;
-      // Inside the handler the runtime may answer the time being run as the alarm standing, once.
+      // A read inside the handler answers the time being run as the alarm standing, once. The runtime never answers
+      // so by itself (the time being run reads as none); the stand-in holds that the run sets the next one all the same.
       const getAlarm = state.storage.getAlarm.bind(state.storage);
       let once = true;
       state.storage.getAlarm = async (...a: Parameters<typeof getAlarm>) => {
