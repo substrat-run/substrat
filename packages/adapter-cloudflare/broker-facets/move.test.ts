@@ -178,6 +178,17 @@ describe('a broker copied between its object and its facet (step B, slice 1)', (
           make: () => h.sql('CREATE TABLE notes (a)'),
           undo: () => h.sql('DROP TABLE notes'),
         },
+        {
+          // It reads as the even number below it at both ends, so the compare calls them equal.
+          why: /broker_deliveries holds a whole number beyond 2\^53/,
+          make: () => h.sql(`UPDATE broker_deliveries SET attempts = 9007199254740993 WHERE state = 'dead'`),
+          undo: () => h.sql(`UPDATE broker_deliveries SET attempts = 8 WHERE state = 'dead'`),
+        },
+        {
+          why: /numbering of broker_delivery_events is beyond 2\^53/,
+          make: () => h.sql(`UPDATE sqlite_sequence SET seq = 9007199254740993 WHERE name = 'broker_delivery_events'`),
+          undo: () => h.sql(`UPDATE sqlite_sequence SET seq = 3 WHERE name = 'broker_delivery_events'`),
+        },
         { why: /does not carry: key other/, make: () => state.storage.put('other', 1), undo: () => state.storage.delete('other') },
         {
           why: new RegExp(`schema is at step ${step + 1} and the target's at ${step}`),

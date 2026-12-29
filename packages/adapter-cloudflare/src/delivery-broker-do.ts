@@ -262,6 +262,19 @@ export function defineDeliveryBrokerDO<Env = unknown>(options: DeliveryBrokerOpt
  */
 export type BrokerRuntime = 'object' | 'facet';
 
+/** Kept beside the instances and not on the class, whose every method an RPC caller could reach. */
+const moveViews = new WeakMap<object, () => BrokerMoveView>();
+
+/**
+ * Step B: what this broker is, for a move to compare (`broker-move.ts`): its receivers, what is carried
+ * for it, and its next wake. For code holding the instance.
+ */
+export function brokerMoveViewOf(broker: object): BrokerMoveView {
+  const view = moveViews.get(broker);
+  if (!view) throw new Error('broker move: this broker class cannot say what it would be');
+  return view();
+}
+
 export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, runtime: BrokerRuntime): DeliveryBrokerDOClass<Env> {
   const subscriptions: DeliveryBrokerSubscription<Env>[] = [
     ...(options.receiver ? [{ name: 'default', receiver: options.receiver, ...(options.policy ? { policy: options.policy } : {}) }] : []),
@@ -272,7 +285,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
   const DeliveryBrokerDO = class DeliveryBrokerDO extends DurableObject<Env> implements DeliveryBrokerRpc, DeliveryBrokerDeadLetterRpc, DeliveryBrokerRelayRpc {
     private readonly store: BrokerStore;
     private readonly receivers: Record<string, DeliveryReceiver>;
-    /** Step B: the same receivers as a move compares them (`moveView`). */
+    /** Step B: the same receivers as a move compares them (`brokerMoveViewOf`). */
     private readonly receiverViews: readonly BrokerReceiverView[];
     private readonly telemetry: BrokerTelemetry | null;
     /** Track B: hands a facet's points on through the call's handle; absent for a dataset written directly. */
@@ -311,6 +324,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       // In a facet, what its receivers are built over: its constants, and the call's handle.
       const env: Env =
         runtime === 'facet' ? ({ ...(objectEnv as object), platform: () => this.facetPlatform() } as Env) : objectEnv;
+      moveViews.set(this, () => this.#moveView());
       this.brokerName = runtime === 'facet' ? (objectEnv as Partial<BrokerFacetEnv> | undefined)?.SUBSTRAT_BROKER_NAME : ctx.id.name;
       // The rows each call reads and writes, by entry, as points in the dataset the app's scopes already
       // write to (`platform-object-work.ts`): none where the script binds none, and no row of its own.
@@ -606,11 +620,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       return times.length ? Math.min(...times) : null;
     }
 
-    /**
-     * Step B: what this broker is, for a move to compare (`broker-move.ts`): its receivers, what is
-     * carried for it, and its next wake. Not of the RPC surface: only code holding the instance calls it.
-     */
-    moveView(): BrokerMoveView {
+    #moveView(): BrokerMoveView {
       return {
         receivers: this.receiverViews,
         carried: {
