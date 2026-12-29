@@ -6451,8 +6451,8 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** #5537: the status changes counted for these scopes, from wherever the tenant's counts are written. */
-  scopeLifecycleRevisions(tenantId: string, scopeIds: string[]): Record<string, number> | Promise<Record<string, number>> {
-    if (this.lifecycleCutOver(tenantId)) return this.scopeRead<Record<string, number>>(tenantId, { kind: 'revisions', scopeIds });
+  scopeLifecycleRevisions(tenantId: string, scopeIds: string[]): Record<string, string> | Promise<Record<string, string>> {
+    if (this.lifecycleCutOver(tenantId)) return this.scopeRead<Record<string, string>>(tenantId, { kind: 'revisions', scopeIds });
     return scopeLifecycleRevisionsIn(this.sql, tenantId, scopeIds);
   }
 

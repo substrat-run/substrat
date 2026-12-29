@@ -14,8 +14,8 @@ import { unreapedChildrenOf } from './child-scopes.js';
  * touches anything, and the person confirms the new plan.
  *
  * The state is what the record carries (status, when it was archived and from what, whether it is a
- * fork) and `revision`, a number the host moves at every status change (#5537): a suspend and an
- * unsuspend leave the record as it was, and move the revision.
+ * fork) and `revision`, a string the host changes at every status change (#5537): a suspend and an
+ * unsuspend leave the record as it was, and change the revision.
  */
 export interface RetirePlan {
   plan: string;
@@ -30,7 +30,7 @@ export interface RetirePlanMember {
   archivedFromStatus: Scope['status'] | null;
   forkedFrom: ScopeId | null;
   /** `HostAdmin.scopeLifecycleRevisions`, compared for equality only. */
-  revision: number;
+  revision: string;
 }
 
 /** The plan of `scope`'s retirement as the directory holds it now. */
@@ -49,7 +49,7 @@ export async function retirePlanOf(
       archivedAt: m.archivedAt,
       archivedFromStatus: m.archivedFromStatus ?? null,
       forkedFrom: m.forkedFrom,
-      revision: revisions[m.id] ?? 0,
+      revision: revisions[m.id] ?? '',
     }))
     .sort((a, b) => (a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0));
   const hostnames: RetirePlan['hostnames'] = [];
@@ -91,7 +91,7 @@ export const retirePlanBody = z
           archivedAt: z.string().nullable(),
           archivedFromStatus: z.string().nullable(),
           forkedFrom: z.string().nullable(),
-          revision: z.number().int().nonnegative(),
+          revision: z.string(),
         }),
       )
       .min(1),

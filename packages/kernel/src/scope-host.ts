@@ -4592,7 +4592,7 @@ export interface HostAdmin {
 
   /**
    * #5537: a status revision for each named scope of `tenantId`. It moves with every status change, so
-   * one that left a status and came back reads differently. Compare a scope's number with an earlier one
+   * one that left a status and came back reads differently, also across a directory restore. Compare a scope's string with an earlier one
    * from the same host for equality, nothing else. A scope with none recorded, unknown, or another
    * tenant's is absent.
    */
@@ -4600,7 +4600,7 @@ export interface HostAdmin {
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeIds: readonly ScopeId[],
-  ): Promise<Partial<Record<ScopeId, number>>>;
+  ): Promise<Partial<Record<ScopeId, string>>>;
 
   // -- scope data introspection (kernel-design §5.4's admin-query RPC) --------
   // A read-only window into a scope's OWN database — the console/dashboard "Data"

@@ -1007,7 +1007,7 @@ export function runScopeRead(
   sql: SqlStorage,
   tenantId: string,
   q: ScopeRead,
-): ScopeRow | ScopeRow[] | string[] | Record<string, number> | null {
+): ScopeRow | ScopeRow[] | string[] | Record<string, string> | null {
   switch (q.kind) {
     case 'scope':
       // An absent scope is answered null: `undefined` is not a value every hop keeps.

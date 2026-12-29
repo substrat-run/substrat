@@ -4989,6 +4989,31 @@ export function scopeHostContractSuite(
         expect((await host.admin.auditLog(staff, ownRestores)).length).toBe(restoresInCopy + 1);
       });
 
+      // #5537: a restore takes the directory's status history back, and the changes after it must not
+      // arrive at a revision that was read before it.
+      it('a status revision read before a restore does not come again after it (#5537)', async () => {
+        const t = tenantId.parse(ulid());
+        const sc = scopeId.parse(ulid());
+        await host.admin.createTenant(staff, { id: t, slug: `rev-${t.toLowerCase()}`, name: 'Revisions' });
+        await host.provisionScope(staff, { tenantId: t, scopeId: sc, jurisdiction: 'eu' });
+        await host.admin.activateScope(staff, t, sc);
+        const bounce = async () => {
+          await host.admin.suspendScope(staff, t, sc);
+          await host.admin.unsuspendScope(staff, t, sc);
+        };
+        const read = async () => (await host.admin.scopeLifecycleRevisions(staff, t, [sc]))[sc];
+        const backup = await host.admin.exportDirectory(staff);
+        // One more admin-log row than the restored history will have, so row numbers come round too.
+        const other = tenantId.parse(ulid());
+        await host.admin.createTenant(staff, { id: other, slug: `rev-${other.toLowerCase()}`, name: 'Other' });
+        await bounce();
+        const confirmed = await read();
+
+        await host.admin.restoreDirectory(staff, backup);
+        await bounce();
+        expect(await read()).not.toBe(confirmed);
+      });
+
       // #4828 (1), the owner's decision: a restore never brings back a connection revoked after the
       // copy was taken. The tombstone the revoke left in the directory is carried across the replace,
       // and the revoke applied again to the copy's live row: the secret, the connector state (where
@@ -10175,7 +10200,7 @@ export function scopeHostContractSuite(
       const sc = scopeId.parse(ulid());
       await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
       await host.provisionScope(staff, { tenantId: t, scopeId: sc, jurisdiction: 'eu' });
-      const read = async () => (await host.admin.scopeLifecycleRevisions(staff, t, [sc]))[sc] ?? 0;
+      const read = async () => (await host.admin.scopeLifecycleRevisions(staff, t, [sc]))[sc] ?? '';
 
       const provisioned = await read();
       await host.admin.activateScope(staff, t, sc);

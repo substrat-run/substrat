@@ -60,19 +60,23 @@ export function bumpLifecycleRevisionIn(store: LifecycleStore, subject: string):
   store.touched?.(LIFECYCLE_REVISIONS, [subject]);
 }
 
-/** #5537: the `scope:<id>` counts of `tenantId`'s named scopes. One with none counted is absent. */
-export function scopeLifecycleRevisionsIn(sql: SqlStorage, tenantId: string, scopeIds: readonly string[]): Record<string, number> {
+/**
+ * #5537: `<directory:epoch>:<scope:id count>` for `tenantId`'s named scopes; one with none counted is absent.
+ * A restore takes the counts back and mints an epoch, so a revision never comes again after one.
+ */
+export function scopeLifecycleRevisionsIn(sql: SqlStorage, tenantId: string, scopeIds: readonly string[]): Record<string, string> {
   const rows = sql
     .exec(
-      `SELECT s.scope_id AS scope_id, r.revision AS revision
+      `SELECT s.scope_id AS scope_id, COALESCE(e.revision, 0) AS epoch, r.revision AS revision
          FROM json_each(?) ids
          JOIN scopes s ON s.scope_id = ids.value AND s.tenant_id = ?
-         JOIN lifecycle_revisions r ON r.subject = 'scope:' || s.scope_id`,
+         JOIN lifecycle_revisions r ON r.subject = 'scope:' || s.scope_id
+         LEFT JOIN lifecycle_revisions e ON e.subject = 'directory:epoch'`,
       JSON.stringify(scopeIds),
       tenantId,
     )
-    .toArray() as unknown as { scope_id: string; revision: number }[];
-  return Object.fromEntries(rows.map((r) => [r.scope_id, r.revision]));
+    .toArray() as unknown as { scope_id: string; epoch: number; revision: number }[];
+  return Object.fromEntries(rows.map((r) => [r.scope_id, `${r.epoch}:${r.revision}`]));
 }
 
 /**
