@@ -147,6 +147,11 @@ export interface IcsConnectorOptions {
   now?: () => number;
   /** {@link ICS_LANDINGS_PER_PASS} by default. */
   landingsPerPass?: number;
+  /**
+   * The most bytes of changes one pass lands (their JSON), besides {@link landingsPerPass}: event texts can be long, and
+   * a platform that lands through a door lives by that door's time. Unset, a pass is bounded by count alone.
+   */
+  landingBytesPerPass?: number;
   /** Answer {@link IcsSyncResult.version}. Set by the connector's script, never by the configuration. */
   reportVersion?: boolean;
   /** {@link ICS_MAX_FEED_BYTES} by default. */
@@ -339,6 +344,14 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
   let removed = 0;
   let more = false;
   let stop: unknown;
+  let bytes = 0;
+  const byteBudget = options.landingBytesPerPass ?? Infinity;
+  /** Whether one more change fits the pass: by count, and by bytes once something has landed. */
+  const fits = (change: IcsEventChange): boolean => {
+    if (upserts + removed >= budget) return false;
+    if (upserts + removed > 0 && bytes + JSON.stringify(change).length > byteBudget) return false;
+    return true;
+  };
 
   /** Land one change. False when the app refused this record; a failure that is not the record's own throws. */
   const land = async (change: IcsEventChange, fp: string): Promise<boolean> => {
@@ -369,10 +382,11 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
       if (seen.get(event.eventId) === fp) continue;
       const held = failing.get(event.eventId);
       if (held?.fingerprint === fp && held.attempts >= ICS_ROW_ATTEMPTS) continue;
-      if (upserts + removed >= budget) {
+      if (!fits(event)) {
         more = true;
         break;
       }
+      bytes += byteBudget === Infinity ? 0 : JSON.stringify(event).length;
       if (await land(event, fp)) {
         seen.set(event.eventId, fp);
         upserts++;
@@ -381,11 +395,12 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
     const inFeed = new Set(events.map((e) => e.eventId));
     for (const eventId of more ? [] : seen.ids()) {
       if (inFeed.has(eventId)) continue;
-      if (upserts + removed >= budget) {
+      const change: IcsEventChange = { change: 'removed', connectionId: key.connectionId, calendarId: key.calendarId, eventId, observedAt: now() };
+      if (!fits(change)) {
         more = true;
         break;
       }
-      const change: IcsEventChange = { change: 'removed', connectionId: key.connectionId, calendarId: key.calendarId, eventId, observedAt: now() };
+      bytes += byteBudget === Infinity ? 0 : JSON.stringify(change).length;
       if (await land(change, 'removed')) {
         seen.delete(eventId);
         removed++;

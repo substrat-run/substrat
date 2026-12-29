@@ -43,13 +43,21 @@ const ERROR_MAX = 600;
  * platform that repeats a pass in chunks sets. The address is the credential's, so it is never configuration.
  */
 export function icsCallOptionsOf(config: Record<string, string> | undefined): IcsCallOptions {
-  const { landingsPerPass, ...rest } = config ?? {};
+  const { landingsPerPass, landingBytesPerPass, ...rest } = config ?? {};
   const unknown = Object.keys(rest);
   if (unknown.length > 0) throw new Error(`unknown iCal configuration: ${unknown.join(', ')}`);
-  if (landingsPerPass === undefined) return {};
-  const n = Number(landingsPerPass);
-  if (!/^[1-9][0-9]*$/.test(landingsPerPass) || n > ICS_LANDINGS_PER_PASS) throw new Error(`iCal landingsPerPass is a whole number from 1 to ${ICS_LANDINGS_PER_PASS}`);
-  return { landingsPerPass: n };
+  const out: IcsCallOptions = {};
+  if (landingsPerPass !== undefined) {
+    const n = Number(landingsPerPass);
+    if (!/^[1-9][0-9]*$/.test(landingsPerPass) || n > ICS_LANDINGS_PER_PASS) throw new Error(`iCal landingsPerPass is a whole number from 1 to ${ICS_LANDINGS_PER_PASS}`);
+    out.landingsPerPass = n;
+  }
+  if (landingBytesPerPass !== undefined) {
+    const n = Number(landingBytesPerPass);
+    if (!/^[1-9][0-9]*$/.test(landingBytesPerPass) || n > 8 * 1024 * 1024) throw new Error('iCal landingBytesPerPass is a whole number from 1 to 8388608');
+    out.landingBytesPerPass = n;
+  }
+  return out;
 }
 
 function secretUrlOf(body: unknown): string | undefined {

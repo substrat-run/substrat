@@ -71,6 +71,8 @@ describe('runIcsCall', () => {
     await expect(runIcsCall({ role: 'probe-candidate', provider: 'ics', secret: { url: ADDRESS }, config: { host: 'x' } }, { fetch })).rejects.toThrow(/unknown iCal configuration/);
     // The one option a call configures is how many changes a pass lands, which a platform repeating a pass in chunks sets.
     expect(icsCallOptionsOf({ landingsPerPass: '50' })).toEqual({ landingsPerPass: 50 });
+    expect(icsCallOptionsOf({ landingBytesPerPass: '262144' })).toEqual({ landingBytesPerPass: 262144 });
+    expect(() => icsCallOptionsOf({ landingBytesPerPass: '0' })).toThrow(/landingBytesPerPass/);
     for (const bad of ['0', '501', '1.5', 'many']) expect(() => icsCallOptionsOf({ landingsPerPass: bad })).toThrow(/landingsPerPass/);
   });
 });

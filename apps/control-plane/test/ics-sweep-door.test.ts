@@ -86,6 +86,10 @@ function world(chunk = 2) {
     feed: feedOf('a', 'b', 'c'),
     refuse: (_uid: string): string | null => null,
     dieAt: Infinity,
+    downAt: Infinity,
+    tried: {} as Record<string, number>,
+    feedHeaders: [] as Record<string, string>[],
+    dropSync: false,
     landed: [] as { uid: string; change: string }[],
     callsMade: 0,
     local: 0,
@@ -99,6 +103,9 @@ function world(chunk = 2) {
       const answer = await landThrough(w, verified(landing.door), landing);
       return Response.json(answer);
     }
+    const sent = init?.headers ?? {};
+    w.feedHeaders.push(sent);
+    if (sent['if-none-match'] === `"v${w.feed.length}"`) return new Response(null, { status: 304 });
     return new Response(w.feed, { status: 200, headers: { etag: `"v${w.feed.length}"` } });
   };
   const callScript = async (target: unknown, raw: unknown): Promise<ConnectorCallTransportResult> => {
@@ -120,12 +127,12 @@ function world(chunk = 2) {
     return { ok: true, result: { served: 'here' }, state: [], uses: [] };
   };
   const serve = placedSweepServe(scriptEnv, spec, local);
-  const io = () => ({ state: w.scopeState.state, connectionState: connectionStateOf(host().admin, conn, { tenantId: t }), recordUse: async () => {} });
+  const io = () => ({ state: { ...w.scopeState.state, put: async (k: string, v: unknown) => (w.dropSync && k === 'sync' ? undefined : w.scopeState.state.put(k, v)) }, connectionState: connectionStateOf(host().admin, conn, { tenantId: t }), recordUse: async () => {} });
   return { w, serve: () => serve(sweepRequest(), io()), serveAs: (request: ConnectorScriptCallRequest) => serve(request, io()), scriptEnv, spec, io };
 }
 
 /** The platform's door, as the control plane's `ConnectorLandingCalls` builds it, with the scope stood in. */
-function landThrough(w: { refuse(uid: string): string | null; landed: { uid: string; change: string }[] }, verified: unknown, landing: unknown): Promise<ConnectorLandingAnswer> {
+function landThrough(w: { refuse(uid: string): string | null; landed: { uid: string; change: string }[]; downAt: number; tried: Record<string, number> }, verified: unknown, landing: unknown): Promise<ConnectorLandingAnswer> {
   const h = host();
   return landConnectorScriptLanding(
     {
@@ -134,6 +141,8 @@ function landThrough(w: { refuse(uid: string): string | null; landed: { uid: str
       invoke: async (_connection, _tenant, _scope, _operation, input) => {
         const change = input as { change: string; eventId: string };
         const uid = change.eventId.split('/').pop()!.split('@')[0]!;
+        w.tried[uid] = (w.tried[uid] ?? 0) + 1;
+        if (w.landed.length >= w.downAt) throw Object.assign(new Error('the app is down'), { status: 503 });
         const refusal = change.change === 'removed' ? null : w.refuse(uid);
         if (refusal !== null) throw Object.assign(new Error(refusal), { status: 400, code: 'validation_failed' });
         w.landed.push({ uid, change: change.change });
@@ -234,6 +243,57 @@ describe("the iCal sweep on the connector's script, landing through a door (§5.
     expect(w.local).toBe(3);
     expect(w.callsMade).toBe(0);
     expect(w.landed).toEqual([]);
+  });
+
+  it("stops the pass, counts no attempt and keeps the calendar's version out of use while anything waits, when the app is down after some of its landings", async () => {
+    const { w, serve } = world(5);
+    w.downAt = 1;
+    const down = outcomeOf(await serve());
+    // As in process, a pass that stopped answers its own failure, not a count; what landed is kept.
+    expect(down).toMatchObject({ landed: 0, outcome: { ok: false } });
+    expect(w.landed.map((l) => l.uid)).toEqual(['a']);
+    // One landed and kept; none refused, so no attempt is held against any event; the pass is not caught up.
+    expect(seenIds(w.scopeState.rows)).toHaveLength(1);
+    expect(w.scopeState.rows.get('sync')).toMatchObject({ caughtUp: false, failing: [] });
+    w.downAt = Infinity;
+    const next = outcomeOf(await serve());
+    // It asked for the whole feed again, with no validators: a 304 would have hidden what never landed.
+    expect(w.feedHeaders.at(-1)).not.toHaveProperty('if-none-match');
+    expect(next).toMatchObject({ landed: 2, more: false, outcome: { ok: true, caughtUp: true } });
+    expect(w.landed.map((l) => l.uid)).toEqual(['a', 'b', 'c']);
+    // Only now that everything landed is the version asked about, and nothing is landed.
+    expect(outcomeOf(await serve())).toMatchObject({ landed: 0 });
+    expect(w.feedHeaders.at(-1)).toHaveProperty('if-none-match');
+  });
+
+  it('holds an event the app keeps refusing after its attempts, and tries it no more until it changes', async () => {
+    const { w, serve } = world(5);
+    w.refuse = (uid) => (uid === 'b' ? 'no room' : null);
+    for (let pass = 0; pass < 3; pass++) await serve();
+    expect(w.tried['b']).toBe(3);
+    expect(w.scopeState.rows.get('sync')).toMatchObject({ failing: [{ attempts: 3 }] });
+    expect(outcomeOf(await serve())).toMatchObject({ landed: 0, outcome: { ok: true, skipped: 1 } });
+    expect(w.tried['b']).toBe(3);
+  });
+
+  it('cuts a call by the bytes it lands as well as by its count, and goes on in the next call', async () => {
+    const { w, spec, scriptEnv } = world(50);
+    const small = placedSweepServe(scriptEnv, { ...spec, script: { ...spec.script, sweep: { ...spec.script.sweep, chunkBytes: 1 } } }, async () => ({ ok: true, result: null, state: [], uses: [] }));
+    const answer = outcomeOf(await small(sweepRequest(), { state: w.scopeState.state, connectionState: connectionStateOf(host().admin, conn, { tenantId: t }) }));
+    expect(answer).toMatchObject({ landed: 3, more: false });
+    expect(w.callsMade).toBe(3);
+  });
+
+  it('answers a pass whose sync row another writer moved as it was, and lands the changes again rather than lose them', async () => {
+    const { w, serve } = world(5);
+    // The swap of the `sync` row lost (the binding moved while the pass ran): the fingerprints stand, the cursor does not.
+    w.dropSync = true;
+    expect(outcomeOf(await serve())).toMatchObject({ landed: 3, outcome: { ok: true } });
+    expect(w.scopeState.rows.has('sync')).toBe(false);
+    w.dropSync = false;
+    // The next pass reads no cursor but the fingerprints it holds, so nothing lands twice here.
+    expect(outcomeOf(await serve())).toMatchObject({ landed: 0 });
+    expect(w.landed).toHaveLength(3);
   });
 
   it("never lands a sweep's door in another scope or for another connection", async () => {

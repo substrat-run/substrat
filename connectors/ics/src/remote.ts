@@ -13,7 +13,7 @@ import { credentialBoundFetch, settleConnectionUse, type CredentialBoundFetchOpt
 import { runIcsCall, icsCallOptionsOf } from './call.js';
 import { icsCredentialHosts } from './credential-hosts.js';
 import { withoutAddress } from './feed-url.js';
-import { ICS_PROVIDER, ICS_SEEN_BUCKETS, ICS_SYNC_STATE } from './index.js';
+import { ICS_PROVIDER, ICS_SEEN_BUCKETS } from './index.js';
 
 /**
  * The iCal connector as a script's door (D-73, docs/rfc/connector-scripts.md): what
@@ -40,9 +40,11 @@ export const ICS_SCRIPT_ROLES = ['probe', 'probe-candidate', 'sweep'] as const;
 /**
  * How the control plane runs this connector's sweep on its script: a call lands at most 50 changes, and the
  * pass repeats the call while there is more. A call carries the scope's `sync` row and its fingerprint rows
- * (`seen:0` to `seen:{@link ICS_SEEN_BUCKETS}`−1), whole: nothing else of the scope's state is read.
+ * (`seen:0` to `seen:{@link ICS_SEEN_BUCKETS}`−1), whole: nothing else of the scope's state is read. The key is
+ * spelled out: this module is evaluated before `index.ts` has defined `ICS_SYNC_STATE` (they import each other),
+ * and `test/remote.test.ts` holds the two equal.
  */
-export const ICS_SCRIPT_SWEEP = { chunk: 50, state: { keys: [ICS_SYNC_STATE], prefixes: ['seen:'] } } as const;
+export const ICS_SCRIPT_SWEEP = { chunk: 50, chunkBytes: 256 * 1024, state: { keys: ['sync'], prefixes: ['seen:'] } } as const;
 
 /**
  * What this version declares (contracts' `connectorScriptDescription`): it enforces a binding a probe carries.

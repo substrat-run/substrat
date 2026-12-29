@@ -1,7 +1,7 @@
 import { CONNECTOR_CALL_PATH, CONNECTOR_DESCRIBE_PATH, CONNECTOR_LANDING_INVOKE_URL, CONNECTOR_PROBE_PATH, connectionProbe, connectorCallResponse, connectorScriptDescription } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ICS_SCRIPT_ROLES, serveIcsCall } from '../src/index.js';
+import { ICS_SCRIPT_ROLES, ICS_SCRIPT_SWEEP, ICS_SYNC_STATE, serveIcsCall } from '../src/index.js';
 import { ADDRESS, feedServer, fixture } from './world.js';
 
 /**
@@ -94,6 +94,7 @@ describe("the iCal connector's script door", () => {
 
   it('declares that it enforces the binding a probe carries, and serves no other role or path', async () => {
     expect([...ICS_SCRIPT_ROLES]).toEqual(['probe', 'probe-candidate', 'sweep']);
+    expect([...ICS_SCRIPT_SWEEP.state.keys]).toEqual([ICS_SYNC_STATE]);
     expect(CONNECTOR_DESCRIBE_PATH).toBe('/internal/connector-describe');
     const server = feedServer(fixture('google.ics'));
     const described = await serveIcsCall(CONNECTOR_DESCRIBE_PATH, 'GET', null, server.raw);

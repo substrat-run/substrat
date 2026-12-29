@@ -33,6 +33,8 @@ import {
   type ConnectorPrepareCall,
   type ConnectorScriptCallRequest,
   type CredentialBindings,
+  CONNECTOR_CALL_STATE_MAX_BYTES,
+  CONNECTOR_CALL_STATE_MAX_KEYS,
 } from '@substrat-run/contracts';
 import {
   globalFetch,
@@ -293,6 +295,8 @@ export interface ConnectorScriptPlacement {
 export interface ConnectorScriptSweepPlacement {
   /** Landings one call may make. Sent as the call's `landingsPerPass`, which the connector bounds a pass by. */
   readonly chunk: number;
+  /** Bytes of changes one call may land besides {@link chunk}, sent as `landingBytesPerPass`. Event texts can be long. */
+  readonly chunkBytes?: number;
   /** Calls one pass makes at most. 10 where the connector names none. */
   readonly maxChunks?: number;
   /** The scope state a call carries in, whole, by key, and by key prefix. */
@@ -670,11 +674,16 @@ export function placedSweepServe<Io extends { state?: ConnectionContext['state']
         if (value !== undefined && value !== null) carried.push({ key, value });
       }
       for (const prefix of placement.state.prefixes) carried.push(...(await state.list(prefix)));
+      // A state the contract would refuse to carry is a scope this sweep cannot place: it stays in process, whole.
+      if (carried.length > CONNECTOR_CALL_STATE_MAX_KEYS || JSON.stringify(carried).length > CONNECTOR_CALL_STATE_MAX_BYTES) {
+        if (chunk === 0) return local(request, io);
+        return { ok: true, result: sweptResult(landed, true, last?.outcome ?? {}, totals), state: [], uses: [] };
+      }
       let response: ConnectorCallResponse;
       try {
         response = await scriptReconcile(env, spec as ConnectorScriptSpec, {
           state: connectionState,
-          request: { ...request, state: carried, config: { ...spec.config(), landingsPerPass: String(placement.chunk) }, credentialBinding: bindingsOf(request.connection.secret) } as Extract<ConnectorScriptCallRequest, { role: 'sweep' }>,
+          request: { ...request, state: carried, config: { ...spec.config(), landingsPerPass: String(placement.chunk), ...(placement.chunkBytes === undefined ? {} : { landingBytesPerPass: String(placement.chunkBytes) }) }, credentialBinding: bindingsOf(request.connection.secret) } as Extract<ConnectorScriptCallRequest, { role: 'sweep' }>,
           landings: { operations: [request.binding.operation], uploads: 0 },
           seconds: CONNECTOR_LANDING_DOOR_MAX_SECONDS,
         });
