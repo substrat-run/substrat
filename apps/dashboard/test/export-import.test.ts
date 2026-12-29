@@ -190,8 +190,10 @@ describe('Dashboard export & import — dump out, dump in, safety copy', () => {
     const dump = await exportAppData(host, { node, appScopeId: appScope });
     const old = dump.tables.map(({ objects: _o, objectKinds: _k, ...table }) => table);
     const out = await restoreAppData(host, { node, appScopeId: appScope, tables: old });
-    const held = dump.tables.flatMap((t) => (t.objects ?? []).map((o) => `${o.type} ${o.name}`));
-    expect(out.notPutBack ?? []).toEqual(held);
+    // Each named as the person reads it, a unique index as unique.
+    const held = dump.tables.flatMap((t) => (t.objects ?? []).map((o) => `${/^\s*create\s+unique\s/i.test(o.ddl) ? 'unique ' : ''}${o.type} ${o.name}`));
+    expect(held.length).toBeGreaterThan(0);
+    expect(out.notPutBack).toEqual(held);
     expect(await listAppSnapshots(host, { node, appScopeId: appScope })).toHaveLength(1);
   });
 
