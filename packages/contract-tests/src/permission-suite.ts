@@ -2650,7 +2650,8 @@ export function permissionContractSuite(
       const pending = await host.admin.accessLog(staff, { drained: false, order: 'asc', limit: 500 });
       const upToId = pending[pending.length - 1]!.id;
       const at = new Date().toISOString();
-      const left = await host.admin.deleteShippedAccessLog(staff, pending.map((r) => r.id), at);
+      const shipment = { ref: `access-log/${pending[0]!.id}-${upToId}.ndjson`, rows: pending.length };
+      const left = await host.admin.deleteShippedAccessLog(staff, pending.map((r) => r.id), at, shipment);
       expect(left).toBe(pending.length);
 
       // Nothing undrained up to the watermark is left; what was read after it is the next shipment's.
@@ -2660,7 +2661,8 @@ export function permissionContractSuite(
 
       // The admin log reads as it did for a stamp and a prune: the egress, then the delete.
       const drains = await host.admin.auditLog(staff, { action: 'drainAccessLog' });
-      expect(drains[drains.length - 1]!.after).toEqual({ drained: left, upToId, drainedAt: at });
+      // Beside it, the object the sink confirmed and the rows put in it.
+      expect(drains[drains.length - 1]!.after).toEqual({ drained: left, upToId, drainedAt: at, ...shipment });
       const prunes = await host.admin.auditLog(staff, { action: 'pruneAccessLog' });
       expect(prunes[prunes.length - 1]!.before).toBeNull();
       expect(prunes[prunes.length - 1]!.after).toEqual({ pruned: left });
@@ -2670,6 +2672,10 @@ export function permissionContractSuite(
       // A shipment of nothing, or of more than one batch, is refused rather than read as anything.
       for (const ids of [[], Array.from({ length: 501 }, () => ulid())]) {
         await expect(host.admin.deleteShippedAccessLog(staff, ids, new Date().toISOString())).rejects.toMatchObject({ code: 'validation_failed' });
+      }
+      // So is a shipment that names no object, or no rows.
+      for (const bad of [{ ref: '', rows: 1 }, { ref: 'access-log/x.ndjson', rows: 0 }]) {
+        await expect(host.admin.deleteShippedAccessLog(staff, [ulid()], new Date().toISOString(), bad)).rejects.toMatchObject({ code: 'validation_failed' });
       }
       expect((await host.admin.auditLog(staff, { action: 'drainAccessLog' })).length).toBe(drains.length);
       expect((await host.admin.auditLog(staff, { action: 'pruneAccessLog' })).length).toBe(prunes.length);

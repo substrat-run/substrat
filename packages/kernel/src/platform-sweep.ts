@@ -3947,8 +3947,11 @@ async function sweepAccessLog(
       // set above what one call takes goes in slices, or the same rows would ship every pass.
       const ids = pending.map((r) => r.id);
       const drainedAt = instant.parse(new Date().toISOString());
+      // The drain's entry names the object the sink confirmed and the rows put in it. Only when the sink
+      // named something: a receipt never decides whether the drain runs.
+      const shipment = typeof ref === 'string' && ref.length > 0 ? { ref, rows: pending.length } : undefined;
       for (let at = 0; at < ids.length; at += SHIPPED_ACCESS_IDS_MAX) {
-        const left = await host.admin.deleteShippedAccessLog(options.actor, ids.slice(at, at + SHIPPED_ACCESS_IDS_MAX), drainedAt);
+        const left = await host.admin.deleteShippedAccessLog(options.actor, ids.slice(at, at + SHIPPED_ACCESS_IDS_MAX), drainedAt, shipment);
         out.marked += left;
         out.pruned += left;
       }

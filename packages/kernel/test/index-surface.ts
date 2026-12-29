@@ -706,6 +706,8 @@ export const INDEX_VALUE_EXPORTS = [
   'WatermarkPruned',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'WriteNotes',
+  // K-24: the checked shipment a drain's admin entry carries, run by both adapters.
+  'accessLogShipmentFields',
   // K-70: the directory outbox's statements, run by both adapters; so are advanceDirectoryLakeBackfill,
   // ensureDirectoryLakeTriggers, readDirectoryLakeBackfill, readDirectoryLakeCapture, readDirectoryOutbox
   // and setDirectoryLakeCapture.
