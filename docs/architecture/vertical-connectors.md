@@ -370,8 +370,16 @@ call (control-plane-api's `receiveConnectorWebhook`):
 | `slack-v0` | `X-Slack-Signature: v0=` HMAC-SHA256 of `v0:<timestamp>:<body>` | at most 300 s either way | timestamp and signature, for up to ten minutes |
 
 Only `slack-v0` signs a time, so only it has an age bound. The route reads the one connection the id names (`listConnections` narrowed by `connectionId`), never the tenant's roster. Before any of it, each source and each
-connection id is held to a per-minute limit, and an id the directory did not know is answered from
-memory for ten minutes (`WebhookAdmission`, per isolate), so a refused id costs no body read.
+connection id is held to a per-minute limit, and an id the directory did not know, or whose connection is
+revoked, is answered from memory for ten minutes (`WebhookAdmission`, per isolate), so a refused id costs
+no body read. A connection that takes webhooks, with what its serving version declares, is held for a
+minute; any other refusal is asked again at the next call, so a version that starts to declare a webhook
+is seen at once. A version that stops declaring one is seen within the minute: until then a signed call is
+answered 200, its run lands nothing and files a row for staff. A version that names another `secretField`
+is seen within it too, and until then a call signed with that field's secret is refused. The sweep is the floor for both. The
+credential is never held: it is opened for every call. A call that does not verify thus writes nothing to
+the directory but the recorded reads of one lookup a minute. A refusal's log line begins with the connection id the call named,
+and no line carries the provider's or the app's words.
 
 The comparison is Web Crypto's `verify`, in constant time. A delivery is remembered by what is signed,
 never by an unsigned header; one already remembered is answered and runs nothing. The memory is one row

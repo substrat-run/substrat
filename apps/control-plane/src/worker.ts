@@ -10712,7 +10712,7 @@ export default {
         return connectorWebhookResponse(ingress);
       } catch (err) {
         // Not verified, or not remembered: 500, so the provider retries; nothing of the app's ran.
-        console.error('[connector-webhook] failed before the answer', err);
+        console.error('[connector-webhook] failed before the answer', calledFailureFacts(c.req.param('connectionId'), err));
         return refuseStatus(500, 'webhook failed');
       }
     });
