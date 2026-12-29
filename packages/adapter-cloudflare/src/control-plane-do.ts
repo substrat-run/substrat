@@ -506,6 +506,7 @@ import {
 } from './directory-tenant-hostnames.js';
 import {
   bumpLifecycleRevisionIn,
+  scopeLifecycleRevisionsIn,
   forgetLifecycleDeliveriesIn,
   forgetScopeLifecycleIn,
   LIFECYCLE_DELIVERY_TABLES,
@@ -6447,6 +6448,12 @@ export class ControlPlaneDO extends DurableObject {
   getScopeRecord(tenantId: string, scopeId: string): ScopeRow | undefined | Promise<ScopeRow | undefined> {
     if (this.scopesCutOver(tenantId)) return this.scopeRead<ScopeRow | null>(tenantId, { kind: 'scope', scopeId }).then((r) => r ?? undefined);
     return readScopeRecordIn(this.sql, tenantId, scopeId);
+  }
+
+  /** #5537: the status changes counted for these scopes, from wherever the tenant's counts are written. */
+  scopeLifecycleRevisions(tenantId: string, scopeIds: string[]): Record<string, number> | Promise<Record<string, number>> {
+    if (this.lifecycleCutOver(tenantId)) return this.scopeRead<Record<string, number>>(tenantId, { kind: 'revisions', scopeIds });
+    return scopeLifecycleRevisionsIn(this.sql, tenantId, scopeIds);
   }
 
   /**

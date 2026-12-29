@@ -2484,6 +2484,11 @@ interface TenantRow {
   provisioned_by_tenant: string | null;
 }
 
+/** The admin actions that change a scope's status, each written by `transitionScope`. */
+const SCOPE_TRANSITIONS = [
+  'activateScope', 'suspendScope', 'unsuspendScope', 'archiveScope', 'unarchiveScope', 'reapScope',
+] as const satisfies readonly WrittenAdminAction[];
+
 interface ScopeRow {
   scope_id: string;
   tenant_id: string;
@@ -12486,7 +12491,7 @@ export class SqliteScopeHost implements ScopeHost {
     // — an explicit, audited restore, never a silent flag flip.
     const transitionScope = (
       actor: PlatformActorId,
-      action: WrittenAdminAction,
+      action: (typeof SCOPE_TRANSITIONS)[number],
       tenantId: TenantId,
       scopeId: ScopeId,
       from: ScopeStatus[],
@@ -16499,6 +16504,18 @@ export class SqliteScopeHost implements ScopeHost {
             this.clock(),
           ),
         );
+      },
+      // #5537: the admin log holds one row per status change, written in its transaction and never swept.
+      scopeLifecycleRevisions: async (_actor, tenantId, scopeIds): Promise<Partial<Record<ScopeId, number>>> => {
+        const rows = this.directory
+          .prepare(
+            `SELECT scope_id, COUNT(*) AS revision FROM _substrat_admin_log
+              WHERE scope_id IN (SELECT value FROM json_each(?)) AND tenant_id = ?
+                AND action IN (SELECT value FROM json_each(?))
+              GROUP BY scope_id`,
+          )
+          .all(JSON.stringify(scopeIds), tenantId, JSON.stringify(SCOPE_TRANSITIONS)) as { scope_id: ScopeId; revision: number }[];
+        return Object.fromEntries(rows.map((r) => [r.scope_id, r.revision]));
       },
       getScopeRecord: async (actor, tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined> => {
         const r = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(scopeId) as

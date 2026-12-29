@@ -2340,6 +2340,8 @@ describe('directory cut-over, lifecycle rows (K-68 step 3e)', () => {
       await directory.transitionScopeOrRefusal(t, id, ['provisioning'], 'active', 'activate');
     }
     const tenantRevision = `revision tenant:${t}`;
+    // #5537: read from the object that counts them.
+    expect(await directory.scopeLifecycleRevisions(t, [a, gone, ulid()])).toEqual({ [a]: 1, [gone]: 1 });
 
     // A failure counts and backs off, as the directory counts it; an ask is noted; a receipt clears the failure.
     expect(await directory.recordLifecycleFailure(a, 'active@1', 'script-a', 'boom', NOW, t)).toMatchObject({ failures: 1, news: true, retryAt: NOW });
@@ -2383,6 +2385,8 @@ describe('directory cut-over, lifecycle rows (K-68 step 3e)', () => {
 
     expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
     await directory.settleDirectoryMirror();
+    // And from the directory once it counts them again.
+    expect(await directory.scopeLifecycleRevisions(t, [a, gone])).toEqual({ [a]: 3 });
     await compareAgain(directory);
     expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
   });

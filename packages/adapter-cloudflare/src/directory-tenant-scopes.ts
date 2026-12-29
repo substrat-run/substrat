@@ -65,7 +65,12 @@ import {
   type RecordedSignIn,
   type SignInBegun,
 } from './directory-tenant-sign-in.js';
-import { bumpLifecycleRevisionIn, forgetLifecycleDeliveriesIn, forgetScopeLifecycleIn } from './directory-tenant-lifecycle.js';
+import {
+  bumpLifecycleRevisionIn,
+  forgetLifecycleDeliveriesIn,
+  forgetScopeLifecycleIn,
+  scopeLifecycleRevisionsIn,
+} from './directory-tenant-lifecycle.js';
 
 export const SCOPES = 'scopes';
 
@@ -936,7 +941,9 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
 export type ScopeRead =
   | { kind: 'scope'; scopeId: string }
   | { kind: 'scopes'; filter: ScopeListFilter }
-  | { kind: 'children'; parentScopeId: string; statuses: string[] };
+  | { kind: 'children'; parentScopeId: string; statuses: string[] }
+  /** Asked only of a tenant whose lifecycle rows are cut over, and so its scopes too (#5537). */
+  | { kind: 'revisions'; scopeIds: string[] };
 
 /** `listScopes`'s filter, as the directory takes it. */
 export type ScopeListFilter = Parameters<ControlPlaneDO['listScopes']>[0];
@@ -996,7 +1003,11 @@ export function keysetTail(
 }
 
 /** The family's reads, answered from `sql`'s rows. */
-export function runScopeRead(sql: SqlStorage, tenantId: string, q: ScopeRead): ScopeRow | ScopeRow[] | string[] | null {
+export function runScopeRead(
+  sql: SqlStorage,
+  tenantId: string,
+  q: ScopeRead,
+): ScopeRow | ScopeRow[] | string[] | Record<string, number> | null {
   switch (q.kind) {
     case 'scope':
       // An absent scope is answered null: `undefined` is not a value every hop keeps.
@@ -1006,5 +1017,7 @@ export function runScopeRead(sql: SqlStorage, tenantId: string, q: ScopeRead): S
       return listScopesIn(sql, q.filter);
     case 'children':
       return childScopeIdsIn(sql, tenantId, q.parentScopeId, q.statuses);
+    case 'revisions':
+      return scopeLifecycleRevisionsIn(sql, tenantId, q.scopeIds);
   }
 }

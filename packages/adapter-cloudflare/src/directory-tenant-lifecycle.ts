@@ -60,6 +60,21 @@ export function bumpLifecycleRevisionIn(store: LifecycleStore, subject: string):
   store.touched?.(LIFECYCLE_REVISIONS, [subject]);
 }
 
+/** #5537: the `scope:<id>` counts of `tenantId`'s named scopes. One with none counted is absent. */
+export function scopeLifecycleRevisionsIn(sql: SqlStorage, tenantId: string, scopeIds: readonly string[]): Record<string, number> {
+  const rows = sql
+    .exec(
+      `SELECT s.scope_id AS scope_id, r.revision AS revision
+         FROM json_each(?) ids
+         JOIN scopes s ON s.scope_id = ids.value AND s.tenant_id = ?
+         JOIN lifecycle_revisions r ON r.subject = 'scope:' || s.scope_id`,
+      JSON.stringify(scopeIds),
+      tenantId,
+    )
+    .toArray() as unknown as { scope_id: string; revision: number }[];
+  return Object.fromEntries(rows.map((r) => [r.scope_id, r.revision]));
+}
+
 /**
  * #1713 / #2016: drop the delivery bookkeeping of a scope that will never be delivered to again. A
  * hard-deleted fork's rows would otherwise outlive it, and every preview created and deleted would grow

@@ -10170,6 +10170,24 @@ export function scopeHostContractSuite(
       expect(entries.map((e) => e.action)).toContain('activateScope');
     });
 
+    it('counts each status change of a scope, so one that moved and moved back reads differently (#5537)', async () => {
+      const t = tenantId.parse(ulid());
+      const sc = scopeId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: sc, jurisdiction: 'eu' });
+      const read = async () => (await host.admin.scopeLifecycleRevisions(staff, t, [sc]))[sc] ?? 0;
+
+      const provisioned = await read();
+      await host.admin.activateScope(staff, t, sc);
+      const active = await read();
+      await host.admin.suspendScope(staff, t, sc);
+      await host.admin.unsuspendScope(staff, t, sc);
+      expect(new Set([provisioned, active, await read()]).size).toBe(3);
+
+      // Another tenant's scope, and one that does not exist, are absent.
+      expect(await host.admin.scopeLifecycleRevisions(staff, t1, [sc, scopeId.parse(ulid())])).toEqual({});
+    });
+
     // -- the hostname map (K-26) ---------------------------------------------
     // §4.2 provisions a scope; this is what finally gives it a URL. The router
     // resolves against these rows before dispatching to a vertical's worker.
