@@ -109,6 +109,30 @@ export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_FACET_EGRESS_MODULE,
 ]);
 
+/** A module's name as a path from the script root, lower-cased: `./x.js`, `a/../X.js` and `x.js` are one name. */
+const modulePathOf = (name: string): string => {
+  const path: string[] = [];
+  for (const part of name.replaceAll('\\', '/').split('/')) {
+    if (part === '..') path.pop();
+    else if (part !== '' && part !== '.') path.push(part);
+  }
+  return path.join('/').toLowerCase();
+};
+
+/** The first of these names that is reserved for a module the platform adds, however it is spelled. */
+export const reservedModuleName = (names: Iterable<string>): string | undefined => {
+  for (const name of names) if (PLATFORM_MODULES.has(modulePathOf(name))) return name;
+  return undefined;
+};
+
+/**
+ * A module of the app's own under a reserved name, in a bundle read back from its script. Where the
+ * platform's entry wraps the bundle such modules are the uploader's, replaced at every upload; where it
+ * does not, the uploader added none.
+ */
+export const ownReservedModule = (bundle: Pick<VerticalBundle, 'entry' | 'modules'>): string | undefined =>
+  platformEntrySkipReason(bundle) === undefined ? undefined : bundle.modules.find((m) => PLATFORM_MODULES.has(m.name))?.name;
+
 /** The line `invocationLog` writes, as it appears in any build: `substrat:"invocation"`. */
 const WRITES_THE_LINE = /substrat['"]?\s*:\s*["']invocation["']/;
 /** The registry a current middleware shares with the platform's copy. */

@@ -15,6 +15,11 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalBundle,
 } from '../src/index.js';
+import {
+  PLATFORM_BROKER_FACET_MODULE, PLATFORM_HOST_DATA_MODULE, PLATFORM_HOST_MODULE, PLATFORM_PASSES_MODULE, PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_SCOPE_FACET_MODULE,
+} from '@substrat-run/contracts';
+import { PLATFORM_MODULES, reservedModuleName } from '../src/platform-entry.js';
 
 /**
  * #3612 (plugin-listing.md §4): a listed release is admitted on the bytes the control plane stores.
@@ -55,7 +60,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
   });
 
   /** A staff push pinned to a workspace: the app is that tenant's, private until listed. */
-  const push = async (workspace: string, name: string, version: string): Promise<VerticalVersion> => {
+  const pushOf = (workspace: string, name: string, version: string, extra: VerticalBundle['modules'] = []) => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify({
       version,
@@ -68,7 +73,11 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     }));
     fd.set('tenant', workspace);
     fd.set('worker.js', new Blob([SOURCE], { type: 'application/javascript+module' }), 'worker.js');
-    const res = await api.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
+    for (const m of extra) fd.set(m.name, new Blob([new Uint8Array(m.content)], { type: m.contentType }), m.name);
+    return api.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
+  };
+  const push = async (workspace: string, name: string, version: string): Promise<VerticalVersion> => {
+    const res = await pushOf(workspace, name, version);
     expect(res.status, await res.clone().text()).toBe(201);
     return (await res.json()) as VerticalVersion;
   };
@@ -134,6 +143,61 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
       const failures = await host.admin.listOpsFailures(staff, { vertical: slug, operation: 'deploy.bundle-admission' });
       expect(failures).toHaveLength(1);
     });
+  });
+
+  it('a name the platform reserves is one name in every spelling; the modules a push sends under names of the platform are not reserved', () => {
+    for (const name of PLATFORM_MODULES) {
+      for (const spelled of [name, `./${name}`, `/${name}`, `lib/../${name}`, `.\\${name}`, name.toUpperCase()]) {
+        expect(reservedModuleName(['worker.js', spelled]), spelled).toBe(spelled);
+      }
+    }
+    expect(reservedModuleName([
+      'worker.js', `lib/${PLATFORM_ENTRY_MODULE}`, PLATFORM_PASSES_MODULE, PLATFORM_SCOPE_FACET_MODULE, PLATFORM_BROKER_FACET_MODULE,
+      PLATFORM_ROUTES_FACET_MODULE, PLATFORM_HOST_MODULE, PLATFORM_HOST_DATA_MODULE,
+    ])).toBeUndefined();
+  });
+
+  it('a push that carries a module under a name the platform reserves is refused, and nothing is stored', async () => {
+    const { workspace, name, slug, first } = await tenantApp(false);
+    deployVertical.mockClear();
+    const res = await pushOf(workspace, name, '0.2.0', [module(`./${PLATFORM_ENTRY_MODULE}`, 'export default {}')]);
+    expect(res.status).toBe(422);
+    expect(await res.text()).toContain(`'./${PLATFORM_ENTRY_MODULE}' is a name the platform reserves`);
+    expect(deployVertical).not.toHaveBeenCalled();
+    expect((await host.admin.listVersions(staff, slug)).map((v) => v.id)).toEqual([first.id]);
+  });
+
+  it('a stored version with a module of its own under a reserved name is not uploaded again; one that read back with the uploader’s is', async () => {
+    const usual = await tenantApp(true);
+    // Wrapped by the platform's entry, which its script therefore gives back.
+    readBack = [module(PLATFORM_ENTRY_MODULE, 'export default {}'), module('worker.js', SOURCE)];
+    deployVertical.mockClear();
+    const wrapped = await promote(usual.slug, usual.first.id);
+    expect(wrapped.status, await wrapped.clone().text()).toBe(200);
+    expect(deployVertical).toHaveBeenCalledOnce();
+
+    const { slug, first } = await tenantApp(true);
+    // Writes the invocation line with no platform stamp, so the platform's entry does not wrap it.
+    const source = `console.log({ substrat: 'invocation' }); ${SOURCE}`;
+    const id = ulid();
+    await host.admin.publishVersion(staff, {
+      id,
+      verticalSlug: slug,
+      version: `0.0.${id.toLowerCase()}`,
+      manifestDigest: 'm0',
+      permissionDigest: 'p1',
+      migrationDigest: 'g1',
+      deploymentRef: deploymentRefFor(slug, id),
+      manifestJson: await host.admin.versionManifest(staff, slug, first.id),
+      bundleDigest: await bundleDigestOf([module('worker.js', source)]),
+    });
+    expect((await admit(slug, id)).status).toBe(200);
+    readBack = [module('worker.js', source), module(PLATFORM_ENTRY_MODULE, 'export const own = 1;')];
+    deployVertical.mockClear();
+    const refused = await promote(slug, id);
+    expect(refused.status, await refused.clone().text()).toBe(502);
+    expect(await refused.text()).toContain(`carries '${PLATFORM_ENTRY_MODULE}', a name the platform reserves`);
+    expect(deployVertical).not.toHaveBeenCalled();
   });
 
   it('a digest named in a JSON publish is never stored: the version waits, and its admission and promote are refused', async () => {
