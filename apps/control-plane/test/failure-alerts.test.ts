@@ -71,6 +71,10 @@ function sweepRun(at: string, kind: SweepRunEntry['kind'] = 'schedule'): SweepRu
     connectionId: 'conn-1',
     error: null,
     elapsedMs: 12,
+    // Every pass that came to its end wrote its totals.
+    ...(kind === 'platform-request' && {
+      platformRequests: { scopes: 0, drained: 0, done: 0, failed: 0, pending: 0, skipped: 0, unreachable: 0, unsettleable: 0 },
+    }),
     at: instant.parse(at),
   };
 }
@@ -124,7 +128,17 @@ describe('failureDigestWatermark', () => {
     const between = (['schedule', 'freshness', 'vertical-events', 'connector-attempt', 'connector'] as const).map((kind, i) => sweepRun(`2026-09-18T09:5${i}:00.000Z`, kind));
     const stub = stubAdmin({ sweepRuns: [pass, ...between] });
     expect(await failureDigestWatermark({ admin: stub.admin, actor: ACTOR, passStartedAt: T0 })).toBe(pass.at);
-    expect(stub.calls.sweepFilters).toEqual([{ kind: 'platform-request', limit: 1 }]);
+    expect(stub.calls.sweepFilters).toEqual([{ kind: 'platform-request', limit: 5 }]);
+  });
+
+  // A pass that threw sent no digest. Its row has no totals, which is what tells it from one that finished.
+  it('looks past the row of a pass that threw to the last one that finished', async () => {
+    const finished = sweepRun('2026-09-18T09:46:00.000Z', 'platform-request');
+    const threw = { ...sweepRun('2026-09-18T09:52:00.000Z', 'platform-request'), platformRequests: undefined };
+    const watermark = (...sweepRuns: SweepRunEntry[]) =>
+      failureDigestWatermark({ admin: stubAdmin({ sweepRuns }).admin, actor: ACTOR, passStartedAt: T0 });
+    expect(await watermark(finished, threw)).toBe(finished.at);
+    expect(await watermark(threw)).toBe(FLOOR);
   });
 
   it('no sweep-run rows at all: one cron interval before the pass, not forever', async () => {
