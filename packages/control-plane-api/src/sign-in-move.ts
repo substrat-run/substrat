@@ -302,7 +302,7 @@ const COPIES_READ = 100;
  * Whether no other scope of the team is served from the script or has a copy there, so nobody can hold a
  * session of it any more. In doubt it is not the last.
  */
-async function lastOfTeamIn(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string): Promise<boolean> {
+export async function lastOfTeamIn(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string): Promise<boolean> {
   for (const state of ['pending', 'eligible', 'retained', 'kept', 'stranded'] as const) {
     const copies = await admin.listScopeScriptCopies(actor, { tenantId, state, limit: COPIES_READ });
     if (copies.length === COPIES_READ || copies.some((c) => c.scopeId !== scopeId && c.scriptRef === ref)) return false;

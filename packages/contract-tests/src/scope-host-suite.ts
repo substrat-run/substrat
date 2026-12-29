@@ -89,6 +89,7 @@ import {
   ulid,
   CONNECTOR_SWEEP_STREAK_MAX,
   STRANDED_MOVE_ID,
+  SIGN_IN_RECORDS_MOVE_ID,
   PRE_PROMOTE_SNAPSHOT_TTL_MS,
   WIRE_AUTH_FILTER_TEXT_MAX,
   type AuditLogFilter,
@@ -7691,6 +7692,25 @@ export function scopeHostContractSuite(
           { scriptRef: routed, moveId: STRANDED_MOVE_ID, state: 'stranded', strandedClass: undefined },
         ].sort((a, b) => a.scriptRef.localeCompare(b.scriptRef)));
       expect(await host.admin.listScopeScriptCopies(staff, { state: 'stranded', tenantId: t1, scopeId: s })).toHaveLength(2);
+    });
+
+    it('an entry for sign-in records left in a script is written under a reap claim, once, and ends like any copy', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      await host.admin.archiveScope(staff, t1, s);
+      await host.admin.beginScopeScriptReap(staff, t1, s);
+      const ref = `version-${ulid().toLowerCase()}`;
+      const settle = (moveId: string, to: 'eligible' | 'done') =>
+        host.admin.settleScopeScriptCopy(staff, t1, s, ref, moveId, to);
+      const listed = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s }))
+        .map(({ scriptRef, moveId, state }) => ({ scriptRef, moveId, state }));
+      // Under any other move id a settle of nothing writes nothing.
+      expect([await settle(ulid(), 'eligible'), await listed()]).toEqual([false, []]);
+      await settle(SIGN_IN_RECORDS_MOVE_ID, 'eligible');
+      await settle(SIGN_IN_RECORDS_MOVE_ID, 'eligible');
+      expect(await listed()).toEqual([{ scriptRef: ref, moveId: SIGN_IN_RECORDS_MOVE_ID, state: 'eligible' }]);
+      expect([await settle(SIGN_IN_RECORDS_MOVE_ID, 'done'), await settle(SIGN_IN_RECORDS_MOVE_ID, 'eligible')]).toEqual([true, false]);
+      expect((await listed()).map((c) => c.state)).toEqual(['done']);
     });
 
     it('a GC reap claim judges the expiry in its own write, and a pin cannot land once a reap holds the fork (#3314)', async () => {

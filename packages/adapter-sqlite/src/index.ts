@@ -1509,7 +1509,7 @@ import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type R
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
   COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
-  SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
+  SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, COPY_SIGN_IN_RECORDS_INSERT_SQL, SIGN_IN_RECORDS_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { EXPIRING_TUPLES_INDEX_DDL, SETTLED_MAIL_INDEX_DDL, clearSettledMail, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
@@ -15123,6 +15123,9 @@ export class SqliteScopeHost implements ScopeHost {
           // Under the fixed move id, a script no move named: the entry is written when none is there.
           if (!settled && state === 'stranded' && moveId === STRANDED_MOVE_ID) {
             return this.directory.prepare(COPY_STRAND_INSERT_SQL).run(tenantId, scopeId, scriptRef, strandedClass).changes > 0;
+          }
+          if (!settled && state === 'eligible' && moveId === SIGN_IN_RECORDS_MOVE_ID) {
+            return this.directory.prepare(COPY_SIGN_IN_RECORDS_INSERT_SQL).run(tenantId, scopeId, scriptRef).changes > 0;
           }
           return settled;
         })(),

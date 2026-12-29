@@ -2,6 +2,7 @@ import { channelHistoryEntry, type AppEnvironment, type ChannelHistoryEntry, typ
 import { isLiveCopyState, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { MOVED_FROM_NAMES_PER_READ, movedFromHolds, movedFromRefusal, unrecordedMovesRefusal } from './moved-from-scripts.js';
+import { settleRecordsGoneWithScript } from './scope-copy-cleanup.js';
 import { deploymentRefFor, deploymentRefProblem, type DeleteVerticalScriptFn } from './deploy.js';
 
 /**
@@ -291,7 +292,8 @@ export async function pruneArchiveScripts(
     const room = Math.min(deletesPerPass - pass.deleted.length - pass.failed.length, versions.length);
     // One read of the holds is the environments, the promotions and one ledger page per live scope; a
     // delete pass reads them twice (the second with the app and its scopes again) and spends up to three
-    // calls a version (mark, delete, undo), and asks twice, by name, for the scopes moved from the batch.
+    // calls a version (mark, delete, and the undo or the ledger read after the delete), and asks twice, by
+    // name, for the scopes moved from the batch.
     const live = scopes.filter((s) => s.status !== 'reaped').length;
     const read = live + 3;
     const cost = opts.mode === 'delete' ? read + (read + 2) + 3 * room + 2 * Math.ceil(room / MOVED_FROM_NAMES_PER_READ) : read;
@@ -345,6 +347,8 @@ export async function pruneArchiveScripts(
         const { deleted } = await deleteScript(ref);
         // A version an earlier pass marked may already be gone: that delete was the earlier pass's.
         if (deleted || !version.bundlePrunedAt) pass.deleted.push(ref);
+        // The script and its storage are gone, so no removed scope's sign-in records are left there.
+        await settleRecordsGoneWithScript(admin, actor, vertical.slug, ref);
       } catch (err) {
         pass.failed.push({ ref, error: err instanceof Error ? err.message : String(err) });
       }

@@ -151,6 +151,7 @@ export const INDEX_VALUE_EXPORTS = [
   'COPY_RESTORE_FENCE_LAPSED',
   // #5537: the settle guard both adapters share, and the stranded entry a reap writes for a script no move named.
   'COPY_SETTLE_GUARD_SQL',
+  'COPY_SIGN_IN_RECORDS_INSERT_SQL',
   'COPY_STRAND_INSERT_SQL',
   'COST_ROLLUP_DDL',
   'COST_ROLLUP_LIMIT_DEFAULT',
@@ -594,6 +595,7 @@ export const INDEX_VALUE_EXPORTS = [
   'SHIPPED_ACCESS_IDS_MAX',
   // #2993 (K-64): the reason on a sibling refused beside a typed app's home scope, which the drain settles at once.
   'SIBLING_OF_HOME_REASON',
+  'SIGN_IN_RECORDS_MOVE_ID',
   // #4315 §4.14: one person's caps on reads at a customer's storage, a minute's burst and an hour's share.
   'SOURCE_PROCESS_PER_PERSON_PER_HOUR',
   'SOURCE_PROCESS_PER_PERSON_PER_MINUTE',

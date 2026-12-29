@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { SIGN_IN_RECORDS_MOVE_ID, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import {
@@ -315,6 +315,7 @@ describe('deletedAppScriptDeleteRefusal: what keeps a deleted app\'s script (#52
     ['a copy not done, of another app\'s scope', stem, { scopes: [scope('active', { vertical: 'acme/other' })], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'kept' }] }, /kept copy/],
     ['a done copy of a reaped scope', stem, { scopes: [scope('reaped')], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, null],
     ['a stranded copy of a reaped scope (#5537)', stem, { scopes: [scope('reaped')], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'stranded' }] }, null],
+    ['sign-in records a removed scope left there', stem, { copies: [{ tenantId: t, scopeId: s, scriptRef: stem, moveId: SIGN_IN_RECORDS_MOVE_ID, state: 'eligible' }] }, null],
     ['a done copy of a live scope', stem, { scopes: [scope('active', { vertical: 'acme/other' })], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, /is active/],
     ['a done copy of a scope no longer listed', stem, { copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, /not listed/],
   ] as const)('%s', (_name, ref, over, expected) => {

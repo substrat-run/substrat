@@ -1,8 +1,11 @@
 import { errorCodeOf, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
-import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, leftRecordsOf, signInMissing } from './sign-in-move.js';
+import { PLATFORM_IDENTITY_CLASS } from './platform-entry.generated.js';
+import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, lastOfTeamIn, leftRecordsOf, signInMissing } from './sign-in-move.js';
+import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
+import { uncarriedClassesOf } from './uncarried-state.js';
 import type { VerticalClient } from './vertical-client.js';
 
 export interface ScopeCopyCleanup {
@@ -85,6 +88,20 @@ export async function hasCarriedAwayTombstone(holder: VerticalClient, scopeId: S
   return key >= 0 && meta.rows.some((r) => r[key] === CARRIED_AWAY_KEY);
 }
 
+/** A removed scope's sign-in records, asked of the script again. Kept named while it does not hand them over. */
+async function clearOwedSignInRecords(input: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<'done' | 'skipped'> {
+  const { tenantId, scopeId, scriptRef, moveId } = copy;
+  const holder = await input.resolveRef(scriptRef, { tenantId, id: scopeId });
+  if (!holder) throw new Error(`copy script '${scriptRef}' cannot be reached`);
+  if (!(await clearSignInRecords(input, tenantId, scopeId, holder, scriptRef))) {
+    // To the back of the queue: it may be long before this one answers.
+    await input.admin.touchScopeScriptCopy(input.actor, tenantId, scopeId, scriptRef, moveId);
+    return 'skipped';
+  }
+  await input.admin.settleScopeScriptCopy(input.actor, tenantId, scopeId, scriptRef, moveId, 'done');
+  return 'done';
+}
+
 /** One eligible source. A changed store is kept, never discarded to satisfy the ledger; a pre-fence one is retained. */
 export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<'done' | 'kept' | 'retained' | 'skipped'> {
   const outcome = await retryEligibleCopy(input, copy);
@@ -119,6 +136,7 @@ async function retryEligibleCopy(
   input: ScopeCopyCleanup, copy: ScopeScriptCopy,
 ): Promise<'done' | 'foundWiped' | 'kept' | 'retained' | 'skipped'> {
   if (copy.state !== 'eligible') return 'skipped';
+  if (copy.moveId === SIGN_IN_RECORDS_MOVE_ID) return clearOwedSignInRecords(input, copy);
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
   if (!scope) return 'skipped'; // a reap must drain before it removes the row
   const route = await routeOf(input, copy.tenantId, copy.scopeId);
@@ -372,21 +390,7 @@ export async function strandedClassOf(
   admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string,
 ): Promise<string | null> {
   try {
-    const slug = (await admin.getScopeRecord(actor, tenantId, scopeId))?.vertical;
-    if (!slug) return null;
-    const serving = await admin.verticalServing(actor, slug);
-    let versionId = serving?.ref === ref ? serving.versionId : serving?.earlier?.find((e) => e.ref === ref)?.versionId;
-    if (!versionId) {
-      const environments = await admin.listEnvironments(actor, tenantId, slug).catch(() => []);
-      versionId = environments.find((e) => e.serving?.ref === ref)?.serving?.versionId;
-    }
-    if (!versionId) {
-      const named = ARCHIVE_REF_VERSION.exec(ref)?.[1];
-      const version = named ? await admin.getVersion(actor, named.toUpperCase(), slug) : undefined;
-      if (version?.deploymentRef === ref) versionId = version.id;
-    }
-    if (!versionId) return null;
-    const manifest = await admin.versionManifest(actor, slug, versionId);
+    const manifest = await manifestOfScript(admin, actor, tenantId, scopeId, ref);
     if (!manifest) return null;
     const bindings = (JSON.parse(manifest) as { bindings?: unknown }).bindings;
     if (!Array.isArray(bindings)) return null;
@@ -397,6 +401,27 @@ export async function strandedClassOf(
   } catch {
     return null;
   }
+}
+
+/** The stored manifest of the version the script `ref` runs, found as `strandedClassOf` says, or null. */
+async function manifestOfScript(
+  admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string,
+): Promise<string | null> {
+  const slug = (await admin.getScopeRecord(actor, tenantId, scopeId))?.vertical;
+  if (!slug) return null;
+  const serving = await admin.verticalServing(actor, slug);
+  let versionId = serving?.ref === ref ? serving.versionId : serving?.earlier?.find((e) => e.ref === ref)?.versionId;
+  if (!versionId) {
+    const environments = await admin.listEnvironments(actor, tenantId, slug).catch(() => []);
+    versionId = environments.find((e) => e.serving?.ref === ref)?.serving?.versionId;
+  }
+  if (!versionId) {
+    const named = ARCHIVE_REF_VERSION.exec(ref)?.[1];
+    const version = named ? await admin.getVersion(actor, named.toUpperCase(), slug) : undefined;
+    if (version?.deploymentRef === ref) versionId = version.id;
+  }
+  if (!versionId) return null;
+  return (await admin.versionManifest(actor, slug, versionId)) ?? null;
 }
 
 /**
@@ -427,9 +452,113 @@ export async function strandScopeScriptCopies(
 }
 
 /**
- * `reapScopeScriptCopies` past its claim: delete through every named script, then settle the ledger. A script
- * that cannot delete the scope leaves its entries `stranded` (`strandScopeScriptCopies`); every other live entry
- * settles `done`.
+ * A reaped scope's sign-in records in one script: who signs in, the invites, the owner's seat and the people, in
+ * the app's sign-in store, which `/internal/delete-scope` leaves. Read, then removed as read; for the team's last
+ * scope in the script, the team's sessions too. A store written to in between is read once more.
+ *
+ * False where they may still be there: the script did not hand them over (one uploaded before the platform's
+ * identity module does not, nor does one that is down) and it binds such a store, or which it binds is not known.
+ * The script then gets an ops record and, with `owe`, its own entry in the copy ledger, which the copy sweep asks
+ * again until it answers or the script itself is removed. A script that answered that it failed throws, so the
+ * reap is tried again.
+ */
+export async function reapSignInRecords(
+  input: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, tenantId: TenantId, scopeId: ScopeId, holder: VerticalClient, ref: string | null,
+  copies: readonly ScopeScriptCopy[],
+  /** False where no sweep reaches a script by name. */
+  owe = true,
+): Promise<boolean> {
+  if (typeof holder.signInRecords !== 'function' || (await clearSignInRecords(input, tenantId, scopeId, holder, ref))) return true;
+  await input.admin.recordOpsFailure({
+    actor: input.actor,
+    operation: 'scope.reap',
+    stage: 'sign-in-records-left',
+    tenantId,
+    scopeId,
+    status: 409,
+    message: `scope ${scopeId}'s sign-in records in ${ref ? `'${ref}'` : 'the deployment its app resolves to'} were left in place: ` +
+      'that script did not hand them over, as one that is down or was uploaded before the platform could read them does not' +
+      (ref && owe ? '. It is asked again until it does; removing the script removes them' : ''),
+  });
+  if (ref && owe) await oweSignInRecords(input, tenantId, scopeId, ref, copies);
+  return false;
+}
+
+/**
+ * Name `ref` as still holding the reaped scope's sign-in records. The scope's store there is gone, so its other
+ * entries for the script are done: what is left has one entry, written first, so a failure in between keeps it named.
+ */
+async function oweSignInRecords(
+  { admin, actor }: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, tenantId: TenantId, scopeId: ScopeId, ref: string,
+  copies: readonly ScopeScriptCopy[],
+): Promise<void> {
+  await admin.settleScopeScriptCopy(actor, tenantId, scopeId, ref, SIGN_IN_RECORDS_MOVE_ID, 'eligible');
+  for (const copy of copies) {
+    if (copy.scriptRef === ref && copy.moveId !== SIGN_IN_RECORDS_MOVE_ID && isLiveCopyState(copy.state)) {
+      await admin.settleScopeScriptCopy(actor, tenantId, scopeId, ref, copy.moveId, 'done');
+    }
+  }
+}
+
+async function clearSignInRecords(
+  { admin, actor }: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, tenantId: TenantId, scopeId: ScopeId, holder: VerticalClient, ref: string | null,
+): Promise<boolean> {
+  for (let again = false; ; again = true) {
+    let held: SignInRecords;
+    try {
+      held = await holder.signInRecords('read', tenantId, scopeId, {});
+    } catch (e) {
+      if (!(e instanceof SignInRecordsRefused) || e.why === 'failed') throw e;
+      // Nothing to hand over only where the version on the script is known to keep no sign-in store.
+      const classes = ref === null ? null : uncarriedClassesOf(await manifestOfScript(admin, actor, tenantId, scopeId, ref));
+      return classes !== null && !classes.includes(PLATFORM_IDENTITY_CLASS);
+    }
+    const sessions = ref !== null && await lastOfTeamIn(admin, actor, tenantId, scopeId, ref);
+    try {
+      await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'digest', digest: held.digest }, sessions });
+      return true;
+    } catch (e) {
+      if (again || !(e instanceof SignInRecordsRefused) || (e.why !== 'changed' && e.why !== 'unexpected')) throw e;
+    }
+  }
+}
+
+/** The entries of one script a `settleRecordsGoneWithScript` read takes; a full page fails the read. */
+const GONE_SCRIPT_ROWS = 5000;
+
+/**
+ * A deleted script keeps nothing, so the entries naming sign-in records left there are done. The script is
+ * already gone, so a failure here is logged and not thrown: the entry stays, and the copy sweep reports it.
+ */
+export async function settleRecordsGoneWithScript(
+  admin: HostAdmin, actor: PlatformActorId, vertical: string, ref: string,
+): Promise<void> {
+  try {
+    const { copies } = await admin.scriptHolds(actor, { refs: [ref], vertical, limit: GONE_SCRIPT_ROWS });
+    for (const c of copies) {
+      if (c.scriptRef === ref && c.moveId === SIGN_IN_RECORDS_MOVE_ID && isLiveCopyState(c.state)) {
+        await admin.settleScopeScriptCopy(actor, c.tenantId, c.scopeId, ref, c.moveId, 'done');
+      }
+    }
+  } catch (err) {
+    console.error('a deleted script could not be taken off the copy ledger', { ref, err });
+  }
+}
+
+/** The scripts that may still hold a reaped scope's sign-in records, for the answer to its removal. */
+export async function signInRecordsOwedAt(
+  admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
+): Promise<string[]> {
+  return (await listAllScopeScriptCopies(admin, actor, tenantId, scopeId))
+    .filter((c) => c.moveId === SIGN_IN_RECORDS_MOVE_ID && isLiveCopyState(c.state))
+    .map((c) => c.scriptRef);
+}
+
+/**
+ * `reapScopeScriptCopies` past its claim: delete through every named script, the scope's store and its sign-in
+ * records, then settle the ledger. A script that cannot delete the scope leaves its entries `stranded`
+ * (`strandScopeScriptCopies`); one that keeps the records is left named by one `eligible` entry
+ * (`reapSignInRecords`); every other live entry settles `done`.
  */
 export async function drainScopeScriptCopies(
   input: ScopeCopyCleanup, tenantId: TenantId, scopeId: ScopeId,
@@ -445,6 +574,7 @@ export async function drainScopeScriptCopies(
   // stranded it may have failed later, and its answer never reached the caller.
   if (current && strandedOnly(copies, current)) stranded.add(current);
   else if (current) refs.add(current);
+  const recordsLeft = new Set<string>();
   for (const ref of refs) {
     const client = await input.resolveRef(ref, { tenantId, id: scopeId });
     if (!client) throw new Error(`copy script '${ref}' cannot be reached for reap`);
@@ -456,9 +586,10 @@ export async function drainScopeScriptCopies(
       await strandScopeScriptCopies(input, tenantId, scopeId, ref, copies);
       stranded.add(ref);
     }
+    if (!stranded.has(ref) && !(await reapSignInRecords(input, tenantId, scopeId, client, ref, copies))) recordsLeft.add(ref);
   }
   for (const copy of copies) {
-    if (isLiveCopyState(copy.state) && !stranded.has(copy.scriptRef)) {
+    if (isLiveCopyState(copy.state) && !stranded.has(copy.scriptRef) && !recordsLeft.has(copy.scriptRef)) {
       await input.admin.settleScopeScriptCopy(input.actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done');
     }
   }

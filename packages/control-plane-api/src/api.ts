@@ -454,7 +454,7 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
-import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
+import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, reapSignInRecords, recordStrandedStorage, signInRecordsOwedAt, settleRecordsGoneWithScript, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { SIGN_IN_RECORDS_CHANGED, dropLeftRecords, leftRecordsOf, openSignInMove, signInMissing, signInRecordsIn, signInRecordsToMove, type LeftRecordsInput, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused } from './sign-in-records.js';
@@ -13674,6 +13674,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #2207: the stores first, on every path below: a routed scope's copies are reaped through
     // their scripts, and a store is per scope, not per script.
     await fenceStores();
+    return wipeScopeScripts(c, scope);
+  };
+
+  /**
+   * The wipe itself, once the reap is committed: the scope's store and its sign-in records, in every script the copy
+   * ledger names and in the one that serves it. Answers whether some of the scope's storage is stranded.
+   */
+  const wipeScopeScripts = async (c: ReqCtx, scope: Scope): Promise<boolean> => {
+    const actor = c.get('actor');
+    const dispatch = options.resolveVerticalRef;
     // The deployment the scope's vertical resolves to, deleted through; a 501 there is recorded
     // as stranded storage, as `reapScopeScriptCopies` records its own.
     // #5537: and, where the client names its script, a stranded entry for it in the copy ledger. A script already
@@ -13688,6 +13698,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, ref ? `'${ref}'` : `the deployment its app '${scope.vertical}' resolves to`);
         if (ref) await strandScopeScriptCopies({ admin: c.var.admin, actor }, scope.tenantId, scope.id, ref, copies);
       }
+      // A script whose storage is stranded is named by that entry. Without per-script resolution no sweep reaches
+      // one by name, so there the ops record is all that names it.
+      if (client && !stranded) {
+        await reapSignInRecords({ admin: c.var.admin, actor }, scope.tenantId, scope.id, client, ref ?? null, copies, !!dispatch);
+      }
       return stranded;
     };
     if (!dispatch) return viaDeployment();
@@ -13696,6 +13711,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       { admin: c.var.admin, actor, resolveRef: dispatch }, scope.tenantId, scope.id);
     const bySlug = noScript ? await viaDeployment() : false;
     return storageStranded || bySlug;
+  };
+
+  /**
+   * What a removal's answer says of sign-in records it could not clear: the scripts that may still hold them,
+   * which the copy sweep asks again. Nothing where none is left.
+   */
+  const recordsLeftOf = async (
+    c: ReqCtx, tenantId: TenantId, scopeIds: readonly ScopeId[],
+  ): Promise<{ signInRecordsLeft?: string[] }> => {
+    const scripts = new Set<string>();
+    for (const id of scopeIds) {
+      for (const script of await signInRecordsOwedAt(c.var.admin, c.get('actor'), tenantId, id)) scripts.add(script);
+    }
+    return scripts.size ? { signInRecordsLeft: [...scripts].sort() } : {};
   };
 
   app.delete('/tenants/:tenantId/scopes/:scopeId', async (c) => {
@@ -13714,7 +13743,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // between the two converges on retry.
       const storageStranded = await reapScopeStorage(c, scope);
       await removeScopeEndingBackups(options.scopeBackups, tenantId, scopeId, () => c.var.host.deleteSnapshot(actor, tenantId, scopeId));
-      return c.json({ deleted: scopeId, ...(storageStranded ? { storageStranded: true } : {}) });
+      return c.json({
+        deleted: scopeId, ...(storageStranded ? { storageStranded: true } : {}), ...(await recordsLeftOf(c, tenantId, [scopeId])),
+      });
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
@@ -16501,6 +16532,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         backup: backups.get(scopeId) ?? null,
         ...(children.length ? { children } : {}),
         ...(storageStranded ? { storageStranded: true } : {}),
+        ...(await recordsLeftOf(c, tenantId, family.map((m) => m.id))),
       });
     } catch (e) {
       // #4696: past the release the names are gone. Say so, and that the same request finishes it.
@@ -20992,6 +21024,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         try {
           await options.deleteVerticalScript(e.ref);
           gone.push(e.ref);
+          await settleRecordsGoneWithScript(c.var.admin, actor, slug, e.ref);
         } catch (err) {
           failed = err instanceof Error ? err.message : String(err);
         }
@@ -24363,7 +24396,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ({ storageStranded } = await drainScopeScriptCopies({ admin: c.var.admin, actor, resolveRef: dispatch }, preview.tenantId, preview.id));
     } else {
       const vertical = await verticalForScope(c, preview);
-      if (vertical) await vertical.deleteScope({ tenantId: preview.tenantId, scopeId: preview.id });
+      if (vertical) {
+        await vertical.deleteScope({ tenantId: preview.tenantId, scopeId: preview.id });
+        await reapSignInRecords({ admin: c.var.admin, actor }, preview.tenantId, preview.id, vertical, vertical.scriptRef ?? null, [], false);
+      }
     }
     // Co-located hosts have no script ref; their storage is wiped by deleteSnapshot.
     await removeScopeEndingBackups(options.scopeBackups, preview.tenantId, preview.id, () =>
@@ -26112,7 +26148,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // PR version's deployment, then deleteSnapshot (fork-only re-check, hostnames + row,
       // audit). A crash between the two converges on retry.
       const { storageStranded } = await reapPreview(c, preview);
-      return c.json({ deleted: preview.id, ...(storageStranded ? { storageStranded: true } : {}) });
+      return c.json({
+        deleted: preview.id, ...(storageStranded ? { storageStranded: true } : {}),
+        ...(await recordsLeftOf(c, preview.tenantId, [preview.id])),
+      });
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
@@ -26238,7 +26277,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const deleteOne = async (r: string): Promise<string | null> => {
           const kept = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref: r, storageStranded, ...after })
             ?? (options.deleteVerticalScript ? null : `the script '${r}' of the environment '${name}' is kept: this control plane deletes no scripts`);
-          if (kept === null) await options.deleteVerticalScript!(r);
+          if (kept === null) {
+            await options.deleteVerticalScript!(r);
+            await settleRecordsGoneWithScript(c.var.admin, actor, gate.slug, r);
+          }
           console.log(JSON.stringify({ substrat: 'environment-script-delete', vertical: gate.slug, ref: r, outcome: kept === null ? 'deleted' : 'kept' }));
           return kept;
         };

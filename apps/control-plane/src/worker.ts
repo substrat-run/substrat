@@ -263,6 +263,7 @@ import {
   assertNoUnreachableScopeCopies,
   claimScopeScriptReap,
   drainScopeScriptCopies,
+  reapSignInRecords,
   createWfpUploader,
   connectStateKeysOf,
   connectStateKeyProblem,
@@ -6590,7 +6591,10 @@ export async function reapExpiredSnapshot(
     if (storageStranded) console.warn(`snapshot reap: storage of ${scopeId} stranded in a script without delete-scope (recorded)`);
   } else if (rec?.vertical && rec.verticalVersionId && resolveVersion) {
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
-    if (vertical) await vertical.deleteScope({ tenantId, scopeId });
+    if (vertical) {
+      await vertical.deleteScope({ tenantId, scopeId });
+      await reapSignInRecords({ admin: host.admin, actor }, tenantId, scopeId, vertical, vertical.scriptRef ?? null, [], false);
+    }
   }
   await removeScopeEndingBackups(deps.backups, tenantId, scopeId, () => host.deleteSnapshot(actor, tenantId, scopeId));
 }
@@ -6765,7 +6769,10 @@ export async function reapRetainedScope(
     if (storageStranded) console.warn(`retention reap: storage of ${scopeId} stranded in a script without delete-scope (recorded)`);
   } else if (rec?.vertical && rec.verticalVersionId && resolveVersion) {
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
-    if (vertical) await vertical.deleteScope({ tenantId, scopeId });
+    if (vertical) {
+      await vertical.deleteScope({ tenantId, scopeId });
+      await reapSignInRecords({ admin: host.admin, actor }, tenantId, scopeId, vertical, vertical.scriptRef ?? null, [], false);
+    }
   }
   await workspace?.remove(mark);
   // Automated retention / tenant-teardown reap: force past the bound-hostname guard

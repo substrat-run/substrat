@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { plantRetiredChannelMove } from './setup/retired-channel-row.js';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid, type HostAdmin } from '@substrat-run/kernel';
+import { SIGN_IN_RECORDS_MOVE_ID, ulid, type HostAdmin } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import {
   archiveScriptDeleteRefusal,
@@ -218,6 +218,20 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
       expect(await marked(kept.id)).toBe(false);
       asked.mockResolvedValue(movedAway(kept.ref, 'reaped'));
       expect((await prune(later() + 40 * DAY)).deleted).toEqual([kept.ref]);
+    });
+
+    it('deletes the script a removed scope left sign-in records in, and the entry ends with it', async () => {
+      const { ref } = await pushed();
+      const [t, sc] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+      await host.admin.createTenant(staff, { id: t, slug: 'records-co', name: 'Records Co' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: sc, vertical: slug });
+      await host.admin.archiveScope(staff, t, sc);
+      await host.admin.beginScopeScriptReap(staff, t, sc);
+      await host.admin.settleScopeScriptCopy(staff, t, sc, ref, SIGN_IN_RECORDS_MOVE_ID, 'eligible');
+      await host.admin.reapScope(staff, t, sc);
+      deleteScript.mockClear();
+      expect((await prune(later() + 40 * DAY)).deleted).toEqual([ref]);
+      expect((await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sc })).map((c) => c.state)).toEqual(['done']);
     });
 
     it('is passed over with no ledger row at all, where the script is older than what the ledger covers', async () => {
