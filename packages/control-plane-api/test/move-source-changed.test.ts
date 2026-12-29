@@ -12,6 +12,8 @@ import {
   createWfpUploader,
   DEV_ACTOR_HEADER,
   majorServingRefFor,
+  MOVE_RETRY_WAITS_MS,
+  MOVE_WAITS_CAP_MS,
   stableDeploymentRefFor,
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
@@ -42,7 +44,7 @@ describe('a move whose source changes after its copy was read', () => {
     { name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: ids.map((id) => [id]) },
   ];
   /** What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
-  const hooks: { scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void } = {};
+  const hooks: { scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void } = {};
   const deployment = (ref: string): VerticalClient =>
     ({
       ...NO_SERVICE_ACCOUNTS,
@@ -64,6 +66,7 @@ describe('a move whose source changes after its copy was read', () => {
         }
         stores.set(`${ref} ${sid}`, { ids: dump[0]!.rows.map((r) => String(r[0])), loadStamp: opts?.loadStamp ?? null, revision: now.revision + 1 });
         if (sid === hooks.scope) hooks.afterLoad?.();
+        hooks.each?.(sid);
         return { tables: dump.length };
       },
       snapshotScope: async (input: { sourceScopeId: string; newScopeId: string }) => {
@@ -80,6 +83,7 @@ describe('a move whose source changes after its copy was read', () => {
 
   let dir: string;
   let host: SqliteScopeHost;
+  let options: Parameters<typeof createControlPlaneApi>[0];
   let app: ReturnType<typeof createControlPlaneApi>;
   const post = (path: string, body: unknown = {}) => app.request(path, { method: 'POST', headers, body: JSON.stringify(body) });
   const record = async (sid: ScopeId) => {
@@ -208,7 +212,7 @@ describe('a move whose source changes after its copy was read', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
     dir = mkdtempSync(join(tmpdir(), 'cp-move-source-'));
     host = new SqliteScopeHost({ dir, permissions: TYPED });
-    app = createControlPlaneApi({
+    options = {
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       provisionRetryDelaysMs: [1],
@@ -219,7 +223,9 @@ describe('a move whose source changes after its copy was read', () => {
       resolveVerticalRef: async (ref: string) => deployment(ref),
       resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await refOf(slug, versionId)),
       platformBaseDomains: ['global.substrat.run'],
-    });
+      moveRetryWaitsMs: [1, 1],
+    };
+    app = createControlPlaneApi(options);
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
     await host.admin.createTenant(staff, { id: publisher, slug: 'publisher', name: 'publisher' });
   });
@@ -259,6 +265,60 @@ describe('a move whose source changes after its copy was read', () => {
     expect(storeOf(await routed(sid), sid).ids).toEqual(['first', 'late']);
     const forks = (await host.admin.listScopes(staff, { tenantId: t })).filter((s) => s.forkedFrom === sid);
     expect(forks.map((f) => storeOf(from, f.id).ids)).toEqual([['first', 'late']]);
+  });
+
+  // The directory made the change and its answer never came: the move is what it is, and its way back is kept.
+  it.each([['install'], ['child']] as const)('a bind of an %s that landed and lost its answer is a move that was made', async (moving) => {
+    const { sid, go } = await major(moving);
+    const from = await routed(sid);
+    storeOf(from, sid).loadStamp = ulid(); // a source that predates the stamp is kept, whatever is answered
+    const real = host.admin.bindScopeVersion.bind(host.admin);
+    const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (...args) => {
+      await real(...args);
+      if (args[2] === sid) throw new Error('the answer was lost');
+    });
+    const res = await go().finally(() => bind.mockRestore());
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(storeOf(await routed(sid), sid).ids).toEqual(['first']);
+    const ledger = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
+    expect(ledger.map((c) => [c.role, c.state]).sort()).toEqual([['destination', 'done'], ['source', 'eligible']]);
+    const forks = (await host.admin.listScopes(staff, { tenantId: t })).filter((s) => s.forkedFrom === sid);
+    expect(forks.map((f) => storeOf(from, f.id).ids)).toEqual([['first']]);
+  });
+
+  describe('how long a move waits before it copies again', () => {
+    /** An app with `n` installs written to after every copy, promoted; answers the waits, in order. */
+    const waitsOf = async (n: number, more: Partial<typeof options>): Promise<number[]> => {
+      const { slug, v1, v2 } = await pushed();
+      const busy = new Set<ScopeId>();
+      for (let i = 0; i < n; i++) busy.add(await scopeOn(slug, v1));
+      const from = await refOf(slug, v1);
+      const mine = [4_001, 4_002]; // no other timer of the platform asks for these
+      const asked: number[] = [];
+      const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+        asked.push(ms ?? 0);
+        queueMicrotask(fn);
+        return 0;
+      }) as unknown as typeof setTimeout);
+      hooks.each = (sid) => { if (busy.has(sid as ScopeId)) write(from, sid as ScopeId, ulid()); };
+      const promoting = createControlPlaneApi({ ...options, moveRetryWaitsMs: mine, ...more });
+      const res = await promoting.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`,
+        { method: 'POST', headers, body: JSON.stringify({ versionId: v2 }) }).finally(() => timer.mockRestore());
+      delete hooks.each;
+      const left = ((await res.json()) as { installsNotMoved?: unknown[] }).installsNotMoved;
+      expect([res.status, left?.length]).toEqual([200, n]);
+      return asked;
+    };
+
+    it('1 s and then 3 s, and at most 30 s in one request', () => {
+      expect([MOVE_RETRY_WAITS_MS, MOVE_WAITS_CAP_MS]).toEqual([[1_000, 3_000], 30_000]);
+    });
+    it('each install waits before its second and its third copy', async () => {
+      expect(await waitsOf(2, {})).toEqual([4_001, 4_002, 4_001, 4_002]);
+    });
+    it('past the cap the copies follow at once', async () => {
+      expect(await waitsOf(3, { moveWaitsCapMs: 10_000 })).toEqual([4_001, 4_002, 1_997]);
+    });
   });
 
   describe.each(PATHS)('%s', (_name, make) => {
@@ -302,7 +362,10 @@ describe('a move whose source changes after its copy was read', () => {
       // Nothing new is left behind: no rollback point, and both ends named in the ledger as after any move that failed.
       expect((await host.admin.listScopes(staff, { tenantId: t })).filter((s) => s.forkedFrom === sid)).toEqual([]);
       const ledger = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
-      expect(ledger.map((c) => [c.role, c.state]).sort()).toEqual([['destination', 'retained'], ['source', 'retained']]);
+      expect(ledger.filter((c) => c.state !== 'done').map((c) => [c.role, c.state]).sort()).toEqual([['destination', 'retained'], ['source', 'retained']]);
+      // Every copy was a move of its own, and one that was replaced is an entry no sweep acts on.
+      expect(new Set(ledger.map((c) => c.moveId)).size).toBe(3);
+      expect(ledger.filter((c) => c.state === 'done')).toHaveLength(4);
 
       delete hooks.afterLoad;
       const again = await go();

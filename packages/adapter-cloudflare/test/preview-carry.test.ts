@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorCodeOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type TenantId } from '@substrat-run/contracts';
 import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, type CopyRestoreFence, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
@@ -15,6 +15,7 @@ import {
   stableDeploymentRefFor,
   type VerticalClient,
 } from '@substrat-run/control-plane-api';
+import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
 import { heldVersion } from '@substrat-run/contract-tests';
 import { STAGE_IDLE_MS } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -355,6 +356,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       authenticate: UNSAFE_devPlatformActorAuth(),
       platformBaseDomains: ['global.substrat.run'],
       provisionRetryDelaysMs: [1],
+      moveRetryWaitsMs: [1, 1],
       // Upload is a seam; directory, routing and all data transfers use real workerd DOs.
       deployVertical: async () => {},
       fetchVerticalModules: async () => [
@@ -3866,6 +3868,34 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
     });
 
+    // Its load is what the late move read, and only its bind and a person's write come after.
+    it('a second move that binds after the late one read its copy, and what is written after it, stand', async () => {
+      const w = await movable('late-bound', 'first');
+      const loaded = deferred();
+      const bind = deferred();
+      hooks.restored = async (_ref, sid) => {
+        if (sid !== w.sid) return;
+        delete hooks.restored;
+        loaded.resolve();
+        await bind.promise;
+      };
+      const first = w.adopt();
+      await loaded.promise;
+      hooks.restore = async (_ref, sid) => {
+        if (sid !== w.sid) return;
+        delete hooks.restore;
+        bind.resolve();
+        expect((await first).status).toBe(200);
+        await runInDurableObject(env.PC_V3_SCOPE.get(env.PC_V3_SCOPE.idFromName(w.sid)), (o) => {
+          (o as unknown as { sql: SqlStorage }).sql.exec("INSERT INTO pv_notes (id, body) VALUES ('later', 'written after the first')");
+        });
+      };
+      const late = await w.adopt();
+      expect(late.status, await late.clone().text()).toBe(412);
+      expect(await w.bodies()).toEqual(['first', 'written after the first']);
+      expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
+    });
+
     it('a deployment that predates the marker: a move that lands during the read refuses the late one', async () => {
       const w = await movable('late-unfenced', 'first');
       unfenced.add(w.stable);
@@ -3901,6 +3931,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
     });
 
+    const copiesIn = (sid: ScopeId) => dir.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
     /** How often a move of `sid` began to read its source. */
     const copiesOf = (sid: ScopeId, since: number) =>
       reads.slice(since).filter((r) => r.sid === sid && (r.page === 'whole' || r.page === null)).length;
@@ -3918,6 +3949,8 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         expect(moved.status, await moved.clone().text()).toBe(200);
         // The stamp its own export wrote is no write to the source.
         expect(copiesOf(w.sid, since)).toBe(1);
+        // The copy that is served is the only one there is: nothing names it as one to wipe.
+        expect((await copiesIn(w.sid)).filter((c) => c.role === 'source')).toEqual([]);
         expect(await w.bodies()).toEqual(old);
         const promoted = await w.promote();
         expect(promoted.status, await promoted.clone().text()).toBe(200);
@@ -3975,6 +4008,55 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
       });
 
+      /** What may run in a copy that is not served yet: a write of its own, or the extraction its load queued. */
+      const extraction = async (sid: ScopeId) => {
+        const worker = new CloudflareScopeHost({
+          scope: env.PC_V3_SCOPE, controlPlane: env.PC_CONTROL_PLANE, secretBox, attachmentExtractors: defaultAttachmentExtractors(),
+        });
+        expect((await worker.runDueJobs(t, sid, { limit: 100 })).attempted).toBeGreaterThan(0);
+      };
+      const ownWrite = (sid: ScopeId) =>
+        runInDurableObject(env.PC_V3_SCOPE.get(env.PC_V3_SCOPE.idFromName(sid)), (o) => {
+          (o as unknown as { sql: SqlStorage }).sql.exec("INSERT INTO pv_notes (id, body) VALUES ('own', 'the copy at work')");
+        });
+      it.each([
+        ['a write', ownWrite],
+        ['the extraction its load queued', extraction],
+      ] as const)('%s in the new copy after a second try read it refuses the move, and the source keeps every row', async (what, act) => {
+        const w = await movable(`copy-at-work-${kind}-${what.split(' ')[1]}`, ...old);
+        await runInDurableObject(env.PC_V1_SCOPE.get(env.PC_V1_SCOPE.idFromName(w.sid)), (o) => {
+          (o as unknown as { sql: SqlStorage }).sql.exec(
+            `INSERT INTO _substrat_attachments VALUES ('a1', 'item', 'i1', 'note.txt', 'text/plain', 4, 'x', 'internal', 'p', '2026-01-01T00:00:00.000Z')`,
+          );
+        });
+        paged = pages;
+        hooks.restored = async (_ref, sid) => {
+          if (sid !== w.sid) return;
+          delete hooks.restored;
+          await personWrites(sid); // the first try's source changed, so a second is made
+        };
+        let copies = 0;
+        hooks.export = async (_ref, sid) => {
+          if (sid === w.sid && ++copies === 2) await act(sid);
+        };
+        const refused = await w.adopt();
+        const text = await refused.text();
+        expect(refused.status, text).toBe(409);
+        expect(text).toMatch(/written to before it was served/);
+        expect(copies).toBe(2);
+        expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
+        const kept = [...old, 'late'].sort();
+        expect([...bodiesIn(await hostFor('v1').exportScopeLocal(w.sid))].sort()).toEqual(kept);
+        // Each try is a move of its own, and neither leaves the source as a copy a sweep may wipe.
+        const ends = (await copiesIn(w.sid)).map((c) => `${c.role} ${c.state}`).sort();
+        expect(ends).toEqual(['destination done', 'destination retained', 'source done', 'source retained']);
+        expect(await stagedIn(hostFor('v3'), w.sid)).toEqual([]);
+
+        delete hooks.export;
+        expect((await w.adopt()).status).toBe(200);
+        expect([...(await w.bodies())].sort()).toEqual(kept);
+      });
+
       it('one written to after every copy refuses the move and is served as it was; one left alone is copied once', async () => {
         const w = await movable(`source-${kind}-busy`, ...old);
         paged = pages;
@@ -4023,6 +4105,42 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const moved = await w.adopt();
       expect(moved.status, await moved.clone().text()).toBe(200);
       expect(await w.bodies()).toEqual(old);
+    });
+
+    describe('the clock of a lease', () => {
+      beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() }));
+      afterEach(() => void vi.useRealTimers());
+      const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+      it('starts again with every copy: three that take more than one lease together land', async () => {
+        const w = await movable('lease-each', 'first');
+        let loads = 0;
+        hooks.restored = async (_ref, sid) => {
+          if (sid !== w.sid) return;
+          later(SCOPE_COPY_LEASE_MS * 0.6);
+          if (++loads < 3) await personWrites(sid);
+        };
+        const moved = await w.adopt();
+        expect(moved.status, await moved.clone().text()).toBe(200);
+        expect(loads).toBe(3);
+        expect(await w.bodies()).toEqual(['first', 'late', 'late']);
+      });
+
+      it.each([['before its load', 'restore'], ['before its route change', 'restored']] as const)('one that runs out %s is an install the promote names, and the others move', async (_when, hook) => {
+        const w = await movable(`lease-promote-${hook}`, 'first');
+        const other = await w.install('second');
+        hooks[hook] = async (_ref: string, sid: ScopeId) => {
+          if (sid === w.sid) later(SCOPE_COPY_LEASE_MS + 1_000);
+        };
+        const promoted = await w.promote();
+        const text = await promoted.text();
+        expect(promoted.status, text).toBe(200);
+        expect((JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved).toEqual([
+          { scopeId: w.sid, reason: expect.stringMatching(/took longer than a move may, so it is served as it was/) },
+        ]);
+        expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
+        expect(await w.record(other)).toEqual({ servingRef: w.stable, versionId: w.to });
+      });
     });
 
     it('a promote names an install no copy of which held still, and moves the others', async () => {
