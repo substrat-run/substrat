@@ -29,7 +29,7 @@ describe('loadSchemaLoss', () => {
   it('a copy goes ahead past a trigger it cannot put back and records it; a dump with no word is refused there too', () => {
     const writes = { type: 'trigger' as const, name: 'items_log', ddl: "CREATE TRIGGER items_log AFTER INSERT ON items BEGIN SELECT RAISE(ABORT, 'no') WHERE NEW.code = ''; UPDATE items SET code = code; END" };
     const loss = loadSchemaLoss({ before: [], ...loaded([writes]) });
-    expect(() => assertNoSchemaLoss(loss, undefined)).toThrow(/it names items_log, which a load cannot put back/);
+    expect(() => assertNoSchemaLoss(loss, undefined)).toThrow(/it names trigger items_log, which a load cannot put back/);
     const copied = assertNoSchemaLoss(loss, undefined, { copy: true });
     expect(copied && loadSchemaRecord(copied)).toEqual({ unknown: [], skipped: ['items_log'], unknownViews: [], lacking: [] });
     expect(() => assertNoSchemaLoss(loadSchemaLoss({ before: [], ...loaded() }), undefined, { copy: true })).toThrow(/does not say which indexes/);

@@ -69,7 +69,7 @@ export function moduleObjectsContractSuite(
     it('refuses a dump naming a trigger it cannot put back, and with a person’s word puts back the rest and names the one it left out', async () => {
       const { stub, moduleObjects } = await restored(
         withCounts,
-        /load refused: it names mo_count, which a load cannot put back; nothing was loaded/,
+        /load refused: it names trigger mo_count, which a load cannot put back; nothing was loaded/,
       );
       await expect(stub.invoke('mo/insert', { id: 'b', who: 'x', lead: 1 })).rejects.toThrow(/UNIQUE constraint failed/);
       await expect(stub.invoke('mo/demote', { id: 'a' })).rejects.toThrow(/append-only/);

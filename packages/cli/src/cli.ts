@@ -473,9 +473,10 @@ Usage:
                                               load a backup into an existing hosted scope,
                                               REPLACING its data (a pull's .sqlite, a local
                                               adapter-sqlite scope file, or a .dump.json);
-                                              --accept-schema-loss loads one the platform
-                                              refuses for its indexes, triggers or views,
-                                              and the admin log records the reason
+                                              --accept-schema-loss (platform staff only)
+                                              loads one the platform refuses for its
+                                              indexes, triggers or views, and the admin
+                                              log records the reason
   substrat scope adopt-serving <scopeId>      migrate a legacy scope onto its app's
                                               stable serving script so promotes stop
                                               stranding its data (idempotent). The old

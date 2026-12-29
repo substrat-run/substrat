@@ -18,7 +18,7 @@
  * in the load's admin row, so a source that was already short shows. Kernel objects (`_substrat_*`)
  * are `repairDerivedObjects`' to keep, and not judged.
  */
-import { namesSpineTable, substratError, type DumpObjectRow, type DumpObjectsPlan, type ReplayableTable } from '@substrat-run/contracts';
+import { dumpObjectsPlan, namesSpineTable, substratError, type DumpObjectRow, type DumpObjectsPlan, type ReplayableTable } from '@substrat-run/contracts';
 import { compareSchemaObjects, type SchemaFinding } from './schema-objects.js';
 import { blankSqlComments, executableSqlStatements } from './sql-statements.js';
 
@@ -31,6 +31,8 @@ export interface LoadSchemaLoss {
   readonly unknownViews: readonly string[];
   /** What the scope held before that the load's end would not hold. Recorded, never refused. */
   readonly lacking: readonly SchemaFinding[];
+  /** `skipped` as the refusal says it, each with its kind (`unique index x`, `trigger y`). Text only. */
+  readonly skippedAs?: readonly string[];
 }
 
 /** What a person loading anyway says, recorded with the load in the admin log. Never a default. */
@@ -90,7 +92,12 @@ export function loadSchemaLoss(input: {
   const unknown = input.tables.filter((t) => t.objects === undefined && !namesSpineTable(t.name)).map((t) => t.name);
   const hasModuleTable = input.tables.some((t) => !namesSpineTable(t.name));
   const unknownViews = input.plan.viewsKnown || !hasModuleTable ? [] : [...(input.viewsMade ?? [])];
-  return { unknown, skipped: [...input.plan.skipped], unknownViews, lacking };
+  const named = new Map(input.tables.flatMap((t) => (t.objects ?? []).map((o) => [o.name, o] as const)));
+  const skippedAs = input.plan.skipped.map((name) => {
+    const o = named.get(name);
+    return o ? `${o.type === 'index' && /^\s*create\s+unique\s/i.test(o.ddl) ? 'unique ' : ''}${o.type} ${name}` : name;
+  });
+  return { unknown, skipped: [...input.plan.skipped], unknownViews, lacking, skippedAs };
 }
 
 const LISTED = 20;
@@ -127,12 +134,12 @@ export function assertNoSchemaLoss(
   if (refusable && accept === undefined) {
     const parts = [
       ...(loss.unknown.length > 0 ? [`the dump does not say which indexes, triggers and views ${listed(loss.unknown)} had`] : []),
-      ...(loss.skipped.length > 0 ? [`it names ${listed(loss.skipped)}, which a load cannot put back`] : []),
+      ...(loss.skipped.length > 0 ? [`it names ${listed(loss.skippedAs ?? loss.skipped)}, which a load cannot put back`] : []),
       ...(loss.unknownViews.length > 0 ? [`the dump does not say whether it holds the views ${listed(loss.unknownViews)}, which the app's migrations make`] : []),
     ];
     throw substratError(
       'precondition_failed',
-      `load refused: ${parts.join('; ')}; nothing was loaded. A person can load it anyway with acceptSchemaLoss and a reason, which the admin log records`,
+      `load refused: ${parts.join('; ')}; nothing was loaded. Platform staff can load it anyway with acceptSchemaLoss and a written reason, which the admin log records`,
     );
   }
   if (accept !== undefined && accept.reason.trim() === '') throw substratError('validation_failed', 'acceptSchemaLoss takes a reason');
@@ -157,4 +164,22 @@ export function loadSchemaRecord(loss: LoadSchemaLoss & { readonly reason?: stri
     unknownViews: [...loss.unknownViews],
     lacking: loss.lacking.map((f) => `${f.kind} ${f.name}`),
   };
+}
+
+/** The reason an uploaded file that names none of its schema loads under (`uploadedFileAccept`). */
+export const UPLOADED_FILE_REASON = "the file does not carry the app's indexes, triggers and views";
+
+/**
+ * The reason the server sets for a file a person uploads (a dashboard restore, `POST …/restore`) that
+ * carries none of the app's indexes, triggers and views: no module table says which kinds it looked
+ * for (`objectKinds`), and it names nothing a load cannot put back. Such a file is what every export
+ * wrote before objects were carried, and what a masked export writes, so it loads as it always did,
+ * and the admin row and the answer name what was not put back (`lacking`). Asked only at those two
+ * upload doors, after the staff gate: a move, a promote copy, a fork and a rollback are still judged
+ * by the guard alone. Answers nothing for any other file, which the guard judges as it is.
+ */
+export function uploadedFileAccept(tables: readonly ReplayableTable[]): AcceptSchemaLoss | undefined {
+  const modules = tables.filter((t) => !namesSpineTable(t.name));
+  if (modules.length === 0 || modules.some((t) => t.objectKinds !== undefined) || dumpObjectsPlan(tables).skipped.length > 0) return undefined;
+  return { reason: UPLOADED_FILE_REASON };
 }

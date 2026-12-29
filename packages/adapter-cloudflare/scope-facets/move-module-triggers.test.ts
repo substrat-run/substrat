@@ -66,7 +66,7 @@ it('refuses at the load\'s first step, before the drops, a trigger the source di
   };
   const refused = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised' }).catch((err: unknown) => err);
   // The destination's schema guard names it as its load opens: a dumped trigger a load cannot put back.
-  expect((refused as Error).message).toMatch(/load refused: it names fx_items_log, which a load cannot put back; nothing was loaded/);
+  expect((refused as Error).message).toMatch(/load refused: it names trigger fx_items_log, which a load cannot put back; nothing was loaded/);
   expect(unwrapReply(await side(e.OBJECT_SCOPE, s).moveCheck()).carriedAwayTo).toBeNull();
   expect(await routed.scopeClassLocal(s)).toBe('object');
   expect(await count(routed, t, s)).toBe(2);

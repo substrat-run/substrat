@@ -1886,7 +1886,9 @@ export const dashboardRoutes = defineRoutes({
     input: scopeDump.pick({ tables: true, stores: true }).extend({
       scopeId: z.string().min(1), tables: scopeDump.shape.tables.min(1), sourceScopeId: z.unknown().optional(),
     }),
-    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string() }),
+    // What the app held that the load did not put back, as the load records it: a file that names none
+    // of the app's indexes, triggers and views loads without them.
+    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string(), notPutBack: z.array(z.string()).optional() }),
     http: { method: 'POST', path: '/apps/{scopeId}/restore' },
   },
 

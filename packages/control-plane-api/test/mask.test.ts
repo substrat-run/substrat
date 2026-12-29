@@ -1,4 +1,3 @@
-import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import type { ScopeDumpTable } from '@substrat-run/contracts';
 import { maskDump, maskRecords } from '../src/mask.js';
@@ -267,62 +266,15 @@ describe('a masked dump', () => {
     expect((await masked('salt-a', [row]))[9]).toBe('not json at all');
   });
 
-  it.each([
-    ['keeps a unique index the masked rows still hold', 'CREATE UNIQUE INDEX one_id ON customers (id)', 'CREATE UNIQUE INDEX one_id ON customers (id)'],
-    ['carries a unique index the masked rows would break as a plain one', 'CREATE UNIQUE INDEX one_note ON customers (note)', 'CREATE INDEX one_note ON customers (note)'],
-    ['carries a partial unique index, which it cannot judge, as a plain one', 'CREATE UNIQUE INDEX one_id ON customers (id) WHERE id > 0', 'CREATE INDEX one_id ON customers (id) WHERE id > 0'],
-    ['keeps a plain index', 'CREATE INDEX by_email ON customers (email)', 'CREATE INDEX by_email ON customers (email)'],
-  ])("%s: a masked dump carries the module's indexes and triggers (#2820)", async (_name, ddl, carried) => {
+  it("carries none of the module's indexes, triggers and views, and says nothing about them (#2820)", async () => {
     const [table] = dumpOf([ROW, ['c2', ...ROW.slice(1)]]);
     const guard = { type: 'trigger', name: 'no_delete', ddl: "CREATE TRIGGER no_delete BEFORE DELETE ON customers BEGIN SELECT RAISE(ABORT, 'kept'); END" };
-    const out = await maskDump([{ ...table!, objects: [{ type: 'index', name: 'ix', ddl }, guard] }], await createPseudonymizer('salt-a'));
-    expect(out[0]!.objects).toEqual([{ type: 'index', name: 'ix', ddl: carried }, guard]);
-  });
-
-  it('a unique index made plain keeps its name: a later migration drops it, cannot make it unique over rows it breaks, and IF NOT EXISTS leaves it plain', async () => {
-    const [table] = dumpOf([ROW, ['c2', ...ROW.slice(1)]]);
-    const [out] = await maskDump([{ ...table!, objects: [{ type: 'index', name: 'one_note', ddl: 'CREATE UNIQUE INDEX one_note ON customers (note)' }] }], await createPseudonymizer('salt-a'));
-    const loaded = () => {
-      const db = new Database(':memory:');
-      db.exec(out!.ddl);
-      const insert = db.prepare(`INSERT INTO customers VALUES (${out!.columns.map(() => '?').join(', ')})`);
-      for (const row of out!.rows) insert.run(...(row as unknown[]));
-      for (const o of out!.objects!) db.exec(o.ddl);
-      return db;
-    };
-    const isUnique = (db: Database.Database) => (db.prepare(`SELECT "unique" FROM pragma_index_list('customers') WHERE name = 'one_note'`).get() as { unique: number }).unique;
-    expect(isUnique(loaded())).toBe(0);
-    expect(() => loaded().exec('DROP INDEX one_note')).not.toThrow();
-    expect(() => loaded().exec('DROP INDEX one_note; CREATE UNIQUE INDEX one_note ON customers (note)')).toThrow(/UNIQUE constraint failed/);
-    const db = loaded();
-    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS one_note ON customers (note)');
-    expect(isUnique(db)).toBe(0);
-  });
-
-  it.each([
-    ['NOCASE on the column: two masked values that differ only in case', 'email TEXT COLLATE NOCASE', 'CREATE UNIQUE INDEX one_email ON people (email)', ['Anna@example.test', 'anna@example.test'], false],
-    ['NOCASE in the index', 'email TEXT', 'CREATE UNIQUE INDEX one_email ON people (email COLLATE NOCASE)', ['Anna@example.test', 'anna@example.test'], false],
-    ['NOCASE, masked values distinct under it', 'email TEXT COLLATE NOCASE', 'CREATE UNIQUE INDEX one_email ON people (email)', ['anna@example.test', 'bo@example.test'], true],
-    ['RTRIM: values that differ only in trailing spaces', 'email TEXT COLLATE RTRIM', 'CREATE UNIQUE INDEX one_email ON people (email)', ['anna@example.test', 'anna@example.test  '], false],
-    ['no collation: values that differ only in case are distinct', 'email TEXT', 'CREATE UNIQUE INDEX one_email ON people (email)', ['Anna@example.test', 'anna@example.test'], true],
-    ['a collation it cannot follow', 'email TEXT COLLATE my_order', 'CREATE UNIQUE INDEX one_email ON people (email)', ['anna@example.test', 'bo@example.test'], false],
-  ])('a masked unique index compares as its column compares: %s', async (_name, column, ix, masks, kept) => {
-    const mask = { prepare: async () => {}, valueFor: (_kind: string, v: string) => (v.startsWith('x') ? masks[0]! : masks[1]!) };
-    const table: ScopeDumpTable = {
-      name: 'people',
-      ddl: `CREATE TABLE people (id TEXT PRIMARY KEY, ${column})`,
-      columns: ['id', 'email'],
-      rows: [['1', 'x@a.test'], ['2', 'y@a.test']],
-      objects: [{ type: 'index', name: 'one_email', ddl: ix }],
-    };
-    const [out] = await maskDump([table], mask as unknown as Parameters<typeof maskDump>[1]);
-    expect(out!.objects![0]!.ddl).toBe(kept ? ix : ix.replace('UNIQUE ', ''));
-    if (column.includes('my_order')) return; // better-sqlite3 knows no such collation
-    // Whatever was carried loads over the masked rows.
-    const db = new Database(':memory:');
-    db.exec(out!.ddl);
-    for (const row of out!.rows) db.prepare('INSERT INTO people VALUES (?, ?)').run(...(row as unknown[]));
-    expect(() => db.exec(out!.objects![0]!.ddl)).not.toThrow();
+    const [out] = await maskDump(
+      [{ ...table!, objects: [{ type: 'index', name: 'ix', ddl: 'CREATE UNIQUE INDEX ix ON customers (note)' }, guard], objectKinds: ['index', 'trigger', 'view'] }],
+      await createPseudonymizer('salt-a'),
+    );
+    expect(out).not.toHaveProperty('objects');
+    expect(out).not.toHaveProperty('objectKinds');
   });
 
   it('never mutates the input', async () => {

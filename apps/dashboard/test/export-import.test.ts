@@ -174,14 +174,25 @@ describe('Dashboard export & import — dump out, dump in, safety copy', () => {
   it('an upload the load would refuse for its schema is refused before the safety copy, saying what to do', async () => {
     const { node, appScope } = await makeTeamWithApp();
     const dump = await exportAppData(host, { node, appScopeId: appScope });
-    // An export written before objects were carried: no word about any table's indexes and triggers.
-    const old = dump.tables.map(({ objects: _, ...table }) => table);
-    await expect(restoreAppData(host, { node, appScopeId: appScope, tables: old })).rejects.toThrow(
-      /nothing was loaded\. Export the data again from an app on a current version, or ask support, who can load it with a written reason\.$/,
+    // A file that says it looked for indexes, triggers and views and still names none for a table: no
+    // export writes that, so it is judged as it is, and refused.
+    const mixed = dump.tables.map(({ objects: _, ...table }) => table);
+    await expect(restoreAppData(host, { node, appScopeId: appScope, tables: mixed })).rejects.toThrow(
+      /nothing was loaded\. Ask support, who can load it with a written reason\.$/,
     );
     expect(await listAppSnapshots(host, { node, appScopeId: appScope })).toHaveLength(0);
     const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
     expect((await walkAll(dash, 'dashboard/app-events', { appScopeId: appScope })).some((e) => e.kind === 'data-restored')).toBe(false);
+  });
+
+  it('a file that names none of the app\'s schema, as every export before it and every masked one, loads and names what was not put back', async () => {
+    const { node, appScope } = await makeTeamWithApp();
+    const dump = await exportAppData(host, { node, appScopeId: appScope });
+    const old = dump.tables.map(({ objects: _o, objectKinds: _k, ...table }) => table);
+    const out = await restoreAppData(host, { node, appScopeId: appScope, tables: old });
+    const held = dump.tables.flatMap((t) => (t.objects ?? []).map((o) => `${o.type} ${o.name}`));
+    expect(out.notPutBack ?? []).toEqual(held);
+    expect(await listAppSnapshots(host, { node, appScopeId: appScope })).toHaveLength(1);
   });
 
   it('a caller with no role in the team can neither export nor restore, and a refused restore forks nothing', async () => {

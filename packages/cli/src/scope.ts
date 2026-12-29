@@ -145,8 +145,8 @@ export async function pullScope(opts: {
     () => planeFor(opts.controlPlaneUrl, opts.header).exportScope(opts.tenantId, opts.scopeId, opts.full),
     (e) => new Error(problemDetail(refusalBody(e)) ?? `pull refused: ${e.status} ${e.statusText}`),
   );
-  // #2820: a masked pull carries no module indexes or triggers, which masked values would break.
-  const dump = pulled.masked ? { ...pulled, tables: pulled.tables.map(({ objects: _, ...t }) => t) } : pulled;
+  // #2820: a masked pull carries none of the module's indexes, triggers and views, and says nothing about them.
+  const dump = pulled.masked ? { ...pulled, tables: pulled.tables.map(({ objects: _o, objectKinds: _k, ...t }) => t) } : pulled;
   // The WHOLE rule, checked before EITHER writer, so the node-<22.13 JSON fallback
   // cannot leave a dump on disk that a later `scope restore` would then have to
   // refuse. Names alone would not do it: `writeSqlite` returns before its own check

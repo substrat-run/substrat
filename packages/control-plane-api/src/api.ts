@@ -295,6 +295,7 @@ import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
+import { uploadedFileAccept } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
@@ -15984,6 +15985,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   });
 
   /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
+  const ACCEPT_SCHEMA_LOSS_STAFF = 'only platform staff can load a file past what it cannot put back (acceptSchemaLoss)';
   const heldBackupRestoreBody = z.object({ sourceScopeId: scopeIdSchema.optional(), acceptSchemaLoss: restoreSourceHint.shape.acceptSchemaLoss }).strict();
   const HELD_BACKUP_BODY = 'a backup restore takes no body, or { "sourceScopeId": "<scope>", "acceptSchemaLoss": { "reason": "<why>" } }, each optional';
   /**
@@ -16031,7 +16033,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #1869: where the uploaded file says it came from, when the caller had to set the dump's
     // own `scopeId` to something else. A hint for the grant re-point ONLY: the dump's
     // `tenantId`/`scopeId` below still choose the keys that open its sealed payloads.
-    const { sourceScopeId: sourceHint, acceptSchemaLoss } = restoreSourceHint.parse(raw);
+    const { sourceScopeId: sourceHint, acceptSchemaLoss: asked } = restoreSourceHint.parse(raw);
+    if (asked && !staffCaller(c)) return refuse(c, 'forbidden', ACCEPT_SCHEMA_LOSS_STAFF);
+    // An uploaded file that names none of the app's schema loads as it always did, and says what was
+    // not put back (`uploadedFileAccept`). Staff's own reason wins. Set here, after the gate, and only
+    // at this door: a move, a promote copy, a fork and a rollback are judged by the guard alone.
+    const acceptSchemaLoss = asked ?? uploadedFileAccept(dump.tables);
     // A backup with no tables is not a scope dump — name that plainly rather than letting
     // the empty replay reach the checker and surface as a bare `internal error` (#321).
     if (dump.tables.length === 0) {
@@ -16084,6 +16091,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!store) return refuseStatus(c, 501, 'no backup target configured');
     const named = await heldBackupSourceOf(c);
     if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
+    if (named.acceptSchemaLoss && !staffCaller(c)) return refuse(c, 'forbidden', ACCEPT_SCHEMA_LOSS_STAFF);
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     const fenced = await refuseStoresFenced(c, scope);

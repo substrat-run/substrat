@@ -658,6 +658,8 @@ export const INDEX_VALUE_EXPORTS = [
   'UNREADABLE_SCOPE_ROWS_NAMED',
   'UNRECORDED_OUTCOME_LOG',
   'UNSAFE_allowAllChecker',
+  // The reason an uploaded file that names none of its schema loads under; the dashboard and the restore route set it.
+  'UPLOADED_FILE_REASON',
   'UPLOAD_LINK_DDL',
   'UPLOAD_LINK_GONE',
   'UPLOAD_LINK_REPLAY_MISMATCH',
@@ -2108,6 +2110,8 @@ export const INDEX_VALUE_EXPORTS = [
   'unreadableIndexes',
   'unsettledCopyRefusal',
   'uploadContentTypeAllowed',
+  // Asked at the two upload doors after the staff gate: a file that names none of its schema loads as it always did.
+  'uploadedFileAccept',
   'verifiedStream',
   // K-70: an admin row's sealed archive opened and compared before the prune takes it.
   'verifyAdminArchive',

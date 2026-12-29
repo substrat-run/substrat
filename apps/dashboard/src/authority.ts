@@ -2340,7 +2340,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     tables: ScopeDumpTable[],
     stores: ScopeStoreDump[],
     opts?: { sourceScopeId?: ScopeId },
-  ): Promise<{ restored: string; tables: number }> {
+  ): Promise<{ restored: string; tables: number; schemaRecord?: { reason?: string; lacking?: string[] } }> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/restore`, {
       tenantId: this.tenantId,
       scopeId,

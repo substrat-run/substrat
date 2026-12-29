@@ -2834,7 +2834,9 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         setNote('Import is not available in the preview.');
       } else {
         const r = await teamApi(teamId).restoreInstalledApp({ scopeId: app.app_scope_id, tables: pending.tables, stores: pending.stores });
-        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data. The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
+        // What the app had that the file does not carry, as the load recorded it: named, so nobody reads the import as whole.
+        const missing = r.notPutBack?.length ? ` The file does not carry these, and they were not put back: ${r.notPutBack.join(', ')}.` : '';
+        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data.${missing} The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
       }
       setPending(null);
     } catch (e) {

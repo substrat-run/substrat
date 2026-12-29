@@ -122,64 +122,13 @@ export async function maskDump(
   const values = new Set<string>();
   sweepTables(tables, collector(values));
   await mask.prepare(values);
-  // A masked dump carries the module's own indexes and triggers like any other (#2820): a copy without them
-  // keeps its rows and loses its indexes for good, since the migrations that made them are journaled. Masked
-  // values can collide (a constant for free text, a short list of names), so a unique index the masked rows
-  // break, or one this cannot judge, goes as a plain index over the same columns: it keeps the speed, and the
-  // load does not refuse over a rule the masking broke.
-  return sweepTables(tables, (kind, original) => mask.valueFor(kind, original)).map((t) =>
-    t.objects === undefined ? t : { ...t, objects: t.objects.map((o) => (uniqueHeldBy(o, t) ? o : plainIndexOf(o))) },
-  );
+  // #2820: a masked file carries none of the module's indexes, triggers and views, and says nothing about
+  // them (no `objects`, no `objectKinds`). Their text is the app's schema, which a masked file has no need
+  // of, and masked values collide (a constant for free text, a short list of names), so a unique index
+  // over them would refuse the load. Such a file loads only through an upload door, as every file that
+  // names none of the app's schema does (`uploadedFileAccept`), and that load names what it did not put back.
+  return sweepTables(tables, (kind, original) => mask.valueFor(kind, original)).map(({ objects: _o, objectKinds: _k, ...t }) => t);
 }
-
-const UNIQUE_INDEX = /^\s*create\s+unique\s+index\s+(?:if\s+not\s+exists\s+)?[\w"`\[\].]+\s+on\s+[\w"`\[\]]+\s*\(([^()]*)\)\s*;?\s*$/i;
-/** One column of an index: its name, the collation it names, and an order. */
-const INDEX_COLUMN = /^\s*["`\[]?(\w+)["`\]]?\s*(?:collate\s+["`\[]?(\w+)["`\]]?)?\s*(?:asc|desc)?\s*$/i;
-
-/** The collation `column` is declared with in `ddl`, or BINARY: what an index on it compares by unless it names another. */
-function columnCollation(ddl: string, column: string): string {
-  const declared = new RegExp(`(?:\\(|,)\\s*["\`\\[]?${column}["\`\\]]?\\s[^,]*?\\bcollate\\s+["\`\\[]?(\\w+)`, 'i').exec(ddl);
-  return (declared?.[1] ?? 'binary').toLowerCase();
-}
-
-/**
- * A value as `collation` compares it, or undefined for a collation this cannot follow. SQLite's NOCASE
- * folds ASCII letters only, RTRIM ignores trailing spaces, and neither touches a value that is not text.
- */
-function comparedAs(collation: string, value: unknown): unknown {
-  if (typeof value !== 'string') return value;
-  if (collation === 'binary') return value;
-  if (collation === 'nocase') return value.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  if (collation === 'rtrim') return value.replace(/ +$/, '');
-  return undefined;
-}
-
-/**
- * A unique index the masked rows still hold: plain columns, no WHERE, and no two rows alike on them as
- * each column compares (NULL never equals). An index this cannot judge is made plain.
- */
-function uniqueHeldBy(o: { type: string; ddl: string }, t: ScopeDumpTable): boolean {
-  if (o.type !== 'index' || !/^\s*create\s+unique\b/i.test(o.ddl)) return true;
-  const columns = UNIQUE_INDEX.exec(o.ddl)?.[1]?.split(',').map((c) => INDEX_COLUMN.exec(c));
-  if (!columns || columns.some((c) => !c)) return false;
-  const keyed = columns.map((c) => {
-    const name = c![1]!.toLowerCase();
-    return { at: t.columns.findIndex((n) => n.toLowerCase() === name), collation: (c![2] ?? columnCollation(t.ddl, c![1]!)).toLowerCase() };
-  });
-  if (keyed.some((k) => k.at < 0 || comparedAs(k.collation, '') === undefined)) return false;
-  const seen = new Set<string>();
-  for (const row of t.rows) {
-    const key = keyed.map((k) => row[k.at]);
-    if (key.some((v) => v === null)) continue;
-    const k = JSON.stringify(key.map((v, i) => comparedAs(keyed[i]!.collation, v)));
-    if (seen.has(k)) return false;
-    seen.add(k);
-  }
-  return true;
-}
-
-/** The same index without UNIQUE. */
-const plainIndexOf = <T extends { ddl: string }>(o: T): T => ({ ...o, ddl: o.ddl.replace(/^(\s*create\s+)unique\s+/i, '$1') });
 
 /**
  * The same heuristic applied to plain JSON records — the directory half of a tenant

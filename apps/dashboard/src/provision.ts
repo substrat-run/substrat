@@ -24,7 +24,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { assertNoSchemaLoss, bindExportBreakRefusal, loadSchemaLoss, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
+import { assertNoSchemaLoss, bindExportBreakRefusal, loadSchemaLoss, uploadedFileAccept, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
 import { invitesModule } from '@substrat-run/engine-invites';
 import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
@@ -1665,6 +1665,12 @@ export async function exportAppData(
  * the returned record and on the activity trail). The restore's own authorization
  * (a team owner's or admin's, #2573) is asked before the fork, so a refused caller
  * leaves no copy and no row behind, and so does an upload the load would refuse for its schema.
+ *
+ * A file that names none of the app's indexes, triggers and views (every export before they were
+ * carried, and every masked one) loads as it always did, under `uploadedFileAccept`'s reason, and the
+ * load's answer and admin row name what was not put back. A load refused after the copy (by the
+ * deployment, which holds the scope) takes its safety copy away again and leaves no restore row, so
+ * a retry does not pile copies up.
  */
 export async function restoreAppData(
   host: ScopeHost,
@@ -1679,11 +1685,13 @@ export async function restoreAppData(
     /** #1869: the scope the uploaded file says it came from, a hint for the grant re-point only. */
     sourceScopeId?: ScopeId;
   },
-): Promise<{ restored: ScopeId; tables: number; safetyCopyId: string }> {
+): Promise<{ restored: ScopeId; tables: number; safetyCopyId: string; notPutBack?: string[] }> {
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
   await scope.invoke('dashboard/authorize-restore', {});
-  // The load judges the dump alone, so an upload it refuses is refused here, before the copy and the row.
-  withUploadAdvice(() => assertNoSchemaLoss(loadSchemaLoss({ before: [], tables: input.tables, plan: dumpObjectsPlan(input.tables) }), undefined));
+  // The load judges the dump alone, with the reason the upload doors set, so an upload it refuses is
+  // refused here, before the copy and the row.
+  const accept = uploadedFileAccept(input.tables);
+  withUploadAdvice(() => assertNoSchemaLoss(loadSchemaLoss({ before: [], tables: input.tables, plan: dumpObjectsPlan(input.tables) }), accept));
   const safety = await snapshotApp(host, {
     node: input.node,
     appScopeId: input.appScopeId,
@@ -1691,17 +1699,44 @@ export async function restoreAppData(
     appHostname: input.appHostname,
     controlPlane: input.controlPlane,
   });
+  let notPutBack: string[];
+  try {
+    notPutBack = await loadUpload(host, input, accept);
+  } catch (e) {
+    // Refused for its schema, nothing was loaded: the copy of the unchanged app goes again.
+    if (e instanceof Error && /^load refused:/.test(e.message)) {
+      const staff = platformActorId.parse(ulid());
+      const gone = input.controlPlane
+        ? input.controlPlane.deleteSnapshot(scopeIdSchema.parse(safety.id))
+        : host.deleteSnapshot(staff, input.node.tenantId, scopeIdSchema.parse(safety.id));
+      await gone.catch(() => undefined);
+    }
+    throw e;
+  }
   await scope.invoke('dashboard/restore-app-data', {
     appScopeId: input.appScopeId,
     detail: `${input.tables.length} tables; safety copy ${safety.id}`,
   });
+  return { restored: input.appScopeId, tables: input.tables.length, safetyCopyId: safety.id, ...(notPutBack.length > 0 ? { notPutBack } : {}) };
+}
+
+/**
+ * The upload's load: through the control plane, which sets the upload's reason itself, or into this host.
+ * Answers what the app held that the load did not put back, as the load's own record names it (`lacking`).
+ */
+async function loadUpload(
+  host: ScopeHost,
+  input: Parameters<typeof restoreAppData>[1],
+  accept: ReturnType<typeof uploadedFileAccept>,
+): Promise<string[]> {
   if (input.controlPlane) {
-    await withUploadAdvice(() => input.controlPlane!.restoreScope(
+    const answer = await withUploadAdvice(() => input.controlPlane!.restoreScope(
       input.appScopeId,
       input.tables,
       input.stores ?? [],
       input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined,
     ));
+    return [...(answer.schemaRecord?.lacking ?? [])];
   } else {
     // No schedule-switch re-assert here (#1674): a CP-less host has no directory, so no switch
     // is recorded to put back. The control-plane branch above restores through the route that does.
@@ -1718,14 +1753,16 @@ export async function restoreAppData(
       // boundary-lint-end R6
       tables: input.tables,
       stores: input.stores ?? [],
-    }, input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined));
+    }, input.sourceScopeId || accept ? { ...(input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : {}), ...(accept ? { acceptSchemaLoss: accept } : {}) } : undefined));
+    // This host answers no record; its restore's admin row holds it.
+    const rows = await host.admin.auditLog(staff, { scopeId: input.appScopeId });
+    const last = rows.filter((r) => r.action === 'restoreScope').at(-1)?.after as { schemaRecord?: { lacking?: string[] } } | null | undefined;
+    return [...(last?.schemaRecord?.lacking ?? [])];
   }
-  return { restored: input.appScopeId, tables: input.tables.length, safetyCopyId: safety.id };
 }
 
 /** What a person importing in the dashboard can do about an upload refused for its schema: the dashboard sends no override. */
-export const UPLOAD_SCHEMA_ADVICE =
-  'Export the data again from an app on a current version, or ask support, who can load it with a written reason.';
+export const UPLOAD_SCHEMA_ADVICE = 'Ask support, who can load it with a written reason.';
 
 /**
  * A load's refusal for the upload's schema, with the override it names replaced by what the person
@@ -1734,7 +1771,7 @@ export const UPLOAD_SCHEMA_ADVICE =
 function withUploadAdvice<T>(load: () => T): T {
   const advise = (e: unknown): never => {
     if (e instanceof Error && /\bacceptSchemaLoss\b/.test(e.message)) {
-      e.message = e.message.replace(/\s*A person can load it anyway with acceptSchemaLoss[^]*$/, '') + ` ${UPLOAD_SCHEMA_ADVICE}`;
+      e.message = e.message.replace(/\s*Platform staff can load it anyway with acceptSchemaLoss[^]*$/, '') + ` ${UPLOAD_SCHEMA_ADVICE}`;
     }
     throw e;
   };
