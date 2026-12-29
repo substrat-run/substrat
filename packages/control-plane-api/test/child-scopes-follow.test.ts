@@ -29,7 +29,7 @@ import {
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
- * K-64: a child scope follows its parent onto another script (`childScopesFollow`). It is born on its
+ * K-64: a child scope follows its parent onto another script. It is born on its
  * parent's script, moves after its parent between majors and onto an environment's own script, and
  * never moves between majors alone. Each serving script is a fake deployment holding its own store
  * per scope, so what is asserted is where each scope's rows are, and which script the directory
@@ -109,11 +109,11 @@ describe('a child scope follows its parent between majors (K-64)', () => {
   const forksOf = async (s: ScopeId) => (await host.admin.listScopes(staff, { tenantId: t })).filter((x) => x.forkedFrom === s);
   const adoptMajor = (s: ScopeId) =>
     app.request(`/tenants/${t}/scopes/${s}/adopt-major`, { method: 'POST', headers: asStaff, body: JSON.stringify({ major: 2 }) });
-  /** A child of `parent`, provisioned as the provision-child drain does, with the switch on. */
+  /** A child of `parent`, provisioned as the provision-child drain does. */
   const child = async (parent: ScopeId, data: ScopeDumpTable[]): Promise<ScopeId> => {
     const id = scopeId.parse(ulid());
     const born = await provisionChildScope(
-      { host, actor: staff, resolveVerticalForScope: async (s) => deployment(s.servingRef!), childFollowsParent: true },
+      { host, actor: staff, resolveVerticalForScope: async (s) => deployment(s.servingRef!) },
       { tenantId: t, parentScopeId: parent, scopeId: id, slug: `r-${id.toLowerCase()}`, name: 'Record', owner: principalId.parse(ulid()), scopeType: 'record' },
     );
     expect(born).toMatchObject({ ok: true });
@@ -129,7 +129,6 @@ describe('a child scope follows its parent between majors (K-64)', () => {
       authenticate: UNSAFE_devPlatformActorAuth(),
       provisionRetryDelaysMs: [1],
       resolveVerticalRef: async (ref: string) => deployment(ref),
-      childScopesFollow: 'on',
     });
     const publisher = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
@@ -168,10 +167,21 @@ describe('a child scope follows its parent between majors (K-64)', () => {
     expect(alone.status, await alone.clone().text()).toBe(409);
     expect(await scope(record)).toMatchObject({ servingRef: stem });
 
-    // A child that is not active refuses its parent's move, before anything moves; an archived one stays behind.
+    // A reaped child holds nothing: here one that never ran a version, off its parent's script.
+    const gone = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: gone, vertical: slug, scopeType: 'record', parentScopeId: parent });
+    await host.admin.setScopeServingRef(staff, t, gone, null);
+    await host.admin.archiveScope(staff, t, gone);
+    await host.admin.reapScope(staff, t, gone, { force: true });
+    const reaped = await scope(gone);
+    expect([reaped.status, reaped.parentScopeId, reaped.servingRef ?? null, reaped.verticalVersionId ?? null]).toEqual(['reaped', parent, null, null]);
+
+    // A child that is not active refuses its parent's move by name, before anything moves; an archived one stays behind.
     const resting = await child(parent, rows('x'));
     await host.admin.suspendScope(staff, t, resting);
-    expect((await adoptMajor(parent)).status).toBe(409);
+    const held = await adoptMajor(parent);
+    expect(held.status).toBe(409);
+    expect(await held.text()).toContain(`the child ${resting} of scope ${parent} is suspended`);
     expect(await scope(parent)).toMatchObject({ servingRef: stem, verticalVersionId: v100 });
     expect(await forksOf(parent)).toEqual([]);
     await host.admin.archiveScope(staff, t, resting);
@@ -231,7 +241,6 @@ describe("a child scope follows an environment's preview onto the environment's 
       resolveVerticalRef: async (ref: string) => deployment(ref),
       resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await archiveOf(slug, versionId)),
       platformBaseDomains: ['global.substrat.run'],
-      childScopesFollow: 'on',
     });
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
   });

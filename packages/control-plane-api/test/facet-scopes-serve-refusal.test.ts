@@ -45,6 +45,7 @@ describe('a version without the supervisor class is refused while scopes live in
   /** Run when a move is registered, before the door reads what serves the scope again. */
   let onRegister: (() => Promise<void>) | null = null;
   const deployment = {
+    databaseSize: async () => 1024,
     requestFacetMove: async (s: string) => {
       moveCalls.push(`request ${s}`);
       registered.add(s);
@@ -67,7 +68,10 @@ describe('a version without the supervisor class is refused while scopes live in
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-facet-serve-'));
-    host = new SqliteScopeHost({ dir });
+    host = new SqliteScopeHost({
+      dir,
+      permissions: { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] },
+    });
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -368,5 +372,41 @@ describe('a version without the supervisor class is refused while scopes live in
     });
     await refusedWith(res, '1 install of this app lives in a facet');
     expect(puts.length).toBe(putsBefore);
+  });
+
+  it.each([
+    ['the scope itself lives in a facet', 'parent', supervised],
+    ['a child that follows it is registered to move into one', 'child', registered],
+  ] as const)('refuses a move to a newer major without the class while %s', async (_name, which, standing) => {
+    const name = `adopt-${which}`;
+    const admitted = async (version: string, withClass: boolean) => {
+      const v = await push(name, version, withClass);
+      if ((await host.admin.getVersion(staff, v.id, v.verticalSlug))?.admission !== 'admitted') await host.admin.admitVersion(staff, v.id);
+      return v;
+    };
+    const first = await admitted('0.0.1', true);
+    const slug = first.verticalSlug;
+    await host.admin.setVerticalListed(staff, slug, true);
+    const one = await admitted('1.0.0', true);
+    expect((await promote(slug, one.id)).status).toBe(200);
+    const stem = (await host.admin.verticalServing(staff, slug))!.ref;
+    const two = await admitted('2.0.0', false);
+    const { review } = (await (await app.request(`/verticals/${encodeURIComponent(slug)}/versions/${two.id}/migrations?base=${one.id}`, { headers: auth })).json()) as { review: unknown };
+    const next = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+      method: 'POST', headers: json,
+      body: JSON.stringify({ versionId: two.id, earlierMajorEndsAt: '2099-01-01T00:00:00.000Z', acknowledge: { migrationChange: true, review } }),
+    });
+    expect(next.status, await next.clone().text()).toBe(200);
+    const ids = { parent: scopeId.parse(ulid()), child: scopeId.parse(ulid()) };
+    for (const s of [ids.parent, ids.child]) {
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, ...(s === ids.child ? { scopeType: 'record', parentScopeId: ids.parent } : {}) });
+      await host.admin.activateScope(staff, t, s);
+      await host.admin.setScopeServingRef(staff, t, s, stem);
+    }
+    standing.add(ids[which]);
+    const res = await app.request(`/tenants/${t}/scopes/${ids.parent}/adopt-major`, { method: 'POST', headers: json, body: JSON.stringify({ major: 2 }) });
+    await refusedWith(res, '1 install of this app lives in a facet or is moving into or out of one');
+    for (const s of [ids.parent, ids.child]) expect((await host.admin.getScopeRecord(staff, t, s))!.servingRef).toBe(stem);
+    expect((await host.admin.listScopes(staff, { tenantId: t })).filter((x) => x.forkedFrom === ids.parent)).toEqual([]);
   });
 });
