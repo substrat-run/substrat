@@ -45,6 +45,8 @@ describe('a move whose source changes after its copy was read', () => {
   ];
   /** What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
   const hooks: { scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void } = {};
+  /** The copies a reconcile reached, as `<script> <scope>`. */
+  const reconciled: string[] = [];
   const deployment = (ref: string): VerticalClient =>
     ({
       ...NO_SERVICE_ACCOUNTS,
@@ -76,6 +78,10 @@ describe('a move whose source changes after its copy was read', () => {
         return { tables: 1 };
       },
       configureInstance: async () => undefined,
+      reconcileInstance: async ({ scopeId: sid }: { scopeId: string }) => {
+        reconciled.push(`${ref} ${sid}`);
+        return { owner: null };
+      },
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async ({ scopeId: sid }: { scopeId: string }) => void stores.delete(`${ref} ${sid}`),
@@ -153,7 +159,10 @@ describe('a move whose source changes after its copy was read', () => {
     await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: publisher, listed: true });
     const publish = async (version: string) => {
       const id = ulid();
-      const carried = { doClasses: ['ScopeDO'], migrations: [] };
+      const carried = await heldManifest({
+        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [], migrations: [],
+        digests: { manifest: `m-${version}`, permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
+      });
       await host.admin.publishVersion(staff, {
         id, verticalSlug: slug, version, manifestDigest: `m-${version}`, permissionDigest: 'p',
         migrationDigest: await migrationDigestOf(carried),
@@ -277,11 +286,33 @@ describe('a move whose source changes after its copy was read', () => {
       await real(...args);
       if (args[2] === sid) throw new Error('the answer was lost');
     });
+    const reassert = vi.spyOn(host.admin, 'reassertSystemSwitches');
     const res = await go().finally(() => bind.mockRestore());
     expect(res.status, await res.clone().text()).toBe(200);
+    // What follows a move ran for it as well, in the copy it is served from.
+    expect(reassert).toHaveBeenCalledWith(expect.anything(), { tenantId: t, scopeId: sid }, expect.anything());
+    reassert.mockRestore();
+    expect(reconciled).toContain(`${await routed(sid)} ${sid}`);
     expect(storeOf(await routed(sid), sid).ids).toEqual(['first']);
     const ledger = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
     expect(ledger.map((c) => [c.role, c.state]).sort()).toEqual([['destination', 'done'], ['source', 'eligible']]);
+    const forks = (await host.admin.listScopes(staff, { tenantId: t })).filter((s) => s.forkedFrom === sid);
+    expect(forks.map((f) => storeOf(from, f.id).ids)).toEqual([['first']]);
+  });
+
+  it('a move that landed keeps its rollback point when the scope is routed back before its lost answer is looked up', async () => {
+    const { sid, go } = await major('install');
+    const from = await routed(sid);
+    const real = host.admin.bindScopeVersion.bind(host.admin);
+    const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (...args) => {
+      await real(...args);
+      if (args[2] !== sid) return;
+      await host.admin.setScopeServingRef(staff, t, sid, from);
+      throw new Error('the answer was lost');
+    });
+    const res = await go().finally(() => bind.mockRestore());
+    expect(res.status).toBe(500);
+    expect(await routed(sid)).toBe(from);
     const forks = (await host.admin.listScopes(staff, { tenantId: t })).filter((s) => s.forkedFrom === sid);
     expect(forks.map((f) => storeOf(from, f.id).ids)).toEqual([['first']]);
   });
