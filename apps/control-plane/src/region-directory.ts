@@ -1,4 +1,4 @@
-import { regionCredential } from './region-credentials.js';
+import { CredentialStoreUnavailable, regionCredential } from './region-credentials.js';
 import { pollRegionStatus } from './region-health.js';
 import { regionRunsOf, regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
 import { EncryptJWT } from 'jose';
@@ -20,6 +20,7 @@ interface Destination {
  */
 export type PublicationFailure =
   | 'no usable credential'
+  | 'credential store unavailable'
   | 'not built' // the directory could not be read together, so nothing was sent
   | 'inconsistent'
   | 'too large'
@@ -219,7 +220,8 @@ export async function publishRegionDirectories(
         .catch(() => console.error('Region directory accepted, but the time of it could not be recorded', id));
     } catch (error) {
       // One unavailable region must not suppress the next. Never log the payload, the key or the error itself.
-      console.error('Region directory publication failed', id, error instanceof InconsistentDirectory ? 'inconsistent' : failure);
+      console.error('Region directory publication failed', id, error instanceof InconsistentDirectory ? 'inconsistent'
+        : error instanceof CredentialStoreUnavailable ? 'credential store unavailable' : failure);
     }
   }
 }

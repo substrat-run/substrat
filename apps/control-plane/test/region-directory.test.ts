@@ -472,6 +472,15 @@ it('names why a publication failed as a class, and nothing the other side or the
     west: 'refused with status 403', east: 'refused with status 403',
   });
   const accepts = answers(async () => new Response(null, { status: 204 }));
+  const unreadable = new Proxy(db, {
+    get: (target, key) => key === 'prepare'
+      ? (sql: string) => sql.includes('fleet_region_credentials') ? { bind: () => ({ first: async () => { throw new Error(said); } }) } : target.prepare(sql)
+      : Reflect.get(target, key).bind(target),
+  });
+  const unstored = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await publishRegionDirectories(unreadable, admin, actor, secrets, accepts);
+  expect(unstored.mock.calls.map(line => [line[1], line[2]])).toEqual([['east', 'credential store unavailable'], ['west', 'credential store unavailable']]);
+  unstored.mockRestore();
   // West's sealed credential cannot be opened under another master; east keeps its own binding and is sent.
   const other = { ...secrets, [masterBinding]: JSON.stringify({ version: 1, key: base64url.encode(crypto.getRandomValues(new Uint8Array(32))) }) };
   expect(await causeOf(accepts, other)).toEqual({ west: 'no usable credential' });

@@ -45,6 +45,8 @@ export const fleetRegionPauseAudit = z.discriminatedUnion('paused', [
 export type FleetRegionPauseAudit = z.infer<typeof fleetRegionPauseAudit>;
 
 export interface FleetRegistry {
+  /** On the answer to a resume: what it has not done yet. */
+  notice?: string;
   regions: (FleetRegionRegistration & {
     status: string; bucketKeyRef: string; platformSecretRef: string; encrypted?: boolean;
     /** A null deployment is unreadable. A null prefix within a readable deployment means the bucket root. */

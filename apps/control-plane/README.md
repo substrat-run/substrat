@@ -134,7 +134,8 @@ Pausing is not harmless to the apps placed there. Suspensions, hostname changes
 and new releases stop reaching the region at once. Its router keeps the last
 directory it accepted until that is 45 minutes old and then stops resolving its
 names, so the region stops serving those apps. No data is touched. Resuming sends
-nothing by itself: the next three-minute pass sends a fresh directory.
+nothing by itself: the next three-minute pass sends a fresh directory. A control
+plane rolled back to a version without the pause sends to a paused region again.
 
 A pause is refused while live scopes are placed in the region (the active
 primary scopes of its placed apps that are not pinned to a jurisdiction) unless the request names their number in

@@ -119,9 +119,10 @@ export function Regions({ api, scopes, tenants, onToast }: {
     setFailure('');
     setBusy(true);
     try {
-      setRegistry(await write());
+      const written = await write();
+      setRegistry(written);
       reset();
-      onToast(message);
+      onToast(message, written.notice);
     } catch (reason) {
       setFailure(reason instanceof Error ? reason.message : String(reason));
     } finally {

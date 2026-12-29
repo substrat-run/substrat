@@ -246,7 +246,9 @@ it('pauses a region only when staff name the live scopes placed there, logs each
   expect(placed.status).toBe(409);
   expect(await placed.json()).toMatchObject({ detail: expect.stringContaining('paused') });
 
-  expect((await request('/halted/resume', {})).status).toBe(200);
+  const resumed = await request('/halted/resume', {});
+  expect(resumed.status).toBe(200);
+  expect(await resumed.json()).toMatchObject({ notice: expect.stringContaining('next three-minute pass') });
   expect((await request('/halted/resume', {})).status).toBe(200);
   expect(await status()).toBe('registered');
   const logged = await rows();

@@ -167,8 +167,8 @@ export function fleetRegionRoutes({ db, staff, scope, bindings, releaseOf, manif
       const placedScopes = await liveScopesIn(db, region.id, actor, activeScopes);
       if (placedScopes > 0 && input.data.acknowledgeScopes !== placedScopes) {
         return refuse('conflict', `Live scopes placed in this region: ${placedScopes}. Suspensions, hostname changes and releases ` +
-          `stop reaching a paused region at once, and within ${FLEET_DIRECTORY_TTL_MS / 60_000} minutes it stops serving those scopes. ` +
-          'To pause anyway, name that number (acknowledgeScopes).');
+          `stop reaching a paused region at once. Within ${FLEET_DIRECTORY_TTL_MS / 60_000} minutes it stops serving those scopes, ` +
+          'and configuration changes for them fail. To pause anyway, name that number (acknowledgeScopes).');
       }
       // The row first: a region is never paused without one.
       await recordPause(actor, { regionId: region.id, paused: true, placedScopes });
@@ -182,11 +182,10 @@ export function fleetRegionRoutes({ db, staff, scope, bindings, releaseOf, manif
     const region = await db.prepare('SELECT id, status FROM fleet_regions WHERE id = ?')
       .bind(c.req.param('id')).first<{ id: string; status: string }>();
     if (!region) return refuse('not_found', 'Unknown fleet region.');
-    if (region.status === 'paused') {
-      await recordPause(actor, { regionId: region.id, paused: false });
-      await db.prepare("UPDATE fleet_regions SET status = 'registered' WHERE id = ?").bind(region.id).run();
-    }
-    return c.json(await registry(db, bindings));
+    if (region.status !== 'paused') return c.json(await registry(db, bindings));
+    await recordPause(actor, { regionId: region.id, paused: false });
+    await db.prepare("UPDATE fleet_regions SET status = 'registered' WHERE id = ?").bind(region.id).run();
+    return c.json({ ...await registry(db, bindings), notice: 'Nothing has been sent yet: the next three-minute pass sends this region its directory.' });
   });
 
   routes.post('/placements', async c => {
