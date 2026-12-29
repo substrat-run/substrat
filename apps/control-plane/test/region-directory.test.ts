@@ -447,3 +447,54 @@ it('accepts only a verified health reply to this poll and isolates failures', as
   expect(await poll()).toBe('unreachable');
   expect(await poll()).toBe('unreachable');
 });
+
+it('names why a publication failed as a class, and nothing the other side or the store said', async () => {
+  const { db, secrets, actor } = fixture;
+  // No placement is read, so each case fails at the step it names.
+  await db.prepare('DELETE FROM fleet_region_releases').run();
+  const admin = {
+    manifestOf: async () => null, listHostnames: async () => [], listScopes: async () => [], readRegionRoute: async () => undefined,
+  } as never;
+  const said = 'connect to https://control.west.example.test failed: provider text';
+  const causeOf = async (send: typeof fetch, bindings: object = secrets, directory = admin) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await publishRegionDirectories(db, directory, actor, bindings, send);
+    const lines = log.mock.calls.filter(line => line[0] === 'Region directory publication failed');
+    log.mockRestore();
+    expect(JSON.stringify(lines)).not.toContain('example.test');
+    return Object.fromEntries(lines.map(line => [line[1], line[2]]));
+  };
+  const answers = (put: () => Promise<Response>) => (async (url: string | URL | Request) =>
+    String(url).includes('health') ? new Response(null, { status: 503 }) : put()) as typeof fetch;
+  expect(await causeOf(answers(async () => { throw new TypeError(said); }))).toEqual({ west: 'unreachable', east: 'unreachable' });
+  expect(await causeOf(answers(async () => { throw new DOMException(said, 'TimeoutError'); }))).toEqual({ west: 'timed out', east: 'timed out' });
+  expect(await causeOf(answers(async () => new Response(said, { status: 403 })))).toEqual({
+    west: 'refused with status 403', east: 'refused with status 403',
+  });
+  const accepts = answers(async () => new Response(null, { status: 204 }));
+  // West's sealed credential cannot be opened under another master; east keeps its own binding and is sent.
+  const other = { ...secrets, [masterBinding]: JSON.stringify({ version: 1, key: base64url.encode(crypto.getRandomValues(new Uint8Array(32))) }) };
+  expect(await causeOf(accepts, other)).toEqual({ west: 'no usable credential' });
+  const unread = { ...(admin as object), listHostnames: () => { throw new Error(said); } } as never;
+  expect(await causeOf(accepts, secrets, unread)).toEqual({ west: 'not built', east: 'not built' });
+  // West's one placed app, under the names and releases a case gives it.
+  const placed = (names: Record<string, string>) => ({
+    ...(admin as object),
+    manifestOf: async () => '{"declaredEvents":[]}',
+    listHostnames: async (_a: string, filter: { tenantId: string }) =>
+      filter.tenantId === fixture.west ? Object.keys(names).map(hostname => ({ hostname, scopeId: fixture.scope })) : [],
+    readRegionRoute: async (hostname: string) => ({ release: names[hostname], target: {
+      tenantId: fixture.west, scopeId: fixture.scope, verticalSlug: 'todo', region: null, deploymentRef: 'd', primary: true, hostnames: [],
+    } }),
+  }) as never;
+  expect(await causeOf(accepts, secrets, placed({ one: 'r1', two: 'r2' }))).toEqual({ west: 'inconsistent' });
+  expect(await causeOf(accepts, secrets, placed({ ['a'.repeat(600_000)]: 'r1', ['b'.repeat(600_000)]: 'r1' }))).toEqual({ west: 'too large' });
+  const unwritable = new Proxy(db, {
+    get: (target, key) => key === 'batch' ? async () => { throw new Error(said); } : Reflect.get(target, key).bind(target),
+  });
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await publishRegionDirectories(unwritable, placed({ one: 'r1' }), actor, secrets, accepts);
+  expect(log.mock.calls).toContainEqual(['Region directory publication failed', 'west', 'not recorded']);
+  log.mockRestore();
+  await db.prepare('DELETE FROM fleet_region_releases').run();
+});
