@@ -9,8 +9,6 @@
  * whether the route is there.
  */
 
-import type { SecretBoxCanaryPreflightReport } from '@substrat-run/kernel';
-
 /** `Authorization: Bearer <token>` → the token, or undefined. */
 function bearerOf(header: string | undefined): string | undefined {
   return header && /^bearer /i.test(header) ? header.slice(7).trim() || undefined : undefined;
@@ -29,15 +27,6 @@ export async function inventoryCallerAllowed(configured: string | undefined, aut
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!;
   return diff === 0;
-}
-
-/**
- * Whether the host holds a key for stored secrets, and whether a seal under it would be admitted as the key
- * the directory's secrets were sealed under (`HostAdmin.secretBoxCanaryPreflight`, K-74). Two yes/no facts:
- * the reason, the key's id and what was opened stay behind.
- */
-export function directoryKeyRead(report: SecretBoxCanaryPreflightReport): { keyHeld: boolean; wouldSeal: boolean } {
-  return { keyHeld: report.keyConfigured, wouldSeal: report.keyConfigured && report.wouldSeal['adopt-oldest'] === true };
 }
 
 /** The page the identity half walks: `?limit` (1–50, default 20) and `?cursor` (the last team id seen). */

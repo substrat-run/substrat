@@ -1,5 +1,6 @@
 ---
+'@substrat-run/control-plane': patch
 '@substrat-run/dashboard': patch
 ---
 
-The directory inventory's first page says whether the dashboard holds a key for stored secrets, and whether it is the one its directory's secrets were sealed under (`secretBox: { keyHeld, wouldSeal }`).
+Staff can read whether the dashboard holds the key its own directory's secrets were sealed under: `GET /api/secret-box/canary/dashboard` answers `yes`, `no` or `cannot-say`.

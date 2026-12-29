@@ -640,6 +640,7 @@ import { lakePayloadSealOf, lakeSealStateOf } from './lake-seal.js';
 import { answerScopePrompt, scopePromptsUploadOptions } from './scope-prompts.js';
 import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
+import { askDashboardKey, type DashboardKeyBinding } from './dashboard-key.js';
 import {
   BROKER_KICK,
   BROKER_LAKE_KICK,
@@ -2530,9 +2531,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * D-88: the dashboard's `BillingNotices` entrypoint, a service binding, which mails a team's owners
    * its serving warning or stop from the dashboard's own roster: no owner address enters this plane.
-   * Absent, a notice is recorded and logged as unsent.
+   * Absent, a notice is recorded and logged as unsent. It also answers whether the dashboard holds its own
+   * directory's key (`dashboard-key.ts`).
    */
-  BILLING_NOTICES?: { notify(notice: ServingNotice): Promise<unknown> };
+  BILLING_NOTICES?: { notify(notice: ServingNotice): Promise<unknown> } & DashboardKeyBinding;
   /**
    * D-94: the studio's hostname (`builder.<domain>`), which turns on the studio's sign-in at the
    * issuer a tenant's people sign in at (`POST /internal/builder/studio-sign-in`, `studioSignInFor`
@@ -10976,6 +10978,16 @@ export default {
       // The host's own verb: its box and mode are the ones every seal is guarded with, and the receipt
       // carries verdicts only, since it opens sealed material for a person.
       return c.json(await hostFor(c.env).admin.secretBoxCanaryPreflight(actor));
+    });
+
+    // K-74: the same question for the dashboard, which has a directory and a key of its own: `yes`, `no` or
+    // `cannot-say`, and nothing else. Asked over the service binding this worker already holds, as the
+    // person signed in here, whose id is on the access receipt the dashboard writes.
+    app.get('/api/secret-box/canary/dashboard', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      return c.json({ holdsDirectoryKey: await askDashboardKey(c.env.BILLING_NOTICES, actor) });
     });
 
     // The audited control-plane API under /api (the console's baseUrl). One host for the API and
