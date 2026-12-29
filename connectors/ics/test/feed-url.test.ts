@@ -71,6 +71,16 @@ describe('withoutAddress, for every part of the address a message may quote on i
   });
 });
 
+describe('an address is judged and fetched as one spelling', () => {
+  it('returns a url whose host has no trailing dot, so the host, the binding and the request name the same', () => {
+    expect(icsFeedUrl('https://cal.example.com./x.ics')).toMatchObject({ url: 'https://cal.example.com/x.ics', host: 'cal.example.com' });
+  });
+
+  it("leaves a message readable when the address's query values are short", () => {
+    expect(withoutAddress('answered 410', 'https://cal.example.com/ical/feed-0f1e2d3c4b5a.ics?x=1')).toBe('answered 410');
+  });
+});
+
 describe('the credential binding (D-81)', () => {
   it('lets the address go to its own host by GET, refuses it anywhere else, and binds an address it would not call to nowhere', async () => {
     // No path: a binding is shown, logged and worded into a refusal, and the path holds the token.

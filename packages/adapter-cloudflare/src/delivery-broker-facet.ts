@@ -14,6 +14,8 @@
  * - the live receiver (A5) reads an intent's state from its scope and asks the control plane to drain
  *   it, as `definePlatformDeliveryBrokerDO`'s does from the script's env;
  * - the lake receiver (A6) reads an event's state and asks the control plane to ship it;
+ * - the peer receiver (D-90) names a queued peer call to the supervisor, which reads, delivers and settles
+ *   it, and hands one that is not the broker's to the live receiver;
  * - the telemetry dataset and the two lake streams, the counts' and the delivery events' (#3474,
  *   #3472): each one the supervisor's script binds, it names in the facet's env (`BROKER_CARRIED_KEY`),
  *   and the broker hands what it would have written to the handle. Points are held through the call
@@ -96,6 +98,7 @@ export function unwrapAsk<T>(answer: BrokerAsk<T>): T {
     ...(answer.status !== undefined ? { status: answer.status } : {}),
     ...(answer.retryAfterMs !== undefined ? { retryAfterMs: answer.retryAfterMs } : {}),
     ...(answer.permanent !== undefined ? { permanent: answer.permanent } : {}),
+    ...(answer.waitMs !== undefined ? { waitMs: answer.waitMs } : {}),
   });
 }
 
@@ -118,8 +121,8 @@ export function handleTelemetrySink(env: BrokerFacetEnv): BrokerTelemetrySink & 
 }
 
 /**
- * The platform's delivery broker as a facet: `definePlatformDeliveryBrokerDO`'s live receiver and
- * lake receiver, each reaching out through the supervisor. The overrides are a
+ * The platform's delivery broker as a facet: `definePlatformDeliveryBrokerDO`'s live, peer and
+ * lake receivers, each reaching out through the supervisor. The overrides are a
  * fixture's levers (shorter waits, a policy that retries sooner); production passes none.
  */
 export function definePlatformDeliveryBrokerFacet(
@@ -132,6 +135,12 @@ export function definePlatformDeliveryBrokerFacet(
     now?: () => number;
   } = {},
 ): DeliveryBrokerFacetClass {
+  const live = (env: BrokerFacetEnv) =>
+    liveIntentReceiver({
+      state: async (m: BrokerMessage) => (await env.platform().scopeState(m.scopeId, 'intentDeliveryState', m.id)) as IntentState,
+      drive: async (m) => unwrapAsk(await env.platform().drain({ tenantId: m.tenantId, scopeId: m.scopeId, id: m.id, type: m.type })),
+      ...(overrides.settleWaitsMs ? { settleWaitsMs: overrides.settleWaitsMs } : {}),
+    });
   return defineDeliveryBrokerFacet({
     ...(overrides.timing ? { timing: overrides.timing } : {}),
     ...(overrides.random ? { random: overrides.random } : {}),
@@ -142,13 +151,17 @@ export function definePlatformDeliveryBrokerFacet(
     deliveryLake: (env) =>
       brokerCarriedOf(env).has('delivery-events') ? { ship: (records) => env.platform().shipDeliveryEvents(records) } : null,
     live: {
-      receiver: (env) =>
-        liveIntentReceiver({
-          state: async (m: BrokerMessage) => (await env.platform().scopeState(m.scopeId, 'intentDeliveryState', m.id)) as IntentState,
-          drive: async (m) => unwrapAsk(await env.platform().drain({ tenantId: m.tenantId, scopeId: m.scopeId })),
-          ...(overrides.settleWaitsMs ? { settleWaitsMs: overrides.settleWaitsMs } : {}),
-        }),
+      receiver: live,
       ...(overrides.livePolicy ? { policy: overrides.livePolicy } : {}),
+    },
+    // D-90 (§5): owed only what a scope hands off live with `peer`, as the object form's is.
+    peer: {
+      receiver: (env) => ({
+        deliver: async (m) => {
+          const answer = unwrapAsk(await env.platform().peerCall({ tenantId: m.tenantId, scopeId: m.scopeId, id: m.id }));
+          if (answer === 'not-owned') await live(env).deliver(m);
+        },
+      }),
     },
     lakeEvents: {
       receiver: (env) =>

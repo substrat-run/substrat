@@ -63,7 +63,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { ulid, type HostAdmin, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord } from '@substrat-run/kernel';
 import { bundleDigestOf } from './bundle-digest.js';
 import type { OutsideConnectorReleaseOf } from './connection-relay.js';
-import { PLATFORM_MODULES } from './platform-entry.js';
+import { reservedModuleName } from './platform-entry.js';
 
 /** Where a release's bytes are kept. The store-driver release bucket's interface satisfies it. */
 export interface OutsideConnectorReleaseBytes {
@@ -147,7 +147,7 @@ export function decodeOutsideConnectorRelease(raw: unknown): DecodedOutsideConne
   let total = 0;
   const modules = parsed.data.modules.map((m): Module => {
     if (names.has(m.name)) throw new ControlPlaneError(422, `an outside connector release ships '${m.name}' twice`);
-    if (PLATFORM_MODULES.has(m.name)) throw new ControlPlaneError(422, `'${m.name}' is a module the platform adds; a release may not ship it`);
+    if (reservedModuleName([m.name])) throw new ControlPlaneError(422, `'${m.name}' is a module the platform adds; a release may not ship it`);
     names.add(m.name);
     const content = decodeBase64(m.contentBase64);
     total += content.byteLength;

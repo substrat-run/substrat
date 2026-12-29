@@ -570,7 +570,8 @@ function connectorCallRequestOf<
   N extends z.ZodRawShape,
   M extends z.ZodRawShape,
   R extends z.ZodRawShape,
->(provider: P, probeExtra: C, sweepExtra: S, dispatchExtra: D, connectionExtra: N, sendExtra: M, reconcileExtra: R) {
+  W extends z.ZodRawShape,
+>(provider: P, probeExtra: C, sweepExtra: S, dispatchExtra: D, connectionExtra: N, sendExtra: M, reconcileExtra: R, sweepRoleExtra: W) {
   const connection = connectorCallConnectionOf(provider, connectionExtra);
   return z
     .discriminatedUnion('role', [
@@ -612,6 +613,7 @@ function connectorCallRequestOf<
           binding: verticalConnectorBinding,
           state: connectorCallState,
           ...sweepExtra,
+          ...sweepRoleExtra,
         })
         .strict(),
       // #3377 (Scrive first): the return path of a connector whose own records say where an answer
@@ -755,7 +757,7 @@ function connectionIsForProvider(parsed: unknown, ctx: z.RefinementCtx): void {
   }
 }
 
-const verticalCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra, {}, {});
+const verticalCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra, {}, {}, {});
 
 /**
  * #4806: one verified webhook delivery, handed to the app after the platform answered the provider.
@@ -884,6 +886,11 @@ export const CONNECTOR_DESCRIBE_PATH = '/internal/connector-describe';
 export const connectorScriptDescription = z.object({
   provider: firstPartyConnectorProvider,
   credentialBinding: z.boolean(),
+  /**
+   * It serves a `sweep` that lands through the door the call carries (§5.1). Absent from a version that
+   * does not, which a control plane reads as no: that sweep stays in process.
+   */
+  sweepDoor: z.boolean().optional(),
 });
 export type ConnectorScriptDescription = z.infer<typeof connectorScriptDescription>;
 
@@ -926,6 +933,11 @@ const firstPartyCallRequest = connectorCallRequestOf(
   // §5.1 (owner decision 2026-12-08): a reconcile placed on a script carries the door the router signed for
   // it, through which it lands (`connector-landing-door.ts`), and the credential's binding, as a send does.
   // One served in process is handed its doors.
+  { door: connectorLandingDoor.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
+  // §5.1, for a scope's sweep (the same door, the same binding, both optional): a sweep placed on a script
+  // that lands as it goes, through the door the router signed for it, as a reconcile does. A sweep served in
+  // process carries neither, and a script built before these fields existed refuses a call carrying one
+  // (the contract is strict), so a rollback between the declaration and the call sends nothing half.
   { door: connectorLandingDoor.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
 );
 

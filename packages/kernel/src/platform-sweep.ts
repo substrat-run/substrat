@@ -1574,9 +1574,16 @@ export type OrphanRefusalReason =
 /**
  * How the orphan-attachment phase runs (#2314).
  *
- * It takes a window of at most `batch` active primary scopes per pass, starting at `rng()` of the
- * way round the id order and wrapping (the provision reconcile's rule, #1653), so a scope that
- * fails on every pass cannot hold a slot for good and every scope is reached over enough passes.
+ * It visits each active primary scope at most once in `everyMs`, a day by default, whatever the fleet's
+ * size. Time is cut into slots of one pass each (`passEveryMs`), and a round of slots is one longer than
+ * `everyMs` needs. A scope's slot in the round follows from its id, so nothing is stored about the last
+ * visit, two visits are never less than `everyMs` apart, and each round's visit falls one slot later in
+ * the day than the last, so a time of day whose pass never gets here costs a scope one visit, not all.
+ *
+ * A pass takes the scopes of its slot, at most `batch` of them. A slot holding more takes the next
+ * `batch` in id order each round, wrapping, so a fleet past `batch` scopes a slot gets round in more
+ * rounds, never with more visits a pass. At the defaults some 2,000 scopes fit one round; 5,000
+ * scopes take two or three.
  *
  * `mode: 'delete'` is not enough on its own to delete a scope's bytes. A scope is swept for real
  * only when the admin log holds a DRY-RUN row for it (`sweepOrphanAttachments`, `dryRun: true`)
@@ -1597,18 +1604,29 @@ export interface OrphanAttachmentSweepOptions {
   sweepScopeFn: (tenantId: TenantId, scopeId: ScopeId, opts: { dryRun: boolean }) => Promise<OrphanAttachmentOutcome>;
   /** The most scopes one pass visits. Default {@link ORPHAN_ATTACHMENT_SWEEP_BATCH}. `0` pauses the phase. */
   batch?: number;
-  /** Where the window starts, in [0, 1). `Math.random` unless given, and injectable to test reach. */
-  rng?: () => number;
+  /**
+   * The least time between two visits of one scope. Default {@link ORPHAN_ATTACHMENT_SWEEP_EVERY_MS}.
+   * `0` visits on every pass, up to `batch`.
+   */
+  everyMs?: number;
+  /**
+   * How far apart the host's passes are. Default {@link ORPHAN_ATTACHMENT_PASS_EVERY_MS}, the hosted
+   * cron's. A host whose passes come closer together says so, or one slot meets several passes.
+   */
+  passEveryMs?: number;
   /** How recent a scope's dry-run row must be for a delete. Default {@link ORPHAN_SWEEP_DRY_RUN_WINDOW_MS}. */
   dryRunWindowMs?: number;
-  /** The instant the dry-run window is judged against. Default the wall clock. */
+  /**
+   * The instant the pass's slot and the dry-run window are judged against. Default the wall clock. A
+   * host whose pass can start late gives the time it was due, so no two passes share a slot.
+   */
   now?: () => string;
   /**
    * K-69 (#3540): who visits the scopes, in place of the pass. Set, the phase still takes its window
    * exactly as it would visit it and hands those scopes to the owner instead, so each is swept by its
    * tenant's alarm ({@link visitOrphanAttachmentScope}, the visit the pass makes). Nothing is recorded
-   * for a scope handed over: the window is drawn again next pass, which is the check. Unset, the pass
-   * visits, as before.
+   * for a scope handed over: its slot comes round again, which is the check. Unset, the pass visits, as
+   * before.
    */
   owner?: OrphanAttachmentOwner;
 }
@@ -1618,7 +1636,7 @@ export interface OrphanAttachmentOwner {
   /**
    * Make each scope's visit due on its owner, now, and answer the tenants whose owner could not be
    * reached (logged by the owner). Their scopes count as not handed over: each is an
-   * `attachment-sweep` error of this pass, and some later window draws it again. A throw reads as
+   * `attachment-sweep` error of this pass, and its slot comes round again. A throw reads as
    * every tenant in `scopes` failing.
    */
   handOver(scopes: readonly Scope[]): Promise<{ failedTenants: readonly string[] }>;
@@ -1626,6 +1644,12 @@ export interface OrphanAttachmentOwner {
 
 /** The orphan-attachment phase's per-pass bound when `batch` is unset (#2314). */
 export const ORPHAN_ATTACHMENT_SWEEP_BATCH = 25;
+
+/** The least time between two visits of one scope when `everyMs` is unset: a day. */
+export const ORPHAN_ATTACHMENT_SWEEP_EVERY_MS = 86_400_000;
+
+/** How far apart passes are taken to be when `passEveryMs` is unset: the hosted cron's quarter hour. */
+export const ORPHAN_ATTACHMENT_PASS_EVERY_MS = 15 * 60_000;
 
 /**
  * How recent a scope's dry-run row must be before a pass deletes its bytes, by default (#2314). The
@@ -1643,7 +1667,7 @@ export interface OrphanAttachmentSweepReport {
   eligible: number;
   /** Of those, the ones in this pass's window. */
   visited: number;
-  /** Of those, the ones past this pass's `batch`. */
+  /** Of those, the ones left to another pass: not their slot, or past this pass's `batch`. */
   deferred: number;
   /** Passes run, by kind: a dry run, and a real one. */
   dryRuns: number;
@@ -2077,6 +2101,10 @@ function assertSweepBatches(options: PlatformSweepOptions): void {
   if (orphans?.batch !== undefined && !(Number.isInteger(orphans.batch) && orphans.batch >= 0)) {
     throw substratError('validation_failed', `orphanAttachments.batch must be a non-negative integer, got ${String(orphans.batch)}`);
   }
+  if (orphans?.everyMs !== undefined && !(Number.isFinite(orphans.everyMs) && orphans.everyMs >= 0)) {
+    throw substratError('validation_failed', `orphanAttachments.everyMs must be a non-negative number of ms, got ${String(orphans.everyMs)}`);
+  }
+  if (orphans?.passEveryMs !== undefined) assertPositiveMs('orphanAttachments.passEveryMs', orphans.passEveryMs);
   if (orphans && orphans.mode !== 'dry-run' && orphans.mode !== 'delete') {
     throw substratError('validation_failed', `orphanAttachments.mode must be 'dry-run' or 'delete', got ${String(orphans.mode)}`);
   }
@@ -4920,6 +4948,30 @@ export async function visitOrphanAttachmentScope(
   return outcome;
 }
 
+/**
+ * The scopes one pass visits: those whose slot in the round this is, at most `batch`
+ * ({@link OrphanAttachmentSweepOptions} says the rule). Every visit of a scope is a whole number of
+ * rounds from its last, whatever joined or left the fleet between.
+ */
+function orphanAttachmentWindow(scopes: readonly Scope[], batch: number, phase: OrphanAttachmentSweepOptions): Scope[] {
+  if (batch <= 0) return [];
+  const passEveryMs = phase.passEveryMs ?? ORPHAN_ATTACHMENT_PASS_EVERY_MS;
+  // One slot more than the interval holds: two passes in one slot of successive rounds may fall at its two ends.
+  const slots = Math.ceil((phase.everyMs ?? ORPHAN_ATTACHMENT_SWEEP_EVERY_MS) / passEveryMs) + 1;
+  const pass = Math.floor(Date.parse(phase.now?.() ?? new Date().toISOString()) / passEveryMs);
+  const mine = scopes.filter((s) => orphanAttachmentSlot(s.id, slots) === pass % slots).sort((a, b) => cmp(a.id, b.id));
+  if (mine.length <= batch) return mine;
+  const start = (Math.floor(pass / slots) * batch) % mine.length;
+  return Array.from({ length: batch }, (_, i) => mine[(start + i) % mine.length]!);
+}
+
+/** A scope's slot in a round, spread by its id (FNV-1a, 32 bits); not a secret. */
+function orphanAttachmentSlot(scopeId: string, slots: number): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < scopeId.length; i += 1) h = Math.imul(h ^ scopeId.charCodeAt(i), 0x01000193);
+  return (h >>> 0) % slots;
+}
+
 /** The orphan-attachment phase (#2314): one window of scopes, each swept where it is served, or handed to its owner. */
 async function sweepOrphanAttachmentWindow(
   host: ScopeHost,
@@ -4931,7 +4983,7 @@ async function sweepOrphanAttachmentWindow(
   const batch = phase.batch ?? ORPHAN_ATTACHMENT_SWEEP_BATCH;
   const out = emptyOrphanAttachmentReport(phase.mode);
   out.eligible = scopes.length;
-  const window = reconcileWindow(scopes, batch, phase.rng ?? Math.random);
+  const window = orphanAttachmentWindow(scopes, batch, phase);
   out.visited = window.length;
   out.deferred = scopes.length - window.length;
   if (phase.owner) {
@@ -4948,7 +5000,7 @@ async function sweepOrphanAttachmentWindow(
     }
     out.handedOver = 0;
     for (const s of window) {
-      if (failed.has(s.tenantId)) report.errors.push({ kind: 'attachment-sweep', id: s.id, error: `its tenant's alarm could not be armed${cause}; a later window draws it again`, ...facts });
+      if (failed.has(s.tenantId)) report.errors.push({ kind: 'attachment-sweep', id: s.id, error: `its tenant's alarm could not be armed${cause}; its next slot hands it over again`, ...facts });
       else out.handedOver += 1;
     }
     return out;
