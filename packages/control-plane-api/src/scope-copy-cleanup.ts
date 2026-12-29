@@ -215,6 +215,40 @@ async function recordKeptSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeS
   });
 }
 
+/**
+ * An eligible copy the scope is served from again: it was moved back. There is nothing to wipe, but a wipe sent
+ * before the move back can still arrive, or have arrived with its answer lost. The store refuses it, and marks the
+ * copy as kept: the live one. So the store is asked for a mark, which comes off (`releaseLiveCopy`).
+ *
+ * Asked until no such wipe can be under way, which the ledger has to show: the scope's newest move is the one that
+ * brought it here, later than this entry's, and its bind landed (a `done` destination entry; the bind settles it in
+ * its own write, and only inside the lease the entry keeps). The wipe was sent before that bind, so it is over one
+ * lease after that lease, and the entry is settled then: the route names this script for a reap and an erasure, and
+ * a later move away has its own entry. A return the ledger does not show leaves the entry as it is, asked each pass.
+ */
+async function settleCopyBackInUse(
+  input: ScopeCopyCleanup, scope: Scope, copy: ScopeScriptCopy,
+): Promise<'done' | 'kept' | 'skipped'> {
+  const { admin, actor } = input;
+  const settle = async (state: 'done' | 'kept') => {
+    await admin.settleScopeScriptCopy(actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
+      state, { loadStamp: copy.loadStamp, revision: copy.revision });
+    return state;
+  };
+  // Judged on what the ledger says before the store is asked: a wipe that is over by then has left its mark.
+  const moves = (await listAllScopeScriptCopies(admin, actor, copy.tenantId, copy.scopeId)).filter((c) => c.role !== null);
+  const newest = moves.reduce((id, c) => (c.moveId > id ? c.moveId : id), copy.moveId);
+  const back = moves.find((c) => c.moveId === newest && c.moveId !== copy.moveId && c.scriptRef === copy.scriptRef
+    && c.role === 'destination' && c.state === 'done' && c.leaseUntil !== null);
+  const over = back !== undefined && Date.now() >= Date.parse(back.leaseUntil!) + SCOPE_COPY_LEASE_MS;
+  const holder = await input.resolveRef(copy.scriptRef, scope);
+  if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
+  const live = await releaseLiveCopy(input, copy, copy.scriptRef, holder);
+  // Staff have the row now. Settled, so that the next pass does not file it again.
+  if (live === 'marked') return settle('kept');
+  return over && live !== 'elsewhere' ? settle('done') : 'skipped';
+}
+
 /** `retryScopeScriptCopy`, telling a wipe this runner made from one it found already made (#3540's receipts). */
 async function retryEligibleCopy(
   input: ScopeCopyCleanup, copy: ScopeScriptCopy,
@@ -223,7 +257,8 @@ async function retryEligibleCopy(
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
   if (!scope) return 'skipped'; // a reap must drain before it removes the row
   const route = await routeOf(input, copy.tenantId, copy.scopeId);
-  if (!route || route === copy.scriptRef) return 'skipped';
+  if (!route) return 'skipped';
+  if (route === copy.scriptRef) return settleCopyBackInUse(input, scope, copy);
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
   const result = await holder.wipeCarriedCopy({
