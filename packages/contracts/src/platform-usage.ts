@@ -459,6 +459,8 @@ const residualSplit = {
   unmapped: usd,
   platform: usd,
   unknown: usd,
+  /** The other environment's scripts (`test`). Absent from a plane from before the split. */
+  test: usd.optional(),
 };
 
 /**
@@ -507,6 +509,8 @@ export const staffPlatformCosts = z.object({
     costUsd: usd,
     ...residualSplit,
     days: z.array(z.object({ day: utcDay, costUsd: usd, ...residualSplit })),
+    /** The `unknown` and `test` cost by script, costliest first, at most `RESIDUAL_SCRIPTS_MAX`. Absent from a plane from before the cut. */
+    scripts: z.array(z.object({ script: z.string().min(1), attribution: costAttribution, costUsd: usd })).optional(),
   }),
   /** A source capped its rows, so request or storage figures are a lower bound. */
   truncated: z.boolean(),
@@ -660,8 +664,11 @@ export const costAnomalies = z.object({
 });
 export type CostAnomalies = z.infer<typeof costAnomalies>;
 
+/** The most scripts the residual's per-script cut lists. */
+export const RESIDUAL_SCRIPTS_MAX = 50;
+
 /** Re-exported for the fold: the attributions a residual splits by. */
-export const RESIDUAL_ATTRIBUTIONS = ['unmapped', 'platform', 'unknown'] as const satisfies readonly z.infer<typeof costAttribution>[];
+export const RESIDUAL_ATTRIBUTIONS = ['unmapped', 'platform', 'unknown', 'test'] as const satisfies readonly z.infer<typeof costAttribution>[];
 
 /**
  * D-85: the most passes one page of the pass ledger returns. The page is one lake read, and R2 SQL caps

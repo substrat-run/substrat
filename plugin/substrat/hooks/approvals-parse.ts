@@ -168,15 +168,38 @@ const WAITING = 'waiting for a person, not broken:';
 
 const unquote = (s: string) => s.replace(/^["'`]|["'`.,;]+$/g, '');
 
+const isPromote = ({ args }: SubstratCall) => args[0] === 'promote' || (args[0] === 'push' && args.includes('--promote'));
+
+/** The app and version a promote was for: the diffs' header names the version; else its own `--version`; else the push. */
+function promotedIn({ args }: SubstratCall, printed: string): { slug: string; versionId: string } | undefined {
+  const versionId =
+    /; promoting (\S+)\./.exec(printed)?.[1] ??
+    (args[0] === 'promote' ? args[args.indexOf('--version') + 1] : undefined) ??
+    /version (\S+) \(/.exec(printed)?.[1];
+  const slug = args[0] === 'promote' && args[1] && !args[1].startsWith('-') ? args[1] : /✓ pushed (\S+?)\. version/.exec(printed)?.[1];
+  return versionId && slug ? { slug: unquote(slug), versionId: unquote(versionId) } : undefined;
+}
+
+/**
+ * The review to read for a promote refused because it renames the entitlement its installs hold
+ * (#3721), or undefined for any other call. Both refusals, a tenant left without the new key and
+ * more tenants than one promote reads, come before the diffs are judged and print neither them nor
+ * a token, so the pane reads the whole review for that version instead. They share only the name of
+ * the acknowledgement, which control-plane-api's `promote-entitlement-rename.test.ts` pins.
+ */
+export function renameReviewArgs(call: SubstratCall, printed: string): string[] | undefined {
+  if (!isPromote(call) || !printed.includes('acknowledge.entitlementChange')) return undefined;
+  const v = promotedIn(call, printed);
+  return v && ['promote', v.slug, '--version', v.versionId, '--review-only', '--json'];
+}
+
 /**
  * A promote the control plane refused for want of a person's acknowledgement, read off the
  * call that asked for it and what the CLI printed. Undefined for anything else: a promote
  * that went through, one refused for another reason, or a call that was not a promote.
  */
 export function promoteRefusalIn(call: SubstratCall, printed: string): PromoteRefusal | undefined {
-  const { args } = call;
-  const isPromote = args[0] === 'promote' || (args[0] === 'push' && args.includes('--promote'));
-  if (!isPromote) return undefined;
+  if (!isPromote(call)) return undefined;
   const exportBreak = printed.includes('re-run with --ack-export-break');
   if (!printed.includes(NEEDS_ACK) && !exportBreak && !printed.includes('and --review ')) return undefined;
 
@@ -185,19 +208,13 @@ export function promoteRefusalIn(call: SubstratCall, printed: string): PromoteRe
   if (printed.includes('changes migrations')) acks.push('--ack-migrations');
   if (exportBreak) acks.push('--ack-export-break');
 
-  // The version: the diffs' header names it; else the promote's own `--version`; else the push.
-  const versionId =
-    /; promoting (\S+)\./.exec(printed)?.[1] ??
-    (args[0] === 'promote' ? args[args.indexOf('--version') + 1] : undefined) ??
-    /version (\S+) \(/.exec(printed)?.[1];
-  const slug = args[0] === 'promote' && args[1] && !args[1].startsWith('-') ? args[1] : /✓ pushed (\S+?)\. version/.exec(printed)?.[1];
-  if (!versionId || !slug) return undefined;
+  const v = promotedIn(call, printed);
+  if (!v) return undefined;
 
   const token = /and --review (\S+)/.exec(printed)?.[1];
   const from = printed.indexOf('promote failed');
   return {
-    slug: unquote(slug),
-    versionId: unquote(versionId),
+    ...v,
     acks,
     review: token ? unquote(token) : null,
     text: (from === -1 ? printed : printed.slice(from))

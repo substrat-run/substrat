@@ -122,21 +122,10 @@ describe('the delivery broker, the lake seal and the directory lake, as their ow
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it.each(['ENVIRONMENT_BROKER_RELAY', 'CREDENTIAL_RESOLVER', 'CHILD_SCOPES_FOLLOW'] as const)('reads %s as the exact word the worker reads', (setting) => {
+  it.each(['ENVIRONMENT_BROKER_RELAY', 'CREDENTIAL_RESOLVER'] as const)('reads %s as the exact word the worker reads', (setting) => {
     expect(row({ [setting]: 'on' }, setting)?.state).toBe('on');
     expect(row({ [setting]: ' on' }, setting)?.state).toBe('unrecognised');
     expect(row({}, setting)?.state).toBe('off');
-  });
-
-  it('says the seal state: sealing by default, `off` the one escape, and a sealing switch with no key is held', () => {
-    expect(row({}, 'LAKE_PAYLOAD_SEAL')).toMatchObject({ state: 'held', held: expect.stringContaining('no usable wrapping key') });
-    expect(row({}, 'LAKE_PAYLOAD_SEAL')?.state).not.toBe('on');
-    expect(row({ LAKE_PAYLOAD_SEAL: 'off' }, 'LAKE_PAYLOAD_SEAL')).toEqual({ setting: 'LAKE_PAYLOAD_SEAL', state: 'off' });
-    expect(row({ LAKE_PAYLOAD_SEAL: 'maybe' }, 'LAKE_PAYLOAD_SEAL')?.state).toBe('unrecognised');
-    const key = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
-    const sealed = row({ SECRET_BOX_KEY: key, SECRET_BOX_KEY_ID: 'marker-key-id' }, 'LAKE_PAYLOAD_SEAL');
-    expect(sealed).toEqual({ setting: 'LAKE_PAYLOAD_SEAL', state: 'on' });
-    expect(JSON.stringify(switchesInForce({ SECRET_BOX_KEY: key, SECRET_BOX_KEY_ID: 'marker-key-id' }))).not.toMatch(new RegExp(`${key}|marker-key-id`));
   });
 
   it('reads the directory lake settings through their parsers, as a state and a count only', () => {

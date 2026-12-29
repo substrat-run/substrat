@@ -19,31 +19,12 @@ export interface EmailAddress {
 /** Either a bare address string or a named address. */
 export type EmailRecipient = string | EmailAddress;
 
-/**
- * A file sent with a message, as bytes — what a transport that talks to a provider sends.
- */
-export interface EmailFileAttachment {
+/** A file sent with a message, as bytes. */
+export interface EmailAttachment {
   filename: string;
   /** The MIME type, e.g. `application/pdf`. */
   contentType: string;
   content: Uint8Array;
-}
-
-/**
- * A file sent with a message, named by the id of an attachment in the sending scope (#2098).
- * Only the platform relay carries these: it reads the bytes on the platform side, as the
- * connection that sends, so a hosted vertical never ships file bytes in the request. A
- * transport that talks to a provider directly refuses one.
- */
-export interface EmailAttachmentRef {
-  attachmentId: string;
-}
-
-export type EmailAttachment = EmailFileAttachment | EmailAttachmentRef;
-
-/** Is this attachment a reference by id rather than bytes? */
-export function isAttachmentRef(attachment: EmailAttachment): attachment is EmailAttachmentRef {
-  return 'attachmentId' in attachment;
 }
 
 /**
@@ -60,7 +41,7 @@ export interface EmailMessage {
   text: string;
   /** Extra headers (e.g. `List-Unsubscribe`, an idempotency key). */
   headers?: Record<string, string>;
-  /** Files sent with the message — bytes for a provider transport, ids for the relay. */
+  /** Files sent with the message. */
   attachments?: EmailAttachment[];
 }
 
@@ -88,18 +69,7 @@ export interface EmailTransport {
 
 /** A malformed message or a transport-level failure — distinct from a bounce. */
 export class EmailError extends Error {
-  constructor(
-    message: string,
-    /**
-     * The `code` the platform email relay's refusal declared (#113), as the body carried it;
-     * `undefined` for any other failure, and for a refusal naming none (`about:blank`, or a
-     * control plane older than the codes). A string, not the taxonomy's type: this adapter
-     * takes no dependency on contracts, so `errorCode.safeParse` it before branching on it.
-     * Never `code`, for the reason `ControlPlaneError.problemCode` gives: `errorCodeOf` reads
-     * that, and this is the platform's answer relayed, not a throw that declared itself here.
-     */
-    readonly problemCode?: string,
-  ) {
+  constructor(message: string) {
     super(message);
     this.name = 'EmailError';
   }
@@ -142,9 +112,7 @@ export function prepareMessage(message: EmailMessage): PreparedMessage {
 
   const attachments = message.attachments ?? [];
   for (const a of attachments) {
-    if (isAttachmentRef(a)) {
-      if (!a.attachmentId?.trim()) throw new EmailError('email attachment has an empty id');
-    } else if (!a.filename?.trim() || !a.contentType?.trim()) {
+    if (!a.filename?.trim() || !a.contentType?.trim()) {
       throw new EmailError('email attachment needs a filename and a content type');
     }
   }
@@ -159,23 +127,6 @@ export function prepareMessage(message: EmailMessage): PreparedMessage {
     headers: message.headers,
     ...(attachments.length ? { attachments } : {}),
   };
-}
-
-/**
- * The byte attachments of a prepared message, for a transport that sends to a provider. A
- * reference by id cannot be resolved there — only the platform relay can read the scope —
- * so it is a programmer error, not something to drop silently.
- */
-export function fileAttachments(m: PreparedMessage): EmailFileAttachment[] {
-  return (m.attachments ?? []).map((a) => {
-    if (isAttachmentRef(a)) {
-      throw new EmailError(
-        `attachment '${a.attachmentId}' is named by id, which only the platform relay can read — ` +
-          `this transport sends bytes`,
-      );
-    }
-    return a;
-  });
 }
 
 /**

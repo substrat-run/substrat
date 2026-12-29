@@ -64,6 +64,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   // #3917: the secret box's canary row and its first-wrapped-secret probe.
   'readSecretBoxCanary', 'insertSecretBoxCanary', 'oldestWrappedSecret',
   'linkIdentityAndAudit', 'unlinkIdentityAndAudit', 'markAccessLogDrainedAndAudit', 'pruneAccessLogAndAudit',
+  'deleteShippedAccessLog',
   'writeImpersonationAndAudit', 'endImpersonationAndAudit', 'setIssueStatusAndAudit',
   'recordDependentErasures', 'holdDependentErasures', 'dueDependentErasures', 'scopeErasureEpoch', 'bumpScopeErasureEpoch',
   'holdOwedErasure', 'recordOwedErasure', 'dueOwedErasures', 'claimOwedErasure', 'claimDependentErasure', 'owedErasures',
@@ -103,6 +104,8 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'revokeFindingRule', 'listFindingRules', 'giveSupportGrant', 'revokeSupportGrant', 'listSupportGrants', 'openSupportRead', 'listIssues', 'setIssueStatus', 'recordModelUsage',
   'recordBuildUsage', 'listTenantBuildUsage', 'listModelUsage', 'insertMarkupRowAndAudit', 'listMarkupRows',
   'listTenantModelUsageMeter',
+  // The staff read of the alarm and what it waits on (a plain read).
+  'armedWork',
 ] as const;
 
 export type ControlPlaneRpcMethod = (typeof CONTROL_PLANE_RPC_METHODS)[number];

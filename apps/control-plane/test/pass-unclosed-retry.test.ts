@@ -27,5 +27,5 @@ it('a first mail that fails leaves the row to the pass\'s own digest, which mail
   };
   await worker.scheduled({ scheduledTime: Date.now() } as ScheduledController, { ...env, PLATFORM_DRAIN_KICK, EMAIL, STAFF_ALERT_EMAIL: 'ops@example.test' } as never);
   expect(sent).toHaveLength(1);
-  expect(String(sent[0]!.text)).toContain('did not report finishing');
+  expect(String(sent[0]!.text)).toContain('platform.sweep/unclosed');
 });

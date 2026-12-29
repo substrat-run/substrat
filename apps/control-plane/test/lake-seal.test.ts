@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { env } from 'cloudflare:test';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   createSubjectKeys,
   drainScopeEvents,
@@ -9,31 +10,54 @@ import {
   type ScopeHost,
   type SubjectKeyRow,
 } from '@substrat-run/kernel';
-import { lakePayloadSealOf, lakeSealStateOf } from '../src/lake-seal.js';
+import { lakeHoldsWrappingKey, reportLakeWithoutKey } from '../src/lake-seal.js';
+import worker from '../src/worker.js';
+import { warmControlPlane } from './do-warmup.js';
 
-describe('LAKE_PAYLOAD_SEAL (#3464)', () => {
-  it('reads back as three booleans: sealing, a wrapping key of the right size, and a value it knows', () => {
-    const key = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=';
-    expect(lakeSealStateOf({ SECRET_BOX_KEY: key })).toEqual({ sealing: true, wrappingKey: true, valueKnown: true });
-    expect(lakeSealStateOf({ LAKE_PAYLOAD_SEAL: ' OFF ' })).toEqual({ sealing: false, wrappingKey: false, valueKnown: true });
-    expect(lakeSealStateOf({ LAKE_PAYLOAD_SEAL: 'yes', SECRET_BOX_KEY: key })).toEqual({ sealing: true, wrappingKey: true, valueKnown: false });
-    // A key that does not decode to 32 bytes seals nothing, so it is not a wrapping key here.
-    expect(lakeSealStateOf({ SECRET_BOX_KEY: 'c2hvcnQ=' })).toEqual({ sealing: true, wrappingKey: false, valueKnown: true });
+describe('the lake seal on the control plane (#3464)', () => {
+  it('holds a wrapping key only when it decodes to 32 bytes', () => {
+    expect(lakeHoldsWrappingKey({ SECRET_BOX_KEY: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=' })).toBe(true);
+    expect(lakeHoldsWrappingKey({})).toBe(false);
+    expect(lakeHoldsWrappingKey({ SECRET_BOX_KEY: 'c2hvcnQ=' })).toBe(false);
   });
 
-  it('seals unset and when on, ships clear only when off, and seals on a value it does not know', () => {
-    const warn = vi.fn();
-    expect([undefined, '', ' ', 'on', ' ON '].map((v) => lakePayloadSealOf(v, warn))).toEqual([true, true, true, true, true]);
-    expect(['off', ' OFF '].map((v) => lakePayloadSealOf(v, warn))).toEqual([false, false]);
-    expect(warn).not.toHaveBeenCalled();
-    // A typo guards personal data the safe way: sealed, and said so.
-    expect(lakePayloadSealOf('yes', warn)).toBe(true);
-    expect(warn).toHaveBeenCalledOnce();
+  it('tells staff once a UTC day that the lake waits for its key, and never throws', async () => {
+    const rows: { operation: string; at: string; message: string }[] = [];
+    let now = new Date('2026-12-29T10:00:00.000Z');
+    const admin = {
+      listOpsFailures: async (_a: unknown, q: { operation: string; since: string }) => rows.filter((r) => r.operation === q.operation && r.at >= q.since),
+      recordOpsFailure: async (r: { operation: string; message: string }) => void rows.push({ ...r, at: now.toISOString() }),
+    } as unknown as Parameters<typeof reportLakeWithoutKey>[1]['admin'];
+    const tell = () => reportLakeWithoutKey({ SUBSTRAT_OUTBOX_STREAM: {} }, { admin, actor: ulid() as never, now: () => now });
+    await tell();
+    now = new Date('2026-12-29T23:45:00.000Z');
+    await tell();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.message).toContain('holds no usable wrapping key');
+    now = new Date('2026-12-30T00:00:00.000Z');
+    await tell();
+    expect(rows).toHaveLength(2);
+    admin.listOpsFailures = async () => { throw new Error('the ledger is down'); };
+    await expect(tell()).resolves.toBeUndefined();
   });
 
-  it('unset, on a control plane with no wrapping key, ships and stamps nothing rather than the clear payload', async () => {
+  it('asks the ledger nothing and writes nothing while a key is held, or with no lake stream', async () => {
+    const calls: string[] = [];
+    const admin = {
+      listOpsFailures: async () => (calls.push('read'), []),
+      recordOpsFailure: async () => void calls.push('write'),
+    } as unknown as Parameters<typeof reportLakeWithoutKey>[1]['admin'];
+    const tell = (over: Parameters<typeof reportLakeWithoutKey>[0]) => reportLakeWithoutKey(over, { admin, actor: ulid() as never });
+    await tell({ SUBSTRAT_OUTBOX_STREAM: {}, SECRET_BOX_KEY: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=' });
+    await tell({});
+    expect(calls).toEqual([]);
+    await tell({ SUBSTRAT_OUTBOX_STREAM: {} });
+    expect(calls).toEqual(['read', 'write']);
+  });
+
+  it('with no wrapping key, ships and stamps nothing rather than the clear payload', async () => {
     // The host's own refusal is held on both adapters by contract-tests' lake-seal suite; this pins
-    // the control plane's half: the unset switch does not fall back to clear for want of a key.
+    // the control plane's half: nothing falls back to clear for want of a key.
     const rows = new Map<string, SubjectKeyRow>();
     const keys = createSubjectKeys(unconfiguredSecretBox, {
       read: (id) => rows.get(id),
@@ -72,10 +96,29 @@ describe('LAKE_PAYLOAD_SEAL (#3464)', () => {
     const sink: EventSink = { ship: async (_scope, batch) => (shipped.push(batch), { ref: 'r' }) };
 
     await expect(() =>
-      drainScopeEvents(host, { actor: ulid() as never, sealEventPayloads: lakePayloadSealOf(undefined) }, sink, { tenantId, scopeId, budget: 200 }),
+      drainScopeEvents(host, { actor: ulid() as never }, sink, { tenantId, scopeId, budget: 200 }),
     ).rejects.toThrow(SecretBoxUnconfiguredError);
     expect(shipped).toEqual([]);
     expect(marked).toEqual([]);
     expect(rows.size).toBe(0);
+  });
+});
+
+describe('the scheduled pass over a lake with no key', () => {
+  beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
+
+  it('mails staff that the lake waits, and says nothing while a key is held', async () => {
+    const mails: string[] = [];
+    const EMAIL = { send: async (m: { text?: string }) => (mails.push(String(m.text)), { delivered: [], messageId: `m${mails.length}` }) };
+    const pass = (over: Record<string, unknown>) =>
+      worker.scheduled({ scheduledTime: Date.now() } as ScheduledController, {
+        // No claim object, so passes this close together all run.
+        ...env, PLATFORM_DRAIN_KICK: undefined, EMAIL, STAFF_ALERT_EMAIL: 'ops@example.test', SUBSTRAT_OUTBOX_STREAM: { send: async () => {} }, ...over,
+      } as never);
+    const told = () => mails.filter((text) => text.includes('sweep.lake-seal')).length;
+    await pass({});
+    expect(told()).toBe(0);
+    await pass({ SECRET_BOX_KEY: undefined });
+    expect(told()).toBe(1);
   });
 });

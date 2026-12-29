@@ -225,9 +225,9 @@ import {
   type ScopeCopyEstimate,
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
-import type { OutboxAlarmPruned, OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswer } from '@substrat-run/kernel';
+import type { OutboxAlarmPruned, OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswer, SettledMailAnswer, StoredMailMode } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import { settledMailAnswer, outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /** A deployment's record of a load's schema (`loadSchemaRecord` in the kernel): what a person accepted, and what the scope held that the dump did not. */
@@ -304,6 +304,9 @@ function attachmentRecordOf(res: Response): AttachmentRecord {
   }
   return attachmentRecord.parse(JSON.parse(raw));
 }
+
+/** The most of a refusal's own sentence an error carries: what a failure row keeps. The body rides beside it whole. */
+const REFUSAL_TEXT_MAX = 2000;
 
 /** How a refusal of an attachment read ends: what the caller holds of the file when it is thrown (#2514). */
 const NOTHING_READ = 'Nothing was read.';
@@ -1085,6 +1088,12 @@ export interface ReconciledInstance {
   contractBindings?: { bound: number; unbound: number };
   /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
   seatedContracts?: string[];
+}
+
+/** What a prune visit answered about the scope's settled mail; nothing from a deployment older than it. */
+function settledMailOf(answer: { settledMail?: unknown }): { settledMail?: SettledMailAnswer } {
+  const parsed = settledMailAnswer.safeParse(answer.settledMail);
+  return parsed.success ? { settledMail: parsed.data } : {};
 }
 
 export class VerticalClient {
@@ -3446,15 +3455,16 @@ export class VerticalClient {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned } | null> {
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned; settledMail?: SettledMailAnswer } | null> {
     try {
-      const answer = await this.postInternal<{ pruned: number; alarmPruned?: unknown }>(
+      const answer = await this.postInternal<{ pruned: number; alarmPruned?: unknown; settledMail?: unknown }>(
         '/internal/prune-drained',
-        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }) },
+        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), ...(storedMail === undefined ? {} : { storedMail }) },
         'prune-drained',
       );
       const reported = answer.alarmPruned === undefined ? undefined : outboxAlarmPruned.safeParse(answer.alarmPruned);
-      return { pruned: answer.pruned, ...(reported?.success ? { alarmPruned: reported.data } : {}) };
+      return { pruned: answer.pruned, ...(reported?.success ? { alarmPruned: reported.data } : {}), ...settledMailOf(answer) };
     } catch (err) {
       if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
       throw err;
@@ -3486,16 +3496,17 @@ export class VerticalClient {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<{ pruned: number; alarm?: OutboxPruneAlarmAnswer | 'unreadable' } | null> {
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarm?: OutboxPruneAlarmAnswer | 'unreadable'; settledMail?: SettledMailAnswer } | null> {
     try {
-      const answer = await this.postInternal<{ pruned: number; alarm?: unknown }>(
+      const answer = await this.postInternal<{ pruned: number; alarm?: unknown; settledMail?: unknown }>(
         '/internal/prune-drained',
-        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), alarmCompare: true },
+        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), ...(storedMail === undefined ? {} : { storedMail }), alarmCompare: true },
         'prune-drained',
       );
-      if (answer.alarm === undefined) return { pruned: answer.pruned };
+      if (answer.alarm === undefined) return { pruned: answer.pruned, ...settledMailOf(answer) };
       const alarm = outboxPruneAlarmAnswer.safeParse(answer.alarm);
-      return { pruned: answer.pruned, alarm: alarm.success ? alarm.data : 'unreadable' };
+      return { pruned: answer.pruned, alarm: alarm.success ? alarm.data : 'unreadable', ...settledMailOf(answer) };
     } catch (err) {
       if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
       throw err;
@@ -3514,18 +3525,19 @@ export class VerticalClient {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<OutboxPruneHandOffAnswer | null> {
+    storedMail?: StoredMailMode,
+  ): Promise<(OutboxPruneHandOffAnswer & { settledMail?: SettledMailAnswer }) | null> {
     try {
-      const answer = await this.postInternal<{ pruned: number; handedOver?: unknown }>(
+      const answer = await this.postInternal<{ pruned: number; handedOver?: unknown; settledMail?: unknown }>(
         '/internal/prune-drained',
-        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), handOff },
+        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), ...(storedMail === undefined ? {} : { storedMail }), handOff },
         'prune-drained',
       );
       // A deployment older than the hand-over strips it and prunes plainly: no `handedOver`, so refused.
-      if (answer.handedOver === undefined) return { pruned: answer.pruned, handedOver: false, reason: 'this deployment cannot take it' };
+      if (answer.handedOver === undefined) return { pruned: answer.pruned, handedOver: false, reason: 'this deployment cannot take it', ...settledMailOf(answer) };
       const parsed = outboxPruneHandOffAnswer.safeParse(answer);
       // Pruned or not, an answer that does not parse is never read as taken.
-      return parsed.success ? parsed.data : { pruned: answer.pruned, handedOver: false, reason: 'its answer does not parse' };
+      return { ...(parsed.success ? parsed.data : { pruned: answer.pruned, handedOver: false as const, reason: 'its answer does not parse' }), ...settledMailOf(answer) };
     } catch (err) {
       if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
       throw err;
@@ -3885,7 +3897,7 @@ export class VerticalClient {
    * `{error}`, but a foreign one (or a runtime error page) answers plain text, which the
    * old `res.json().catch(() => null)` silently dropped, leaving only "503 Service
    * Unavailable" (#424 case 1). Read the body once as text: a JSON `{error}` passes
-   * through bare (the vertical authored a complete message — the existing contract);
+   * through bare, up to `REFUSAL_TEXT_MAX` (the vertical authored a complete message — the existing contract);
    * any other non-empty body rides prefixed with the verb; only an EMPTY body falls
    * back to the status line.
    */
@@ -3900,7 +3912,7 @@ export class VerticalClient {
       // The problem's `detail`; an app answering its own `{ error }` envelope is read too.
       const parsed = JSON.parse(text ?? '') as { detail?: unknown; error?: unknown };
       const said = [parsed?.detail, parsed?.error].find((v): v is string => typeof v === 'string' && v !== '');
-      if (said !== undefined) return new ControlPlaneError(res.status, said, undefined, raw);
+      if (said !== undefined) return new ControlPlaneError(res.status, said.slice(0, REFUSAL_TEXT_MAX), undefined, raw);
     } catch {
       // not JSON — fall through to the raw text
     }

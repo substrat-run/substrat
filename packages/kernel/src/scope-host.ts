@@ -8,7 +8,7 @@ import type { SourceReadMintInput } from './source-read.js';
 import type { SourceUploadMintInput } from './source-upload.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
-import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
+import type { ContractBindingTo, ContractBindingsOfTarget, JudgedBinding } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { ScriptHolds } from './script-holds.js';
@@ -278,6 +278,7 @@ import type {
   ExecutorRetryPolicy,
   ScopedConnectorConnection,
 } from './connector-transport.js';
+import type { StoredMailMode } from './email-intent.js';
 import type { TelemetryPruneReport } from './retention.js';
 import type { LiveReadSurface, LiveUpgradeRequest } from './live-read.js';
 import type { ReadTable } from './read-signals.js';
@@ -1267,6 +1268,12 @@ export interface InvokeOptions {
 
 /** How many of an invocation's own events `onEmitted` names (#1746). `total` is uncapped. */
 export const EMITTED_REPORT_CAP = 20;
+
+/**
+ * The most ids one `HostAdmin.deleteShippedAccessLog` call takes (K-24). A sweep whose access-log
+ * batch is larger deletes its shipment in slices of this size.
+ */
+export const SHIPPED_ACCESS_IDS_MAX = 500;
 
 /** One event an operation emitted, as `onEmitted` reports it (#1746). */
 export interface EmittedEvent {
@@ -2348,6 +2355,16 @@ export interface StoredChannelMove {
   readonly fromVersionId: string | null;
   readonly actor: string;
   readonly at: string;
+}
+
+export interface ArchiveScopeOptions {
+  /**
+   * The contract bindings into the scope and its children that the retire guard read before it judged
+   * them (`judgedBindingsOf`). Given, the archive's own transaction refuses (`conflict`) when a live one
+   * from an install outside them is not in the list: a binding made after the guard read (#4401).
+   * Absent: the archive judges no binding, as for a reap or a copy.
+   */
+  readonly judgedBindings?: readonly JudgedBinding[];
 }
 
 export interface HostAdmin {
@@ -5125,7 +5142,7 @@ export interface HostAdmin {
    * `archivedFromStatus` (#1524), so a scope abandoned while still provisioning, which never
    * held data, is not metered for storage.
    */
-  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: ArchiveScopeOptions): Promise<void>;
   /**
    * archived → active. A RESTORE, never a flag flip (control-plane.md §4.2):
    * §9's meter can only charge on "active scope" if un-archiving is a deliberate,
@@ -5996,7 +6013,7 @@ export interface HostAdmin {
    * telemetry, not evidence. Optional so a host that predates it degrades the sweep's phase
    * to `null`.
    */
-  pruneTelemetry?(actor: PlatformActorId, limit: number): Promise<TelemetryPruneReport>;
+  pruneTelemetry?(actor: PlatformActorId, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport>;
   /**
    * The stored storage gauge (#1524): record the scheduled pass's attempts to read scope
    * database sizes. Each attempt replaces the scope's attempt row (what the pass picks due
@@ -6460,6 +6477,31 @@ export interface HostAdmin {
    * now one the operator opts out of rather than one the platform imposes.
    */
   pruneAccessLog(actor: PlatformActorId, limit: number): Promise<number>;
+
+  /**
+   * Delete the access rows of one shipment, by their ids, which the sink has just confirmed
+   * it holds: the stamp and the prune of one shipment as one write, so a row is written once
+   * when it leaves instead of twice (stamped, then deleted). Returns how many rows left.
+   *
+   * By id: a row is removed only once its own shipment is confirmed, so a row not among
+   * `ids`, whatever its id, is left for its own shipment. A row already drained is not
+   * deleted either. At most `SHIPPED_ACCESS_IDS_MAX` ids; more, none, or one that is not a string is refused
+   * (`validation_failed`) before anything is deleted.
+   *
+   * **Called only AFTER the sink confirms the write**, as `markAccessLogDrained` is. A pass
+   * that dies between the confirmation and this call leaves the rows undrained, and the next
+   * pass ships them again — the same outcome as dying before the stamp.
+   *
+   * The admin log records it as before: a `drainAccessLog` entry (`drained`, `upToId` — the
+   * batch's last id — and `drainedAt`) and a `pruneAccessLog` entry (`pruned`), in the same
+   * transaction as the delete, and neither when nothing left. Rows stamped by an earlier
+   * release are left to `pruneAccessLog`.
+   */
+  deleteShippedAccessLog(
+    actor: PlatformActorId,
+    ids: readonly string[],
+    drainedAt: string,
+  ): Promise<number>;
 
   /**
    * K-70 (tenants × time data leaves the objects): reconcile which directory data sets capture
@@ -7119,6 +7161,13 @@ export interface OpsFailureInput {
    * writer keeps one only at the start of this text (`withUpstreamReference`; `referenceInText`).
    */
   detail?: string | null;
+  /**
+   * Write nothing, and count nothing on the issue, when the ledger already holds a row with this one's
+   * operation, stage, code, scope, app and version (`OPS_FAILURE_HELD_SQL`). Judged inside the write, so
+   * callers that meet leave one row between them, which a read and then a write does not. The row's retention
+   * ends it. Only for a row with no tenant: ignored on any other.
+   */
+  once?: boolean;
 }
 
 /** How long a recorded copy move owns its pending entries before a sweep may settle them (#1722). */

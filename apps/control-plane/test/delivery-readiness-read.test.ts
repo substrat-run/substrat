@@ -559,23 +559,18 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
   });
 });
 
-describe('the census says whether this control plane seals lake payloads, to staff alone', () => {
+describe('the census says whether this control plane holds a key to seal the lake with, to staff alone', () => {
   const url = 'https://cp.test/api/delivery-broker/retirement-census';
   const staff = { [DEV_ACTOR_HEADER]: ulid() };
 
-  it('answers the effective state as booleans, never the setting or the key', async () => {
-    // The suite's environment holds a wrapping key and leaves the setting unset: sealed.
+  it('answers a boolean, never the key', async () => {
     const res = await SELF.fetch(url, { headers: staff });
     expect(res.status).toBe(200);
-    expect(((await res.json()) as { lakeSeal: unknown }).lakeSeal).toEqual({ sealing: true, wrappingKey: true, valueKnown: true });
-    // A value it does not know reads as sealed, and is said to be unknown without being repeated.
-    const typo = await worker.fetch(new Request(url, { headers: staff }), { ...env, LAKE_PAYLOAD_SEAL: 'seal-typo-value' } as never);
-    const body = await typo.text();
-    expect((JSON.parse(body) as { lakeSeal: unknown }).lakeSeal).toEqual({ sealing: true, wrappingKey: true, valueKnown: false });
-    expect(body).not.toContain('seal-typo-value');
+    const body = await res.text();
+    expect((JSON.parse(body) as { lakeSeal: unknown }).lakeSeal).toEqual({ wrappingKey: true });
     expect(body).not.toContain(env.SECRET_BOX_KEY as string);
-    const off = await worker.fetch(new Request(url, { headers: staff }), { ...env, LAKE_PAYLOAD_SEAL: 'off', SECRET_BOX_KEY: undefined } as never);
-    expect(((await off.json()) as { lakeSeal: unknown }).lakeSeal).toEqual({ sealing: false, wrappingKey: false, valueKnown: true });
+    const without = await worker.fetch(new Request(url, { headers: staff }), { ...env, SECRET_BOX_KEY: undefined } as never);
+    expect(((await without.json()) as { lakeSeal: unknown }).lakeSeal).toEqual({ wrappingKey: false });
   });
 
   it("is refused to a tenant's token, a builder's session, the service token and no credential", async () => {

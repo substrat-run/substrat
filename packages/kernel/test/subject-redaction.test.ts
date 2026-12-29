@@ -16,7 +16,7 @@ import {
   REDACTED_INTENT_MARKER,
   ulid,
 } from '../src/index.js';
-import { intentIdOfFailureMessage, redactedIntentPayload } from '../src/subject-redaction.js';
+import { connectorDeliveryWithoutSubject, intentIdOfFailureMessage, redactedIntentPayload } from '../src/subject-redaction.js';
 
 /**
  * The decision behind the intent journal's half of a subject erasure (#1600).
@@ -141,6 +141,39 @@ describe('subject redaction — which intents an erasure selects', () => {
     // what is bound, so a subject id that did need escaping would still be found.
     expect(q.params).toEqual([subject]);
     expect(dispatchFor(subject, 'Anna Ek')).toContain(q.params[0]!);
+  });
+
+  it('empties a routed connector delivery to its envelope, and only a connector kind', () => {
+    const subject = ulid();
+    const routed = dispatchFor(subject, 'Anna Ek');
+    const emptied = connectorDeliveryWithoutSubject('connector:signer', routed, subject);
+    expect(emptied).not.toContain('Anna Ek');
+    const { payload: _gone, ...envelope } = JSON.parse(routed).event;
+    expect(JSON.parse(emptied as string)).toEqual({ executorId: 'signer', event: { ...envelope, payload: null } });
+    // The drain parses what it is handed: the emptied delivery still is one.
+    expect(connectorDispatchPayload.parse(JSON.parse(emptied as string)).event.payload).toBeNull();
+    // A re-run finds it emptied; another kind, another subject or a `none` event is not this rule's.
+    expect(connectorDeliveryWithoutSubject('connector:signer', emptied as string, subject)).toBe('kept');
+    expect(connectorDeliveryWithoutSubject('send-email', routed, subject)).toBeNull();
+    expect(connectorDeliveryWithoutSubject('connector:signer', routed, ulid())).toBeNull();
+    expect(connectorDeliveryWithoutSubject('connector:signer', dispatchFor(subject, 'Anna Ek', 'none'), subject)).toBeNull();
+  });
+
+  it('leaves any shape but the platform\'s own to the general rule', () => {
+    // Module code can enqueue under a `connector:` kind, and a key this rule does not know may hold text.
+    const subject = ulid();
+    const event = JSON.parse(dispatchFor(subject, 'Anna Ek')).event;
+    const besideEvent = JSON.stringify({ executorId: 'signer', event, note: 'Anna Ek' });
+    const inEnvelope = JSON.stringify({ executorId: 'signer', event: { ...event, note: 'Anna Ek' } });
+    const nested = JSON.stringify({ executorId: 'signer', event: { ...event, entity: { ...event.entity, about: { ...event } } } });
+    // A key inside an envelope field, which the parse strips: the stored row is not what it reads, full or kept.
+    const labelled = { ...event, entity: { ...event.entity, label: 'Anna Ek' } };
+    const named = { ...event, actor: { system: 'x', name: 'Anna Ek' } };
+    const inside = [labelled, named].flatMap((e) => [e, { ...e, payload: null }].map((ev) => JSON.stringify({ executorId: 'signer', event: ev })));
+    for (const payload of [besideEvent, inEnvelope, nested, ...inside]) {
+      expect(connectorDeliveryWithoutSubject('connector:signer', payload, subject)).toBeNull();
+      expect(intentPayloadCarriesSubject(payload, subject)).toBe(true);
+    }
   });
 });
 

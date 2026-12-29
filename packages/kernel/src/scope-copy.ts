@@ -177,8 +177,8 @@ export function settleCopiedWork(
 ): void {
   if (!isCopyLoad(destScopeId, sourceScopeId)) return;
   const reason = notCarried(sourceScopeId);
-  // #3568: a copy never sends (#2005), so a mail that asked to be cleared once settled is cleared by
-  // this settle — the copy's journal keeps that it was asked for, never what it said. A mail-in
+  // #3568: a copy never sends (#2005), so a pending mail's message is cleared by this settle: the
+  // copy's journal keeps that it was asked for, never what it said. A mail-in
   // address request loses its allowlist the same way.
   const clearable = pendingClearableIds(sql);
   sql.run(

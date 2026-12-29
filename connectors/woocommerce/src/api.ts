@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ConnectorConnection } from '@substrat-run/kernel';
-import { storeBaseUrl } from './store-url.js';
+import { maskKeyShapes, storeBaseUrl } from './store-url.js';
 
 // Web-standard everywhere this runs (Node, Workers); declared locally so the
 // connector pulls in no platform typings, exactly as `connector-planima` does.
@@ -56,8 +56,9 @@ export type WooCommerceSecret = z.infer<typeof woocommerceSecret>;
  *   or JSON that is not WooCommerce's index. Says nothing about the key.
  *
  * Everything else (a timeout, a 5xx) says nothing about either. The message carries WooCommerce's
- * own `message` and `code`, never the request's headers, and the request's URL never carries the
- * key, so no message here can carry credential material.
+ * own `message` and `code`, with the key and secret masked where the store quotes them, never the
+ * request's headers, and the request's URL never carries the key, so no message here can carry
+ * credential material.
  */
 export class WooCommerceApiError extends Error {
   readonly status: number;
@@ -72,6 +73,16 @@ export class WooCommerceApiError extends Error {
     this.refused = status === 401 || status === 403;
     this.notStore = notStore;
   }
+}
+
+/**
+ * What the store wrote, fit to repeat: an answer may quote what it was sent, so each of `values` is
+ * masked, and then any part of a key still recognisable by its shape. Before the text is cut, since a
+ * cut could leave the start of one. A value shorter than eight characters would blot out ordinary words.
+ */
+function masked(text: string, values: readonly string[]): string {
+  const known = values.filter((v) => v.length >= 8).sort((a, b) => b.length - a.length);
+  return maskKeyShapes(known.reduce((t, v) => t.replaceAll(v, '••••'), text));
 }
 
 /** WooCommerce's error body is `{ code, message, data: { status } }`. */
@@ -289,7 +300,10 @@ export class WooCommerceApi {
         await this.sleep(retryAfterMs(res.headers?.get('Retry-After') ?? null));
         continue;
       }
-      const e = errorOf(body, res.status);
+      const { consumerKey, consumerSecret } = this.secret();
+      const quoted = [consumerKey, consumerSecret, btoa(`${consumerKey}:${consumerSecret}`)];
+      const said = errorOf(body, res.status);
+      const e = { message: masked(said.message, quoted), code: said.code === null ? null : masked(said.code, quoted) };
       throw new WooCommerceApiError(
         `WooCommerce ${method} ${path || '/'} failed (${res.status}${e.code ? ` ${e.code}` : ''}): ${e.message}`,
         res.status,

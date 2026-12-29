@@ -395,6 +395,13 @@ describe('VerticalClient — refusal bodies surface verbatim (#424)', () => {
     expect(err!.message).toBe('not a platform call');
   });
 
+  it('a sentence past 2000 characters is cut in the message, and whole in the body', async () => {
+    const body = JSON.stringify({ detail: 'x'.repeat(5000) });
+    const err = await provisionErr(answering(503, body));
+    expect(err!.message).toBe('x'.repeat(2000));
+    expect(err!.body).toBe(body);
+  });
+
   it('JSON of any OTHER shape surfaces as its raw text rather than being dropped', async () => {
     const err = await provisionErr(answering(500, JSON.stringify({ message: 'boom', code: 7 })));
     expect(err!.message).toBe('app refused provisioning (500): {"message":"boom","code":7}');
@@ -725,6 +732,9 @@ describe('VerticalClient.pruneDrainedEventsReporting (#3540 c)', () => {
     [200, JSON.stringify({ pruned: 2 }), { pruned: 2 }],
     [200, JSON.stringify({ pruned: 2, alarmPruned: reported }), { pruned: 2, alarmPruned: reported }],
     [200, JSON.stringify({ pruned: 2, alarmPruned: { count: 'many' } }), { pruned: 2 }],
+    // Settled mail, the same way: figures that parse, and nothing from an answer that does not.
+    [200, JSON.stringify({ pruned: 2, settledMail: { due: 1, dueMore: false } }), { pruned: 2, settledMail: { due: 1, dueMore: false } }],
+    [200, JSON.stringify({ pruned: 2, settledMail: { due: 'ada@example.com' } }), { pruned: 2 }],
     [404, '{}', null],
     [501, '{}', null],
   ])('answers %i as %s', async (status, body, expected) => {

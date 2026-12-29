@@ -557,6 +557,25 @@ export function brokerHandOffRefusal(
   return undefined;
 }
 
+/**
+ * K-74, H (#3473): whether a version already pushed still needs the drain, read from what its push recorded: the
+ * question {@link brokerHandOffRefusal} asks of a new one, and `brokerRetirementVerdict` of a running one. A version
+ * recorded as carrying no kernel scope has nothing to deliver. One whose manifest is missing or does not parse needs it, in doubt.
+ * The caller leaves an issuer's app out.
+ */
+export async function versionNeedsDrain(admin: Pick<InstallsReader, 'versionManifest'>, actor: PlatformActorId, slug: string, versionId: string): Promise<boolean> {
+  const json = await admin.versionManifest(actor, slug, versionId);
+  let manifest: unknown = null;
+  try {
+    manifest = JSON.parse(json ?? 'null');
+  } catch {
+    // In doubt, as a missing one.
+  }
+  if (manifest === null || typeof manifest !== 'object') return true;
+  const recorded = (key: string): unknown => Reflect.get(manifest, key);
+  return recorded('platformKernelScope') !== false && !(recorded('platformBroker') === true && recorded('platformBrokerSweepHandOff') === true);
+}
+
 /** The kernel's launcher key (`CONTAINER_PASSES_KEY`): a bundle whose scope host reads it carries it. */
 const CONTAINER_PASSES_KEY = 'substrat.container-passes';
 /** The host method the supplied door calls; a class method's name survives minification. */

@@ -393,6 +393,14 @@ what a delivery misses only when the connector declares one (`sweep` or `sweepCo
 with a webhook and no sweep has nothing that recovers a missed delivery, so one that must not miss any
 declares a sweep too. A scope that is not active is not carried in a delivery and is named in the run's `held` list, so for a connector with a webhook and no sweep that delivery is not recovered once the scope is active.
 
+A delivery that fails after the answer is filed for staff as a failed sweep is (`webhook.connector:<provider>`:
+a pair for a failure in a scope, staff's row alone for one of the whole call), with its status, type and
+code and none of the app's words. What was filed is kept in the same `vc:webhook:seen` value, at most 120
+kinds (more than the scopes one call carries), so a repeat writes nothing: the same failure unbroken is filed once in seven days, one that comes back
+after a delivery that worked at most once an hour, and a kind the full list does not hold at most once an
+hour for the connection (`judgeDelivery`). The call has no deadline of its own: one that hangs until the
+runtime ends the request's background work leaves neither a row nor the log line.
+
 The signing secret is withheld only from a version that declares the webhook. A version of the same
 connector that does not (an install on an earlier major) is handed the field like any other secret field.
 

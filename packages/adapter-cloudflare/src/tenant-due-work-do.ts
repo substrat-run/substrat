@@ -1,4 +1,4 @@
-import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, noAlarmStanding, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { DurableObject } from 'cloudflare:workers';
 import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { TenantDueIndexDo, TenantDueNote } from './tenant-due-index-do.js';
@@ -79,6 +79,17 @@ export interface TenantDueRow extends Omit<TenantDueItem, 'fresh'> {
   /** Held answers in a row for `heldReason`, which a run reads to tell how long it has been refused. Failed retries do not count. */
   heldRuns?: number;
   heldReason?: string;
+  /**
+   * Runs that threw in a row, which a run reads to tell how long it has been failing. Unlike `attempts`, a
+   * `retry` a run answered ends it: that run did its work and is still owed something. So does fresh work.
+   */
+  thrownRuns?: number;
+}
+
+/** A row whose standing answer is over: the counts of held answers and of thrown runs start anew. */
+function countsCleared(row: TenantDueRow): TenantDueRow {
+  const { heldRuns: _held, heldReason: _reason, thrownRuns: _thrown, ...rest } = row;
+  return rest;
 }
 
 /**
@@ -97,7 +108,7 @@ export type TenantDueRun = 'done' | 'retry' | { at: number; held?: string };
 /** A row after a held answer: standing back-off (one attempt, so a non-fresh hand-over keeps its time) and the count of held answers for this reason. */
 function heldRow(current: TenantDueRow, row: TenantDueRow, at: number, reason: string): TenantDueRow {
   const runs = row.heldReason === reason ? (row.heldRuns ?? 0) : 0;
-  return { ...current, attempts: 1, nextAt: Math.max(at, Date.now() + MIN_GAP_MS), heldReason: reason, heldRuns: runs + 1 };
+  return { ...countsCleared(current), attempts: 1, nextAt: Math.max(at, Date.now() + MIN_GAP_MS), heldReason: reason, heldRuns: runs + 1 };
 }
 
 /** What the pass's check found for the items it handed one object. */
@@ -140,10 +151,31 @@ export interface TenantDueRecheck {
   earliestAt: number | null;
 }
 
+/**
+ * What `state()` reads of one object, for a staff read: the rows it holds by kind, which of them are past their
+ * time, the oldest time, and the one alarm stored. Times and counts only: no unit, no tenant, no payload.
+ */
+export interface TenantDueState {
+  /** Rows held. */
+  rows: number;
+  /** Rows whose time is before the read. */
+  pastDue: number;
+  /** The earliest row's time (ms since the epoch), null when nothing is held. */
+  oldestDueAt: number | null;
+  /** Per kind held: its rows, those past their time, and its earliest time. */
+  byKind: Partial<Record<TenantDueKind, { rows: number; pastDue: number; oldestDueAt: number }>>;
+  /** The alarm the object has stored (ms since the epoch), null when none is set. It may lie in the past. */
+  alarmAt: number | null;
+  /** The clock the object read these against. */
+  readAt: number;
+}
+
 /** The RPC surface a `defineTenantDueWorkDO` class exposes over its stub. */
 export interface TenantDueWorkDo {
   ensure(tenantId: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck>;
   recheck(tenantId: string): Promise<TenantDueRecheck>;
+  /** A plain read: sets, moves and deletes no alarm and no row, and runs nothing. */
+  state(): Promise<TenantDueState>;
 }
 
 /** The one object per tenant: `ns.get(ns.idFromName(tenantDueWorkName(tenantId)))`. */
@@ -368,7 +400,7 @@ export function defineTenantDueWorkDO<Env>(
           overdue: 0,
           heldEarliestAt: before.length === 0 ? null : Math.min(...before.map((r) => r.nextAt)),
           heldDueAt: before.length === 0 ? null : Math.min(...before.map((r) => r.nextAt)),
-          unarmed: before.length > 0 && (await this.ctx.storage.getAlarm()) === null,
+          unarmed: before.length > 0 && noAlarmStanding(await this.ctx.storage.getAlarm(), now),
         };
         if (items.length === 0) return check;
         for (const item of items) {
@@ -394,8 +426,7 @@ export function defineTenantDueWorkDO<Env>(
           if (nextAt !== row.nextAt || attempts !== row.attempts || this.#inFlight.has(key)) {
             const generation = row.generation + 1;
             // A fresh handoff ends the hold, and the count of held answers with it: the wait it starts is counted anew.
-            const { heldRuns: _runs, heldReason: _reason, ...unheld } = row;
-            await this.ctx.storage.put(key, { ...(fresh ? unheld : row), nextAt, attempts, generation, ...(fresh ? { freshAs: { generation, dueAt: item.dueAt } } : {}) } satisfies TenantDueRow);
+            await this.ctx.storage.put(key, { ...(fresh ? countsCleared(row) : row), nextAt, attempts, generation, ...(fresh ? { freshAs: { generation, dueAt: item.dueAt } } : {}) } satisfies TenantDueRow);
           }
           check.heldDueAt = Math.min(check.heldDueAt ?? nextAt, nextAt);
           if (nextAt < now - overdueAfterMs) check.overdue += 1;
@@ -449,7 +480,7 @@ export function defineTenantDueWorkDO<Env>(
               overdue = true;
             }
           }
-          return { dropped, reset: overdue || (await this.ctx.storage.getAlarm()) === null };
+          return { dropped, reset: overdue || noAlarmStanding(await this.ctx.storage.getAlarm(), now) };
         });
         const synced = await this.#sync(tenantId, noteFirst, found.reset);
         if (!synced.acknowledged) {
@@ -471,7 +502,7 @@ export function defineTenantDueWorkDO<Env>(
             overdue = true;
           }
         }
-        const lost = (await this.ctx.storage.getAlarm()) === null;
+        const lost = noAlarmStanding(await this.ctx.storage.getAlarm(), now);
         const armed = await this.#arm(now, overdue || lost);
         const rows = (await this.#rows()).length;
         const outcome: TenantDueRecheck['outcome'] = armed.earliestAt === null ? 'cleared' : overdue || lost ? 'armed' : 'on-time';
@@ -506,6 +537,7 @@ export function defineTenantDueWorkDO<Env>(
           continue;
         }
         let run: TenantDueRun;
+        let threw = false;
         this.#inFlight.add(key);
         try {
           run = await config.run(this.env, tenantId, row);
@@ -513,6 +545,7 @@ export function defineTenantDueWorkDO<Env>(
           if (config.onError) config.onError(err, this.env, row);
           else console.error('tenant due work: a run failed; it is retried on its back-off', { tenantId, kind: row.kind, unit: row.unit, err });
           run = 'retry';
+          threw = true;
         }
         try {
           await this.ctx.blockConcurrencyWhile(async () => {
@@ -520,18 +553,18 @@ export function defineTenantDueWorkDO<Env>(
             if (!current) return;
             if (run === 'retry' && current.freshAs && current.freshAs.generation > row.generation) {
               // The work changed under the run, so its failure is not the new work's: no back-off.
-              const { heldRuns: _runs, heldReason: _reason, ...unheld } = current;
-              await this.ctx.storage.put(key, { ...unheld, attempts: 0, nextAt: Math.max(current.freshAs.dueAt, Date.now() + MIN_GAP_MS) });
+              await this.ctx.storage.put(key, { ...countsCleared(current), attempts: 0, nextAt: Math.max(current.freshAs.dueAt, Date.now() + MIN_GAP_MS) });
             } else if (run === 'retry') {
               const attempts = row.attempts + 1;
-              await this.ctx.storage.put(key, { ...current, attempts, nextAt: Date.now() + backoffMs(attempts, row.kind) });
+              const { thrownRuns: _thrown, ...rest } = current;
+              const thrown = threw ? { thrownRuns: (row.thrownRuns ?? 0) + 1 } : {};
+              await this.ctx.storage.put(key, { ...rest, ...thrown, attempts, nextAt: Date.now() + backoffMs(attempts, row.kind) });
             } else if (typeof run === 'object' && run.held !== undefined && !(current.freshAs && current.freshAs.generation > row.generation)) {
               // Held, and the hand-over that met the run in flight was not fresh: the refusal stands, as it would have between runs.
               await this.ctx.storage.put(key, heldRow(current, row, run.at, run.held));
             } else if (current.generation !== row.generation) {
               // The new handoff may have arrived after the directory read that produced this result.
-              const { heldRuns: _runs, heldReason: _reason, ...unheld } = current;
-              await this.ctx.storage.put(key, { ...unheld, attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });
+              await this.ctx.storage.put(key, { ...countsCleared(current), attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });
             } else if (run === 'done') {
               await this.ctx.storage.delete(key);
               // The day this alarm began, never later than the day the run read: a run that crosses
@@ -539,8 +572,7 @@ export function defineTenantDueWorkDO<Env>(
               if (row.kind === 'meter') await this.ctx.storage.put(METERED_KEY, utcDay(now));
             } else {
               // A held answer never reaches here: without a fresh hand-over it is taken above, and a fresh one bumped the generation.
-              const { heldRuns: _runs, heldReason: _reason, ...rest } = current;
-              await this.ctx.storage.put(key, { ...rest, attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
+              await this.ctx.storage.put(key, { ...countsCleared(current), attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
             }
           });
         } finally {
@@ -710,10 +742,29 @@ export function defineTenantDueWorkDO<Env>(
 
     async #armRecovery(now: number): Promise<void> {
       await this.ctx.blockConcurrencyWhile(async () => {
-        const current = await this.ctx.storage.getAlarm();
-        const recoveryAt = now + backoffMs(1);
-        if (current === null || current > recoveryAt) await setAlarmAfterRunning(this.ctx.storage, recoveryAt);
+        await armAlarmNoLaterThan(this.ctx.storage, now + backoffMs(1));
       });
+    }
+
+    async state(): Promise<TenantDueState> {
+      const readAt = Date.now();
+      const rows = await this.#rows();
+      const byKind: TenantDueState['byKind'] = {};
+      for (const row of rows) {
+        const held = byKind[row.kind];
+        const past = row.nextAt < readAt ? 1 : 0;
+        byKind[row.kind] = held
+          ? { rows: held.rows + 1, pastDue: held.pastDue + past, oldestDueAt: Math.min(held.oldestDueAt, row.nextAt) }
+          : { rows: 1, pastDue: past, oldestDueAt: row.nextAt };
+      }
+      return {
+        rows: rows.length,
+        pastDue: rows.filter((r) => r.nextAt < readAt).length,
+        oldestDueAt: rows.length === 0 ? null : Math.min(...rows.map((r) => r.nextAt)),
+        byKind,
+        alarmAt: await this.ctx.storage.getAlarm(),
+        readAt,
+      };
     }
 
     async #rows(): Promise<TenantDueRow[]> {
@@ -736,8 +787,8 @@ export function defineTenantDueWorkDO<Env>(
 
     async #armFor(now: number, due: number, reset: boolean): Promise<void> {
       const earliest = Math.max(due, now + MIN_GAP_MS);
-      const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > earliest || reset) await setAlarmAfterRunning(this.ctx.storage, earliest);
+      if (reset) await setAlarmAfterRunning(this.ctx.storage, earliest);
+      else await armAlarmNoLaterThan(this.ctx.storage, earliest);
     }
 
     /** The caller leaves its tombstone in `NOTED_KEY`, or removes it (`#note` without a note-first pilot). */

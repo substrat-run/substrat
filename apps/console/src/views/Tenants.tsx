@@ -7,6 +7,8 @@ import { tenantTone } from '../lib/fleet';
 import type { Api } from '../lib/api';
 import { CreateInstance } from './CreateInstance';
 import { isSkuKey, type NotBilled } from '../lib/not-billed';
+import { deletionNote } from '../lib/tenant-deletion';
+import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
 
 type Provenance = 'all' | 'direct' | 'provisioned';
 
@@ -17,12 +19,14 @@ export interface TenantsProps {
   entitlements: Map<TenantId, EntitlementGrant[]>;
   /** The tenants whose payer staff marked not billable (D-88 amendment): a label and a filter. */
   notBilled?: ReadonlyMap<TenantId, NotBilled>;
+  /** The platform's windows, for what a deleting team waits for. Null until read. */
+  retention?: PlatformRetention | null;
   onOpen: (id: TenantId) => void;
   onChanged: () => void;
   onToast: (title: string, detail?: string, status?: 'success' | 'danger') => void;
 }
 
-export function Tenants({ api, tenants, scopes, entitlements, notBilled = new Map(), onOpen, onChanged, onToast }: TenantsProps) {
+export function Tenants({ api, tenants, scopes, entitlements, notBilled = new Map(), retention = null, onOpen, onChanged, onToast }: TenantsProps) {
   const [creating, setCreating] = useState(false);
   const [instancing, setInstancing] = useState(false);
   const [slug, setSlug] = useState('');
@@ -126,7 +130,11 @@ export function Tenants({ api, tenants, scopes, entitlements, notBilled = new Ma
     {
       header: 'Status',
       align: 'right',
-      render: (t) => <Badge status={tenantTone(t.status)}>{t.status}</Badge>,
+      render: (t) => (
+        <span title={deletionNote(t, retention, Date.now()) ?? undefined}>
+          <Badge status={tenantTone(t.status)}>{t.status}</Badge>
+        </span>
+      ),
     },
   ];
 
