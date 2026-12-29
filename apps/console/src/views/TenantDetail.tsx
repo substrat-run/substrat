@@ -18,6 +18,8 @@ import type { Api } from '../lib/api';
 import { StorageCard } from './StorageCard';
 import { NotBillableCard } from './NotBillableCard';
 import { isSkuKey, type NotBilled } from '../lib/not-billed';
+import { deletionNote } from '../lib/tenant-deletion';
+import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
 import { RoleAssignmentCard } from './RoleAssignmentCard';
 
 /** One row of the store inventory below — the two ledgers flattened into the one
@@ -99,6 +101,8 @@ export interface TenantDetailProps {
   tenant: Tenant;
   scopes: Scope[];
   entitlements: EntitlementGrant[];
+  /** The platform's windows, for what a deleting team waits for. Null until read. */
+  retention?: PlatformRetention | null;
   hostnames: HostnameBinding[];
   /** Where this platform runs — turns store refs into dashboard links. Null = none. */
   runtime: PlatformRuntime | null;
@@ -114,7 +118,7 @@ export interface TenantDetailProps {
   onToast: (title: string, detail?: string, status?: 'success' | 'danger') => void;
 }
 
-export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, runtime, provisionedByName, notBilled, payerName, onOpen, onBack, onChanged, onToast }: TenantDetailProps) {
+export function TenantDetail({ api, tenant, scopes, entitlements, retention = null, hostnames, runtime, provisionedByName, notBilled, payerName, onOpen, onBack, onChanged, onToast }: TenantDetailProps) {
   const [confirmSuspend, setConfirmSuspend] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmReap, setConfirmReap] = useState(false);
@@ -308,6 +312,9 @@ export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, run
               {' '}· deleting since {tenant.deletingAt.slice(0, 10)}
             </span>
           )}
+          <div data-testid="deletion-note" style={{ marginTop: 6 }}>
+            {deletionNote(tenant, retention, Date.now())}
+          </div>
         </div>
       )}
       {tenant.status === 'reaped' && (
