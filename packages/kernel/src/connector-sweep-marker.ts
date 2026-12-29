@@ -214,7 +214,10 @@ export async function closeSweepMarker(host: ScopeHost, c: Conn, mine: SweepMark
   });
   const closeOf = (m: SweepMarker): SweepMarker => {
     const { streak: _s, crashedAt: _c, othersClosedAt: _oc, failing: _f, ...rest } = m;
-    return { ...rest, open: false, endedAt, ...notesOn(m), ...(note.failing ? { failing: note.failing } : {}) };
+    // A run that goes on needs its marker still to carry it: one ended while this sweep ran (a
+    // credential stored, a test that passed) is not written again.
+    const failing = note.failing && (note.failing.count === 1 || m.failing) ? note.failing : undefined;
+    return { ...rest, open: false, endedAt, ...notesOn(m), ...(failing ? { failing } : {}) };
   };
   // Out of a later start's `pending`: that attempt stays open, told that a row as new as its own exists.
   const leave = (m: SweepMarker): SweepMarker =>

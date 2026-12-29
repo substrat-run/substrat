@@ -194,7 +194,7 @@ describe('vertical-defined connectors — the platform side', () => {
 
     const result = await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
 
-    expect(result).toEqual({ found: 2, failed: [{ scopeId: b, error: 'box answered 503' }], landed: 3 });
+    expect(result).toEqual({ found: 2, failed: [{ scopeId: b, error: 'box answered 503', whole: true }], landed: 3 });
     const byScope = new Map(calls.map((c) => [c.target.scopeId, c]));
     expect(byScope.get(a)!.target.deploymentRef).toBe(`ref-${a}`);
     expect(byScope.get(a)!.request).toMatchObject({ role: 'sweep', binding: { scopeId: a }, state: [{ key: 'cursor', value: 'a1' }], connection: { id: row.id, secret: { token: 't0k' } } });
@@ -246,7 +246,7 @@ describe('vertical-defined connectors — the platform side', () => {
       expect(calls[0]!.target.scopeId).toBeNull();
       expect(calls[0]!.request).toMatchObject({ role: 'sweep-connection', state: [{ key: 'token', value: 'old' }], connection: { id: row.id } });
       expect((calls[0]!.request as { bindings: { scopeId: string }[] }).bindings.map((x) => x.scopeId).sort()).toEqual([a, b].sort());
-      expect(result).toEqual({ found: 2, failed: [{ scopeId: b, error: expect.stringMatching(/^landing through docs\/land failed/) }], landed: 2 });
+      expect(result).toEqual({ found: 2, failed: [{ scopeId: b, error: expect.stringMatching(/^landing through docs\/land failed/), whole: true }], landed: 2 });
       expect(landedInputs).toEqual([{ scopeId: a, input: { n: 1 } }, { scopeId: a, input: { n: 2 } }]);
       expect(await stateAt(null, `cursor:${a}`)).toBe('a2');
       expect(await stateAt(null, `cursor:${b}`)).toBeUndefined();
@@ -325,6 +325,33 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(await sync(host, row, a)).toEqual({ outcome: 'unchanged', pending: false, errors: [] });
     answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'box answered 503', uses: [] } });
     expect(await sync(host, row, b)).toEqual({ outcome: 'failed', pending: false, errors: ['box answered 503'] });
+  });
+
+  it('holds only the scheduled pass back after failures: a poll asked for and a webhook still call the connector', async () => {
+    onServing = new Set([a]); // a webhook carries only the scopes that run the serving version
+    declaration = { ...declare(), webhook: { scheme: connectorWebhookScheme.options[0]!, secretField: 'token' } } as VerticalConnectorDeclaration;
+    await bind(a);
+    answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'box answered 503', uses: [] } });
+    const pass = () =>
+      runPlatformSweep(host, {
+        actor: staff,
+        fetch: FETCH,
+        sweepers: {},
+        sweeperFor: (c) => verticalConnectorSweeper(deps(), c),
+        drainRetries: false,
+        recordSweepAttempt: (entry) => host.admin.recordSweepRun(staff, entry),
+        connectionLandings: { read: (slug, id) => host.versionConnectionLandings(slug, id), binders: {}, binderFor: () => verticalConnectorBinder(deps()) },
+      });
+    await pass();
+    await pass();
+    calls = [];
+
+    expect((await pass()).connectionsBackingOff).toBe(1);
+    expect(calls).toEqual([]);
+
+    await verticalConnectorScopeSync(deps())(host, row, a);
+    await runVerticalConnectorWebhook(deps(), row, connectorWebhookDelivery.parse({ id: 'd1', scheme: connectorWebhookScheme.options[0]!, receivedAt: NOW, headers: {}, body: '{}' }));
+    expect(calls.map((c) => c.request.role)).toEqual(['sweep', 'webhook']);
   });
 
   describe('a scope that is not active, behind the real target resolution', () => {
@@ -679,7 +706,7 @@ describe('vertical-defined connectors — the platform side', () => {
 
     const second = await sweep();
 
-    expect(second.failed).toEqual([{ scopeId: a, error: expect.stringMatching(/^connector state would exceed .* with 3000 keys: nothing was written; the connector must delete keys$/) }]);
+    expect(second.failed).toEqual([{ scopeId: a, error: expect.stringMatching(/^connector state would exceed .* with 3000 keys: nothing was written; the connector must delete keys$/), whole: true }]);
     const stored = (await host.admin.listConnectorState(row.id, verticalConnectorStateKey(a, ''))).map((r) => r.key);
     expect(stored).toHaveLength(1500);
     expect(stored.every((k) => k.startsWith(verticalConnectorStateKey(a, 'p1-')))).toBe(true);

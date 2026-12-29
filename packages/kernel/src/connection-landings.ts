@@ -354,19 +354,21 @@ export class LandingPass {
   }
 
   /**
-   * What a sweep of `connection` runs against: the version each install it can land in runs, and the
-   * bindings it holds. Two equal answers mean a failed sweep would be run against the same things.
-   * Sync cursors and health are left out, since a sweep writes those itself.
+   * What a sweep of `connection` runs against: the version each install it can land in runs, the
+   * bindings it holds and the keys it is granted. Two equal answers mean a failed sweep would be run
+   * against the same things. Sync cursors and health are left out, since a sweep writes those itself.
    */
   async stateOf(connection: Connection): Promise<string> {
-    const binder = binderOf(this.input, connection);
-    if (!binder) return '';
     const own = connection.ownerScopeId;
     const targets = (await this.targetsOf(connection.tenantId, connection.vertical)).filter((t) => own === null || t.scope.id === own);
-    const bindings = await binder.list(this.host, connection);
+    const bindings = (await binderOf(this.input, connection)?.list(this.host, connection)) ?? [];
+    const grants = (await this.host.admin.listConnectionGrants(this.actor, connection.tenantId)).filter(
+      (g) => g.connectionId === connection.id && g.revokedAt === null,
+    );
     return JSON.stringify([
       targets.map((t) => `${t.scope.id}@${t.versionId ?? ''}`).sort(),
       bindings.map((b) => [b.scopeId, b.operation, b.permission, (b as { boundAt?: string }).boundAt ?? ''].join('|')).sort(),
+      grants.map((g) => JSON.stringify([g.scopeId, g.permission, g.entity ?? null, g.expiresAt])).sort(),
     ]);
   }
 

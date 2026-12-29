@@ -195,12 +195,16 @@ alarm and clears itself without polling the provider.
   else 15 minutes) after this one ends, or the time the sweep itself said is worth another try: a
   crash back-off's end, or a poll interval's. A connection waited out for either does not wake to be
   waited out again.
-- **A sweep that achieves nothing is waited out, under both owners.** One that throws, or where no
-  binding lands and none can be made, is run again once at the usual cadence; each after it doubles
-  the wait from the provider's interval, up to six hours. A success, a changed release or binding, or
-  a re-stored credential ends it. Nothing is written while it waits, so the failed row stays the
-  newest, and every sweep that does run files its failure. Here the alarm keeps its interval and the
-  run is skipped, so a change is seen at the next wake.
+- **A sweep that provably achieves nothing is waited out, under both owners.** One that throws, one
+  whose every binding the connector says failed whole, or one with nothing to poll and a declared
+  landing that cannot be made is run again once at the usual cadence; each after it doubles the wait
+  from the provider's interval, up to six hours, or one hour for a provider that takes payments. A
+  connector that does not say is never waited out, and neither is a connection where anything lands.
+  A success, an OK connection test, or a change to what it ran against (the release, a binding, a
+  grant, a stored credential) ends it. Only the scheduled sweep is held: a webhook, and a poll asked
+  for, run as before. Nothing is written while it waits, so the failed row stays the newest, and
+  every sweep that does run files its failure. Here the alarm keeps its interval and the run is
+  skipped, so a change is seen at the next wake.
 - **Nothing at rest (D-79).** A revoked or missing connection clears its object and arms nothing.
   So does every object when the switch is turned off: each clears on its next wake without
   sweeping, and the pass sweeps again. That is the revert.

@@ -1240,6 +1240,8 @@ interface InvoicePass {
   failure: Error | null;
   /** The set-aside invoices as the scope's row says them, or null when there are none. */
   setAside: FortnoxSaidFailure | null;
+  /** The list read or the landing threw, rather than one invoice or one write-back failing. */
+  stopped?: true;
 }
 
 async function supplierInvoicePass(
@@ -1295,8 +1297,12 @@ async function supplierInvoicePass(
 
   // A pass's parts are independent: a landing that throws says nothing about a decision waiting to be
   // written, and an idle pass is when most decisions are. The first failure is thrown at the end.
+  let stopped = false;
   const landing = await landChangedInvoices(conn, binding, { api, company, files, setAside, budget, expired, nowMs, save })
-    .catch((err: unknown): InvoiceLanding => ({ landed: 0, more: true, failure: asError(err) }));
+    .catch((err: unknown): InvoiceLanding => {
+      stopped = true;
+      return { landed: 0, more: true, failure: asError(err) };
+    });
   if (!bound) return gone(landing.landed);
   const writes = binding.writeback
     ? await writeBackInvoices(conn, binding, binding.writeback, { api, company, budget, expired, nowMs })
@@ -1306,6 +1312,7 @@ async function supplierInvoicePass(
     result: done({ landed: landing.landed, held: writes.held, written: writes.written, pending: landing.more || writes.more || files.queued > 0 }),
     failure: landing.failure ?? files.failed ?? writes.failure,
     setAside: setAside.failure(),
+    ...(stopped ? { stopped: true as const } : {}),
   };
 }
 
@@ -2130,8 +2137,9 @@ export interface FortnoxSweepResult {
   /**
    * One per failed binding. An invoice binding with an invoice set aside is here on every pass, beside
    * its entry in `invoices` when the rest landed. `error` is staff's; `said`, when present, is what the binding's tenant may read about it (#3103).
+   * `whole` says this pass got nothing through for the binding: the only failure the platform's sweep waits on.
    */
-  failed: { scopeId: string; error: string; said?: string }[];
+  failed: { scopeId: string; error: string; said?: string; whole?: true }[];
   /** Bindings another poll was polling (#2672): skipped this pass, never failed; the next pass polls them. */
   busy: string[];
 }
@@ -2232,12 +2240,12 @@ export async function sweepFortnoxLedger(
     const binding = value as FortnoxBinding;
     result.found += 1;
     if (binding.kind !== undefined && binding.kind !== 'ledger' && binding.kind !== 'supplier-invoice') {
-      result.failed.push({ scopeId: binding.scopeId, error: `unknown Fortnox binding kind '${String(binding.kind)}'; upgrade this platform before polling this binding` });
+      result.failed.push({ scopeId: binding.scopeId, error: `unknown Fortnox binding kind '${String(binding.kind)}'; upgrade this platform before polling this binding`, whole: true });
       continue;
     }
     // The same for the form, so a file binding is never polled as sums of a shape its landing refuses.
     if (binding.form !== undefined && binding.form !== 'summary' && binding.form !== 'sie') {
-      result.failed.push({ scopeId: binding.scopeId, error: `unknown Fortnox ledger form '${String(binding.form)}'; upgrade this platform before polling this binding` });
+      result.failed.push({ scopeId: binding.scopeId, error: `unknown Fortnox ledger form '${String(binding.form)}'; upgrade this platform before polling this binding`, whole: true });
       continue;
     }
     let lease: string | null = null;
@@ -2257,12 +2265,14 @@ export async function sweepFortnoxLedger(
       });
       const leased: FortnoxOpened = { ...opened, fetch: leaseRenewing(state, binding.scopeId, lease, opened.fetch, clock) };
       if (binding.kind === 'supplier-invoice') {
-        const { result: r, failure, setAside } = await supplierInvoicePass(leased, binding, { ...pass, budget });
+        const { result: r, failure, setAside, stopped } = await supplierInvoicePass(leased, binding, { ...pass, budget });
         // One failure for the binding, whatever it holds: a sweep row counts failures as bindings.
         const why = [failure, setAside].filter((e) => e !== null);
         if (why.length > 0) {
           const said = why.flatMap((e) => (e instanceof FortnoxSaidFailure ? [e.said] : []));
-          result.failed.push({ scopeId: binding.scopeId, error: why.map((e) => e.message).join('; '), ...(said.length > 0 ? { said: said.join('; ') } : {}) });
+          // One invoice, one write-back or the invoices set aside failing is not the whole binding.
+          const nothing = stopped === true && r.landed === 0 && r.files === 0 && r.held === 0 && r.written === 0;
+          result.failed.push({ scopeId: binding.scopeId, error: why.map((e) => e.message).join('; '), ...(said.length > 0 ? { said: said.join('; ') } : {}), ...(nothing ? { whole: true as const } : {}) });
         }
         if (failure) continue;
         if (r.landed > 0 || r.files > 0 || r.held > 0 || r.written > 0 || r.skipped || r.pending) result.invoices.push(r);
@@ -2277,6 +2287,8 @@ export async function sweepFortnoxLedger(
           result.failed.push({
             scopeId: binding.scopeId,
             error: `financial year ${f.financialYearId}: ${f.error instanceof Error ? f.error.message : String(f.error)}`,
+            // A year read, changed or not, means the binding works.
+            ...(synced.length === 0 ? { whole: true as const } : {}),
           });
         }
         if (landed.length === 0 && failed.length === 0) result.unchanged += 1;
@@ -2290,6 +2302,7 @@ export async function sweepFortnoxLedger(
         scopeId: binding.scopeId,
         error: err instanceof Error ? err.message : String(err),
         ...(err instanceof FortnoxSaidFailure ? { said: err.said } : {}),
+        whole: true,
       });
     } finally {
       // A release that fails leaves the lease to expire.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { connectionId, instant, platformActorId, tenantId } from '@substrat-run/contracts';
+import { connectionId, instant, platformActorId, SOURCE_CREDENTIAL_GENERATION_KEY, tenantId } from '@substrat-run/contracts';
 import type { SweepRunEntry } from '@substrat-run/contracts';
 import { runConnectorSweep, type ConnectorSweeper, type ConnectorSweepOptions } from '../src/platform-sweep.js';
 import type { FetchLike } from '../src/connector-transport.js';
@@ -27,6 +27,9 @@ function world() {
   const ledger: SweepRunEntry[] = [];
   const state = new Map<string, string>();
   const bindings = [{ scopeId: 's1', operation: 'op', permission: 'p', boundAt: '2026-01-01T00:00:00.000Z' }];
+  const grants: unknown[] = [];
+  const rotate = (generation: number) =>
+    void state.set(SOURCE_CREDENTIAL_GENERATION_KEY, JSON.stringify({ generation, rotatedAt: '2026-01-05T00:00:00.000Z' }));
   let seq = 0;
   const write = async (e: SweepRunInput) => {
     ledger.push({
@@ -40,6 +43,7 @@ function world() {
   const host = {
     admin: {
       listScopes: async () => [],
+      listConnectionGrants: async () => grants,
       listConnections: async () => [{ id: ID, provider: 'acme', tenantId: T, vertical: 'v', revokedAt: null, ownerScopeId: null }],
       getConnectorState: async (_id: string, key: string) => {
         const v = state.get(key);
@@ -93,7 +97,7 @@ function world() {
     for (; (clock.now - START) / MIN <= untilMinutes; clock.now += PASS) await run(extra);
   };
   return {
-    host, clock, ledger, bindings, calls, filed, promised, marker, run, passes, write,
+    host, clock, ledger, bindings, grants, rotate, calls, filed, promised, marker, run, passes, write,
     answers: (next: () => unknown) => void (answer = next),
   };
 }
@@ -126,10 +130,12 @@ describe('a sweep that achieves nothing is waited out in growing steps', () => {
   });
 
   it.each([
-    ['the binding is made again', (w: ReturnType<typeof world>) => { w.bindings[0]!.boundAt = '2026-01-05T00:20:00.000Z'; }],
-    ['a binding is added', (w: ReturnType<typeof world>) => { w.bindings.push({ ...w.bindings[0]!, scopeId: 's2' }); }],
+    ['the binding is made again', (w: ReturnType<typeof world>): void => { w.bindings[0]!.boundAt = '2026-01-05T00:20:00.000Z'; }],
+    ['a binding is added', (w: ReturnType<typeof world>): void => { w.bindings.push({ ...w.bindings[0]!, scopeId: 's2' }); }],
     ['its credential is stored again', (w: ReturnType<typeof world>) => setSweepFailing(w.host, { id: ID, tenantId: T }, null)],
     ['a poll of it succeeds some other way', (w: ReturnType<typeof world>) => w.write({ kind: 'connector', unit: ID, outcome: 'ok', tenantId: T })],
+    ['its credential is rotated', (w: ReturnType<typeof world>): void => w.rotate(2)],
+    ['it is granted a key', (w: ReturnType<typeof world>): void => void w.grants.push({ connectionId: ID, revokedAt: null, scopeId: 's1', permission: 'p', expiresAt: null })],
   ] as const)('ends the wait when %s, and starts counting again', async (_name, change) => {
     const w = world();
     await w.passes(45);
@@ -151,10 +157,15 @@ describe('a sweep that achieves nothing is waited out in growing steps', () => {
     expect(w.calls).toEqual([0, 15, 45]);
   });
 
+  const REFUSED = { scopeId: 's1', error: 'refused', whole: true };
+
   it.each([
-    ['one binding of two still lands', () => ({ found: 2, failed: [{ scopeId: 's1', error: 'refused' }] })],
-    ['the failed sweep landed something', () => ({ found: 1, failed: [{ scopeId: 's1', error: 'refused' }], landed: 3 })],
+    ['one binding of two still lands', () => ({ found: 2, failed: [REFUSED] })],
+    ['the failed sweep landed something', () => ({ found: 1, failed: [REFUSED], landed: 3 })],
     ['the sweeper says nothing about its bindings', () => ({})],
+    // One checkout of a binding's several, or one year of two: the rest of that binding may have landed.
+    ['a failure does not say its binding failed whole', () => ({ found: 1, landed: 0, failed: [{ scopeId: 's1', error: 'checkout cs_1: refused' }] })],
+    ['one scope fails twice and another binding does not', () => ({ found: 2, failed: [REFUSED, REFUSED] })],
   ])('never waits out a connection where %s', async (_name, answer) => {
     const w = world();
     w.answers(answer);
@@ -162,10 +173,53 @@ describe('a sweep that achieves nothing is waited out in growing steps', () => {
     expect(w.calls).toEqual([0, 15, 30, 45, 60, 75]);
   });
 
-  it('waits out a connection every binding of which fails', async () => {
+  it('waits out a connection every binding of which fails whole', async () => {
     const w = world();
-    w.answers(() => ({ found: 1, failed: [{ scopeId: 's1', error: 'refused' }] }));
+    w.answers(() => ({ found: 1, failed: [REFUSED] }));
     await w.passes(75);
     expect(w.calls).toEqual([0, 15, 45]);
+  });
+
+  // A connector that takes payments lands each install through one connection (`exclusive`).
+  it('waits at most an hour for a provider that takes payments', async () => {
+    const w = world();
+    await w.passes(4 * 60, {
+      connectionLandings: {
+        read: async () => ({ kind: 'none' }),
+        binders: { acme: { exclusive: true, list: async () => w.bindings, bind: async () => undefined } },
+      },
+    });
+    expect(w.calls).toEqual([0, 15, 45, 105, 165, 225]);
+  });
+
+  it.each([
+    ['the hook alone', (w: ReturnType<typeof world>) => setSweepFailing(w.host, { id: ID, tenantId: T }, null)],
+    ['the rotation alone, its hook lost', async (w: ReturnType<typeof world>) => w.rotate(2)],
+  ])('does not wait after a credential stored while a sweep ran on the old one: %s', async (_name, store) => {
+    const w = world();
+    await w.passes(30);
+    w.clock.now = START + 45 * MIN;
+    let first = true;
+    w.answers(async () => {
+      if (!first) return { found: 1, failed: [] };
+      first = false;
+      await store(w);
+      throw new Error('old key');
+    });
+    await w.run();
+    w.clock.now = START + 60 * MIN;
+    await w.passes(75);
+    expect(w.calls).toEqual([0, 15, 45, 60, 75]);
+  });
+
+  it('never holds a sweep back over a state it cannot read', async () => {
+    const w = world();
+    await w.passes(45, {
+      connectionLandings: {
+        read: async () => ({ kind: 'none' }),
+        binders: { acme: { list: async () => { throw new Error('unreadable'); }, bind: async () => undefined } },
+      },
+    });
+    expect(w.calls).toEqual([0, 15, 30, 45]);
   });
 });

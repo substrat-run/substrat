@@ -917,7 +917,7 @@ async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<C
   });
   const landed = new Set(swept.landed);
   const synced: PlanimaSyncResult[] = [];
-  const failed: { scopeId: string; error: string }[] = [];
+  const failed: PlanimaSweepResult['failed'] = [];
   const unfinished: PlanimaSweepResult['unfinished'] = [];
   let unchanged = 0;
   for (const r of swept.results) {

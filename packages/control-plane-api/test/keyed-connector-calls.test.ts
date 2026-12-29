@@ -153,7 +153,7 @@ describe('keyed connector calls — which connection (#3219)', () => {
     await bindings.bind(host, row(connA, 'a.example.com'), target(a));
     // A binding that names no store cannot tell two live connections apart, and lands nothing.
     await bindings.bind(host, row(connB, null), target(b));
-    expect((await sweep(connB)).failed).toEqual([{ scopeId: b, error: expect.stringMatching(/multiple live 'woocommerce' connections/) }]);
+    expect((await sweep(connB)).failed).toEqual([{ scopeId: b, error: expect.stringMatching(/multiple live 'woocommerce' connections/), whole: true }]);
     await bindings.bind(host, row(connB, 'b.example.com'), target(b));
 
     for (const id of [connA, connB]) expect(await sweep(id)).toMatchObject({ found: 1, failed: [] });
@@ -269,7 +269,7 @@ describe("keyed connector calls — a scope's own shop (#3201)", () => {
     await host.admin.putConnectorState(connB, `woocommerce:binding:${a}`, stray);
     const before = landed.length;
     const swept = await sweep(connB);
-    expect(swept.failed).toEqual([{ scopeId: a, error: expect.stringMatching(/is scope .*'s own, and is bound to/) }]);
+    expect(swept.failed).toEqual([{ scopeId: a, error: expect.stringMatching(/is scope .*'s own, and is bound to/), whole: true }]);
     expect(landed.slice(before).every((l) => l.scopeId === b)).toBe(true);
   });
 });

@@ -1374,7 +1374,7 @@ it("sweeps Fortnox as one sweep call per bound scope: the deployment's hosts rea
       synced: [expect.objectContaining({ scopeId: landing, changed: true })],
       invoices: [],
       unchanged: 0,
-      failed: [{ scopeId: refusing, error: expect.stringMatching(/ledger closed for the period/) }],
+      failed: [{ scopeId: refusing, error: expect.stringMatching(/ledger closed for the period/), whole: true }],
       busy: [],
     });
     expect(invoked).toEqual([`${landing} ledger/record-period`, `${refusing} ledger/record-period`]);
@@ -1670,8 +1670,8 @@ describe('a Microsoft 365 channel-file write, in process over the call contract 
       found: 2,
       synced: [],
       failed: [
-        { scopeId: missing, error: expect.stringMatching(/no longer exists/) },
-        { scopeId: S, error: expect.stringMatching(/Microsoft 365 sign-in failed/) },
+        { scopeId: missing, error: expect.stringMatching(/no longer exists/), whole: true },
+        { scopeId: S, error: expect.stringMatching(/Microsoft 365 sign-in failed/), whole: true },
       ],
     });
     // The missing folder's scope opened nothing; the other opened once, where its binding says.
