@@ -443,6 +443,29 @@ it('does not call a rewind off that the keeper heard of while it was asked what 
   expect(await end(i)).toMatchObject({ rewindIds: [input.rewindId] });
 });
 
+it('refuses an arm that reaches its keeper after the start gave up, also where the keeper could not be told', async () => {
+  const i = await issuer(false);
+  await provider(i);
+  const pointId = await point(i, 'staff');
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  for (const [away, gaveUp] of [[false, 409], [true, 503]] as const) {
+    const input = { ...at(i), rewindId: ulid(), pointId, undoId: await point(i, 'undo') };
+    await runInDurableObject(objectOf(i), async (object) => {
+      let arrives: () => Promise<unknown> = async () => {};
+      const keeper = keeperOf(object, async (op, call) => {
+        if (op === 'arm') arrives = call;
+        if (op === 'arm' || (away && op === 'answer')) throw new Error('lost');
+        return call();
+      });
+      expect(await object.rewindStart(input)).toMatchObject({ ok: false, status: gaveUp });
+      keeper.mockRestore();
+      if (away) expect(await object.rewindSettle(input)).toMatchObject({ ok: true, value: { outcome: 'not-rewound' } });
+      await expect(() => arrives()).rejects.toThrow('already said');
+    });
+    expect(await state(i)).toBe('open');
+  }
+});
+
 it('opens by itself where a point was cut off, and stays closed while its keeper does not answer', async () => {
   const i = await issuer(false);
   await provider(i);

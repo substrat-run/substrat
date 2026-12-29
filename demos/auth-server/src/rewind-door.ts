@@ -222,7 +222,9 @@ export class RewindDoor {
       }
       unlock(sql);
       this.#shut = false;
-      if (told) await this.#ask('notRewound', input.rewindId).catch(() => undefined);
+      // The keeper may hold it as armed, or hear of it only later: the first is called off, the second refused.
+      const calledOff = !told || await this.#ask('answer', input.rewindId).then(() => this.#ask('notRewound', input.rewindId)).then(() => true, () => false);
+      if (!calledOff) throw new RewindRefused(503, 'the rewind was not started, and the keeper could not be told: settle this rewind');
       if (error instanceof RewindRefused) throw error;
       log.error('a rewind was not armed, and nothing was changed', { error });
       throw new RewindRefused(409, 'the rewind could not be started, and nothing was changed');
