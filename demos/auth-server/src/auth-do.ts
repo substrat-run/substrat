@@ -1416,8 +1416,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    */
   async destroyStorage(): Promise<void> {
     // A partitioned issuer's people go first, in every partition: if one fails, this object still
-    // knows where they are, and the reap is run again.
-    const on = this.partitions();
+    // knows where they are, and the reap is run again. Wiped already, only the keeper is left.
+    const on = this.#wiped ? undefined : this.partitions();
     if (on) {
       const issuer = this.ctx.id.toString();
       await Promise.all(

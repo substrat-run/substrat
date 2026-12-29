@@ -180,6 +180,8 @@ export class RewindDoor {
       if ((await this.gate()) !== 'open') throw new RewindRefused(409, ISSUER_CLOSED);
       return publicPoint(sql, await this.#record('staff'), now);
     }
+    // First, so a note that a cut-off point left is gone, and not in this one's bookmark.
+    if ((await this.gate()) === 'unknown') throw new RewindRefused(503, 'this issuer could not ask its keeper; try again');
     const point = await this.#take('undo');
     await this.#ask('putUndo', point, undoHorizon(now));
     return publicPoint(sql, point, now);

@@ -174,20 +174,33 @@ it('goes back, stays closed until everything it brought back has ended, and can 
   expect(await person(i, id)).toMatchObject({ name: 'wrong' });
 });
 
-it('taken back again while closed, shuts out whoever was shut out before the first time', async () => {
+it('taken back again while closed, and undone from there, keeps who was shut out and which proofs were used', async () => {
   const i = await issuer(false);
   const { restart } = await provider(i);
   const { id } = await provisionBo(i, await i.signIn(ANN));
   const [first, second] = [await point(i, 'staff'), await point(i, 'staff')];
   const expires = Date.now() + 3_600_000;
   await i.inPeople((sql) => { sql.exec("UPDATE user SET banned = 1, ban_reason = 'by hand', ban_expires = ? WHERE id = ?", expires, id); });
+  const proofs = (sql: SqlStorage) => sql.exec('SELECT id, expires_at FROM oauth_client_assertion').toArray();
+  await runInDurableObject(objectOf(i), (_o, { storage: { sql } }) => { sql.exec("INSERT INTO oauth_client_assertion (id, expires_at) VALUES ('used', ?)", expires); });
   const one = await goBack(i, second);
   await restart();
+  expect(await runInDurableObject(objectOf(i), (_o, { storage: { sql } }) => proofs(sql))).toEqual([]);
   const two = await goBack(i, first);
   await restart();
   expect(await state(i)).toBe('rewound');
-  expect(await end(i)).toMatchObject({ rewindIds: [one.rewindId, two.rewindId], shutOutAgain: 1 });
+  // The storage this restores carries the note of the FIRST rewind.
+  const three = await goBack(i, two.undoId);
+  await restart();
+  expect(await state(i)).toBe('rewound');
+  await runInDurableObject(objectOf(i), async (object, { storage }) => {
+    await storage.deleteAlarm();
+    await object.alarm();
+    expect(await storage.getAlarm()).toBeNull();
+  });
+  expect(await end(i)).toMatchObject({ rewindIds: [one.rewindId, two.rewindId, three.rewindId], shutOutAgain: 1 });
   expect(await person(i, id)).toMatchObject({ banned: 1, ban_expires: expires });
+  expect(await runInDurableObject(objectOf(i), (_o, { storage: { sql } }) => proofs(sql))).toEqual([{ id: 'used', expires_at: expires }]);
 });
 
 it('takes away again the administrators and clients that were gone, but for those staff name', async () => {
@@ -466,6 +479,20 @@ it('refuses an arm that reaches its keeper after the start gave up, also where t
   }
 });
 
+it('takes no note that a cut-off point left into the point that undoes a rewind', async () => {
+  const i = await issuer(false);
+  const { restart } = await provider(i);
+  const pointId = await point(i, 'staff');
+  await runInDurableObject(objectOf(i), (_o, { storage }) => { storage.kv.put(NOTE, { pointId: ulid() }); });
+  await evictDurableObject(objectOf(i));
+  const { undoId } = await goBack(i, pointId);
+  await restart();
+  await end(i);
+  await goBack(i, undoId);
+  await restart();
+  expect(await state(i)).toBe('rewound');
+});
+
 it('opens by itself where a point was cut off, and stays closed while its keeper does not answer', async () => {
   const i = await issuer(false);
   await provider(i);
@@ -532,6 +559,12 @@ it('wipes itself, and then its keeper', async () => {
   vi.restoreAllMocks();
   await evictDurableObject(objectOf(i));
   expect(await state(i)).toBe('rewound');
-  await objectOf(i).destroyStorage();
+  // Its keeper's fails: asked again, the same object finishes.
+  await runInDurableObject(objectOf(i), async (object) => {
+    const away = vi.spyOn(object as unknown as { keeper(): unknown }, 'keeper').mockReturnValue({ destroyStorage: async () => { throw new Error('away'); } });
+    await expect(object.destroyStorage()).rejects.toThrow('away');
+    away.mockRestore();
+    await object.destroyStorage();
+  });
   expect(await keeper.keeperCall('undoPoints', [])).toEqual([]);
 });

@@ -56,6 +56,9 @@ mistake. For passwords, accounts and addresses there is no such choice yet.
 **Step 3 is refused if nobody who can sign in would be left to administer.** Staff name an administrator who stays,
 or undo the rewind. If the undo is refused too, the auth server stays closed until staff decide what to do with it.
 
+**While it is closed it is not deleted in the ordinary way.** That takes a copy first, and a closed auth server gives
+none. Staff end the rewind first, or delete it without a copy, which nothing can undo.
+
 **What it does not cover, staff do by hand.** An app whose secret was rotated accepts the old secret again, and the
 auth server uses the old secrets of its sign-in providers and its mail provider. Settings that were narrowed are wide
 again: sign-up, the rules of each app, outside apps, delegations.
