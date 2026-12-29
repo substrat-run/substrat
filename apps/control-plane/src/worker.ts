@@ -15,7 +15,8 @@ import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type 
  * Routing (per request; the coordinator is stateless):
  *   - `/api/auth/*` → the OIDC relying party (login/callback/logout) + `/session`
  *   - `/api/*`      → the control-plane router, behind `sessionPlatformAuth` — a
- *                     request with no rostered staff session is refused
+ *                     request with no rostered staff session is refused, and a method and path no
+ *                     route owns is a 404 problem document
  *   - everything else → the console SPA (assets binding, SPA fallback)
  *
  * The module-less `ScopeDO` is bound only because `CloudflareScopeHost.provisionScope`
@@ -540,6 +541,7 @@ import { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWeb
 import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
+import { tellCopyFailures, type FailedCopy } from './copy-failure.js';
 import { failureInOurWords, tellCannotReconcile, tellReconcileFailure } from './reconcile-failure.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { assistantFor } from './assistant.js';
@@ -4048,12 +4050,13 @@ function connectorOAuthRoundDepsFor(env: Env, waitUntil: (p: Promise<unknown>) =
     client: (vertical, provider) => connectorOAuthClientIn(clients, vertical, provider),
     now: () => Date.now(),
     fetch: (request) => fetch(request),
-    store: async (input) => {
+    store: async ({ renews, ...input }) => {
       const result = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, input, {
         ...upsert,
         accountFromProbe: (provider) => provider === input.provider || upsert.accountFromProbe?.(provider) === true,
         // #5269: the round's half of a connection that also takes a webhook; the signing secret is kept.
         oauthRound: true,
+        ...(renews !== undefined ? { renews } : {}),
       });
       return { account: result.probe?.accountRef ?? null };
     },
@@ -6418,8 +6421,21 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       if (!resolveRef) return 'done';
       // A unit other than the tenant (a scoped probe's, from before #3540's probe was retired) is dropped unrun.
       if (row.unit !== tenant || !scopeCopyOwnedByTenant(env, tenant)) return 'done';
-      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: t });
-      if (result.failed) return 'retry';
+      // K-69: the copies a run could not wipe or settle. Every copy is tried first; the run then throws, so the
+      // object counts it, and from the third such run in a row staff are told, or at once for a pending copy whose
+      // move began long ago (`tellCopyFailures`).
+      const failed: FailedCopy[] = [];
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, {
+        tenantId: t,
+        onCopy: (copy, outcome) => {
+          if (outcome === 'failed') failed.push({ scopeId: copy.scopeId, moveId: copy.moveId, pending: copy.state === 'pending' });
+        },
+      });
+      if (result.failed) {
+        await tellCopyFailures(admin, SWEEP_ACTOR, { failed, tries: (row.thrownRuns ?? 0) + 1 });
+        // Still a failed run: the object logs it and tries again on its back-off.
+        throw new Error(`${result.failed} of the tenant's scope copies could not be wiped or settled; they are tried again on the back-off`);
+      }
       const checkedAt = Date.now();
       const next = await copyDueDirectory(env).nextScopeCopyDue(t, new Date(checkedAt).toISOString());
       if (next === null) return 'done';
@@ -6807,10 +6823,10 @@ async function reconcileOneScope(
 export async function reconcileReachedScope(
   admin: Parameters<typeof reconcileThenReassert>[0],
   node: { tenantId: TenantId; scopeId: ScopeId },
-  client: Pick<VerticalClient, 'reconcileInstance'>,
+  client: Pick<VerticalClient, 'reconcileInstance'> & Parameters<typeof reconcileThenReassert>[3],
   payload: Awaited<ReturnType<typeof reconcilePayloadFor>>,
 ): Promise<'unsupported' | ReconcileOutcome> {
-  const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, (carry) =>
+  const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, client, (carry) =>
     reconcileOrUnsupported(() =>
       client.reconcileInstance({
         ...node,
@@ -8489,6 +8505,17 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...(env.SOURCE_ITEM_UPLOAD === 'on' ? { sourceBindingModes: () => sourceBindingModesFor(env, SERVICE_ACTOR)! } : {}),
     // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
     connectState: connectStateKeysOf(env),
+    // #4806: the dashboard's reconnect of an app-defined connector's lapsed sign-in, on the same rounds.
+    ...(appConnectorOAuthOn(env)
+      ? {
+          connectorReconnect: {
+            ...(env.PLATFORM_CONNECT_URL ? { connectOrigin: env.PLATFORM_CONNECT_URL } : {}),
+            connectState: connectStateKeysOf(env),
+            flows: connectFlowsFor(),
+            ...appOAuthMintOptionFor(env),
+          },
+        }
+      : {}),
     // #2343: a mail connection's send test, through the senders the email relay uses.
     mailSenders: mailSendersFor(env),
     // #2611: a team's door to its apps' mail-in addresses (the dashboard's Integrations tab).
@@ -10748,13 +10775,14 @@ export default {
     // sweep's latency, never replaces it.
     app.post(CONNECTOR_WEBHOOK_ROUTE, async (c) => {
       if (c.env.CONNECTOR_WEBHOOKS !== 'on') return refuse('not_found', 'not found');
-      if (!WEBHOOK_ADMISSION.admitSource(webhookSourceKey(c.req.raw), Date.now())) return refuseStatus(429, 'too many requests');
+      const place = WEBHOOK_ADMISSION.enterSource(webhookSourceKey(c.req.raw), c.req.param('connectionId'), Date.now());
+      if (!place) return refuseStatus(429, 'too many requests');
       try {
         const deps = verticalConnectorDepsFor(c.env, hostFor(c.env), SWEEP_ACTOR);
         // The body is read by the ingress, after the connection's own limit and the directory: an id it
         // refuses costs no read.
         const body = () => readConnectorWebhookBody(c.req.raw);
-        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION });
+        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION, place });
         console.log(`[connector-webhook] ${ingress.log}`);
         if (ingress.run) {
           c.executionCtx.waitUntil(
@@ -11192,6 +11220,11 @@ export default {
     // the reach its edge-health read uses (#1705 PR 3), not one each.
     const apiHost = hostFor(env);
     app.route('/api', createControlPlaneApi(controlPlaneApiOptionsFor(env, apiHost)));
+
+    // Last under /api: a method and path no route above owns is a 404 problem document. Without
+    // this it reaches the assets below, whose SPA fallback answers 200 with the console's page
+    // (Hono never calls a mounted app's `notFound`).
+    app.all('/api/*', (c) => refuse('not_found', `no such route: ${c.req.method} ${c.req.path}`));
 
     // The console SPA for everything else; the assets binding does the SPA fallback.
     if (env.ASSETS) {

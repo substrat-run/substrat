@@ -1381,6 +1381,7 @@ import {
   type ScopeStoreRunner,
   type StoreErasureReplay,
   versionRetirementJudgement,
+  CONNECTION_GRANTS_TAKEN_BACK_SQL,
   CONNECTION_USE_WINDOW,
   SHIPPED_ACCESS_IDS_MAX,
   accessLogShipmentFields,
@@ -1455,6 +1456,7 @@ import {
 } from '@substrat-run/kernel';
 import { canonicalInstant, type ConnectionNamedBy } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
+import { assertSweepStreakBound, connectorSweepStreakOf, connectorSweepStreaksStatement, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import {
   advanceMarks,
   handoffQueries,
@@ -1491,6 +1493,7 @@ import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf,
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
   ADMIN_LOG_INDEXES_SQL,
+  adminActionCondition,
   SETTLE_INTENT_SQL,
   SETTLE_OUTCOME_SQL,
   settleOutcomeParamsOf,
@@ -15130,7 +15133,11 @@ export class SqliteScopeHost implements ScopeHost {
           args.push(filter.after.scriptRef, filter.after.scriptRef, filter.after.moveId);
         }
         const limit = assertRowLimit('limit', filter.limit ?? 100);
-        const order = filter.scopeId ? 'script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
+        if (filter.afterCopy) {
+          where.push('scope_id >= ? AND (scope_id > ? OR script_ref > ?)');
+          args.push(filter.afterCopy.scopeId, filter.afterCopy.scopeId, filter.afterCopy.scriptRef);
+        }
+        const order = filter.scopeId ? 'script_ref, move_id' : filter.afterCopy !== undefined ? 'scope_id, script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
         const rows = this.directory.prepare(
           `SELECT ${SCOPE_SCRIPT_COPY_COLUMNS} FROM scope_script_copies ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
            ORDER BY ${order} LIMIT ?`,
@@ -15153,8 +15160,10 @@ export class SqliteScopeHost implements ScopeHost {
         const finished = versionId !== null && outcome?.retirementsFinished === true ? versionId : null;
         // #2184: and the binding shapes it reported bound, paired with this receipt's version.
         this.directoryWriteAndAudit(() => this.directory
-          .prepare('UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ? WHERE scope_id = ?')
-          .run(versionId, finished, boundShapesColumn(versionId, outcome?.boundShapes, outcome?.contracts, outcome?.entitlements), scopeId).changes > 0,
+          .prepare(`UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ?
+                    WHERE scope_id = ?${outcome?.routedBy ? ' AND serving_ref IS ?' : ''}`)
+          .run(versionId, finished, boundShapesColumn(versionId, outcome?.boundShapes, outcome?.contracts, outcome?.entitlements), scopeId,
+            ...(outcome?.routedBy ? [outcome.routedBy.ref] : [])).changes > 0,
           () => this.recordAdmin(actor, 'markScopeProvisioned', { tenantId, scopeId }, null, {
             versionId,
             ...(finished ? { retirementsFinished: true } : {}),
@@ -17706,12 +17715,14 @@ export class SqliteScopeHost implements ScopeHost {
         return rows.map(toConnection);
       },
 
-      listConnectionGrants: async (actor: PlatformActorId, tenantId: TenantId) => {
+      listConnectionGrants: async (actor: PlatformActorId, tenantId: TenantId, opts?: { takenBackOn?: ScopeId }) => {
         // #592: live rows only — the gather source for provision/reconcile delivery,
         // and the readable "what may this connection invoke". A revoked connection's
         // grants are tombstoned by the revoke cascade and absent by construction.
+        const takenBackOn = opts?.takenBackOn;
         const rows = this.directory
           .prepare(
+            takenBackOn !== undefined ? CONNECTION_GRANTS_TAKEN_BACK_SQL :
             // #4857: a key held on one entity is recorded in a table of its own, read here beside
             // the scope-wide and tenant-wide rows.
             `SELECT connection_id, tenant_id, vertical, permission, scope_id, NULL AS entity,
@@ -17725,7 +17736,7 @@ export class SqliteScopeHost implements ScopeHost {
               WHERE tenant_id = ? AND revoked_at IS NULL
              ORDER BY connection_id, permission`,
           )
-          .all(tenantId, tenantId) as {
+          .all(...(takenBackOn === undefined ? [tenantId, tenantId] : [tenantId, takenBackOn, tenantId, takenBackOn])) as {
           connection_id: string;
           tenant_id: string;
           vertical: string;
@@ -17737,7 +17748,7 @@ export class SqliteScopeHost implements ScopeHost {
           revoked_at: string | null;
           entity: string | null;
         }[];
-        this.recordAccess(actor, 'listConnectionGrants', { tenantId }, null, rows.length);
+        this.recordAccess(actor, 'listConnectionGrants', { tenantId }, takenBackOn ? { takenBackOn } : null, rows.length);
         return rows.map((r) => {
           const entity = entityOfGrantObject(r.entity);
           return connectionGrantRecord.parse({
@@ -18471,9 +18482,10 @@ export class SqliteScopeHost implements ScopeHost {
         if (filter?.action) {
           const actions = Array.isArray(filter.action) ? filter.action : [filter.action];
           if (actions.length === 0) return []; // no action is acceptable — match nothing
-          // One JSON array, the shape the DO twin needs for its 100-parameter limit (#1776).
-          where.push('action IN (SELECT value FROM json_each(?))');
-          params.push(JSON.stringify(actions));
+          // The four filters above are the only ones pushed so far: each has an index of its own.
+          const condition = adminActionCondition(actions, where.length > 0);
+          where.push(condition.sql);
+          params.push(...condition.params);
         }
         if (filter?.since) {
           where.push('at >= ?');
@@ -18798,6 +18810,13 @@ export class SqliteScopeHost implements ScopeHost {
             at: r.at,
           }),
         );
+      },
+      listConnectorSweepStreaks: async (actor, query) => {
+        assertSweepStreakBound(query.connections.length);
+        const read = connectorSweepStreaksStatement(query.connections.map((c) => c.id), query.succeededSince);
+        const rows = this.directory.prepare(read.sql).all(...read.params) as ConnectorSweepStreakRow[];
+        this.recordAccess(actor, 'listConnectorSweepStreaks', { tenantId: null, scopeId: null }, { connections: query.connections.length }, rows.length);
+        return rows.map(connectorSweepStreakOf);
       },
       pruneTelemetry: async (_actor, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport> => {
         // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.
@@ -19198,6 +19217,8 @@ export class SqliteScopeHost implements ScopeHost {
     const now = new Date().toISOString();
     return this.directoryWriteAndAudit(() => {
       judge?.();
+      // A move onto another script takes the reconcile receipt with it: it says what was seated in the copy left.
+      const route = (this.directory.prepare('SELECT serving_ref FROM scopes WHERE scope_id = ?').get(scopeId) as { serving_ref: string | null } | undefined)?.serving_ref;
       const moved = this.directory.prepare(
         `UPDATE scopes SET ${set} WHERE scope_id = ?
          ${cond?.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
@@ -19210,6 +19231,10 @@ export class SqliteScopeHost implements ScopeHost {
         ...(cond?.confirmMove === undefined ? [] : copyMoveLiveParams(cond.confirmMove, now)),
         ...(cond?.expectedServing === undefined ? [] : servesNowParams(cond.expectedServing)));
       if (moved.changes === 0) return false;
+      this.directory.prepare(
+        `UPDATE scopes SET provisioned_version_id = NULL, retirements_finished_version_id = NULL, bound_shapes = NULL
+         WHERE scope_id = ? AND (? = 1 OR serving_ref IS NOT ?)`,
+      ).run(scopeId, cond?.confirmMove ? 1 : 0, route ?? null);
       if (cond?.confirmMove) {
         this.directory.prepare(COPY_MOVE_CONFIRM_SQL).run(...copyMoveConfirmParams(cond.confirmMove, tenantId, scopeId, now));
         this.directory.prepare(COPY_BACKFILL_SUPERSEDE_SQL).run(tenantId, scopeId);

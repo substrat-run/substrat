@@ -269,6 +269,7 @@ import type {
   OutsideReleaseHolders,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
+import type { ConnectorSweepStreak, ConnectorSweepStreakQuery } from './connector-sweep-streaks.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
 import type { ByteBody } from './byte-stream.js';
 import type { AttachmentOpenOptions, BlobStoreProvisionInput, BlobStoreRecord, OpenedAttachment, OpenedAttachmentStream } from './attachment-bytes.js';
@@ -1562,6 +1563,21 @@ export interface ReconcileOutcome {
    * unknown: the install is reconciled again.
    */
   entitlements?: string[];
+  /**
+   * The serving pin the scope had when the reconcile was read. The receipt is written only while the
+   * scope still has it: a scope moved to another script since was reconciled in the copy it left, and
+   * the copy it runs in is still owed one. Absent writes whatever the route.
+   */
+  routedBy?: { ref: string | null };
+}
+
+/** Which of a tenant's connection grants `listConnectionGrants` answers: the live ones, unless it says. */
+export interface ConnectionGrantsOf {
+  /**
+   * The grants taken back on this scope and not given again since, tenant-wide ones included: what a
+   * copy of the scope that was read before the removal still holds.
+   */
+  takenBackOn?: ScopeId;
 }
 
 export type MigrateScopeOutcome =
@@ -2602,7 +2618,7 @@ export interface HostAdmin {
    * invoke". Returns LIVE rows only — a grant whose connection was revoked is
    * tombstoned by the revoke cascade and absent here.
    */
-  listConnectionGrants(actor: PlatformActorId, tenantId: TenantId): Promise<ConnectionGrantRecord[]>;
+  listConnectionGrants(actor: PlatformActorId, tenantId: TenantId, opts?: ConnectionGrantsOf): Promise<ConnectionGrantRecord[]>;
   /**
    * Grant a permission to a MODULE's system principal (#383) — how a scheduled
    * operation is allowed to act on a scope without impersonating a person.
@@ -3794,7 +3810,9 @@ export interface HostAdmin {
   listScopeScriptCopies(
     actor: PlatformActorId,
     filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: ScopeScriptCopy['state']; limit?: number;
-      after?: { scriptRef: string; moveId: string } },
+      after?: { scriptRef: string; moveId: string };
+      /** The whole ledger in scope and script order, past every entry of this one; `null` for its first page. */
+      afterCopy?: { scopeId: ScopeId; scriptRef: string } | null },
   ): Promise<ScopeScriptCopy[]>;
   /**
    * #5265: what the directory holds of these script names, across every tenant, read by name (kernel
@@ -6022,6 +6040,12 @@ export interface HostAdmin {
   listOpsFailures(actor: PlatformActorId, filter?: OpsFailureFilter): Promise<OpsFailureEntry[]>;
   /** The sweep record, newest-first by default. Reads are access-logged (K-24). */
   listSweepRuns(actor: PlatformActorId, filter?: SweepRunFilter): Promise<SweepRunEntry[]>;
+  /**
+   * Each named connection's run of failed sweeps since its newest success (`connectorSweepStreaksStatement`),
+   * in one read however many are named; where a tenant's ledger has moved out of the directory, one more
+   * per such tenant. Read for a view somebody opens, never by a scheduled pass. Access-logged (K-24).
+   */
+  listConnectorSweepStreaks(actor: PlatformActorId, query: ConnectorSweepStreakQuery): Promise<ConnectorSweepStreak[]>;
 
   /**
    * The fingerprint-grouped failure classes (#1233), most recently seen first.

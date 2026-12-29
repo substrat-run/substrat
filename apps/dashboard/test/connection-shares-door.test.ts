@@ -62,6 +62,9 @@ describe("the door over a team connection's share list (D-99)", () => {
   const mine = ulid();
   const theirs = ulid();
   const ownOfApp = ulid();
+  /** Connections of an app-defined connector (#4806): the team's, and one of the home app's own. */
+  const signedIn = ulid();
+  const signedInByApp = ulid();
   let principals: { owner: string; admin: string };
   let changes: string[];
   let listed: boolean;
@@ -111,7 +114,14 @@ describe("the door over a team connection's share list (D-99)", () => {
           if (path === '/tenant-tokens') return Response.json({ token: 'tenant-token' });
           if (path === '/verticals') return Response.json({ entries: [], nextCursor: null });
           if (path === `/tenants/${tenant}/connections` && method === 'GET') {
-            return Response.json([row(mine, principals.owner), row(theirs, 'someone-else'), row(ownOfApp, principals.owner, apps.home)]);
+            return Response.json([row(mine, principals.owner), row(theirs, 'someone-else'), row(ownOfApp, principals.owner, apps.home),
+              { ...row(signedIn, 'someone-else'), provider: 'acme.hub' }, { ...row(signedInByApp, 'someone-else', apps.home), provider: 'acme.hub' }]);
+          }
+          const again = path.match(/^\/tenants\/[^/]+\/connections\/([^/]+)\/reconnect$/);
+          if (again && method === 'POST') {
+            const asked = JSON.parse(String(init?.body)) as { requestedBy: string; returnPath: string };
+            changes.push(`reconnect ${again[1]} by ${asked.requestedBy} back to ${asked.returnPath}`);
+            return Response.json({ url: 'https://cp.example/connect-oauth/start?token=t', expiresAt: '2026-12-29T12:00:00.000Z', vertical: VERTICAL });
           }
           const list = path.match(/^\/tenants\/[^/]+\/connections\/([^/]+)\/shares(?:\/([^/]+))?$/);
           if (list) {
@@ -170,5 +180,20 @@ describe("the door over a team connection's share list (D-99)", () => {
     expect((await call('owner', 'GET', ownOfApp)).status).toBe(404);
     expect((await call('owner', 'GET', ulid())).status).toBe(404);
     expect(changes).toEqual([]);
+  });
+
+  // #4806: the same gate and the same team's-own rule, for the door that starts an ended sign-in again.
+  it("starts an ended sign-in again as the person who asked, and refuses a viewer, an app's own connection and a pasted one", async () => {
+    const reconnect = (sub: string, connection: string, returnPath = '/acme/integrations') =>
+      app.request(`/api/teams/${tenant}/integrations/connections/${connection}/reconnect`, { method: 'POST', headers: { cookie: `sb_session=${sub}`, 'content-type': 'application/json' }, body: JSON.stringify({ returnPath }) }, env);
+    expect((await reconnect('viewer', signedIn)).status).toBe(403);
+    expect((await reconnect('admin', signedInByApp)).status).toBe(404);
+    expect((await reconnect('admin', mine)).status).toBe(404);
+    expect((await reconnect('admin', signedIn, '//elsewhere.example')).status).toBe(400);
+    expect(changes).toEqual([]);
+    const started = await reconnect('admin', signedIn);
+    expect(started.status, await started.clone().text()).toBe(200);
+    expect(await started.json()).toEqual({ url: 'https://cp.example/connect-oauth/start?token=t' });
+    expect(changes).toEqual([`reconnect ${signedIn} by ${principals.admin} back to /acme/integrations`]);
   });
 });

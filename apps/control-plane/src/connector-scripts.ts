@@ -296,8 +296,12 @@ export interface ConnectorScriptSpec {
   serve(request: ConnectorScriptCallRequest, io: InProcessCall): Promise<ConnectorCallResponse>;
   /** The configuration a call carries, from this environment's vars. */
   config(): Record<string, string>;
-  /** The hosts the script's egress admits for a call under {@link config}. */
-  hosts(): string[];
+  /**
+   * The hosts the script's egress admits for a call under {@link config}. A connector whose host is the
+   * credential's own (the iCal address) reads it off `request`, which a call of a role it serves hands;
+   * the others name theirs from the configuration and ignore it.
+   */
+  hosts(request?: ConnectorScriptCallRequest): string[];
   /**
    * D-81 (#3640): holds an in-process call's egress to the credential the call carries. A call to
    * the connector's script carries the credential out of this process, and is held by the script's
@@ -384,7 +388,7 @@ async function callScript(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, te
   if (!calls?.callScript) return done(failure(`${spec.provider} runs as a script here, and this control plane has no route to it (CONNECTOR_CALLS.callScript)`));
   let answer: ConnectorCallTransportResult;
   try {
-    answer = await calls.callScript({ script: connectorScriptName(spec.provider), tenantId, hosts: spec.hosts() }, request);
+    answer = await calls.callScript({ script: connectorScriptName(spec.provider), tenantId, hosts: spec.hosts(request) }, request);
   } catch (e) {
     return done(failure(`the ${spec.provider} connector script did not answer: ${message(e)}`));
   }
@@ -563,6 +567,36 @@ export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec)
   return {
     probe: async (host, connection) => (await placed('probe')).probe(host, connection),
     probeCandidate: async (secret) => (await placed('probe-candidate')).probeCandidate(secret),
+  };
+}
+
+/**
+ * The `serve` of a connector whose probes run through `keyedInspection` (its own opening of the row it is
+ * keyed on, so a probe is never made over another connection of the provider), with the probes placed on
+ * its script as {@link placedProbes} places them: the spec declares a script serving the role,
+ * `REMOTE_CONNECTORS` names the provider, the spec can read its binding, and the script declares, asked
+ * first and with no credential, that it enforces a binding carried in the call. Anything else, and every
+ * other role (a sweep is never placed), is `local`, exactly as before. The script's uses are recorded
+ * through `io.recordUse` against the connection the probe is for, and the answer then carries none.
+ */
+export function placedProbeServe<Io extends { recordUse?: (use: ConnectionUseOutcomeWire) => Promise<void> }>(
+  env: ConnectorScriptEnv,
+  spec: Pick<ConnectorScriptSpec, 'provider' | 'script' | 'config' | 'hosts' | 'bindings'>,
+  local: (request: ConnectorScriptCallRequest, io: Io) => Promise<ConnectorCallResponse>,
+): (request: ConnectorScriptCallRequest, io: Io) => Promise<ConnectorCallResponse> {
+  return async (request, io) => {
+    const bindingsOf = spec.bindings;
+    if ((request.role !== 'probe' && request.role !== 'probe-candidate') || !bindingsOf || !runsAsScript(env, spec, request.role)) return local(request, io);
+    if (!(await scriptEnforcesCarriedBinding(env, spec))) return local(request, io);
+    let carried: ConnectorScriptCallRequest;
+    try {
+      carried = { ...request, config: spec.config(), credentialBinding: bindingsOf(secretOf(request)) } as ConnectorScriptCallRequest;
+    } catch (e) {
+      return { ok: true, result: failure(`the probe could not run: ${message(e)}`), state: [], uses: [] };
+    }
+    const { probe, uses } = await callScript(env, spec as ConnectorScriptSpec, request.role === 'probe' ? request.connection.tenantId : null, carried);
+    for (const use of uses) await io.recordUse?.(use);
+    return { ok: true, result: probe, state: [], uses: [] };
   };
 }
 
