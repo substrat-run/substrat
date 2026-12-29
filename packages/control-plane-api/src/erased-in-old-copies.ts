@@ -1,43 +1,44 @@
 /**
- * A person erased where a scope runs is marked erased in every other script a live copy-ledger entry of the
- * scope names, too: each still holds the sign-in records it had when the scope left it, and a later move back,
- * or a person with access to the script, would find them there.
+ * A person erased in a scope is marked erased in every script that keeps the scope's sign-in records: the one the
+ * scope runs on, where their login, seat and invite would otherwise still let them in, and every other one a live
+ * copy-ledger entry names, which holds what it had when the scope left it.
  */
 import type { PlatformActorId, Scope } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { isLiveCopyState, type HostAdmin } from '@substrat-run/kernel';
-import type { ClientScope } from './platform-wire.js';
-import { listAllScopeScriptCopies, routeOfScope, scriptKeepsNoSignInStore } from './scope-copy-cleanup.js';
+import type { HostAdmin } from '@substrat-run/kernel';
+import { isNamelessSnapshot, scriptKeepsNoSignInStore } from './scope-copy-cleanup.js';
 import { SignInRecordsRefused, type SignInRecords, type SignInRows } from './sign-in-records.js';
 import type { VerticalClient } from './vertical-client.js';
 
-export interface OldCopyMarks {
-  admin: Pick<HostAdmin, 'getVersion' | 'listScopeScriptCopies' | 'getScopeRecord' | 'verticalServing' | 'listEnvironments' | 'versionManifest'>;
+export interface SignInMarks {
+  admin: Pick<HostAdmin, 'auditLog' | 'getVersion' | 'getScopeRecord' | 'verticalServing' | 'listEnvironments' | 'versionManifest'>;
   actor: PlatformActorId;
-  /** A script by name. Absent on a control plane with no per-script dispatch, which then reaches no old script. */
-  resolveRef?: (scriptRef: string, on: ClientScope) => Promise<Pick<VerticalClient, 'signInRecords'> | undefined>;
 }
+
+/** Each script that may keep the scope's sign-in records, by name, with the client that reaches it, if one does. */
+export type SignInStores = ReadonlyMap<string, Pick<VerticalClient, 'signInRecords'> | undefined>;
 
 /** The erasure is done but for the mark in `scripts`, each the name of a script and why it was not taken. */
 export class EraseMarkOwed extends ControlPlaneError {
   constructor(scopeId: string, readonly scripts: readonly string[]) {
-    super(502, `the person's sign-in records are not erased yet in an old copy of scope ${scopeId}: ${scripts.join(', ')}`);
+    super(502, `the person's sign-in records are not erased yet for scope ${scopeId} in ${scripts.join(', ')}`);
   }
 }
 
 /**
- * Tell each old script of `scope` that `principal` is erased. Every one is asked, and `EraseMarkOwed` is thrown while
- * one has not taken it, which leaves the erasure owed. Run once the rest of the erasure has landed, so such a script
- * holds nothing else back. The script the scope runs on is not asked: its app's people door writes the mark there.
+ * Tell each of `stores` that `principal` is erased. Every one is asked, and `EraseMarkOwed` is thrown while one has
+ * not taken it, which leaves the erasure owed. Run once the rest of the erasure has landed, so such a script holds
+ * nothing else back.
  */
-export async function markErasedInOldCopies(deps: OldCopyMarks, scope: Scope, principal: string): Promise<void> {
-  const serving = await routeOfScope(deps, scope);
-  const copies = await listAllScopeScriptCopies(deps.admin, deps.actor, scope.tenantId, scope.id);
-  const refs = new Set(copies.filter((c) => isLiveCopyState(c.state) && c.scriptRef !== serving).map((c) => c.scriptRef));
+export async function markErasedSignIns(deps: SignInMarks, scope: Scope, principal: string, stores: SignInStores): Promise<void> {
   const unmarked: string[] = [];
-  for (const ref of refs) {
+  for (const [ref, holder] of stores) {
+    if (!holder) {
+      unmarked.push(`'${ref}' (not reached)`);
+      continue;
+    }
     try {
-      await markIn(deps, scope, ref, principal);
+      await markIn(deps, scope, ref, holder, principal);
     } catch (err) {
       // The kind of failure only: what an app's script answers could name a person.
       unmarked.push(`'${ref}' (${err instanceof SignInRecordsRefused ? err.why : 'not reached'})`);
@@ -46,15 +47,17 @@ export async function markErasedInOldCopies(deps: OldCopyMarks, scope: Scope, pr
   if (unmarked.length > 0) throw new EraseMarkOwed(scope.id, unmarked);
 }
 
-async function markIn({ admin, actor, resolveRef }: OldCopyMarks, scope: Scope, ref: string, principal: string): Promise<void> {
+async function markIn(
+  { admin, actor }: SignInMarks, scope: Scope, ref: string, holder: Pick<VerticalClient, 'signInRecords'>, principal: string,
+): Promise<void> {
   const { tenantId, id: scopeId } = scope;
-  const holder = await resolveRef?.(ref, scope);
-  if (!holder) throw new Error(`script '${ref}' cannot be reached`);
   let before: SignInRecords;
   try {
     before = await holder.signInRecords('read', tenantId, scopeId, {});
   } catch (e) {
     if (e instanceof SignInRecordsRefused && e.why !== 'failed' && await scriptKeepsNoSignInStore(admin, actor, tenantId, scopeId, ref)) return;
+    // Nobody can have signed in to it, so records a script will not hand over are nobody's (as at its removal).
+    if (await isNamelessSnapshot(admin, actor, tenantId, scopeId)) return;
     throw e;
   }
   // Nothing about anybody is there, and a mark on its own would read to the copy sweep as a change.

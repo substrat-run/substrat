@@ -410,7 +410,7 @@ import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-s
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import type { TenantStudioEnd } from './tenant-studio-end.js';
 import { dependentsOf, erasePersonAtScope, heldNeverTried, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
-import { EraseMarkOwed, markErasedInOldCopies } from './erased-in-old-copies.js';
+import { EraseMarkOwed, markErasedSignIns, type SignInStores } from './erased-in-old-copies.js';
 import {
   BINDABLE_INSTALL_STATUSES,
   bindingsIntoFamily,
@@ -14267,10 +14267,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      *   again, which also ends two apps naming each other.
      * - `none`: none, for the try at a dependent made from its master's erasure, which reached the whole chain itself.
      */
-    { walk = 'all', left }: {
+    { walk = 'all', signIns }: {
       walk?: 'all' | 'new' | 'none';
-      /** Filled with the scripts the scope left that the ledger still names, for `markOldCopies`. */
-      left?: Set<string>;
+      /** Filled with each script the erasure reached, which may keep the scope's sign-in records, for `markSignIns`. */
+      signIns?: Map<string, VerticalClient>;
     } = {},
   ): Promise<SubjectShredReceipt> => {
     const tenantId = scope.tenantId;
@@ -14429,27 +14429,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // A stranded entry (#5537) belongs to a reaped scope, and its script cannot be reached: not asked.
     const refs = new Set(copies.filter((copy) => isLiveCopyState(copy.state)).map((copy) => copy.scriptRef));
-    for (const ref of refs) if (ref !== currentRef) left?.add(ref);
     if (currentRef) refs.add(currentRef);
     const redactions = [];
     for (const ref of refs) {
       const script = await options.resolveVerticalRef(ref, { tenantId, id: scopeId });
       if (!script) throw new ControlPlaneError(502, `scope ${scopeId}'s copy in '${ref}' cannot be reached for erasure`);
       redactions.push(await script.redactSubject(scopeId, subjectId));
+      signIns?.set(ref, script);
     }
-    if (bySlug) redactions.push(await bySlug.redactSubject(scopeId, subjectId));
+    if (bySlug) {
+      redactions.push(await bySlug.redactSubject(scopeId, subjectId));
+      signIns?.set(scope.vertical!, bySlug);
+    }
     const storeErasures = await eraseStores();
     return withDependents(await c.var.admin.finalizeSubjectShred(c.get('actor'), tenantId, scopeId, subjectId, redactions, fence,
       storeErasures).catch(relayHostRefusal));
   };
 
   /**
-   * Each script the scope left holds the sign-in records it had then: the person is marked erased there too.
-   * `left` is what the erasure's own read of the ledger found, so a scope that never moved is asked nothing more.
+   * The person is marked erased in each script the erasure reached that keeps the scope's sign-in records: the one
+   * the scope runs on, so their login and invite let nobody in, and each one it left.
    */
-  const markOldCopies = async (c: ReqCtx, scope: Scope, subjectId: string, left: ReadonlySet<string>): Promise<void> => {
-    if (left.size === 0) return;
-    await markErasedInOldCopies({ admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef }, scope, subjectId);
+  const markSignIns = async (c: ReqCtx, scope: Scope, subjectId: string, stores: SignInStores): Promise<void> => {
+    await markErasedSignIns({ admin: c.var.admin, actor: c.get('actor') }, scope, subjectId, stores);
   };
 
   /**
@@ -14516,11 +14518,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const key = [actor, scope.tenantId, scope.id, before.subjectId] as const;
     let receipt: SubjectShredReceipt;
-    const left = new Set<string>();
+    const signIns = new Map<string, VerticalClient>();
     try {
-      receipt = await shredOnce(c, scope, before.subjectId, actors, { ...shredOptions, left });
+      receipt = await shredOnce(c, scope, before.subjectId, actors, { ...shredOptions, signIns });
       await beforeSettle?.();
-      await markOldCopies(c, scope, before.subjectId, left);
+      await markSignIns(c, scope, before.subjectId, signIns);
     } catch (err) {
       const { status } = mapError(err);
       const reason = owedReasonOf(err, status);
@@ -14736,7 +14738,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }).catch((e) => console.error('owed erasure: alert failed', e));
   };
 
-  /** One ops failure, when an erasure is first owed for nothing but the mark in a script the scope left. */
+  /** One ops failure, when an erasure is first owed for nothing but the mark in a script's sign-in records. */
   const alertMarkOwed = async (c: ReqCtx, before: DueOwedErasure, after: DueOwedErasure): Promise<void> => {
     if (owedForTheMarkAlone(before.reason)) return;
     await c.var.admin.recordOpsFailure({
@@ -14746,7 +14748,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       tenantId: after.tenantId as TenantId,
       scopeId: after.scopeId as ScopeId,
       message: `the erasure of subject ${after.subjectId} at scope ${after.scopeId} has landed but for the sign-in records ` +
-        `in a script the scope left, and stays owed until that script takes the mark; ${after.reason}`,
+        `in a script, and stays owed until that script takes the mark; ${after.reason}`,
     }).catch((e) => console.error('owed erasure: alert failed', e));
   };
 
@@ -14897,14 +14899,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * The pass's try of a row owed for the mark alone: the old scripts are asked, and nothing else of the erasure runs
+   * The scripts an erasure of `scope` reaches, which may keep its sign-in records, for a try of the mark alone: the
+   * ones `shredOnce` redacts, one that cannot be reached named with no client. A move in flight keeps the row owed,
+   * as it refuses a whole try: it can restore records into a script nothing names yet.
+   */
+  const signInStoresOf = async (c: ReqCtx, scope: Scope): Promise<SignInStores> => {
+    const copies = await listAllScopeScriptCopies(c.var.admin, c.get('actor'), scope.tenantId, scope.id);
+    if (copies.some((copy) => copy.state === 'pending')) throw new ControlPlaneError(412, `scope ${scope.id} has a copy move in flight`);
+    const currentRef = await routeOf(c, scope);
+    const refs = new Set(copies.filter((copy) => isLiveCopyState(copy.state)).map((copy) => copy.scriptRef));
+    if (currentRef) refs.add(currentRef);
+    const stores = new Map<string, VerticalClient | undefined>();
+    for (const ref of refs) stores.set(ref, await options.resolveVerticalRef?.(ref, { tenantId: scope.tenantId, id: scope.id }));
+    const bySlug = currentRef ? undefined : (await deploymentForScope(c, scope))?.client;
+    if (bySlug) stores.set(scope.vertical!, bySlug);
+    return stores;
+  };
+
+  /**
+   * The pass's try of a row owed for the mark alone: the scripts are asked, and nothing else of the erasure runs
    * again, so the scope's erasure epoch stays where it was however long a script takes. Answers whether it landed.
    */
   const retryMark = async (c: ReqCtx, scope: Scope, row: DueOwedErasure, claimed: boolean): Promise<boolean> => {
     const key = [c.get('actor'), scope.tenantId, scope.id, row.subjectId] as const;
     const counted = { markOnly: true, ...(claimed ? { claimed } : {}) };
     try {
-      await markErasedInOldCopies({ admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef }, scope, row.subjectId);
+      await markSignIns(c, scope, row.subjectId, await signInStoresOf(c, scope));
     } catch (err) {
       // Any other failure to ask leaves the row saying what it said: still only the mark.
       const reason = err instanceof EraseMarkOwed ? owedReasonOf(err, err.status) : row.reason;
@@ -15066,9 +15086,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const admin = c.var.admin;
     if (!admin.holdOwedErasure || !admin.recordOwedErasure) {
-      const left = new Set<string>();
-      const receipt = await shredOnce(c, scope, subjectId, actors, { left });
-      await markOldCopies(c, scope, subjectId, left);
+      const signIns = new Map<string, VerticalClient>();
+      const receipt = await shredOnce(c, scope, subjectId, actors, { signIns });
+      await markSignIns(c, scope, subjectId, signIns);
       return c.json(receipt);
     }
     // #37: held as owed BEFORE anything is erased, so a try that stops half way is the scheduled

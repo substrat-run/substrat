@@ -69,6 +69,8 @@ describe('a subject erasure the platform owes (#37)', () => {
       resolveVerticalRef: async () => {
         if (deployment.state === 'unreachable') return undefined;
         return {
+          // Keeps nobody's sign-in records.
+          signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
           redactSubject: async () => {
             if (deployment.state === 'refusing') throw new ControlPlaneError(404, `no scope here; ask ${WORDS}`);
             if (deployment.state === 'forbidding') throw new ControlPlaneError(403, 'forbidden');

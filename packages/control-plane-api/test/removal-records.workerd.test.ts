@@ -17,7 +17,7 @@ import { platformSignedFetch } from '../src/platform-wire.js';
 import { VerticalClient } from '../src/vertical-client.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
 import { drainScopeScriptCopies, reapSignInRecords, sweepScopeScriptCopies } from '../src/scope-copy-cleanup.js';
-import { markErasedInOldCopies } from '../src/erased-in-old-copies.js';
+import { markErasedSignIns } from '../src/erased-in-old-copies.js';
 import { leftRecordsOf } from '../src/sign-in-move.js';
 import { SignInRecordsRefused } from '../src/sign-in-records.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
@@ -373,7 +373,7 @@ describe('a script that hands over no records', () => {
   it.each([
     ['nothing is filed or owed for a snapshot that never had a name', false, true, []],
     ['a copy that had one is named, its names gone by now', true, false, ['sign-in-records-left']],
-  ])('%s', async (_what, named, gone, filed) => {
+  ])('%s, and an erasure owes a mark there as its removal would', async (_what, named, gone, filed) => {
     const { t, sc } = await installed();
     const copy = await host.snapshotScope(staff, t, sc);
     if (named) {
@@ -385,6 +385,10 @@ describe('a script that hands over no records', () => {
     expect(await reapSignInRecords({ admin: host.admin, actor: staff }, t, copy, holder as never, 'never-pushed-again', [])).toBe(gone);
     expect((await host.admin.listOpsFailures(staff, { scopeId: copy })).map((f) => f.stage)).toEqual(filed);
     expect((await ledger(t, copy)).map(([, state]) => state)).toEqual(gone ? [] : ['eligible']);
+    const erased = markErasedSignIns({ admin: host.admin, actor: staff }, (await host.admin.getScopeRecord(staff, t, copy))!, 'P-ann',
+      new Map([['never-pushed-again', holder as never]]));
+    if (gone) await erased;
+    else await expect(erased).rejects.toMatchObject({ status: 502 });
   });
 
   it('reads once more where the rows changed between the read and the clear', async () => {
@@ -433,22 +437,23 @@ describe('what an erasure asks of a script that cannot be told in full', () => {
       appends += 1;
       throw new SignInRecordsRefused(409, 'missing-table', 'x');
     } };
-    const admin = {
-      listScopeScriptCopies: async () => [{ scriptRef: 'old', moveId: 'M1', state: 'retained' }],
-      getVersion: async () => undefined,
-    };
-    const asked = markErasedInOldCopies({ admin, actor: staff, resolveRef: async () => holder } as never, { id: SCOPE, tenantId: TENANT } as never, 'P-ann');
+    const asked = markErasedSignIns({ admin: host.admin, actor: staff }, { id: SCOPE, tenantId: TENANT } as never, 'P-ann', new Map([['old', holder as never]]));
     if (owed) await expect(asked).rejects.toThrow(owed);
     else await asked;
     expect(appends).toBe(writes);
   });
+
+  it('counts a script nothing reaches as not told', async () => {
+    const asked = markErasedSignIns({ admin: host.admin, actor: staff }, { id: SCOPE, tenantId: TENANT } as never, 'P-ann', new Map([['gone', undefined]]));
+    await expect(asked).rejects.toThrow(/'gone' \(not reached\)$/);
+  });
 });
 
-describe('a person erased where an app runs, and a script a move left', () => {
-  /** The subject erasure's own call for one person, for the scripts other than the one the scope runs on. */
-  const erase = async (t: TenantId, sc: ScopeId, ...scripts: Script[]) => markErasedInOldCopies(
-    { admin: host.admin, actor: staff, resolveRef: async (ref) => scripts.find((s) => s.ref === ref)?.client },
-    (await host.admin.getScopeRecord(staff, t, sc))!, 'P-ann');
+describe('a person erased, in the script an app runs on and one a move left', () => {
+  /** The subject erasure's own call for one person, over the scripts it reached. */
+  const erase = async (t: TenantId, sc: ScopeId, ...scripts: Script[]) => markErasedSignIns(
+    { admin: host.admin, actor: staff },
+    (await host.admin.getScopeRecord(staff, t, sc))!, 'P-ann', new Map(scripts.map((s) => [s.ref, s.client])));
   const PERSON = ['person_seat', 'person_profile', 'person_login'];
   /** The app served from `served`, with `left` named in its ledger as the script a move read its records from. */
   async function moved(served: Script, left: Script): Promise<{ t: TenantId; sc: ScopeId }> {
@@ -481,8 +486,7 @@ describe('a person erased where an app runs, and a script a move left', () => {
     if (written) await left.store(t, 'recordSite', sc, 'later', 'Later');
     await erase(t, sc, served, left);
     expect(await rows(left, t, sc, PERSON)).toEqual([0, 0, 0]);
-    // The script it runs on is the people door's to tell.
-    expect(await rows(served, t, sc, PERSON)).toEqual([1, 1, 1]);
+    expect(await rows(served, t, sc, PERSON)).toEqual([0, 0, 0]);
     expect(await left.store(t, 'run', 'SELECT principal FROM person_erased WHERE scope_id = ?', [sc])).toEqual([{ principal: 'P-ann' }]);
     // Nobody else's rows there.
     expect((await rows(left, t, sc, ['identity', 'invite'])).every((n) => n === 1)).toBe(true);
@@ -558,5 +562,54 @@ describe('a person erased where an app runs, and a script a move left', () => {
     await left.pushAgain();
     await erase(t, sc, served, left);
     expect(await rows(left, t, sc, PERSON)).toEqual([0, 0, 0]);
+  });
+
+  /** Someone signed into the app, under an id an erasure takes, with an invite in their name. */
+  async function known(on: Script, t: TenantId, sc: ScopeId, name: string): Promise<string> {
+    const principal = ulid();
+    await on.store(t, 'bindPersona', sc, `sub|${name}`, principal);
+    await on.store(t, 'run', 'INSERT INTO invite (token_hash, scope_id, principal, role_key, email) VALUES (?, ?, ?, ?, ?)',
+      [`hash-${principal}`, sc, principal, 'editor', `${name}@acme.example`]);
+    return principal;
+  }
+  const shred = (on: ReturnType<typeof api>, t: TenantId, sc: ScopeId, principal: string) =>
+    on.request(`/tenants/${t}/scopes/${sc}/subjects/${principal}/shred`, { method: 'POST', headers: auth, body: '{}' });
+
+  it.each([
+    ['routed to its version’s script', true],
+    ['reached by its name', false],
+  ])('through the erasure’s own door ends their login and their invite, where the app is %s', async (_how, routed) => {
+    const served = script(`door-${routed}`);
+    const { t, sc } = await installed(served);
+    if (routed) await host.admin.bindScopeVersion(staff, t, sc, await versionOn(served));
+    const gone = await known(served, t, sc, 'gone');
+    const res = await shred(api(served), t, sc, gone);
+    expect(res.status, await res.text()).toBe(200);
+    expect(await served.store(t, 'resolvePrincipal', sc, 'sub|gone')).toBeNull();
+    expect(await served.store(t, 'run', 'SELECT principal FROM invite WHERE principal = ?', [gone])).toEqual([]);
+    // Nobody else's: the owner still signs in.
+    expect(await served.store(t, 'resolvePrincipal', sc, 'sub|owner')).toBe('P-owner');
+  });
+
+  it('through that door stays owed while the script the app runs on cannot take the mark, which the pass gives it', async () => {
+    const served = script('door-old', { old: true });
+    const { t, sc } = await installed(served);
+    await host.admin.bindScopeVersion(staff, t, sc, await versionOn(served));
+    const gone = await known(served, t, sc, 'gone');
+    const on = api(served);
+    const res = await shred(on, t, sc, gone);
+    expect(res.status, await res.text()).toBe(202);
+    expect(await host.admin.listOpsFailures(staff, { operation: 'subject-erasure', scopeId: sc })).toMatchObject([{ stage: 'sign-in-mark-owed' }]);
+    const owed = async () => (await host.admin.owedErasures!(staff, t)).erasures.length;
+    let now = Date.now();
+    const pass = () => on.retryOwedErasures({ actor: staff, now: new Date((now += 40 * 24 * 3_600_000)).toISOString() });
+    await served.pushAgain();
+    // A move in flight can put records back in a script nothing names yet.
+    await host.admin.recordScopeScriptCopy(staff, t, sc, 'elsewhere', 'M2', { role: 'source' });
+    await pass();
+    expect([await owed(), await served.store(t, 'resolvePrincipal', sc, 'sub|gone')]).toEqual([1, gone]);
+    await host.admin.settleScopeScriptCopy(staff, t, sc, 'elsewhere', 'M2', 'done');
+    await pass();
+    expect([await owed(), await served.store(t, 'resolvePrincipal', sc, 'sub|gone')]).toEqual([0, null]);
   });
 });

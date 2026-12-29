@@ -98,12 +98,12 @@ describe("an erasure at the master erases each dependent's own data, after its d
   const asks: string[] = [];
   /** The same, as `<scope>:<person>`. */
   const asksFor: string[] = [];
+  const signInRecords = async (op: string, _tenant: string, s: string) => {
+    if (op === 'append') calls.push(`mark:${s}`);
+    return { rows: {}, digest: 'd', empty: false, marks: { arrived: null, left: null }, ended: [], sites: [] };
+  };
   const deployment = {
-    signInRecords: async (op: string, _tenant: string, s: string) => {
-      if (unmarkable.has(s)) throw new ControlPlaneError(503, 'out of reach');
-      if (op === 'append') calls.push(`mark:${s}`);
-      return { rows: {}, digest: 'd', empty: false, marks: { arrived: null, left: null }, ended: [], sites: [] };
-    },
+    signInRecords,
     erasePerson: async (input: { scopeId: string; principal: string }) => {
       asks.push(input.scopeId);
       asksFor.push(`${input.scopeId}:${input.principal}`);
@@ -121,6 +121,12 @@ describe("an erasure at the master erases each dependent's own data, after its d
       return { events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } };
     },
   } as unknown as VerticalClient;
+  const oldScript = Object.assign(Object.create(deployment), {
+    signInRecords: async (op: string, tenant: string, s: string) => {
+      if (unmarkable.has(s)) throw new ControlPlaneError(503, 'out of reach');
+      return signInRecords(op, tenant, s);
+    },
+  }) as VerticalClient;
 
   const install = async (vertical: string, people?: { master: string }): Promise<ScopeId> => {
     const s = scopeId.parse(ulid());
@@ -202,7 +208,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       verticals: { todo: deployment, notes: deployment, tock: deployment, ticket0: deployment, manyfold: deployment, board: deployment },
-      resolveVerticalRef: async () => deployment,
+      // A script an app left is told apart by name: `unmarkable` scopes refuse there, not where they run.
+      resolveVerticalRef: async (ref) => (ref.endsWith('-old') ? oldScript : deployment),
     });
   });
 
@@ -304,7 +311,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(await host.admin.listOpsFailures(staff, { operation: 'subject-erasure', scopeId: dep })).toMatchObject([{ stage: 'sign-in-mark-owed' }]);
     unmarkable.delete(dep);
     await pass(subject);
-    expect(calls.filter((call) => call === `mark:${dep}`)).toHaveLength(1);
+    // Where it runs, on each of the three tries, and in the old script once that takes it.
+    expect(calls.filter((call) => call === `mark:${dep}`)).toHaveLength(4);
     expect(await x.owed(subject)).toEqual([]);
     expect(await x.read(from, subject)).toMatchObject({ state: 'done' });
   });

@@ -455,11 +455,12 @@ export async function strandScopeScriptCopies(
 
 /**
  * A copy of another scope that never had a name: a snapshot. Nobody can have signed in to it, so records a script will
- * not hand over are nobody's, and its removal files and owes nothing for them. Asked of the admin log, which keeps
- * every bind: a reap's own unroute has taken the names by the time a failed one is tried again. Where the log's window
- * has pruned the bind of an old snapshot that was pinned and named, that snapshot counts as nameless too.
+ * not hand over are nobody's: its removal files and owes nothing for them, and an erasure owes no mark there. Asked of
+ * the admin log, which keeps every bind: a reap's own unroute has taken the names by the time a failed one is tried
+ * again. Where the log's window has pruned the bind of an old snapshot that was pinned and named, that snapshot counts
+ * as nameless too.
  */
-async function isNamelessSnapshot(
+export async function isNamelessSnapshot(
   admin: Pick<HostAdmin, 'getScopeRecord' | 'auditLog'>, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
 ): Promise<boolean> {
   const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
