@@ -454,6 +454,19 @@ export async function strandScopeScriptCopies(
 }
 
 /**
+ * A copy of another scope that never had a name: a snapshot. Nobody can have signed in to it, so records a script will
+ * not hand over are nobody's, and its removal files and owes nothing for them. Asked of the admin log, which keeps
+ * every bind: a reap's own unroute has taken the names by the time a failed one is tried again.
+ */
+async function isNamelessSnapshot(
+  admin: Pick<HostAdmin, 'getScopeRecord' | 'auditLog'>, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
+): Promise<boolean> {
+  const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+  if (!scope?.forkedFrom || scope.kind === 'preview') return false;
+  return (await admin.auditLog(actor, { tenantId, scopeId, action: 'bindHostname', limit: 1 })).length === 0;
+}
+
+/**
  * A reaped scope's sign-in records in one script: who signs in, the invites, the owner's seat and the people, in
  * the app's sign-in store, which `/internal/delete-scope` leaves. Read, then removed as read; for the team's last
  * scope in the script, the team's sessions too. A store written to in between is read once more.
@@ -471,6 +484,7 @@ export async function reapSignInRecords(
   owe = true,
 ): Promise<boolean> {
   if (typeof holder.signInRecords !== 'function' || (await clearSignInRecords(input, tenantId, scopeId, holder, ref))) return true;
+  if (await isNamelessSnapshot(input.admin, input.actor, tenantId, scopeId)) return true;
   await input.admin.recordOpsFailure({
     actor: input.actor,
     operation: 'scope.reap',
@@ -605,12 +619,15 @@ export async function drainScopeScriptCopies(
       await strandScopeScriptCopies(input, tenantId, scopeId, ref, copies);
       stranded.add(ref);
     }
-    if (!stranded.has(ref) && !(await reapSignInRecords(input, tenantId, scopeId, client, ref, copies))) recordsLeft.add(ref);
+    // Named before the clear below, which may settle the kept entries: a retry finds them only until then.
     if (kept.length && !stranded.has(ref)) {
       await input.admin.recordKeptCopyResolution(input.actor, tenantId, scopeId, {
         action: 'discard', script: ref, liveScript: null, keptAt: mark?.keptAt ?? '',
         revisionBefore: mark?.revision ?? kept[0]!.revision, revisionAfter: null,
       });
+    }
+    if (!stranded.has(ref) && !(await reapSignInRecords(input, tenantId, scopeId, client, ref, copies))) recordsLeft.add(ref);
+    if (kept.length && !stranded.has(ref)) {
       // Settled here, so a try that fails later in this scope does not name the copy again.
       for (const copy of kept) await input.admin.settleScopeScriptCopy(input.actor, tenantId, scopeId, ref, copy.moveId, 'done');
     }
