@@ -62,10 +62,15 @@ async function provider(i: World) {
     });
     vi.spyOn(inside, 'restartSoon').mockImplementation(() => { asked++; });
   });
-  const restart = async () => {
+  const restart = async (without?: string) => {
     const to = armed;
     armed = undefined;
-    if (to) await runInDurableObject(objectOf(i), (_o, { storage }) => putBack(storage, bookmarks[Number(to.slice(1))]!));
+    if (to) {
+      await runInDurableObject(objectOf(i), (_o, { storage }) => {
+        putBack(storage, bookmarks[Number(to.slice(1))]!);
+        if (without) storage.kv.delete(without);
+      });
+    }
     await evictDurableObject(objectOf(i));
   };
   return { calls, restart, asked: () => asked };
@@ -196,6 +201,27 @@ it('opens again unchanged when the restore cannot be armed', async () => {
   expect(await state(i)).toBe('open');
   expect(await settled(i, rewindId)).toBe('not-rewound');
   expect(await status(remove())).toBe(204);
+});
+
+it('says that it did not go back only where its storage shows it, and closes where the note was lost', async () => {
+  const i = await issuer(false);
+  const { calls, restart } = await provider(i);
+  const pointId = await point(i, 'staff');
+  const { restore } = calls;
+  calls.restore = async () => {};
+  const never = await goBack(i, pointId);
+  await restart();
+  expect(await settled(i, never.rewindId)).toBe('not-rewound');
+  expect(await state(i)).toBe('open');
+
+  calls.restore = restore;
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { rewindId } = await goBack(i, pointId);
+  await restart(NOTE);
+  expect(await settled(i, rewindId)).toBe('rewound');
+  await evictDurableObject(objectOf(i));
+  expect(await state(i)).toBe('rewound');
+  expect(await end(i)).toMatchObject({ rewindIds: [rewindId] });
 });
 
 it('opens by itself where a point was cut off, and stays closed while its keeper does not answer', async () => {

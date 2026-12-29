@@ -29,6 +29,8 @@ const POINTS = 'rewind:points';
 const SCHEMA = 'rewind:schema';
 export const CLOSED_AT = 'rewind:closed-at';
 export const ENDED = 'rewind:ended';
+/** The rewind asked for last, in the storage it leaves behind: still there, the issuer did not go back. */
+export const ASKED = 'rewind:asked';
 
 export interface Note {
   pointId: string;

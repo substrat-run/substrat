@@ -3,7 +3,7 @@ import { ISSUER_CLOSED } from './do-contract.js';
 import { log } from './log.js';
 import { partitionCount } from './partition-switch.js';
 import {
-  CLOSED_AT, CLOSED_AT_LEAST_MS, DAILY_POINT_MS, ENDED, NOTE,
+  ASKED, CLOSED_AT, CLOSED_AT_LEAST_MS, DAILY_POINT_MS, ENDED, NOTE,
   endEverything, keepPoint, lock, noteSchema, ownPoints, publicPoint, readLists, refusalOf, schemaMoved, takeBookmark, undoHorizon, unlock,
   type Note, type PointInTime, type RewindStorage,
 } from './rewind.js';
@@ -198,7 +198,7 @@ export class RewindDoor {
     if (!undo) throw new RewindRefused(409, 'there is no point to undo this with: record one first');
     if (this.#shut) throw new RewindRefused(409, 'this issuer is already being taken back');
     this.#shut = true;
-    const { storage: { sql }, now } = this.deps;
+    const { storage: { sql, kv }, now } = this.deps;
     let told = false;
     try {
       await this.#taking;
@@ -208,6 +208,7 @@ export class RewindDoor {
       if (refusal) throw new RewindRefused(409, `not to this point: ${refusal}`);
       // From rewound storage nothing is read: it lacks who was shut out since, and the keeper has them.
       const lists = this.#note ? null : readLists(sql, now());
+      kv.put(ASKED, input.rewindId);
       told = true;
       await this.#ask('arm', { rewindId: input.rewindId, pointId: point.id, at: now() }, lists);
       await this.deps.pit().restore(point.bookmark);
@@ -243,8 +244,16 @@ export class RewindDoor {
       await this.#ask('ended', ended.rewindIds);
       return { outcome: 'ended' };
     }
-    await this.#ask('notRewound', rewindId);
-    return { outcome: 'not-rewound' };
+    const { kv } = this.deps.storage;
+    if (kv.get<string>(ASKED) === rewindId) {
+      await this.#ask('notRewound', rewindId);
+      return { outcome: 'not-rewound' };
+    }
+    // Other storage than the one that was asked, and no note in it. "It did not go back" is never a guess: close.
+    log.error('this issuer went back to an earlier point, and the point carried no note', { point: entry.pointId });
+    this.#note = { pointId: entry.pointId };
+    kv.put(NOTE, this.#note);
+    return this.settle(rewindId);
   }
 
   /** End what the rewind brought back, and open. Repeated, it answers what the first one did. */
