@@ -9644,6 +9644,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             if (waits) waits.leftMs -= taken.waited;
             if (taken.mark === null) throw deliveredTo(scopeId);
             marked = taken.mark;
+            // Again, now that none can begin: an auth server may have been taken back while its data was copied.
+            await refuseWhileTakenBack(c, tenantId, scopeId);
           }
           changedSince = await sourceChanged();
         }
@@ -10418,6 +10420,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       try {
         marked = (await markMove({ admin: c.var.admin, actor }, scope.tenantId, scope.id, moveMarkWaitMs)).mark;
         if (marked === null) throw deliveredTo(scope.id);
+        // As a move asks: none can begin from here on.
+        await refuseWhileTakenBack(c, scope.tenantId, scope.id);
         now = await retryTransient(() => stale.source.loadMarker(scope.id));
       } catch (e) {
         await dropUnbound(stale); // no bind follows
@@ -17199,7 +17203,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const issuer = await verticalForScope(c, scope);
     if (!issuer) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, actor, scope));
-    return { admin: c.var.admin, actor, tenantId, scopeId, issuer, waitMs: options.issuerRewindWaitMs };
+    return {
+      admin: c.var.admin, actor, tenantId, scopeId, issuer, scope, waitMs: options.issuerRewindWaitMs, moveWaitMs: options.settingsMoveWaitMs,
+      issuerAt: followBinding({ admin: c.var.admin, actor }, scope, issuer, (now) => verticalForScope(c, now)),
+    };
   };
   const isIssuerScope = async (c: ReqCtx, scope: Scope): Promise<boolean> => {
     if (!scope.vertical) return false;

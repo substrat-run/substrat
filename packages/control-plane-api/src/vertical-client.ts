@@ -2540,12 +2540,15 @@ export class VerticalClient {
         `then re-run. Nothing was changed there.`,
       shape: `auth server answered ${verb} with an unexpected shape for scope ${issuerScopeId}.`,
     };
-    return this.parsedAnswer(verb, rule, schema, () =>
-      this.options.fetch(`${base}${path}`, {
-        method,
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
-        body: JSON.stringify(body),
-      }),
+    return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
+      this.parsedAnswer(verb, rule, schema, () =>
+        this.options.fetch(`${base}${path}`, {
+          method,
+          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          body: JSON.stringify(body),
+          signal,
+        }),
+      ),
     );
   }
 

@@ -1,6 +1,7 @@
 import { AUDIT_ERROR_MAX, provesNothingChanged, type AdminAction, type AdminLogEntry, type IssuerPoint, type IssuerRewindAudit, type IssuerRewindEnded, type IssuerRewindEntry, type IssuerRewindKeep, type IssuerRewindOverview, type IssuerRewindSettled, type IssuerRewindTodo, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { boundAs, changeClients, type ScopeMark, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /**
@@ -17,8 +18,11 @@ import type { VerticalClient } from './vertical-client.js';
  * Until 4, or a "not rewound", the scope is not unsuspended or unarchived, and it is moved to no other
  * version ({@link openIssuerRewind}, {@link openIssuerRewinds}). That is judged by these rows and not by
  * the issuer, since an older build of it knows of no rewind and would answer.
+ *
+ * What changes the issuer is asked while its scope is not being moved (`changeClients`). The intent is written under the
+ * same mark as the rewind that follows it, and a move asks for open rewinds once it has its own, so neither misses the other.
  */
-type RewindAdmin = Pick<HostAdmin, 'auditLog' | 'recordIssuerRewind' | 'listTenants'>;
+type RewindAdmin = Pick<HostAdmin, 'auditLog' | 'recordIssuerRewind' | 'listTenants' | ScopeMarks>;
 interface Asked {
   admin: RewindAdmin;
   actor: PlatformActorId;
@@ -27,6 +31,12 @@ interface Asked {
 }
 export interface IssuerRewindDeps extends Asked {
   issuer: VerticalClient;
+  /** The issuer's scope, as it was read to find `issuer`. */
+  scope: Parameters<typeof boundAs>[1];
+  /** The issuer where it runs once its scope is marked (`followBinding`). */
+  issuerAt: (mark: ScopeMark | null) => Promise<VerticalClient>;
+  /** `MOVE_WAIT_MS` unless given (`whileNotMoving`). */
+  moveWaitMs?: number;
   /** Between two questions to an issuer that is restarting. */
   waitMs?: number;
 }
@@ -123,10 +133,20 @@ export async function rewindIssuer(deps: IssuerRewindDeps, ask: { pointId: strin
     change: 'rewind' as const, ...at(deps), operationId: rewindId, note: ask.note,
     point: { id: point.id, takenAt: point.takenAt }, undo: { id: undo.id, takenAt: undo.takenAt },
   };
-  await admin.recordIssuerRewind(actor, { ...row, phase: 'intent' });
+  let intended = false;
+  // Both points are those of the instance asked above, so one that moved since is not asked to go back to them.
+  const sameInstance = async (mark: ScopeMark | null): Promise<VerticalClient> => {
+    if (!boundAs(mark, deps.scope)) throw new ControlPlaneError(409, 'this auth server was moved meanwhile, and did not go back: ask again');
+    return issuer;
+  };
   try {
-    await issuer.startIssuerRewind({ ...at(deps), rewindId, pointId: point.id, undoId: undo.id });
+    await changeClients(deps, deps.tenantId, deps.scopeId, sameInstance, async (same) => {
+      await admin.recordIssuerRewind(actor, { ...row, phase: 'intent' });
+      intended = true;
+      await same.startIssuerRewind({ ...at(deps), rewindId, pointId: point.id, undoId: undo.id });
+    });
   } catch (error) {
+    if (!intended) throw error;
     if (provesNothingChanged(error)) {
       await admin.recordIssuerRewind(actor, { ...row, phase: 'refused', error: messageOf(error) });
       throw error;
@@ -145,7 +165,7 @@ export async function rewindIssuer(deps: IssuerRewindDeps, ask: { pointId: strin
  * nothing is written, and the same call repeated goes on. Throws the issuer's own refusal.
  */
 export async function settleIssuerRewind(deps: IssuerRewindDeps, rewindId: string): Promise<RewindRun['outcome']> {
-  const { issuer, admin, actor, waitMs = DEFAULT_WAIT_MS } = deps;
+  const { admin, actor, waitMs = DEFAULT_WAIT_MS } = deps;
   const inLog = async () => (await rewindsOf(deps)).rewinds.find((r) => r.rewindId === rewindId);
   const entry = await inLog();
   if (!entry) throw new ControlPlaneError(404, `no rewind ${rewindId} was asked for here`);
@@ -153,7 +173,7 @@ export async function settleIssuerRewind(deps: IssuerRewindDeps, rewindId: strin
   for (let tries = 0; tries < SETTLE_TRIES && (answer === undefined || answer === 'restarting'); tries++) {
     if (tries > 0) await new Promise((r) => setTimeout(r, waitMs));
     try {
-      answer = (await issuer.settleIssuerRewind({ ...at(deps), rewindId })).outcome;
+      answer = (await changeClients(deps, deps.tenantId, deps.scopeId, deps.issuerAt, (issuer) => issuer.settleIssuerRewind({ ...at(deps), rewindId }))).outcome;
     } catch (error) {
       // A restart may cut the question off. A refusal is an answer, and so is the last failure.
       if (provesNothingChanged(error) || tries === SETTLE_TRIES - 1) throw error;
@@ -173,13 +193,13 @@ export async function settleIssuerRewind(deps: IssuerRewindDeps, rewindId: strin
 
 /** End everything the rewind brought back. Repeated after a lost answer, the issuer tells it again, and the row is written. */
 export async function endIssuerRewind(deps: IssuerRewindDeps, keep?: IssuerRewindKeep): Promise<IssuerRewindEnded> {
-  const { issuer, admin, actor } = deps;
+  const { admin, actor } = deps;
   await refuseUnsettled(deps);
   const row = { change: 'end' as const, ...at(deps), operationId: ulid() };
   await admin.recordIssuerRewind(actor, { ...row, phase: 'intent' });
   let report: IssuerRewindEnded;
   try {
-    report = await issuer.endIssuerRewind({ ...at(deps), ...(keep ? { keep } : {}) });
+    report = await changeClients(deps, deps.tenantId, deps.scopeId, deps.issuerAt, (issuer) => issuer.endIssuerRewind({ ...at(deps), ...(keep ? { keep } : {}) }));
   } catch (error) {
     if (provesNothingChanged(error)) await admin.recordIssuerRewind(actor, { ...row, phase: 'refused', error: messageOf(error) });
     throw error;

@@ -578,6 +578,18 @@ describe('a move whose source changes after its copy was read', () => {
       expect(of(sid, '')).toEqual([]);
     });
 
+    it.each(TWO)('an auth server taken back while %s copied it stays where it is', async (_what, make) => {
+      const { sid, go } = await make();
+      const from = await routed(sid);
+      const before = await record(sid);
+      const at = { id: 'p1', takenAt: new Date().toISOString() };
+      hooks.scope = sid;
+      hooks.afterLoad = once(() => void host.admin.recordIssuerRewind(staff, { change: 'rewind', phase: 'intent', tenantId: t, scopeId: sid, operationId: ulid(), point: at, undo: at, note: '' }));
+      const res = await go();
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('nothing was moved: this auth server was asked to go back')]);
+      expect([await record(sid), await routed(sid), of(sid, '')]).toEqual([before, from, []]);
+    });
+
     it('a promote names the install whose mark ran out before its bind as one that took too long, and goes on', async () => {
       const { slug, v1, v2 } = await pushed();
       const sid = await scopeOn(slug, v1);

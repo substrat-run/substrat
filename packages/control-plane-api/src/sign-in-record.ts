@@ -73,6 +73,9 @@ export const SIGN_IN_BUSY = 'a sign-in change for this scope is in progress, try
 /** The 409's detail while the scope is being moved to another script. */
 export const SCOPE_MOVING = 'this app is being moved, try again in a moment';
 
+/** The same while an auth-server is being moved, for a change to a client registered there (`changeClients`). */
+export const ISSUER_MOVING = 'the auth server this app signs in at is being moved, try again in a moment';
+
 /** How long a delivery waits for a move of its scope to end before it is refused (`moveWaitMs` in `DeliveryDeps`). */
 export const MOVE_WAIT_MS = 5_000;
 const MOVE_WAIT_FIRST_STEP_MS = 100;
@@ -170,21 +173,21 @@ export async function markMove(
  *
  * The mark is released once `run` is over, unless it failed without the instance's own answer: a call that timed
  * out may still be carried out there, so its mark is left to end by itself. `repeated` releases it then too: what the
- * call carries, a move sends again to the copy the scope then runs in.
+ * call carries, a move sends again to the copy the scope then runs in. `moving` is the refusal's text.
  */
 export async function whileNotMoving<T>(
   deps: MarkDeps,
   tenantId: TenantId,
   scopeId: ScopeId,
   run: (mark: ScopeMark | null) => Promise<T>,
-  opts: { repeated?: boolean } = {},
+  opts: { repeated?: boolean; moving?: string } = {},
 ): Promise<T> {
   const { admin, actor } = deps;
   if (deps.under !== undefined) return run(deps.under);
   if (!admin.markScopeSettings) return run(null);
   const { given: marked, asked } = await askUntilGiven(() => admin.markScopeSettings!(actor, tenantId, scopeId), deps.moveWaitMs ?? MOVE_WAIT_MS);
   // The class every caller already reads a refusal of the instance as: a 4xx, so nothing was written there.
-  if (marked === null) throw new ControlPlaneError(409, SCOPE_MOVING);
+  if (marked === null) throw new ControlPlaneError(409, opts.moving ?? SCOPE_MOVING);
   const { mark } = marked;
   // Best effort: a mark not released ends on its own.
   const release = () => admin.releaseScopeSettings?.(actor, tenantId, scopeId, mark).catch(() => undefined);
@@ -217,6 +220,7 @@ export async function changePeople<C, T>(
   scopeId: ScopeId,
   at: (mark: ScopeMark | null) => Promise<C>,
   change: (instance: C) => Promise<T>,
+  opts: { moving?: string } = {},
 ): Promise<T> {
   return whileNotMoving(deps, tenantId, scopeId, async (mark) => {
     const instance = await at(mark);
@@ -224,7 +228,25 @@ export async function changePeople<C, T>(
       throw new ControlPlaneError(409, 'finding where this app runs took too long, and nothing was changed; try again');
     }
     return change(instance);
-  });
+  }, opts);
+}
+
+/**
+ * One change to the clients an auth-server holds, or to how far back its data is taken (`change`), at the instance
+ * `at` finds once the AUTH-SERVER's scope is marked: the one function in front of every ensure, mint, pause and removal
+ * of a client there. An app whose own secret the change replaces is marked first, and then its auth-server, so either
+ * one being moved refuses the change before the old secret stops working. A removal refused here is still owed: its
+ * callers repeat it.
+ */
+export function changeClients<C, T>(
+  { admin, actor, moveWaitMs }: MarkDeps,
+  tenantId: TenantId,
+  issuerScopeId: ScopeId,
+  at: (mark: ScopeMark | null) => Promise<C>,
+  change: (issuer: C) => Promise<T>,
+): Promise<T> {
+  // Never under the app's own mark (`under`), which is another scope's.
+  return changePeople({ admin, actor, ...(moveWaitMs === undefined ? {} : { moveWaitMs }) }, tenantId, issuerScopeId, at, change, { moving: ISSUER_MOVING });
 }
 
 /** Whether the scope, as a caller read it, was still bound to the same version and script when the mark was given. */
