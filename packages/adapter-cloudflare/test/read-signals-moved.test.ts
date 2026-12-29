@@ -42,8 +42,23 @@ it("a moved scope's old copy closes its open live connections once the seal is w
   ws.accept();
   const closes: number[] = [];
   ws.addEventListener('close', (event) => closes.push(event.code));
+  // A live feed (an untagged socket) is open on the same copy.
+  const feedResponse = await host.liveReads.subscribe({
+    tenantId: t,
+    scopeId: s,
+    principal: alice,
+    request: new Request('https://app.test/live', {
+      headers: { Upgrade: 'websocket', Connection: 'Upgrade', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==' },
+    }),
+  });
+  expect(feedResponse.status).toBe(101);
+  const feed = feedResponse.webSocket!;
+  feed.accept();
+  const feedCloses: number[] = [];
+  feed.addEventListener('close', (event) => feedCloses.push(event.code));
   await sleep(50);
   expect(closes).toEqual([]);
+  expect(feedCloses).toEqual([]);
 
   // A wipe refused (the store was loaded since the export read it) leaves the scope served here: its sockets stay.
   const { loadStamp } = await host.exportScopeStampedLocal(s);
@@ -51,12 +66,15 @@ it("a moved scope's old copy closes its open live connections once the seal is w
   expect(await host.wipeCarriedLocal(s, ulid(), away)).toBe(false);
   await sleep(100);
   expect(closes).toEqual([]);
+  expect(feedCloses).toEqual([]);
 
   // The seal is written: the socket closes with the code its client opens another on, once.
   expect(await host.wipeCarriedLocal(s, loadStamp, away)).toBe(true);
   await until(() => closes.length > 0);
   await sleep(50);
   expect(closes).toEqual([READ_SIGNAL_CLOSE.again]);
+  await until(() => feedCloses.length > 0);
+  expect(feedCloses).toEqual([1012]);
 
   // A socket opened on the old copy afterwards is refused, not served.
   await expect(open()).rejects.toThrow(/carried to another script/);

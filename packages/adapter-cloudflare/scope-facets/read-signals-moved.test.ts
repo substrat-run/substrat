@@ -44,19 +44,42 @@ it('closes a page\'s live reads with the code that opens another, whichever way 
     return closes;
   };
 
-  // Into the facet: the object form's copy is sealed, and its socket closes.
+  const feed = async () => {
+    const response = await routed.liveReads.subscribe({
+      tenantId: t,
+      scopeId: s,
+      principal: owner,
+      request: new Request('https://app.test/live', {
+        headers: { Upgrade: 'websocket', Connection: 'Upgrade', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==' },
+      }),
+    });
+    expect(response.status).toBe(101);
+    const ws = response.webSocket!;
+    ws.accept();
+    const closes: number[] = [];
+    ws.addEventListener('close', (event) => closes.push(event.code));
+    return closes;
+  };
+
+  // Into the facet: the object form's copy is sealed, and its sockets close.
   const held = await open();
+  const heldFeed = await feed();
   await sleep(50);
   expect(held).toEqual([]);
   await routed.moveScopeIntoFacetLocal(s);
   await until(() => held.length > 0);
   expect(held).toEqual([READ_SIGNAL_CLOSE.again]);
+  await until(() => heldFeed.length > 0);
+  expect(heldFeed).toEqual([1012]);
 
   // The facet serves it now: a socket opened there closes when the rollback seals it.
   const supervised = await open();
+  const supervisedFeed = await feed();
   await sleep(50);
   expect(supervised).toEqual([]);
   await routed.rollbackScopeFromFacetLocal(s);
   await until(() => supervised.length > 0);
   expect(supervised).toEqual([READ_SIGNAL_CLOSE.again]);
+  await until(() => supervisedFeed.length > 0);
+  expect(supervisedFeed).toEqual([1012]);
 });

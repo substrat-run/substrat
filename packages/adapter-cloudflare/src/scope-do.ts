@@ -17466,6 +17466,9 @@ function scopeClass(
         // through the route (one try, and it rests when that is refused). Never before the seal, and not
         // when the wipe is refused: that leaves the scope served here.
         this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope moved; open another');
+        // A live feed is closed the way a move into the facet closes it (1012): its client reconnects and
+        // is routed to the new place, instead of staying open on a copy that sends nothing more.
+        for (const ws of this.liveSubscriptionSockets()) closeQuietly(ws, 1012, 'the scope moved; reconnect');
         return true;
       } catch (e) {
         // A superseded move's tombstone: this store is not its to touch, so nothing is marked or kept.
