@@ -251,6 +251,10 @@ const sweepFields = fields<SweepRunEntry>()('kind', 'outcome', 'tenantId', 'scop
 const connectionFields = fields<ConnectionHealthEntry>()(
   'tenantId', 'vertical', 'provider', 'status', 'health', 'lastOkAt', 'lastErrorAt', 'expiresAt', 'expiryWarning',
 )('lastError');
+const connectionRecord = (e: ConnectionHealthEntry) => ({
+  ...connectionFields(e),
+  ...(e.syncFailing ? { syncFailingSince: e.syncFailing.since } : {}),
+});
 const healthCounts = fields<ConnectionHealthPage['summary']>()('total', 'healthy', 'erroring', 'stale', 'never-used', 'expiring', 'expired')();
 const deadLetterFields = fields<ConnectionHealthPage['deadLetters'][number]>()('provider', 'count', 'capped')();
 const backlogFields = fields<PlatformRequestBacklog>()('total', 'capped', 'since', 'windowDays')();
@@ -394,14 +398,15 @@ export const ASSISTANT_READS = {
     SWEEP_RUN_RETENTION_DAYS,
   ),
   connection_health: read(
-    'Tenants’ third-party connections, one page, with their health: "never-used" and "stale" are not known to work. Revoked ones are left out. `summary` counts every connection of the tenantId and provider asked for, whatever the status. `deadLetters` is work given up on per provider since deadLettersSince, at least that many when capped. Narrow by status (a health), provider or tenantId.',
+    'Tenants’ third-party connections, one page, with their health: "never-used" and "stale" are not known to work. Revoked ones are left out. With `syncFailingSince`, its syncs have had no success for a day and have failed since then, and it is "erroring" for that whatever its last call said; with `syncFailingTruncated`, there were more connections than are judged, so one without it may be failing too. `summary` counts every connection of the tenantId and provider asked for, whatever the status. `deadLetters` is work given up on per provider since deadLettersSince, at least that many when capped. Narrow by status (a health), provider or tenantId.',
     z.object({ status: connectionHealthState.optional(), provider: connectionProvider.optional(), ...ofTenant, ...page }),
     (i) => at('/connections/health', i),
     (a: ConnectionHealthPage) => ({
-      ...(pageOf(connectionFields)(a) as object),
+      ...(pageOf(connectionRecord)(a) as object),
       summary: healthCounts(a.summary),
       deadLetters: a.deadLetters.map(deadLetterFields),
       deadLettersSince: a.deadLettersSince,
+      ...(a.syncFailingTruncated ? { syncFailingTruncated: true } : {}),
     }),
   ),
   platform_request_backlog: read(

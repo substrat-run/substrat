@@ -211,6 +211,7 @@ import {
 } from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
 import { credentialGuard } from './credential-guard.js';
+import { failureFacts } from './failure-facts.js';
 import { LOOPBACK_MAIL_PROVIDER, loopbackMailSender, loopbackProbe, type LoopbackMailEnv } from './loopback-mail.js';
 
 /**
@@ -399,6 +400,12 @@ export interface ConnectorRegistration {
   syncScope?(env: ConnectorEnv): ScopeSync;
   /** Poll this provider's connections no more often than this many minutes; absent means every pass. */
   readonly sweepEveryMinutes?: number;
+  /**
+   * This provider's failing scheduled sweeps are run again at their usual cadence however often
+   * they fail: no wait is recorded for them, and none is held. Absent, a sweep that provably
+   * achieved nothing is waited out in growing steps.
+   */
+  readonly sweepNeverWaitedOut?: true;
   /**
    * #2316: this provider's bindings record the connection's `externalAccountRef`, because one
    * (tenant, vertical) holds a connection per external account and the sweep opens the credential
@@ -813,6 +820,7 @@ const FORTNOX: ConnectorRegistration = {
   grants: FORTNOX_CONNECTION_GRANTS,
   credentialHosts: (env) => credentialBindingsOf(fortnoxCredentialHosts(fortnoxOptions(env))),
   accountOnBinding: true,
+  sweepNeverWaitedOut: true,
   // #3410: a scope may hold its own company's connection, started from the vertical by a consent
   // round asked for as the scope's own, so each of a tenant's stores lands only its own books.
   // Every open names the owner: the binding records it, the inspector reads it off the row.
@@ -937,6 +945,7 @@ const PLANIMA: ConnectorRegistration = {
   // some 5,800 of Planima's 10,000 daily calls, whatever the plan's size, which leaves room for the
   // token's other users and connect-time probes.
   sweepEveryMinutes: 120,
+  sweepNeverWaitedOut: true,
   inspector: (env) => ({
     ...placedProbes(env, planimaSpec(env)),
     bindScope: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id, ofRow(row)), target),
@@ -1222,11 +1231,14 @@ const STRIPE: ConnectorRegistration = {
     return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', calls), pass, o.inactiveScopes);
   },
   checkout: (env) => async (h, row, scopeId, request) => {
+    // One line per ask: which way it goes (`CONNECTOR_CHECKOUT_CALL`). Ids alone: never what is charged, to whom, or a page's address.
+    const byCall = checksOutByCall(env, 'stripe');
+    console.log(JSON.stringify({ substrat: 'stripe-checkout', way: byCall ? 'call' : 'door', connectionId: row.id, scopeId }));
     try {
       // The connection the relay chose, opened by the account it is keyed on and refused if it is not this one.
       const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, of: ofRow(row), timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
       const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
-      if (checksOutByCall(env, 'stripe')) {
+      if (byCall) {
         // Read before the credential is opened, as the door path does: an unbound scope reaches nothing.
         if (!(await STRIPE_BINDINGS.read(h.admin, door.connectionId, scopeId, ofRow(row)))) {
           throw new ConnectionRelayError(`connection ${door.connectionId} is not bound to this scope, so a payment would have nowhere to land; bind it first`, 409);
@@ -1239,8 +1251,8 @@ const STRIPE: ConnectorRegistration = {
     } catch (err) {
       if (err instanceof ConnectionRelayError) throw err;
       if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
-      // Stripe or the network, in words that may carry the account's detail: staff's log, not the answer.
-      console.error('stripe-checkout: failed', { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });
+      // Stripe or the network: staff's log has the status, type and code, the answer none of them.
+      console.error('stripe-checkout: failed', { connectionId: row.id, scopeId, ...failureFacts(err) });
       throw new ConnectionRelayError('Stripe did not answer the checkout; ask again in a moment', 503);
     }
   },
@@ -1266,8 +1278,8 @@ const STRIPE: ConnectorRegistration = {
 /**
  * D-88 (#3186): a team's card on file, opened through the billing app's own Stripe connection (the
  * one `billing-card.ts` in control-plane-api finds). Each call opens the connection the way the
- * checkout does, by the account it is keyed on, and answers a connector refusal as its status; Stripe
- * or the network in words that may carry the account's detail go to staff's log, not the answer.
+ * checkout does, by the account it is keyed on, and answers a connector refusal as its status. A failure
+ * of Stripe or the network is logged by its status, type and code ({@link failureFacts}).
  */
 export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
   const through = async <T>(what: string, h: Parameters<PaymentCheckout>[0], row: Parameters<PaymentCheckout>[1], scopeId: string, run: (door: StripeConnectionDoor) => Promise<T>): Promise<T> => {
@@ -1278,7 +1290,7 @@ export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
     } catch (err) {
       if (err instanceof ConnectionRelayError) throw err;
       if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
-      console.error(`stripe-card: ${what} failed`, { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });
+      console.error(`stripe-card: ${what} failed`, { connectionId: row.id, scopeId, ...failureFacts(err) });
       throw new ConnectionRelayError('Stripe did not answer; ask again in a moment', 503);
     }
   };
@@ -1749,6 +1761,11 @@ export function connectorSweepersFor(env: ConnectorEnv) {
 /** Provider poll intervals, from the same registrations as their sweepers. */
 export function connectorSweepEveryMinutesFor(): Record<string, number> {
   return Object.fromEntries(CONNECTORS.flatMap((c) => c.sweepEveryMinutes ? [[c.provider, c.sweepEveryMinutes]] : []));
+}
+
+/** The providers whose failing sweeps are never waited out, from the same registrations. */
+export function connectorSweepNeverWaitedOutFor(): ReadonlySet<string> {
+  return new Set(CONNECTORS.filter((c) => c.sweepNeverWaitedOut).map((c) => c.provider));
 }
 
 /**

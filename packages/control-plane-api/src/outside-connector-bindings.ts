@@ -252,7 +252,7 @@ export function outsideConnectorSweeper(deps: OutsideConnectorRunDeps, connectio
       (r) => r.value !== null && !opts.inactiveScopes?.has(r.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length)),
     );
     if (rows.length === 0 || !(await declares(deps, connection, 'sweep'))) return { found: 0, failed: [], landed: 0 };
-    const failed: { scopeId: string; error: string }[] = [];
+    const failed: { scopeId: string; error: string; whole?: true }[] = [];
     let found = 0;
     let landed = 0;
     for (const row of rows) {
@@ -260,7 +260,7 @@ export function outsideConnectorSweeper(deps: OutsideConnectorRunDeps, connectio
       found += 1;
       const parsed = verticalConnectorBinding.safeParse(row.value);
       if (!parsed.success || parsed.data.scopeId !== scopeId) {
-        failed.push({ scopeId, error: 'its stored binding does not read as one' });
+        failed.push({ scopeId, error: 'its stored binding does not read as one', whole: true });
         continue;
       }
       const binding = parsed.data;
@@ -289,7 +289,7 @@ export function outsideConnectorSweeper(deps: OutsideConnectorRunDeps, connectio
       landed += here;
       // Another sweep, poll or bind of this scope is running: it does this pass's work.
       if ('busy' in outcome) continue;
-      if (!outcome.ok) failed.push({ scopeId, error: outcome.error });
+      if (!outcome.ok) failed.push({ scopeId, error: outcome.error, ...(here === 0 ? { whole: true as const } : {}) });
     }
     return { found, failed, landed };
   };

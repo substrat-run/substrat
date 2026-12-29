@@ -370,8 +370,27 @@ call (control-plane-api's `receiveConnectorWebhook`):
 | `slack-v0` | `X-Slack-Signature: v0=` HMAC-SHA256 of `v0:<timestamp>:<body>` | at most 300 s either way | timestamp and signature, for up to ten minutes |
 
 Only `slack-v0` signs a time, so only it has an age bound. The route reads the one connection the id names (`listConnections` narrowed by `connectionId`), never the tenant's roster. Before any of it, each source and each
-connection id is held to a per-minute limit, and an id the directory did not know is answered from
-memory for ten minutes (`WebhookAdmission`, per isolate), so a refused id costs no body read.
+connection id is held to a per-minute limit, and an id the directory did not know, or whose connection is
+revoked, is answered from memory for ten minutes (`WebhookAdmission`, per isolate), so a refused id costs
+no body read. A connection that takes webhooks, with what its serving version declares, is held for a
+minute; any other refusal is asked again at the next call, so a version that starts to declare a webhook
+is seen at once (but for the bound on asking, below). A version that stops declaring one is seen within the minute: until then a signed call is
+answered 200, its run lands nothing and files a row for staff. A version that names another `secretField`
+is seen within it too, and until then a call signed with that field's secret is refused. The sweep is the floor for both. The
+credential is never held: it is opened for every call. A call that does not verify thus writes nothing to
+the directory but the recorded reads of one lookup a minute. A refusal's log line begins with the connection id the call named,
+and no line carries the provider's or the app's words.
+
+A source is the address a call comes from, an IPv6 one counted by its /64. It has two limits a minute. A call takes one of 120 places when it arrives and
+gives it back once its signature verifies; one that is refused, throws or hangs up first keeps it until the minute is over.
+What verified counts toward the source's own 1,200, a repeat included. That number is chosen, not
+measured. A provider may send for many customers from one address, so with the 120 used up a call is still
+judged where its connection verified one in the last ten minutes, and what is refused of those counts toward 120 for that
+address and connection. A connection's own limit, 600 a minute from any source, counts the calls that verified; refused
+calls are held per address. The directory is asked about one id at most 600 times a minute; with those
+used up, a version that starts to declare a webhook is seen once that minute is over, and until then the answer is 429. The counts and the
+connections remembered are bounded in number: with no room left a verified call keeps its place and no further call is let past.
+Over a limit the answer is 429, and one over its source's limits writes no log line.
 
 The comparison is Web Crypto's `verify`, in constant time. A delivery is remembered by what is signed,
 never by an unsigned header; one already remembered is answered and runs nothing. The memory is one row
@@ -392,6 +411,14 @@ deliveries run side by side under no lease; the sweep keeps the cursors. The swe
 what a delivery misses only when the connector declares one (`sweep` or `sweepConnection`): a connector
 with a webhook and no sweep has nothing that recovers a missed delivery, so one that must not miss any
 declares a sweep too. A scope that is not active is not carried in a delivery and is named in the run's `held` list, so for a connector with a webhook and no sweep that delivery is not recovered once the scope is active.
+
+A delivery that fails after the answer is filed for staff as a failed sweep is (`webhook.connector:<provider>`:
+a pair for a failure in a scope, staff's row alone for one of the whole call), with its status, type and
+code and none of the app's words. What was filed is kept in the same `vc:webhook:seen` value, at most 120
+kinds (more than the scopes one call carries), so a repeat writes nothing: the same failure unbroken is filed once in seven days, one that comes back
+after a delivery that worked at most once an hour, and a kind the full list does not hold at most once an
+hour for the connection (`judgeDelivery`). The call has no deadline of its own: one that hangs until the
+runtime ends the request's background work leaves neither a row nor the log line.
 
 The signing secret is withheld only from a version that declares the webhook. A version of the same
 connector that does not (an install on an earlier major) is handed the field like any other secret field.
@@ -470,7 +497,17 @@ export const connectors = defineConnectors({
   connection, never per app: one value per app would make every tenant of the app depend on it. A round-made connection holds no signing secret until
   one is typed, and its webhook is refused as any unverified call is.
 
-Not built yet: a door for an app's owner to register its client, and a reconnect view in the dashboard.
+- **Connected again from the dashboard.** The team's connection whose sign-in has ended has a Reconnect
+  button for a person who may manage the team's integrations. The control plane mints the same round
+  (`POST /tenants/:t/connections/:id/reconnect`) with the connection it renews in the signed state. The
+  callback stores the new token on that connection when the provider names the account it already holds,
+  and stores nothing for another account or for a connection disconnected meanwhile. A renewal grants
+  nothing: the control plane runs it through an install where the connection already holds a key, refuses
+  when there is none, and leaves every key as it was. However the round ends, the person comes back to
+  the page they pressed the button on, which says how it ended. A scope's own
+  connection is changed only by that scope, so the page sends the person to the app for it.
+
+Not built yet: a door for an app's owner to register its client.
 
 ## 7. The door and the gates
 

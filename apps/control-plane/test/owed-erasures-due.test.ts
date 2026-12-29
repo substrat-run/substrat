@@ -245,7 +245,7 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
       state.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM scope_script_copies WHERE state = 'stranded'").one().n);
     const first = await rowsBy(() => fire(t, counted));
     expect(first.read, `read per table: ${JSON.stringify(first.read)}`).toEqual({
-      _substrat_owed_erasures: 9, route_read_model_outbox: 31, scopes: 9, _substrat_dependent_erasures: 2, _substrat_admin_log: 7,
+      _substrat_owed_erasures: 9, route_read_model_outbox: 31, scopes: 9, _substrat_dependent_erasures: 2, _substrat_admin_log: 4,
       _substrat_ops_failures: 1, _substrat_issues: 1, _substrat_sweep_runs: 2, scope_script_copies: strandedInDirectory + 1,
     });
     expect(first.written, `written per table: ${JSON.stringify(first.written)}`).toEqual({

@@ -499,7 +499,10 @@ finishes and a rollback is the way back, and `withdrawn: false` once it has fini
 or a move holds it with nothing registered to withdraw), and `POST …/facet-rollback` rolls a moved scope back while the
 request waits. Only registering is refused for an app the setting does not name, before the app is asked;
 reading, withdrawing and rolling back are not, so what was registered or moved can always be seen, stopped
-and undone, also after the app is taken out of the setting, the natural way to stop. A rollback needs only
+and undone, also after the app is taken out of the setting, the natural way to stop. Registering is also
+refused (409) while a release of a version without the supervisor class goes into the earlier major the
+scope lives on: that release holds the major from before its judgement until its record is written, and
+it is refused in turn, with nothing uploaded, while a scope of that major is being registered. A rollback needs only
 the supervisor class on the script, which the bundle declares and a version serving scopes in facets keeps
 (a version without it is refused while they live there), never `SUBSTRAT_SCOPE_FACET_MOVE`: neither the
 rollback nor the wakes that finish one read the switch, so one still runs after the app was served or
@@ -1075,6 +1078,27 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   scope served as an object runs the call as `serveCall` would. Shown in local workerd
   (`scope-facets/signed-platform.test.ts`). The control plane's other calls (the queries, history,
   migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.
+
+  **Who gets a switch.** Each of the three is bound on a pushed script by the uploader alone, for the
+  apps a control plane setting names (`all`, or registry app ids; off by default):
+  `SUPERVISOR_SIGNED_RELAY_APPS`, `SUPERVISOR_SIGNED_PEER_APPS` and `SUPERVISOR_SIGNED_PLATFORM_APPS`, at
+  the app's next upload or serve. A named app gets a path only where its release can take it whole
+  (`supervisorSignedRefusal`): a scope facet, a supervisor and a door that carry the switch, each
+  read from the bundle by its key (`SUPERVISOR_VERIFIES_SIGNED_KEY`, `DOOR_HANDS_SIGNED_KEY`), and the
+  key lists and audience in the same upload. The relay also needs the platform's broker, and a release that runs
+  the supervisor alone, since a scope still served as an object takes no signed relay. The control plane's
+  calls also need the release to keep nonces. The control plane's own settings can hold a path for every app
+  (`supervisorSignedHeld`): the relay while `ENVIRONMENT_BROKER_RELAY` is on, since a supervisor refuses a relay
+  naming an environment for good, and the control plane's calls while its `WIRE_SIGN` is not on. Otherwise
+  the variable is not bound, the reason is logged, and the release uploads as before. All of it is read at the
+  upload, and nothing takes a bound variable off until the next one. So an app is taken out of the setting and
+  uploaded again before any of these: `ENVIRONMENT_BROKER_RELAY` goes on, either signer's `WIRE_SIGN` goes off,
+  or the script's key lists are withdrawn, which the fleet walk does without an upload and without touching these
+  variables. Two things are checked by hand before the relay's setting names an app, since no upload sees them:
+  that the router signs, and, where `ENVIRONMENT_BROKER_RELAY` was on, that no message for a named environment is
+  still queued, because the router's own switch of that name may still carry it and the supervisor would refuse
+  it for good. The peer path is refused for every app, whatever its release carries, until
+  the supervisor admits the peer call the control plane makes itself.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not

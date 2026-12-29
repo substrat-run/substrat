@@ -24,6 +24,7 @@ import {
 } from '../src/connectors.js';
 import { inProcessPrepare } from '../src/connector-scripts.js';
 import { drainOwnConnectionKind, environmentPeerCallsFor, ownConnectionKind } from '../src/worker.js';
+import { calledFailureFacts, failureFacts } from '../src/failure-facts.js';
 import { sendAsTenant, TenantMailRefusal } from '../src/tenant-mail.js';
 
 /**
@@ -392,6 +393,54 @@ describe('connector registry', () => {
     expect(CONNECTORS.find((c) => c.provider === 'stripe')?.callback?.route).toBe(STRIPE_CALLBACK_ROUTE);
   });
 
+  it.each([
+    ['checkout, by the door', 'checkout', {}, { type: 'api_error', code: 'lock_timeout' }],
+    // A call that answers its failure carries no type or code of Stripe's, so the line then names its class.
+    ['checkout, by the call', 'checkout', { CONNECTOR_CHECKOUT_CALL: 'stripe' }, { type: expect.toBeOneOf(['api_error', 'ConnectorCallFailed']), code: expect.toBeOneOf(['lock_timeout', null]) }],
+    ['card setup', 'card', {}, { type: 'api_error', code: 'lock_timeout' }],
+  ] as const)("logs a Stripe failure by its status, type and code (%s)", async (_, what, set, facts) => {
+    const id = connectionId.parse('01JZ0000000000000000000071');
+    const t = tenantId.parse('01JZ0000000000000000000072');
+    const scope = scopeId.parse('01JZ0000000000000000000073');
+    const planted = ['buyer@example.com', 'order-7731', '1249.00', 'Storgatan 12'];
+    const rows = new Map<string, unknown>([[`stripe:binding:${scope}`, { scopeId: scope }]]);
+    const host = {
+      admin: {
+        getConnectorState: async (_id: string, key: string) => rows.get(key),
+        listConnectorState: async (_id: string, prefix: string) => [...rows].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+        putConnectorState: async (_id: string, key: string, value: unknown) => void rows.set(key, value),
+        swapConnectorState: async (_id: string, key: string, _held: unknown, value: unknown) => (rows.set(key, value), true),
+        openConnection: async () => ({ id, provider: 'stripe', secret: { secretKey: 'rk_test_51MockKey000000000000', account: 'acct_1Mock:test' }, expiresAt: null }),
+        recordConnectionUse: async () => undefined,
+      },
+    } as unknown as ScopeHost;
+    const row = { id, tenantId: t, vertical: 'shop', provider: 'stripe', externalAccountRef: null, ownerScopeId: null } as never;
+    const urls = { successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart' };
+    const request = { tenantId: t, scopeId: scope, provider: 'stripe', reference: 'order-7731', currency: 'SEK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '1249.00' }], ...urls, customerEmail: 'buyer@example.com' } as never;
+    const asked = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ error: { type: 'api_error', code: 'lock_timeout', message: `could not charge ${planted.join(', ')}` } }, { status: 500 }),
+    );
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const ask = what === 'card' ? stripeBillingCardDoors(ENV).setup(host, row, scope, { holder: t, ...urls }) : paymentCheckoutsFor({ ...ENV, ...set })['stripe']!(host, row, scope, request);
+      const err = await ask.then(() => undefined, (e: unknown) => e as Error);
+      expect(err).toMatchObject({ name: 'ConnectionRelayError', status: 503 });
+      expect(asked).toHaveBeenCalled();
+      expect(log.mock.calls).toEqual([[expect.stringMatching(/^stripe-(checkout: failed|card: setup failed)$/), { connectionId: id, scopeId: scope, status: 500, ...facts }]]);
+      for (const word of planted) expect(JSON.stringify([log.mock.calls, err!.message])).not.toContain(word);
+    } finally {
+      log.mockRestore();
+      asked.mockRestore();
+    }
+  });
+
+  it('leaves a type or code that is not one word, and a connection id that is not one, out of a failure line', () => {
+    const said = Object.assign(new TypeError('buyer@example.com'), { status: 502, type: 'order-7731', code: '1249.00' });
+    expect(failureFacts(said)).toEqual({ status: 502, type: 'TypeError', code: null });
+    expect(failureFacts('buyer@example.com')).toEqual({ status: null, type: 'Error', code: null });
+    expect(calledFailureFacts('buyer@example.com', said)).toEqual({ connectionId: null, status: 502, type: 'TypeError', code: null });
+  });
+
   it('opens a checkout only through a connector that takes payments (#3189)', () => {
     expect(Object.keys(paymentCheckoutsFor(ENV))).toEqual(['stripe']);
   });
@@ -444,9 +493,29 @@ describe('connector registry', () => {
       await expect(checkout(host, row, scope, ask('ISK'))).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/does not charge in it/) });
       expect(logged).not.toHaveBeenCalled();
       await expect(checkout(host, row, scope, ask('SEK'))).rejects.toMatchObject({ status: 503, message: 'Stripe did not answer the checkout; ask again in a moment' });
-      expect(logged).toHaveBeenCalledWith('stripe-checkout: failed', expect.objectContaining({ error: expect.stringMatching(/internal detail/) }));
+      expect(logged).toHaveBeenCalledWith('stripe-checkout: failed', expect.objectContaining({ status: 500 }));
+      expect(JSON.stringify(logged.mock.calls)).not.toContain('internal detail');
     },
   );
+  it.each([
+    ['door', {}],
+    ['call', { CONNECTOR_CHECKOUT_CALL: 'stripe' }],
+  ])('writes which way a Stripe checkout went (%s), by ids alone (#3377)', async (way, set) => {
+    const id = connectionId.parse('01JZ0000000000000000000061');
+    const t = tenantId.parse('01JZ0000000000000000000062');
+    const scope = scopeId.parse('01JZ0000000000000000000063');
+    const row = { id, tenantId: t, vertical: 'shop', provider: 'stripe', externalAccountRef: null, ownerScopeId: null } as never;
+    const request = { tenantId: t, scopeId: scope, provider: 'stripe', reference: 'order-1', currency: 'SEK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '10' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart', customerEmail: 'buyer@example.com' } as never;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      // Unbound, so it is refused before anything is opened: the line is the ask's, not the answer's.
+      const host = { admin: { getConnectorState: async () => undefined } } as unknown as ScopeHost;
+      await expect(paymentCheckoutsFor({ ...ENV, ...set })['stripe']!(host, row, scope, request)).rejects.toMatchObject({ status: 409 });
+      expect(log.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([{ substrat: 'stripe-checkout', way, connectionId: id, scopeId: scope }]);
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   it("refuses a team's card setup and portal through an unbound billing install before opening the connection (D-88)", async () => {
     const id = connectionId.parse('01JZ0000000000000000000034');
@@ -1818,8 +1887,8 @@ describe('a Microsoft 365 channel-file write, in process over the call contract 
       found: 2,
       synced: [],
       failed: [
-        { scopeId: missing, error: expect.stringMatching(/no longer exists/) },
-        { scopeId: S, error: expect.stringMatching(/Microsoft 365 sign-in failed/) },
+        { scopeId: missing, error: expect.stringMatching(/no longer exists/), whole: true },
+        { scopeId: S, error: expect.stringMatching(/Microsoft 365 sign-in failed/), whole: true },
       ],
     });
     // The missing folder's scope opened nothing; the other opened once, where its binding says.

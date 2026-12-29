@@ -78,6 +78,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   // K-82: a person's roles as a scope decided them, and that scope event's id.
   copyScopeMembership: both(['principal', 'roles'], ['principal', 'roles', 'scopeId', 'position']),
   transferOwner: after(...PHASE, 'from', 'to', 'abandon', 'outcome', 'fromRevoked'),
+  pauseRegion: after('regionId', 'placedScopes'),
+  resumeRegion: after('regionId'),
   manageScopeMember: after(...PHASE, 'change', 'caller', 'principal', 'roleKey', 'from', 'to', 'revoked', 'systemHeld'),
   // Kill switches and their restores: module, vertical and permission keys.
   reassertSystemSwitch: after(...SWITCH_SYSTEM, 'inUnit', 'staleCarry'),
@@ -238,7 +240,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   // `by` names the scope's own alarm where it, not the pass, deleted (#3540 (c)); `at` is when its last run did.
   pruneEvents: after('pruned', 'drainedBefore', 'by', 'at', 'upTo'),
   redrainEvents: after('intent', 'drainedBefore', 'delegated', 'redrained'),
-  drainAccessLog: after('drained', 'upToId', 'drainedAt'),
+  drainAccessLog: after('drained', 'upToId', 'drainedAt', 'ref', 'rows'),
   pruneAccessLog: after('pruned'),
   setDirectoryLakeCapture: after('enabled', 'disabled', 'capturing', 'archive'),
   drainDirectoryOutbox: after('acked', 'upToSeq', 'ref'),
@@ -414,6 +416,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listStaleScopeTakes: FILTER,
   listStaleScopes: FILTER,
   listSweepRuns: FILTER,
+  listConnectorSweepStreaks: FILTER,
   listSystemSwitches: FILTER,
   listTenantBuildUsage: FILTER,
   listTenantModelUsageMeter: FILTER,
