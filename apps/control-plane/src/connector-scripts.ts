@@ -995,16 +995,22 @@ async function openDelivery(
  * A refusal the connector answers becomes the relay's own, with its status and words. Anything else
  * that is not a preparation is this platform's fault, and says so without quoting the answer. No
  * connection holds the candidate yet, so no use is recorded.
+ *
+ * `config` is the deployment's configuration, carried in the call. `guardsStored` holds the call's egress to
+ * the credential the connection holds as well as the candidate, for a connector whose preparation signs in
+ * with what is stored (Microsoft 365's waiting certificate); the candidate's value wins where both have one.
  */
 export function inProcessPrepare(spec: {
   readonly provider: string;
   readonly guard: CredentialGuard;
+  readonly guardsStored?: true;
+  config?(): Record<string, string>;
   serve(request: ConnectorPrepareCall, io: { fetch: FetchLike }): Promise<ConnectorCallResponse>;
 }): ConnectionCandidatePrepare {
   return async (candidate, previous) => {
     const response = await spec.serve(
-      { role: 'prepare', provider: spec.provider, candidate, ...(previous ? { previous } : {}) },
-      { fetch: spec.guard(globalFetch, { provider: spec.provider, connectionId: null, secret: candidate }) },
+      { role: 'prepare', provider: spec.provider, candidate, ...(previous ? { previous } : {}), ...(spec.config ? { config: spec.config() } : {}) },
+      { fetch: spec.guard(globalFetch, { provider: spec.provider, connectionId: null, secret: spec.guardsStored ? { ...previous, ...candidate } : candidate }) },
     );
     if (!response.ok) throw new ConnectorCallFailed(response);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a preparation never does`);

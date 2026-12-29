@@ -542,6 +542,40 @@ describe('connector registry', () => {
     expect(err!.message).not.toContain('QUJDRA');
   });
 
+  it("prepares a Microsoft 365 certificate over the call contract, asking the deployment's own sign-in host about a waiting one (#3377)", async () => {
+    const { prepareCandidate, prepareOffline } = connectionInspectorsFor({ MICROSOFT365_LOGIN_BASE: 'https://login.m365.test' })['microsoft365']!;
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => (asked.push(String(input)), Response.json({ access_token: 'made-up-token' })));
+    try {
+      const candidate = { tenantId: 'contoso', clientId: 'c', senders: 'a@acme.example', signInWith: 'certificate' };
+      const made = await prepareCandidate!(candidate, undefined);
+      expect(asked).toEqual([]);
+      expect(made.expiresAt).toBe(made.secret['certificateNotAfter']);
+      // Asked for a new certificate, a successor waits beside the current one; accepted at sign-in, the next save promotes it.
+      const waiting = await prepareOffline!({ ...candidate, rotateCertificate: 'yes' }, made.secret);
+      const promoted = await prepareCandidate!(candidate, waiting.secret);
+      expect(asked).toEqual(['https://login.m365.test/contoso/oauth2/v2.0/token']);
+      expect(promoted.secret['privateKey']).toBe(waiting.secret['nextPrivateKey']);
+      expect(promoted.secret).not.toHaveProperty('nextPrivateKey');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("holds a preparation's egress to the candidate, and to the stored credential beside it only where its connector signs in with that", async () => {
+    const watched: unknown[] = [];
+    const spec = {
+      provider: 'microsoft365',
+      guard: ((fetch, at) => (watched.push(at.secret), fetch)) as Parameters<typeof inProcessPrepare>[0]['guard'],
+      serve: async (): Promise<ConnectorCallResponse> => ({ ok: true, result: { secret: {} }, state: [], uses: [] }),
+    };
+    const candidate = { clientSecret: 'made-up-new' };
+    const previous = { clientSecret: 'made-up-old', nextPrivateKey: 'made-up-key' };
+    await inProcessPrepare({ ...spec, guardsStored: true })(candidate, previous);
+    await inProcessPrepare(spec)(candidate, previous);
+    expect(watched).toEqual([{ clientSecret: 'made-up-new', nextPrivateKey: 'made-up-key' }, candidate]);
+  });
+
   it('makes a Microsoft 365 keypair for an environment answered from recordings without asking Microsoft, and keeps it on a save (D-93 Q4)', async () => {
     const { prepareOffline } = connectionInspectorsFor(ENV)['microsoft365']!;
     const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Microsoft was asked'));
