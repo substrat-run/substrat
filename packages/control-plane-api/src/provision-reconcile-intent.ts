@@ -184,7 +184,7 @@ async function judgeInstall(
   deps: InstallReconcileDeps,
   tenantId: TenantId,
   scopeId: ScopeId,
-): Promise<{ due: string } | { settled: ProvisionReconcileResult }> {
+): Promise<{ due: string; routedBy: { ref: string | null } } | { settled: ProvisionReconcileResult }> {
   const notAnInstall = (reason: string) => ({ settled: { outcome: 'not-an-install' as const, reason } });
   const rec = await deps.admin.getScopeRecord(deps.actor, tenantId, scopeId);
   // The drain already holds an inactive scope's intents and settles a copy's inert (#1713, #2005);
@@ -201,7 +201,7 @@ async function judgeInstall(
   const contracts = seatedContractsOf(await deps.admin.contractBindingsTo(deps.actor, tenantId, scopeId));
   const entitlements = seatedEntitlementsOf(await deps.admin.listEntitlements(deps.actor, tenantId));
   const due = provisionReconcileTarget(rec, serving, contracts, entitlements);
-  return due ? { due: due.target } : { settled: { outcome: 'up-to-date', versionId: runningVersionOf(rec, serving) } };
+  return due ? { due: due.target, routedBy: { ref: rec.servingRef ?? null } } : { settled: { outcome: 'up-to-date', versionId: runningVersionOf(rec, serving) } };
 }
 
 async function reconcileInstall(deps: InstallReconcileDeps, tenantId: TenantId, scopeId: ScopeId): Promise<ProvisionReconcileResult> {
@@ -217,7 +217,7 @@ async function reconcileInstall(deps: InstallReconcileDeps, tenantId: TenantId, 
   // again changes nothing until another version is bound or served.
   if (outcome === 'unsupported') return { outcome: 'unsupported', versionId: judged.due };
   // The version reconciled against, read before the call, as the pass marks it (#1653).
-  await deps.admin.markScopeProvisioned(deps.actor, tenantId, scopeId, judged.due, outcome);
+  await deps.admin.markScopeProvisioned(deps.actor, tenantId, scopeId, judged.due, { ...outcome, routedBy: judged.routedBy });
   return { outcome: 'reconciled', versionId: judged.due };
 }
 

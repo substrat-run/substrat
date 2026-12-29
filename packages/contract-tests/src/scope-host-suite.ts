@@ -6993,11 +6993,25 @@ export function scopeHostContractSuite(
         expect(await host.admin.listConnectionGrants(staff, t2)).toEqual([]);
       });
 
+      it('answers what was taken back on one scope, less what was given there again', async () => {
+        const takenBack = async (s: ScopeId) => (await host.admin.listConnectionGrants(staff, gt, { takenBackOn: s })).map((g) => g.permission);
+        const grant = { connectionId: gconn, permission: READ, node: { tenantId: gt, scopeId: gs } };
+        expect(await takenBack(gs)).toEqual([]);
+        await host.admin.revokeFromConnection(staff, { ...grant, revokedBy: staff });
+        expect(await takenBack(gs)).toEqual([READ]);
+        expect(await takenBack(s1)).toEqual([]);
+        expect(await host.admin.listConnectionGrants(staff, t2, { takenBackOn: gs })).toEqual([]);
+        await host.admin.grantToConnection(staff, { ...grant, grantedBy: staff });
+        expect(await takenBack(gs)).toEqual([]);
+      });
+
       it('tombstones the grants when the connection is revoked — absent from the gather', async () => {
         await host.admin.revokeConnection(staff, gconn);
         // A revoked connection's grants stop being delivered: the gather read
         // returns live rows only, so no later provision/reconcile carries them.
         expect(await host.admin.listConnectionGrants(staff, gt)).toEqual([]);
+        // And they are what a copy of the scope read before that still holds, the tenant-wide one too.
+        expect((await host.admin.listConnectionGrants(staff, gt, { takenBackOn: gs })).map((g) => g.permission)).toEqual([READ, RECORD].sort());
       });
     });
 
@@ -7821,6 +7835,36 @@ export function scopeHostContractSuite(
       const byRef = Object.fromEntries((await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s }))
         .filter((c) => c.moveId === BACKFILL_MOVE_ID).map((c) => [c.scriptRef, c.state]));
       expect(byRef).toEqual({ [to]: 'done', [other]: 'retained' });
+    });
+
+    it('a script change clears the reconcile receipt in the same write, and a receipt of a reconcile read before it writes nothing', async () => {
+      const s = scopeId.parse(ulid());
+      const slug = `receipt-${ulid().toLowerCase()}`;
+      await host.admin.registerVertical(staff, { slug, name: 'Receipt', source: 'builtin' });
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, t1, s);
+      const version = ulid();
+      await host.admin.publishVersion(staff, { id: version, verticalSlug: slug, version: `1.0.${version.toLowerCase()}`,
+        manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null });
+      await host.admin.admitVersion(staff, version);
+      const receipt = async () => (await host.admin.getScopeRecord(staff, t1, s))?.provisionedVersionId ?? null;
+      const [from, to] = [`version-${ulid().toLowerCase()}`, `version-${ulid().toLowerCase()}`];
+      await host.admin.setScopeServingRef(staff, t1, s, from);
+      await host.admin.markScopeProvisioned(staff, t1, s, version, { routedBy: { ref: from } });
+      expect(await receipt()).toBe(version);
+      // The route it already has is no move.
+      await host.admin.setScopeServingRef(staff, t1, s, from);
+      expect(await receipt()).toBe(version);
+      await host.admin.setScopeServingRef(staff, t1, s, to);
+      expect(await receipt()).toBeNull();
+      const marks = async () => (await host.admin.auditLog(staff, { action: 'markScopeProvisioned', scopeId: s, order: 'desc', limit: 5 })).length;
+      const before = await marks();
+      await host.admin.markScopeProvisioned(staff, t1, s, version, { routedBy: { ref: from } });
+      expect([await receipt(), await marks()]).toEqual([null, before]);
+      await host.admin.markScopeProvisioned(staff, t1, s, version, { routedBy: { ref: to } });
+      expect(await receipt()).toBe(version);
+      await host.admin.setScopeServingRef(staff, t1, s, null);
+      expect(await receipt()).toBeNull();
     });
 
     it('a reap claim refuses a conditional bind until the scope row is deleted (#1722)', async () => {

@@ -1562,6 +1562,21 @@ export interface ReconcileOutcome {
    * unknown: the install is reconciled again.
    */
   entitlements?: string[];
+  /**
+   * The serving pin the scope had when the reconcile was read. The receipt is written only while the
+   * scope still has it: a scope moved to another script since was reconciled in the copy it left, and
+   * the copy it runs in is still owed one. Absent writes whatever the route.
+   */
+  routedBy?: { ref: string | null };
+}
+
+/** Which of a tenant's connection grants `listConnectionGrants` answers: the live ones, unless it says. */
+export interface ConnectionGrantsOf {
+  /**
+   * The grants taken back on this scope and not given again since, tenant-wide ones included: what a
+   * copy of the scope that was read before the removal still holds.
+   */
+  takenBackOn?: ScopeId;
 }
 
 export type MigrateScopeOutcome =
@@ -2602,7 +2617,7 @@ export interface HostAdmin {
    * invoke". Returns LIVE rows only — a grant whose connection was revoked is
    * tombstoned by the revoke cascade and absent here.
    */
-  listConnectionGrants(actor: PlatformActorId, tenantId: TenantId): Promise<ConnectionGrantRecord[]>;
+  listConnectionGrants(actor: PlatformActorId, tenantId: TenantId, opts?: ConnectionGrantsOf): Promise<ConnectionGrantRecord[]>;
   /**
    * Grant a permission to a MODULE's system principal (#383) — how a scheduled
    * operation is allowed to act on a scope without impersonating a person.

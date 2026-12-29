@@ -472,6 +472,7 @@ import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployme
 import { askWhetherHeld, NOTHING_HELD, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
+import { MOVED_RECONCILE_MS, reconcileMovedScope } from './moved-scope-reconcile.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
 import { removeConnectionBinding } from './connection-binding-relay.js';
@@ -1202,6 +1203,8 @@ export interface ControlPlaneApiOptions {
   /** How long one request that moves many installs waits so in all; past it, the next copy follows at once.
    *  `MOVE_WAITS_CAP_MS` unless a test needs a smaller one. */
   moveWaitsCapMs?: number;
+  /** How long one request spends reconciling the scopes it moved. `MOVED_RECONCILE_MS` unless a test needs a shorter wait. */
+  movedReconcileMs?: number;
   /** How long the staff list of kept copies waits for one store. `KEPT_COPY_WAIT_MS` unless a test needs a shorter wait. */
   keptCopyWaitMs?: number;
   /**
@@ -8501,9 +8504,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `scope ${scopeId}, or the version '${scope.vertical}' serves, changed while it was being moved onto the serving script. ` +
           'It is still served as it was, and nothing was moved. Try again');
     });
-    // #1674: the scope now routes to a different store, so put the directory's recorded
-    // OFF positions back there — cheap and idempotent when the dump or the restore did.
-    await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId }, { appliedInUnit: restored.switchedOff });
     return { servingRef: serving.ref, tables: restored.tables };
   };
 
@@ -8517,23 +8517,31 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * The rollback point a move leaves on the script it takes a scope off: a snapshot, taken by the move's
-   * before its flip, that expires like a pre-promote one. A move that copies again takes it again, and one that
-   * does not flip drops it (`moveOntoServing`). Best effort, since it expires anyway.
+   * What a failed move does with the snapshot it took before the route changed: discarded only when the directory
+   * still routes the scope as it did, since the snapshot is then a copy of what is still there. A move that failed
+   * after its route changed keeps its way back, and so does one whose route cannot be read. It expires anyway.
+   */
+  const discardUnlessMoved = async (c: ReqCtx, scope: Scope, snapId: ScopeId | undefined): Promise<void> => {
+    if (!snapId) return;
+    const now = await c.var.admin.getScopeRecord(c.get('actor'), scope.tenantId, scope.id).catch(() => undefined);
+    if (!now || (now.servingRef ?? null) !== (scope.servingRef ?? null)) return;
+    await discardSnapshot(c, scope.tenantId, snapId).catch(() => undefined);
+  };
+
+  /**
+   * The rollback point a move leaves on the script it takes a scope off: a snapshot, taken by the move
+   * before its flip, that expires like a pre-promote one. A move that copies again takes it again.
    */
   const rollbackPointFor = (c: ReqCtx, tenantId: TenantId, scope: Scope) => {
     let snapId: ScopeId | undefined;
-    const drop = async (): Promise<void> => {
-      const taken = snapId;
-      snapId = undefined;
-      if (taken) await discardSnapshot(c, tenantId, taken).catch(() => undefined);
-    };
     return {
       take: async (): Promise<void> => {
-        await drop();
+        const replaced = snapId;
+        snapId = undefined;
+        if (replaced) await discardSnapshot(c, tenantId, replaced).catch(() => undefined);
         snapId = (await orchestratedSnapshot(c, tenantId, scope, { expiresAt: prePromoteSnapshotExpiresAt(Date.now()) })).snapId;
       },
-      drop,
+      dropUnlessMoved: (): Promise<void> => discardUnlessMoved(c, scope, snapId),
       taken: () => snapId,
     };
   };
@@ -8688,8 +8696,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       throw e;
     }
-    // #1674: the recorded OFF positions, put back in the store the scope now routes to.
-    await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId }, { appliedInUnit: restored.switchedOff });
     const snapshot = rollbackPoint.taken();
     return { ...(snapshot ? { snapshot } : {}), tables: restored.tables };
   };
@@ -9293,8 +9299,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         expectedServing: { vertical: target, ref: serving.ref, versionId: serving.versionId },
       },
     });
-    // #1674: re-assert the recorded OFF positions in the store the scope now routes to.
-    await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId }, { appliedInUnit: restored.switchedOff });
     return { servingRef: serving.ref, versionId: serving.versionId, tables: restored.tables };
   };
 
@@ -9328,7 +9332,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
        * K-65 (#3539 part 3): taken once the data has landed on the destination and before the route
        * flips, and again when the data is copied again. A throw there stops the move as any failure
        * before the flip does, with the scope still served from its source intact. A move that stopped
-       * drops it; one that cannot tell whether its bind landed leaves it, since it may be the way back.
+       * drops it (`discardUnlessMoved`); one whose bind landed keeps it, since it is the way back.
        */
       rollbackPoint?: RollbackPoint;
       /** What the moves of one request have left to wait between copies; absent for a move alone. */
@@ -9374,8 +9378,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       return move;
     };
+    type Bound = { moveId: string | null; restored: Awaited<ReturnType<VerticalClient['restoreScope']>> };
     /** The bind that was asked for, and the copy it serves: what is left to tell when no answer came back. */
-    let binding: { moveId: string | null; restored: Awaited<ReturnType<VerticalClient['restoreScope']>> } | undefined;
+    let binding: Bound | undefined;
+    /** The bind that landed. */
+    let bound: Bound;
     try {
       for (let attempt = 1; ; attempt++) {
         const { moveId, restoredStamp, recordedAt } = await beginCopy();
@@ -9455,6 +9462,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // The source, read again right before the flip, as a carry reads it before its bind: what reached it
         // since the export is not in the copy, so the copy is made again. Asked before the rollback point too, which
         // copies the whole scope. One store at both ends is the copy that is served, and is not asked.
+        // Any write counts, the platform's own among them: a delivery that keeps failing writes once an attempt. The
+        // dashboard's deletion of a team is the known one with no last attempt (at most five minutes apart, in the
+        // dashboard's own scope), so a move of that scope may copy again for it.
         const sourceChanged = async (): Promise<boolean> => {
           if (oneStore) return false;
           const at = await retryTransient(() => source.loadMarker(scopeId));
@@ -9485,7 +9495,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           if (moveId && errorCodeOf(e) === 'precondition_failed' && Date.now() >= recordedAt + copyLeaseMs) throw leaseLapsed(e as Error);
           return relayHostRefusal(e);
         });
-        return restored;
+        bound = binding;
+        break;
       }
     } catch (error) {
       // Only what is still pending: a bind that landed and lost its answer has settled its move already.
@@ -9493,17 +9504,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const [dest] = await Promise.allSettled([settle(servingRef, id, 'retained'), ...(sourceRef ? [settle(sourceRef, id, 'retained')] : [])]);
         return { id, wasPending: dest!.status === 'fulfilled' ? dest!.value : undefined };
       }));
-      if (binding) {
-        const { moveId, restored } = binding;
-        const now = await c.var.admin.getScopeRecord(actor, tenantId, scopeId).catch(() => undefined);
-        const served = now?.servingRef === servingRef && (!routeOpts.bind || now.verticalVersionId === routeOpts.bind.versionId);
-        const wasPending = settled.find((e) => e.id === moveId)?.wasPending;
-        if (served && moveId && wasPending === false) return restored;
-        if (!now || (served && wasPending !== true)) throw error; // it may have landed: the rollback point stays
+      // Not pending any more: the bind settled it, whatever the route says by now.
+      const landed = !!binding?.moveId && settled.find((e) => e.id === binding!.moveId)?.wasPending === false;
+      const now = landed ? await c.var.admin.getScopeRecord(actor, tenantId, scopeId).catch(() => undefined) : undefined;
+      if (!landed || now?.servingRef !== servingRef || (routeOpts.bind && now.verticalVersionId !== routeOpts.bind.versionId)) {
+        if (!landed) await routeOpts.rollbackPoint?.dropUnlessMoved();
+        throw error;
       }
-      await routeOpts.rollbackPoint?.drop();
-      throw error;
+      bound = binding!; // its answer was lost: what follows a move runs for it too
     }
+    // Outside the catch above: what fails here no longer touches the rollback point, since the scope has moved.
+    // #1674: the scope now routes to a different store, so put the directory's recorded OFF positions back
+    // there, cheap and idempotent when the dump or the restore did; then what the platform sent since the export.
+    try {
+      await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId }, { appliedInUnit: bound.restored.switchedOff });
+    } finally {
+      if (bound.moveId) await reconcileMoved(c, { tenantId, scopeId }, bound.moveId);
+    }
+    return bound.restored;
+  };
+
+  /** The milliseconds a request has left to reconcile the scopes it moves: each reconcile takes off what it used. */
+  const movedReconcileLeft = new WeakMap<ReqCtx, number>();
+  /** Reconcile a scope whose route just moved, in the copy it now runs in (`reconcileMovedScope`). Never throws. */
+  const reconcileMoved = async (c: ReqCtx, node: { tenantId: TenantId; scopeId: ScopeId }, moveId: string): Promise<void> => {
+    const left = () => movedReconcileLeft.get(c) ?? options.movedReconcileMs ?? MOVED_RECONCILE_MS;
+    const began = Date.now();
+    await reconcileMovedScope({ admin: c.var.admin, actor: c.get('actor'), deploymentFor: (s) => deploymentForScope(c, s) }, node, moveId, left());
+    movedReconcileLeft.set(c, left() - (Date.now() - began));
   };
 
   /** The script a scope's requests reach: its serving pin, else its bound version's own script. */
@@ -10270,6 +10298,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // on both ends, carries nothing, and so would never come back for this copy.
       if (carried) await settleCarriedSource(c, scope, versionId, carried);
     }
+    // Last: the settle above may load the destination once more, and that copy is the one it runs in.
+    if (carried) await reconcileMoved(c, { tenantId: scope.tenantId, scopeId: scope.id }, carried.moveId);
   };
 
   /** Settle a carry that a fresh carry into the same script replaced. Best effort, recorded. */
@@ -10887,7 +10917,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const ownEnvironment = peerCap !== null && (await isOwnEnvironmentScope(c.var.admin, actor, scope));
     try {
       // #1674: the recorded OFF positions go back after the reconcile, before the receipt.
-      const result = await reconcileThenReassert(c.var.admin, actor, { tenantId, scopeId }, (carry) =>
+      const result = await reconcileThenReassert(c.var.admin, actor, { tenantId, scopeId }, vertical, (carry) =>
         peerCap !== null
           ? vertical.seatEnvironment({
               tenantId,
@@ -10926,7 +10956,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // `versionReachedAt`, from the deployment each actually reached.
       // #2185: with whether it finished the version's retirements, from the deployment's answer.
       if (ranAs) {
-        await c.var.admin.markScopeProvisioned(actor, tenantId, scopeId, ranAs, reconcileOutcomeOf(entityGrants, result, entitlements));
+        await c.var.admin.markScopeProvisioned(actor, tenantId, scopeId, ranAs, {
+          ...reconcileOutcomeOf(entityGrants, result, entitlements), routedBy: { ref: scope.servingRef ?? null },
+        });
       }
       // The reconcile succeeded; a store that did not mint rides back as a diagnosis
       // (`substrat scope provision` prints it, and `/health` keeps reporting the gap
@@ -20247,7 +20279,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       bind: { versionId, expectedVersionId: scope.verticalVersionId ?? null },
       ...(leavingOwn ? { rollbackPoint } : {}),
     });
-    await admin.reassertSystemSwitches(actor, { tenantId, scopeId: scope.id }, { appliedInUnit: restored.switchedOff });
     const children = await followOntoEnvironment(c, tenantId, following, childSources, ref, versionId, earlierMajors, !!newMajor);
     const snapshot = rollbackPoint.taken();
     return {
@@ -20298,7 +20329,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         bind: { versionId, expectedVersionId: child.verticalVersionId ?? null },
         ...(leavingOwn ? { rollbackPoint } : {}),
       });
-      await admin.reassertSystemSwitches(actor, { tenantId, scopeId: child.id }, { appliedInUnit: restored.switchedOff });
       const snapshot = rollbackPoint.taken();
       moved.push({ scopeId: child.id, tables: restored.tables, ...(snapshot ? { snapshot } : {}) });
     }

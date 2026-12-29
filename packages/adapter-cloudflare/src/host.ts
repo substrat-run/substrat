@@ -1468,7 +1468,8 @@ export interface ControlPlaneStub {
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
     after?: { scriptRef: string; moveId: string }; afterCopy?: { scopeId: string; scriptRef: string } | null }): Promise<ScopeScriptCopyRow[]>;
   scriptHolds(input: { refs: readonly string[]; vertical: string; limit: number }): Promise<ScriptHolds>;
-  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry, contracts?: string[], entitlements?: string[]): Promise<void>;
+  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry, contracts?: string[], entitlements?: string[],
+    routedBy?: { ref: string | null }): Promise<void>;
   setVerticalServing(
     slug: string,
     s: { ref: string; versionId: string; doClassesJson: string; migrationTag: string },
@@ -1714,7 +1715,7 @@ export interface ControlPlaneStub {
     revokedAt: string;
     tupleChanged: boolean;
   }, audit: AdminEntry): Promise<{ changed: boolean }>;
-  listConnectionGrants(tenantId: string): Promise<ConnectionGrantDoRow[]>;
+  listConnectionGrants(tenantId: string, takenBackOn?: string): Promise<ConnectionGrantDoRow[]>;
   // #1674, #2029: the kill switches' directory record — `system-switch-record.ts`. #2045 (Codex
   // r3): each write is also the call's write-ahead intent — the subject's owed mark and the scope's
   // cleared receipt land in the same transaction (`ControlPlaneDO.writeSwitchIntent`).
@@ -11581,7 +11582,8 @@ export class CloudflareScopeHost implements ScopeHost {
         const revoke = connectionRevoke.parse(raw);
         const conn = await this.cp.readConnection(revoke.connectionId, revoke.node.tenantId);
         if (!conn) throw new Error(`connection not found: ${revoke.connectionId}`);
-        if (!(await this.cp.getScopeRecord(revoke.node.tenantId, revoke.node.scopeId))) {
+        const before = await this.cp.getScopeRecord(revoke.node.tenantId, revoke.node.scopeId);
+        if (!before) {
           throw substratError('not_found', `unknown scope ${revoke.node.scopeId} in tenant ${revoke.node.tenantId}`);
         }
         const connectionId = revoke.connectionId as ConnectionId;
@@ -11614,6 +11616,26 @@ export class CloudflareScopeHost implements ScopeHost {
           { connectionId: revoke.connectionId, permission: revoke.permission, ...(revoke.revokedBy ? { revokedBy: revoke.revokedBy } : {}) },
           null,
         ));
+        // A scope that moved to another script in between had the key taken off the copy it left, and the
+        // move's own reconcile read the record as live: sent once more, to the copy that serves it now.
+        if (!this.connectorDelegation?.revoke) return;
+        const after = await this.cp.getScopeRecord(revoke.node.tenantId, revoke.node.scopeId);
+        if (after && (after.serving_ref !== before.serving_ref || after.vertical_version_id !== before.vertical_version_id)) {
+          await this.connectorDelegation.revoke({
+            connectionId, tenantId: revoke.node.tenantId, scopeId: revoke.node.scopeId, vertical: conn.vertical, permission: revoke.permission,
+          });
+          // Given again since the removal was recorded: a grant is recorded before it is delivered, so it is
+          // live here by now, and its delivery may have come before the removal just sent.
+          const again = (await this.cp.listConnectionGrants(revoke.node.tenantId)).find((g) =>
+            g.connection_id === revoke.connectionId && g.permission === revoke.permission && (g.scope_id === null || g.scope_id === revoke.node.scopeId));
+          if (again) {
+            const entity = entityOfGrantObject(again.entity);
+            await this.connectorDelegation.grant({
+              connectionId, tenantId: revoke.node.tenantId, scopeId: revoke.node.scopeId, vertical: conn.vertical, permission: revoke.permission,
+              ...(again.expires_at ? { expiresAt: instant.parse(again.expires_at) } : {}), ...(entity ? { entity } : {}),
+            });
+          }
+        }
       },
 
       grantToSystem: async (actor: PlatformActorId, raw: SystemGrant) => {
@@ -12546,6 +12568,7 @@ export class CloudflareScopeHost implements ScopeHost {
             || (opts?.expectedServing !== undefined && !await this.cp.servesNow(opts.expectedServing));
           throw raced ? lost() : substratError('precondition_failed', 'scope binding changed; reload the scope and retry');
         }
+        if (opts?.confirmMove) await this.deliverLifecycles(actor, { tenantId, scopeId, moved: true });
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         const result = await this.cp.recordScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, opts?.role ?? null, opts?.loadStamp ?? null,
@@ -12602,7 +12625,7 @@ export class CloudflareScopeHost implements ScopeHost {
             versionId,
             ...(finished ? { retirementsFinished: true } : {}),
             ...(versionId !== null && outcome?.boundShapes ? { boundShapes: outcome.boundShapes } : {}),
-          }), outcome?.contracts, outcome?.entitlements);
+          }), outcome?.contracts, outcome?.entitlements, outcome?.routedBy);
       },
       verticalServing: async (actor, verticalSlug: string) => {
         const r = await this.cp.readVertical(verticalSlug);
@@ -12818,6 +12841,7 @@ export class CloudflareScopeHost implements ScopeHost {
             { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}) }))) {
           throw substratError('precondition_failed', 'scope erasure or reap changed; reload and retry');
         }
+        if (opts?.confirmMove) await this.deliverLifecycles(actor, { tenantId, scopeId, moved: true });
       },
       recordKeptCopyResolution: async (actor, tenantId, scopeId, r) => {
         const scope = await this.cp.getScopeRecord(tenantId, scopeId);
@@ -14506,12 +14530,12 @@ export class CloudflareScopeHost implements ScopeHost {
         return rows.map(toConnection);
       },
 
-      listConnectionGrants: async (actor, tenantId: TenantId) => {
+      listConnectionGrants: async (actor, tenantId: TenantId, opts?: { takenBackOn?: ScopeId }) => {
         // #592: live rows only — the gather source for provision/reconcile delivery,
         // and the readable "what may this connection invoke". A revoked connection's
         // grants are tombstoned by the revoke cascade and absent by construction.
-        const rows = await this.cp.listConnectionGrants(tenantId);
-        await this.recordAccess(actor, 'listConnectionGrants', { tenantId }, null, rows.length);
+        const rows = await this.cp.listConnectionGrants(tenantId, opts?.takenBackOn);
+        await this.recordAccess(actor, 'listConnectionGrants', { tenantId }, opts?.takenBackOn ? { takenBackOn: opts.takenBackOn } : null, rows.length);
         return rows.map((r) => {
           const entity = entityOfGrantObject(r.entity);
           return connectionGrantRecord.parse({
@@ -15549,10 +15573,14 @@ export class CloudflareScopeHost implements ScopeHost {
    * an owner the sweep delivers nothing. `retry` is the owner's own run: only a scope `owedToOwner`,
    * delivered even when the receipt says nothing changed (a failure is owed whatever the receipt), and
    * never handed over again.
+   *
+   * `moved` is the write that routed one scope to another copy: a load brings the lifecycle its source held
+   * when it was read, and the receipt says what the copy the scope left acknowledged. So the copy it runs in
+   * now is always told, live or held, before anything arms that copy's own work.
    */
   private async deliverLifecycles(
     actor: PlatformActorId,
-    filter: { tenantId?: TenantId; scopeId?: ScopeId; drift?: boolean; limit?: number; retry?: boolean },
+    filter: { tenantId?: TenantId; scopeId?: ScopeId; drift?: boolean; limit?: number; retry?: boolean; moved?: boolean },
   ): Promise<LifecycleDeliveryReport> {
     const report: LifecycleDeliveryReport = { attempted: 0, delivered: 0, failed: 0 };
     const delegation = this.lifecycleDelegation;
@@ -15653,6 +15681,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // delivered. A HOLD is always delivered, and so is a scope the heal asks for its tenant record.
       if (
         !filter.retry &&
+        !filter.moved &&
         !askTenant.has(scopeId) &&
         lifecycleRefusal(lifecycle) === null &&
         (t.delivered === null ? t.epoch === 0 : t.delivered === lifecycleReceipt(lifecycle))
