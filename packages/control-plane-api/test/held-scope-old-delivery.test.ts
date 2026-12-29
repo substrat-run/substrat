@@ -127,6 +127,7 @@ describe('an install brought back from a version that needs the drain (K-74)', (
   });
   afterEach(() => {
     landing = undefined;
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -189,5 +190,32 @@ describe('an install brought back from a version that needs the drain (K-74)', (
     expect(storeOf(w.own).get(w.s)).toEqual(ROWS);
     landing = undefined;
     expect((await post(required, w, 'unarchive')).status).toBe(200);
+  });
+
+  // The route and the version are one write: a move that stopped between them left the new script on record with the old version.
+  it('a bind that fails leaves neither the route nor the version moved, and the retry moves both', async () => {
+    const w = await held('bind-fails', 'archived');
+    vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new Error('directory reset'));
+    expect((await post(required, w, 'unarchive')).status).toBeGreaterThanOrEqual(500);
+    expect(await record(w)).toEqual({ status: 'archived', servingRef: null, versionId: w.from });
+    expect((await post(required, w, 'unarchive')).status).toBe(200);
+    expect(await record(w)).toEqual({ status: 'active', servingRef: w.serving, versionId: w.to });
+  });
+
+  it('a promote that lands while the data is copied refuses the move, and the retry takes the version served now', async () => {
+    const w = await held('raced', 'archived');
+    let newest: string | undefined;
+    landing = async () => {
+      landing = undefined;
+      const { slug, id } = await push('raced', '1.2.0', 'current');
+      newest = id;
+      expect((await today.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { method: 'POST', headers, body: JSON.stringify({ versionId: id }) })).status).toBe(200);
+    };
+    const refused = await post(required, w, 'adopt-serving');
+    expect(refused.status).toBe(412);
+    expect(await refused.json()).toMatchObject({ detail: expect.stringMatching(/while it was being moved.*[Tt]ry again/) });
+    expect(await record(w)).toEqual({ status: 'archived', servingRef: null, versionId: w.from });
+    expect((await post(required, w, 'adopt-serving')).status).toBe(200);
+    expect(await record(w)).toEqual({ status: 'archived', servingRef: w.serving, versionId: newest });
   });
 });

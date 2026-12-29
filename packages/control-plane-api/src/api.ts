@@ -296,7 +296,7 @@ import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost, JudgedBinding } from '@substrat-run/kernel';
-import { uploadedFileAccept } from '@substrat-run/kernel';
+import { rebindReviewRefusalOf, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
@@ -8159,8 +8159,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    *
    * Ordering is data-first: export from the script that holds the data TODAY (the scope's
    * current dispatch — resolved BEFORE any version rebind), restore into the serving
-   * script (which re-projects the vertical's roles), and only then `setScopeServingRef` +
-   * advance the version pointer. A crash before the flip leaves the scope serving its old
+   * script (which re-projects the vertical's roles), and only then flip the route and advance the
+   * version pointer, in one write. A crash before it leaves the scope serving its old
    * script intact, and the adopt retries idempotently. Previews are refused; already-adopted
    * installs short-circuit.
    * Throws `ControlPlaneError` so callers surface an actionable status, never a bare 500.
@@ -8381,11 +8381,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ControlPlaneError(501, 'adopt-serving needs dispatch resolution for both ends');
     }
     // #1742: the recorded OFF positions ride the restore, applied in the replay's own event.
-    // Data landed — only then does routing flip and the version pointer move.
-    const restored = await moveOntoServing(c, scope, source, dest, serving.ref, { acknowledge: opts.acknowledge });
-    await c.var.admin
-      .bindScopeVersion(actor, tenantId, scopeId, serving.versionId, { acknowledge: opts.acknowledge })
-      .catch(relayHostRefusal);
+    // Data landed — only then do the route and the version pointer move, in one write: a failure between
+    // the two would leave the scope on the serving script with its old version on record, and no retry binds
+    // it, since a scope with a route answers `alreadyAdopted`. Refused if a bind or a promote landed meanwhile.
+    const restored = await moveOntoServing(c, scope, source, dest, serving.ref, {
+      acknowledge: opts.acknowledge,
+      bind: {
+        versionId: serving.versionId,
+        expectedVersionId: scope.verticalVersionId ?? null,
+        expectedServing: { vertical: scope.vertical, ref: serving.ref, versionId: serving.versionId },
+      },
+    }).catch((e: unknown) => {
+      // The host words a lost race for a rebind's review; nobody read one here.
+      if (rebindReviewRefusalOf(e) !== 'stale') throw e;
+      throw new ControlPlaneError(412,
+        `scope ${scopeId}, or the version '${scope.vertical}' serves, changed while it was being moved onto the serving script. ` +
+          'It is still served as it was, and nothing was moved. Try again');
+    });
     // #1674: the scope now routes to a different store, so put the directory's recorded
     // OFF positions back there — cheap and idempotent when the dump or the restore did.
     await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId }, { appliedInUnit: restored.switchedOff });
