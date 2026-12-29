@@ -116,7 +116,7 @@ import {
   type SharedDirectoryObject,
   type TeamRecordDirectory,
 } from './team-record-copy.js';
-import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
+import { directoryKeyRead, inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
 import { reconcileProjections } from './projection-reconcile.js';
 import { convertScopeMembership, takeUnmatchedSeat, type ConvertTuple, type ScopeMembershipConvertDeps } from './scope-membership-convert.js';
 import { membershipCopiesOwedPage, redriveOwedCopy, type MembershipCopiesOwedDeps, type RedriveCopyDeps } from './scope-membership-owed.js';
@@ -8630,6 +8630,10 @@ async function setupGithubCiIn(
  * sums the comparisons; `nextCursor` walks the rest. A team whose shared side cannot be read
  * is counted as `unreachable`, never as agreement.
  *
+ * The first page also says `secretBox: { keyHeld, wouldSeal }` (K-74): whether this deployment holds a key,
+ * and whether it is the one the directory's secrets were sealed under. It asks the host a request is served
+ * by, stores nothing in the directory but the access receipt every such read leaves, and names no reason.
+ *
  * Gated on its own operator credential (`directory-inventory.ts`); without it the route is a 404.
  */
 app.get('/api/internal/directory-inventory', async (c) => {
@@ -8662,6 +8666,7 @@ app.get('/api/internal/directory-inventory', async (c) => {
   }
   return c.json({
     local,
+    ...(page.cursor === undefined ? { secretBox: directoryKeyRead(await host.admin.secretBoxCanaryPreflight(STAFF)) } : {}),
     identities: tallyIdentityInventory(rows),
     nextCursor: teams.length === page.limit ? teams[teams.length - 1]!.id : null,
   });

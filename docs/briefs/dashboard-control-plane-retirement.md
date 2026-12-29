@@ -120,11 +120,11 @@ The 30 seconds are the dashboard's own: each isolate may keep a login's resolved
 
 ### Phase 0 — inventory, and an honest unlink
 
-Code (on `main`): `GET /api/internal/directory-inventory`, gated on a credential set for it alone per environment, and a 404 while that credential is unset. It answers counts only: every local directory table with its row count, local teams by status, and, a page of teams at a time, the identity comparison with the shared directory summed over the page (local, shared, missing, extra, conflicting, teams that diverge, teams whose shared side could not be read). No team, person, login or id is in the answer. A failed shared unlink on member removal and leave is logged as `dashboard.identity-unmirror.failed`.
+Code (on `main`): `GET /api/internal/directory-inventory`, gated on a credential set for it alone per environment, and a 404 while that credential is unset. It answers counts only: every local directory table with its row count, local teams by status, and, a page of teams at a time, the identity comparison with the shared directory summed over the page (local, shared, missing, extra, conflicting, teams that diverge, teams whose shared side could not be read). The first page also says `secretBox: { keyHeld, wouldSeal }`: whether the dashboard holds a key for stored secrets, and whether it is the one its directory's secrets were sealed under (K-74). No team, person, login or id is in the answer. A failed shared unlink on member removal and leave is logged as `dashboard.identity-unmirror.failed`.
 
 Steps: run the inventory in the test environment, then production, walking every page. Paste back the `local` block and the summed `identities` totals.
 
-Exit check: every table with rows has a phase below that owns it, or the explicit decision to discard it. Rollback: none needed; the route reads only.
+Exit check: every table with rows has a phase below that owns it, or the explicit decision to discard it. Rollback: none needed; the route reads only, and its first page leaves one access receipt.
 
 ### Phase 1 — scope-local permissions in production
 
