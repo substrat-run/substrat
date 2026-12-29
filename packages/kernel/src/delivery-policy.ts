@@ -73,7 +73,7 @@ export interface BrokerTiming {
   maxPauseMs: number;
   /** The slow-down after a `429` that names no `Retry-After`. */
   slowDownMs: number;
-  /** The least a delivery its receiver asked to wait is left alone, whatever it names. */
+  /** The least a receiver or a delivery it asked to wait is left alone, whatever it names (`Retry-After`, `waitMs`). */
   minSlowDownMs: number;
   /** The most a `Retry-After` is honoured for. */
   maxSlowDownMs: number;

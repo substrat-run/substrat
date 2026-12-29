@@ -1115,7 +1115,7 @@ export class BrokerStore {
       const uncertain = row?.attempt_started === 1 && (failure.kind === 'retry' || (failure.kind === 'slow' && status !== 429));
       if (failure.kind === 'slow') {
         // Not a failure: nothing spent, the run toward a pause unchanged; the receiver waits.
-        const wait = Math.min(failure.afterMs ?? this.timing.slowDownMs, this.timing.maxSlowDownMs);
+        const wait = Math.min(Math.max(failure.afterMs ?? this.timing.slowDownMs, this.timing.minSlowDownMs), this.timing.maxSlowDownMs);
         const until = Math.max(r.blocked_until ?? 0, now + wait);
         this.saveReceiver(receiver, { ...r, blocked_until: until });
         if (!uncertain) {

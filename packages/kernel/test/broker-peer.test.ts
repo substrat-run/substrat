@@ -220,12 +220,17 @@ describe('the peer receiver (D-90)', () => {
     expect({ following: waits[call.id], slowed: waits[slowed.id] }).toEqual({ following: 'retry', slowed: 'scheduled' });
   });
 
-  it.each([[0, 1_000], [2_500, 2_500]])('a wait of %i ms is asked again after %i', async (named, waits) => {
+  it.each([
+    [{ waitMs: 0 }, 1_000],
+    [{ waitMs: 2_500 }, 2_500],
+    [{ status: 429, retryAfterMs: 0 }, 1_000],
+    [{ status: 429, retryAfterMs: 2_500 }, 2_500],
+  ])('%o is asked again after %i ms', async (named, waits) => {
     let now = Date.parse(AT);
     const store = new BrokerStore(sqlOf(), { subscriptions: [{ name: PEER_RECEIVER }], now: () => now });
     store.accept([intentOf(PEER_INVOKE_KIND)], now);
     let asked = 0;
-    const receivers = { [PEER_RECEIVER]: { deliver: async () => { asked++; throw new DeliveryFailure('following', { waitMs: named }); } } };
+    const receivers = { [PEER_RECEIVER]: { deliver: async () => { asked++; throw new DeliveryFailure('later', named); } } };
     await runDeliveryPass(store, receivers, () => now);
     expect(store.nextWakeAt()).toBe(now + waits);
     now += waits - 1;
