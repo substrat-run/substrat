@@ -200,6 +200,15 @@ describe('a sweep that achieves nothing is waited out in growing steps', () => {
     expect(w.ledger.some((r) => /in a row/.test(r.error ?? ''))).toBe(false);
   });
 
+  it('does not honour a wait already stored for a provider declared never waited out', async () => {
+    const w = world();
+    await w.passes(45);
+    expect(w.marker()?.failing?.count).toBe(3);
+    await w.passes(75, { sweepNeverWaitedOut: new Set(['acme']) });
+    expect(w.calls).toEqual([0, 15, 45, 60, 75]);
+    expect(w.marker()?.failing).toBeUndefined();
+  });
+
   // A connector that takes payments lands each install through one connection (`exclusive`).
   it('waits at most an hour for a provider that takes payments', async () => {
     const w = world();
