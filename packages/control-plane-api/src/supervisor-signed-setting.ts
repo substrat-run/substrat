@@ -4,7 +4,7 @@
  * `on` on the scripts of the apps the setting names, at each app's next upload or serve, and only where
  * {@link supervisorSignedRefusal} finds nothing against it. Otherwise the variable is not bound, the
  * script keeps the path it had, and the reason is logged: the release still uploads, since a release that
- * cannot take the switch (an older one served again, say) works without it. Unset in every environment.
+ * cannot take the switch (an older one served again, say) works without it. Off by default.
  *
  * What an upload cannot see is whether the router signs: with its `WIRE_SIGN` off a switched supervisor
  * refuses every relay, so whoever sets the relay's setting answers for that.

@@ -2642,7 +2642,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
    * release cannot take the path is refused, with the reason in the log, and so is every app where this
    * worker's own settings rule the path out (`supervisorSignedHeld`). Takes effect at the app's next
-   * upload or serve. No wrangler config sets any of them. The peer one selects no app yet, whatever it
+   * upload or serve. The peer one selects no app yet, whatever it
    * names (`SUPERVISOR_SIGNED_PEER_HELD`).
    */
   SUPERVISOR_SIGNED_RELAY_APPS?: string;
@@ -2947,7 +2947,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...scopeFacetMoveUploadOptions(env),
     // §8 (D-91): no app unless named; no wrangler config sets it.
     ...facetEgressUploadOptions(env),
-    // #3466: no app unless named; no wrangler config sets any.
+    // #3466: no app unless named.
     ...supervisorSignedUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.

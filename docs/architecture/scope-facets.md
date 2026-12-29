@@ -1077,7 +1077,7 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.
 
   **Who gets a switch.** Each of the three is bound on a pushed script by the uploader alone, for the
-  apps a control plane setting names (`all`, or registry app ids; unset, so none, in every environment):
+  apps a control plane setting names (`all`, or registry app ids; off by default):
   `SUPERVISOR_SIGNED_RELAY_APPS`, `SUPERVISOR_SIGNED_PEER_APPS` and `SUPERVISOR_SIGNED_PLATFORM_APPS`, at
   the app's next upload or serve. A named app gets a path only where its release can take it whole
   (`supervisorSignedRefusal`): a scope facet, a supervisor and a door that carry the switch, each
