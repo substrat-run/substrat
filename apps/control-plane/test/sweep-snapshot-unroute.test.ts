@@ -1,9 +1,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { owedForTheMarkAlone, unreachablePlatformScopeStores, type PlatformScopeStores, type VerticalClient } from '@substrat-run/control-plane-api';
+import { unreachablePlatformScopeStores, type PlatformScopeStores, type VerticalClient } from '@substrat-run/control-plane-api';
 import { MCP_RESOURCES_CONFIG_PREFIX, platformActorId, scopeId, tenantId, type StoreDriverRegistration } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { owedForTheMarkAlone, ulid } from '@substrat-run/kernel';
 import { reapExpiredSnapshot, reapRetainedScope, RetentionErasureOwed, RetentionNeedsCopy } from '../src/worker.js';
 
 /**

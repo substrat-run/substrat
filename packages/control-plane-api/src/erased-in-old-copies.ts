@@ -18,16 +18,6 @@ export interface OldCopyMarks {
   resolveRef?: (scriptRef: string, on: ClientScope) => Promise<Pick<VerticalClient, 'signInRecords'> | undefined>;
 }
 
-/** How the reason of a row owed for the mark alone begins; the scripts follow. */
-export const ERASE_MARK_OWED_REASON = '502: the sign-in records are not marked erased yet in';
-
-/**
- * Whether an owed erasure's row waits for nothing but the mark: everything else of it has landed. Such a row is
- * retried by asking those scripts alone, and holds no automatic removal back, since the removal is what clears
- * their records or names them.
- */
-export const owedForTheMarkAlone = (reason: string): boolean => reason.startsWith(ERASE_MARK_OWED_REASON);
-
 /** The erasure is done but for the mark in `scripts`, each the name of a script and why it was not taken. */
 export class EraseMarkOwed extends ControlPlaneError {
   constructor(scopeId: string, readonly scripts: readonly string[]) {

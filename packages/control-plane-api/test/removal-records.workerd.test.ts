@@ -522,6 +522,34 @@ describe('a person erased where an app runs, and a script a move left', () => {
     expect([await owed(), await shreds()]).toEqual([0, 1]);
   });
 
+  // What a load that brought a person back, and could not erase them again, does: it holds them as owed.
+  it.each([
+    ['held again is erased whole by the pass', false, 1, 0],
+    ['held while the mark is being taken stays owed, whole', true, 0, 1],
+  ])('a row owed for the mark alone, %s', async (_what, during, redactions, left) => {
+    const n = String(during);
+    const [served, old] = [script(`held-served-${n}`), script(`held-left-${n}`, { old: true })];
+    const { t, sc } = await moved(served, old);
+    const subject = ulid();
+    let redacted = 0;
+    const redact = served.client.redactSubject.bind(served.client);
+    let hold = false;
+    const on = api(
+      answering(served, { redactSubject: async (...a) => { redacted += 1; return redact(...a); } }),
+      answering(old, { signInRecords: (async (op, tenantId, scopeId, input) => {
+        if (hold) await host.admin.holdOwedErasure!(staff, t, sc, subject, null);
+        return old.client.signInRecords(op, tenantId, scopeId, input);
+      }) as VerticalClient['signInRecords'] }),
+    );
+    expect((await on.request(`/tenants/${t}/scopes/${sc}/subjects/${subject}/shred`, { method: 'POST', headers: auth, body: '{}' })).status).toBe(202);
+    redacted = 0;
+    await old.pushAgain();
+    if (during) hold = true;
+    else await host.admin.holdOwedErasure!(staff, t, sc, subject, null);
+    await on.retryOwedErasures({ actor: staff, now: new Date(Date.now() + 40 * 24 * 3_600_000).toISOString() });
+    expect([redacted, (await host.admin.owedErasures!(staff, t)).erasures.length]).toEqual([redactions, left]);
+  });
+
   it('stays owed while the script cannot take the mark, and lands once it can', async () => {
     const [served, left] = [script('owed-served'), script('owed-left', { old: true })];
     const { t, sc } = await moved(served, left);

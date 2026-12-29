@@ -7,13 +7,15 @@
  * - a try still owed counts up and moves the next try up the ladder, with an admin row;
  * - a settle removes the row, with an admin row only when the row had been tried before;
  * - the actors a request named come back to the retry as they were held, an empty list included;
+ * - a hold of a row owed for the sign-in mark alone owes the whole erasure again, and a try of the mark alone
+ *   records nothing over a row that is not owed for that alone;
  * - the tenant's list carries what it is owed at its scopes and at its masters' dependents;
  * - one tenant's due read answers that tenant's rows only, and of two starters claiming a row read
  *   at the same `next_at`, one has it, the try is counted and the row moves to the claimed rung.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { platformActorId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
-import { DEPENDENT_ERASURE_RETRY_MS, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { DEPENDENT_ERASURE_RETRY_MS, ERASE_MARK_OWED_REASON, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 
 const later = (ms: number) => new Date(Date.now() + ms).toISOString();
@@ -83,6 +85,24 @@ export function owedErasureContractSuite(name: string, makeFixture: () => Promis
       expect(owed).toEqual(expect.arrayContaining([named, none]));
       expect(owed).not.toEqual(expect.arrayContaining([landed]));
       expect(owed).not.toEqual(expect.arrayContaining([refused]));
+    });
+
+    it('owes the whole erasure again where a hold finds a row owed for the mark alone, and lets no try of the mark over it', async () => {
+      const scope = scopeId.parse(ulid());
+      const subject = ulid();
+      const reason = `${ERASE_MARK_OWED_REASON} 'old' (no-answer)`;
+      const record = (attempt: Parameters<NonNullable<ScopeHost['admin']['recordOwedErasure']>>[4]) =>
+        host.admin.recordOwedErasure!(staff, tenant, scope, subject, attempt);
+      await host.admin.holdOwedErasure!(staff, tenant, scope, subject, null);
+      const marking = await record({ outcome: 'owed', reason, actors: null });
+      const held = await host.admin.holdOwedErasure!(staff, tenant, scope, subject, null);
+      expect(held).toEqual({ ...marking, reason: 'not asked yet' });
+      expect(await record({ outcome: 'done', markOnly: true })).toEqual(held);
+      expect(await record({ outcome: 'owed', reason, actors: null, markOnly: true })).toEqual(held);
+      expect(await triesOf(subject)).toHaveLength(1);
+      // A row still owed for the mark alone is the try's to settle.
+      await record({ outcome: 'owed', reason, actors: null });
+      expect(await record({ outcome: 'done', markOnly: true })).toBeNull();
     });
 
     it("reads one tenant's due rows, and gives a row read once to one claim of two", async () => {

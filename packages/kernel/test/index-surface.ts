@@ -238,6 +238,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_PEER_CAP_META_KEY',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
   'ENVIRONMENT_SECRETS_DDL',
+  'ERASE_MARK_OWED_REASON',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'EVERY_TABLE',
   // K-69: the two alarm-side switches the uploader binds per app and the scope and its sweeper read.
@@ -1544,6 +1545,7 @@ export const INDEX_VALUE_EXPORTS = [
   'owedErasureClaimUntil',
   // #37: a ledger row as staff read it, one mapping for both adapters.
   'owedErasureOf',
+  'owedForTheMarkAlone',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).

@@ -1661,6 +1661,8 @@ export {
   OWED_ERASURE_SUBJECTS_SQL,
   claimOwedErasureIn,
   dueOwedErasureOf,
+  ERASE_MARK_OWED_REASON,
+  owedForTheMarkAlone,
   holdOwedErasureIn,
   nextOwedErasureAt,
   owedErasureClaimUntil,

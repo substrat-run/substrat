@@ -198,6 +198,7 @@ import {
   type SettledMailAnswer,
   type StoredMailMode,
   OUTBOX_RETENTION_DAYS,
+  owedForTheMarkAlone,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -483,7 +484,6 @@ import {
   type PlatformScopeStoreDispatch,
   scopeStoresOf,
   unrouteScope,
-  owedForTheMarkAlone,
   unreachablePlatformScopeStores,
   type PlatformScopeStores,
   type PreviewAuthDeps,
