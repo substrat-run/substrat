@@ -3402,7 +3402,7 @@ async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> 
     now,
   }, { mode, rotation: Math.floor(now / 900_000) });
   if (pass.scripts) {
-    console.log(JSON.stringify({ substrat: 'store-script-retention', mode: pass.mode, scripts: pass.scripts, judged: pass.judged, kept: pass.kept,
+    console.log(JSON.stringify({ message: `store-script-retention ${pass.mode}`, substrat: 'store-script-retention', mode: pass.mode, scripts: pass.scripts, judged: pass.judged, kept: pass.kept,
       quiet: pass.quiet, candidates: pass.candidates, deleted: pass.deleted, busy: pass.busy, failed: pass.failed }));
   }
 }

@@ -13,6 +13,7 @@
  * (`OUTBOX_PRUNE_LATE_MS`): otherwise it runs inside the alarm run that comes anyway.
  */
 import type { OutboxPruneAlarmAnswer, OutboxPruneSummary } from '@substrat-run/kernel';
+import { noAlarmStanding } from '@substrat-run/kernel/alarm';
 
 /** Where the scope keeps its alarm prune's state. Absent: no compare visit armed it, or a plain one forgot it. */
 export const OUTBOX_PRUNE_ALARM_KEY = 'substrat:outbox-prune-alarm';
@@ -83,11 +84,12 @@ export function outboxPruneLapDays(openedAt: number, nowMs: number): number {
 }
 
 /**
- * Whether the alarm's prune asks for a wake of its own, given the alarm already set: only when none is
- * set or the one set is more than a day away. A nearer wake runs `alarm()` anyway, and the prune with it.
+ * Whether the alarm's prune asks for a wake of its own, given the alarm already set: only when none will
+ * fire (none is set, or the one set stands well past, `noAlarmStanding`) or the one set is more than a day
+ * away. A nearer wake runs `alarm()` anyway, and the prune with it.
  */
 export function outboxPruneWakeWanted(current: number | null, nowMs: number): boolean {
-  return current === null || current > nowMs + OUTBOX_PRUNE_LATE_MS;
+  return noAlarmStanding(current, nowMs) || (current !== null && current > nowMs + OUTBOX_PRUNE_LATE_MS);
 }
 
 /**
