@@ -410,7 +410,7 @@ import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-s
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import type { TenantStudioEnd } from './tenant-studio-end.js';
 import { dependentsOf, erasePersonAtScope, heldNeverTried, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
-import { markErasedInOldCopies } from './erased-in-old-copies.js';
+import { EraseMarkOwed, markErasedInOldCopies } from './erased-in-old-copies.js';
 import {
   BINDABLE_INSTALL_STATUSES,
   bindingsIntoFamily,
@@ -2051,6 +2051,9 @@ const ERASURE_REAL_NO: ReadonlySet<number> = new Set([400, 401, 403, 404, 405, 4
 /** K-63: the passes a dependent's own data waits on a missing people door before staff are told (`alertDoorMissing`). */
 const DOOR_MISSING_ALERT_ATTEMPTS = 3;
 
+/** How the reason of a row owed for the mark alone begins; the scripts follow. */
+const ERASE_MARK_OWED_REASON = '502: the sign-in records are not marked erased yet in';
+
 /**
  * #37: what an owed erasure's row, its admin row and its ops failure say about a try, by status. The
  * platform's own phrase, never the words a deployment or a store answered with, which are theirs and
@@ -2074,7 +2077,7 @@ const OWED_REASONS: Readonly<Record<number, string>> = {
   504: "a copy's deployment did not answer in time",
 };
 const owedReasonOf = (err: unknown, status: number): string =>
-  `${status}: ${err instanceof z.ZodError
+  err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` : `${status}: ${err instanceof z.ZodError
     ? 'an answer the platform could not read, from a copy or a store'
     : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
 
@@ -14433,12 +14436,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       redactions.push(await script.redactSubject(scopeId, subjectId));
     }
     if (bySlug) redactions.push(await bySlug.redactSubject(scopeId, subjectId));
-    // Each script the scope left holds the sign-in records it had then, too.
-    await markErasedInOldCopies({ admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef }, scope, subjectId);
     const storeErasures = await eraseStores();
     return withDependents(await c.var.admin.finalizeSubjectShred(c.get('actor'), tenantId, scopeId, subjectId, redactions, fence,
       storeErasures).catch(relayHostRefusal));
   };
+
+  /** Each script the scope left holds the sign-in records it had then: the person is marked erased there too. */
+  const markOldCopies = (c: ReqCtx, scope: Scope, subjectId: string): Promise<void> =>
+    markErasedInOldCopies({ admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef }, scope, subjectId);
 
   /**
    * K-63: what the scheduled pass still has to hold for the person at each app of `chain`, ledger by ledger. An app
@@ -14507,6 +14512,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     try {
       receipt = await shredOnce(c, scope, before.subjectId, actors, shredOptions);
       await beforeSettle?.();
+      await markOldCopies(c, scope, before.subjectId);
     } catch (err) {
       const { status } = mapError(err);
       const reason = owedReasonOf(err, status);
@@ -14519,7 +14525,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
       if (!owed) return { refused: err };
       if (ERASURE_REAL_NO.has(status)) await alertRefused(c, before, owed, status);
-      await alertLongOwed(c, before, owed);
+      // A script that cannot take the mark does not change with time, so staff are told at once, and only then.
+      if (err instanceof EraseMarkOwed) await alertMarkOwed(c, before, owed);
+      else await alertLongOwed(c, before, owed);
       return { owed };
     }
     if (stayOwed) {
@@ -14717,6 +14725,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       status: 501,
       message: `the erasure of subject ${after.subjectId}'s own data at scope ${after.scopeId} waits on a people door its app's ` +
         `version does not run (${after.attempts} tries); it ends when a version of the app with the door is pushed`,
+    }).catch((e) => console.error('owed erasure: alert failed', e));
+  };
+
+  /** One ops failure, when an erasure is first owed for nothing but the mark in a script the scope left. */
+  const alertMarkOwed = async (c: ReqCtx, before: DueOwedErasure, after: DueOwedErasure): Promise<void> => {
+    if (before.reason.startsWith(ERASE_MARK_OWED_REASON)) return;
+    await c.var.admin.recordOpsFailure({
+      actor: c.get('actor'),
+      operation: 'subject-erasure',
+      stage: 'sign-in-mark-owed',
+      tenantId: after.tenantId as TenantId,
+      scopeId: after.scopeId as ScopeId,
+      message: `the erasure of subject ${after.subjectId} at scope ${after.scopeId} has landed but for the sign-in records ` +
+        `in a script the scope left, and stays owed until that script takes the mark; ${after.reason}`,
     }).catch((e) => console.error('owed erasure: alert failed', e));
   };
 
@@ -15011,7 +15033,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       actors = [...new Set((await Promise.all(named.signIns.map(({ issuer, sub }) => storePersonActors(keys, issuer, sub)))).flat())];
     }
     const admin = c.var.admin;
-    if (!admin.holdOwedErasure || !admin.recordOwedErasure) return c.json(await shredOnce(c, scope, subjectId, actors));
+    if (!admin.holdOwedErasure || !admin.recordOwedErasure) {
+      const receipt = await shredOnce(c, scope, subjectId, actors);
+      await markOldCopies(c, scope, subjectId);
+      return c.json(receipt);
+    }
     // #37: held as owed BEFORE anything is erased, so a try that stops half way is the scheduled
     // pass's to finish. A second request while one is owed finds the same row and tries at once; with
     // no sign-ins of its own, it asks the stores about the actors the first one named.

@@ -18,10 +18,17 @@ export interface OldCopyMarks {
   resolveRef?: (scriptRef: string, on: ClientScope) => Promise<Pick<VerticalClient, 'signInRecords'> | undefined>;
 }
 
+/** The erasure is done but for the mark in `scripts`, each the name of a script and why it was not taken. */
+export class EraseMarkOwed extends ControlPlaneError {
+  constructor(scopeId: string, readonly scripts: readonly string[]) {
+    super(502, `the person's sign-in records are not erased yet in an old copy of scope ${scopeId}: ${scripts.join(', ')}`);
+  }
+}
+
 /**
- * Tell each old script of `scope` that `principal` is erased. Every one is asked, and a 502 is thrown while one has
- * not taken it, which leaves the erasure owed. The script the scope runs on is not asked: its app's people door
- * writes the mark there.
+ * Tell each old script of `scope` that `principal` is erased. Every one is asked, and `EraseMarkOwed` is thrown while
+ * one has not taken it, which leaves the erasure owed. Run once the rest of the erasure has landed, so such a script
+ * holds nothing else back. The script the scope runs on is not asked: its app's people door writes the mark there.
  */
 export async function markErasedInOldCopies(deps: OldCopyMarks, scope: Scope, principal: string): Promise<void> {
   const serving = await routeOfScope(deps, scope);
@@ -36,9 +43,7 @@ export async function markErasedInOldCopies(deps: OldCopyMarks, scope: Scope, pr
       unmarked.push(`'${ref}' (${err instanceof SignInRecordsRefused ? err.why : 'not reached'})`);
     }
   }
-  if (unmarked.length > 0) {
-    throw new ControlPlaneError(502, `the person's sign-in records are not erased yet in an old copy of scope ${scope.id}: ${unmarked.join(', ')}`);
-  }
+  if (unmarked.length > 0) throw new EraseMarkOwed(scope.id, unmarked);
 }
 
 async function markIn({ admin, actor, resolveRef }: OldCopyMarks, scope: Scope, ref: string, principal: string): Promise<void> {

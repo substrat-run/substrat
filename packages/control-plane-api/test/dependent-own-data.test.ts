@@ -286,7 +286,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(await status(subject)).toMatchObject({ state: 'done' });
   });
 
-  it("keeps a dependent's own data owed while an old script of it has not taken the person's erasure mark", async () => {
+  it("erases a dependent's own data where an old script of it cannot take the mark, and owes that alone, told to staff once", async () => {
     const x = await tenantOfItsOwn('old-script');
     const [from, dep] = [await x.at('todo'), await x.at('notes', { master: 'todo' })];
     await host.admin.recordScopeScriptCopy(staff, x.tn, dep, 'notes-old', 'M1', { role: 'source' });
@@ -295,8 +295,13 @@ describe("an erasure at the master erases each dependent's own data, after its d
     unmarkable.add(dep);
     calls.length = 0;
     const receipt = await x.post(from, subject);
-    expect(receipt.dependents).toMatchObject([{ scopeId: dep, outcome: 'erased', ownData: { outcome: 'owed', kind: 'erasure', reason: expect.stringMatching(/^502: /) } }]);
+    expect(receipt.dependents).toMatchObject([{ scopeId: dep, outcome: 'erased', ownData: { outcome: 'owed', kind: 'erasure', reason: expect.stringMatching(/^502: .*'notes-old'/) } }]);
     expect(await x.owed(subject)).toEqual([dep]);
+    // The rest of its erasure has landed already, and a later try that meets the same script files nothing more.
+    expect(await host.admin.auditLog(staff, { scopeId: dep, action: 'shredSubject' })).toHaveLength(1);
+    await pass(subject);
+    expect(await x.owed(subject)).toEqual([dep]);
+    expect(await host.admin.listOpsFailures(staff, { operation: 'subject-erasure', scopeId: dep })).toMatchObject([{ stage: 'sign-in-mark-owed' }]);
     unmarkable.delete(dep);
     await pass(subject);
     expect(calls.filter((call) => call === `mark:${dep}`)).toHaveLength(1);
