@@ -10,7 +10,7 @@ import { settleAppMachineClient, type AppMachineClientDeps } from '../src/app-ma
 import { AUDITED_CALL_DEADLINE_MS } from '../src/vertical-client.js';
 import { unlistManagedTenant, type ManagedSignInDeps } from '../src/managed-sign-in.js';
 import { registerManagedSignIn } from '../src/platform-drain.js';
-import { changePeople, deliverSettings, SCOPE_MOVING, SIGN_IN_DELIVERY_DEADLINE_MS, UNDER_MARK_MS, whileNotMoving } from '../src/sign-in-record.js';
+import { changePeople, deliverSettings, SCOPE_MOVING, SIGN_IN_DELIVERY_DEADLINE_MS, seatInstance, UNDER_MARK_MS, whileNotMoving } from '../src/sign-in-record.js';
 import { lex } from '../../../tools/bare-regexp.mjs';
 
 /**
@@ -43,10 +43,10 @@ function directory() {
 }
 
 describe('every call that writes to an app goes through the one door', () => {
-  const WRITES = new Set(['configureInstance', 'inviteMember', 'changeMemberRole', 'removeMember', 'takeBackRoleSeat', 'transferOwner', 'mintOwnerClaim', 'erasePerson']);
-  const DOORS = new Set(['deliverSettings', 'changePeople', 'auditedMemberChange']);
+  const WRITES = new Set(['configureInstance', 'inviteMember', 'changeMemberRole', 'removeMember', 'takeBackRoleSeat', 'transferOwner', 'mintOwnerClaim', 'erasePerson', 'provisionInstance', 'reconcileInstance', 'seatEnvironment']);
+  const DOORS = new Set(['deliverSettings', 'changePeople', 'auditedMemberChange', 'seatInstance', 'reconcileThenReassert']);
   /** Clients of the control plane's own HTTP routes: the route they reach is the one that marks. */
-  const OVER_HTTP = ['tenant-plane.ts', 'person-install.ts'];
+  const OVER_HTTP = ['tenant-plane.ts', 'person-install.ts', 'app-install.ts'];
 
   /** `file:line: name` of every write in `source` that is not inside the brackets of a door's call. */
   function pastTheDoor(name: string, source: string): string[] {
@@ -64,11 +64,13 @@ describe('every call that writes to an app goes through the one door', () => {
     return found;
   }
 
-  // This package's own source: `apps/control-plane` delivers only through it.
   it('and one that does not is named', () => {
-    const src = join(__dirname, '../src');
-    const files = readdirSync(src).filter((f) => f.endsWith('.ts') && !f.includes('.generated.') && !OVER_HTTP.includes(f));
-    expect(files.flatMap((f) => pastTheDoor(f, readFileSync(join(src, f), 'utf8')))).toEqual([]);
+    const past = ['../src', '../../../apps/control-plane/src'].flatMap((dir) => {
+      const src = join(__dirname, dir);
+      const files = readdirSync(src).filter((f) => f.endsWith('.ts') && !f.includes('.generated.') && !OVER_HTTP.includes(f));
+      return files.flatMap((f) => pastTheDoor(f, readFileSync(join(src, f), 'utf8')));
+    });
+    expect(past).toEqual([]);
     expect(pastTheDoor('a.ts', 'await client.configureInstance({});\nawait changePeople(d, t, s, at, (i) => i.removeMember({}));\nawait whileNotMoving(d, t, s, () => client.erasePerson({}));')).toEqual(['a.ts:1: configureInstance', 'a.ts:3: erasePerson']);
   });
 });
@@ -221,6 +223,41 @@ describe('the routes, while an app is being moved', () => {
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({ detail: SCOPE_MOVING });
     expect(calls).toEqual([]);
+  });
+});
+
+describe('seatInstance', () => {
+  const found = (status = 'active', verticalVersionId: string | null = null) =>
+    ({ id: newScope(), tenantId: newTenant(), status, verticalVersionId, servingRef: null }) as unknown as Scope;
+
+  it.each(['provision', 'reconcile'] as const)('a %s waits for a move and is refused while it goes on, and goes nowhere for an app that moved', async (kind) => {
+    const d = directory();
+    const deps = { admin: d.admin, actor, moveWaitMs: 0 };
+    const scope = found();
+    const sent: string[] = [];
+    const seat = () => seatInstance(deps, scope, kind, async () => void sent.push(kind));
+    d.moving.add(scope.id);
+    await expect(seat()).rejects.toMatchObject({ status: 409, message: SCOPE_MOVING });
+    d.moving.clear();
+    d.moved.add(scope.id);
+    await expect(seat()).rejects.toMatchObject({ status: 409 });
+    expect([sent, d.open.size]).toEqual([[], 0]);
+    d.moved.clear();
+    await seat();
+    expect([sent, d.open.size]).toEqual([[kind], 0]);
+  });
+
+  it('a provision of an app in use ends inside its mark, and one nobody answered keeps the mark; a first one and a reconcile do neither', async () => {
+    const seen: unknown[] = [];
+    for (const [kind, status] of [['provision', 'active'], ['provision', 'provisioning'], ['reconcile', 'active']] as const) {
+      const d = directory();
+      await expect(seatInstance({ admin: d.admin, actor }, found(status), kind, async ({ deadlineMs }) => {
+        seen.push([kind, status, deadlineMs === undefined ? null : deadlineMs > UNDER_MARK_MS - 5_000 && deadlineMs <= UNDER_MARK_MS]);
+        throw new ControlPlaneError(504, 'no answer');
+      })).rejects.toMatchObject({ status: 504 });
+      seen.push(d.open.size);
+    }
+    expect(seen).toEqual([['provision', 'active', true], 1, ['provision', 'provisioning', null], 1, ['reconcile', 'active', null], 0]);
   });
 });
 

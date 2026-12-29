@@ -1453,7 +1453,7 @@ async function provisionScopeBeside(
   const refused = await establishedInstallRefusal(vertical, { tenantId: input.tenantId, scopeId: input.scopeId, status: created?.status });
   if (refused) return { ok: false, status: 409, error: refused };
   // #1674: a re-drain reuses the sibling's id, so this can re-seat a wiped, switched-off scope.
-  await reconcileThenReassert(admin, actor, { tenantId: input.tenantId, scopeId: input.scopeId }, vertical, (carry) =>
+  await reconcileThenReassert(admin, actor, created!, vertical, 'provision', (carry, opts) =>
     vertical.provisionInstance({
       tenantId: input.tenantId,
       scopeId: input.scopeId,
@@ -1466,7 +1466,7 @@ async function provisionScopeBeside(
       entitlements,
       ...(tenantStores.length ? { tenantStores } : {}),
       ...carry,
-    }),
+    }, opts),
   );
   await admin.activateScope(actor, input.tenantId, input.scopeId);
   return { ok: true, scopeId: input.scopeId };
@@ -2430,7 +2430,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
       const ownerEmail = payload.instance.ownerEmail;
       let provisioned;
       try {
-        provisioned = await reconcileThenReassert(admin, actor, { tenantId, scopeId }, vertical, (carry) =>
+        provisioned = await reconcileThenReassert(admin, actor, created!, vertical, 'provision', (carry, opts) =>
           vertical.provisionInstance({
             tenantId,
             scopeId,
@@ -2441,7 +2441,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
             entitlements,
             ...(tenantStores.length ? { tenantStores } : {}),
             ...carry,
-          }),
+          }, opts),
         );
       } catch (e) {
         // #3202: 501 is a deployment saying it cannot reserve the seat for an address. No retry
@@ -2842,7 +2842,7 @@ export function setEntitlementsHandler(deps: ManagedTenantDeps): PlatformRequest
         : [];
       // A refusal from the vertical is transient (`pending`), as is anything else thrown here.
       step = 'reconciling its instance';
-      await reconcileThenReassert(admin, actor, { tenantId, scopeId }, vertical, (carry) =>
+      await reconcileThenReassert(admin, actor, scope, vertical, 'reconcile', (carry) =>
         vertical.reconcileInstance({
           tenantId,
           scopeId,

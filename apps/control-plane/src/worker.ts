@@ -6848,7 +6848,7 @@ async function reconcileOneScope(
     // #2071: the version just asserted reached, so the shapes are that version's reviewed ones.
     expected,
   );
-  return reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, client, payload);
+  return reconcileReachedScope(host.admin, rec, client, payload);
 }
 
 /**
@@ -6860,14 +6860,16 @@ async function reconcileOneScope(
  */
 export async function reconcileReachedScope(
   admin: Parameters<typeof reconcileThenReassert>[0],
-  node: { tenantId: TenantId; scopeId: ScopeId },
+  /** The scope as it was read to find `client`. */
+  scope: Parameters<typeof reconcileThenReassert>[2],
   client: Pick<VerticalClient, 'reconcileInstance'> & Parameters<typeof reconcileThenReassert>[3],
   payload: Awaited<ReturnType<typeof reconcilePayloadFor>>,
 ): Promise<'unsupported' | ReconcileOutcome> {
-  const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, client, (carry) =>
+  const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, scope, client, 'reconcile', (carry) =>
     reconcileOrUnsupported(() =>
       client.reconcileInstance({
-        ...node,
+        tenantId: scope.tenantId,
+        scopeId: scope.id,
         entitlements: payload.entitlements as never,
         identityLinks: payload.identityLinks as never,
         connectionGrants: payload.connectionGrants as never,

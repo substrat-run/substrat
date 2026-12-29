@@ -475,7 +475,7 @@ import { rollupReads } from './rollup-history.js';
 import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
 import { AdminArchiveReadRefused, readAdminArchive } from './directory-lake-admin-archive.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
-import { changePeople, deliveredSignIn, deliverSettings, followBinding, markMove, MOVE_WAIT_MS, whileNotMoving, type DeliveryDeps, type MoveMark, type ScopeMark } from './sign-in-record.js';
+import { changePeople, deliveredSignIn, deliverSettings, followBinding, markMove, MOVE_WAIT_MS, seatInstance, whileNotMoving, type DeliveryDeps, type MoveMark, type ScopeMark } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
@@ -11109,7 +11109,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const ownEnvironment = peerCap !== null && (await isOwnEnvironmentScope(c.var.admin, actor, scope));
     try {
       // #1674: the recorded OFF positions go back after the reconcile, before the receipt.
-      const result = await reconcileThenReassert(c.var.admin, actor, { tenantId, scopeId }, vertical, (carry) =>
+      const result = await reconcileThenReassert(c.var.admin, actor, scope, vertical, 'reconcile', (carry) =>
         peerCap !== null
           ? vertical.seatEnvironment({
               tenantId,
@@ -18200,8 +18200,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // propagation, so the vertical's FIRST answer can be a transient 5xx that a
       // retry moments later heals. `provisionInstance` is idempotent at the far end
       // (K-31), so ride the window out on a short backoff.
-      const instance = await retryTransient(() =>
-        vertical.provisionInstance({
+      let at: ScopeMark | null = null;
+      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), row, 'provision', (opts, mark) => {
+        at = mark;
+        return vertical.provisionInstance({
           ...(input as Parameters<VerticalClient['provisionInstance']>[0]),
           ...(usesInstallerSetup(slug, registered?.provides, registered?.envSpec)
             ? installerSetup(c.get('principal'), input.scopeId, input.owner) : {}),
@@ -18212,8 +18214,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           connectionKeys,
           ...(tenantStores.length ? { tenantStores } : {}),
           ...switches,
-        }),
-      );
+        }, opts);
+      }));
       // #1172: the hook has just run, so record what it ran against — WHEN the scope is
       // already bound to a version. Often it is not: this route does not bind, and the
       // usual install order binds afterwards (adopt-serving), in which case there is
@@ -18250,7 +18252,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           input.tenantId,
           input.scopeId,
           provisioned.verticalVersionId,
-          outcome,
+          // A scope moved since it was provisioned keeps no receipt: it is reconciled where it runs now.
+          { ...outcome, ...(at ? { routedBy: { ref: (at as ScopeMark).servingRef } } : {}) },
         );
       }
       return c.json(instance, 201);

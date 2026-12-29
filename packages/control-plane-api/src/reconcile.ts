@@ -26,6 +26,7 @@ import {
 } from '@substrat-run/contracts';
 import { seatedEntitlementsOf, switchSubjectOf, type ContractBindingTo, type HostAdmin, type ReconcileOutcome } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { seatInstance, type ScopeMarks } from './sign-in-record.js';
 import { connectionEntityGrantsForScope, connectionGrantsForScope, isRouteMiss, type VerticalClient } from './vertical-client.js';
 
 /** The slice of `HostAdmin` a gather needs. Narrow on purpose: this reads, never writes. */
@@ -238,21 +239,28 @@ export async function switchCarryFor(
  * already exists, goes through this, so no path can forget either half. A re-assert failure
  * throws, so a caller that records a receipt does not record one for a scope it left on.
  *
+ * All of it runs while the scope is not being moved (`seatInstance`), at the deployment found for `found`, the scope
+ * as the caller read it.
+ *
  * Its own narrow admin slice: unlike the gather above, this one writes.
  */
 export async function reconcileThenReassert<T extends { switchedOff?: SwitchedOffInUnit[] } | 'unsupported'>(
-  admin: Pick<HostAdmin, 'reassertSystemSwitches' | 'listConnectionGrants'> & SwitchCarryAdmin,
+  admin: Pick<HostAdmin, 'reassertSystemSwitches' | 'listConnectionGrants' | ScopeMarks> & SwitchCarryAdmin,
   actor: PlatformActorId,
-  node: { tenantId: TenantId; scopeId: ScopeId },
+  found: Parameters<typeof seatInstance>[1],
   client: ConnectionRevocationClient,
-  reconcile: (carry: SwitchCarry) => Promise<T>,
+  kind: 'provision' | 'reconcile',
+  reconcile: (carry: SwitchCarry, opts: { deadlineMs?: number }) => Promise<T>,
 ): Promise<T> {
-  const result = await reconcile(await switchCarryFor(admin, actor, node));
-  // What the deployment reported switching off in the unit, for the re-assert to audit.
-  const appliedInUnit = result === 'unsupported' ? undefined : result.switchedOff;
-  await admin.reassertSystemSwitches(actor, node, { appliedInUnit });
-  await resendConnectionRevocations(admin, actor, node, client);
-  return result;
+  const node = { tenantId: found.tenantId, scopeId: found.id };
+  return seatInstance({ admin, actor }, found, kind, async (opts) => {
+    const result = await reconcile(await switchCarryFor(admin, actor, node), opts);
+    // What the deployment reported switching off in the unit, for the re-assert to audit.
+    const appliedInUnit = result === 'unsupported' ? undefined : result.switchedOff;
+    await admin.reassertSystemSwitches(actor, node, { appliedInUnit });
+    await resendConnectionRevocations(admin, actor, node, client);
+    return result;
+  });
 }
 
 /** What `resendConnectionRevocations` asks the deployment serving the scope. */

@@ -169,13 +169,15 @@ export async function markMove(
  * one, which could wait for a move that waits for the first.
  *
  * The mark is released once `run` is over, unless it failed without the instance's own answer: a call that timed
- * out may still be carried out there, so its mark is left to end by itself.
+ * out may still be carried out there, so its mark is left to end by itself. `repeated` releases it then too: what the
+ * call carries, a move sends again to the copy the scope then runs in.
  */
 export async function whileNotMoving<T>(
   deps: MarkDeps,
   tenantId: TenantId,
   scopeId: ScopeId,
   run: (mark: ScopeMark | null) => Promise<T>,
+  opts: { repeated?: boolean } = {},
 ): Promise<T> {
   const { admin, actor } = deps;
   if (deps.under !== undefined) return run(deps.under);
@@ -190,7 +192,7 @@ export async function whileNotMoving<T>(
   try {
     result = await run({ versionId: marked.versionId, servingRef: marked.servingRef, until: asked + UNDER_MARK_MS });
   } catch (e) {
-    if (answered(e)) await release();
+    if (opts.repeated || answered(e)) await release();
     throw e;
   }
   await release();
@@ -247,6 +249,29 @@ export function followBinding<C>(
     if (!moved) throw new ControlPlaneError(409, 'this app was moved meanwhile, and where it runs now could not be found; try again');
     return moved;
   };
+}
+
+/**
+ * One provision or reconcile of an app (`seat`): the one function in front of `provisionInstance`, `reconcileInstance`
+ * and `seatEnvironment`. `found` is the scope as the caller read it to find the instance and gather what it is sent. When
+ * it was bound to something else as the mark was given, this is refused with a 409 and nothing is sent.
+ *
+ * A provision carries what the directory does not hold (its owner), so on an app in use it gets only the time left
+ * under its mark, as a settings delivery does. A first one has as long as it needs: nothing moves an app that is not
+ * in use yet. A reconcile is not cut short either, and frees the scope however it ends: all it carries is the
+ * directory's, and a move reconciles the scope once more in the copy it then runs in (`reconcileMovedScope`).
+ */
+export async function seatInstance<T>(
+  deps: MarkDeps,
+  found: Pick<Scope, 'id' | 'tenantId' | 'status' | 'verticalVersionId' | 'servingRef'>,
+  kind: 'provision' | 'reconcile',
+  seat: (opts: { deadlineMs?: number }, mark: ScopeMark | null) => Promise<T>,
+): Promise<T> {
+  return whileNotMoving(deps, found.tenantId, found.id, async (mark) => {
+    if (!boundAs(mark, found)) throw new ControlPlaneError(409, 'this app was moved meanwhile, and nothing was sent to it; try again');
+    const deadlineMs = mark && kind === 'provision' && found.status !== 'provisioning' ? mark.until - Date.now() : undefined;
+    return seat(deadlineMs === undefined ? {} : { deadlineMs }, mark);
+  }, { repeated: kind === 'reconcile' });
 }
 
 /** How long one delivery may take before it is aborted: inside the directory's 60 s sign-in hold, and inside its mark. */

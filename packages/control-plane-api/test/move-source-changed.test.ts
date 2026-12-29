@@ -46,7 +46,7 @@ describe('a move whose source changes after its copy was read', () => {
     { name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: ids.map((id) => [id]) },
   ];
   /** What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
-  const hooks: { scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void> } = {};
+  const hooks: { scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void> } = {};
   /** The copies a reconcile reached, as `<script> <scope>`. */
   const reconciled: string[] = [];
   const deployment = (ref: string): VerticalClient =>
@@ -90,6 +90,11 @@ describe('a move whose source changes after its copy was read', () => {
         const s = storeOf(ref, sid);
         if (s.ids.includes(principal)) s.revision++;
         s.ids = s.ids.filter((id) => id !== principal);
+        return {};
+      },
+      ownerSeat: async () => (await hooks.seatRead?.(), { state: 'claimed' }),
+      provisionInstance: async ({ scopeId: sid, owner }: { scopeId: string; owner: string }) => {
+        write(ref, sid as ScopeId, owner);
         return {};
       },
       reconcileInstance: async ({ scopeId: sid }: { scopeId: string }) => {
@@ -259,6 +264,7 @@ describe('a move whose source changes after its copy was read', () => {
     delete hooks.snapshotTaken;
     delete hooks.asked;
     delete hooks.delivering;
+    delete hooks.seatRead;
   });
   afterAll(async () => {
     vi.unstubAllGlobals();
@@ -536,6 +542,29 @@ describe('a move whose source changes after its copy was read', () => {
       expect(res.status, await res.clone().text()).toBe(200);
       await second!;
       expect([storeOf(from, sid).ids, storeOf(await routed(sid), sid).ids]).toEqual([['first', 'person'], ['first']]);
+    });
+
+    it.each(TWO)('an install provisioned again once %s has its mark writes its owner nowhere, and run again writes it where the scope runs', async (_what, make) => {
+      const { sid, go } = await make();
+      const from = await routed(sid);
+      const { vertical } = await record(sid);
+      const again = () => post(`/verticals/${encodeURIComponent(vertical!)}/instances`, { tenantId: t, scopeId: sid, owner: 'owner', slug: 'desk', name: 'Desk' }) as Promise<Response>;
+      // It has read where the scope runs, and gets no further until the move has its mark.
+      let read = false;
+      let goOn = () => {};
+      hooks.seatRead = () => new Promise((resolve) => { read = true; goOn = resolve; });
+      const provisioned = again();
+      await vi.waitFor(() => expect(read).toBe(true));
+      delete hooks.seatRead;
+      hooks.scope = sid;
+      hooks.asked = (ref) => { if (ref === from && of(sid, 'move:').length) goOn(); };
+      const res = await go();
+      expect(res.status, await res.clone().text()).toBe(200);
+      const to = await routed(sid);
+      expect((await provisioned).status).toBe(409);
+      expect([storeOf(from, sid).ids, storeOf(to, sid).ids]).toEqual([['first'], ['first']]);
+      expect((await again()).status).toBe(201);
+      expect([storeOf(from, sid).ids, storeOf(to, sid).ids]).toEqual([['first'], ['first', 'owner']]);
     });
 
     it.each(TWO)('an erasure counted after %s read its copy refuses the bind, and frees the scope', async (_what, make) => {

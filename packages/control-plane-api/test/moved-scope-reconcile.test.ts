@@ -25,6 +25,7 @@ const moved = (connectorRevoke: () => Promise<boolean>, scope: object = { kind: 
       versionManifest: async () => null,
       peerSwitchCarry: async () => ({ fences: {}, switchedOffPeers: [], tenantHeldPeers: [] }),
       connectionReach: async () => 'tenant',
+      markScopeSettings: async () => ({ mark: 'm', versionId: undefined, servingRef: null }),
       recordOpsFailure: async (f: { status: number; message: string }) => { told.push(f); },
     }, { get: (known, name) => known[name as string] ?? (async () => []) }),
     deploymentFor: async () => ({ client: { connectorGrants: async () => [taken], connectorRevoke: revoked, reconcileInstance, seatEnvironment, peerGrantsStatus: async () => [] } }),

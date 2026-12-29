@@ -1128,7 +1128,13 @@ export class VerticalClient {
    * than duplicating — which K-31 makes load-bearing, because this is the second
    * phase of a two-phase creation and the reconciliation sweep re-runs exactly it.
    */
-  async provisionInstance(input: ProvisionInstanceInput): Promise<ProvisionedInstance> {
+  async provisionInstance(input: ProvisionInstanceInput, options: { deadlineMs?: number } = {}): Promise<ProvisionedInstance> {
+    const { deadlineMs } = options;
+    if (deadlineMs === undefined) return this.provision(input);
+    return withDeadline('provisioning', deadlineMs, (signal) => this.provision(input, signal));
+  }
+
+  private async provision(input: ProvisionInstanceInput, signal?: AbortSignal): Promise<ProvisionedInstance> {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     const res = await this.reach('provisioning', () =>
       this.options.fetch(`${base}/internal/provision`, {
@@ -1138,6 +1144,7 @@ export class VerticalClient {
           [PLATFORM_SECRET_HEADER]: this.options.platformSecret,
         },
         body: JSON.stringify(input),
+        ...(signal ? { signal } : {}),
       }),
     );
 
