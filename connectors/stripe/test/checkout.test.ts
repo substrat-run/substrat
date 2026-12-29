@@ -505,6 +505,33 @@ describe('stripe connector — hearing the outcome', () => {
     expect(w.landed.filter((c) => c.checkoutId === session.id)).toHaveLength(landings);
     if (ours) expect(w.landed.at(-1)).toMatchObject({ reference: 'order-2', status: 'paid', amount: '10.00' });
   });
+
+  it.each([
+    ['nothing for one that only expired, when its reference is held by another checkout', 'order-1', 'expired', false],
+    ['the payment of one that was paid, though its reference is held by another checkout', 'order-1', 'paid', true],
+    ['the expiry of one whose reference nobody else holds', 'order-2', 'expired', true],
+  ] as const)('of a session whose row was never written, lands %s', async (_, reference, status, lands) => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await w.bind();
+    const { checkoutId: published } = await w.checkout({ reference: 'order-1' }); // holds order-1, and registers the endpoint
+    // Opened at Stripe as this connection would have, and its answer lost.
+    const session = await new StripeApi({ secret: mock.secret, fetch: mock.fetch }).createCheckoutSession(
+      {
+        mode: 'payment', success_url: 'https://x/s', cancel_url: 'https://x/c',
+        line_items: [{ quantity: 1, price_data: { currency: 'sek', unit_amount: 1000, product_data: { name: 'Mug' } } }],
+        metadata: { substrat_connection: w.connId, substrat_scope: w.scopeId, substrat_reference: reference },
+      },
+      'direct',
+    );
+    const outcome = await w.deliver(status === 'paid' ? mock.pay(session.id) : mock.lapse(session.id));
+    expect(outcome).toMatchObject({ accepted: true, result: { checkoutId: session.id, landed: lands } });
+    // Nor does the sweep land it later: nothing of it was kept to read again.
+    await w.sweep();
+    expect(w.landed.filter((c) => c.checkoutId === session.id).map((c) => [c.reference, c.status])).toEqual(lands ? [[reference, status]] : []);
+    // The reference is still the published checkout's: the same ask is answered from it.
+    expect((await w.checkout({ reference: 'order-1' })).checkoutId).toBe(published);
+  });
 });
 
 describe('stripe connector — one account, one mode', () => {
