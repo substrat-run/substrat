@@ -1863,14 +1863,14 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
 }
 
 /**
- * Said before a payment connection is disconnected: its checkouts go with it, and a page the provider
- * still shows is no longer read by anyone. A new connection to the same account does not take them over.
+ * Said before a payment connection is disconnected: its checkouts go with it, and one the provider
+ * still shows, or is still settling, is no longer read by anyone. A new connection to the same account does not take them over.
  */
 function OpenCheckoutsNote() {
   return (
     <p style={{ margin: '8px 0 0', color: 'var(--text-primary)' }}>
-      Let open checkouts finish first; Details lists each one with its status. A payment page that is still open can be
-      paid after you disconnect, and the app will not learn of it, even if you connect again.
+      Wait until no checkout says opened, open or processing; Details lists each one with its status. A payment made or
+      settled after you disconnect never reaches the app, even if you connect again.
     </p>
   );
 }

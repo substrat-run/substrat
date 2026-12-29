@@ -5,7 +5,7 @@ import { AppIntegrations, Integrations } from '../src/views/Integrations';
 import type { AppRow } from '../src/lib/api';
 import { button } from './wa';
 
-/** A connection that takes payments is disconnected with its checkouts, so both dialogs say to let them finish first. */
+/** A connection that takes payments is disconnected with its checkouts, so both dialogs say to wait for them first. */
 let container: HTMLDivElement;
 let root: Root;
 
@@ -22,7 +22,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const NOTE = 'Let open checkouts finish first; Details lists each one with its status.';
+const NOTE = 'Wait until no checkout says opened, open or processing; Details lists each one with its status.';
 const connection = {
   id: 'conn-1', label: 'Acme pay', status: 'active', externalAccountRef: null, ownerScopeId: null,
   expiresAt: null, lastOkAt: null, lastError: null, lastErrorAt: null, createdAt: '2026-11-01T09:00:00.000Z',
