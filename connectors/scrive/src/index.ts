@@ -1050,7 +1050,13 @@ async function withdrawScriveDispatch(
   event: DomainEvent,
   baseUrl: string,
 ): Promise<void> {
-  const { instanceId } = signingWithdrawn.parse(event.payload);
+  // The withdrawal needs only the instance, and the envelope names it on both events. A
+  // delivery can arrive without the event's payload (a subject erasure empties a marked
+  // event's: absent in process, null when routed), and goes on from the envelope then.
+  const { instanceId } =
+    (event.payload === undefined || event.payload === null) && event.entity.entityType === 'protocol'
+      ? { instanceId: event.entity.entityId }
+      : signingWithdrawn.parse(event.payload);
   const by = event.type as ScriveWithdrawalEvent;
 
   const key = dispatchKey(instanceId);
