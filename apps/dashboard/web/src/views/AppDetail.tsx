@@ -4477,7 +4477,9 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
   }, [teamId, app.app_scope_id, nonce]);
 
   // Seed the form from a fresh view: a stored issuer that matches one of the team's
-  // Auth Servers selects that server; any other issuer is an external one.
+  // Auth Servers selects that server; any other issuer is an external one. Keyed by what the servers
+  // are, not by the list: the shell builds a new one each render, which would clear what is being typed.
+  const serverKey = authServers.map((a) => `${a.app_scope_id} ${a.hostname}`).join();
   useEffect(() => {
     if (!view) return;
     if (!view.auth) {
@@ -4490,7 +4492,7 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
     setClientId(view.auth.clientId);
     setAudience(view.auth.audience ?? '');
     setClientSecret(''); // write-only — never echoed back
-  }, [view, authServers]);
+  }, [view, serverKey]);
 
   if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load the identity settings — {err}</div>;
   if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading identity settings…</div>;
