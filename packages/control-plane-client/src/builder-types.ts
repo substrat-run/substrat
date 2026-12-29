@@ -449,6 +449,8 @@ export interface BoundScopeVersion {
   verticalVersionId: string | null;
   vertical: string | null;
   servingRef?: string | null;
+  /** Where the bind moved a preview's or a fork's data to another script: what its version keeps beside that data, which stayed. */
+  leftBehind?: string;
 }
 
 export interface ListingRecord {
