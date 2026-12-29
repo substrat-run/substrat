@@ -2502,13 +2502,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * token. Unset ⇒ the rollup reads what it read before.
    */
   OBSERVABILITY_VOLUME_ROLLUP?: string;
-  /**
-   * K-64: `on` makes a child scope follow its parent onto another script: born on its parent's
-   * script and version, moved after it by `adopt-major` and an environment's serve, and never moved
-   * between majors alone (`childScopesFollow` in control-plane-api, `childFollowsParent` on the
-   * provision-child drain). Unset, a move takes only the scope it names, as before.
-   */
-  CHILD_SCOPES_FOLLOW?: string;
   /** K-63: `on` lets `POST /people-bindings/backfill` write (`peopleBindingBackfill`). Unset, it runs dry only. */
   PEOPLE_BINDING_BACKFILL?: string;
   /**
@@ -7901,7 +7894,6 @@ async function drainOneScope(
         actor: SWEEP_ACTOR,
         resolveVerticalForScope,
         patchScriptBindings: patchScriptBindingsFor(env),
-        ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childFollowsParent: true } : {}),
       }),
       [ARCHIVE_SCOPE_KIND]: archiveScopeHandler({ host, actor: SWEEP_ACTOR }),
       // #1706: the asynchronous leg of a peer call. Module code runs inside the scope DO,
@@ -8280,7 +8272,6 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
       : {}),
     // #4107: only with the platform's CF credential.
     ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
-    ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
     managedTenantUsage: 'on' as const,
     managedTenantList: 'on' as const,
     ...(env.PEOPLE_BINDING_BACKFILL === 'on' ? { peopleBindingBackfill: 'on' as const } : {}),

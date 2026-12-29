@@ -105,7 +105,7 @@ describe('the delivery broker, the lake seal and the directory lake, as their ow
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it.each(['ENVIRONMENT_BROKER_RELAY', 'CREDENTIAL_RESOLVER', 'CHILD_SCOPES_FOLLOW'] as const)('reads %s as the exact word the worker reads', (setting) => {
+  it.each(['ENVIRONMENT_BROKER_RELAY', 'CREDENTIAL_RESOLVER'] as const)('reads %s as the exact word the worker reads', (setting) => {
     expect(row({ [setting]: 'on' }, setting)?.state).toBe('on');
     expect(row({ [setting]: ' on' }, setting)?.state).toBe('unrecognised');
     expect(row({}, setting)?.state).toBe('off');
