@@ -55,6 +55,8 @@ export class SubstratDeliveryBrokerDO extends DurableObject {
   reply(...args: unknown[]) { return this.#call('reply', args); }
   waitOf(...args: unknown[]) { return this.#call('waitOf', args); }
   relayHops(...args: unknown[]) { return this.#call('relayHops', args); }
+  /** Every staff call on where the broker lives. A broker of one form alone has none, and says so. */
+  moveCall(...args: unknown[]) { return this.#call('moveCall', args); }
 
   async alarm(): Promise<void> {
     // No broker, nothing armed it: an alarm with nothing behind it is a no-op, never a retry loop.

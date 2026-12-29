@@ -198,6 +198,7 @@ import {
   builderSenderErasureAudit,
   facetMoveAudit,
   brokerDeadLetterAudit,
+  brokerMoveAudit,
   brokerQueueMoveAudit,
   type EventEffectsInput,
   type EffectsTree,
@@ -14917,6 +14918,11 @@ export class CloudflareScopeHost implements ScopeHost {
       recordBrokerQueueMove: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = brokerQueueMoveAudit.parse(entry);
         await this.recordAdmin(actor, action === 'resume' ? 'resumeBrokerReceiver' : 'sendBrokerMessageNow', { tenantId, scopeId }, null, after);
+      },
+      /** Track B, step B: one row of a staff call on where a broker lives. */
+      recordBrokerMove: async (actor, entry) => {
+        const { tenantId, scopeId, ...after } = brokerMoveAudit.parse(entry);
+        await this.recordAdmin(actor, 'moveDeliveryBroker', { tenantId, scopeId }, null, after);
       },
       /** #2314: one orphan-attachment pass over a scope, written after the vertical's own pass. */
       recordOrphanSweep: async (actor, entry) => {

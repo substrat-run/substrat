@@ -172,6 +172,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   discardBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
   resumeBrokerReceiver: after('receiver', 'moved'),
   sendBrokerMessageNow: after('messageId', 'receiver', 'moved'),
+  // Not what `shut` read: recovery points and ids stay in the directory.
+  moveDeliveryBroker: after('app', 'environment', 'script', 'call', 'step', 'outcome', 'to', 'limit'),
   // #4379: ids and counts only; a project id is a ULID.
   backfillStudioRemovedProjects: after('dryRun', 'cursor', 'nextCursor', 'judged', 'removed', 'listed', 'unreadable', 'already', 'projectIds', 'alreadyIds', 'answered', 'askedIds'),
   keepStudioRemovedProject: after('projectId', 'dropped', 'answered'),

@@ -85,6 +85,7 @@ export const INDEX_VALUE_EXPORTS = [
   'BROKER_HELD_RETENTION_MS',
   // #3474: the Pipelines binding a broker ships its exact counts through.
   'BROKER_LAKE_BINDING',
+  'BROKER_MOVE_REFUSED',
   'BROKER_MOVING',
   // B18: the room a broker-live scope keeps for its own operations' intents, apart from routed deliveries.
   // #3877: how many waiting deliveries a queue read returns when it names no limit.

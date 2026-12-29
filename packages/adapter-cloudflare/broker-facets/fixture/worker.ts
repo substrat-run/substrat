@@ -25,6 +25,7 @@ import {
   BROKER_DELIVERY_LAKE_BINDING,
   BROKER_LAKE_BINDING,
   BROKER_TELEMETRY_BINDING,
+  type BrokerErasureTarget,
   type IntentState,
   type PlatformRequestRawRow,
 } from '@substrat-run/kernel';
@@ -177,8 +178,8 @@ class HeldSupervisor extends Supervisor {
 }
 
 /**
- * The supplied broker class over both forms, as `TwoFormBrokerDO`, with step B's doors to ask for a move
- * and read it, which the platform's class does not forward yet.
+ * The supplied broker class over both forms, as `TwoFormBrokerDO`, with step B's calls under their own names
+ * beside the one the platform's class forwards (`moveCall`).
  */
 export class MovingBrokerDO extends SubstratDeliveryBrokerDO {
   readonly #mover: MovableBroker | undefined;
@@ -217,7 +218,7 @@ export class MovingBrokerDO extends SubstratDeliveryBrokerDO {
   async shut() { return this.#mover!.shut(); }
   async putBack() { return this.#mover!.putBack(); }
   async undoPutBack(undo: string) { return this.#mover!.undoPutBack(undo); }
-  async cancelShut() { return this.#mover!.cancelShut(); }
+  async cancelShut(erasures?: BrokerErasureTarget[]) { return this.#mover!.cancelShut(erasures); }
   async openAgain(given: BrokerReopening) { return this.#mover!.openAgain(given); }
 }
 

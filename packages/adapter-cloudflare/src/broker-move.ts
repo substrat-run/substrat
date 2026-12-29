@@ -24,7 +24,7 @@
  * beyond 2^53 over rounded, at both ends alike, so no compare can see it changed: one refuses the copy.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { BrokerStore, PEER_RECEIVER, type BrokerSql } from '@substrat-run/kernel';
+import { BROKER_MOVE_REFUSED, BrokerStore, PEER_RECEIVER, type BrokerSql } from '@substrat-run/kernel';
 import { SUPERVISOR_MARKER_TABLE } from './scope-facets.js';
 import { BROKER_ATTEMPT_KEY } from './broker-facet-seam.js';
 import { BROKER_FAILED_PASSES_KEY, brokerMoveViewOf } from './delivery-broker-do.js';
@@ -100,7 +100,7 @@ export interface BrokerTarget {
 export class BrokerMoveRefused extends Error {
   override readonly name = 'BrokerMoveRefused';
   constructor(readonly reasons: readonly string[]) {
-    super(`broker move refused: ${reasons.join('; ')}`);
+    super(`${BROKER_MOVE_REFUSED}${reasons.join('; ')}`);
   }
 }
 

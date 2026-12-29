@@ -4,11 +4,10 @@
  * (`registerSupervisedDeliveryBroker` with `keepObjectBrokers`); it answers through the form the object's
  * storage chose and, asked to, moves the broker to the other.
  *
- * **Nothing asks yet.** The platform's supplied class forwards no such call, so no route and no scope can
- * reach `askMove`: every broker keeps its form. Whoever builds that call must hold the script for as long
- * as a move runs, and names the last moment a copy may run to, inside that hold. A version from before this
- * one, put on the script in the middle, serves the whole side and knows nothing of the half copy on the
- * other: an erasure would miss it.
+ * **Only staff ask**, through the platform (`moveCall`, control-plane-api's `broker-move-door.ts`), which holds
+ * the script for as long as a move runs, and names the last moment a copy may run to, inside that hold. A
+ * version from before this one, put on the script in the middle, serves the whole side and knows nothing of
+ * the half copy on the other: an erasure would miss it.
  *
  * The rows are in two databases, so "copied" and "switched" cannot be one transaction. The supervisor's
  * marker in the object decides who serves, and:
@@ -41,7 +40,8 @@
  * and on staff's own note. Shut, it answers nobody, its alarm does nothing, and nothing is written or deleted,
  * until staff put it back, open it again or cancel (`shut` and the calls after it; `broker-door.ts`).
  */
-import { BROKER_MOVING, BROKER_SHUT, ulid } from '@substrat-run/kernel';
+import type { BrokerMoveCall } from '@substrat-run/contracts';
+import { BROKER_MOVING, BROKER_SHUT, ulid, type BrokerErasureTarget } from '@substrat-run/kernel';
 import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { facetLeaves, readyRows, scopesNamed, type BrokerReopening, type BrokerScopeRef, type BrokerShutReport } from './broker-door.js';
 import { BROKER_FACET, brokerRpcMethods } from './broker-facet-seam.js';
@@ -590,6 +590,20 @@ export class MovableBroker {
     });
   }
 
+  /** The one call the platform's supplied class forwards, for a move and for the door. `call` was parsed at the deployment's own door. */
+  async moveCall(call: BrokerMoveCall): Promise<unknown> {
+    switch (call.do) {
+      case 'state': return this.moveState();
+      case 'ask': return this.askMove(call.to, { peerCalls: call.peerCalls, limit: call.limit }, call.lastMoment);
+      case 'scopes': return this.scopesHeld();
+      case 'shut': return this.shut();
+      case 'put-back': return this.putBack();
+      case 'undo': return this.undoPutBack(call.bookmark);
+      case 'cancel': return this.cancelShut(call.erasures);
+      case 'open': return this.openAgain({ erasures: call.erasures, counters: call.counters });
+    }
+  }
+
   // -- the door: staff's calls -------------------------------------------------------------
 
   /** The scopes this object's own rows name, whose erasures the platform collects before `openAgain`. */
@@ -652,10 +666,15 @@ export class MovableBroker {
     });
   }
 
-  /** The facet answers again, as before `shut`. */
-  async cancelShut(): Promise<void> {
+  /**
+   * The facet answers again, as before `shut`, after `erasures`, which the platform names where the facet may have
+   * missed one. They run through the form itself, which nobody else reaches while this is shut.
+   */
+  async cancelShut(erasures: readonly BrokerErasureTarget[] = []): Promise<void> {
     await this.#alone(async () => {
       if (this.#shut?.next !== 'put back, or cancel') throw new BrokerMoveRefused(['this broker is not shut to be put back']);
+      const facet = erasures.length > 0 ? (this.#forms.supervisor(this.#ctx) as Broker) : null;
+      for (const target of erasures) await facet!.eraseSubject!(target);
       await this.#reopen(() => undefined);
     });
   }

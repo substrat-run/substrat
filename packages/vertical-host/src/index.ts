@@ -306,6 +306,7 @@ import {
   BROKER_DEAD_LETTERS_PATH,
   BROKER_DEAD_LETTER_RESEND_PATH,
   BROKER_DEAD_LETTER_DISCARD_PATH,
+  BROKER_MOVE_PATH,
   BROKER_QUEUE_PATH,
   BROKER_RECEIVER_RESUME_PATH,
   BROKER_SEND_NOW_PATH,
@@ -313,6 +314,7 @@ import {
   brokerSendNowRequest,
   brokerDeadLetterActionRequest,
   brokerDeadLettersRequest,
+  brokerMoveRequest,
   brokerQueueRequest,
   queueOnTheWire,
   queueView,
@@ -322,6 +324,7 @@ import {
   relayEnvelope,
   SCOPE_DUE_HOST_KEY,
   type RelayAnswer,
+  type BrokerMoveCall,
   type RelayEnvelope,
   personErasure,
   personErasureRequest,
@@ -1968,6 +1971,8 @@ export interface DeploymentBroker {
   resumeReceiver?(receiver: string): Promise<boolean>;
   /** #3877: a waiting delivery due now, its lane not jumped. Returns the deliveries moved. */
   sendNow?(messageId: string, receiver?: string): Promise<number>;
+  /** Track B, step B: one staff call on where the broker lives. A broker of one form alone refuses it. */
+  moveCall?(call: BrokerMoveCall): Promise<unknown>;
 }
 
 export interface PlatformSurfaceDeps<Env> {
@@ -3983,6 +3988,23 @@ export function mountPlatformSurface<Env extends object>(
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
     if (!broker.sendNow) return refuseStatus(c, 501, "this deployment's broker cannot send a message now (#3877) — redeploy it. Nothing was moved.");
     return externalJson(c, { moved: await broker.sendNow(body.messageId, body.receiver) });
+  });
+
+  // Track B, step B: where the broker lives, asked for by staff alone. The control plane holds the script, reads
+  // the erasures and writes the rows around it. 404 with no broker; 501 where this deployment's cannot move.
+  app.post(BROKER_MOVE_PATH, async (c) => {
+    const body = brokerMoveRequest.parse(await c.req.json());
+    const broker = brokerFor(c.env, body.tenantId, body.environment);
+    if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
+    const cannot = () => refuseStatus(c, 501, "this deployment's delivery broker has one form only, so it cannot be moved (#3466). Nothing was changed.");
+    if (!broker.moveCall) return cannot();
+    try {
+      return externalJson(c, (await broker.moveCall(body.call)) ?? null);
+    } catch (err) {
+      // An RPC stub has every method, so a broker without this one says so as it is called.
+      if (err instanceof Error && /has no 'moveCall'|does not implement.*moveCall/.test(err.message)) return cannot();
+      throw err;
+    }
   });
 
   app.post(BROKER_DEAD_LETTER_RESEND_PATH, async (c) => brokerDeadLetterMove(c, 'resend'));

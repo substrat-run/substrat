@@ -1,6 +1,7 @@
 /** How the suites of a broker's move drive one (`mover.test.ts`, `door.test.ts`). */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, expect, vi } from 'vitest';
+import type { BrokerMoveCall } from '@substrat-run/contracts';
 import { brokerName, ulid, type BrokerCountDay, type BrokerErasureTarget, type BrokerMessage, type HandoffMarks } from '@substrat-run/kernel';
 import type { BrokerReopening, BrokerScopeRef, BrokerShutReport } from '../../src/broker-door.js';
 import { BROKER_FACET } from '../../src/broker-facet-seam.js';
@@ -24,7 +25,8 @@ export interface BrokerStub {
   shut(): Promise<BrokerShutReport>;
   putBack(): Promise<void>;
   undoPutBack(undo: string): Promise<void>;
-  cancelShut(): Promise<void>;
+  cancelShut(erasures?: BrokerErasureTarget[]): Promise<void>;
+  moveCall(call: BrokerMoveCall): Promise<unknown>;
   openAgain(given: BrokerReopening): Promise<void>;
 }
 export interface FakeScope {
@@ -77,6 +79,14 @@ export const objectRows = (state: DurableObjectState) =>
 export const endOf = (state: DurableObjectState, t: string, attempt: string) => {
   state.facets.abort(BROKER_FACET, new Error('mover test: opened as an end'));
   return openBrokerFacet(state, { env: e, options: fixtureSupervisorOptions(), name: nameOf(t), carried: [], imports: null, attempt }) as BrokerSource & BrokerTarget;
+};
+/** Every row the facet keeps, as text. */
+export const facetText = async (state: DurableObjectState, t: string) => {
+  const end = endOf(state, t, ulid());
+  const pages = [await end.page(null, 100_000)];
+  for (let next = pages[0]!.next; next; next = pages.at(-1)!.next) pages.push(await end.page(next, 100_000));
+  state.facets.abort(BROKER_FACET, new Error('mover test: read'));
+  return JSON.stringify(pages);
 };
 export const facetRows = async (state: DurableObjectState, t: string) => {
   const { tables } = await endOf(state, t, ulid()).facts();

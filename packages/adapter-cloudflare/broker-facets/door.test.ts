@@ -6,12 +6,13 @@
  * (`fixture/recovery.ts`). A move's deadline is put into the past by hand, in the object and in the recovery point.
  */
 import { describe, expect, it } from 'vitest';
+import { brokerMoveState, brokerShutAnswer, type BrokerMoveCall } from '@substrat-run/contracts';
 import { BROKER_SHUT, ulid, type BrokerErasureTarget, type BrokerMessage } from '@substrat-run/kernel';
 import { BROKER_LAST_MOVE_KEY, BROKER_MOVING_KEY, BROKER_SHUT_KEY } from '../src/broker-move.js';
 import type { BrokerLastMove } from '../src/broker-mover.js';
 import { recoveries } from './fixture/recovery.js';
 import { holdsAt, moveTimings } from './fixture/worker.js';
-import { ASKED, brokerOf, busy, drains, ended, facetRows, inside, intent, live, moved, nameOf, objectBroker, pause, restart, servesDrains, until } from './fixture/moving.js';
+import { ASKED, brokerOf, busy, drains, ended, facetRows, facetText, inside, intent, live, moved, nameOf, objectBroker, pause, restart, servesDrains, until } from './fixture/moving.js';
 
 const HOUR = 3_600_000;
 /** What an erasure takes out. The subject's id stays, in the note put in its place. */
@@ -172,17 +173,26 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     await inFlight;
   });
 
-  it('undone, it is the facet again, shut until cancelled', async () => {
-    const { t, about } = await facetBroker();
-    const { undo } = await brokerOf(t).shut();
-    await brokerOf(t).putBack();
-    await until(() => brokerOf(t).moveState(), (s) => s.form === 'object');
-    await expect(() => brokerOf(t).cancelShut()).rejects.toThrow(/not shut to be put back/);
-    await brokerOf(t).undoPutBack(undo);
-    expect(await until(() => brokerOf(t).moveState(), (s) => s.form === 'facet')).toMatchObject({ shut: { why: 'it is being put back', next: 'put back, or cancel' } });
-    await brokerOf(t).cancelShut();
-    await until(() => brokerOf(t).moveState(), (s) => s.shut === null);
+  /** By the one call the platform's class forwards, each step under the name the platform asks it by. */
+  it('undone, it is the facet again, shut until cancelled, with every erasure it was given run first', async () => {
+    const { t, about, erasure } = await facetBroker();
+    const call = (asked: BrokerMoveCall) => brokerOf(t).moveCall(asked);
+    const state = async () => brokerMoveState.parse(await call({ do: 'state' }));
+    expect(await call({ do: 'scopes' })).toEqual(await brokerOf(t).scopesHeld());
+    const { undo, bookmark } = brokerShutAnswer.parse(await call({ do: 'shut' }));
+    expect(bookmark).toBe((await state()).last!.point!.bookmark);
+    await call({ do: 'put-back' });
+    await until(state, (s) => s.form === 'object');
+    await expect(() => call({ do: 'cancel', erasures: [] })).rejects.toThrow(/not shut to be put back/);
+    await call({ do: 'undo', bookmark: undo });
+    expect(await until(state, (s) => s.form === 'facet')).toMatchObject({ shut: { why: 'it is being put back', next: 'put back, or cancel' } });
+    expect(await inside(t, (s) => facetText(s, t))).toContain(SECRET);
+    await call({ do: 'cancel', erasures: [erasure] });
+    await until(state, (s) => s.shut === null);
     expect((await brokerOf(t).marks(t, about.scopeId)).intent).toBe(about.id);
+    expect(await inside(t, (s) => facetText(s, t))).not.toContain(SECRET);
+    await call({ do: 'ask', to: 'object', ...ASKED, lastMoment: Date.now() + 90_000 });
+    expect(await until(state, (s) => s.form === 'object')).toMatchObject({ last: { to: 'object', result: 'moved' } });
   });
 
   it('stopped while its facet was being deleted: no undo from there, and opening again finishes', async () => {

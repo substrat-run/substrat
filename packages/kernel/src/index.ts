@@ -1040,6 +1040,7 @@ export {
   BROKER_QUEUE_DEFAULT_LIMIT,
   BROKER_SHUT,
   brokerErrorOf,
+  BROKER_MOVE_REFUSED,
   BrokerStore,
   brokerIdsOf,
   brokerName,

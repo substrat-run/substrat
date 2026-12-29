@@ -76,6 +76,7 @@ import type {
   BuilderSenderErasureAudit,
   FacetMoveAudit,
   BrokerDeadLetterAudit,
+  BrokerMoveAudit,
   BrokerQueueMoveAudit,
   BindHostnameInput,
   AdminLogEntry,
@@ -6472,6 +6473,12 @@ export interface HostAdmin {
    * `recordBrokerDeadLetter`. Throws when the row cannot be written.
    */
   recordBrokerQueueMove(actor: PlatformActorId, entry: BrokerQueueMoveAudit): Promise<void>;
+  /**
+   * Track B, step B: one row of a staff call on where an app's delivery broker lives, written before the broker is
+   * asked and again with how it ended. The platform reads them back: a broker is not put back on a call whose
+   * row is not whole. Throws when the row cannot be written. Optional: a host without it moves no broker.
+   */
+  recordBrokerMove?(actor: PlatformActorId, entry: BrokerMoveAudit): Promise<void>;
 
   /**
    * Record one phase of a dashboard member change (#1150) — an invite, a role move or a removal

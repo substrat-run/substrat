@@ -239,8 +239,11 @@ export const BROKER_READ_METHODS: ReadonlySet<string> = new Set([
   'relayHops',
 ]);
 
-/** The broker class's methods a supervisor answers itself, or that only it calls by name. */
-export const BROKER_SUPERVISOR_OWNED: ReadonlySet<string> = new Set(['constructor', 'fetch', 'alarm', 'supervisedCall']);
+/**
+ * The broker class's methods a supervisor answers itself, or that only it calls by name. `moveCall` is neither
+ * form's: it is the object's that holds both (`broker-mover.ts`).
+ */
+export const BROKER_SUPERVISOR_OWNED: ReadonlySet<string> = new Set(['constructor', 'fetch', 'alarm', 'supervisedCall', 'moveCall']);
 
 /**
  * The broker's RPC surface, which a supervisor forwards and a facet answers: exactly what the class
