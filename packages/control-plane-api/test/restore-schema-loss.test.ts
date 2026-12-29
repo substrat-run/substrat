@@ -77,7 +77,7 @@ it('refuses a dump with no word about its objects, then loads it when a person a
   const old = { ...dump, tables: dump.tables.map(({ objects: _, ...table }) => table) };
   const refused = await restore(old);
   expect(refused.status).toBe(422);
-  expect(JSON.stringify(await refused.json())).toMatch(/does not say which indexes, triggers and views .*mo_ledger.* had; nothing was loaded/);
+  expect(JSON.stringify(await refused.json())).toMatch(/does not say which indexes, triggers and views .*mo_ledger.* had; the scope now has the unique index mo_one_lead, the guard trigger mo_no_update, which would be gone; nothing was loaded/);
   expect((await restore({ ...old, acceptSchemaLoss: { reason: ' ' } })).status).toBe(400);
   const accepted = await restore({ ...old, acceptSchemaLoss: { reason: 'the only copy left' } });
   expect(accepted.status).toBe(200);
@@ -93,7 +93,7 @@ it("refuses a held backup with no word about its objects, and restores it with a
   held = { ...dump, tables: dump.tables.map(({ objects: _, ...table }) => table) };
   const refused = await restoreHeld();
   expect(refused.status).toBe(422);
-  expect(JSON.stringify(await refused.json())).toMatch(/does not say which indexes, triggers and views .*mo_ledger.* had; nothing was loaded/);
+  expect(JSON.stringify(await refused.json())).toMatch(/does not say which indexes, triggers and views .*mo_ledger.* had; the scope now has the unique index mo_one_lead, the guard trigger mo_no_update, which would be gone; nothing was loaded/);
   expect((await restoreHeld({ acceptSchemaLoss: { reason: '' } })).status).toBe(400);
   const accepted = await restoreHeld({ acceptSchemaLoss: { reason: 'the backup too large to download' } });
   expect(accepted.status).toBe(200);
