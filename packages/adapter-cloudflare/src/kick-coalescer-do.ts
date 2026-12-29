@@ -172,7 +172,9 @@ export function defineKickCoalescerDO<Env>(
       const now = Date.now();
       if (config.passesFromAlarm || now - state.lastStartedAt < windowAfter(state.failures)) {
         await this.ctx.storage.put('state', { ...state, dirty: true });
-        await this.#armFor(state.lastStartedAt, state.failures);
+        // A kick's due window end is set exactly, so its pass runs at once; one made while this object's
+        // alarm runs is set after the time that run is for.
+        await this.#armFor(state.lastStartedAt, state.failures, true);
         return 'deferred';
       }
       await this.#pass(state);
@@ -279,10 +281,10 @@ export function defineKickCoalescerDO<Env>(
     }
 
     /** Arm the trailing pass for the end of the window that started at `startedAt`, after `failures` in a row. */
-    async #armFor(startedAt: number, failures?: number): Promise<void> {
+    async #armFor(startedAt: number, failures?: number, exact = false): Promise<void> {
       const at = startedAt + windowAfter(failures);
       const existing = await this.ctx.storage.getAlarm();
-      if (existing === null || existing > at) await setAlarmAfterRunning(this.ctx.storage, at);
+      if (existing === null || existing > at) await setAlarmAfterRunning(this.ctx.storage, at, { exact });
     }
   };
 }

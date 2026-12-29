@@ -10,8 +10,9 @@
  *
  * `exact` sets the time as asked, and is honoured only where no handler of the same storage runs. It
  * exists for a request that arms a time already due and wants it to fire at once: the scope's own
- * request path asks for it, judged also from its own count of runs in progress, and so does the scope
- * supervisor's settle, which sets that same alarm for a scope served as a facet.
+ * request path asks for it, judged also from its own count of runs in progress; so does the scope
+ * supervisor's settle, which sets that same alarm for a scope served as a facet, and a kick coalescer's
+ * kick, which sets the end of a window already over.
  */
 
 /** What a set needs: a Durable Object's storage, or anything shaped like it. */
