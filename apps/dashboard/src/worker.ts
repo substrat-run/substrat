@@ -4342,10 +4342,10 @@ async function unshareConnectionIn(ctx: TeamContext, connectionId: string, app: 
 
 /**
  * #4806: connect an app connector's lapsed sign-in again. Answers the URL the person's browser is sent to;
- * the round ends on the platform, renews this connection for the account it already holds, and stores
- * nothing for any other. Gated as connecting is. An app's own connection stays that app's to renew (#2732).
+ * the round comes back to `returnPath`, renews this connection for the account it already holds, and stores
+ * nothing for any other. The plane picks the install it runs through. Gated as connecting is. An app's own connection stays that app's to renew (#2732).
  */
-async function reconnectConnectionIn(ctx: TeamContext, wantedId: string) {
+async function reconnectConnectionIn(ctx: TeamContext, wantedId: string, returnPath: string) {
   const { c, node } = ctx;
   const dash = await teamScope(ctx);
   const row = (await connectionsFor(c.env, node.tenantId, node.principal)).find(
@@ -4353,9 +4353,7 @@ async function reconnectConnectionIn(ctx: TeamContext, wantedId: string) {
   );
   if (!row) throw new HTTPException(404, { message: 'no such connection' });
   const { principal } = (await dash.invoke('dashboard/begin-connection', { provider: row.provider })) as { principal: string };
-  const app = (await allApps(dash)).find((a) => a.vertical_slug === row.vertical && a.status === 'active');
-  if (!app) throw new HTTPException(409, { message: 'no running app uses this connection, so it cannot be connected again' });
-  const round = await controlPlaneFor(c.env, node.tenantId, node.principal).reconnectConnection(row.id, app.app_scope_id, principal);
+  const round = await controlPlaneFor(c.env, node.tenantId, node.principal).reconnectConnection(row.id, principal, returnPath);
   return { url: round.url };
 }
 
@@ -8106,7 +8104,7 @@ const routeHandlers = {
   'dashboard/disconnect-team-connection': async (ctx, { connectionId: id }) => disconnectTeamConnectionIn(ctx, id),
   'dashboard/connection-folders': async (ctx, { provider, connectionId: id }) => connectionFoldersIn(ctx, provider, id),
   'dashboard/connection-shares': async (ctx, { connectionId: id }) => connectionSharesIn(ctx, id),
-  'dashboard/reconnect-connection': async (ctx, { connectionId: id }) => reconnectConnectionIn(ctx, id),
+  'dashboard/reconnect-connection': async (ctx, { connectionId: id, returnPath }) => reconnectConnectionIn(ctx, id, returnPath),
   'dashboard/share-connection': async (ctx, { connectionId: id, scopeId: app }) => shareConnectionIn(ctx, id, app),
   'dashboard/unshare-connection': async (ctx, { connectionId: id, scopeId: app }) => unshareConnectionIn(ctx, id, app),
   'dashboard/connect-app-integration': async (ctx, { scopeId: app, provider, secret, label }) =>

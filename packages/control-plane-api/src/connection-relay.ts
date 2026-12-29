@@ -286,7 +286,9 @@ export type ConnectionUpsertOptions = {
     oauthRound?: true;
     /**
      * #4806: the one connection this write may renew. A credential of another account, or a connection
-     * no longer live, stores nothing ({@link ConnectionNotRenewed}): never a second connection.
+     * no longer live, stores nothing ({@link ConnectionNotRenewed}): never a second connection. It grants
+     * nothing either: the connection keeps the keys it holds, in the scopes it holds them in, whichever of
+     * the app's installs the round named and whatever the app declares by now.
      */
     renews?: string;
     /** #5269: the clock the connection's write lease is judged by, in ms. Default `Date.now`. */
@@ -782,7 +784,8 @@ async function upsertConnection(
     });
   }
 
-  for (const permission of grants) {
+  const given = options.renews === undefined ? grants : [];
+  for (const permission of given) {
     await host.admin.grantToConnection(actor, {
       connectionId: id,
       permission,
@@ -825,5 +828,5 @@ async function upsertConnection(
     // Only the caller's own bookkeeping.
   }
 
-  return { connectionId: id, created, granted: grants, ...(probe ? { probe } : {}) };
+  return { connectionId: id, created, granted: given, ...(probe ? { probe } : {}) };
 }

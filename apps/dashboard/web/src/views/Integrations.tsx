@@ -104,35 +104,66 @@ function LapsedLine({ conn, from }: { conn: ConnectionView; from: LapsedFrom | u
   );
 }
 
-/** Starts the round that renews one connection, in a tab of its own; the platform's page says there how it ended. */
+/** Starts the round that renews one connection; however it ends, it comes back to this page (`useReconnectReturn`). */
 function ReconnectButton({ teamId, connectionId }: { teamId: string; connectionId: string }) {
-  const [state, setState] = useState<'idle' | 'starting' | 'started'>('idle');
+  const [starting, setStarting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const start = async () => {
-    // Opened on the click itself, which a browser allows, and pointed at the round once it is minted.
-    const tab = window.open('', '_blank');
-    if (tab) tab.opener = null;
-    setState('starting');
+    setStarting(true);
     setErr(null);
     try {
-      const { url } = await teamApi(teamId).reconnectConnection({ connectionId });
-      if (tab) tab.location.href = url;
-      else window.location.assign(url);
-      setState('started');
+      const { url } = await teamApi(teamId).reconnectConnection({ connectionId, returnPath: window.location.pathname });
+      window.location.assign(url);
     } catch (e) {
-      tab?.close();
       setErr(isApiError(e) ? e.message : String(e));
-      setState('idle');
+      setStarting(false);
     }
   };
   return (
     <>
-      <Button variant="secondary" size="sm" disabled={state === 'starting'} onClick={() => void start()}>
+      <Button variant="secondary" size="sm" disabled={starting} onClick={() => void start()}>
         Reconnect
       </Button>
-      {state === 'started' && <span> Finish in the tab that opened, then reload this page.</span>}
       {err && <span style={{ color: 'var(--status-danger-fg)' }}> Couldn’t start the sign-in — {err}</span>}
     </>
+  );
+}
+
+const RECONNECT_ENDED: Record<string, string> = {
+  oauth_declined: 'The sign-in was not approved, so nothing was changed. Press Reconnect to try again.',
+  oauth_exchange_failed: 'The provider did not complete the sign-in, so nothing was changed. Press Reconnect to try again.',
+  oauth_store_failed: 'The sign-in went through, but it could not be saved. Press Reconnect to try again.',
+  oauth_other_account:
+    'That sign-in was for another account, or the connection was disconnected meanwhile, so nothing was changed. Press Reconnect and sign in with the account the connection already uses.',
+  oauth_unpaired: 'The sign-in was started in another browser, so nothing was changed. Press Reconnect in this one.',
+  oauth_refused: 'This connection cannot be renewed here now, so nothing was changed.',
+};
+
+/** How a round started by `ReconnectButton` ended, read once off the address it came back to and taken out of it. */
+function useReconnectReturn(): { ok: boolean; text: string } | null {
+  const [ended, setEnded] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const error = url.searchParams.get('error');
+    const ok = url.searchParams.get('connected') === '1';
+    if (!ok && !error?.startsWith('oauth_')) return;
+    for (const key of ['connected', 'account', 'error']) url.searchParams.delete(key);
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    setEnded(
+      ok
+        ? { ok, text: 'Signed in again. The connection is renewed.' }
+        : { ok, text: RECONNECT_ENDED[error!] ?? 'The sign-in did not finish, so nothing was changed. Press Reconnect to try again.' },
+    );
+  }, []);
+  return ended;
+}
+
+function ReconnectEnded({ ended }: { ended: ReturnType<typeof useReconnectReturn> }) {
+  if (!ended) return null;
+  return (
+    <div role="status" style={{ ...card, padding: 12, fontSize: 12.5, color: ended.ok ? 'var(--status-success-fg)' : 'var(--status-warning-fg)' }}>
+      {ended.text}
+    </div>
   );
 }
 
@@ -1661,6 +1692,7 @@ function PerSpaceCard({
 /** The per-app Settings → Integrations tab. */
 export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }) {
   const lapsedFrom = (p: { name: string }): LapsedFrom => ({ provider: p.name, apps: [{ name: app.name, hostname: app.hostname ?? null }], teamId });
+  const reconnected = useReconnectReturn();
   const [view, setView] = useState<AppIntegration[] | null>(null);
   const [unchecked, setUnchecked] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -1738,6 +1770,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
         secret, which is enough to recognise a credential and not enough to use one; replacing it means rotating.
         Disconnecting is permanent, and reconnecting creates a new connection.
       </HonestyBanner>
+      <ReconnectEnded ended={reconnected} />
       {unchecked && <SyncUnchecked />}
       {chooseErr && <div style={{ ...card, padding: 12, fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{chooseErr}</div>}
       {view.length === 0 && (
@@ -1922,6 +1955,7 @@ function OpenCheckoutsNote() {
 
 /** The account-level Integrations page: every provider, every connection, every app that can connect one. */
 export function Integrations({ teamId }: { teamId: string }) {
+  const reconnected = useReconnectReturn();
   const [view, setView] = useState<AccountIntegration[] | null>(null);
   const [unchecked, setUnchecked] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -2005,6 +2039,7 @@ export function Integrations({ teamId }: { teamId: string }) {
         subtitle="Connections your apps can use. Credentials are stored sealed; a secret is never shown again, only recognised by its last four characters."
       />
       {err && <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load integrations — {err}</div>}
+      <ReconnectEnded ended={reconnected} />
       {unchecked && <SyncUnchecked />}
       {!err && !view && <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading integrations…</div>}
       {view && (

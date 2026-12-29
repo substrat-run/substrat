@@ -33579,10 +33579,16 @@
                   "connectionId": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "returnPath": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "pattern": "^\\/(?![/\\\\])[^\\s]*$"
                   }
                 },
                 "required": [
-                  "connectionId"
+                  "connectionId",
+                  "returnPath"
                 ]
               }
             }

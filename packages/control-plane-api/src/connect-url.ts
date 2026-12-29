@@ -182,6 +182,8 @@ export interface ConnectRoundInput {
   /** The principal whose in-scope check authorized the round; stamped on the connection as `createdBy`. */
   principal: string;
   returnUrl?: string;
+  /** Instead of `returnUrl`: a path on the connect origin itself (the dashboard), for a round started there. */
+  returnPath?: string;
   subjectRef?: string;
   owner?: 'tenant' | 'scope';
   /** The one connection the round may renew (`ConnectStateClaim.renews`). Only an app-defined provider's round holds to it. */
@@ -284,6 +286,15 @@ export async function mintConnectRound(
     });
   }
 
+  let returnUrl = input.returnUrl;
+  if (input.returnPath !== undefined) {
+    // Built here from the platform's own origin, so there is no caller's host to vouch for.
+    const origin = new URL(options.connectOrigin).origin;
+    const back = URL.canParse(input.returnPath, origin) ? new URL(input.returnPath, origin) : null;
+    if (back?.origin !== origin) throw new ConnectUrlRelayError('returnPath is not a path on the dashboard', 400);
+    returnUrl = back.href;
+  }
+
   const expiresAtMs = input.expiresAtMs;
   const token = await signConnectState(options.connectState!, {
     tenantId: input.tenantId,
@@ -291,7 +302,7 @@ export async function mintConnectRound(
     vertical: rec.vertical,
     provider: input.provider,
     principal: input.principal,
-    ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}),
+    ...(returnUrl ? { returnUrl } : {}),
     ...(input.subjectRef ? { subjectRef: input.subjectRef } : {}),
     ...(input.owner === 'scope' ? { owner: 'scope' as const } : {}),
     ...(input.renews !== undefined ? { renews: input.renews } : {}),

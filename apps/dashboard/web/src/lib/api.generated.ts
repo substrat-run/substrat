@@ -1619,7 +1619,7 @@ export interface DashboardClient {
    *
    * `POST /integrations/connections/{connectionId}/reconnect` — `dashboard/reconnect-connection`
    */
-  reconnectConnection(input: { connectionId: string }): Promise<{ url: string }>;
+  reconnectConnection(input: { connectionId: string; returnPath: string }): Promise<{ url: string }>;
 
   /**
    * Read this team's card from Stripe now, for a return from the card page (owner or admin)

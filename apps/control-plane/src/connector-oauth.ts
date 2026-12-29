@@ -39,7 +39,7 @@ export const connectorOAuthClientIn = (clients: ConnectorOAuthClients, vertical:
 
 const COPY: Record<ConnectorOAuthRefusal | 'connected', { title: string; body: string }> = {
   connected: { title: 'Connected', body: 'The connection is saved. You can close this tab and go back to the app.' },
-  oauth_invalid: { title: 'This connect link is not valid', body: 'It is malformed or has expired. Go back to the app and press Connect again.' },
+  oauth_invalid: { title: 'This connect link is not valid', body: 'It is malformed or has expired. Go back to the page you started from and connect again.' },
   oauth_unpaired: { title: 'This connection was started in another browser', body: 'Nothing was connected. Go back to the app in this browser and press Connect again.' },
   oauth_unavailable: { title: 'Connecting is not available right now', body: 'Nothing was connected. Try again in a moment.' },
   oauth_refused: { title: 'This connection cannot be made here', body: 'The app asked for a connection the platform does not run for it. Contact whoever runs the app.' },

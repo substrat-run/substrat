@@ -2110,7 +2110,7 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/reconnect-connection': {
     summary: "Start the sign-in again for an app connector's connection whose sign-in has ended; it renews that connection, with the same account only",
-    input: z.object({ connectionId: z.string().min(1) }),
+    input: z.object({ connectionId: z.string().min(1), returnPath: dashboardReturnPath }),
     output: z.object({ url: z.string() }),
     http: { method: 'POST', path: '/integrations/connections/{connectionId}/reconnect' },
   },

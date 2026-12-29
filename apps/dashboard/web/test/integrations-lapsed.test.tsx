@@ -75,9 +75,9 @@ it('names the app on the team page when the dashboard has no address for it', as
   expect(container.querySelector('a[href^="https://"]')).toBeNull();
 });
 
-it("starts the team's own sign-in again in a tab of its own, and says why when it could not", async () => {
+it("starts the team's own sign-in again, says why when it could not, and says how it ended on the way back", async () => {
   let answer = () => Response.json({ url: 'https://cp.example/connect-oauth/start?token=t' });
-  const asked: string[] = [];
+  const asked: unknown[] = [];
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (path === '/api/teams/team-a/integrations') {
@@ -88,25 +88,38 @@ it("starts the team's own sign-in again in a tab of its own, and says why when i
       }] });
     }
     if (path === '/api/teams/team-a/integrations/connections/conn-1/reconnect') {
-      asked.push(init?.method ?? 'GET');
+      asked.push(JSON.parse(String(init?.body)));
       return answer();
     }
     return Response.json({ error: `unexpected ${path}` }, { status: 500 });
   }));
-  const tab = { opener: window as unknown, location: { href: '' }, close: vi.fn() };
-  vi.stubGlobal('open', vi.fn(() => tab));
-  await act(async () => root.render(<Integrations teamId="team-a" />));
-
+  const assign = vi.fn();
+  const at = (search: string) => vi.stubGlobal('location', { ...window.location, href: `http://localhost/acme-x1/integrations${search}`, pathname: '/acme-x1/integrations', assign });
+  const replaced = vi.spyOn(window.history, 'replaceState').mockImplementation(() => {});
+  at('');
+  await act(async () => root.render(<Integrations key="start" teamId="team-a" />));
   expect(container.textContent).toContain('The sign-in to Acme CRM has ended. Nothing that was fetched is lost; sign in again with the same account.');
   const press = () => act(async () => buttons(container).find((b) => b.textContent?.trim() === 'Reconnect')!.click());
-  await press();
-  expect(asked).toEqual(['POST']);
-  expect(tab.location.href).toBe('https://cp.example/connect-oauth/start?token=t');
-  expect(tab.opener).toBeNull();
-  expect(container.textContent).toContain('Finish in the tab that opened');
 
-  answer = () => Response.json({ title: 'Conflict', status: 409, detail: 'no running app uses this connection' }, { status: 409 });
+  answer = () => Response.json({ title: 'Conflict', status: 409, detail: 'used by no running install' }, { status: 409 });
   await press();
-  expect(tab.close).toHaveBeenCalledTimes(1);
-  expect(container.textContent).toContain('no running app uses this connection');
+  expect(container.textContent).toContain('used by no running install');
+  expect(assign).not.toHaveBeenCalled();
+
+  answer = () => Response.json({ url: 'https://cp.example/connect-oauth/start?token=t' });
+  await press();
+  expect(asked.at(-1)).toEqual({ returnPath: '/acme-x1/integrations' });
+  expect(assign).toHaveBeenCalledWith('https://cp.example/connect-oauth/start?token=t');
+
+  for (const [search, said] of [
+    ['?error=oauth_declined', 'The sign-in was not approved, so nothing was changed. Press Reconnect to try again.'],
+    ['?error=oauth_new_reason', 'The sign-in did not finish, so nothing was changed.'],
+    ['?connected=1&account=acct-1', 'Signed in again. The connection is renewed.'],
+  ] as const) {
+    at(search);
+    await act(async () => root.render(<Integrations key={search} teamId="team-a" />));
+    expect(container.textContent).toContain(said);
+    expect(replaced).toHaveBeenLastCalledWith(null, '', '/acme-x1/integrations');
+  }
+  replaced.mockRestore();
 });

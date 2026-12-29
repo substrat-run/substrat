@@ -578,8 +578,8 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /** #4806: the URL of a round that renews one app connector's lapsed sign-in, for the account it already holds. */
-  reconnectConnection(connectionId: string, scopeId: string, requestedBy: string): Promise<ConnectUrlRelayResult> {
-    return this.post(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/reconnect`, { scopeId, requestedBy });
+  reconnectConnection(connectionId: string, requestedBy: string, returnPath: string): Promise<ConnectUrlRelayResult> {
+    return this.post(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/reconnect`, { requestedBy, returnPath });
   }
 
   /**

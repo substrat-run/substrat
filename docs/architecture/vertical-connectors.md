@@ -482,7 +482,10 @@ export const connectors = defineConnectors({
   button for a person who may manage the team's integrations. The control plane mints the same round
   (`POST /tenants/:t/connections/:id/reconnect`) with the connection it renews in the signed state. The
   callback stores the new token on that connection when the provider names the account it already holds,
-  and stores nothing for another account or for a connection disconnected meanwhile. A scope's own
+  and stores nothing for another account or for a connection disconnected meanwhile. A renewal grants
+  nothing: the control plane runs it through an install where the connection already holds a key, refuses
+  when there is none, and leaves every key as it was. However the round ends, the person comes back to
+  the page they pressed the button on, which says how it ended. A scope's own
   connection is changed only by that scope, so the page sends the person to the app for it.
 
 Not built yet: a door for an app's owner to register its client.
