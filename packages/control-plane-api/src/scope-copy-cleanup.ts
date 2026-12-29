@@ -159,7 +159,8 @@ export async function releaseLiveCopy(
     });
     return 'marked';
   }
-  // The store works again; what is left is the record of it.
+  // The store works again; what is left is the record of it. The revision is the one read with the mark: the store
+  // may have taken writes since, which the release does not compare.
   try {
     await admin.recordKeptCopyResolution(actor, tenantId, scopeId, {
       action: 'release', script, liveScript: null, keptAt: kept.keptAt, revisionBefore: revision, revisionAfter: revision,
