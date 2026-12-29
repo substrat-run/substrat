@@ -77,8 +77,8 @@ export type AuthDatabase = ReturnType<typeof drizzleAdapter>;
 /** The requests asking for a verification mail while signed in: the one case where a failed send is reported. */
 const signedInResends = new WeakSet<Request>();
 
-/** The library's routes that send a mail to the address they are given. */
-const MAIL_SENDING_PATHS = new Set(['/request-password-reset', '/forget-password', '/send-verification-email']);
+/** The routes that send a mail to the address they are given: the library's, and this server's own (GitHub, BankID, invitations). */
+const MAIL_SENDING_PATHS = new Set(['/request-password-reset', '/forget-password', '/send-verification-email', '/github-email/send', '/bankid/email/send', '/invitation/create']);
 
 export interface AuthDeps {
   /**

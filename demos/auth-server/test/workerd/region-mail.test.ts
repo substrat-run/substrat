@@ -24,12 +24,18 @@ describe('mail in a region that offers none', () => {
         const unknown = await answer(await object.fetch(post(path, { email: 'nobody@reset.test', redirectTo: '/reset-password' })));
         out[path] = { known, unknown };
       }
+      // The server's own routes that send (BankID's is mounted only where BankID is configured, and is in the same set): refused before any lookup, cooldown or write, the same for a known and an unknown address.
+      for (const path of ['/github-email/send', '/invitation/create']) {
+        const known = await answer(await object.fetch(post(path, { email: ANN.email, token: 'x'.repeat(64) })));
+        const unknown = await answer(await object.fetch(post(path, { email: 'nobody@reset.test', token: 'x'.repeat(64) })));
+        out[path] = { known, unknown };
+      }
       out.queued = [...state.storage.sql.exec("SELECT count(*) AS n FROM platform_request WHERE payload LIKE '%reset-password%'")][0]!.n;
       return out;
     });
-    for (const path of ['/request-password-reset', '/send-verification-email']) {
+    for (const path of ['/request-password-reset', '/send-verification-email', '/github-email/send', '/invitation/create']) {
       const { known, unknown } = asked[path] as { known: { status: number; body: string }; unknown: unknown };
-      expect(known.status).toBe(503);
+      expect(known.status, path).toBe(503);
       expect(known.body).toContain('mail');
       expect(unknown).toEqual(known);
     }
