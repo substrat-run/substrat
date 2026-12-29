@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import type { Scope } from '@substrat-run/contracts';
 import type { RetirePlan } from '@substrat-run/control-plane-api/browser';
-import { answerArchiveRead, archiveAsConfirmed, type ArchiveAsk } from '../src/lib/retire';
+import { answerPlanRead, archiveAsConfirmed, type ArchiveAsk } from '../src/lib/retire';
 import { ArchiveDialog } from '../src/patterns/ArchiveDialog';
 
 const dialog = vi.hoisted(() => ({ props: {} as { onConfirm?: () => void } }));
@@ -46,14 +46,14 @@ it('names what the plan takes offline, and confirms that plan and nothing before
   expect(onConfirm).toHaveBeenCalledWith(plan);
 });
 
-it('gives a read only to the opening that asked for it', () => {
+it('gives a plan read only to the opening that asked for it (the archive and reap dialogs)', () => {
   const cancelled: ArchiveAsk = { plan: null, changes: [] };
   const open: ArchiveAsk = { plan: null, changes: [] };
-  expect(answerArchiveRead(cancelled, plan)(open)).toBe(open);
-  expect(answerArchiveRead(cancelled, null)(open)).toBe(open);
-  expect(answerArchiveRead(cancelled, plan)(null)).toBeNull();
-  expect(answerArchiveRead(open, plan)(open)).toEqual({ plan, changes: [] });
-  expect(answerArchiveRead(open, null)(open)).toBeNull();
+  expect(answerPlanRead(cancelled, plan)(open)).toBe(open);
+  expect(answerPlanRead(cancelled, null)(open)).toBe(open);
+  expect(answerPlanRead(cancelled, plan)(null)).toBeNull();
+  expect(answerPlanRead(open, plan)(open)).toEqual({ plan, changes: [] });
+  expect(answerPlanRead(open, null)(open)).toBeNull();
 });
 
 it('sends the plan with the archive, and answers a moved one to be confirmed again (#5537)', async () => {

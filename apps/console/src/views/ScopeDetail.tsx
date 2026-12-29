@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { answerArchiveRead, archiveAsConfirmed, retireOutcomeOf, retireOutcomeWords, type ArchiveAsk } from '../lib/retire';
-import type { PlatformRetention, RetirePlan } from '@substrat-run/control-plane-api/browser';
+import { answerPlanRead, archiveAsConfirmed, retireOutcomeOf, retireOutcomeWords, type ArchiveAsk, type PlanRead } from '../lib/retire';
+import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
 import type { ScopeRuns } from '../lib/use-scope-run';
 import { ArchiveDialog } from '../patterns/ArchiveDialog';
 import { BackupsCard } from '../patterns/BackupsCard';
@@ -95,10 +95,10 @@ function RefLink({ href, children }: { href: string | null; children: string }) 
  * type-the-slug gate rather than acting on click.
  */
 export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, hostnames, runtime, onBack, onChanged, onToast }: ScopeDetailProps) {
-  const [confirmReap, setConfirmReap] = useState(false);
   const [reapArmed, setReapArmed] = useState('');
   // #4696: the plan read when the reap dialog opens. The reap is held to it, and releases its names itself after its copy.
-  const [reapPlan, setReapPlan] = useState<{ plan: RetirePlan; names: number } | null>(null);
+  // Null while the dialog is closed.
+  const [reapAsk, setReapAsk] = useState<PlanRead | null>(null);
   // #5537: the plan read when the archive dialog opens; the archive is held to it. Null while the dialog is closed.
   const [archiveAsk, setArchiveAsk] = useState<ArchiveAsk | null>(null);
   /** K-79: the copy taken before a suspended or archived app migrates failed, and a person may go on without it. */
@@ -133,6 +133,8 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
   // levers here. Archive takes them dark (an outage); reap is refused until they're
   // released (#500/#501). A serving scope always has ≥1, which is what makes it live.
   const bound = boundHostnames(scope, hostnames);
+  const reapPlan = reapAsk?.plan;
+  const reapNames = reapPlan?.hostnames.length ?? bound.length;
 
   // Probe the scope's role projection. Only an ACTIVE scope can exhibit the silent-deny
   // condition; skip the call otherwise.
@@ -300,9 +302,9 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
                   const opened: ArchiveAsk = { plan: null, changes: [] };
                   setArchiveAsk(opened);
                   api.retirePlan(scope.tenantId, scope.id).then(
-                    (plan) => setArchiveAsk(answerArchiveRead(opened, plan)),
+                    (plan) => setArchiveAsk(answerPlanRead(opened, plan)),
                     (e: unknown) => {
-                      setArchiveAsk(answerArchiveRead(opened, null));
+                      setArchiveAsk(answerPlanRead(opened, null));
                       onToast('Could not read what the archive would change', e instanceof Error ? e.message : String(e), 'danger');
                     },
                   );
@@ -337,10 +339,10 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
                 variant="danger"
                 onClick={() => {
                   setReapArmed('');
-                  setReapPlan(null);
-                  setConfirmReap(true);
+                  const opened: PlanRead = { plan: null };
+                  setReapAsk(opened);
                   api.retirePlan(scope.tenantId, scope.id).then(
-                    (p) => setReapPlan({ plan: p, names: p.hostnames.length }),
+                    (plan) => setReapAsk(answerPlanRead(opened, plan)),
                     (e: unknown) => onToast('Could not read what the reap would change', e instanceof Error ? e.message : String(e), 'danger'),
                   );
                 }}
@@ -581,22 +583,22 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
           slug must be typed to enable Confirm; an unarmed dialog passes onConfirm=undefined,
           which the Dialog renders as a disabled button. */}
       <Dialog
-        open={confirmReap}
+        open={reapAsk !== null}
         title={`Reap ${scopeHandle(scope, tenants)}?`}
         danger
-        confirmLabel={(reapPlan?.names ?? bound.length) > 0 ? `Unbind ${reapPlan?.names ?? bound.length} & reap` : 'Reap storage'}
+        confirmLabel={reapNames > 0 ? `Unbind ${reapNames} & reap` : 'Reap storage'}
         width={520}
         onConfirm={
           reapArmed === scope.slug && reapPlan
             ? () => {
-                setConfirmReap(false);
+                setReapAsk(null);
                 setReapArmed('');
                 // #4696: the plan read when this dialog opened. The plane refuses the reap if the family, a
                 // state or a name moved since, and releases the names itself only once its copy is whole, so
                 // a copy that fails leaves the names bound.
-                const { plan, names } = reapPlan;
+                const names = reapPlan.hostnames.length;
                 void run(
-                  () => api.reapScope(scope.tenantId, scope.id, { backup: true, plan, releaseNames: true }),
+                  () => api.reapScope(scope.tenantId, scope.id, { backup: true, plan: reapPlan, releaseNames: true }),
                   'Storage reaped',
                   names > 0
                     ? `${scope.slug} · ${names} hostname${names === 1 ? '' : 's'} released, Durable Object wiped`
@@ -607,7 +609,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
             : undefined
         }
         onCancel={() => {
-          setConfirmReap(false);
+          setReapAsk(null);
           setReapArmed('');
         }}
       >

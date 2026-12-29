@@ -35,20 +35,24 @@ export async function retireScope(
   return retireOutcomeOf(await plane.reapScope(scope.tenantId, scope.id, { backup: true, plan, releaseNames: true }), scope.id, 'reaped');
 }
 
-/** What the archive dialog asks a person to confirm: the plan read for it (null while reading), and what moved if the last one was refused. */
-export interface ArchiveAsk {
+/** A dialog that confirms a retirement plan, while it is open: the plan read for it, null while reading. */
+export interface PlanRead {
   plan: RetirePlan | null;
+}
+
+/** The archive dialog's: also what moved, if the plan it sent last was refused. */
+export interface ArchiveAsk extends PlanRead {
   changes: string[];
 }
 
 /**
- * The dialog once the read its opening `opened` asked for has answered; `plan` null is a failed read, which
- * closes that opening. A dialog since cancelled, opened again or showing a newer plan is left as it is.
+ * The dialog once the read its opening `opened` asked for has answered; `plan` null closes that opening. A
+ * dialog since cancelled, opened again or showing a newer plan is left as it is.
  */
-export const answerArchiveRead =
-  (opened: ArchiveAsk, plan: RetirePlan | null) =>
-  (ask: ArchiveAsk | null): ArchiveAsk | null =>
-    ask !== opened ? ask : plan && { ...ask, plan };
+export const answerPlanRead =
+  <A extends PlanRead>(opened: A, plan: RetirePlan | null) =>
+  (ask: A | null): A | null =>
+    ask !== opened ? ask : plan && { ...opened, plan };
 
 /**
  * Archive one scope held to the plan the person was shown (#5537). Answers null when it archived. When the
