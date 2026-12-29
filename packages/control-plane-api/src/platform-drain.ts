@@ -1455,7 +1455,7 @@ async function provisionScopeBeside(
   // A re-drain reuses the sibling's id, so it can meet a scope already in use.
   const established = await establishedInstall(
     vertical,
-    { tenantId: input.tenantId, scopeId: input.scopeId, status: created?.status, app: created?.vertical, intended: parent.vertical },
+    { tenantId: input.tenantId, scopeId: input.scopeId, status: created?.status, app: created?.vertical, intended: parent.vertical, createdAt: created?.createdAt },
     input.asker,
     { admin, actor },
   );
@@ -2431,7 +2431,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
       step = 'reading its owner seat';
       const established = await establishedInstall(
         vertical,
-        { tenantId, scopeId, status: created?.status, app: created?.vertical, intended: payload.instance.vertical },
+        { tenantId, scopeId, status: created?.status, app: created?.vertical, intended: payload.instance.vertical, createdAt: created?.createdAt },
         { kind: 'pass' },
         { admin, actor },
       );

@@ -20,12 +20,14 @@ const signedIn = (person: string): ProvisionAsker => ({
   principal: { kind: 'builder', actor, tenantId: at.tenantId, tenantSlug: 'acme', person: { id: person } },
 });
 
-/** `starter`: the person on the scope's own provision row; null for a row that records nobody. */
-const deps = (starter: typeof STARTER | null = STARTER) => ({
+const CREATED = '2026-03-01T10:00:00.000Z';
+
+/** `starter`: the person on the oldest provision row; null for a row that records nobody. `rowAt`: when it is stamped. */
+const deps = (starter: typeof STARTER | null = STARTER, rowAt = '2026-03-01T10:00:02.000Z') => ({
   actor,
   admin: {
     listVerticals: async () => [{ slug: 'auth-server' }, { slug: 'acme/shop' }],
-    auditLog: async () => [{ onBehalfOf: starter ? { principal: starter, tenantId: at.tenantId } : null }],
+    auditLog: async () => [{ at: rowAt, onBehalfOf: starter ? { principal: starter, tenantId: at.tenantId } : null }],
     resolveIdentity: async (_t: unknown, _p: string, person: string) => (person === 'starter' ? { principal: STARTER } : null),
   } as unknown as Parameters<typeof establishedInstall>[3]['admin'],
 });
@@ -42,9 +44,9 @@ const seat = (answer: string) => {
   return { vertical, asked };
 };
 
-const run = (answer: string, status: ScopeStatus, asker: ProvisionAsker, app = 'auth-server', intended = app, starter?: typeof STARTER | null) => {
+const run = (answer: string, status: ScopeStatus, asker: ProvisionAsker, app = 'auth-server', intended = app, starter?: typeof STARTER | null, rowAt?: string) => {
   const s = seat(answer);
-  const got = establishedInstall(s.vertical, { ...at, status, app, intended }, asker, deps(starter)).then(
+  const got = establishedInstall(s.vertical, { ...at, status, app, intended, createdAt: CREATED }, asker, deps(starter, rowAt)).then(
     (r) => (r.go ? 'runs' : 'settled' in r ? 'settled' : 'refused'),
     () => 'thrown',
   );
@@ -88,6 +90,12 @@ describe('establishedInstall: a scope in use whose app keeps no owner seat (501)
   it('an issuer app whose install records no person: staff only', async () => {
     expect((await run('501', 'active', team(STARTER), 'auth-server', 'auth-server', null)).got).toBe('refused');
     expect((await run('501', 'active', staff, 'auth-server', 'auth-server', null)).got).toBe('runs');
+  });
+
+  it('an issuer app whose oldest row is not from the scope’s creation: staff only', async () => {
+    const restored = '2026-03-09T10:00:00.000Z';
+    expect((await run('501', 'active', team(STARTER), 'auth-server', 'auth-server', STARTER, restored)).got).toBe('refused');
+    expect((await run('501', 'active', staff, 'auth-server', 'auth-server', STARTER, restored)).got).toBe('runs');
   });
 
   it.each([

@@ -18069,7 +18069,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const established = await retryTransient(() =>
         establishedInstall(
           vertical,
-          { tenantId: input.tenantId, scopeId: input.scopeId, status: row.status, app: row.vertical, intended: slug },
+          { tenantId: input.tenantId, scopeId: input.scopeId, status: row.status, app: row.vertical, intended: slug, createdAt: row.createdAt },
           { kind: 'request', principal: c.get('principal') },
           { admin: c.var.admin, actor: c.get('actor') },
         ),

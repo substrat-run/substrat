@@ -2396,6 +2396,43 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
     expect(JSON.parse(placeEntry!.value)).toEqual([expect.objectContaining({ appScopeId: p.instance.scopeId, clientId: 'client-1' })]);
   });
 
+  it('a tenant whose hostname step failed, on an app that keeps no owner seat: the re-drain binds its address and registers its client, provisioning nothing', async () => {
+    fresh();
+    const p = payloadFor(ulid(), ulid());
+    const req = intent('provision-tenant', { payload: p });
+    const list = host.admin.listHostnames.bind(host.admin);
+    const unreachable = vi.spyOn(host.admin, 'listHostnames').mockImplementation(async (actor, filter) => {
+      if (filter?.scopeId === p.instance.scopeId) throw new Error('directory unreachable');
+      return list(actor, filter);
+    });
+    expect(await provisionTenantHandler(deps())(ctx, req)).toMatchObject({ status: 'pending' });
+    unreachable.mockRestore();
+    expect(minted).toBe(0);
+
+    let provisions = 0;
+    const seatless = {
+      ...deps(),
+      resolveVerticalForScope: async (rec: { scopeId?: string } & Record<string, unknown>) =>
+        ({
+          ...verticalFor(String(rec.scopeId)),
+          ownerSeat: async () => {
+            throw new ControlPlaneError(501, 'this app keeps no owner seat');
+          },
+          provisionInstance: async () => {
+            provisions += 1;
+          },
+        }) as unknown as VerticalClient,
+    };
+    const hostname = `${p.tenant.slug}-managed-product.global.substrat.test`;
+    expect(await provisionTenantHandler(seatless)(ctx, req)).toMatchObject({
+      status: 'done',
+      result: { hostname, signIn: { clientId: 'client-1' }, note: expect.stringMatching(/not provisioned again/) },
+    });
+    expect(provisions).toBe(0);
+    expect((await host.admin.listHostnames(staff, { scopeId: p.instance.scopeId })).map((h) => [h.hostname, h.status])).toEqual([[hostname, 'active']]);
+    expect(placeDeliveries()).toHaveLength(1);
+  });
+
   it("a deployment that takes no configuration fails the request and leaves no client at the issuer, and no place", async () => {
     fresh();
     const p = payloadFor(ulid(), ulid());

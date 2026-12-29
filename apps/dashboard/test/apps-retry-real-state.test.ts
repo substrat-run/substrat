@@ -14,7 +14,7 @@ import { dashboardMigrations } from '../src/module.js';
 import { dashboardRoutes } from '../src/routes.js';
 import { exposedReads } from '../src/ask.js';
 import { patchRows, rewrittenPlane, SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
-import { createControlPlaneApi, serviceTokenAuth, tenantTokenAuth, type VerticalClient } from '@substrat-run/control-plane-api';
+import { ControlPlaneError, createControlPlaneApi, serviceTokenAuth, tenantTokenAuth, type VerticalClient } from '@substrat-run/control-plane-api';
 
 /**
  * The Apps read routes, declared under `/api/teams/:teamId` (#2170).
@@ -146,6 +146,26 @@ describe('Retry judges the app by what its scope really is', () => {
     expect(await res.json()).toMatchObject({ app_scope_id: id, status: 'active' });
     expect((await liveScopes()).map((s) => s.id)).toEqual([id]);
     expect((await appsOf()).map((a) => [a.app_scope_id, a.status])).toEqual([[id, 'active']]);
+  });
+
+  it('a finish after the provision step succeeded on a running scope does not provision again, so an app that keeps no owner seat is finished', async () => {
+    const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'done' }, { step: 'hostname', status: 'failed' }]);
+    const provisioned: unknown[] = [];
+    const secret = 'test-tenant-token-secret';
+    const seatless = createControlPlaneApi({
+      host, authenticate: serviceTokenAuth(SERVICE_TOKEN, staff), authenticateTenantService: tenantTokenAuth(secret, staff), tenantTokenSecret: secret,
+      verticals: {
+        [slug]: {
+          ownerSeat: async () => { throw new ControlPlaneError(501, 'this app keeps no owner seat'); },
+          provisionInstance: async (input: unknown) => { provisioned.push(input); return {}; },
+        } as unknown as VerticalClient,
+      },
+    });
+    env.CONTROL_PLANE_SVC = { fetch: (url: string | URL | Request, init?: RequestInit) => seatless.request(new URL(String(url)).pathname.replace(/^\/api/, '') + new URL(String(url)).search, init) };
+    const res = await request(`/api/teams/${tenant}/apps/${id}/retry`, 'POST');
+    expect(res.status, await res.clone().text()).toBe(201);
+    expect(await res.json()).toMatchObject({ app_scope_id: id, status: 'active' });
+    expect(provisioned).toEqual([]);
   });
 
   it('the sign-in chosen under Settings finishes what the install left: the same app is marked active, with no Retry needed', async () => {

@@ -38,7 +38,11 @@ export interface EstablishedScope {
   app: string | null | undefined;
   /** The app the caller provisions it as. */
   intended: string;
+  createdAt: string | undefined;
 }
+
+/** How far from the scope's `createdAt` its own `provisionScope` row can be stamped. */
+const CREATION_ROW_WINDOW_MS = 5 * 60_000;
 
 /**
  * `vertical` is the client the provision would be sent to, which for a scope in use is the deployment that
@@ -89,7 +93,8 @@ async function seatlessInstall(
     };
   }
   if (asker.kind === 'request' && asker.principal.kind === 'staff') return { go: true };
-  // The first row of the scope's own provision: a later restore writes another, which starts nothing.
+  // The row written when the scope was created names who started it. A restore writes a `provisionScope`
+  // row too and the log is pruned, so the oldest row left counts only if it dates from the creation.
   const [first] = await admin.auditLog(actor, {
     tenantId: scope.tenantId,
     scopeId: scope.scopeId,
@@ -97,7 +102,9 @@ async function seatlessInstall(
     order: 'asc',
     limit: 1,
   });
-  const starter = first?.onBehalfOf?.principal;
+  const fromCreation =
+    first && scope.createdAt && Math.abs(Date.parse(first.at) - Date.parse(scope.createdAt)) <= CREATION_ROW_WINDOW_MS;
+  const starter = fromCreation ? first.onBehalfOf?.principal : undefined;
   if (starter && asker.kind === 'request' && (await memberFor(asker.principal, scope.tenantId, admin)) === starter) {
     return { go: true };
   }
@@ -105,6 +112,6 @@ async function seatlessInstall(
     go: false,
     refused: starter
       ? 'only the person who started this install, or platform staff, can run it again: ask them.'
-      : 'only platform staff can run this install again: ask them.',
+      : 'who started this install is not on record, so only platform staff can run it again: ask platform staff.',
   };
 }
