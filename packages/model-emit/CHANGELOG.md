@@ -1,5 +1,44 @@
 # @substrat-run/model-emit
 
+## 0.42.0
+
+### Minor Changes
+
+- d636999: - model-emit: an entry with `scopes: "new-supervised"` and the broker passes `keepObjectBrokers`.
+  - cli: `substrat.entry.broker: "supervised"` is accepted beside `scopes: "new-supervised"`, and the CLI refuses a pinned emitter that does not keep the broker objects.
+  - adapter-cloudflare: a broker object whose delivery events were ever numbered stays an object after its rows are pruned, so no number is used twice.
+- d636999: `substrat.entry.connectors: true` makes the generated worker entry mount the connectors an app defines itself (the module `substrat.connectors` names) and route the events they declare. Without it the entry is unchanged.
+- d636999: Each install can limit how many new people its open sign-up admits a minute (#2773). `substrat.entry.signUp.rateSetting` names a `kind: 'count'` setting the provision module's `envSpec` declares; no value is no limit, `0` and any value that is not a whole number admit nobody, and the dashboard refuses a malformed one when it is saved. The count lives in the identity object's memory, and a newcomer past it is answered as when sign-up is closed. An app that sets `rateSetting` needs this release of `@substrat-run/vertical-auth` too: an identity object from an older one cannot count, so on an install with a limit a newcomer's sign-in fails.
+
+### Patch Changes
+
+- Updated dependencies [840f478]
+- Updated dependencies [93ba9b1]
+- Updated dependencies [7499e3b]
+- Updated dependencies [b1c6735]
+- Updated dependencies [8346f3e]
+- Updated dependencies [76e9c05]
+- Updated dependencies [812b9cc]
+- Updated dependencies [d636999]
+- Updated dependencies [66a4ba3]
+- Updated dependencies [509b768]
+- Updated dependencies [ad31b8b]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [e8185ac]
+- Updated dependencies [753904b]
+- Updated dependencies [d636999]
+- Updated dependencies [6eb27f5]
+- Updated dependencies [f019d66]
+- Updated dependencies [d636999]
+- Updated dependencies [4061bd6]
+- Updated dependencies [96f0143]
+- Updated dependencies [330e1b2]
+- Updated dependencies [d636999]
+- Updated dependencies [f4dc41d]
+- Updated dependencies [8bd0a23]
+  - @substrat-run/contracts@0.297.0
+
 ## 0.41.7
 
 ### Patch Changes
