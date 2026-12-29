@@ -1303,8 +1303,9 @@ hold again), and staff see an issue that says since when. A `shut` taking the ho
 wait for each other (`brokerShutLockKey`). An object also opens shut, with no call made, on the mark of a move that stopped at its
 switch; `open` opens that one too. **Not shown on a deployed object**: what a recovery of the object does to
 the facet's own rows, so nothing should rely on `undo`. Messages the facet took since the switch are listed
-and not put back, and the daily counts are those of the switch: what the facet counted since and had not sent
-to the lake is not carried over. Held by `packages/adapter-cloudflare/broker-facets/door.test.ts` and
+and not put back. The daily counts go on from those of the switch: what the facet counted since and had not
+sent to the lake is lost, and on a day it had sent more, what the object counts is not seen there until it
+passes that number. Held by `packages/adapter-cloudflare/broker-facets/door.test.ts` and
 `packages/control-plane-api/test/broker-move-door.test.ts`.
 
 **A one-way step.** Once a version that serves its broker through the supervisor runs on a script, its

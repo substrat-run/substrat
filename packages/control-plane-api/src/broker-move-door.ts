@@ -334,7 +334,6 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     let lasting = await hold(lastingHolder, BROKER_SHUT_HOLD_MS, true);
     if (!state.shut && !state.moving && state.form === 'facet' && standing(calls).back) {
       // Asked to go to a recovery point, and answering as the facet: its rows may be from before an erasure.
-      await tell(Date.now(), lasting);
       await comparedAndCancelled(calls);
       state = await stateAfter();
       calls = await history();
@@ -461,7 +460,8 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     if (shut && !lasting && asked) notes.push('Another call has the script, so no upload to it is refused yet. Read this again.');
     if (shut && !lasting && !asked && form === 'object') notes.push("Nobody asked for this: probably a stop in the middle of a move. 'open' opens it.");
     if (shut && report) {
-      notes.push(`${report.taken} of the messages taken since the move are still kept, and are only listed in the admin log: nobody puts them back, nor the daily counts since. What was delivered since goes out again where it was waiting at the move.`);
+      notes.push(`${report.taken} of the messages taken since the move are still kept, and are only listed in the admin log: nobody puts them back. What was delivered since goes out again where it was waiting at the move.`);
+      notes.push('The daily counts go on from those of the move. What was counted since and not yet sent to the lake is lost, and on a day more was sent, new counts are not seen there until they pass that number.');
       notes.push("What a recovery of the object does to the facet's own rows is not shown on TEST, so do not rely on 'undo'.");
     }
     if (!shut && !moving && lasting) {

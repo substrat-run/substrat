@@ -454,6 +454,17 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
         expect(w.broker.done()).toEqual(['shut', 'put-back', 'shut', 'cancel']);
       });
 
+      it('is told of as what staff shut, also where the hold had run out', async () => {
+        const w = await world();
+        await putBack(w);
+        await host.admin.setIssueStatus(staff, (await issueOf(w))!.fingerprint, 'resolved');
+        w.broker.asFacet();
+        later(30 * DAY + 1);
+        w.broker.counters = [];
+        expect((await app.request(path(w), { headers: asStaff })).status).toBe(409);
+        expect(await issueOf(w)).toMatchObject({ status: 'regressed', lastMessage: expect.stringMatching(/Every upload to the script/) });
+      });
+
       it.each<[string, (b: FakeBroker) => void]>([
         ['a lower number', (b) => void (b.counters = [{ name: 'broker_deliveries', seq: 40 }])],
         ['fewer erased people', (b) => void (b.erased = b.erased.slice(1))],
