@@ -6437,6 +6437,24 @@ export function scopeHostContractSuite(
         expect(await times()).toEqual([at(50), at(40), at(20), at(9)]);
       });
 
+      it('holds a failure and its scope\'s pulse of one schedule each against its own kind, so neither breaks the other\'s hold, on both hosts', async () => {
+        const t0 = Date.now() - 3_600_000;
+        const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
+        const unit = `${s1}:${ulid()}/tick`;
+        const base = { kind: 'schedule', unit, tenantId: t1, scopeId: s1, operation: 'acme/tick' } as const;
+        const failed = (min: number) => host.admin.recordSweepRun({ ...base, outcome: 'failed', error: 'the provider is down', at: at(min) });
+        const pulse = (min: number) => host.admin.recordSweepRun({ ...base, outcome: 'skipped', at: at(min) });
+        const rows = async () => (await host.admin.listSweepRuns(staff, { unit })).map((r) => `${r.outcome} ${r.at}`);
+        await failed(0);
+        await pulse(0.5); // the first pulse: written
+        await failed(2); // the newest run is the same failure: held, whatever pulse came after it
+        await pulse(2.5); // the newest pulse is two minutes old: held, whatever failure came after it
+        expect(await rows()).toEqual([`skipped ${at(0.5)}`, `failed ${at(0)}`]);
+        await host.admin.recordSweepRun({ ...base, outcome: 'ok', at: at(4) }); // a run that went ok
+        await failed(6); // the newest run is the ok one: written at once
+        expect(await rows()).toEqual([`failed ${at(6)}`, `ok ${at(4)}`, `skipped ${at(0.5)}`, `failed ${at(0)}`]);
+      });
+
       it('bounds the recorded error — one runaway provider body never becomes a runaway row', async () => {
         const unit = ulid();
         await host.admin.recordSweepRun({
