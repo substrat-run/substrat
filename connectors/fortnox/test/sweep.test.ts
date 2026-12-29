@@ -358,7 +358,7 @@ describe('fortnox connector — inbound sync', () => {
       invoices: [],
       unchanged: 0,
       // One scope's landing refusing never stops another's.
-      failed: [{ scopeId: other, error: expect.stringMatching(/ledger closed for the period/), whole: true }],
+      failed: [{ scopeId: other, error: expect.stringMatching(/ledger closed for the period/) }],
       busy: [],
     });
     expect(landed).toHaveLength(1);
@@ -1163,7 +1163,7 @@ describe('fortnox connector — inbound sync', () => {
 
       const short = await sweepFortnoxLedger(host, connId, at(NOW));
 
-      expect(short.failed).toEqual([{ scopeId: s, error: expect.stringMatching(/^needs re-consent: .* the supplierinvoice scope a supplier-invoice binding needs/), whole: true }]);
+      expect(short.failed).toEqual([{ scopeId: s, error: expect.stringMatching(/^needs re-consent: .* the supplierinvoice scope a supplier-invoice binding needs/) }]);
       // Asked before reading, so no 403 wrote the connection's health as a refused credential.
       expect(fortnox.calls.filter((c) => c.includes('supplierinvoices'))).toEqual([]);
       const [row] = await host.admin.listConnections(staff, { tenantId: t });
@@ -1373,7 +1373,7 @@ describe('fortnox connector — inbound sync', () => {
 
       const result = await sweepFortnoxLedger(host, connId, at(NOW));
 
-      expect(result.failed).toEqual([{ scopeId: s, error: expect.stringMatching(/ledger closed for the period/), whole: true }]);
+      expect(result.failed).toEqual([{ scopeId: s, error: expect.stringMatching(/ledger closed for the period/) }]);
       expect((await binding()).invoiceSync).toBeUndefined();
     });
 
@@ -2133,7 +2133,7 @@ describe('fortnox connector — inbound sync', () => {
       permission: LEDGER_RECORD, kind: 'future-kind', boundAt: new Date().toISOString(),
     });
     const result = await sweepFortnoxLedger(host, connId, options());
-    expect(result.failed).toEqual([{ scopeId: s, error: expect.stringContaining("unknown Fortnox binding kind 'future-kind'"), whole: true }]);
+    expect(result.failed).toEqual([{ scopeId: s, error: expect.stringContaining("unknown Fortnox binding kind 'future-kind'") }]);
     expect(fortnox.calls).toEqual([]);
     expect(landed).toEqual([]);
   });
@@ -2355,7 +2355,7 @@ describe('fortnox connector — inbound sync', () => {
 
     const result = await sweepFortnoxLedger(host, connId, options());
 
-    expect(result.failed).toEqual([{ scopeId: s, error: expect.stringMatching(/^needs re-consent: .* the bookkeeping scope a ledger binding needs/), whole: true }]);
+    expect(result.failed).toEqual([{ scopeId: s, error: expect.stringMatching(/^needs re-consent: .* the bookkeeping scope a ledger binding needs/) }]);
     expect(fortnox.calls).toEqual([]);
   });
 
@@ -2467,7 +2467,7 @@ describe('fortnox connector — inbound sync', () => {
     const result = await sweepFortnoxLedger(host, own, options());
 
     expect(result.synced.map((r) => r.scopeId)).toEqual([s]);
-    expect(result.failed).toEqual([{ scopeId: sibling, error: expect.stringContaining('nothing was read'), whole: true }]);
+    expect(result.failed).toEqual([{ scopeId: sibling, error: expect.stringContaining('nothing was read') }]);
     expect(landed.length).toBeGreaterThan(0);
   });
 
@@ -2489,6 +2489,6 @@ describe('fortnox connector — inbound sync', () => {
     const result = await sweepFortnoxLedger(host, connId, options());
 
     expect(landed).toEqual([]);
-    expect(result.failed).toEqual([{ scopeId: s, error: expect.stringMatching(/multiple live 'fortnox' connections/), whole: true }]);
+    expect(result.failed).toEqual([{ scopeId: s, error: expect.stringMatching(/multiple live 'fortnox' connections/) }]);
   });
 });

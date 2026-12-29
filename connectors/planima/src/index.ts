@@ -894,8 +894,7 @@ export interface PlanimaConnectionSweep {
   scopes: { scopeId: string; land: PlanimaPlanPage[]; state: Record<string, unknown>; sync: PlanimaSyncResult }[];
   unchanged: PlanimaSyncResult[];
   unfinished: PlanimaUnfinishedRead[];
-  /** `whole` says nothing was read for the binding: the only failure the platform's sweep waits on. */
-  failed: { scopeId: string; error: string; whole?: true }[];
+  failed: { scopeId: string; error: string }[];
   more: boolean;
   /**
    * When several bindings share the token: the progress row of each one this sweep read, as it was
@@ -914,7 +913,7 @@ export interface PlanimaSweepResult {
   unchanged: number;
   /** Plans that did not fit the pass: read or landed in part, and gone on with by the next. */
   unfinished: PlanimaUnfinishedRead[];
-  failed: { scopeId: string; error: string; whole?: true }[];
+  failed: { scopeId: string; error: string }[];
 }
 
 /**
@@ -962,7 +961,7 @@ export async function sweepPlanimaConnection(
       } else if (!read.sync.changed) answer.unchanged.push(read.sync);
       if (read.error !== undefined) answer.failed.push({ scopeId: binding.scopeId, error: textOf(read.error) });
     } catch (err) {
-      answer.failed.push({ scopeId: binding.scopeId, error: textOf(err), whole: true });
+      answer.failed.push({ scopeId: binding.scopeId, error: textOf(err) });
     }
   }
   return answer;

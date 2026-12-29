@@ -1522,7 +1522,7 @@ it("sweeps Fortnox as one sweep call per bound scope: the deployment's hosts rea
       synced: [expect.objectContaining({ scopeId: landing, changed: true })],
       invoices: [],
       unchanged: 0,
-      failed: [{ scopeId: refusing, error: expect.stringMatching(/ledger closed for the period/), whole: true }],
+      failed: [{ scopeId: refusing, error: expect.stringMatching(/ledger closed for the period/) }],
       busy: [],
     });
     expect(invoked).toEqual([`${landing} ledger/record-period`, `${refusing} ledger/record-period`]);

@@ -589,6 +589,7 @@ import {
   connectFlowsFor,
   connectorSweepersFor,
   connectorSweepEveryMinutesFor,
+  connectorSweepNeverWaitedOutFor,
   connectionBindersFor,
   paymentCheckoutsFor,
   stripeBillingCardDoors,
@@ -8530,6 +8531,7 @@ function connectorSweepOptionsFor(
       return outside ? outsideConnectorSweeper(outside, c) : undefined;
     },
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
+    sweepNeverWaitedOut: connectorSweepNeverWaitedOutFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running
     // version declares, before it is swept — so a company approved through a connect link lands
     // without anyone running `substrat connection bind`.

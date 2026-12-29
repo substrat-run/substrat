@@ -97,7 +97,7 @@ export function planimaCallConfig(options: { apiBase?: string }): Record<string,
 export interface PlanimaConnectionSweepResult {
   scopes: { scopeId: string; land: PlanimaPlanPage[]; state: { key: string; value: unknown }[] }[];
   more: boolean;
-  report: { changed: PlanimaSyncResult[]; unchanged: PlanimaSyncResult[]; unfinished: PlanimaUnfinishedRead[]; failed: { scopeId: string; error: string; whole?: true }[] };
+  report: { changed: PlanimaSyncResult[]; unchanged: PlanimaSyncResult[]; unfinished: PlanimaUnfinishedRead[]; failed: { scopeId: string; error: string }[] };
 }
 
 export interface PlanimaCallDeps {
@@ -204,12 +204,12 @@ async function sweepConnectionCall(
 ): Promise<{ result: PlanimaConnectionSweepResult; attempted: Record<string, unknown> }> {
   const rows = new Map(req.state.map((e) => [e.key, e.value]));
   const bindings: PlanimaBinding[] = [];
-  const unread: { scopeId: string; error: string; whole: true }[] = [];
+  const unread: { scopeId: string; error: string }[] = [];
   for (const b of req.bindings) {
     const parsed = planimaBindingOptions.safeParse(b.options);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
-      unread.push({ scopeId: b.scopeId, error: `its binding's options do not read as Planima's: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim(), whole: true });
+      unread.push({ scopeId: b.scopeId, error: `its binding's options do not read as Planima's: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim() });
       continue;
     }
     bindings.push(planimaBindingFromCall(req.connection, b, parsed.data, rows.get(bindingKey(b.scopeId))));

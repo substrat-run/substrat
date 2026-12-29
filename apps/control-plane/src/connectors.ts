@@ -400,6 +400,12 @@ export interface ConnectorRegistration {
   /** Poll this provider's connections no more often than this many minutes; absent means every pass. */
   readonly sweepEveryMinutes?: number;
   /**
+   * This provider's failing scheduled sweeps are run again at their usual cadence however often
+   * they fail: no wait is recorded for them, and none is held. Absent, a sweep that provably
+   * achieved nothing is waited out in growing steps.
+   */
+  readonly sweepNeverWaitedOut?: true;
+  /**
    * #2316: this provider's bindings record the connection's `externalAccountRef`, because one
    * (tenant, vertical) holds a connection per external account and the sweep opens the credential
    * by it. A binding that does not carry the connection's account is re-written by the connector
@@ -813,6 +819,7 @@ const FORTNOX: ConnectorRegistration = {
   grants: FORTNOX_CONNECTION_GRANTS,
   credentialHosts: (env) => credentialBindingsOf(fortnoxCredentialHosts(fortnoxOptions(env))),
   accountOnBinding: true,
+  sweepNeverWaitedOut: true,
   // #3410: a scope may hold its own company's connection, started from the vertical by a consent
   // round asked for as the scope's own, so each of a tenant's stores lands only its own books.
   // Every open names the owner: the binding records it, the inspector reads it off the row.
@@ -908,7 +915,7 @@ async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<C
   });
   const landed = new Set(swept.landed);
   const synced: PlanimaSyncResult[] = [];
-  const failed: PlanimaSweepResult['failed'] = [];
+  const failed: { scopeId: string; error: string }[] = [];
   const unfinished: PlanimaSweepResult['unfinished'] = [];
   let unchanged = 0;
   for (const r of swept.results) {
@@ -937,6 +944,7 @@ const PLANIMA: ConnectorRegistration = {
   // some 5,800 of Planima's 10,000 daily calls, whatever the plan's size, which leaves room for the
   // token's other users and connect-time probes.
   sweepEveryMinutes: 120,
+  sweepNeverWaitedOut: true,
   inspector: (env) => ({
     ...placedProbes(env, planimaSpec(env)),
     bindScope: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id, ofRow(row)), target),
@@ -1749,6 +1757,11 @@ export function connectorSweepersFor(env: ConnectorEnv) {
 /** Provider poll intervals, from the same registrations as their sweepers. */
 export function connectorSweepEveryMinutesFor(): Record<string, number> {
   return Object.fromEntries(CONNECTORS.flatMap((c) => c.sweepEveryMinutes ? [[c.provider, c.sweepEveryMinutes]] : []));
+}
+
+/** The providers whose failing sweeps are never waited out, from the same registrations. */
+export function connectorSweepNeverWaitedOutFor(): ReadonlySet<string> {
+  return new Set(CONNECTORS.filter((c) => c.sweepNeverWaitedOut).map((c) => c.provider));
 }
 
 /**

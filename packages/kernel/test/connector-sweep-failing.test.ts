@@ -186,6 +186,20 @@ describe('a sweep that achieves nothing is waited out in growing steps', () => {
     expect(w.calls).toEqual([0, 15, 45]);
   });
 
+  it.each([
+    ['the sweep throws', (): unknown => { throw new Error('provider says no'); }],
+    ['the connection does not open', (): unknown => { throw new Error('the connection has no readable credential'); }],
+    ['a call fails for a whole binding', (): unknown => ({ found: 1, failed: [REFUSED] })],
+  ])('keeps the usual cadence for a provider declared never waited out, and writes no wait, where %s', async (_said, answer) => {
+    const w = world();
+    w.answers(answer);
+    await w.passes(75, { sweepNeverWaitedOut: new Set(['acme']) });
+    expect(w.calls).toEqual([0, 15, 30, 45, 60, 75]);
+    expect(w.marker()?.failing).toBeUndefined();
+    expect(w.filed).toHaveLength(w.calls.length);
+    expect(w.ledger.some((r) => /in a row/.test(r.error ?? ''))).toBe(false);
+  });
+
   // A connector that takes payments lands each install through one connection (`exclusive`).
   it('waits at most an hour for a provider that takes payments', async () => {
     const w = world();

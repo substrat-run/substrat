@@ -73,7 +73,7 @@ describe('planima over the call contract', () => {
           throw new Error('offline');
         },
       });
-      expect(resultOf(answer).report.failed).toEqual([{ scopeId: A, error: expect.stringMatching(/offline/), whole: true }]);
+      expect(resultOf(answer).report.failed).toEqual([{ scopeId: A, error: expect.stringMatching(/offline/) }]);
       expect(asked.length).toBeGreaterThan(0);
       expect(asked.every((url) => url.startsWith('https://api.planima.se/'))).toBe(true);
     });
@@ -85,7 +85,7 @@ describe('planima over the call contract', () => {
       const { scopes, report } = resultOf(answer);
       expect(scopes.map((s) => s.scopeId)).toEqual([A]);
       expect(scopes.flatMap((s) => s.state.map((w) => w.key))).toEqual([`planima:binding:${A}`]);
-      expect(report.failed).toEqual([{ scopeId: B, error: expect.stringMatching(/options do not read as Planima's/), whole: true }]);
+      expect(report.failed).toEqual([{ scopeId: B, error: expect.stringMatching(/options do not read as Planima's/) }]);
     });
 
     describe('over a hop (the connector\'s own script)', () => {

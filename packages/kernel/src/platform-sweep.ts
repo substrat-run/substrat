@@ -407,6 +407,13 @@ export interface PlatformSweepOptions {
   /** Provider poll interval in minutes. Absent providers poll on every pass. */
   sweepEveryMinutes?: Record<string, number>;
   /**
+   * Providers whose failing sweeps are run again at their usual cadence however often they fail: no
+   * wait is recorded for them, and none is held. Any other provider's sweep that provably achieved
+   * nothing is waited out in growing steps. A sweep that took its pass down is waited out for every
+   * provider, these included.
+   */
+  sweepNeverWaitedOut?: ReadonlySet<string>;
+  /**
    * The sweeper for a connection `sweepers` has no entry for (a vertical-defined provider, whose
    * sweeper is built per connection). Asked only when the record has none; absent, such a
    * connection is skipped, as before.
@@ -5042,6 +5049,7 @@ export type ConnectorSweepOptions = ConnectorSweepTarget & Pick<
   | 'fetch'
   | 'sweepers'
   | 'sweepEveryMinutes'
+  | 'sweepNeverWaitedOut'
   | 'sweeperFor'
   | 'connectionLandings'
   | 'recordSweepRun'
@@ -5292,7 +5300,8 @@ async function sweepConnections(
         return null;
       }
     };
-    let failing = marker.marker?.failing;
+    const waits = !options.sweepNeverWaitedOut?.has(c.provider);
+    let failing = waits ? marker.marker?.failing : undefined;
     // Read before the sweep, so what changes while it runs ends the wait at the next pass. Only for a
     // connection already failing: a first failure is not waited out, so it costs a healthy one nothing.
     const before = failing ? await stateNow() : undefined;
@@ -5308,7 +5317,8 @@ async function sweepConnections(
         return;
       }
     }
-    const nextFailing = async (): Promise<SweepFailing> => {
+    const nextFailing = async (): Promise<SweepFailing | undefined> => {
+      if (!waits) return undefined;
       const count = (failing?.count ?? 0) + 1;
       const at = clock();
       const interval = (options.sweepEveryMinutes?.[c.provider] ?? 0) * 60_000 || CONNECTOR_FAILURE_BASE_MS;
