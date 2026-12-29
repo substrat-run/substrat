@@ -4741,6 +4741,17 @@ const tornSentence = (state: TransferState, why: TornReason): string => {
     : `the version it runs was built before an app could be copied while it writes. ${REBUILD_FIRST}`;
 };
 
+/** A copy no attempt of which was true at one moment (#2450): 409. `why` says what to do about it. */
+export class CopyNeverStill extends ControlPlaneError {
+  constructor(from: ScopeId, attempts: number, readonly why: string) {
+    super(
+      409,
+      `scope ${from} took writes while each of ${attempts} attempts was copying it, so no copy was true at ` +
+        `one moment and nothing was moved (#2450): ${why}`,
+    );
+  }
+}
+
 /** A torn copy: discard its stage and begin again, or refuse once the attempts are spent. */
 async function restart(
   ends: TransferEnds,
@@ -4756,11 +4767,7 @@ async function restart(
   if (opts.stopped?.()) return { state };
   const attempts = opts.attempts ?? TRANSFER_ATTEMPTS;
   if (state.attempt >= attempts) {
-    throw new ControlPlaneError(
-      409,
-      `scope ${state.from} took writes while each of ${attempts} attempts was copying it, so no copy was true at ` +
-        `one moment and nothing was moved (#2450): ${tornSentence(state, why)}`,
-    );
+    throw new CopyNeverStill(state.from, attempts, tornSentence(state, why));
   }
   // A sampled copy starts again as one, planned afresh: the plan it had read a moment that is gone.
   const sample = state.sample?.rows ?? opts.sample;

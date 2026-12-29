@@ -1,0 +1,446 @@
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
+import { migrationDigestOf, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { heldManifest } from './held-manifest.js';
+import {
+  ControlPlaneError,
+  createWfpUploader,
+  DEV_ACTOR_HEADER,
+  majorServingRefFor,
+  MOVE_RETRY_WAITS_MS,
+  MOVE_WAITS_CAP_MS,
+  stableDeploymentRefFor,
+  UNSAFE_devPlatformActorAuth,
+  type VerticalClient,
+} from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+
+/**
+ * A move onto a serving script reads its source again right before the route flips: what reached the source
+ * after its copy was read is in the copy that is served, or the move is refused and the scope is served as it
+ * was. Held on every path that moves a scope so. The deployments are fakes that each hold a store per scope,
+ * with the load stamp and write revision a real one answers.
+ */
+describe('a move whose source changes after its copy was read', () => {
+  const staff = platformActorId.parse(ulid());
+  const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const t = tenantId.parse(ulid());
+  const publisher = tenantId.parse(ulid());
+  const TYPED = { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] };
+
+  interface Store { ids: string[]; loadStamp: string | null; revision: number }
+  const stores = new Map<string, Store>();
+  const storeOf = (ref: string, sid: string): Store => {
+    const key = `${ref} ${sid}`;
+    if (!stores.has(key)) stores.set(key, { ids: [], loadStamp: null, revision: 0 });
+    return stores.get(key)!;
+  };
+  const tables = (ids: string[]): ScopeDumpTable[] => [
+    { name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: ids.map((id) => [id]) },
+  ];
+  /** What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
+  const hooks: { scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void } = {};
+  /** The copies a reconcile reached, as `<script> <scope>`. */
+  const reconciled: string[] = [];
+  const deployment = (ref: string): VerticalClient =>
+    ({
+      ...NO_SERVICE_ACCOUNTS,
+      exportScope: async (sid: string) => tables(storeOf(ref, sid).ids),
+      exportScopeStamped: async (sid: string) => {
+        const { ids, loadStamp, revision } = storeOf(ref, sid);
+        return { tables: tables(ids), loadStamp, revision: String(revision) };
+      },
+      databaseSize: async () => 1024,
+      loadMarker: async (sid: string) => ({ loadStamp: storeOf(ref, sid).loadStamp, revision: String(storeOf(ref, sid).revision) }),
+      restoreScope: async (
+        _t: string, sid: string, dump: ScopeDumpTable[],
+        opts?: { loadStamp?: string; expect?: { loadStamp: string | null; revision: string | null } },
+      ) => {
+        if (sid === hooks.scope) hooks.beforeLoad?.();
+        const now = storeOf(ref, sid);
+        if (opts?.expect && (opts.expect.loadStamp !== now.loadStamp || opts.expect.revision !== String(now.revision))) {
+          throw new ControlPlaneError(412, 'scope store changed since it was read; nothing was loaded');
+        }
+        stores.set(`${ref} ${sid}`, { ids: dump[0]!.rows.map((r) => String(r[0])), loadStamp: opts?.loadStamp ?? null, revision: now.revision + 1 });
+        if (sid === hooks.scope) hooks.afterLoad?.();
+        hooks.each?.(sid);
+        return { tables: dump.length };
+      },
+      snapshotScope: async (input: { sourceScopeId: string; newScopeId: string }) => {
+        const from = storeOf(ref, input.sourceScopeId);
+        stores.set(`${ref} ${input.newScopeId}`, { ...from, ids: [...from.ids] });
+        if (input.sourceScopeId === hooks.scope) hooks.snapshotTaken?.();
+        return { tables: 1 };
+      },
+      configureInstance: async () => undefined,
+      reconcileInstance: async ({ scopeId: sid }: { scopeId: string }) => {
+        reconciled.push(`${ref} ${sid}`);
+        return { owner: null };
+      },
+      wipeCarriedCopy: async () => 'unfenced',
+      keptCopy: async () => null,
+      deleteScope: async ({ scopeId: sid }: { scopeId: string }) => void stores.delete(`${ref} ${sid}`),
+    }) as unknown as VerticalClient;
+
+  let dir: string;
+  let host: SqliteScopeHost;
+  let options: Parameters<typeof createControlPlaneApi>[0];
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const post = (path: string, body: unknown = {}) => app.request(path, { method: 'POST', headers, body: JSON.stringify(body) });
+  const record = async (sid: ScopeId) => {
+    const s = (await host.admin.getScopeRecord(staff, t, sid))!;
+    return { vertical: s.vertical, servingRef: s.servingRef ?? null, versionId: s.verticalVersionId ?? null };
+  };
+  const refOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
+  /** The script the scope's requests reach. */
+  const routed = async (sid: ScopeId) => {
+    const s = await record(sid);
+    return s.servingRef ?? refOf(s.vertical!, s.versionId!);
+  };
+
+  let n = 0;
+  /** An app of the tenant's own with two versions, pushed through the real uploader. */
+  const pushed = async (): Promise<{ slug: string; v1: string; v2: string }> => {
+    const name = `desk-${++n}`;
+    const one = async (version: string) => {
+      const fd = new FormData();
+      fd.set('manifest', JSON.stringify(await heldManifest({
+        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
+        bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+        digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
+        registry: { permissions: [], roles: [], entityGrants: [] },
+      })));
+      fd.set('tenant', 'acme');
+      fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+      const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
+      expect(res.status, await res.clone().text()).toBe(201);
+      return (await res.json()) as { id: string; verticalSlug: string };
+    };
+    const v1 = await one('1.0.0');
+    const v2 = await one('1.1.0');
+    return { slug: v1.verticalSlug, v1: v1.id, v2: v2.id };
+  };
+  const serve = (slug: string, ref: string, versionId: string) =>
+    host.admin.setVerticalServing(staff, slug, { ref, versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+  /** A scope on `versionId`'s own script, holding one row there. */
+  const scopeOn = async (slug: string, versionId: string, more: Record<string, unknown> = {}): Promise<ScopeId> => {
+    const sid = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug, ...more });
+    await host.admin.activateScope(staff, t, sid);
+    await host.admin.setScopeServingRef(staff, t, sid, null);
+    await host.admin.bindScopeVersion(staff, t, sid, versionId);
+    storeOf(await refOf(slug, versionId), sid).ids = ['first'];
+    return sid;
+  };
+
+  /** A scope about to be moved, and the act that moves it. */
+  interface Move { sid: ScopeId; go: () => Promise<Response> }
+  const legacy = async (): Promise<{ slug: string; sid: ScopeId; v2: string }> => {
+    const { slug, v1, v2 } = await pushed();
+    const sid = await scopeOn(slug, v1);
+    await serve(slug, stableDeploymentRefFor(slug), v2);
+    return { slug, sid, v2 };
+  };
+  const environment = async (moving: 'preview' | 'child'): Promise<Move> => {
+    const { slug, v1, v2 } = await pushed();
+    const stage = await scopeOn(slug, v1, { kind: 'preview', slug: previewScopeSlug(slug, 'staging') });
+    const child = moving === 'child' ? await scopeOn(slug, v1, { scopeType: 'record', parentScopeId: stage }) : null;
+    const base = `/verticals/${encodeURIComponent(slug)}/environments`;
+    expect((await post(base, { name: 'staging' })).status).toBe(201);
+    return { sid: child ?? stage, go: () => post(`${base}/staging/serve`, { versionId: v2 }) };
+  };
+  const major = async (moving: 'install' | 'child'): Promise<Move> => {
+    const slug = `clinic-${++n}`;
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: publisher, listed: true });
+    const publish = async (version: string) => {
+      const id = ulid();
+      const carried = await heldManifest({
+        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [], migrations: [],
+        digests: { manifest: `m-${version}`, permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
+      });
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: slug, version, manifestDigest: `m-${version}`, permissionDigest: 'p',
+        migrationDigest: await migrationDigestOf(carried),
+        deploymentRef: `${slug}-${id.toLowerCase()}`, manifestJson: JSON.stringify(carried),
+      });
+      await host.admin.admitVersion(staff, id).catch(() => undefined);
+      return id;
+    };
+    const [one, two] = [await publish('1.0.0'), await publish('2.0.0')];
+    const stem = stableDeploymentRefFor(slug);
+    await serve(slug, stem, one);
+    const install = async (more: Record<string, unknown> = {}) => {
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug, ...more });
+      await host.admin.activateScope(staff, t, sid);
+      await host.admin.bindScopeVersion(staff, t, sid, one);
+      storeOf(stem, sid).ids = ['first'];
+      return sid;
+    };
+    const parent = await install();
+    const child = moving === 'child' ? await install({ scopeType: 'record', parentScopeId: parent }) : null;
+    const before = (await host.admin.verticalServing(staff, slug))!;
+    await host.admin.setVerticalServing(
+      staff, slug, { ref: majorServingRefFor(slug, 2), versionId: two, doClasses: ['ScopeDO'], migrationTag: 'v1' },
+      { ref: before.ref, versionId: before.versionId, doClasses: before.doClasses, migrationTag: before.migrationTag },
+      { supersede: supersedeMajor(1, new Date().toISOString(), '2099-01-01T00:00:00.000Z') },
+    );
+    return { sid: child ?? parent, go: () => post(`/tenants/${t}/scopes/${parent}/adopt-major`, { major: 2 }) };
+  };
+  const PATHS: [name: string, make: () => Promise<Move>][] = [
+    ['adopt-serving of one install', async () => {
+      const { sid } = await legacy();
+      return { sid, go: () => post(`/tenants/${t}/scopes/${sid}/adopt-serving`) };
+    }],
+    ['adopt-serving of every install', async () => {
+      const { sid, slug } = await legacy();
+      return { sid, go: () => post(`/verticals/${encodeURIComponent(slug)}/adopt-serving`) };
+    }],
+    ["a promote's own adoption", async () => {
+      const { slug, v1, v2 } = await pushed();
+      const sid = await scopeOn(slug, v1);
+      return { sid, go: () => post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: v2 }) };
+    }],
+    ['a rebind onto another app', async () => {
+      const { sid } = await legacy();
+      const target = await legacy();
+      return { sid, go: () => post(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { vertical: target.slug }) };
+    }],
+    ['a move between majors', () => major('install')],
+    ["a move between majors, its child", () => major('child')],
+    ["an environment's first serve", () => environment('preview')],
+    ["an environment's first serve, its child", () => environment('child')],
+  ];
+
+  beforeAll(async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    dir = mkdtempSync(join(tmpdir(), 'cp-move-source-'));
+    host = new SqliteScopeHost({ dir, permissions: TYPED });
+    options = {
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      provisionRetryDelaysMs: [1],
+      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      fetchVerticalModules: async () => [
+        { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
+      ],
+      resolveVerticalRef: async (ref: string) => deployment(ref),
+      resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await refOf(slug, versionId)),
+      platformBaseDomains: ['global.substrat.run'],
+      moveRetryWaitsMs: [1, 1],
+    };
+    app = createControlPlaneApi(options);
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
+    await host.admin.createTenant(staff, { id: publisher, slug: 'publisher', name: 'publisher' });
+  });
+  afterEach(() => {
+    delete hooks.scope;
+    delete hooks.beforeLoad;
+    delete hooks.afterLoad;
+    delete hooks.snapshotTaken;
+  });
+  afterAll(async () => {
+    vi.unstubAllGlobals();
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const write = (ref: string, sid: ScopeId, id: string) => {
+    const s = storeOf(ref, sid);
+    s.ids.push(id);
+    s.revision++;
+  };
+  const once = (act: () => void) => {
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      act();
+    };
+  };
+
+  it.each([['install'], ['child']] as const)('a write while the rollback point of an %s is taken is in both copies, and one rollback point is kept', async (moving) => {
+    const { sid, go } = await major(moving);
+    const from = await routed(sid);
+    hooks.scope = sid;
+    hooks.snapshotTaken = once(() => write(from, sid, 'late'));
+    const res = await go();
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(storeOf(await routed(sid), sid).ids).toEqual(['first', 'late']);
+    const forks = (await host.admin.listScopes(staff, { tenantId: t })).filter((s) => s.forkedFrom === sid);
+    expect(forks.map((f) => storeOf(from, f.id).ids)).toEqual([['first', 'late']]);
+  });
+
+  // The directory made the change and its answer never came: the move is what it is, and its way back is kept.
+  it.each([['install'], ['child']] as const)('a bind of an %s that landed and lost its answer is a move that was made', async (moving) => {
+    const { sid, go } = await major(moving);
+    const from = await routed(sid);
+    storeOf(from, sid).loadStamp = ulid(); // a source that predates the stamp is kept, whatever is answered
+    const real = host.admin.bindScopeVersion.bind(host.admin);
+    const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (...args) => {
+      await real(...args);
+      if (args[2] === sid) throw new Error('the answer was lost');
+    });
+    const reassert = vi.spyOn(host.admin, 'reassertSystemSwitches');
+    const res = await go().finally(() => bind.mockRestore());
+    expect(res.status, await res.clone().text()).toBe(200);
+    // What follows a move ran for it as well, in the copy it is served from.
+    expect(reassert).toHaveBeenCalledWith(expect.anything(), { tenantId: t, scopeId: sid }, expect.anything());
+    reassert.mockRestore();
+    expect(reconciled).toContain(`${await routed(sid)} ${sid}`);
+    expect(storeOf(await routed(sid), sid).ids).toEqual(['first']);
+    const ledger = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
+    expect(ledger.map((c) => [c.role, c.state]).sort()).toEqual([['destination', 'done'], ['source', 'eligible']]);
+    const forks = (await host.admin.listScopes(staff, { tenantId: t })).filter((s) => s.forkedFrom === sid);
+    expect(forks.map((f) => storeOf(from, f.id).ids)).toEqual([['first']]);
+  });
+
+  it('a copy that was replaced and could not be settled then is settled once the move has landed', async () => {
+    const { sid, go } = await major('install');
+    const from = await routed(sid);
+    hooks.scope = sid;
+    hooks.afterLoad = once(() => write(from, sid, 'late'));
+    const settle = vi.spyOn(host.admin, 'settleScopeScriptCopy').mockRejectedValueOnce(new Error('the directory did not answer'));
+    const res = await go().finally(() => settle.mockRestore());
+    expect(res.status, await res.clone().text()).toBe(200);
+    const states = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).map((c) => c.state);
+    expect(states).toHaveLength(4);
+    expect(states).not.toContain('pending');
+  });
+
+  it('a move that landed keeps its rollback point when the scope is routed back before its lost answer is looked up', async () => {
+    const { sid, go } = await major('install');
+    const from = await routed(sid);
+    const real = host.admin.bindScopeVersion.bind(host.admin);
+    const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (...args) => {
+      await real(...args);
+      if (args[2] !== sid) return;
+      await host.admin.setScopeServingRef(staff, t, sid, from);
+      throw new Error('the answer was lost');
+    });
+    const res = await go().finally(() => bind.mockRestore());
+    expect(res.status).toBe(500);
+    expect(await routed(sid)).toBe(from);
+    const forks = (await host.admin.listScopes(staff, { tenantId: t })).filter((s) => s.forkedFrom === sid);
+    expect(forks.map((f) => storeOf(from, f.id).ids)).toEqual([['first']]);
+  });
+
+  // "Promote this version again" would take the app back to it.
+  it('a promote whose install stayed busy while a later version came to be served does not ask to be run again', async () => {
+    const { slug, v1, v2 } = await pushed();
+    const sid = await scopeOn(slug, v1);
+    const from = await refOf(slug, v1);
+    hooks.scope = sid;
+    hooks.afterLoad = () => write(from, sid, ulid());
+    const served = host.admin.verticalServing.bind(host.admin);
+    let loads = 0;
+    hooks.each = () => void loads++;
+    // The later promote is served by the time the third copy is refused, and has not reached this install.
+    const later = vi.spyOn(host.admin, 'verticalServing').mockImplementation(async (...args) => {
+      const now = await served(...args);
+      return now && loads === 3 ? { ...now, versionId: v1 } : now;
+    });
+    const res = await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: v2 }).finally(() => later.mockRestore());
+    delete hooks.each;
+    const text = await res.text();
+    expect(res.status, text).toBe(200);
+    expect((JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved).toEqual([
+      { scopeId: sid, reason: expect.stringContaining('do not promote this version to retry'), overtaken: true },
+    ]);
+  });
+
+  describe('how long a move waits before it copies again', () => {
+    /** An app with `n` installs written to after every copy, promoted; answers the waits, in order. */
+    const waitsOf = async (n: number, more: Partial<typeof options>): Promise<number[]> => {
+      const { slug, v1, v2 } = await pushed();
+      const busy = new Set<ScopeId>();
+      for (let i = 0; i < n; i++) busy.add(await scopeOn(slug, v1));
+      const from = await refOf(slug, v1);
+      const mine = [4_001, 4_002]; // no other timer of the platform asks for these
+      const asked: number[] = [];
+      const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+        asked.push(ms ?? 0);
+        queueMicrotask(fn);
+        return 0;
+      }) as unknown as typeof setTimeout);
+      hooks.each = (sid) => { if (busy.has(sid as ScopeId)) write(from, sid as ScopeId, ulid()); };
+      const promoting = createControlPlaneApi({ ...options, moveRetryWaitsMs: mine, ...more });
+      const res = await promoting.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`,
+        { method: 'POST', headers, body: JSON.stringify({ versionId: v2 }) }).finally(() => timer.mockRestore());
+      delete hooks.each;
+      const left = ((await res.json()) as { installsNotMoved?: unknown[] }).installsNotMoved;
+      expect([res.status, left?.length]).toEqual([200, n]);
+      return asked;
+    };
+
+    it('1 s and then 3 s, and at most 30 s in one request', () => {
+      expect([MOVE_RETRY_WAITS_MS, MOVE_WAITS_CAP_MS]).toEqual([[1_000, 3_000], 30_000]);
+    });
+    it('each install waits before its second and its third copy', async () => {
+      expect(await waitsOf(2, {})).toEqual([4_001, 4_002, 4_001, 4_002]);
+    });
+    it('past the cap the copies follow at once', async () => {
+      expect(await waitsOf(3, { moveWaitsCapMs: 10_000 })).toEqual([4_001, 4_002, 1_997]);
+    });
+  });
+
+  describe.each(PATHS)('%s', (_name, make) => {
+    it.each([
+      ['a write before the load', 'beforeLoad', (from: string, sid: ScopeId) => write(from, sid, 'late'), ['first', 'late']],
+      ['a write after the load', 'afterLoad', (from: string, sid: ScopeId) => write(from, sid, 'late'), ['first', 'late']],
+      ["an operator's restore", 'beforeLoad', (from: string, sid: ScopeId) => {
+        stores.set(`${from} ${sid}`, { ids: ['restored'], loadStamp: ulid(), revision: storeOf(from, sid).revision });
+      }, ['restored']],
+    ] as const)('%s is in the copy that is served', async (_what, when, act, served) => {
+      const { sid, go } = await make();
+      const from = await routed(sid);
+      hooks.scope = sid;
+      hooks[when] = once(() => act(from, sid));
+      const res = await go();
+      expect(res.status, await res.clone().text()).toBe(200);
+      const to = await routed(sid);
+      expect(to).not.toBe(from);
+      expect(storeOf(to, sid).ids).toEqual(served);
+    });
+
+    it('a source written to after every copy is refused, serves as it was, and moves once it is quiet', async () => {
+      const { sid, go } = await make();
+      const from = await routed(sid);
+      const before = await record(sid);
+      let writes = 0;
+      hooks.scope = sid;
+      hooks.afterLoad = () => write(from, sid, `w${++writes}`);
+      const res = await go();
+      const text = await res.text();
+      const left = (JSON.parse(text) as { installsNotMoved?: { scopeId: string; reason: string }[] }).installsNotMoved;
+      // A promote is served, and names the install it left; every other path is this move alone.
+      if (left) expect([res.status, left]).toEqual([200, [{ scopeId: sid, reason: expect.stringMatching(/written to while it was being moved.*fewer people work in it/), intact: true }]]);
+      else {
+        expect(res.status, text).toBe(409);
+        expect(text).toMatch(/nothing was moved or bound.*fewer people work in it/);
+      }
+      expect(writes).toBe(3);
+      expect(await record(sid)).toEqual(before);
+      expect(storeOf(from, sid).ids).toEqual(['first', 'w1', 'w2', 'w3']);
+      // Nothing new is left behind: no rollback point, and both ends named in the ledger as after any move that failed.
+      expect((await host.admin.listScopes(staff, { tenantId: t })).filter((s) => s.forkedFrom === sid)).toEqual([]);
+      const ledger = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
+      expect(ledger.filter((c) => c.state !== 'done').map((c) => [c.role, c.state]).sort()).toEqual([['destination', 'retained'], ['source', 'retained']]);
+      // Every copy was a move of its own, and one that was replaced is an entry no sweep acts on.
+      expect(new Set(ledger.map((c) => c.moveId)).size).toBe(3);
+      expect(ledger.filter((c) => c.state === 'done')).toHaveLength(4);
+
+      delete hooks.afterLoad;
+      const again = await go();
+      expect(again.status, await again.clone().text()).toBe(200);
+      const to = await routed(sid);
+      expect(to).not.toBe(from);
+      expect(storeOf(to, sid).ids).toEqual(['first', 'w1', 'w2', 'w3']);
+    });
+  });
+});
