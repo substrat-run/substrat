@@ -25,7 +25,7 @@ import {
 } from '@substrat-run/contracts';
 import { createHash } from 'node:crypto';
 import { scopeWorkBindings } from '../src/deploy.js';
-import { CONTENT_READ_WAIT_MS, createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
+import { CONTENT_READ_WAIT_MS, ScriptMissingError, createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
 import { SUPERVISOR_SIGNED_PEER_HELD, type SupervisorSignedApps, type SupervisorSignedEnvironment } from '../src/supervisor-signed-setting.js';
 import type { VerticalBundle } from '../src/deploy.js';
@@ -775,8 +775,9 @@ describe('createWfpModulesFetcher', () => {
     // Missing for good: read again until the default window is waited, then the failure it always was.
     const gone = recorded();
     vi.stubGlobal('fetch', vi.fn(async () => missing()));
-    await expect(createWfpModulesFetcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', sleep: gone.sleep })('callout-01k'))
-      .rejects.toThrow(/WfP content read failed \(404\) for 'callout-01k'/);
+    const failed: unknown = await createWfpModulesFetcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', sleep: gone.sleep })('callout-01k').catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(ScriptMissingError);
+    expect((failed as Error).message).toMatch(/WfP content read failed \(404\) for 'callout-01k'/);
     expect(gone.waits).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000, 15_000]);
     expect(gone.waits.reduce((a, b) => a + b, 0)).toBe(CONTENT_READ_WAIT_MS);
   });
