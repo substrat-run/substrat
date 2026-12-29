@@ -43,7 +43,7 @@ refuses that.
 **Step 3 takes away again what was gone just before the rewind.** It is one transaction.
 
 - Every session, token, code and link ends, and every waiting message is cancelled. Everyone signs in again.
-- Whoever was shut out is shut out, with the same end. Whoever was no administrator is none. A client that was off,
+- Whoever was shut out is shut out, with the same end, also under an older account with the same address. Whoever was no administrator is none. A client that was off,
   paused or removed is off.
 - A password that was changed or removed since is cleared. That person sets a new one by mail, and everybody else
   keeps theirs. A linked sign-in account that was removed is removed.
@@ -65,7 +65,8 @@ that undo it, and lists of how things were just before. The lists name people, s
 proofs by id, with states and times. They hold no name, password or secret. They hold a digest of each address, under a
 random key that is kept with the lists. Lists and key go when step 3 is done. The keeper is deleted with the auth server.
 
-**It is undone in the same way**, to the point step 2 recorded, under the same rules.
+**It is undone in the same way**, to the point step 2 recorded, under the same rules. After step 3 an undo is a rewind
+like any other: whoever set a password or an address in between has it cleared, or is shut out, once more.
 
 ## Why
 

@@ -387,7 +387,7 @@ import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
-import { endIssuerRewind, issuerRewindOverview, openIssuerRewind, openIssuerRewinds, rewindIssuer, settleIssuerRewind, type IssuerRewindDeps } from './issuer-rewind.js';
+import { IssuerRewindOpened, endIssuerRewind, issuerRewindOverview, openIssuerRewind, openIssuerRewinds, rewindIssuer, settleIssuerRewind, type IssuerRewindDeps } from './issuer-rewind.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
@@ -19336,9 +19336,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       repairing?: true;
       /**
        * A promote to prod: its upload is tried again when the script took too long to start
-       * (`retryingSlowStartup`). Not for the other callers, which re-serve what already runs.
+       * (`retryingSlowStartup`). Not for the other callers, which re-serve what already runs. The call is
+       * made right before each try, and throws where the upload may not go on (K-87).
        */
-      promoting?: true;
+      promoting?: () => Promise<void>;
     } = {},
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) return; // not configured: pre-#286 behavior
@@ -19538,6 +19539,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #5254: a script the directory has no serving record of, which the runtime holds already at another tag.
     // Refused in words, never uploaded over: it can hold data the platform no longer knows of.
     const uploadOnce = async (): Promise<WireUpload> => {
+      await opts.promoting?.();
       try {
         return await upload();
       } catch (e) {
@@ -20590,14 +20592,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (acknowledge?.openRewinds && confinedTenant(p) !== null) {
       return refuse(c, 'forbidden', 'acknowledge.openRewinds is for staff: it moves an auth server that staff are taking back');
     }
-    const unnamed = (await openRewindsOf(c, slug)).filter((id) => !acknowledge?.openRewinds?.includes(id));
-    if (unnamed.length > 0) {
-      return refuse(c, 'conflict', confinedTenant(p) !== null
-        ? 'nothing was promoted: the platform’s staff are working on an auth server that runs this app. Try again when they are done'
-        : `nothing was promoted: an auth server of this app was taken back to an earlier point, and what came back has not ended (rewind ${unnamed.join(', ')}). ` +
+    const unnamedRewinds = async () => (await openRewindsOf(c, slug)).filter((id) => !acknowledge?.openRewinds?.includes(id));
+    const rewindOpenAnswer = (ids: string[], nothing: string) => confinedTenant(p) !== null
+      ? refuse(c, 'conflict', `${nothing}: the platform’s staff are working on an auth server that runs this app. Try again when they are done`)
+      : refuse(c, 'conflict',
+        `${nothing}: an auth server of this app was taken back to an earlier point, and what came back has not ended (rewind ${ids.join(', ')}). ` +
           'End it first, or name each rewind in acknowledge.openRewinds if this version knows that such an auth server is closed',
         { reason: 'issuer_rewind_open' });
-    }
+    const unnamed = await unnamedRewinds();
+    if (unnamed.length > 0) return rewindOpenAnswer(unnamed, 'nothing was promoted');
+    // Again right before the upload: the safety copies in between may take minutes.
+    const promoting = async (): Promise<void> => {
+      const ids = await unnamedRewinds();
+      if (ids.length > 0) throw new IssuerRewindOpened(ids);
+    };
     const roles = acknowledge?.roleStateUnjudged
       ? { refused: [], failed: [], unread: 0 }
       : await releaseRoleRefusalsOf(c, slug, versionId);
@@ -20986,7 +20994,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // reads that major's declaration, after the serve moved its entry, and mints for the
         // installs on its script alone.
         if (earlierMajor !== undefined) {
-          await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor, promoting: true });
+          await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor, promoting });
           served = true;
           const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
           const majorPeople = await peopleBindingsAfterPromote(c, slug, versionId);
@@ -21003,7 +21011,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             ...machineClientsAnswer(majorMachineClients, confinedTenant(c.get('principal'))),
           });
         }
-        await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { promoting: true, ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}) });
+        await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { promoting, ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}) });
         served = true;
         // Adopt any still-legacy owned scope onto the serving script and advance every
         // owned scope's version — the rebind the host cascade delegated to us for a
@@ -21028,6 +21036,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // A script refused for its slow start is the owner's to fix, so its cause is said, in our words.
         // Track B: refused right before the upload (a move registered after the promote's own check):
         // nothing was uploaded, and the old code still serves, so it is the same 409 as the early refusal.
+        if (!served && e instanceof IssuerRewindOpened) {
+          return rewindOpenAnswer(e.rewindIds, 'nothing was uploaded, and the version that ran before still serves. Promote again afterwards');
+        }
         if (!served && isFacetClassRefusal(e)) {
           const said = e.message.replace(
             'Nothing was moved or changed.',

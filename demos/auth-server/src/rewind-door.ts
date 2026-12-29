@@ -156,7 +156,9 @@ export class RewindDoor {
     return {
       state,
       endFrom: state === 'rewound' && closedAt !== undefined ? new Date(closedAt + CLOSED_AT_LEAST_MS).toISOString() : null,
-      returned: back && { ...back, accounts: back.accounts.length },
+      returned: back && {
+        administrators: back.administrators, clients: back.clients, passwords: back.passwords, addresses: back.addresses, accounts: back.accounts.length,
+      },
       points: (await this.#points()).map((p) => publicPoint(sql, p, now())),
     };
   }
@@ -274,7 +276,11 @@ export class RewindDoor {
     const from = storage.kv.get<number>(CLOSED_AT)! + CLOSED_AT_LEAST_MS;
     if (now() < from) throw new RewindRefused(409, `not before ${new Date(from).toISOString()}: signed calls from before the rewind could still be sent again`);
     const { lists, rewindIds } = await this.#ask('forEnd');
-    if (!lists) throw new RewindRefused(503, 'who was shut out could not be read, so this issuer stays closed');
+    if (!lists) {
+      // Ended by another call meanwhile, which dropped them.
+      if (!this.#note) return this.end();
+      throw new RewindRefused(503, 'who was shut out could not be read, so this issuer stays closed');
+    }
     const report = endEverything(storage, lists, rewindIds, keep, await returned(storage.sql, lists), now());
     this.#note = undefined;
     this.#confirmed = false;

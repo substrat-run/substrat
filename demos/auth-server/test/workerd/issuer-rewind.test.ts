@@ -10,7 +10,8 @@ import { ulid } from '@substrat-run/kernel';
 import type { AuthServerDO } from '../../src/auth-do.js';
 import { LAST_ERASED_AT, RECORDED_SINCE } from '../../src/erasure-mark.js';
 import { ISSUER_CLOSED, type IssuerRewindOutcome } from '../../src/do-contract.js';
-import { keeperName } from '../../src/rewind-keeper.js';
+import type { KeeperRpc } from '../../src/rewind-door.js';
+import { type KeeperOp, keeperName } from '../../src/rewind-keeper.js';
 import { CLOSED_AT, CLOSED_AT_LEAST_MS, NOTE } from '../../src/rewind.js';
 import { ANN, BO, ORIGIN, issuer, provisionBo, type World } from './issuer-world.js';
 
@@ -82,6 +83,16 @@ async function provider(i: World) {
   };
   return { calls, restart, asked: () => asked };
 }
+
+/** The keeper's calls, each made by `when`, which says what waits for what. */
+const keeperOf = (object: AuthServerDO, when: (op: KeeperOp, call: () => Promise<unknown>) => Promise<unknown>) => {
+  const inside = object as unknown as { keeper(): KeeperRpc };
+  const real = inside.keeper();
+  return vi.spyOn(inside, 'keeper').mockReturnValue({
+    destroyStorage: () => real.destroyStorage(),
+    keeperCall: (op, args) => when(op, () => real.keeperCall(op, args)),
+  });
+};
 
 const at = (i: World) => issuerRewindAddress.parse({ tenantId: i.tenantId, scopeId: i.scope });
 const ok = async <T>(answer: Promise<IssuerRewindOutcome<T>>): Promise<T> => {
@@ -214,7 +225,28 @@ it('takes away again the administrators and clients that were gone, but for thos
   expect(back.clients.map((c) => c.clientId).sort()).toEqual([paused, off, removed, both].sort());
   await waited(i);
   expect(await objectOf(i).rewindEnd({ ...at(i), keep: { administrators: ['nobody'], clients: [] } })).toMatchObject({ ok: false, status: 409 });
-  const report = await ok(objectOf(i).rewindEnd({ ...at(i), keep: { administrators: [], clients: [off!] } }));
+  // Two at once are one end, and the second is told of it.
+  let lists = 0;
+  let release = () => {};
+  const bothHaveLists = new Promise<void>((resolve) => { release = resolve; });
+  const [second, report] = await runInDurableObject(objectOf(i), async (object) => {
+    const keeper = keeperOf(object, async (op, call) => {
+      const out = await call();
+      if (op === 'forEnd') {
+        if (++lists === 2) release();
+        await bothHaveLists;
+      }
+      return out;
+    });
+    const ends = await Promise.all([
+      ok(object.rewindEnd(at(i))),
+      // Goes on first, since it is the one the other waited for.
+      ok(object.rewindEnd({ ...at(i), keep: { administrators: [], clients: [off!] } })),
+    ]);
+    keeper.mockRestore();
+    return ends;
+  });
+  expect(second).toEqual(report);
   expect(report).toMatchObject({ administratorsRemoved: [bo], administratorsLost: [], clientsLost: [resumed], kept: { administrators: [], clients: [off] } });
   expect([...report.clientsStopped].sort()).toEqual([paused, removed, both].sort());
   expect([await role(bo), await disabled(paused!), await disabled(off!), await disabled(removed!)]).toEqual(['user', 1, 0, 1]);
@@ -272,16 +304,19 @@ it('clears a password that was changed, removes an account that was unlinked, an
   expect(await status(i.post('/reset-password', { token: token!.value, newPassword: 'leaked-third-password' }))).toBe(200);
   expect(await signInStatus(i, { ...leaked, password: 'leaked-third-password' })).toBe(200);
 
-  // Somebody who signed up on the other side of the undo keeps what is theirs.
-  const late = await join('late');
+  // Somebody who signed up on the other side of the undo keeps what is theirs, unless they were shut out on this one.
+  const [late, again] = [await join('late'), await join('again')];
   const { undoId: withLate } = await goBack(i, undoId);
   await restart();
   await end(i);
+  await run('UPDATE user SET banned = 1 WHERE id = ?', (await join('again')).id);
   await goBack(i, withLate);
   await restart();
   expect((await ok(objectOf(i).rewindState(at(i)))).returned).toMatchObject({ passwords: expect.not.arrayContaining([late.id]) });
-  await end(i);
+  // Two: `moved` still is, for the address.
+  expect(await end(i)).toMatchObject({ shutOutAgain: 2, shutOutByRewind: [] });
   expect(await signInStatus(i, late)).toBe(200);
+  expect(await signInStatus(i, again)).not.toBe(200);
 });
 
 it('does not end where nobody could sign in to administer it, and can be undone from there', async () => {
@@ -384,6 +419,28 @@ it('says that it did not go back only where its storage shows it, and closes whe
   await evictDurableObject(objectOf(i));
   expect(await state(i)).toBe('rewound');
   expect(await end(i)).toMatchObject({ rewindIds: [rewindId] });
+});
+
+it('does not call a rewind off that the keeper heard of while it was asked what became of it', async () => {
+  const i = await issuer(false);
+  const { restart } = await provider(i);
+  const input = { ...at(i), rewindId: ulid(), pointId: await point(i, 'staff'), undoId: await point(i, 'undo') };
+  await runInDurableObject(objectOf(i), async (object) => {
+    let heard = () => {};
+    const armed = new Promise<void>((resolve) => { heard = resolve; });
+    const keeper = keeperOf(object, async (op, call) => {
+      if (op === 'answer') await armed;
+      const out = await call();
+      if (op === 'arm') heard();
+      return out;
+    });
+    const [said, start] = await Promise.all([object.rewindSettle(input), object.rewindStart(input)]);
+    expect([said, start]).toMatchObject([{ ok: false, status: 503 }, { ok: true }]);
+    keeper.mockRestore();
+  });
+  await restart();
+  expect(await settled(i, input.rewindId)).toBe('rewound');
+  expect(await end(i)).toMatchObject({ rewindIds: [input.rewindId] });
 });
 
 it('opens by itself where a point was cut off, and stays closed while its keeper does not answer', async () => {

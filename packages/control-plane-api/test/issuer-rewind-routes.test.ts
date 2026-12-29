@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +11,8 @@ import {
 import {
   ControlPlaneError, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, UNSAFE_devPlatformActorAuth, createControlPlaneApi, tenantTokenAuth, type VerticalClient,
 } from '../src/index.js';
-import { heldVersion } from './held-manifest.js';
+import { heldManifest, heldVersion } from './held-manifest.js';
+import { createControlPlaneApi as servingApi } from './setup/build-fixtures.js';
 
 /**
  * Staff take an auth-server back (`src/issuer-rewind.ts`): the order it is asked in, the rows it leaves
@@ -184,7 +185,7 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     // Its team is told that staff are at work, and not on whose; and cannot pass it.
     const theirs = await promote('acme/auth', next, undefined, asTeam);
     expect(theirs).toMatchObject({ status: 409, text: expect.stringContaining('staff are working on') });
-    expect(theirs.text).not.toContain(rewindId);
+    expect(theirs.text).not.toMatch(new RegExp(`${rewindId}|issuer_rewind_open`));
     expect((await promote('acme/auth', next, [rewindId!], asTeam)).status).toBe(403);
     // Another auth server's app is not held by it.
     expect((await promote('team-auth', await version('team-auth'))).status).toBe(200);
@@ -194,6 +195,48 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     expect(JSON.stringify(row!.after)).toContain(rewindId);
     expect((await call('issuer-rewind/end-everything', {}, staffHeaders, own)).status).toBe(200);
     expect((await promote('acme/auth', await version('acme/auth'))).status).toBe(200);
+  });
+
+  it('is seen by a promote that began before it, right before the upload', async () => {
+    const uploads: string[] = [];
+    const serving = servingApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), resolveVerticalRef: async () => fakeIssuer,
+      deployVertical: async (ref: string) => { uploads.push(ref); },
+      fetchVerticalModules: async () => [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }],
+    });
+    const push = async (version: string) => {
+      const form = new FormData();
+      form.set('manifest', JSON.stringify(await heldManifest({
+        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], provides: ['oidc-issuer'],
+        bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+        digests: { manifest: `m-${version}`, permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
+      })));
+      form.set('tenant', 'acme');
+      form.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+      const res = await serving.request('/verticals/issuer/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: form });
+      expect(res.status, await res.clone().text()).toBe(201);
+      return (await res.json()) as { id: string; verticalSlug: string };
+    };
+    const promote = ({ id, verticalSlug }: { id: string; verticalSlug: string }) => serving.request(`/verticals/${encodeURIComponent(verticalSlug)}/channels/prod/promote`, {
+      method: 'POST', headers: staffHeaders, body: JSON.stringify({ versionId: id }),
+    });
+    const [first, next] = [await push('1.0.0'), await push('1.1.0')];
+    expect((await promote(first)).status).toBe(200);
+    const s = await scope(team, first.verticalSlug);
+    const real = host.admin.promoteVersion.bind(host.admin);
+    const spy = vi.spyOn(host.admin, 'promoteVersion').mockImplementation(async (...args) => {
+      const moved = await real(...args);
+      const at = { id: 'p1', takenAt };
+      if (!args[5]?.judgeOnly) await host.admin.recordIssuerRewind(staff, { change: 'rewind', phase: 'intent', tenantId: team, scopeId: s, operationId: ulid(), point: at, undo: at, note: '' });
+      return moved;
+    });
+    const before = uploads.length;
+    const res = await promote(next);
+    spy.mockRestore();
+    expect(res.status).toBe(409);
+    expect(await res.text()).toContain('nothing was uploaded');
+    expect(uploads).toHaveLength(before);
+    expect((await host.admin.verticalServing(staff, next.verticalSlug))?.versionId).toBe(first.id);
   });
 
   it('is staff’s, is an auth-server’s, and is the only way one goes back', async () => {

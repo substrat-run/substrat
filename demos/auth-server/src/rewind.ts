@@ -191,25 +191,34 @@ export async function readLists(sql: SqlExec, now: number): Promise<Lists> {
   };
 }
 
-/** What rewound storage has and did not have just before the rewind; `accounts` are rows. */
-type Returned = Omit<IssuerRewindReturned, 'accounts'> & { accounts: string[] };
+/**
+ * What rewound storage has and did not have just before the rewind; `accounts` are rows. `shutOut` are those
+ * who came back under an account the lists do not know, with an address whose person was shut out just before.
+ */
+type Returned = Omit<IssuerRewindReturned, 'accounts'> & { accounts: string[]; shutOut: Lists['shutOut'] };
 
 /**
  * Compared with what was, not with when it changed, so it is right after a second rewind too. Somebody
- * the lists do not know signed up on the side an undo goes back to: nothing of theirs was taken away
- * since, because no rewind crosses a deletion.
+ * the lists do not know signed up on the side an undo goes back to: nothing of that account was taken away
+ * since, because no rewind crosses a deletion. They may have signed up again since, and been shut out there.
  */
 export async function returned(sql: SqlExec, lists: Lists): Promise<Returned> {
   const were = new Set(lists.administrators);
   const on = new Set(lists.clients.filter(([, off]) => !off).map(([id]) => id));
   const [addresses, setAt] = [new Map(lists.people), new Map(lists.methods)];
+  const shut = new Map(lists.shutOut.map((entry) => [addresses.get(entry[0]), entry]));
+  const now = await people(sql, lists.key);
   const theirs = methods(sql).filter((m) => addresses.has(m.userId));
   return {
     administrators: administrators(sql).filter((id) => !were.has(id)),
     clients: clients(sql).filter((c) => !c.off && !on.has(c.id)).map((c) => ({ clientId: c.id, name: c.name })),
     passwords: theirs.filter((m) => m.passwordSetAt !== null && setAt.get(m.id) !== m.passwordSetAt).map((m) => m.userId),
     accounts: theirs.filter((m) => m.passwordSetAt === null && !setAt.has(m.id)).map((m) => m.id),
-    addresses: (await people(sql, lists.key)).filter(([id, address]) => addresses.has(id) && addresses.get(id) !== address).map(([id]) => id),
+    addresses: now.filter(([id, address]) => addresses.has(id) && addresses.get(id) !== address).map(([id]) => id),
+    shutOut: now.flatMap(([id, address]): Lists['shutOut'] => {
+      const entry = addresses.has(id) ? undefined : shut.get(address);
+      return entry ? [[id, entry[1], entry[2]]] : [];
+    }),
   };
 }
 
@@ -234,6 +243,8 @@ export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: s
   const unknown = [...keep.administrators.filter((id) => !back.administrators.includes(id)), ...keep.clients.filter((id) => !back.clients.some((c) => c.clientId === id))];
   if (unknown.length) throw new RewindRefused(409, `these did not come back with the rewind, so there is nothing to keep: ${unknown.join(', ')}`);
   return storage.transactionSync(() => {
+    // Another call ended it while this one was reading: there is one end, and it is told again.
+    if (!kv.get(NOTE)) return kv.get<IssuerRewindEnded>(ENDED)!;
     const administered = lists.administered || ableToAdminister(sql, now);
     const count = (statement: string) => sql.exec(`${statement} RETURNING 1`).toArray().length;
     // An access token references its refresh token, so it goes first. `verification` holds the codes, the
@@ -248,10 +259,11 @@ export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: s
     sql.exec('DELETE FROM waiting_logout');
     sql.exec('DELETE FROM place_member_drop');
 
-    const before = new Set(lists.shutOut.map(([id]) => id));
+    const again = [...lists.shutOut, ...back.shutOut];
+    const before = new Set(again.map(([id]) => id));
     const shutOutByRewind = shutOut(sql, now).map(([id]) => id).filter((id) => !before.has(id));
     let shutOutAgain = 0;
-    for (const [id, expires, scim] of lists.shutOut) {
+    for (const [id, expires, scim] of again) {
       // An id unknown at the point matches nobody. A reason SCIM would take for its own is not left on another's.
       shutOutAgain += sql.exec(
         `UPDATE user SET banned = 1, ban_expires = ?1,

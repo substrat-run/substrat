@@ -82,6 +82,13 @@ export async function openIssuerRewinds({ admin, actor }: Pick<Asked, 'admin' | 
     .filter((s) => s.rewindIds.length > 0);
 }
 
+/** A promote's upload that did not start, since a rewind was asked for after the promote's own first look. */
+export class IssuerRewindOpened extends Error {
+  constructor(readonly rewindIds: string[]) {
+    super(`an auth server of this app was taken back to an earlier point meanwhile (rewind ${rewindIds.join(', ')})`);
+  }
+}
+
 /** Why the scope may not serve again yet, nor move to another version, or null. */
 export async function openIssuerRewind(asked: Asked): Promise<string | null> {
   const open = (await rewindsOf(asked)).rewinds.find(isOpen);
@@ -182,7 +189,8 @@ const TOLD_TO_ISSUERS: AdminAction[] = [
   'setTenantStatus', 'reapTenant', 'bindHostname', 'unbindHostname', 'shredSubject',
 ];
 const CHECK = [
-  'Rotate again every secret that was changed since: an app whose secret was rotated accepts the old one again, and so are the sign-in providers’ and the mail provider’s the old ones.',
+  'Rotate again every secret that was changed since. An app whose secret was rotated accepts the old one again, and the auth server uses the old secrets of its sign-in providers and its mail provider again.',
+  'An undo after the end is a rewind like any other: whoever set a password or an address in between has it cleared, or is shut out, once more.',
   'Narrow again what was narrowed since: sign-up, the rules of each app, outside apps, delegations and members of places.',
   'Send the auth server its settings again. A client that was off or removed is turned off by the end; remove the ones that were removed.',
   'Look at the end’s answer. It names, by id, whose password was cleared (they set a new one by mail), who is shut out because their address is an older one (correct it, then let them in), and the administrators and clients that were there before and are not now.',
