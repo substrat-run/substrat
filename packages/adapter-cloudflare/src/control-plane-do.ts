@@ -6452,7 +6452,12 @@ export class ControlPlaneDO extends DurableObject {
 
   /** #5537: the status changes counted for these scopes, from wherever the tenant's counts are written. */
   scopeLifecycleRevisions(tenantId: string, scopeIds: string[]): Record<string, string> | Promise<Record<string, string>> {
-    if (this.lifecycleCutOver(tenantId)) return this.scopeRead<Record<string, string>>(tenantId, { kind: 'revisions', scopeIds });
+    if (this.lifecycleCutOver(tenantId)) {
+      // The object's epoch is its own, and a restore of this directory does not move it: this one's goes in front.
+      const epoch = this.lifecycleEpoch();
+      return this.scopeRead<Record<string, string>>(tenantId, { kind: 'revisions', scopeIds }).then((held) =>
+        Object.fromEntries(Object.entries(held).map(([scopeId, revision]) => [scopeId, `${epoch}:${revision}`])));
+    }
     return scopeLifecycleRevisionsIn(this.sql, tenantId, scopeIds);
   }
 

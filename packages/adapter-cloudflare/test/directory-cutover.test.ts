@@ -2330,6 +2330,41 @@ const tenantRowIn = (stub: DurableObjectStub, tenantId: string) =>
   runInDurableObject(stub, (_i, state) => state.storage.sql.exec(`SELECT status, deleting_at FROM tenants WHERE tenant_id = ?`, tenantId).toArray()[0]);
 
 describe('directory cut-over, lifecycle rows (K-68 step 3e)', () => {
+  // A directory restore is refused while a tenant is cut over, so it is flipped off, restored and flipped on again.
+  it.each(['directory', 'object'] as const)(
+    'a status revision read on the %s does not come again after a directory restore and another cut-over (#5537)',
+    async (readOn) => {
+      const { directory, world } = await verified();
+      const t = world.t;
+      const a = ulid();
+      await directory.provisionScope(t, a, scopeRecord('alpha'), NOW);
+      await directory.transitionScopeOrRefusal(t, a, ['provisioning'], 'active', 'activate');
+      const bounce = async () => {
+        expect(await directory.transitionScopeOrRefusal(t, a, ['active'], 'suspended', 'suspend')).toMatchObject({ ok: true });
+        expect(await directory.transitionScopeOrRefusal(t, a, ['suspended'], 'active', 'unsuspend')).toMatchObject({ ok: true });
+      };
+      const read = async () => (await directory.scopeLifecycleRevisions(t, [a]))[a];
+      const cutOver = async () => {
+        await refilled(directory);
+        await directory.settleDirectoryMirror();
+        await compareAgain(directory);
+        await flip(directory, t, 'on');
+      };
+      const copy = await directory.exportDump();
+      if (readOn === 'object') await cutOver();
+      await bounce();
+      const confirmed = await read();
+      if (readOn === 'object') {
+        await flip(directory, t, 'off');
+        await directory.settleDirectoryMirror();
+      }
+      await directory.importDump(copy as never);
+      await cutOver();
+      await bounce();
+      expect(await read()).not.toBe(confirmed);
+    },
+  );
+
   it('a verified tenant counts its transitions and keeps its deliveries first in its own object, and flipping it off returns them to the directory with no difference', async () => {
     const { directory, world } = await verified();
     const t = world.t;
@@ -2340,8 +2375,8 @@ describe('directory cut-over, lifecycle rows (K-68 step 3e)', () => {
       await directory.transitionScopeOrRefusal(t, id, ['provisioning'], 'active', 'activate');
     }
     const tenantRevision = `revision tenant:${t}`;
-    // #5537: read from the object that counts them.
-    const once = expect.stringMatching(/^\d+:1$/);
+    // #5537: read from the object that counts them, behind the directory's own epoch.
+    const once = expect.stringMatching(/^\d+:\d+:1$/);
     expect(await directory.scopeLifecycleRevisions(t, [a, gone, ulid()])).toEqual({ [a]: once, [gone]: once });
 
     // A failure counts and backs off, as the directory counts it; an ask is noted; a receipt clears the failure.

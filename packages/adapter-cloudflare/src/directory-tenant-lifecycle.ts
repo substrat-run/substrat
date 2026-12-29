@@ -62,7 +62,9 @@ export function bumpLifecycleRevisionIn(store: LifecycleStore, subject: string):
 
 /**
  * #5537: `<directory:epoch>:<scope:id count>` for `tenantId`'s named scopes; one with none counted is absent.
- * A restore takes the counts back and mints an epoch, so a revision never comes again after one.
+ * A restore of this store takes the counts back and mints an epoch, so this store's revision does not come again
+ * after one. A cut-over tenant's object keeps its epoch across a directory restore, so the directory puts its own
+ * in front of the object's answer (`ControlPlaneDO.scopeLifecycleRevisions`).
  */
 export function scopeLifecycleRevisionsIn(sql: SqlStorage, tenantId: string, scopeIds: readonly string[]): Record<string, string> {
   const rows = sql
