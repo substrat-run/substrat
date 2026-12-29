@@ -252,8 +252,9 @@ describe('r2 access-log sink (K-24)', () => {
     const { ref } = await sink.ship(batch);
 
     // The key is the batch's own id range — which is also its time range, since a ULID
-    // sorts chronologically. "Which file holds this row" needs no manifest.
-    expect(ref).toBe(`access-log/${ulidLike('1')}-${ulidLike('2')}.ndjson`);
+    // sorts chronologically. "Which file holds this row" needs no manifest. The digest of
+    // its ids after it makes the name this batch's alone.
+    expect(ref).toMatch(new RegExp(`^access-log/${ulidLike('1')}-${ulidLike('2')}-[0-9a-f]{16}\\.ndjson$`));
 
     const stored = objects.get(ref)!;
     // Trailing newline included: every line is complete, so a truncated object still
@@ -286,6 +287,19 @@ describe('r2 access-log sink (K-24)', () => {
     // a crash in between means the next tick ships the same rows) leaves one object.
     expect(second.ref).toBe(first.ref);
     expect([...objects.keys()]).toHaveLength(1);
+  });
+
+  it('two overlapping passes with the same first and last id write two objects, so a late row is in one of them', async () => {
+    const { bucket, objects } = fakeBucket();
+    const sink = createR2AccessLogSink(bucket);
+    const [a, late, c] = [entry(ulidLike('1'), '2026-08-01T00:00:00.000Z'), entry(ulidLike('2'), '2026-08-01T00:01:00.000Z'), entry(ulidLike('3'), '2026-08-01T00:02:00.000Z')];
+    // One pass read before the late row landed, the other after; the smaller batch is written last.
+    const larger = await sink.ship([a, late, c]);
+    const smaller = await sink.ship([a, c]);
+    expect(smaller.ref).not.toBe(larger.ref);
+    expect(objects.size).toBe(2);
+    const held = [...objects.values()].flatMap((o) => o.body.trimEnd().split('\n').map((l) => (JSON.parse(l) as AccessLogEntry).id));
+    expect(held).toContain(late.id);
   });
 
   it('refuses an empty batch instead of returning a ref to nothing', async () => {
@@ -480,13 +494,20 @@ describe('stored-copy retention (#557)', () => {
     const first = ulidAt('2025-03-01T00:00:00.000Z', 'C1');
     const last = ulidAt('2025-03-02T00:00:00.000Z', 'C2');
     await bucket.put(`access-log/${first}-${last}.ndjson`, '{}\n');
+    // The same, in the form with the batch's digest after the range.
+    const digestedFirst = ulidAt('2025-04-01T00:00:00.000Z', 'D1');
+    const digestedLast = ulidAt('2025-04-02T00:00:00.000Z', 'D2');
+    await bucket.put(`access-log/${digestedFirst}-${digestedLast}-0123456789abcdef.ndjson`, '{}\n');
+    // A digest of another length is no name of either form: undatable, kept.
+    await bucket.put(`access-log/${digestedFirst}-${digestedLast}-0123.ndjson`, '{}\n');
     // Undatable: no metadata and no ULID pair in the name. Kept.
     await bucket.put('access-log/manual-export.ndjson', '{}\n');
 
-    expect(await pruneAccessLogBatches(bucket, { olderThanDays: 365, now: NOW })).toBe(2);
+    expect(await pruneAccessLogBatches(bucket, { olderThanDays: 365, now: NOW })).toBe(3);
     const kept = [...objects.keys()];
     expect(kept).toContain('access-log/manual-export.ndjson');
+    expect(kept).toContain(`access-log/${digestedFirst}-${digestedLast}-0123.ndjson`);
     expect(kept.some((k) => k.includes('B1'))).toBe(true);
-    expect(kept.some((k) => k.includes('A1') || k.includes('C1'))).toBe(false);
+    expect(kept.some((k) => k.includes('A1') || k.includes('C1') || k.endsWith('-0123456789abcdef.ndjson'))).toBe(false);
   });
 });
