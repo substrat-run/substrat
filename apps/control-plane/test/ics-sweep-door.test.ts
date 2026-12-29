@@ -94,6 +94,7 @@ function world(chunk = 2) {
     /** A host the calendar has moved to: the address answers a redirect there, and the egress admits it only when the call names it. */
     movedTo: null as string | null,
     targets: [] as string[][],
+    uses: [] as unknown[],
     landed: [] as { uid: string; change: string }[],
     callsMade: 0,
     local: 0,
@@ -137,7 +138,7 @@ function world(chunk = 2) {
     return { ok: true, result: { served: 'here' }, state: [], uses: [] };
   };
   const serve = placedSweepServe(scriptEnv, spec, local);
-  const io = () => ({ state: { ...w.scopeState.state, put: async (k: string, v: unknown) => (w.dropSync && k === 'sync' ? undefined : w.scopeState.state.put(k, v)) }, connectionState: connectionStateOf(host().admin, conn, { tenantId: t }), recordUse: async () => {} });
+  const io = () => ({ state: { ...w.scopeState.state, put: async (k: string, v: unknown) => (w.dropSync && k === 'sync' ? undefined : w.scopeState.state.put(k, v)) }, connectionState: connectionStateOf(host().admin, conn, { tenantId: t }), recordUse: async (use: unknown) => void w.uses.push(use) });
   return { w, serve: () => serve(sweepRequest(), io()), serveAs: (request: ConnectorScriptCallRequest) => serve(request, io()), scriptEnv, spec, io };
 }
 
@@ -388,6 +389,12 @@ describe("the iCal sweep on the connector's script, landing through a door (§5.
     expect(answer).toMatchObject({ ok: false, refused: false });
     expect(w.callsMade).toBe(1);
     expect(w.landed).toEqual([]);
+    // A calendar that cannot be read from here leaves ONE failed use, with no host in it; a hop that is followed leaves none.
+    expect(w.uses).toEqual([expect.objectContaining({ ok: false, status: 403, error: expect.not.stringContaining('local') })]);
+    const followed = world(2);
+    followed.w.movedTo = 'cal.moved.example';
+    await followed.serve();
+    expect((followed.w.uses as { ok: boolean }[]).filter((use) => !use.ok)).toEqual([]);
   });
 
   it('judges the carried state by its bytes: a state the contract would refuse stays in process, though it is fewer characters', async () => {

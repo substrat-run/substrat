@@ -56,21 +56,31 @@ describe('a calendar that moved to another host', () => {
     expect(w.seen).toEqual([FEED_HOST, MOVED_HOST]);
   });
 
-  it('answers only the host of a Location that carries a token, or the whole address, never what follows the host', async () => {
-    for (const [location, reached] of [
-      // A path with the token in it: the egress stops the hop.
-      [`https://${MOVED_HOST}/ical/${TOKEN}/basic.ics?key=${TOKEN}`, [FEED_HOST, MOVED_HOST]],
-      // The whole address spelled in it: the binding stops it before it is sent.
-      [`https://${MOVED_HOST}/go?u=${encodeURIComponent(ADDRESS)}`, [FEED_HOST]],
-    ] as const) {
-      const spy = warned();
-      const w = world(location);
-      const answer = await w.probe({ ...CANDIDATE, credentialBinding: binding() });
-      expect(answer.body).toMatchObject({ ok: false, hop: { host: MOVED_HOST }, uses: [] });
-      expect(w.seen).toEqual(reached);
-      expect(out(answer, spy)).not.toContain(TOKEN);
-      expect(out(answer, spy)).not.toContain('/ical/');
-      spy.mockRestore();
+  it('answers only the host of a Location that carries a token, never what follows the host', async () => {
+    const spy = warned();
+    const w = world(`https://${MOVED_HOST}/ical/${TOKEN}/basic.ics?key=${TOKEN}`);
+    const answer = await w.probe({ ...CANDIDATE, credentialBinding: binding() });
+    expect(answer.body).toMatchObject({ ok: false, hop: { host: MOVED_HOST }, uses: [] });
+    expect(w.seen).toEqual([FEED_HOST, MOVED_HOST]);
+    expect(out(answer, spy)).not.toContain(TOKEN);
+    expect(out(answer, spy)).not.toContain('/ical/');
+  });
+
+  it('follows no hop that carries the whole address to another host, as in process: the binding refuses it and no host is asked for', async () => {
+    const spy = warned();
+    const w = world(`https://${MOVED_HOST}/go?u=${encodeURIComponent(ADDRESS)}`);
+    const answer = await w.probe({ ...CANDIDATE, credentialBinding: binding() });
+    expect(answer.body).not.toHaveProperty('hop');
+    expect(w.seen).toEqual([FEED_HOST]);
+    expect(out(answer, spy)).not.toContain(TOKEN);
+  });
+
+  it('never sends a request on in plain text, whatever host is admitted and whatever the Location carries', async () => {
+    for (const location of [`http://${MOVED_HOST}/go?u=${encodeURIComponent(ADDRESS)}`, `http://${MOVED_HOST}/ical/${TOKEN}/basic.ics`]) {
+      const w = world(location, [MOVED_HOST]);
+      const answer = await w.probe({ ...CANDIDATE, credentialBinding: binding(MOVED_HOST) });
+      expect(answer.body).not.toHaveProperty('hop');
+      expect(w.seen).toEqual([FEED_HOST]);
     }
   });
 

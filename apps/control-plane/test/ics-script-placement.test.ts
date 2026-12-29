@@ -106,6 +106,37 @@ describe("the iCal connector's placement (D-73)", () => {
 
   describe('a calendar that moved to another host', () => {
     const MOVED = 'cal.moved.example';
+    it("records ONE failed use, with no host in it, for a stored connection's probe that is stopped; a followed hop records none", async () => {
+      await warmControlPlane(env.CONTROL_PLANE);
+      const host = new CloudflareScopeHost({
+        scope: env.SCOPE,
+        controlPlane: env.CONTROL_PLANE,
+        secretBox: webCryptoSecretBox('sb1', Uint8Array.from(atob(env.SECRET_BOX_KEY!), (ch) => ch.charCodeAt(0))),
+      });
+      const staff = platformActorId.parse(ulid());
+      const t = tenantId.parse(ulid());
+      const id = connectionId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
+      await host.admin.createConnection(staff, { id, tenantId: t, vertical: 'acme-crm', provider: 'ics', label: 'Calendar', secret: { url: ADDRESS }, externalAccountRef: 'team@example.com' });
+      const recorded = vi.spyOn(host.admin, 'recordConnectionUse');
+      const probeWith = async (answer: (target: { hosts: string[] }) => unknown) => {
+        const inspectors = connectionInspectorsFor({
+          ...(env as unknown as ConnectorEnv),
+          REMOTE_CONNECTORS: 'ics',
+          CONNECTOR_CALLS: { callScript: async (target: unknown) => ({ status: 200, body: answer(target as never) ?? { ok: true, result: PROBE, state: [], uses: [] } }), describeScript: DECLARED },
+        });
+        await inspectors['ics']!.probe!(host, { id, tenantId: t, vertical: 'acme-crm', externalAccountRef: 'team@example.com', ownerScopeId: null } as never);
+      };
+      const hop = (h: string) => ({ ok: false, refused: false, error: 'moved', status: 403, hop: { host: h }, uses: [] });
+      await probeWith(() => hop('intranet.local'));
+      expect(recorded).toHaveBeenCalledTimes(1);
+      expect(recorded.mock.calls[0]![1]).toMatchObject({ ok: false, status: 403 });
+      expect(JSON.stringify(recorded.mock.calls[0]![1])).not.toContain('intranet');
+      recorded.mockClear();
+      await probeWith((target) => (target.hosts.includes(MOVED) ? undefined : hop(MOVED)));
+      expect(recorded).not.toHaveBeenCalled();
+    });
+
     const hop = (host: string) => ({ ok: false, refused: false, error: 'the calendar sent the request on to another host, which is not reached from here; the address itself is not refused', status: 403, hop: { host }, uses: [] });
     /** The script answers a hop for every host its egress does not admit, and the probe once it does. */
     const movedTo = (...hosts: string[]) => (target: { hosts: string[] }) => {
@@ -136,7 +167,8 @@ describe("the iCal connector's placement (D-73)", () => {
     });
 
     it("never admits an address the pasted one would not be, or the platform's own domain", async () => {
-      for (const host of ['192.168.0.1', 'intranet.local', 'localhost', 'x', 'calendar.google.com', 'app.substrat.run']) {
+      // A trailing dot and capitals are other spellings than the one the egress compares, so they are refused as written.
+      for (const host of ['192.168.0.1', 'intranet.local', 'localhost', 'x', 'calendar.google.com', 'app.substrat.run', 'app.substrat.run.', 'Cal.Moved.Example', 'cal.moved.example.']) {
         const w = inspector({ REMOTE_CONNECTORS: 'ics', PLATFORM_BASE_DOMAINS: 'substrat.run' } as never, DECLARED, () => hop(host));
         expect(await w.probes.probeCandidate!({ url: ADDRESS })).toMatchObject({ ok: false });
         expect(w.scripted, host).toHaveLength(1);

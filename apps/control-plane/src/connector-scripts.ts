@@ -442,6 +442,9 @@ function hopToAdmit(spec: Pick<ConnectorScriptSpec, 'hops' | 'hosts'>, request: 
   return spec.hops.admits(said) ? said : undefined;
 }
 
+/** The one failed use a stopped hop leaves on the connection: no host, no address, no provider text. */
+const MOVED_CALENDAR_USE: ConnectionUseOutcomeWire = { ok: false, error: 'HTTP 403 from the calendar: it moved to a host that is not reached from here', durationMs: 0, status: 403 };
+
 /**
  * A probe's call, again with the host a moved calendar was sent on to admitted, for as long as the connector's own
  * judgement admits one (at most {@link CONNECTOR_HOPS_MAX}): `make` builds the request for the hosts admitted so far,
@@ -460,7 +463,11 @@ async function callScriptFollowing(
     const answered = await callScript(env, spec, tenantId, request, hopped);
     uses.push(...answered.uses);
     const next = hopToAdmit(spec, first, hopped, answered.hop);
-    if (next === undefined) return { probe: answered.probe, uses };
+    if (next === undefined) {
+      // A calendar that can never be read from here must not leave the connection's last use as a good one.
+      if (answered.hop !== undefined) uses.push(MOVED_CALENDAR_USE);
+      return { probe: answered.probe, uses };
+    }
     hopped.push(next);
   }
 }
@@ -761,7 +768,10 @@ export function placedSweepServe<Io extends { state?: ConnectionContext['state']
           const next = response.ok ? undefined : hopToAdmit(spec, request, hopped, response.hop?.host);
           // A moved calendar: the same chunk again with that host admitted. It lands nothing, writes nothing, and is no chunk
           // of the ten; its door was closed with the call, and the next call opens its own.
-          if (next === undefined) break;
+          if (next === undefined) {
+            if (!response.ok && response.hop !== undefined) await io.recordUse?.(MOVED_CALENDAR_USE);
+            break;
+          }
           hopped.push(next);
         }
       } catch (e) {

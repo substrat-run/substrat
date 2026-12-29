@@ -1143,8 +1143,9 @@ export const icsScriptSpec = (env: ConnectorEnv): ConnectorScriptSpec => ({
   // address is, and never one of the platform's own domains. Nothing is stored; it holds for the call or the pass.
   hops: {
     admits: (host) => {
+      // The spelling the egress compares: what icsFeedUrl would make of it is what it is, not a name that only becomes one.
       try {
-        icsFeedUrl(`https://${host}/`);
+        if (icsFeedUrl(`https://${host}/`).host !== host) return false;
       } catch {
         return false;
       }

@@ -122,12 +122,11 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
   };
   const traced: FetchLike = (input, init) => {
     last = input;
+    // Never in plain text: a redirect to http:// is not sent, whatever host the platform has admitted, and names no host.
+    if (!input.toLowerCase().startsWith('https://')) return Promise.reject(new Error('the calendar sent the request on to an address that is not https, which is not followed'));
     return fetch(input, init);
   };
-  const outbound = scriptCredentialFetch(traced, req.role === 'probe-candidate' ? { id: null, secret: req.secret } : { id: 'connection' in req ? req.connection.id : null, secret: 'connection' in req ? req.connection.secret : {} }, (body as { credentialBinding?: CredentialBoundFetchOptions['bindings'] } | null)?.credentialBinding, address, (refused) => {
-    const host = refused.toLowerCase().replace(/\.+$/, '');
-    if (hop === undefined && feedHost !== undefined && host !== feedHost && /^[a-z0-9.-]{1,253}$/.test(host)) hop = host;
-  });
+  const outbound = scriptCredentialFetch(traced, req.role === 'probe-candidate' ? { id: null, secret: req.secret } : { id: 'connection' in req ? req.connection.id : null, secret: 'connection' in req ? req.connection.secret : {} }, (body as { credentialBinding?: CredentialBoundFetchOptions['bindings'] } | null)?.credentialBinding, address);
   // Every request the provider is sent is a use, whether it was answered, refused by the binding or failed.
   const recording: FetchLike = async (input, init) => {
     const started = Date.now();
@@ -147,8 +146,7 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
       record({ response });
       return response;
     } catch (error) {
-      // The credential's binding refused a hop that carried the address: likewise where it moved.
-      if (hop === undefined) record({ error });
+      record({ error });
       throw error;
     }
   };
@@ -204,7 +202,6 @@ function scriptCredentialFetch(
   of: { id: string | null; secret: Readonly<Record<string, string>> },
   carried: CredentialBoundFetchOptions['bindings'] | undefined,
   address: string | undefined,
-  onRefusedHost?: (host: string) => void,
 ): FetchLike {
   let bindings: CredentialBoundFetchOptions['bindings'];
   try {
@@ -222,10 +219,7 @@ function scriptCredentialFetch(
     bindings,
     enforce: true,
     onViolation: (v) =>
-      {
-        console.warn(JSON.stringify({ connector: 'credential-binding', provider: v.provider, connectionId: of.id, field: v.field, host: v.host, method: v.method, hop: v.hop, outcome: 'refused', admits: v.binding.hosts }));
-        if (v.refused) onRefusedHost?.(v.host);
-      },
+      console.warn(JSON.stringify({ connector: 'credential-binding', provider: v.provider, connectionId: of.id, field: v.field, host: v.host, method: v.method, hop: v.hop, outcome: 'refused', admits: v.binding.hosts })),
   });
 }
 
