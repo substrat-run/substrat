@@ -804,7 +804,8 @@ describe('K-69 tenant due work', () => {
     });
   });
 
-  it("makes a scope's orphan-attachment visit on its tenant's alarm, not the pass (#3540)", async () => {
+  /** A scope of an app that answers the orphan-attachment visit, and the visit lines written about it. */
+  async function orphanVisits(answer: (dryRun: boolean) => Response) {
     const { h, t, s } = await provision(false);
     const ref = `orphans-due-${s.toLowerCase()}`;
     // The visit asks the directory which version the scope runs, so the app must be on record.
@@ -827,26 +828,129 @@ describe('K-69 tenant due work', () => {
             const body = JSON.parse(String(init.body)) as { dryRun: boolean; expectedVersionId: string };
             expect(body.expectedVersionId).toBe('v-1');
             asked.push(body.dryRun);
-            return Response.json({ listed: 2, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'], dryRun: body.dryRun });
+            return answer(body.dryRun);
           },
         }),
       },
     };
+    /** The visit lines `run` wrote about this scope, by the console method each went to. */
+    const lines = async (run: () => Promise<unknown>) => {
+      const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'error').mockImplementation(() => {})];
+      try {
+        await run();
+        const [visits, failures] = spies.map((spy) => spy.mock.calls
+          .filter(([line, about]) => String(line).startsWith('orphan-attachment visit') && (about as { scopeId?: string }).scopeId === s)
+          .map(([, about]) => about as Record<string, unknown>));
+        return { visits, failures };
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    };
+    return { h, t, s, app, directory, asked, bindings, lines };
+  }
+
+  it("makes a scope's orphan-attachment visit on its tenant's alarm, not the pass (#3540)", async () => {
+    const { h, t, s, asked, bindings, lines } = await orphanVisits((dryRun) =>
+      Response.json({ listed: 2, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'], dryRun }));
     const rows = () => h.admin.auditLog(actor, { scopeId: s, action: 'sweepOrphanAttachments' });
 
     const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
-    await pass({ ...bindings, TENANT_DUE_WORK });
+    expect(await lines(() => pass({ ...bindings, TENANT_DUE_WORK }))).toEqual({ visits: [], failures: [] });
     expect(asked).toEqual([]);
     expect(await rows()).toEqual([]);
     const handed = (handoffs.get(t) ?? []).filter((i) => i.kind === 'orphans');
     expect(handed).toEqual([expect.objectContaining({ kind: 'orphans', unit: s })]);
 
-    await fire(t, handed, bindings);
+    const written = await lines(() => fire(t, handed, bindings));
     expect(asked).toEqual([true]);
     expect(await rows()).toEqual([expect.objectContaining({ scopeId: s, after: expect.objectContaining({ dryRun: true, orphans: 1, keys: ['a/orphan'] }) })]);
+    // The run it answers, and the counts; no key.
+    expect(written).toEqual({
+      visits: [{ tenantId: t, scopeId: s, handedAt: new Date(handed[0]!.dueAt).toISOString(), generation: 1, mode: 'dry-run', outcome: 'dry-run', orphans: 1, deleted: 0 }],
+      failures: [],
+    });
     await runInDurableObject(ownerOf(t), async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBeNull();
     });
+  });
+
+  // Every hand-over ends in one line, whatever came of it, and none holds the words of an answer.
+  it.each([
+    ['found nothing', () => Response.json({ listed: 0, candidates: 0, orphans: 0, deleted: 0, keys: [], dryRun: true }), { outcome: 'dry-run', orphans: 0, deleted: 0 }],
+    ['has no store', () => Response.json({ listed: 0, candidates: 0, orphans: 0, deleted: 0, keys: [], dryRun: true, bucket: 'none' }), { outcome: 'dry-run', orphans: 0, deleted: 0, noStore: true }],
+    ['was refused by its app', () => Response.json({ error: 'an app said this' }, { status: 409 }), { outcome: 'refused', reason: 'deployment-conflict' }],
+    ['runs an app that predates the sweep', () => new Response('an app said this', { status: 501 }), { outcome: 'unsupported' }],
+  ])('writes one line for the orphan-attachment visit of a scope that %s', async (_name, answer, came) => {
+    const { t, s, bindings, lines } = await orphanVisits(answer);
+    const dueAt = Date.now();
+    expect(await lines(() => fire(t, [{ kind: 'orphans', unit: s, dueAt }], bindings))).toEqual({
+      visits: [{ tenantId: t, scopeId: s, handedAt: new Date(dueAt).toISOString(), generation: 1, mode: 'dry-run', ...came }],
+      failures: [],
+    });
+  });
+
+  it('writes what the deployment did, not the mode, on the line of an orphan-attachment visit', async () => {
+    const { h, t, s, asked, bindings, lines } = await orphanVisits(() =>
+      Response.json({ listed: 1, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'], dryRun: true }));
+    // The dry run on record that lets delete mode ask for a delete; the deployment answers a dry run all the same.
+    await h.admin.recordOrphanSweep(actor, { tenantId: t, scopeId: s, dryRun: true, listed: 1, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'] });
+    const { visits } = await lines(() => fire(t, [{ kind: 'orphans', unit: s, dueAt: Date.now() }], { ...bindings, ORPHAN_ATTACHMENT_SWEEP: 'delete' }));
+    expect(asked).toEqual([false]);
+    expect(visits).toEqual([expect.objectContaining({ mode: 'delete', outcome: 'dry-run', orphans: 1, deleted: 0 })]);
+  });
+
+  it('writes a refusal, and asks no deployment, for a scope no longer active when its orphan-attachment visit is due', async () => {
+    const { t, s, directory, asked, bindings, lines } = await orphanVisits(() => new Response('never asked', { status: 500 }));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE scopes SET status = 'archived' WHERE scope_id = ?", s);
+    });
+    const { visits } = await lines(() => fire(t, [{ kind: 'orphans', unit: s, dueAt: Date.now() }], bindings));
+    expect(visits).toEqual([expect.objectContaining({ outcome: 'refused', reason: 'scope-not-active' })]);
+    expect(asked).toEqual([]);
+  });
+
+  it('writes the failure line, with the run it was, for an orphan-attachment visit that failed', async () => {
+    const { t, s, bindings, lines } = await orphanVisits(() => new Response('down', { status: 503 }));
+    const dueAt = Date.now();
+    expect(await lines(() => fire(t, [{ kind: 'orphans', unit: s, dueAt }], bindings))).toEqual({
+      visits: [],
+      failures: [{ tenantId: t, scopeId: s, handedAt: new Date(dueAt).toISOString(), generation: 1, error: expect.any(String) }],
+    });
+  });
+
+  it('gives a second hand-over that met the run in flight its own generation on its line', async () => {
+    let handAgain: () => Promise<unknown> = async () => undefined;
+    const { t, s, asked, bindings, lines } = await orphanVisits((dryRun) =>
+      Response.json({ listed: 0, candidates: 0, orphans: 0, deleted: 0, keys: [], dryRun }));
+    const dueAt = Date.now() - 1000;
+    const script = bindings.DISPATCH.get;
+    const DISPATCH = {
+      get: (name: string) => ({
+        fetch: async (url: string, init: RequestInit) => {
+          const answer = await script(name).fetch(url, init);
+          await handAgain();
+          return answer;
+        },
+      }),
+    };
+    const { visits } = await lines(() => runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const owner = new TenantDueWorkDO(state, { ...env, ...bindings, DISPATCH } as never);
+      await owner.ensure(t, [{ kind: 'orphans', unit: s, dueAt }]);
+      handAgain = async () => {
+        handAgain = async () => undefined;
+        await owner.ensure(t, [{ kind: 'orphans', unit: s, dueAt: Date.now() }]);
+      };
+      await owner.alarm();
+      // The second run is due after the object's minimum gap: brought forward rather than waited for.
+      for (const [key, row] of await state.storage.list<TenantDueItem>()) {
+        if (row?.kind === 'orphans') await state.storage.put(key, { ...row, nextAt: Date.now() });
+      }
+      await owner.alarm();
+    }));
+    // The row keeps the first hand-over's time, so only the generation tells two honest visits from one made twice.
+    const handedAt = new Date(dueAt).toISOString();
+    expect(visits).toEqual([expect.objectContaining({ handedAt, generation: 1 }), expect.objectContaining({ handedAt, generation: 2 })]);
+    expect(asked).toEqual([true, true]);
   });
 
   it("reads the index before the reap handoff and logs which of the check's rescues it covered (#3540)", async () => {

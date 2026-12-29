@@ -1465,9 +1465,28 @@ export interface MeterSnapshotSweepReport {
  */
 export type OrphanAttachmentOutcome =
   | { swept: OrphanSweepReport }
-  | { refused: string }
+  | { refused: string; reason?: OrphanRefusalReason }
   | { unsupported: string }
   | { unlicensed: string };
+
+/**
+ * Why a scope's orphan-attachment visit was refused, as one of a fixed list. The words beside it can name
+ * a script or be the deployment's own, so a log line takes only this. `copy-moving` ends when the move
+ * settles; `copy-held` is a copy no move settles (kept, retained, stranded), so it stands until staff act.
+ */
+export type OrphanRefusalReason =
+  | 'scope-not-on-record'
+  | 'scope-not-active'
+  | 'scope-is-a-copy'
+  | 'no-app'
+  | 'tenant-not-active'
+  | 'copy-moving'
+  | 'copy-held'
+  | 'no-deployment'
+  | 'no-version'
+  | 'deployment-unreachable'
+  | 'deployment-conflict'
+  | 'deployment-not-found';
 
 /**
  * How the orphan-attachment phase runs (#2314).
@@ -4719,7 +4738,7 @@ export function emptyOrphanAttachmentReport(mode: 'dry-run' | 'delete'): OrphanA
  * licence, the dry run at once when the scope's own licence is missing (#2350), and the admin-log row
  * when the pass found or deleted anything. Counted into `out`; a failure throws. The pass makes it for
  * each scope in its window, and a tenant's alarm for each scope the pass handed it (K-69, #3540), so
- * both hold every rule the same way.
+ * both hold every rule the same way. Answers what the visit came to: the last outcome, when it asked twice.
  */
 export async function visitOrphanAttachmentScope(
   host: ScopeHost,
@@ -4727,7 +4746,7 @@ export async function visitOrphanAttachmentScope(
   phase: Pick<OrphanAttachmentSweepOptions, 'mode' | 'sweepScopeFn' | 'dryRunWindowMs' | 'now'>,
   s: Pick<Scope, 'id' | 'tenantId'>,
   out: OrphanAttachmentSweepReport,
-): Promise<void> {
+): Promise<OrphanAttachmentOutcome> {
   const nowMs = Date.parse(phase.now?.() ?? new Date().toISOString());
   const since = new Date(nowMs - (phase.dryRunWindowMs ?? ORPHAN_SWEEP_DRY_RUN_WINDOW_MS)).toISOString();
   let dryRun = true;
@@ -4741,8 +4760,14 @@ export async function visitOrphanAttachmentScope(
     out.awaitingDryRun += 1;
     outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun: true });
   }
-  if ('refused' in outcome || 'unlicensed' in outcome) return pushCapped(out.refused, s.id);
-  if ('unsupported' in outcome) return pushCapped(out.unsupported, s.id);
+  if ('refused' in outcome || 'unlicensed' in outcome) {
+    pushCapped(out.refused, s.id);
+    return outcome;
+  }
+  if ('unsupported' in outcome) {
+    pushCapped(out.unsupported, s.id);
+    return outcome;
+  }
   const r = outcome.swept;
   // The deployment's word on what it did, never the mode asked for: a deployment that ignored
   // the flag is reported as what it was.
@@ -4779,6 +4804,7 @@ export async function visitOrphanAttachmentScope(
       );
     }
   }
+  return outcome;
 }
 
 /** The orphan-attachment phase (#2314): one window of scopes, each swept where it is served, or handed to its owner. */
