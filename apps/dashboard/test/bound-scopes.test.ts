@@ -77,6 +77,7 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
     }),
     list: async () => [],
     get: async () => null,
+    holds: async () => false,
     endAll: async () => undefined,
   };
 

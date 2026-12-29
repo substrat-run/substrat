@@ -29,7 +29,6 @@ import {
   z,
   modelUsageLine,
   SCHEDULE_PULSE_MINUTES,
-  type ScopeBackup,
 } from '@substrat-run/contracts';
 import {
   drainScopePlatformRequests,
@@ -1237,7 +1236,7 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
   });
 
   it('refuses a used scope id, and asks nothing about one this pass mints', async () => {
-    const held = { list: async () => [{} as ScopeBackup] };
+    const held = { holds: async () => true };
     const slug = `used-${ulid().toLowerCase()}`;
     const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: held });
     const run = (result: PlatformRequest['result']) =>
@@ -1400,7 +1399,7 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
   });
 
   it('refuses a used scope id, and asks nothing about one this pass mints', async () => {
-    const held = { list: async () => [{} as ScopeBackup] };
+    const held = { holds: async () => true };
     const slug = `used-${ulid().toLowerCase()}`;
     const handler = provisionChildHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: held });
     const run = (result: PlatformRequest['result']) =>
@@ -1616,7 +1615,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     const newTenant = ulid();
     const newScope = ulid();
     const request = intent('provision-tenant', { payload: payloadFor(newTenant, newScope) });
-    const held = { ...deps(), scopeBackups: { list: async () => [{} as ScopeBackup] } };
+    const held = { ...deps(), scopeBackups: { holds: async () => true } };
 
     expect(await provisionTenantHandler(held)(ctx, request)).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
     expect(await host.admin.getScopeRecord(staff, tenantId.parse(newTenant), scopeId.parse(newScope))).toBeUndefined();
