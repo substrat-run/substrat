@@ -3278,7 +3278,7 @@ async function updateInstalledAppIn(ctx: TeamContext, appScopeId: string, body: 
   const { appRow } = await teamAppTarget(ctx, appScopeId);
   return updateApp(host, {
     node, appScopeId: scopeId.parse(appRow.app_scope_id), verticalSlug: appRow.vertical_slug,
-    snapshot: body.snapshot, acknowledge: body.acknowledge,
+    snapshot: body.snapshot, acknowledge: body.acknowledge, ...ownBaseDomain(c.env),
     controlPlane: controlPlaneFor(c.env, node.tenantId, node.principal),
   });
 }
@@ -3525,6 +3525,7 @@ async function restoreInstalledAppIn(ctx: TeamContext, appScopeId: string, table
     node, appScopeId: scopeId.parse(appRow.app_scope_id), tables, stores,
     ...(fileScope.success ? { sourceScopeId: fileScope.data } : {}),
     appHostname: appRow.hostname,
+    ...ownBaseDomain(c.env),
     controlPlane: controlPlaneFor(c.env, node.tenantId, node.principal),
   });
 }
@@ -3720,6 +3721,7 @@ async function createAppSnapshotIn(ctx: TeamContext, appScopeId: string, ttlDays
     appScopeId: scopeId.parse(appRow.app_scope_id),
     ttlDays,
     appHostname: appRow.hostname,
+    ...ownBaseDomain(c.env),
     controlPlane: controlPlaneFor(c.env, node.tenantId, node.principal),
   });
 }
@@ -5215,6 +5217,7 @@ async function addAppHostnameIn(
       surface: body.surface,
       ...(body.domain ? { customDomain: body.domain } : {}),
       appHostname: appRow.hostname,
+      ...ownBaseDomain(c.env),
       platformBases: parsePlatformBaseDomains(c.env.PLATFORM_BASE_DOMAINS),
       controlPlane: controlPlaneFor(c.env, node.tenantId, node.principal),
     });
@@ -5527,6 +5530,15 @@ async function installerAddress(c: Context<{ Bindings: Env }>): Promise<string |
  */
 function installBaseDomain(env: Env): { baseDomain: string } {
   return { baseDomain: platformHostnameDomain(env) };
+}
+
+/**
+ * The same domain for a name derived from an app's own. Unlike an install it refuses nothing when unset:
+ * the app has a name to derive from, and an update or a copy does not fail for want of a second one.
+ */
+function ownBaseDomain(env: Env): { baseDomain?: string } {
+  const baseDomain = env.PLATFORM_HOSTNAME_DOMAIN?.trim().toLowerCase();
+  return baseDomain ? { baseDomain } : {};
 }
 
 async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof installAppInput>): Promise<DashboardAppRow> {
