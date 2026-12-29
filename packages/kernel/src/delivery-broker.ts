@@ -1104,7 +1104,7 @@ export class BrokerStore {
         if (row) {
           this.sql.run(
             'UPDATE broker_deliveries SET attempt_started = 0, next_at = ?, last_error = ?, last_status = NULL WHERE message_id = ? AND receiver = ?',
-            now + Math.min(failure.afterMs, this.timing.maxSlowDownMs), failure.error, id, receiver,
+            now + Math.min(Math.max(failure.afterMs, this.timing.minSlowDownMs), this.timing.maxSlowDownMs), failure.error, id, receiver,
           );
         }
         return 'wait';
