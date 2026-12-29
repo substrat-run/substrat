@@ -387,7 +387,7 @@ import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
-import { endIssuerRewind, issuerRewindOverview, openIssuerRewind, rewindIssuer, settleIssuerRewind, type IssuerRewindDeps } from './issuer-rewind.js';
+import { endIssuerRewind, issuerRewindOverview, openIssuerRewind, openIssuerRewinds, rewindIssuer, settleIssuerRewind, type IssuerRewindDeps } from './issuer-rewind.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
@@ -8351,6 +8351,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return restored;
   };
 
+  /**
+   * K-87: an auth server taken back to an earlier point is moved to no other version until staff have
+   * ended what came back: another build may not know that it is closed. Judged before anything moves.
+   */
+  const refuseWhileTakenBack = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId): Promise<void> => {
+    const open = await openIssuerRewind({ admin: c.var.admin, actor: c.get('actor'), tenantId, scopeId });
+    if (open) throw new ControlPlaneError(409, `nothing was moved: ${open}`);
+  };
+
+  /** The same for a promote, which moves every install at once: the app's open rewinds, by id. */
+  const openRewindsOf = async (c: ReqCtx, slug: string): Promise<string[]> => {
+    const actor = c.get('actor');
+    if (!(await verticalOf(c.var.admin, actor, slug))?.provides?.includes('oidc-issuer')) return [];
+    const ids: string[] = [];
+    for (const { tenantId, scopeId, rewindIds } of await openIssuerRewinds({ admin: c.var.admin, actor })) {
+      const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+      if (!scope?.vertical || scope.status === 'reaped') continue;
+      if ((await registeredSlugOf(deploymentLadder(c), actor, tenantId, scope.vertical)) === slug) ids.push(...rewindIds);
+    }
+    return ids;
+  };
+
   const adoptScopeOntoServing = async (
     c: ReqCtx,
     tenantId: TenantId,
@@ -8375,6 +8397,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!scope.vertical) {
       throw new ControlPlaneError(409, 'scope has no app — nothing to adopt onto');
     }
+    await refuseWhileTakenBack(c, tenantId, scopeId);
     const serving = await c.var.admin.verticalServing(actor, scope.vertical);
     if (!serving) {
       throw new ControlPlaneError(
@@ -8627,6 +8650,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) throw new ControlPlaneError(404, `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    await refuseWhileTakenBack(c, tenantId, scopeId);
     const follow = options.childScopesFollow === 'on';
     if (follow && scope.parentScopeId) {
       throw new ControlPlaneError(
@@ -9042,6 +9066,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!scope.vertical) {
       throw new ControlPlaneError(409, 'scope has no app — nothing to rebind');
     }
+    await refuseWhileTakenBack(c, tenantId, scopeId);
     // App-contracts §6: a binding names the app its target runs, so moving a bound install onto
     // another app leaves the install bound to it with nothing, as archiving it would.
     if (scope.vertical !== target) {
@@ -17202,6 +17227,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { versionId, snapshot, acknowledge } = bindScopeVersionBody.parse(await c.req.json());
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (scope) await refuseWhileTakenBack(c, tenantId, scopeId);
     const repairPreviewPin = scope?.kind === 'preview' && Boolean(scope.servingRef);
     // K-65 (#3539 part 3): a scope pinned to one major's script runs that major whatever it is bound
     // to, so a version of another major would name code it does not run. The move is adopt-major.
@@ -19728,6 +19754,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Read under the lease: a serve that finished while this one waited has moved both.
     const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) throw new ControlPlaneError(404, `the preview of the environment '${name}' is gone`);
+    await refuseWhileTakenBack(c, tenantId, scopeId);
     const env = (await admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
     if (!env) throw new ControlPlaneError(404, `'${slug}' has no environment '${name}' (substrat environment add ${name})`);
     const prior = env.serving ?? null;
@@ -20557,6 +20584,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     if (acknowledge?.roleStateUnjudged && confinedTenant(p) !== null) {
       return refuse(c, 'forbidden', 'acknowledge.roleStateUnjudged is for staff: it skips the role-state read a promote judges its roles with');
+    }
+    // K-87: no version is put under an auth server that is back at an earlier point and not yet ended, the
+    // newest included, unless staff name each such rewind. Whose it is, only staff are told.
+    if (acknowledge?.openRewinds && confinedTenant(p) !== null) {
+      return refuse(c, 'forbidden', 'acknowledge.openRewinds is for staff: it moves an auth server that staff are taking back');
+    }
+    const unnamed = (await openRewindsOf(c, slug)).filter((id) => !acknowledge?.openRewinds?.includes(id));
+    if (unnamed.length > 0) {
+      return refuse(c, 'conflict', confinedTenant(p) !== null
+        ? 'nothing was promoted: the platform’s staff are working on an auth server that runs this app. Try again when they are done'
+        : `nothing was promoted: an auth server of this app was taken back to an earlier point, and what came back has not ended (rewind ${unnamed.join(', ')}). ` +
+          'End it first, or name each rewind in acknowledge.openRewinds if this version knows that such an auth server is closed',
+        { reason: 'issuer_rewind_open' });
     }
     const roles = acknowledge?.roleStateUnjudged
       ? { refused: [], failed: [], unread: 0 }

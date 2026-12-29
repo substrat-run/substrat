@@ -34,8 +34,11 @@ as one.
 3. End everything that came back, three minutes later at the earliest.
 4. Work through what is still to do, and unsuspend.
 
-**It answers nobody between 2 and 3**, and neither unsuspend nor unarchive is possible. In that time neither the
-auth server nor the control plane is moved to another version, since an older one may not know that it is closed.
+**It answers nobody between 2 and 3**, and neither unsuspend nor unarchive is possible. In that time it is moved to
+no other version, since an older one may not know that it is closed. The control plane refuses to bind, adopt or
+rebind it. It refuses a promote of the app too, for every install, unless staff name each open rewind by its id, which
+is recorded with the promote. Staff do not move the control plane itself to another version in that time. No code
+refuses that.
 
 **Step 3 takes away again what was gone just before the rewind.** It is one transaction.
 

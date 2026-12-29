@@ -708,6 +708,13 @@ export const promotionAcknowledgement = z.object({
    */
   roleStateUnjudged: z.boolean().optional(),
   /**
+   * K-87: staff only. An auth server that was taken back to an earlier point stays closed until staff
+   * have ended what came back, and an older version of it may not know that. So a promote of its app is
+   * refused while any install has such a rewind open, unless every one is named here by its id. Recorded
+   * with the promote's other acknowledgements. A confined caller sending it is refused.
+   */
+  openRewinds: z.array(z.string().min(1).max(64)).min(1).max(100).optional(),
+  /**
    * #3721: the release renames the entitlement key its installs grant, and some tenant it moves holds
    * only the old one, so their operations answer `not_found` until the new key is granted. The
    * promote's refusal names the grants that clear it; this moves the installs anyway, for a builder

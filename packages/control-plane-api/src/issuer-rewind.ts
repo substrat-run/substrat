@@ -14,8 +14,9 @@ import type { VerticalClient } from './vertical-client.js';
  *     an issuer still restarting, leaves the intent open: {@link settleIssuerRewind} closes it;
  *  4. {@link endIssuerRewind}, which ends what came back and opens the issuer.
  *
- * Until 4, or a "not rewound", the scope is not unsuspended or unarchived ({@link openIssuerRewind}).
- * That is judged by these rows and not by the issuer, since an older build of it knows of no rewind.
+ * Until 4, or a "not rewound", the scope is not unsuspended or unarchived, and it is moved to no other
+ * version ({@link openIssuerRewind}, {@link openIssuerRewinds}). That is judged by these rows and not by
+ * the issuer, since an older build of it knows of no rewind and would answer.
  */
 type RewindAdmin = Pick<HostAdmin, 'auditLog' | 'recordIssuerRewind' | 'listTenants'>;
 interface Asked {
@@ -41,7 +42,11 @@ type LogRow<T> = AdminLogEntry & { after: Omit<T, 'tenantId' | 'scopeId'> };
 
 /** The scope's rewinds, newest first, and those the last end ended. */
 async function rewindsOf({ admin, actor, tenantId, scopeId }: Asked): Promise<{ rewinds: IssuerRewindEntry[]; endedLast: string[] }> {
-  const rows = await admin.auditLog(actor, { tenantId, scopeId, action: ['rewindIssuer', 'endIssuerRewind'], order: 'desc' });
+  return rewindsIn(await admin.auditLog(actor, { tenantId, scopeId, action: ['rewindIssuer', 'endIssuerRewind'], order: 'desc' }));
+}
+
+/** The same out of one scope's rows, newest first. */
+function rewindsIn(rows: AdminLogEntry[]): { rewinds: IssuerRewindEntry[]; endedLast: string[] } {
   const ends = (rows.filter((r) => r.action === 'endIssuerRewind') as LogRow<EndRow>[]).filter((r) => r.after.phase === 'applied');
   const ended = new Set(ends.flatMap((r) => r.after.rewindIds ?? []));
   const moves = rows.filter((r) => r.action === 'rewindIssuer') as LogRow<RewindRow>[];
@@ -60,9 +65,26 @@ async function rewindsOf({ admin, actor, tenantId, scopeId }: Asked): Promise<{ 
   return { rewinds, endedLast: ends[0]?.after.rewindIds ?? [] };
 }
 
-/** Why the scope may not serve again yet, or null. */
+const isOpen = (r: IssuerRewindEntry): boolean => r.status === 'asked' || r.status === 'rewound';
+
+/** Every scope's rewinds that are not ended or settled. Reads the log across every scope: for a promote of an auth server only. */
+export async function openIssuerRewinds({ admin, actor }: Pick<Asked, 'admin' | 'actor'>): Promise<{ tenantId: TenantId; scopeId: ScopeId; rewindIds: string[] }[]> {
+  const rows = await admin.auditLog(actor, { action: ['rewindIssuer', 'endIssuerRewind'], order: 'desc' });
+  const scopes = new Map<string, { tenantId: TenantId; scopeId: ScopeId; rows: AdminLogEntry[] }>();
+  for (const row of rows) {
+    if (!row.tenantId || !row.scopeId) continue;
+    const of = scopes.get(row.scopeId) ?? { tenantId: row.tenantId, scopeId: row.scopeId, rows: [] };
+    of.rows.push(row);
+    scopes.set(row.scopeId, of);
+  }
+  return [...scopes.values()]
+    .map(({ tenantId, scopeId, rows: its }) => ({ tenantId, scopeId, rewindIds: rewindsIn(its).rewinds.filter(isOpen).map((r) => r.rewindId) }))
+    .filter((s) => s.rewindIds.length > 0);
+}
+
+/** Why the scope may not serve again yet, nor move to another version, or null. */
 export async function openIssuerRewind(asked: Asked): Promise<string | null> {
-  const open = (await rewindsOf(asked)).rewinds.find((r) => r.status === 'asked' || r.status === 'rewound');
+  const open = (await rewindsOf(asked)).rewinds.find(isOpen);
   if (!open) return null;
   return open.status === 'asked'
     ? `this auth server was asked to go back to an earlier point, and what became of it is not known yet: staff settle rewind ${open.rewindId} first`

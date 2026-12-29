@@ -11,6 +11,7 @@ import {
 import {
   ControlPlaneError, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, UNSAFE_devPlatformActorAuth, createControlPlaneApi, tenantTokenAuth, type VerticalClient,
 } from '../src/index.js';
+import { heldVersion } from './held-manifest.js';
 
 /**
  * Staff take an auth-server back (`src/issuer-rewind.ts`): the order it is asked in, the rows it leaves
@@ -67,12 +68,13 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     host = new SqliteScopeHost({ dir });
     app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(SECRET, staff), tenantTokenSecret: SECRET,
-      verticals: { 'team-auth': fakeIssuer, desk: {} as VerticalClient }, issuerRewindWaitMs: 1,
+      verticals: { 'team-auth': fakeIssuer, 'acme/auth': fakeIssuer, desk: {} as VerticalClient }, issuerRewindWaitMs: 1,
     });
     await host.admin.registerVertical(staff, { slug: 'team-auth', name: 'Auth', source: 'builtin', provides: ['oidc-issuer'] });
     await host.admin.registerVertical(staff, { slug: 'desk', name: 'Desk', source: 'builtin' });
     await host.admin.createTenant(staff, { id: team, slug: 'acme', name: 'Acme' });
     await host.admin.createTenant(staff, { id: managed, slug: 'tenant-a', name: 'A', provisionedByTenant: team });
+    await host.admin.registerVertical(staff, { slug: 'acme/auth', name: 'Own auth', source: 'cli', ownerTenant: team, provides: ['oidc-issuer'] });
     await host.admin.createTenant(staff, { id: stranger, slug: 'tenant-b', name: 'B' });
   });
   afterAll(async () => {
@@ -150,6 +152,48 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     expect(await rows()).toEqual(['rewindIssuer intent', 'rewindIssuer refused']);
     expect(await call('issuer-rewind')).toMatchObject({ body: { todo: null } });
     expect((await call('unsuspend', {})).status).toBe(200);
+  });
+
+  it('moves to no other version until it has ended, unless staff name the rewind in the promote', async () => {
+    const own = await scope(team, 'acme/auth');
+    const version = async (slug: string) => {
+      const id = ulid();
+      await host.admin.publishVersion(staff, await heldVersion({ id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null }));
+      await host.admin.admitVersion(staff, id);
+      return id;
+    };
+    const promote = async (slug: string, versionId: string, openRewinds?: string[], headers = staffHeaders) => {
+      const res = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+        method: 'POST', headers, body: JSON.stringify({ versionId, acknowledge: { permissionChange: true, migrationChange: true, ...(openRewinds ? { openRewinds } : {}) } }),
+      });
+      return { status: res.status, text: await res.text() };
+    };
+    const minted = await app.request('/tenant-tokens', { method: 'POST', headers: staffHeaders, body: JSON.stringify({ tenantId: team, principal: principalId.parse(ulid()) }) });
+    const asTeam = { [SERVICE_TOKEN_HEADER]: ((await minted.json()) as { token: string }).token, 'content-type': 'application/json' };
+    const next = await version('acme/auth');
+    await call('suspend', {}, staffHeaders, own);
+    expect((await call('issuer-rewind', ask, staffHeaders, own)).status).toBe(200);
+    const [rewindId] = started;
+
+    for (const [path, body] of [['version', { versionId: next }], ['adopt-serving', {}], ['adopt-major', { major: 1 }], ['rebind-vertical', { vertical: 'team-auth' }]] as const) {
+      expect(await call(path, body, staffHeaders, own), path).toMatchObject({ status: 409, body: { detail: expect.stringContaining(`nothing was moved: this auth server was taken back`) } });
+    }
+    const refused = await promote('acme/auth', next);
+    expect(refused).toMatchObject({ status: 409, text: expect.stringContaining(rewindId!) });
+    expect((await promote('acme/auth', next, [ulid()])).status).toBe(409);
+    // Its team is told that staff are at work, and not on whose; and cannot pass it.
+    const theirs = await promote('acme/auth', next, undefined, asTeam);
+    expect(theirs).toMatchObject({ status: 409, text: expect.stringContaining('staff are working on') });
+    expect(theirs.text).not.toContain(rewindId);
+    expect((await promote('acme/auth', next, [rewindId!], asTeam)).status).toBe(403);
+    // Another auth server's app is not held by it.
+    expect((await promote('team-auth', await version('team-auth'))).status).toBe(200);
+
+    expect((await promote('acme/auth', next, [rewindId!])).status).toBe(200);
+    const [row] = await host.admin.auditLog(staff, { action: 'promoteVersion', order: 'desc' });
+    expect(JSON.stringify(row!.after)).toContain(rewindId);
+    expect((await call('issuer-rewind/end-everything', {}, staffHeaders, own)).status).toBe(200);
+    expect((await promote('acme/auth', await version('acme/auth'))).status).toBe(200);
   });
 
   it('is staff’s, is an auth-server’s, and is the only way one goes back', async () => {
