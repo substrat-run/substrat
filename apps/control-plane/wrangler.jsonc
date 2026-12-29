@@ -37,7 +37,9 @@
 	// secrets/platform.<env>.env and `node scripts/secrets.mjs push`, e.g. "30".
 	// Declared in that map (#990) so `secrets.mjs check` shows it unset rather than
 	// showing nothing at all. Unset ⇒ the sweep never auto-deletes app data; manual
-	// reap from the console is unaffected. Same for CP_TENANT_RETENTION_DAYS (§4.8).
+	// reap from the console is unaffected. The same holds for a team marked for deletion (§4.8):
+	// the worker reads TENANT_RETENTION_DAYS, and the env file names it CP_TENANT_RETENTION_DAYS (the
+	// map in scripts/secrets.mjs). Unset, a team stays `deleting` until a person presses Reap now.
 	//
 	// The same scheduled pass also reconciles custom-hostname issuance (#305, §4.7):
 	// it polls every `verifying` domain via Cloudflare for SaaS and retries stuck

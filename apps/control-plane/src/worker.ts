@@ -8395,6 +8395,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     platformRetention: {
       archivedScopeDays: scopeRetentionDays(env.SCOPE_RETENTION_DAYS) ?? null,
       scopeBackupDays: parseRetentionDays(env.SCOPE_BACKUP_RETENTION_DAYS) ?? null,
+      deletedTenantDays: parseRetentionDays(env.TENANT_RETENTION_DAYS) ?? null,
     },
     doNamespaces: doNamespacesFor(env),
     // #493 — the recoverable copy a reap leaves behind. Undefined when the bucket
