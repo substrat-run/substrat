@@ -988,6 +988,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   deployRegion = (id: string, build: { proof: string; source: string }): Promise<{ version: string }> =>
     this.post(`/regions/${seg(id)}/deploy`, build);
   placeApp = (input: FleetAppPlacement): Promise<FleetRegistry> => this.post('/regions/placements', input);
+  /** Stop the platform sending to a region. Refused while live scopes are placed there unless `acknowledgeScopes` names their number. */
+  pauseRegion = (id: string, acknowledgeScopes?: number): Promise<FleetRegistry> =>
+    this.post(`/regions/${seg(id)}/pause`, { acknowledgeScopes });
+  resumeRegion = (id: string): Promise<FleetRegistry> => this.post(`/regions/${seg(id)}/resume`, {});
 
   // -- members (console → Members) ----------------------------------------
   // Who may act on the control plane (staff_actor) — the CP worker's own D1,

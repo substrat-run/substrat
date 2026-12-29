@@ -64,6 +64,7 @@ import type {
   DelegatedReadRecord,
   OwnerTransferAudit,
   MemberChangeAudit,
+  FleetRegionPauseAudit,
   PeerBindingAudit,
   ConnectionBindingAudit,
   ConnectionShareAudit,
@@ -6457,6 +6458,12 @@ export interface HostAdmin {
    * cannot be written.
    */
   recordMemberChange(actor: PlatformActorId, entry: MemberChangeAudit): Promise<void>;
+
+  /**
+   * D-77: a deployment region paused or resumed by staff, as `pauseRegion` / `resumeRegion`. A platform row. The control
+   * plane writes it BEFORE the region's status moves and must not move it if this throws.
+   */
+  recordRegionPause(actor: PlatformActorId, entry: FleetRegionPauseAudit): Promise<void>;
 
   /** One intent or outcome of a tenant's peer-instance binding change (#1720). */
   recordConnectionBindingChange(actor: PlatformActorId, entry: ConnectionBindingAudit): Promise<void>;
