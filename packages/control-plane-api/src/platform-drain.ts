@@ -96,6 +96,7 @@ import { attributeFailure, terminalFailureNote } from './failure-attribution.js'
 import { connectionEntityGrantsForScope, connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
 import { bindingsIntoFamily, installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
+import { establishedInstallRefusal } from './established-install.js';
 import { deliverSignIn } from './sign-in-record.js';
 import { staffOnlyConfigKeyOf } from './issuer-config.js';
 import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-master-refusal.js';
@@ -1290,7 +1291,7 @@ export interface ProvisionSiblingDeps {
    */
   patchScriptBindings?: PatchScriptBindingsFn;
   /** The held scope copies, read so that a scope id is used once. */
-  scopeBackups?: Pick<ScopeBackupStore, 'list'>;
+  scopeBackups?: Pick<ScopeBackupStore, 'holds'>;
 }
 
 export interface ProvisionSiblingInput {
@@ -1448,6 +1449,9 @@ async function provisionScopeBeside(
     tenantId: input.tenantId,
     patchBindings: deps.patchScriptBindings,
   });
+  // A re-drain reuses the sibling's id, so it can meet a scope already in use.
+  const refused = await establishedInstallRefusal(vertical, { tenantId: input.tenantId, scopeId: input.scopeId, status: created?.status });
+  if (refused) return { ok: false, status: 409, error: refused };
   // #1674: a re-drain reuses the sibling's id, so this can re-seat a wiped, switched-off scope.
   await reconcileThenReassert(admin, actor, { tenantId: input.tenantId, scopeId: input.scopeId }, vertical, (carry) =>
     vertical.provisionInstance({
@@ -2101,7 +2105,7 @@ export interface ManagedTenantDeps {
    */
   hostnameDomain?: string;
   /** The held scope copies, which `provision-tenant` reads so that a scope id is used once. */
-  scopeBackups?: Pick<ScopeBackupStore, 'list'>;
+  scopeBackups?: Pick<ScopeBackupStore, 'holds'>;
 }
 
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
@@ -2409,6 +2413,10 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         tenantId,
         patchBindings: deps.patchScriptBindings,
       });
+      // A re-drain reuses the proposed ids, so it can meet a scope already in use.
+      step = 'reading its owner seat';
+      const refused = await establishedInstallRefusal(vertical, { tenantId, scopeId, status: created?.status });
+      if (refused) return { status: 'failed', result: { tenantId, scopeId }, error: refused };
       // A refusal from the vertical is transient (`pending`), as is anything else thrown here.
       step = `provisioning its '${payload.instance.vertical}' instance`;
       // #1674: a re-drain reuses the proposed ids, so this can re-seat a wiped, switched-off scope.

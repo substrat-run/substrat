@@ -25,6 +25,8 @@ describe('a scope id is used once', () => {
     const vertical = {
       exportScope: async () => [],
       deleteScope: async () => undefined,
+      // A retried create meets the scope its first answer activated, with its owner seated.
+      ownerSeat: async () => ({ state: 'unclaimed', owner: null, firstSignIn: null, claimLink: null }),
       provisionInstance: async (input: { scopeId: string }) => {
         called.push(input.scopeId);
         return {};
@@ -96,7 +98,7 @@ describe('a scope id is used once', () => {
     await backUp(t, fork);
     expect((await call(`/tenants/${t}/scopes/${fork}`, 'DELETE')).status).toBe(200);
     await store.endAll({ tenantId: t, scopeId: fork, expiresAt: new Date(Date.now() - 60_000).toISOString() });
-    expect(Date.parse((await store.list({ tenantId: t, scopeId: fork }))[0]!.expiresAt!)).toBeLessThan(Date.now());
+    expect(await store.list({ tenantId: t, scopeId: fork })).toEqual([]);
 
     expect((await doors[0]!.create(t, home, fork)).status).toBe(409);
   });

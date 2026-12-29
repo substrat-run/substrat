@@ -56,13 +56,20 @@ interface FenceStorage {
 /**
  * Does this object's own storage hold a broker's rows (the forward fence's question)? Any row in a
  * `broker_*` table but `broker_schema`, which a broker writes when it wakes whether or not it was
- * ever handed anything.
+ * ever handed anything. Or a counter such a table left behind: its numbers go on being part of the lake's
+ * key (`broker_delivery_events.seq`) after its rows are shipped and pruned, so a broker that started again
+ * at 1 would use a number twice.
  */
 export function holdsBrokerData(storage: FenceStorage): boolean {
   const tables = storage.sql
     .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'broker\\_%' ESCAPE '\\' AND name <> 'broker_schema'`)
     .toArray() as { name: string }[];
-  return tables.some(({ name }) => storage.sql.exec(`SELECT 1 FROM "${name.replaceAll('"', '""')}" LIMIT 1`).toArray().length > 0);
+  if (tables.some(({ name }) => storage.sql.exec(`SELECT 1 FROM "${name.replaceAll('"', '""')}" LIMIT 1`).toArray().length > 0)) return true;
+  // SQLite keeps `sqlite_sequence` from the first AUTOINCREMENT table on, with a row per table that ever numbered one.
+  return (
+    storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'`).toArray().length > 0 &&
+    storage.sql.exec(`SELECT 1 FROM sqlite_sequence WHERE name LIKE 'broker\\_%' ESCAPE '\\' LIMIT 1`).toArray().length > 0
+  );
 }
 
 /**

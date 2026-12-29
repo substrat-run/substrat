@@ -5,6 +5,7 @@ import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, 
 import { ApiError as TeamApiError } from '../lib/api.generated';
 import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type OutsideClientsView, type AppHealthRow, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
 import { downloadAppExport } from '../lib/export-download';
+import { isMaskedImport, MASKED_RESTORE_REFUSAL } from '../lib/masked-import';
 import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, issuerScopeNote, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat, visitTarget } from '../lib/owner-seat';
@@ -2796,7 +2797,7 @@ const dumpRowCount = (tables: readonly { rows: unknown[][] | { tagged: unknown[]
 function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow; canRestore: boolean }) {
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  const [pending, setPending] = useState<{ name: string; tables: DumpTable[]; stores: DumpStore[]; rows: number; masked: boolean } | null>(null);
+  const [pending, setPending] = useState<{ name: string; tables: DumpTable[]; stores: DumpStore[]; rows: number; masked?: unknown } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -2812,7 +2813,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
       const rows = dumpRowCount(dump.tables);
       setNote(
         dump.masked
-          ? `Exported ${dump.tables.length} tables (${rows} rows). Recognized personal data is pseudonymized — plausible fake values, not real ones — and free text reads [masked]. It is not anonymized: a rare combination can still re-identify, so treat the file as personal data. Full-fidelity export is a CLI/staff affordance.`
+          ? `Exported ${dump.tables.length} tables (${rows} rows). Recognized personal data is pseudonymized — plausible fake values, not real ones — and free text reads [masked]. Columns, and fields in event and request payloads, are masked only under names it recognizes; the rest is kept as it is. Stored results and job records are not included. It is not anonymized: a rare combination can still re-identify, so treat the file as personal data. Ids are kept as they are: an app that uses an address as an id shows it in the file. It cannot be imported back into the app: to put real data back, ask support, who can see what can be restored. Full-fidelity export is a CLI/staff affordance.`
           : `Exported ${dump.tables.length} tables (${rows} rows), full fidelity — treat the file as production data.`,
       );
     } catch (e) {
@@ -2830,8 +2831,10 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
       if (!Array.isArray(parsed.tables) || parsed.tables.length === 0) {
         throw new Error(`${file.name} is not a scope dump (no tables) — expected a .dump.json export`);
       }
+      // The server refuses this too; saying it here spares the person the confirm step.
+      if (isMaskedImport(parsed.masked, parsed.tables)) throw new Error(MASKED_RESTORE_REFUSAL);
       const rows = dumpRowCount(parsed.tables);
-      setPending({ name: file.name, tables: parsed.tables, stores: parsed.stores ?? [], rows, masked: parsed.masked === true });
+      setPending({ name: file.name, tables: parsed.tables, stores: parsed.stores ?? [], rows, masked: parsed.masked });
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -2847,14 +2850,10 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
       if (DEV_MOCK) {
         setNote('Import is not available in the preview.');
       } else {
-        const r = await teamApi(teamId).restoreInstalledApp({ scopeId: app.app_scope_id, tables: pending.tables, stores: pending.stores });
+        const r = await teamApi(teamId).restoreInstalledApp({ scopeId: app.app_scope_id, tables: pending.tables, stores: pending.stores, masked: pending.masked });
         // What the app had that the file does not carry, as the load recorded it: named, so nobody reads the import as whole.
         const missing = r.notPutBack?.length ? ` The file does not carry these, and they were not put back: ${r.notPutBack.join(', ')}.` : '';
-        // A masked file's names and free text are made up and it carries nobody's access: said, so nobody reads it as the app put back.
-        const masked = pending.masked
-          ? ' This was a masked file: names and free text are made up, and nobody’s access to the app came back with it. It is for a copy to look at, not for putting an app back.'
-          : '';
-        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data.${missing}${masked} The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
+        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data.${missing} The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
       }
       setPending(null);
     } catch (e) {
@@ -2869,7 +2868,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <Eyebrow>Export &amp; import</Eyebrow>
         <span style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
-          Download this app’s data, or replace it with a dump — an export from here, <span style={{ fontFamily: 'var(--font-mono)' }}>substrat scope pull</span>, or a local dev world (<span style={{ fontFamily: 'var(--font-mono)' }}>.dump.json</span>; for <span style={{ fontFamily: 'var(--font-mono)' }}>.sqlite</span> files use <span style={{ fontFamily: 'var(--font-mono)' }}>substrat scope restore</span>).
+          Download this app’s data, or replace it with a full-fidelity dump, such as a local dev world (<span style={{ fontFamily: 'var(--font-mono)' }}>.dump.json</span>). An export from here is masked and cannot be imported back: to put real data back, ask support, who can see what can be restored.
         </span>
         <div style={{ flex: 1 }} />
         <Button onClick={doExport} disabled={exporting}>{exporting ? 'Exporting…' : 'Export data'}</Button>
@@ -2895,8 +2894,6 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
           Importing <span style={{ fontFamily: 'var(--font-mono)' }}>{pending?.name}</span> ({pending?.tables.length} tables, {pending?.rows} rows):
           <div>→ ALL current data in {app.name} is replaced by the file’s</div>
           <div>→ a preview of today’s data is created first (kept 7 days)</div>
-          <div>→ a pseudonymized export restores fake names, emails and phones over real ones</div>
-          {pending?.masked && <div>→ this file is masked: everyone loses access to the app, the owner too</div>}
         </div>
       </Dialog>
     </div>

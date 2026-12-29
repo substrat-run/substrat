@@ -144,6 +144,15 @@ export function moduleObjectsContractSuite(
             }
           : {},
       );
+      // A scope another deployment serves: what is gone is judged by what that one holds, not by this store.
+      const servingObjects = [
+        { type: 'table', name: 'mo_ledger', tbl_name: 'mo_ledger', sql: 'CREATE TABLE mo_ledger (id TEXT)' },
+        { type: 'index', name: 'mo_served_only', tbl_name: 'mo_ledger', sql: 'CREATE INDEX mo_served_only ON mo_ledger (id)' },
+      ];
+      await expect(host.restoreScope(staff, t, s, old, { servingObjects })).rejects.toThrow(/ had; the scope now has the index mo_served_only, which would be gone; nothing was loaded/);
+      await host.restoreScope(staff, t, s, old, { servingObjects, acceptSchemaLoss: { reason: 'served elsewhere' } });
+      const served = (await host.admin.auditLog(staff, { scopeId: s })).filter((r) => r.action === 'restoreScope').map((r) => r.after);
+      if (audited) expect(served).toContainEqual(expect.objectContaining({ schemaRecord: expect.objectContaining({ reason: 'served elsewhere', lacking: ['index mo_served_only'] }) }));
     });
   });
 }

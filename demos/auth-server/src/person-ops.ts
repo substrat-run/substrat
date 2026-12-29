@@ -66,7 +66,7 @@ export function managementUser(sql: SqlExec, where: 'id' | 'email', value: strin
  * disabled provider's row as "not a way in" would turn a reversible state into a permitted,
  * irreversible unlink.
  */
-const METHOD_IS_USABLE = "(provider_id <> 'credential' OR (password IS NOT NULL AND password <> ''))";
+export const METHOD_IS_USABLE = "(provider_id <> 'credential' OR (password IS NOT NULL AND password <> ''))";
 
 export interface SignInMethodRow {
   id: string;

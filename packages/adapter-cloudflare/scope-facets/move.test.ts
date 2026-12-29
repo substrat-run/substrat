@@ -562,8 +562,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect('fence' in again && issued === again.fence + 1).toBe(true);
     await objectStub(s).releaseScopeTransition('held-by-a-move');
     expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: false, class: 'object' });
-    await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
-    await runDurableObjectAlarm(stub);
+    await wake(s);
     expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'object', registration: null });
     expect(await count(routed, t, s)).toBe(2);
   });
@@ -576,12 +575,9 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       scopeId: s, requestedAt: new Date(triedAt).toISOString(), attempts: 1,
       lastError: 'an earlier try failed', lastTriedAt: new Date(triedAt).toISOString(),
     };
-    // The alarm is armed for now by something else (a live expiry, a scope wake): not this move's retry.
-    await runInDurableObject(stub, async (_i, state) => {
-      await state.storage.put(FACET_MOVE_KEY, failed);
-      await state.storage.setAlarm(Date.now());
-    });
-    await runDurableObjectAlarm(stub);
+    // The alarm fires for something else (a live expiry, a scope wake): not this move's retry.
+    await runInDurableObject(stub, (_i, state) => state.storage.put(FACET_MOVE_KEY, failed));
+    await wake(s);
     expect(await routed.facetMoveStateLocal(s)).toMatchObject({ class: 'object', registration: failed, progress: { phase: 'waiting', try: 2 } });
     const armed = await runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
     expect(armed).toBeGreaterThanOrEqual(triedAt + facetMoveBackoffMs(1));
@@ -589,11 +585,8 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
 
     // Once due, the next wake copies.
     const due: FacetMoveRegistration = { ...failed, lastTriedAt: new Date(triedAt - facetMoveBackoffMs(1)).toISOString() };
-    await runInDurableObject(stub, async (_i, state) => {
-      await state.storage.put(FACET_MOVE_KEY, due);
-      await state.storage.setAlarm(Date.now());
-    });
-    await runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, (_i, state) => state.storage.put(FACET_MOVE_KEY, due));
+    await wake(s);
     await eventually(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
   });
 

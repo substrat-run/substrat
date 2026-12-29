@@ -2712,6 +2712,8 @@ interface CopiedTableDef {
   reference?: DirectoryReferenceKind | null;
   horizon?: number | null;
   row_count?: number | null;
+  /** Set when rows of a by-reference table were replaced while this copy was open (`markReferenceReplaced`). */
+  touched?: number | null;
 }
 
 function decodeDirectoryDumpCursor(cursor: string): DirectoryDumpCursor {
@@ -4402,7 +4404,9 @@ export class ControlPlaneDO extends DurableObject {
    * read live up to the rowid each held at the first page, which is most of what the snapshot
    * wrote; with `'verify'` they are copied as before and the last page reports what a by-reference
    * read would have held (`referenceCheck`). The first page also returns the directory's PITR
-   * bookmark at the copy's instant (`bookmark`), whatever the mode.
+   * bookmark at the copy's instant (`bookmark`), whatever the mode. Under `on`, a page that reads a
+   * by-reference table to its end says how many rows are left under its horizon (`referenceRemaining`),
+   * which the copy's taker holds what it was handed to.
    */
   async exportDumpPage(
     cursor: string | null,
@@ -4430,7 +4434,11 @@ export class ControlPlaneDO extends DurableObject {
     const defs = (this.sql
       .exec(`SELECT * FROM ${COPY_TABLES_TABLE} WHERE ord >= ? ORDER BY ord`, at.ord)
       .toArray() as unknown as CopiedTableDef[]);
+    // Every table not read to its end yet, not only this page's: a paused copy then ends on the page it resumes
+    // with, and its taker starts a new one at once.
+    if (mode === 'on') this.assertReferencesNotReplaced(defs);
     const tables: ScopeDumpTable[] = [];
+    const remaining: { table: string; rows: number }[] = [];
     let bytes = 0;
     let next: string | null = null;
     for (const def of defs) {
@@ -4460,8 +4468,13 @@ export class ControlPlaneDO extends DurableObject {
         }
         if (full || read.length < DIRECTORY_READ_BATCH) break;
       }
-      // Read to its end: an append-only table must still hold every row it held at the copy's instant.
-      if (live && !full && def.reference === 'append-only') this.assertReferenceComplete(def);
+      // Read to its end, in this turn: what the table still holds of the rows it held at the copy's instant. An
+      // append-only table must hold them all; a log table's count goes to the copy's taker, which has every page.
+      if (live && !full) {
+        const rowsNow = this.referenceRemaining(def);
+        if (def.reference === 'append-only') this.assertReferenceComplete(def, rowsNow);
+        remaining.push({ table: name, rows: rowsNow });
+      }
       tables.push({ name, ddl, columns, rows });
       if (full) {
         next = JSON.stringify({ copyId: at.copyId, ord, after: last } satisfies DirectoryDumpCursor);
@@ -4483,6 +4496,7 @@ export class ControlPlaneDO extends DurableObject {
       next,
       ...(taken ? { copiedTables: taken.tables, bookmark } : {}),
       ...(referenceTables ? { referenceTables } : {}),
+      ...(remaining.length ? { referenceRemaining: remaining } : {}),
       ...(referenceCheck ? { referenceCheck } : {}),
     };
   }
@@ -4516,11 +4530,37 @@ export class ControlPlaneDO extends DurableObject {
     }
   }
 
-  /** #3325: an append-only table read by reference lost no row under its horizon while it was read. */
-  private assertReferenceComplete(def: CopiedTableDef): void {
+  /**
+   * Rows of a by-reference table were deleted and written again. The new rows may take the rowids the old ones
+   * had, in another order, so pages read before and after would carry one key twice and another never, with the
+   * count unchanged. Marked in the copy's own list, in the writer's transaction; with no copy open nothing is written.
+   */
+  private markReferenceReplaced(table: string): void {
+    if (!tableExists(this.sql, COPY_TABLES_TABLE)) return;
+    // `SELECT *`: a copy begun by earlier code has no such column, and reads this table from its snapshot.
+    const def = this.sql.exec(`SELECT * FROM ${COPY_TABLES_TABLE} WHERE name = ?`, table).toArray()[0] as unknown as CopiedTableDef | undefined;
+    if (!def?.reference || def.touched !== null) return;
+    this.sql.exec(`UPDATE _directory_copy_tables SET touched = 1 WHERE ord = ?`, def.ord);
+  }
+
+  /** No by-reference table among `defs` had rows replaced since the copy began (`markReferenceReplaced`). */
+  private assertReferencesNotReplaced(defs: readonly CopiedTableDef[]): void {
+    const replaced = defs.find((d) => d.touched);
+    if (replaced) {
+      throw substratError('conflict', `directory table ${replaced.name} had rows replaced while this copy was read; start again`);
+    }
+  }
+
+  /** The rows a by-reference table holds now under its horizon: one count, a row read for each of them. */
+  private referenceRemaining(def: CopiedTableDef): number {
     const { n } = this.sql
       .exec(`SELECT count(*) AS n FROM ${quoteIdent(def.name)} WHERE rowid <= ? AND (${directoryDumpWhere(def.name)})`, Number(def.horizon))
       .one() as { n: number };
+    return Number(n);
+  }
+
+  /** #3325: an append-only table read by reference lost no row under its horizon while it was read. */
+  private assertReferenceComplete(def: CopiedTableDef, n: number): void {
     if (n !== Number(def.row_count)) {
       throw substratError(
         'conflict',
@@ -4584,7 +4624,7 @@ export class ControlPlaneDO extends DurableObject {
       this.sql.exec(`INSERT INTO _directory_copy (copy_id, captured_at, mode) VALUES (?, ?, ?)`, copyId, capturedAt, mode);
       this.sql.exec(
         `CREATE TABLE ${COPY_TABLES_TABLE} (ord INTEGER PRIMARY KEY, name TEXT NOT NULL, ddl TEXT NOT NULL, columns TEXT NOT NULL,
-           reference TEXT, horizon INTEGER, row_count INTEGER)`,
+           reference TEXT, horizon INTEGER, row_count INTEGER, touched INTEGER)`,
       );
       const defs = this.dumpTableDefs();
       defs.forEach(({ name, sql }, ord) => {
@@ -10220,7 +10260,15 @@ export class ControlPlaneDO extends DurableObject {
   // -- the daily Cloudflare cost rollup (#3316) — kernel `cost-rollup.ts` -----------
   // Attributed through the directory inside the transaction that records the day.
   recordCostDay(input: CostDayReadInput): { recorded: number } {
-    return { recorded: this.ctx.storage.transactionSync(() => recordCostDayRows(doRedactionSql(this.sql), input)) };
+    return {
+      recorded: this.ctx.storage.transactionSync(() => {
+        // A successful read replaces the rows its day holds: those an earlier pass's script count left.
+        const replaces = !('error' in input) && this.sql.exec(`SELECT 1 FROM _substrat_cost_days WHERE day = ? LIMIT 1`, input.day).toArray().length > 0;
+        const recorded = recordCostDayRows(doRedactionSql(this.sql), input);
+        if (replaces) this.markReferenceReplaced('_substrat_cost_days');
+        return recorded;
+      }),
+    };
   }
 
   recordCostContainers(input: CostContainersInput): CostContainersResult {

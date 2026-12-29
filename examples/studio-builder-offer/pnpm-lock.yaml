@@ -11,6 +11,9 @@ importers:
       '@substrat-run/adapter-cloudflare':
         specifier: ^0.306.0
         version: 0.306.0(zod@4.6.7)
+      '@substrat-run/attachment-extractors':
+        specifier: 0.2.167
+        version: 0.2.167(zod@4.6.7)
       '@substrat-run/contracts':
         specifier: ^0.294.0
         version: 0.294.0(zod@4.6.7)
@@ -488,6 +491,9 @@ packages:
 
   '@substrat-run/adapter-cloudflare@0.306.0':
     resolution: {integrity: sha512-3PwOhe2dbocmgPOCkleqp93b1LPIxAH7FYIG/9cuR/DGS3COlZ3F7sSoiUFa5uDJpj/gvz293IwHfE4gsUyYCw==}
+
+  '@substrat-run/attachment-extractors@0.2.167':
+    resolution: {integrity: sha512-dH/3+mNOqyqgiW7BtdqxqYBiQwfwKpX7cwyzi3yP7jQyjuMtWGs0CL7/m2l78bt0Iikf7glij/H1TN61IT6Ppg==}
 
   '@substrat-run/boundary-lint@0.11.0':
     resolution: {integrity: sha512-0pJAmnVxpHtcRf/By1kDrWtWu9TBMWDvViAPcvPlGUBe3PVjMI1r2STIUueggktuh7ItmmzNwLoq0JeokCPI4A==}
@@ -1240,6 +1246,12 @@ snapshots:
       '@substrat-run/contracts': 0.294.0(zod@4.6.7)
       '@substrat-run/kernel': 0.306.0(zod@4.6.7)
       '@substrat-run/model-view': 0.20.0(zod@4.6.7)
+    transitivePeerDependencies:
+      - zod
+
+  '@substrat-run/attachment-extractors@0.2.167(zod@4.6.7)':
+    dependencies:
+      '@substrat-run/kernel': 0.306.0(zod@4.6.7)
     transitivePeerDependencies:
       - zod
 

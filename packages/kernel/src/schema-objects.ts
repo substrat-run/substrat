@@ -11,7 +11,7 @@
  * What it cannot see: an index the app's own later migration drops with its table, as a rebuild
  * does. The replay loses it the same way, so both sides agree.
  */
-import { dumpObjectsPlan, isRuntimeTable, namesSpineTable, type DumpObjectRow } from '@substrat-run/contracts';
+import { dumpObjectsPlan, isPlatformDumpTable, isRuntimeTable, type DumpObjectRow } from '@substrat-run/contracts';
 import type { ReplayDatabase } from './migration-replay.js';
 import { blankSqlComments, executableSqlStatements } from './sql-statements.js';
 
@@ -55,8 +55,8 @@ export interface SchemaComparison {
 
 export type AppliedSchemaComparison = ({ readonly checked: true } & SchemaComparison) | StepRefused;
 
-/** The kernel's names, SQLite's, and a runtime's own. */
-const reserved = (name: string): boolean => namesSpineTable(name) || isRuntimeTable(name) || /^sqlite_/i.test(name);
+/** The platform's names, SQLite's, and a runtime's own. */
+const reserved = (name: string): boolean => isPlatformDumpTable(name) || isRuntimeTable(name) || /^sqlite_/i.test(name);
 
 /** The modules' own objects by lowercased name. The kernel's (`_substrat_*`) are `repairDerivedObjects`' to keep. */
 const byName = (rows: readonly DumpObjectRow[]): Map<string, DumpObjectRow> =>

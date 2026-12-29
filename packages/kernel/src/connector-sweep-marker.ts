@@ -1,4 +1,4 @@
-import type { Connection } from '@substrat-run/contracts';
+import type { Connection, ConnectorPersonWait } from '@substrat-run/contracts';
 import type { ConnectionOfTenant, ScopeHost } from './scope-host.js';
 import { ulid } from './ulid.js';
 
@@ -40,6 +40,8 @@ export interface SweepFailing {
   notBefore: string;
   /** The releases and bindings the newest of them ran against. */
   against: string;
+  /** Set where every one of them said it waits for a person: held for a day at a time, and no failure filed. */
+  person?: ConnectorPersonWait;
 }
 
 export interface SweepMarker extends SweepAttempt {

@@ -27,7 +27,10 @@ import {
   connectionSyncResult,
   connectionCheckoutRequest,
   connectionCheckoutResult,
+  connectionPersonWaitLine,
+  connectionPersonWaitOf,
   isVerticalConnectorProvider,
+  type ConnectorPersonWait,
   type Connection,
   type ConnectionReach,
   type ConnectionBindingsResult,
@@ -441,6 +444,8 @@ export interface ScopeSyncResult {
   errors: string[];
   /** On `failed`, what the tenant may read about why, when the connector built one from its own words (#3103). */
   said?: string[];
+  /** On `failed`, that the connector can only go on once a person has done something at the provider. */
+  waitsForPerson?: ConnectorPersonWait;
 }
 
 /** Poll ONE scope's binding on a connection, inside the same budget and deadline a sweep pass has. */
@@ -513,7 +518,12 @@ export async function relayConnectionSync(
       continue;
     }
     let error: string | undefined;
-    if (result.outcome === 'failed') {
+    const waits = result.outcome === 'failed' ? result.waitsForPerson : undefined;
+    if (waits) {
+      // Told on the connection, as a pass tells it, and filed as no failure: nothing is broken but the wait.
+      error = connectionPersonWaitLine(waits, connectionPersonWaitOf(connection)?.since ?? new Date(started).toISOString());
+      await host.admin.recordConnectionUse(connection.id, { ok: false, error }, { tenantId: connection.tenantId }).catch(() => undefined);
+    } else if (result.outcome === 'failed') {
       const reference = ulid();
       const why = [...new Set(result.said ?? [])].map((s) => s.slice(0, 200));
       error = `the binding did not land${why.length > 0 ? `: ${why.join('; ')}` : ''} (reference ${reference})`;
@@ -540,7 +550,7 @@ export async function relayConnectionSync(
       .recordSweepRun({
         kind: 'connector',
         unit: connection.id,
-        outcome: result.outcome === 'failed' ? 'failed' : 'ok',
+        outcome: waits ? 'skipped' : result.outcome === 'failed' ? 'failed' : 'ok',
         tenantId: scope.tenantId,
         scopeId: scope.id,
         vertical: scope.vertical,
