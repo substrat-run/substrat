@@ -6,8 +6,9 @@
  *
  * **Nothing asks yet.** The platform's supplied class forwards no such call, so no route and no scope can
  * reach `askMove`: every broker keeps its form. Whoever builds that call must hold the script for as long
- * as a move runs. A version from before this one, put on the script in the middle, serves the whole side
- * and knows nothing of the half copy on the other: an erasure would miss it.
+ * as a move runs, and names the last moment a copy may run to, inside that hold. A version from before this
+ * one, put on the script in the middle, serves the whole side and knows nothing of the half copy on the
+ * other: an erasure would miss it.
  *
  * The rows are in two databases, so "copied" and "switched" cannot be one transaction. The supervisor's
  * marker in the object decides who serves, and:
@@ -26,6 +27,10 @@
  *
  * Back, the facet's rows are still there when the object's transaction commits. The mark stays until they
  * are deleted, which happens before the object form answers its first call.
+ *
+ * **A facet that is not the form is deleted again**, at every opening of an object that ever moved, and once more
+ * a while after the move ended. Whether a facet's deletion is durable before the object's own record of it is not
+ * documented, and a copy left there would hold messages no erasure reaches.
  */
 import { ulid } from '@substrat-run/kernel';
 import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
@@ -87,6 +92,7 @@ export interface BrokerLastMove {
   readonly bytes: number;
   readonly attempts: number;
   readonly askedAt: number;
+  readonly endedAt: number;
   /** For how long no call was answered. */
   readonly stoppedMs: number;
 }
@@ -102,8 +108,14 @@ export interface BrokerMoveTiming {
   readonly deadlineMs: number;
   /** After an attempt that failed for no reason of the move's own. */
   readonly retryMs: number;
+  /** For how long the new form is asked what it would be, before anything stops. */
+  readonly checkMs: number;
+  /** A move with less than this left before the asker's last moment is not begun. */
+  readonly leastMs: number;
+  /** After a move ended, when a facet that is not the form is deleted once more. */
+  readonly againMs: number;
 }
-export const BROKER_MOVE_TIMING: BrokerMoveTiming = { deadlineMs: 60_000, retryMs: 1_000 };
+export const BROKER_MOVE_TIMING: BrokerMoveTiming = { deadlineMs: 60_000, retryMs: 1_000, checkMs: 10_000, leastMs: 10_000, againMs: 60_000 };
 
 /**
  * The most a move copies where whoever asks names no other limit. The object's rows are deleted inside the
@@ -138,11 +150,13 @@ export class MovableBroker {
   #inside = 0;
   #emptied: (() => void) | null = null;
   #asking = false;
+  /** When the facet a move left behind is deleted once more, or null where none can be. */
+  #again: number | null = null;
 
-  constructor(ctx: DurableObjectState, forms: BrokerForms, timing: BrokerMoveTiming = BROKER_MOVE_TIMING) {
+  constructor(ctx: DurableObjectState, forms: BrokerForms, timing: Partial<BrokerMoveTiming> = {}) {
     this.#ctx = ctx;
     this.#forms = forms;
-    this.#timing = timing;
+    this.#timing = { ...BROKER_MOVE_TIMING, ...timing };
     this.#moving = ctx.storage.kv.get<Moving>(BROKER_MOVING_KEY) ?? null;
     const m = this.#moving;
     // Before either form opens: what a move that was stopped has left, and that no later wake may come for.
@@ -150,7 +164,9 @@ export class MovableBroker {
     else if (m && Date.now() >= m.deadline) this.#giveUp(m, 'its deadline passed');
     else if (m) this.#door = 'stopped';
     // No marker after a move means the object serves, and one without a row would be chosen for the facet again.
-    const settled = !servedBySupervisor(ctx.storage) && ctx.storage.kv.get(BROKER_LAST_MOVE_KEY) !== undefined;
+    const last = servedBySupervisor(ctx.storage) ? undefined : ctx.storage.kv.get<BrokerLastMove>(BROKER_LAST_MOVE_KEY);
+    const settled = last !== undefined;
+    if (last && !this.#moving) this.#noFacet(last.endedAt);
     this.#form = settled || forms.choose(ctx.storage) === 'object' ? 'object' : 'facet';
     this.#broker = (this.#form === 'object' ? forms.object(ctx) : forms.supervisor(ctx)) as Broker;
   }
@@ -175,6 +191,7 @@ export class MovableBroker {
       this.#inside -= 1;
       // The form arms for its own wake as a call ends, and a supervisor may clear the alarm.
       if (this.#moving && this.#door === 'open') await this.#wake();
+      else if (this.#again !== null && this.#door === 'open') await armAlarmNoLaterThan(this.#ctx.storage, this.#again);
       if (this.#inside === 0) this.#emptied?.();
     }
   }
@@ -185,8 +202,11 @@ export class MovableBroker {
 
   async alarm(info?: AlarmInvocationInfo): Promise<void> {
     if (this.#door === 'left') return;
-    if (this.#moving) await runAlarm(this.#ctx.storage, info, () => this.#move());
-    else await this.#counted(() => this.#broker.alarm!(info));
+    if (this.#moving) return runAlarm(this.#ctx.storage, info, () => this.#move());
+    // While a move is asked for, the facet there is the one being checked.
+    if (this.#again !== null && this.#asking) this.#again += this.#timing.againMs;
+    else if (this.#again !== null && Date.now() >= this.#again) this.#noFacet();
+    await this.#counted(() => this.#broker.alarm!(info));
   }
 
   // -- the move -----------------------------------------------------------------------------
@@ -204,16 +224,20 @@ export class MovableBroker {
    * Ask for this broker to be moved. Refused before anything stops where that can be known: the way there
    * asks the facet what it would be. On the way back the facet is serving, so the same check is the copy's
    * first step. The answer says only that the move will run; `moveState` says how it went.
+   *
+   * `lastMoment` is the asker's, in epoch milliseconds: nothing is copied after it, however late the ask
+   * arrived. What is left after a switch, the facet's rows on the way back, has no deadline.
    */
-  async askMove(to: BrokerForm, asked: BrokerMoveAsked): Promise<BrokerMoveState> {
+  async askMove(to: BrokerForm, asked: BrokerMoveAsked, lastMoment: number): Promise<BrokerMoveState> {
     if (this.#moving || this.#asking) throw new BrokerMoveRefused(['a move of this broker is running']);
     if (to === this.#form) throw new BrokerMoveRefused([`this broker already runs as ${to === 'facet' ? 'a facet' : 'an object'}`]);
     this.#asking = true;
     try {
       const limited = { ...asked, limit: asked.limit ?? BROKER_MOVE_LIMIT };
       if (to === 'facet') await this.#check(limited);
-      const askedAt = Date.now();
-      const moving: Moving = { to, asked: limited, askedAt, deadline: askedAt + this.#timing.deadlineMs, attempts: 0 };
+      // After the check, which may have taken what was left.
+      const askedAt = this.#inTime(lastMoment);
+      const moving: Moving = { to, asked: limited, askedAt, deadline: Math.min(askedAt + this.#timing.deadlineMs, lastMoment), attempts: 0 };
       await this.#ctx.storage.transaction(async () => {
         this.#ctx.storage.kv.put(BROKER_MOVING_KEY, moving);
         await this.#wake();
@@ -225,6 +249,13 @@ export class MovableBroker {
     return this.moveState();
   }
 
+  /** Now, where enough is left before the last moment. Whatever is not a time is refused, not read as no limit. */
+  #inTime(lastMoment: number): number {
+    const now = Date.now();
+    if (!(lastMoment - now >= this.#timing.leastMs)) throw new BrokerMoveRefused(['too little time is left before the last moment it was given']);
+    return now;
+  }
+
   /** The move's own reasons, then the two ends', over a facet opened for this and thrown away. */
   async #check(asked: BrokerMoveAsked): Promise<void> {
     this.#refuseStrangers();
@@ -232,7 +263,9 @@ export class MovableBroker {
     try {
       const source = this.#object();
       const before = { facts: await source.facts(), view: await source.view() };
-      const reasons = brokerMoveRefusals(before, await this.#forms.end(this.#ctx, attempt).begin(attempt), asked);
+      const target = this.#forms.end(this.#ctx, attempt).begin(attempt);
+      const late = () => new BrokerMoveRefused(['the new form did not answer']);
+      const reasons = brokerMoveRefusals(before, await this.#before(Date.now() + this.#timing.checkMs, target, late), asked);
       if (reasons.length > 0) throw new BrokerMoveRefused(reasons);
     } finally {
       this.#ctx.facets.delete(BROKER_FACET);
@@ -318,10 +351,10 @@ export class MovableBroker {
   }
 
   /** `work`, or the deadline: a call that never ends, inside the broker or in its facet, holds no move past it. */
-  async #before<T>(deadline: number, work: Promise<T>): Promise<T> {
+  async #before<T>(deadline: number, work: Promise<T>, ended: () => Error = () => new BrokerMoveEnded('its deadline passed')): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new BrokerMoveEnded('its deadline passed')), Math.max(0, deadline - Date.now()));
+      timer = setTimeout(() => reject(ended()), Math.max(0, deadline - Date.now()));
     });
     // The loser's own failure, later, is nobody's.
     work.catch(() => undefined);
@@ -330,6 +363,13 @@ export class MovableBroker {
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
+  }
+
+  /** The object is the form: no facet may hold rows. `endedAt` of a move not long ago asks for one deletion more. */
+  #noFacet(endedAt?: number): void {
+    this.#ctx.facets.delete(BROKER_FACET);
+    const again = endedAt === undefined ? 0 : endedAt + this.#timing.againMs;
+    this.#again = again > Date.now() ? again : null;
   }
 
   /** The facet's instance only: its rows stay. */
@@ -369,7 +409,10 @@ export class MovableBroker {
     await this.#restart(() => this.#finishBack(m, switched));
   }
 
-  /** The facet's rows, and then the mark: in that order, so a stop between leaves the mark to come back for them. */
+  /**
+   * The facet's rows, and then the mark: in that order, so a stop between leaves the mark to come back for them.
+   * The wake the switch armed is the next opening's.
+   */
   #finishBack(m: Moving, copied: Pick<BrokerCopyReport, 'rows' | 'bytes'>): void {
     this.#ctx.facets.delete(BROKER_FACET);
     this.#ctx.storage.transactionSync(() => this.#record(m, 'moved', null, copied));
@@ -396,11 +439,13 @@ export class MovableBroker {
     storage.transactionSync(() => {
       if (m.to === 'object') this.#object().clear();
       this.#record(m, 'given up', why, { rows: 0, bytes: 0 });
+      // For the broker's own work, which the move held up; and with the record, so that whatever ends this
+      // instance the object opens again and deletes the half copy.
+      void this.#wake();
     });
     this.#moving = null;
+    if (m.to === 'facet') this.#again = Date.now() + this.#timing.againMs;
     console.error(`substrat: a delivery broker was not moved: ${why}`);
-    // The broker's own work, which the move held up.
-    void this.#wake();
   }
 
   /** How a move ended, in place of its mark. */
@@ -408,7 +453,7 @@ export class MovableBroker {
     const now = Date.now();
     this.#ctx.storage.kv.delete(BROKER_MOVING_KEY);
     this.#ctx.storage.kv.put<BrokerLastMove>(BROKER_LAST_MOVE_KEY, {
-      to: m.to, result, why, rows: copied.rows, bytes: copied.bytes, attempts: m.attempts, askedAt: m.askedAt,
+      to: m.to, result, why, rows: copied.rows, bytes: copied.bytes, attempts: m.attempts, askedAt: m.askedAt, endedAt: now,
       stoppedMs: m.stoppedAt === undefined ? 0 : now - m.stoppedAt,
     });
   }

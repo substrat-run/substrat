@@ -811,7 +811,7 @@ export interface SupervisedDeliveryBrokerOptions {
    */
   readonly keepObjectBrokers?: boolean;
   /** How long a move may take and wait (`BROKER_MOVE_TIMING`). A test's. */
-  readonly moveTiming?: BrokerMoveTiming;
+  readonly moveTiming?: Partial<BrokerMoveTiming>;
 }
 
 type BrokerClass = new (ctx: DurableObjectState, env: never) => object;

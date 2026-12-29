@@ -122,15 +122,15 @@ export class TwoFormBrokerDO extends SubstratDeliveryBrokerDO {
 }
 
 /** How long a move may take, per broker name, where a test says other than this. */
-export function moveTimings(): Map<string, BrokerMoveTiming> {
-  const g = globalThis as unknown as Record<symbol, Map<string, BrokerMoveTiming> | undefined>;
+export function moveTimings(): Map<string, Partial<BrokerMoveTiming>> {
+  const g = globalThis as unknown as Record<symbol, Map<string, Partial<BrokerMoveTiming>> | undefined>;
   return (g[Symbol.for('broker-facets.move-timings')] ??= new Map());
 }
-const MOVE_TIMING: BrokerMoveTiming = { deadlineMs: 10_000, retryMs: 50 };
+const MOVE_TIMING: Partial<BrokerMoveTiming> = { deadlineMs: 10_000, retryMs: 50 };
 
 /** Where a test holds a broker still: a hand-off that has entered it, or a page the facet has answered with. Oldest first. */
 export interface Hold { reached: boolean; open: boolean; fails?: string }
-type HoldPoint = 'handOff' | 'page' | 'finish';
+type HoldPoint = 'handOff' | 'begin' | 'page' | 'finish';
 export function holdsAt(name: string, point: HoldPoint): Hold[] {
   const g = globalThis as unknown as Record<symbol, Map<string, Hold[]> | undefined>;
   const all = (g[Symbol.for('broker-facets.holds')] ??= new Map());
@@ -149,6 +149,10 @@ type ObjectForm = new (c: DurableObjectState, e: unknown) => { handOff(...args: 
 class HeldSupervisor extends Supervisor {
   static moveEnd(ctx: DurableObjectState, env: FixtureEnv, attempt: string) {
     const end = (Supervisor as unknown as BrokerSupervisorMoves).moveEnd(ctx, env, attempt);
+    const begin = async (...args: Parameters<typeof end.begin>) => {
+      await held(ctx.id.name!, 'begin');
+      return end.begin(...args);
+    };
     const page = async (...args: Parameters<typeof end.page>) => {
       const answered = await end.page(...args);
       await held(ctx.id.name!, 'page');
@@ -158,8 +162,9 @@ class HeldSupervisor extends Supervisor {
       await held(ctx.id.name!, 'finish');
       return end.finish(...args);
     };
+    const holds: Record<PropertyKey, unknown> = { begin, page, finish };
     return new Proxy(end, {
-      get: (t, k) => (k === 'page' ? page : k === 'finish' ? finish : (...args: unknown[]) => (t as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>)[k]!(...args)),
+      get: (t, k) => holds[k] ?? ((...args: unknown[]) => (t as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>)[k]!(...args)),
     });
   }
 }
@@ -198,7 +203,7 @@ export class MovingBrokerDO extends SubstratDeliveryBrokerDO {
     }
     this.#mover = opened instanceof MovableBroker ? opened : undefined;
   }
-  async askMove(to: BrokerForm, asked: BrokerMoveAsked) { return this.#mover!.askMove(to, asked); }
+  async askMove(to: BrokerForm, asked: BrokerMoveAsked, lastMoment = Date.now() + 90_000) { return this.#mover!.askMove(to, asked, lastMoment); }
   async moveState() { return this.#mover!.moveState(); }
 }
 
