@@ -799,7 +799,10 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       const backlog = wants?.has(LAKE_BACKLOG_KICK) === true;
       const byBroker = brokerAskedFor(wants, 'events');
       let failed = false;
-      const full = await drainScopeLake(env, t, s, { byBroker, backlog }, storage).catch((err) => {
+      // K-73: the carried record, unless the run drained intents first: that can take minutes, and the scope may
+      // have moved meanwhile, so the lake then reads its own.
+      const known = asked('intents') ? undefined : carried;
+      const full = await drainScopeLake(env, t, s, { byBroker, backlog, ...(known ? { known } : {}) }, storage).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         failed = true;
         return false;
@@ -871,12 +874,20 @@ function carriedVerdictFor(rec: Scope, verdict: CarriedVerdict | undefined): boo
 }
 
 /** The carried record and its verdict, taken (never left for a second run), when the run is a kick's and the record young. */
-export function takeCarried(t: TenantId, s: ScopeId, returns: number, now: number): { rec: Scope; verdict?: CarriedVerdict } | undefined {
+export function takeCarried(t: TenantId, s: ScopeId, returns: number, now: number): (CarriedScope & { verdict?: CarriedVerdict }) | undefined {
   const key = kickCoalescerName(t, s);
   const held = carriedRecords.get(key);
   carriedRecords.delete(key);
-  if (!held || returns > 0 || now - held.at > CARRIED_RECORD_MS) return undefined;
-  return { rec: held.rec, ...(held.verdict ? { verdict: held.verdict } : {}) };
+  if (!held || returns > 0 || !stillCarried(held, now)) return undefined;
+  return { rec: held.rec, at: held.at, ...(held.verdict ? { verdict: held.verdict } : {}) };
+}
+
+/** K-73: a scope's record as the door read it, and when the kick handed it over. */
+export type CarriedScope = { rec: Scope; at: number };
+
+/** The carried record while it is within its bound NOW, asked at each use; past it the caller reads its own. */
+export function stillCarried(carried: CarriedScope | undefined, now: number): Scope | undefined {
+  return carried && now - carried.at <= CARRIED_RECORD_MS ? carried.rec : undefined;
 }
 
 /** `takeCarried`'s record alone. */
@@ -1304,13 +1315,18 @@ export async function lakeDrainOf(
   return { retired, hold: lakeHoldOf(retired, byBroker, now) };
 }
 
-async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }, storage?: DurableObjectStorage): Promise<boolean> {
-  const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker);
+/**
+ * Ships one scope's lake from its drain object. `known` (K-73) serves the owner check and the read of the events
+ * while it is young; the stamp reads the record itself, since it has to land where the rows are then.
+ */
+async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean; known?: CarriedScope }, storage?: DurableObjectStorage): Promise<boolean> {
+  const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker, opts.known);
   const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
   if (!owner && !handedOver) return false;
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
-  const { shipped, stamped, held, overdue, left, skipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
+  const host = hostFor(opts.known ? { ...env, [KICK_CARRIED]: opts.known } : env);
+  const { shipped, stamped, held, overdue, left, skipped } = await drainScopeEvents(host, { actor: SWEEP_ACTOR }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -1594,6 +1610,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   [PASS_ACCESS_SUMMARY]?: AccessSummarySlot;
   [PASS_LAKE_NET]?: PassLakeNet;
   [PASS_SETTLED_MAIL]?: SettledMailTally;
+  [KICK_CARRIED]?: CarriedScope;
   SOURCE_BUILDER?: Fetcher;
   STUDIO_ACCESS?: { allowed(team: string, subject: string): Promise<boolean> };
   GITHUB_APP_ID?: string;
@@ -4923,8 +4940,8 @@ const staleIntentsFiled: StaleIntentsFiled = new Set<string>();
 function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
   if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
   const directory = directoryHostFor(env);
-  const resolved = async (tenantId: TenantId, scopeId: ScopeId, vertical: string): Promise<{ client: VerticalClient; rec: Scope }> => {
-    const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
+  const resolved = async (tenantId: TenantId, scopeId: ScopeId, vertical: string, known?: Scope): Promise<{ client: VerticalClient; rec: Scope }> => {
+    const rec = known ?? (await directory.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId));
     const client = rec ? await resolveVerticalForScopeFor(env)(rec) : undefined;
     if (!rec || !client) {
       throw new Error(`no deployment serving scope ${scopeId} (app '${vertical}') — cannot drain its events`);
@@ -4943,7 +4960,10 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
   const readAt = env[PASS_ACCESS_SUMMARY] ? new Map<ScopeId, { client: VerticalClient; rec: Scope }>() : undefined;
   return {
     readUndrained: async (a) => {
-      const { client, rec } = await resolved(a.tenantId, a.scopeId, a.vertical);
+      // K-73: a kick's run takes the record its door read. A scope that moved since refuses the read or answers from
+      // the copy it left, as it does when it moves between a fresh read of the record and this call.
+      const known = stillCarried(env[KICK_CARRIED], Date.now());
+      const { client, rec } = await resolved(a.tenantId, a.scopeId, a.vertical, known?.tenantId === a.tenantId && known.id === a.scopeId ? known : undefined);
       // #2544: a deployment that does not hold an active scope is a standing condition, judged here.
       const events = await undrainedOrNotHeld({
         scopeId: a.scopeId,
@@ -5279,6 +5299,9 @@ interface PassLakeNet {
 
 /** What this pass's visits answered about settled mail, and whether it clears the stored. A symbol, as `PASS_ACCESS_SUMMARY`. */
 const PASS_SETTLED_MAIL = Symbol('pass settled mail');
+
+/** K-73: the scope record a kick's run was carried, for the read of that scope's events. A symbol, as `PASS_ACCESS_SUMMARY`. */
+const KICK_CARRIED = Symbol('kick carried record');
 
 /** A symbol, as `PASS_ACCESS_SUMMARY`: only a pass's env carries it, so a request or a kick compares nothing. */
 const PASS_LAKE_NET = Symbol('pass lake net');
@@ -7155,7 +7178,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   // the broker retries: the pass hands this scope to the same object, so nothing else ships it.
   if (kick.lake) {
     if (!delivery.lake || !modeRec?.vertical || modeRec.status !== 'active') return Response.json({ ...report, wake, brokerLake: 'declined' });
-    const queued = await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events', BROKER_LAKE_KICK]);
+    const queued = await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events', BROKER_LAKE_KICK], modeRec, routedVerdict(modeRec));
     if (queued === 'lost' || queued === 'unwired') return refuse('unavailable', `the scope's drain object could not take the lake's ship (${queued}); the broker retries`);
     return Response.json({ ...report, wake, brokerLake: 'shipping', lake: queued });
   }
@@ -7165,7 +7188,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   // again on its back-off while events are left. A kick that cannot land puts the scope in today's behind set, where the
   // pass visits and kicks it as before for the rest of the day.
   if (lakeBackstopAsk) {
-    const lakeBackstop = await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events']);
+    const lakeBackstop = await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events'], modeRec, routedVerdict(modeRec));
     if (lakeBackstop === 'lost' || lakeBackstop === 'unwired') {
       await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [sids.data], remove: [], hour: -1 }).catch((err: unknown) => {
         console.error('lake backstop: the behind set could not take the scope; its own hour is its next kick', { scopeId: sids.data, err });
@@ -7569,10 +7592,10 @@ function lakeShipsFromDrainObject(env: Pick<Env, 'PLATFORM_DRAIN_KICK' | 'SUBSTR
  * anyone: off (the default) costs no read. A failed read is not owned, so the drain keeps the lake.
  */
 /** `lakeDrainOf` for a scope by id; a switch that names nobody costs no directory read. */
-async function brokerLakeOwnerFor(env: Env, t: TenantId, s: ScopeId, byBroker: boolean): Promise<Awaited<ReturnType<typeof lakeDrainOf>>> {
+async function brokerLakeOwnerFor(env: Env, t: TenantId, s: ScopeId, byBroker: boolean, known?: CarriedScope): Promise<Awaited<ReturnType<typeof lakeDrainOf>>> {
   const text = env.DELIVERY_BROKER_LAKE?.trim();
   if (!text || text === 'off') return undefined;
-  const rec = await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s).catch(() => undefined);
+  const rec = stillCarried(known, Date.now()) ?? (await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s).catch(() => undefined));
   return rec ? lakeDrainOf(env, rec, byBroker, Date.now()) : undefined;
 }
 
