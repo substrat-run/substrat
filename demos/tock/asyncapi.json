@@ -740,6 +740,7 @@
       "pauseMs": 30000,
       "maxPauseMs": 600000,
       "slowDownMs": 5000,
+      "minSlowDownMs": 1000,
       "maxSlowDownMs": 3600000,
       "deadLetterRetentionMs": 1209600000,
       "deliveredRetentionMs": 86400000,
