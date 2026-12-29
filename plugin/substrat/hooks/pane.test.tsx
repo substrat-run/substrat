@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine as TestEngine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { changesIn, promoteArgs, promoteRefusalIn, refusalFor, reviewUploadIn, slugIn, substratCalls, waitingPromoteIn } from './approvals-parse'
+import { changesIn, promoteArgs, promoteRefusalIn, promoteWords, refusalFor, segments, reviewUploadIn, slugIn, substratCalls, waitingPromoteIn } from './approvals-parse'
 import {
   appsIn,
   branchesIn,
@@ -386,7 +386,7 @@ describe('a promote waiting in prod, checked at session start (#3194)', () => {
 describe('a refusal that ends by pointing here (#3194)', () => {
   test('still parses, and the pointer is not in what the pane shows', () => {
     const printed = `${REFUSED}\n\nwaiting for a person, not broken: approve it in the Substrat approvals pane (/substrat-approvals in Claude), or read it with \`substrat promote acme --review-only\``
-    const r = promoteRefusalIn({ launcher: ['npx', 'substrat'], args: ['push', '--promote', 'prod'] }, printed)
+    const r = promoteRefusalIn({ launcher: ['npx', 'substrat'], args: ['push', '--promote', 'prod'], sole: true }, printed)
     expect(r).toMatchObject({ slug: 'acme', versionId: '01JX9ZV3Q8', acks: ['--ack-permissions', '--ack-migrations'], review: `01JX9ZV0AA:${'e'.repeat(64)}` })
     expect(r?.text).not.toContain('waiting for a person')
     expect(r?.text.endsWith(`--review 01JX9ZV0AA:${'e'.repeat(64)}`)).toBe(true)
@@ -986,6 +986,94 @@ describe('an approval goes to the control plane that asked for it', () => {
   test('a service token the CLI printed is never a target either', () => {
     const r = refusal('npx substrat push --promote prod --cp https://cp.example', REFUSED.replace('browser session', 'service token'))!
     expect(r.target.kind).toBe('unknown')
+  })
+
+  // What a script, a branch or a comment can make a naive reading take for the call's own place.
+  const A = 'https://a.example'
+  const B = 'https://b.example'
+  const ann = (url: string, workspace?: string) => `authenticating with browser session${workspace ? ` (workspace ${workspace})` : ''} at ${url}\n`
+  const REF = UNSAID.replace(/^authenticating.*\n/, '')
+  const noButton = (command: string, printed: string, secret?: string) => {
+    const calls = substratCalls(command)
+    for (const call of calls) {
+      const r = promoteRefusalIn(call, printed)
+      if (!r) continue
+      expect(r.target.kind).toBe('unknown')
+      expect(promoteArgs(r)).not.toContain('--cp')
+      if (secret) expect(JSON.stringify([r, promoteWords(r)])).not.toContain(secret)
+    }
+    expect(calls.some((c) => promoteRefusalIn(c, printed))).toBe(true)
+  }
+
+  for (const [why, command, printed] of [
+    ['a script announced first, the promote acted elsewhere', 'npm run seed; substrat promote acme --version 01JX9ZV3Q8', ann(A) + 'ok\n' + ann(B) + REF],
+    ['two lines, the same plane and two workspaces', 'substrat promote acme --version 01JX9ZV3Q8 --cp ' + A, ann(A, 'w1') + ann(A, 'w2') + REF],
+    ['an assignment that was never exported, output cut', `SUBSTRAT_CP_URL=${A}; substrat promote acme --version 01JX9ZV3Q8 2>&1 | tail -40`, REF],
+    ['an export in a branch that may not run', `[ -n "$CI" ] && export SUBSTRAT_CP_URL=${A}; substrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF],
+    ['an earlier call, an assignment not exported', `SUBSTRAT_CP_URL=${A}; substrat push; substrat promote acme --version 01JX9ZV3Q8`, ann('https://default.example') + REF],
+    ['an export inside a heredoc', `cat > n.md <<EOF\nexport SUBSTRAT_CP_URL=${A}\nEOF\nsubstrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF],
+    ['a variable as the address', 'substrat promote acme --version 01JX9ZV3Q8 --cp "$CP" | tail -40', REF],
+    ['a command substitution as the address', 'substrat promote acme --version 01JX9ZV3Q8 --cp $(cat cp.txt) | tail -40', REF],
+    ['a brace list as the address', 'substrat promote acme --version 01JX9ZV3Q8 --cp https://{a,b}.example | tail -40', REF],
+    ['an address in a comment', `substrat promote acme --version 01JX9ZV3Q8 2>&1 | tail -40 # --cp ${A}`, REF],
+    ['a comment after an earlier call', `substrat push && substrat promote acme --version 01JX9ZV3Q8 # not --cp ${A}`, REF],
+    ['a call sent to the background', `substrat push --cp ${A} & substrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF],
+    ['another call after it', `substrat promote acme --version 01JX9ZV3Q8 --cp ${A}; substrat status --cp ${B}`, ann(A) + REF],
+  ] as const) test(`no button: ${why}`, () => noButton(command, printed))
+
+  test('no button, and nothing kept, for an assignment in front of the CLI or a password in the address', () => {
+    noButton(`NPM_TOKEN=SECRET-VALUE substrat promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, 'SECRET-VALUE')
+    // Built in two parts, so no scanner reads the fixture as a credential in a URL.
+    noButton(`substrat promote acme --version 01JX9ZV3Q8 --cp https://u:${'SECRET-VALUE'}@b.example | tail -40`, REF, 'SECRET-VALUE')
+    noButton('substrat promote acme --version 01JX9ZV3Q8 --cp "https://b.example/?k=SECRET-VALUE" | tail -40', REF, 'SECRET-VALUE')
+    expect(substratCalls('NODE_ENV=x NPM_TOKEN=SECRET-VALUE npx substrat push')[0]!.launcher).toEqual(['npx', 'substrat'])
+  })
+
+  test('a button only for the call that is the whole command, and a line broken over lines is one', () => {
+    for (const command of [
+      `substrat promote acme \\\n  --version 01JX9ZV3Q8 \\\n  --cp ${B}`,
+      `cd demos/acme && export SUBSTRAT_CP_URL=${B} && substrat promote acme --version 01JX9ZV3Q8 2>&1 | tail -40`,
+    ]) {
+      const r = promoteRefusalIn(substratCalls(command)[0]!, ann(B) + REF)!
+      expect(r.target).toEqual({ kind: 'known', target: { cp: B } })
+    }
+    // A continued line is no word: the slug is the slug.
+    expect(substratCalls('substrat promote \\\n x --version v1')[0]!.args).toEqual(['promote', 'x', '--version', 'v1'])
+    expect(segments('substrat promote x # --ack-migrations')).toEqual([['substrat', 'promote', 'x']])
+    expect(segments('a 2>&1 | b &> log')).toEqual([['a', '2>&1'], ['b', '&>', 'log']])
+  })
+
+  test('the pane\'s reads follow the last call only in its own folder and until a login changes the plane', async ($, on) => {
+    const { runs, logins } = engine(on, argv => (argv.includes('--review-only') ? { exitCode: 0, stdout: WAITING } : { exitCode: 0, stdout: '{}' }), VERTICAL, {
+      login: { exitCode: 0, stdout: JSON.stringify([{ controlPlaneUrl: 'https://stored.example', defaultTenant: null, active: true, kind: 'browser' }]) },
+    })
+    // Only a command that changes something prints where it acted.
+    on('tool.call', (_, e) => ({ result: {}, text: /push/.test((e as { command?: string }).command ?? '') ? ann(A) + 'ok' : 'ok' }))
+    await $.session.start({ cwd: '/work/acme', surface: 'desktop', isInteractive: true })
+    const reads = () => runs.filter(r => r.includes('status')).at(-1)!.slice(-2)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+    await $.tool.call({ tool: 'Bash', command: `substrat push --cp ${A}` })
+    await ui.press({ key: 'refresh' })
+    expect(reads()).toEqual(['--cp', A])
+
+    // The login moved the plane: what the call said is no longer the answer.
+    await $.tool.call({ tool: 'Bash', command: 'substrat login --use b' })
+    await ui.press({ key: 'refresh' })
+    expect(reads()).toEqual(['--cp', 'https://stored.example'])
+
+    // Another folder, or a call that named nothing, is not this project's plane.
+    await $.tool.call({ tool: 'Bash', command: `cd ../other && substrat push --cp ${A}` })
+    await ui.press({ key: 'refresh' })
+    expect(reads()).toEqual(['--cp', 'https://stored.example'])
+    await $.tool.call({ tool: 'Bash', command: `substrat push --cp ${A}` })
+    await $.tool.call({ tool: 'Bash', command: 'substrat status' })
+    await ui.press({ key: 'refresh' })
+    expect(reads()).toEqual(['--cp', 'https://stored.example'])
+    expect(logins.length).toBeGreaterThan(0)
+    // The footer says which plane the lists are from.
+    expect(await ui.find({ type: 'Text', text: /from https:\/\/stored\.example/ })).toBeDefined()
+    await ui.unmount()
   })
 
   test('the pane shows where it runs before the button, and runs there', async ($, on) => {

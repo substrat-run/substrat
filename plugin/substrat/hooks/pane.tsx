@@ -218,7 +218,9 @@ let lastLauncher: readonly string[] = ['npx', '--yes', '@substrat-run/cli@latest
  * runs go there, so what it shows and what it runs come from the control plane the agent was
  * working against, not from the login's default.
  */
-let lastTarget: TargetRead | undefined
+let lastTarget: { readonly target: TargetRead; readonly cwd: string } | undefined
+/** Where the pane's last read of its own acted, for the footer: the person sees which plane the lists come from. */
+let reading: TargetRead | undefined
 
 /** What an unrelated run could not decide: no call named a control plane and no login says which is current. */
 const NO_TARGET: TargetRead = { kind: 'unknown', why: 'no control plane is named, and the stored login does not say which is current' }
@@ -228,7 +230,9 @@ const NO_TARGET: TargetRead = { kind: 'unknown', why: 'no control plane is named
  * plane (`login --list --json`, local, no network). Unknown when neither says.
  */
 async function paneTarget($: Engine, launcher: readonly string[], cwd: string): Promise<TargetRead> {
-  if (lastTarget?.kind === 'known') return lastTarget
+  // Only the last call's answer, and only in the directory it was made in: a login or another folder since
+  // makes it a guess, and the login is asked again.
+  if (lastTarget?.cwd === cwd && lastTarget.target.kind === 'known') return lastTarget.target
   try {
     const r = await $.process.run([...launcher, 'login', '--list', '--json'], { cwd, timeoutMs: RUN_MS })
     return (r.exitCode === 0 ? loginDefaultIn(r.stdout) : undefined) ?? NO_TARGET
@@ -240,7 +244,9 @@ async function paneTarget($: Engine, launcher: readonly string[], cwd: string): 
 /** How the pane starts a run of its own in `cwd`, with the target it acts on. */
 async function paneLaunch($: Engine, cwd?: string): Promise<Launch> {
   const dir = cwd ?? (await $.session.cwd())
-  return { launcher: lastLauncher, cwd: dir, target: await paneTarget($, lastLauncher, dir) }
+  const target = await paneTarget($, lastLauncher, dir)
+  reading = target
+  return { launcher: lastLauncher, cwd: dir, target }
 }
 
 /** Counts `checkChanges` starts, so an answer that arrives after a newer refresh began is dropped. */
@@ -521,7 +527,7 @@ async function acknowledge($: Engine) {
       return
     }
     // Prod moved since the diffs were read: the refusal prints the new review. Show that one.
-    const again = promoteRefusalIn({ launcher: p.launch.launcher, args }, outputOf(r))
+    const again = promoteRefusalIn({ launcher: p.launch.launcher, args, sole: true }, outputOf(r))
     // The refusal reads the line this run made, so it names the control plane that line named.
     await update($, promote, cur =>
       cur === null
@@ -727,13 +733,13 @@ export const register: Register = (on, options) => {
     if (ran.deny !== undefined) return ran
     await showPlans()
     for (const call of calls) {
-      // The CLI's own announcement names where a call acted, but with several calls in one command
-      // it cannot be told apart, so it is read only when there is one.
-      const target = targetOf(call, calls.length === 1 ? (ran.text ?? '') : '')
-      if (target.kind === 'known') lastTarget = target
+      // Where the call acted, when the command is that one call and says so (`targetOf`).
+      const target = targetOf(call, ran.text ?? '')
       const launch: Launch = { launcher: call.launcher, cwd: cwdFor(sessionCwd, call.cd), target }
+      // A call that named nothing, or a login that changed which plane is current, ends what was remembered.
+      lastTarget = target.kind === 'known' && call.args[0] !== 'login' && call.args[0] !== 'logout' ? { target, cwd: launch.cwd } : undefined
       const renamed = renameReviewArgs(call, ran.text ?? '')
-      const refusal = renamed ? (target.kind === 'known' ? await readReview($, launch, renamed) : undefined) : promoteRefusalIn(call, ran.text ?? '', calls.length === 1)
+      const refusal = renamed ? (target.kind === 'known' ? await readReview($, launch, renamed) : undefined) : promoteRefusalIn(call, ran.text ?? '')
       if (!refusal) continue
       await update($, promote, () => ({ ...refusal, launch, status: IDLE }))
       await update($, tab, () => 'overview' as const)
@@ -779,7 +785,8 @@ export const register: Register = (on, options) => {
         <Button key="refresh" label="Refresh" onPress={() => void refresh($, { fetch: true })} />
       </Box>
     )
-    const footer = <Text dimColor>{at ? `Read ${at.slice(11, 16)} UTC · refreshes every minute while open` : 'Not read yet: press Refresh.'}</Text>
+    const plane = reading === undefined ? '' : ` · from ${reading.kind === 'known' ? targetText(reading) : 'a control plane the pane could not name'}`
+    const footer = <Text dimColor>{at ? `Read ${at.slice(11, 16)} UTC${plane} · refreshes every minute while open` : 'Not read yet: press Refresh.'}</Text>
 
     // ── Approvals: the design gate and the promote, wherever they are shown. ──
     const promoteBlock = q !== null && (

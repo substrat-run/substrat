@@ -22,6 +22,12 @@ export type SubstratCall = {
    */
   readonly env?: { readonly cp?: string; readonly tenant?: string };
   /**
+   * Whether the command is exactly this one call: nothing before it but a plain `cd` and an `export` of
+   * `SUBSTRAT_CP_URL` / `SUBSTRAT_TENANT`, and after it only what its output is piped to. Only then is
+   * what the command says about where the call acted, or what the CLI printed, about this call.
+   */
+  readonly sole: boolean;
+  /**
    * What the command chose that a line the pane writes cannot repeat, by NAME and never by value: a
    * `--token` or `SUBSTRAT_SERVICE_TOKEN` (a credential is never copied), `HOME` and the like (they pick
    * the stored login), an option of `env`.
@@ -50,18 +56,25 @@ export type PromoteRefusal = {
 
 const SEPARATORS = new Set(['&&', '||', ';', '|', '\n']);
 
+/** A simple command's words, and the separator that came before it (`''` for the first). */
+type Segment = { readonly words: string[]; readonly after: string };
+
 /**
  * A shell command as its simple commands, each a list of words: quotes joined and removed,
  * split at `&&`, `||`, `;`, `|` and newlines. Not a shell parser: enough to find a
  * `substrat` call and its flags, which is all a tripwire needs.
  */
 export function segments(command: string): string[][] {
-  const out: string[][] = [[]];
+  return segmentsOf(command).map((s) => s.words);
+}
+
+function segmentsOf(command: string): Segment[] {
+  const out: { words: string[]; after: string }[] = [{ words: [], after: '' }];
   let word = '';
   let inWord = false;
   let quote: '"' | "'" | null = null;
   const end = () => {
-    if (inWord) out[out.length - 1]!.push(word);
+    if (inWord) out[out.length - 1]!.words.push(word);
     word = '';
     inWord = false;
   };
@@ -76,22 +89,29 @@ export function segments(command: string): string[][] {
     if (c === '"' || c === "'") {
       quote = c;
       inWord = true;
+    } else if (c === '\\' && command[i + 1] === '\n') {
+      // A line continued: nothing, not a word.
+      i++;
     } else if (c === '\\' && i + 1 < command.length) {
       word += command[++i];
       inWord = true;
     } else if (c === ' ' || c === '\t') {
       end();
-    } else if (SEPARATORS.has(c) || (c === '&' && command[i + 1] === '&')) {
+    } else if (c === '#' && !inWord) {
+      // An unquoted `#` at the start of a word begins a comment, which the shell never runs.
+      while (i + 1 < command.length && command[i + 1] !== '\n') i++;
+    } else if (SEPARATORS.has(c) || (c === '&' && command[i + 1] !== '>' && command[i - 1] !== '>' && command[i - 1] !== '&')) {
       end();
-      if (c === '&' || (c === '|' && command[i + 1] === '|')) i++;
-      out.push([]);
+      let sep = c;
+      if ((c === '&' && command[i + 1] === '&') || (c === '|' && command[i + 1] === '|')) sep = c + command[++i];
+      out.push({ words: [], after: sep });
     } else {
       word += c;
       inWord = true;
     }
   }
   end();
-  return out.filter((s) => s.length > 0);
+  return out.filter((s) => s.words.length > 0);
 }
 
 /** `substrat`, `./node_modules/.bin/substrat`, `@substrat-run/cli`, `@substrat-run/cli@0.9`. */
@@ -104,70 +124,91 @@ function isCli(word: string): boolean {
 const LAUNCHER_WORD = /^(npx|pnpm|npm|yarn|bunx|bun|exec|dlx|x|env|-{1,2}[\w-]+(=.*)?|[A-Za-z_][A-Za-z0-9_]*=.*)$/;
 
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
-/** The assignments that choose where the CLI acts; the pane writes them as options instead. */
+/** The only assignments the pane reads, as options of the call; it stores no other, whatever its value. */
 const WHERE_ENV = new Set(['SUBSTRAT_CP_URL', 'SUBSTRAT_TENANT']);
-/** The assignments that hand the CLI a credential or choose which stored login it finds. Never copied. */
+/** The assignments that hand the CLI a credential or choose which stored login it finds: named, never copied. */
 const UNREPEATABLE_ENV = new Set(['SUBSTRAT_SERVICE_TOKEN', 'HOME', 'USERPROFILE']);
 /** The options that choose where the CLI acts or as whom; one written before the CLI is not read. */
 const ENVIRONMENT_OPTION = /^--(token|cp|tenant)(=|$)/;
+
+/** A segment that sets nothing but the two names the pane reads, as `export` does (a bare assignment is not exported). */
+const exportsWhere = (words: readonly string[]) =>
+  words[0] === 'export' && words.length > 1 && words.slice(1).every((w) => ASSIGNMENT.test(w) && WHERE_ENV.has(ASSIGNMENT.exec(w)![1]!));
 
 /**
  * Every `substrat` call in a Bash command, in order. The CLI must start its segment, after
  * nothing but launcher words (`npx`, `pnpm exec`, `env X=1`), so an `echo` or a commit message
  * that mentions a flag is not a call. What the command chose about where the CLI acts, by an assignment
  * in front of it, in an `env` word or in an earlier `export`, is read into `env` and `named`; the
- * launcher the pane runs again keeps none of those words, so a credential is never kept or repeated.
+ * launcher the pane runs again keeps no assignment at all, so no value is ever kept or repeated. A call
+ * is `sole` only when the command is that one call and nothing else but a plain `cd`, an `export` of
+ * the two names read, and what its output is piped to.
  */
 export function substratCalls(command: string): SubstratCall[] {
   const calls: SubstratCall[] = [];
+  const parts = segmentsOf(command);
   let cd: string | undefined;
   const assigned = new Map<string, string>();
-  for (const words of segments(command)) {
+  const found: { call: SubstratCall; index: number }[] = [];
+  const plain: boolean[] = [];
+  parts.forEach(({ words, after }, index) => {
+    // Whether this segment is one the pane can reason about before the CLI runs.
+    const before = (words[0] === 'cd' && words.length === 2 && !words[1]!.startsWith('-')) || exportsWhere(words);
+    plain.push(before);
+    void after;
     if (words[0] === 'cd' && words[1] !== undefined) {
       cd = cd !== undefined && !words[1].startsWith('/') ? `${cd}/${words[1]}` : words[1];
-      continue;
+      return;
     }
     const exported = words[0] === 'export' ? words.slice(1) : words;
     if (exported.length > 0 && exported.every((w) => ASSIGNMENT.test(w))) {
-      for (const w of exported) assigned.set(ASSIGNMENT.exec(w)![1]!, ASSIGNMENT.exec(w)![2]!);
-      continue;
+      if (words[0] === 'export') for (const w of exported) assigned.set(ASSIGNMENT.exec(w)![1]!, ASSIGNMENT.exec(w)![2]!);
+      return;
     }
     if (words[0] === 'unset') {
       for (const w of words.slice(1)) assigned.delete(w);
-      continue;
+      return;
     }
     const at = words.findIndex(isCli);
-    if (at === -1 || !words.slice(0, at).every((w) => LAUNCHER_WORD.test(w))) continue;
+    if (at === -1 || !words.slice(0, at).every((w) => LAUNCHER_WORD.test(w))) return;
 
     const head = words.slice(0, at + 1);
     const env = new Map(assigned);
     const named = new Set<string>();
     const runner: string[] = [];
-    const kept: string[] = [];
     head.forEach((w, i) => {
       const m = ASSIGNMENT.exec(w);
       if (i === at) runner.push(w);
       else if (m) {
-        env.set(m[1]!, m[2]!);
-        if (!WHERE_ENV.has(m[1]!) && !UNREPEATABLE_ENV.has(m[1]!)) kept.push(w);
+        if (WHERE_ENV.has(m[1]!)) env.set(m[1]!, m[2]!);
+        else named.add(UNREPEATABLE_ENV.has(m[1]!) ? m[1]! : `an assignment (${m[1]}) before the CLI`);
       } else if (w === 'env') {
-        // Re-added below when an assignment that does not choose where stays.
+        // The assignments after it were read above.
       } else if (ENVIRONMENT_OPTION.test(w)) named.add(`${w.split('=')[0]} written before the CLI`);
       else if (w.startsWith('-') && head[i - 1] === 'env') named.add('an option of env');
       else runner.push(w);
     });
     const args = words.slice(at + 1);
     if (args.some((a) => a === '--token' || a.startsWith('--token='))) named.add('--token');
-    for (const name of UNREPEATABLE_ENV) if (env.has(name)) named.add(name);
+    for (const name of UNREPEATABLE_ENV) if (assigned.has(name)) named.add(name);
     const cp = env.get('SUBSTRAT_CP_URL');
     const tenant = env.get('SUBSTRAT_TENANT');
-    calls.push({
-      launcher: kept.length > 0 ? ['env', ...kept, ...runner] : runner,
+    const call: SubstratCall = {
+      launcher: runner,
       args,
+      sole: false,
       ...(cd !== undefined ? { cd } : {}),
       ...(cp !== undefined || tenant !== undefined ? { env: { ...(cp !== undefined ? { cp } : {}), ...(tenant !== undefined ? { tenant } : {}) } } : {}),
       ...(named.size > 0 ? { named: [...named] } : {}),
-    });
+    };
+    found.push({ call, index });
+    calls.push(call);
+  });
+  if (found.length === 1) {
+    const { call, index } = found[0]!;
+    const onlyBefore = plain.slice(0, index).every(Boolean);
+    const onlyPiped = parts.slice(index + 1).every((p) => p.after === '|');
+    if (onlyBefore && onlyPiped) (call as { sole: boolean }).sole = true;
   }
   return calls;
 }
@@ -192,18 +233,29 @@ function planeKey(address: string): string | undefined {
 }
 
 /** The CLI states where it acts before a command that changes something: `authenticating with <as> at <url>`. */
-const ANNOUNCED = /^authenticating with (browser session|service token)(?: \(workspace ([^)\n]+)\))? at (\S+)\s*$/m;
+const ANNOUNCED = /^authenticating with (browser session|service token)(?: \(workspace ([^)\n]+)\))? at (\S+)\s*$/gm;
 
 /**
- * Where a call acted, read for certain or not at all. The CLI's own words win: a command that
- * changes something prints `authenticating with … at <control plane>` before it acts, and a
- * `--cp`, `--tenant` or assignment the call carried must agree with it. Without that line, only an
- * explicit `--cp` or `SUBSTRAT_CP_URL` names the control plane; a call that named none acted on the
- * login's default, which the pane cannot tell from here. A credential the call carried, or one the CLI
- * says it used that is not a person's session, is never copied, so there is no target to run a line on.
+ * An address the pane may show and pass on: http(s), a plain host name (or `localhost`) with an optional
+ * port and path, and nothing else. A user or password part, a query, a fragment, a variable, a command
+ * substitution or a brace list is not one: it is refused, never shown.
+ */
+const PLAIN_ADDRESS = /^https?:\/\/[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?(\/[A-Za-z0-9._~\/-]*)?$/;
+const PLAIN_TENANT = /^[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * Where a call acted, read for certain or not at all, and only for a call that is the whole command
+ * (`sole`): anything else in the command may have run the CLI elsewhere, set what it never exported,
+ * or printed the line this text is read for. The CLI's own `authenticating with … at <control plane>`
+ * line, when it is printed once or the same each time, is where it acted; a `--cp`, `--tenant` or
+ * assignment on the call must agree with it. Without a line, only an explicit `--cp` or
+ * `SUBSTRAT_CP_URL` names the plane; a call that named none acted on the login's default, which the
+ * pane cannot tell from here. A credential or login choice the call carried, or a service token the
+ * CLI says it used, is never copied, so there is no target to run a line on.
  */
 export function targetOf(call: SubstratCall, printed = ''): TargetRead {
   const no = (why: string): TargetRead => ({ kind: 'unknown', why });
+  if (!call.sole) return no('the command is more than this one call to the CLI, so what it printed or set may not be this call\'s');
   if (call.named && call.named.length > 0) return no(`the call chose ${call.named.join(', ')}, which the pane does not repeat`);
 
   const cpOption = optionIn(call.args, 'cp');
@@ -211,20 +263,23 @@ export function targetOf(call: SubstratCall, printed = ''): TargetRead {
   if (cpOption.present && cpOption.value === undefined) return no('--cp has no value in the call');
   if (tenantOption.present && tenantOption.value === undefined) return no('--tenant has no value in the call');
   const stated = cpOption.value ?? call.env?.cp;
-  const statedTenant = tenantOption.value ?? call.env?.tenant;
+  const statedTenant = (tenantOption.value ?? call.env?.tenant)?.trim();
+  if (stated !== undefined && !PLAIN_ADDRESS.test(stated)) return no('the control plane the call names is not a plain address');
+  if (statedTenant !== undefined && !PLAIN_TENANT.test(statedTenant)) return no('the workspace the call names is not a plain name');
 
-  const said = ANNOUNCED.exec(printed);
-  if (said) {
-    if (said[1] === 'service token') return no('the CLI acted with a service token, which the pane never copies');
-    const cp = said[3]!.replace(/\/$/, '');
-    if (stated !== undefined && planeKey(stated) !== planeKey(cp)) return no('the call names one control plane and the CLI printed another');
-    const tenant = said[2]?.trim();
-    if (statedTenant !== undefined && tenant !== undefined && statedTenant.trim() !== tenant) return no('the call names one workspace and the CLI printed another');
-    return { kind: 'known', target: { cp, ...(tenant ? { tenant } : statedTenant ? { tenant: statedTenant.trim() } : {}) } };
+  const lines = [...printed.matchAll(ANNOUNCED)].map((m) => ({ as: m[1]!, tenant: m[2]?.trim(), cp: m[3]!.replace(/\/$/, '') }));
+  if (lines.length > 0) {
+    if (new Set(lines.map((l) => `${l.as}\n${l.tenant ?? ''}\n${planeKey(l.cp) ?? l.cp}`)).size > 1) return no('the CLI printed more than one place it acted');
+    const said = lines[0]!;
+    if (said.as === 'service token') return no('the CLI acted with a service token, which the pane never copies');
+    if (!PLAIN_ADDRESS.test(said.cp) || (said.tenant !== undefined && !PLAIN_TENANT.test(said.tenant))) return no('the CLI printed a place that is not a plain address');
+    if (stated !== undefined && planeKey(stated) !== planeKey(said.cp)) return no('the call names one control plane and the CLI printed another');
+    if (statedTenant !== undefined && said.tenant !== undefined && statedTenant !== said.tenant) return no('the call names one workspace and the CLI printed another');
+    const tenant = said.tenant ?? statedTenant;
+    return { kind: 'known', target: { cp: said.cp, ...(tenant ? { tenant } : {}) } };
   }
   if (stated === undefined) return no('the call named no control plane, and what the CLI printed does not say which one it used');
-  if (planeKey(stated) === undefined) return no('the control plane the call names is not an address');
-  return { kind: 'known', target: { cp: stated.replace(/\/$/, ''), ...(statedTenant ? { tenant: statedTenant.trim() } : {}) } };
+  return { kind: 'known', target: { cp: stated.replace(/\/$/, ''), ...(statedTenant ? { tenant: statedTenant } : {}) } };
 }
 
 /** The options that make a run act where `target` says, for a command that talks to a control plane. */
@@ -334,7 +389,7 @@ export function renameReviewArgs(call: SubstratCall, printed: string): string[] 
  * call that asked for it and what the CLI printed. Undefined for anything else: a promote
  * that went through, one refused for another reason, or a call that was not a promote.
  */
-export function promoteRefusalIn(call: SubstratCall, printed: string, announced = true): PromoteRefusal | undefined {
+export function promoteRefusalIn(call: SubstratCall, printed: string): PromoteRefusal | undefined {
   if (!isPromote(call)) return undefined;
   const exportBreak = printed.includes('re-run with --ack-export-break');
   if (!printed.includes(NEEDS_ACK) && !exportBreak && !printed.includes('and --review ')) return undefined;
@@ -353,7 +408,7 @@ export function promoteRefusalIn(call: SubstratCall, printed: string, announced 
     ...v,
     acks,
     review: token ? unquote(token) : null,
-    target: targetOf(call, announced ? printed : ''),
+    target: targetOf(call, printed),
     text: (from === -1 ? printed : printed.slice(from))
       .split('\n')
       .filter((l) => !l.startsWith(WAITING))
