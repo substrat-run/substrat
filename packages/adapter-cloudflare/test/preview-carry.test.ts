@@ -2079,13 +2079,28 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         }
         return { asked, left: (await entries()).filter((c) => c.scriptRef === v1 && c.state !== 'done').map((c) => c.state) };
       };
-      return { over: Math.max(...(await entries()).map((c) => Date.parse(c.leaseUntil!))) + SCOPE_COPY_LEASE_MS, passAt };
+      return { scopeId: p.scopeId, over: Math.max(...(await entries()).map((c) => Date.parse(c.leaseUntil!))) + SCOPE_COPY_LEASE_MS, passAt };
     };
     it('the entry of a copy back in use is settled once no wipe can be under way, and its store is not asked again', async () => {
       const { over, passAt } = await backInUse('back-in-use', async (sid) => expect((await bindTo(sid, 'v1')).status).toBe(200));
       expect(await passAt(over - 1)).toEqual({ asked: 1, left: ['eligible'] });
       expect(await passAt(over)).toEqual({ asked: 2, left: [] });
       expect(await passAt(over)).toEqual({ asked: 2, left: [] });
+    });
+    it('a later move that ran out of its lease with the scope still there does not keep the entry open', async () => {
+      const { scopeId, over, passAt } = await backInUse('back-then-crash', async (sid) => expect((await bindTo(sid, 'v1')).status).toBe(200));
+      const held = holdFirst((ref, sid) => ref === refOf.get(version.v1) && sid === scopeId);
+      hooks.markerRead = held.hook;
+      const moving = bindTo(scopeId, 'v3');
+      await held.reached;
+      expect(await passAt(over)).toMatchObject({ left: ['eligible', 'pending'] });
+      expect((await settleExpiredScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) },
+        { now: new Date(Date.now() + SCOPE_COPY_LEASE_MS + 1_000), tenantId: t, scopeId })).failed).toBe(0);
+      held.release();
+      expect((await moving).status).toBe(412);
+      delete hooks.markerRead;
+      expect((await passAt(over - 1)).left).toEqual(['eligible']);
+      expect((await passAt(over)).left).toEqual([]);
     });
     it('a scope back on a script by a route change no move recorded keeps the entry, however old the leases are', async () => {
       const { over, passAt } = await backInUse('back-unrecorded', (sid) => dir.admin.setScopeServingRef(staff, t, sid, refOf.get(version.v1)!));

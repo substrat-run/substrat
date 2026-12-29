@@ -224,7 +224,8 @@ async function recordKeptSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeS
  * brought it here, later than this entry's, and its bind landed (a `done` destination entry; the bind settles it in
  * its own write, and only inside the lease the entry keeps). The wipe was sent before that bind, so it is over one
  * lease after that lease, and the entry is settled then: the route names this script for a reap and an erasure, and
- * a later move away has its own entry. A return the ledger does not show leaves the entry as it is, asked each pass.
+ * a later move away has its own entry. A return the ledger does not show, or a later move that failed and kept its
+ * copy here, leaves the entry as it is, asked each pass until the scope moves again.
  */
 async function settleCopyBackInUse(
   input: ScopeCopyCleanup, scope: Scope, copy: ScopeScriptCopy,
@@ -237,7 +238,10 @@ async function settleCopyBackInUse(
   };
   // Judged on what the ledger says before the store is asked: a wipe that is over by then has left its mark.
   const moves = (await listAllScopeScriptCopies(admin, actor, copy.tenantId, copy.scopeId)).filter((c) => c.role !== null);
-  const newest = moves.reduce((id, c) => (c.moveId > id ? c.moveId : id), copy.moveId);
+  // A later move whose copy here is `done` is passed over: it ended with the scope still here, or its copy here was
+  // wiped, and a late wipe leaves no mark on a wiped store.
+  const passedOver = new Set(moves.filter((c) => c.scriptRef === copy.scriptRef && c.role === 'source' && c.state === 'done').map((c) => c.moveId));
+  const newest = moves.reduce((id, c) => (c.moveId > id && !passedOver.has(c.moveId) ? c.moveId : id), copy.moveId);
   const back = moves.find((c) => c.moveId === newest && c.moveId !== copy.moveId && c.scriptRef === copy.scriptRef
     && c.role === 'destination' && c.state === 'done' && c.leaseUntil !== null);
   const over = back !== undefined && Date.now() >= Date.parse(back.leaseUntil!) + SCOPE_COPY_LEASE_MS;
