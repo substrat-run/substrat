@@ -339,6 +339,8 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
     return report;
   };
   const deployment = {
+    // The wipe takes the scope's storage; the app's owner of record is kept apart from it.
+    ownerSeat: async () => ({ state: 'claimed', owner: null, firstSignIn: null, claimLink: null }),
     provisionInstance: async (input: { tenantId: string; scopeId: string; owner: string; switchedOff?: string[] }) => {
       const report = seatInUnit(input.scopeId, input.switchedOff);
       return { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner, ...report };
