@@ -583,6 +583,41 @@ describe('a move whose source changes after its copy was read', () => {
       expect(of(sid, '')).toEqual([]);
     });
 
+    // The access goes in the scope's own store, so no directory row says so: only the number the removal raises does.
+    it.each([...TWO, ['a rebind without its data', async () => { const { sid, leave } = await comingUp(); return { sid, go: leave }; }]] as const)(
+      'access taken back between the last look of %s and its bind refuses the bind, and is gone where the scope runs', async (what, make) => {
+        const { sid, go } = await make();
+        const from = await routed(sid);
+        const before = await record(sid);
+        storeOf(from, sid).ids = ['first', 'grant'];
+        const taken = vi.spyOn(host.admin, 'revokeEntityGrant').mockImplementation(async () => {
+          const s = storeOf(await routed(sid), sid);
+          const changed = s.ids.includes('grant');
+          if (changed) { s.ids = s.ids.filter((id) => id !== 'grant'); s.revision++; }
+          return { changed };
+        });
+        const answers: unknown[] = [];
+        atBind = async (land) => {
+          atBind = undefined;
+          const res = await app.request(`/tenants/${t}/scopes/${sid}/entity-grants`, {
+            method: 'DELETE', headers, body: JSON.stringify({ principalId: ulid(), permission: 'desk:read', entity: { entityType: 'note', entityId: 'n1' } }),
+          });
+          answers.push(res.status, await res.json());
+          return land();
+        };
+        try {
+          expect((await go()).status).toBeGreaterThanOrEqual(409);
+          expect(answers).toEqual([200, { changed: true }]);
+          expect([await record(sid), storeOf(from, sid).ids, of(sid, '')]).toEqual([before, ['first'], []]);
+          const again = await go();
+          expect(again.status, await again.clone().text()).toBe(200);
+          const to = await routed(sid);
+          expect([to === from, storeOf(to, sid).ids]).toEqual([false, what === 'a rebind without its data' ? [] : ['first']]);
+        } finally {
+          taken.mockRestore();
+        }
+      });
+
     it.each(TWO)('an auth server taken back while %s copied it stays where it is', async (_what, make) => {
       const { sid, go } = await make();
       const from = await routed(sid);
