@@ -249,6 +249,14 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
     return Object.assign(seen, { stream });
   };
 
+  it('refuses a prepare (#3377) before anything is dispatched, quoting nothing it carried', async () => {
+    const ns = dispatch(() => Response.json({ ok: true, result: null, state: [], uses: [] }));
+    const out = await callScript({ DISPATCH: ns }, scriptTarget({ tenantId: null }), { role: 'prepare', provider: 'bolagsverket', candidate: { clientSecret: 'made-up-secret' } });
+    expect(out.status).toBe(400);
+    expect(JSON.stringify(out)).not.toContain('made-up');
+    expect(ns.seen()).toEqual([]);
+  });
+
   it('carries the trace the control plane handed over (#3368)', async () => {
     const ns = dispatch(() => Response.json({ ok: true, result: null, state: [], uses: [] }));
     await callScript({ DISPATCH: ns }, scriptTarget({ tenantId: null }), candidate, { traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' });

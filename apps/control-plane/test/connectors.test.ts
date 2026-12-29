@@ -1,11 +1,11 @@
 import { bytesStream, isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { attributeFailure, ControlPlaneError, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
-import { CONNECTOR_CALL_PATH, connectionId, credentialBindingAdmits, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
+import { CONNECTOR_CALL_PATH, connectionId, credentialBindingAdmits, permissionKey, scopeId, tenantId, type ConnectorCallResponse } from '@substrat-run/contracts';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
 import { FORTNOX_CONNECTION_GRANTS, FortnoxMock } from '@substrat-run/connector-fortnox';
 import { PLANIMA_CONNECTION_GRANTS, PLANIMA_RATE_WINDOW_KEY, PlanimaMock } from '@substrat-run/connector-planima';
-import { WOOCOMMERCE_CONNECTION_GRANTS } from '@substrat-run/connector-woocommerce';
+import { WOOCOMMERCE_CONNECTION_GRANTS, WooCommerceMock } from '@substrat-run/connector-woocommerce';
 import { SHOPIFY_CONNECTION_GRANTS, ShopifyMock } from '@substrat-run/connector-shopify';
 import { ICS_CONNECTION_GRANTS } from '@substrat-run/connector-ics';
 import { STRIPE_CALLBACK_ROUTE, STRIPE_CONNECTION_GRANTS } from '@substrat-run/connector-stripe';
@@ -22,6 +22,7 @@ import {
   stripeBillingCardDoors,
   scopeOwnable,
 } from '../src/connectors.js';
+import { inProcessPrepare } from '../src/connector-scripts.js';
 import { drainOwnConnectionKind, environmentPeerCallsFor, ownConnectionKind } from '../src/worker.js';
 import { sendAsTenant, TenantMailRefusal } from '../src/tenant-mail.js';
 
@@ -460,6 +461,40 @@ describe('connector registry', () => {
     await expect(doors.portal(host, row, scope, { holder: t, returnUrl: back.cancelUrl })).rejects.toMatchObject({ name: 'ConnectionRelayError', status: 409 });
     expect(await doors.refresh(host, row, scope, t)).toBeNull();
     expect(opened).toEqual([]);
+  });
+
+  it("prepares a WooCommerce key over the call contract, refusing in the relay's own terms (#3377)", async () => {
+    const prepare = connectionInspectorsFor({})['woocommerce']!.prepareCandidate!;
+    const mock = new WooCommerceMock({ consumerKey: 'made-up-key', consumerSecret: 'made-up-secret' });
+    vi.stubGlobal('fetch', mock.fetch);
+    try {
+      const prepared = await prepare(mock.secret, undefined);
+      expect(prepared).toEqual({ secret: { ...mock.secret, store: 'shop.example.com' } });
+      await expect(prepare(mock.secret, prepared.secret)).resolves.toEqual(prepared);
+      const refusals: [Record<string, string>, Record<string, string> | undefined, number, RegExp][] = [
+        [{ ...mock.secret, consumerSecret: 'made-up-wrong' }, undefined, 422, /^WooCommerce GET .* failed \(401/],
+        [mock.secret, { ...prepared.secret, store: 'other.example.com' }, 422, /^this key reads the store at shop\.example\.com, and this connection is for other\.example\.com/],
+        [{ ...mock.secret, storeUrl: 'https://gone.example.com' }, undefined, 503, /^the store did not say which store it is, so nothing was stored; try again/],
+      ];
+      for (const [candidate, previous, status, words] of refusals) {
+        const refused = await prepare(candidate, previous).then(() => undefined, (e: Error) => e);
+        expect(refused).toMatchObject({ name: 'ConnectionRelayError', status, message: expect.stringMatching(words) });
+        expect(String(refused)).not.toContain('made-up');
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each<[string, ConnectorCallResponse, string]>([
+    ['a failure', { ok: false, refused: false, error: 'it broke', uses: [] }, 'ConnectorCallFailed'],
+    ['state written', { ok: true, result: { secret: { key: 'made-up' } }, state: [{ key: 'k', value: 'made-up' }], uses: [] }, 'Error'],
+    ['an answer that is no preparation', { ok: true, result: { secret: { key: ['made-up'] } }, state: [], uses: [] }, 'Error'],
+  ])("takes %s from a preparation as the platform's own fault, not a refusal, quoting no credential (#3377)", async (_, answer, name) => {
+    const prepare = inProcessPrepare({ provider: 'woocommerce', guard: (fetch) => fetch, serve: async () => answer });
+    const fault = await prepare({ key: 'made-up' }, undefined).then(() => undefined, (e: Error) => e);
+    expect(fault).toMatchObject({ name });
+    expect(String(fault)).not.toContain('made-up');
   });
 
   it("judges a Stripe key before the relay stores it, refusing in the relay's own terms (#3189)", async () => {
