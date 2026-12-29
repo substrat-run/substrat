@@ -328,6 +328,10 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how long the live receiver looks after asking the drain.
   'LIVE_SETTLE_WAITS_MS',
   'LOAD_STAMP_KEY',
+  // Settled mail: what a failure record about a mail says instead of the sender's answer; the control plane's drain files it.
+  'MAIL_FAILURE_WITHHELD',
+  // Settled mail: how long a settled mail's row still says who it was to; the issuer keeps its own rows as long.
+  'MAIL_PERSON_DAYS',
   'MAJOR_MIGRATIONS_DIVERGE_REASON',
   // #3316: the markup schedule's one write, its two reads, and the row both adapters store and list.
   'MARKUP_INSERT_SQL',
@@ -564,8 +568,13 @@ export const INDEX_VALUE_EXPORTS = [
   // #5489: D-88's day walk asks who pays for each tenant; both directories run the one statement.
   'SERVING_PAYERS_DUE_OF_SQL',
   'SETTLED_COPY_STATES',
+  // Settled mail: a scope's settled mail that still has something to clear; both adapters build it.
+  'SETTLED_MAIL_INDEX_DDL',
   'SETTLE_INTENT_SQL',
+  // A subject erasure: the settle fragments the hosted scope writes a connector delivery's outcome with, so an emptied delivery's note stays.
+  'SETTLE_LAST_ERROR_SQL',
   'SETTLE_OUTCOME_SQL',
+  'SETTLE_RESULT_SQL',
   // #3471 (A5): how young a message is still in flight for the comparison.
   // #3471 (A5): the recorder's subscription name.
   // #3471 (A5): how long a shadow record is kept.
@@ -918,11 +927,15 @@ export const INDEX_VALUE_EXPORTS = [
   // #3625 (K-64): whether a provision is an install, which the Durable Object host sends its directory.
   'claimsHome',
   'clearCopyMarker',
+  // Settled mail: the sender's text in old failure records about a mail; both adapters' telemetry prune.
+  'clearMailFailureText',
   'clearOrphanSweepLicence',
   // #3568: a settled email intent's message, cleared when its sender asked.
   'clearSettledEmailIn',
   // #3374: every kind a settle clears — a mail-in address request's allowlist beside the email's message.
   'clearSettledIntentIn',
+  // Settled mail: a scope's settled mail, one bounded turn; both adapters run it on the prune visit.
+  'clearSettledMail',
   'clearStoreScriptQuietIn',
   'clearSwitchOwed',
   'clearedEmailPayload',
@@ -1746,6 +1759,8 @@ export const INDEX_VALUE_EXPORTS = [
   'redactSecretText',
   'redactSecrets',
   'redactSubjectDirectoryText',
+  // A subject erasure's pass over the platform requests, one function both adapters run.
+  'redactSubjectIntentsIn',
   'redactSubjectJobRuns',
   'redactSubjectScopeText',
   'redeemOrReplayUploadLink',
@@ -1991,6 +2006,10 @@ export const INDEX_VALUE_EXPORTS = [
   'settlePlatformRequestIn',
   'settleSourceRead',
   'settleSourceUpload',
+  // Settled mail: what that visit answers, parsed by the control plane.
+  'settledMailAnswer',
+  // Settled mail: what is left of a mail's row after that, for the issuer's own table.
+  'settledMailWithoutPerson',
   'shapeProtectedTypesQuery',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'shapeReadInput',
@@ -2034,6 +2053,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-67: a host with no router in front of its store refuses a person's token, on both adapters.
   'storeOnBehalfUnverifiable',
   'storeScriptQuietIn',
+  // Settled mail: count or clear, as the prune visit is asked.
+  'storedMailMode',
   'storesFencedRefusal',
   'strandJudgmentsOf',
   'streamPosition',

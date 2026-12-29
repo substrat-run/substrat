@@ -26,7 +26,7 @@ import { verticalConnectorBinderFor, verticalConnectorDepsFor } from '../../cont
 /**
  * #4846, the ordinary sweep end to end: the kernel's connector pass finds two teams' connections of one
  * app, binds what the running version declares and sweeps them side by side, through the control plane's
- * own deps and switch, the version registry, and the production router and egress worker on workerd.
+ * own deps, the version registry, and the production router and egress worker on workerd.
  *
  * typed-host-hop.workerd.test.ts holds one call at a time, handed its target, and says what Miniflare
  * cannot: that a dispatch namespace gives each dispatch its own outbound parameters.
@@ -149,9 +149,8 @@ async function publish(sweepsConnection: boolean): Promise<string> {
 }
 
 /** The control plane's environment, its router reached over workerd. */
-const envWith = (CONNECTION_TYPED_HOSTS?: string) => ({
-  SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run,substrat.net',
-  ...(CONNECTION_TYPED_HOSTS ? { CONNECTION_TYPED_HOSTS } : {}),
+const envWith = (SUBSTRAT_PLATFORM_DOMAINS = 'substrat.run,substrat.net') => ({
+  SUBSTRAT_PLATFORM_DOMAINS,
   CONNECTOR_CALLS: {
     call: async (target: unknown, call: unknown) =>
       (await (await mf.dispatchFetch('http://router/', { method: 'POST', body: JSON.stringify({ target, call }) })).json()) as { status: number; body: unknown },
@@ -168,7 +167,7 @@ async function team(versionId: string, endpoint: string, tries: string[]): Promi
   await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: SLUG });
   await host.admin.activateScope(staff, t, s);
   await host.admin.bindScopeVersion(staff, t, s, versionId as never);
-  const deps = verticalConnectorDepsFor(envWith('on'), host as never, staff);
+  const deps = verticalConnectorDepsFor(envWith(), host as never, staff);
   const saved = await relayConnectionUpsert(
     host,
     staff,
@@ -210,7 +209,7 @@ it.each([
   const two = await team(version, B, [B, A, DECLARED]);
   expect(sent).toEqual([]);
 
-  const { report, outcomes } = await pass(envWith('on'));
+  const { report, outcomes } = await pass(envWith());
 
   expect(report).toMatchObject({ connectionsSwept: 2, connectionLandings: { bound: 2, failed: 0 } });
   expect(outcomes).toEqual([one, two].map((x) => [x.t, x.connection, 'ok']).sort());
@@ -220,9 +219,9 @@ it.each([
   expect([...sent].sort()).toEqual([A, B, DECLARED, DECLARED].sort());
 });
 
-it('reaches no typed address from a sweep where the control plane is told to send none', async () => {
+it('reaches no typed address from a sweep where the control plane names no domain of its own', async () => {
   const one = await team(await publish(false), A, [A, DECLARED]);
-  await pass(envWith('off'));
+  await pass(envWith(''));
   expect(await host.admin.getConnectorState(one.connection, verticalConnectorStateKey(one.s, 'seen'))).toEqual({ [A]: REFUSED, [DECLARED]: '200' });
   expect(sent).toEqual([DECLARED]);
 });

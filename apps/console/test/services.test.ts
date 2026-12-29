@@ -143,13 +143,13 @@ describe('Services pending platform requests (#1840)', () => {
 
 describe('the pending caption (#1840)', () => {
   it('says none, never zero, with nothing on record', () => {
-    expect(pendingCaption({ kind: 'none' })).toMatch(/no sweep pass on record in the last 14 days/);
+    expect(pendingCaption({ kind: 'none' })).toMatch(/no recent sweep pass counted what is waiting \(records are kept 14 days\)/);
   });
   it('always carries the age, and says stale and floor when they hold', () => {
     const plain = pendingCaption({ kind: 'count', count: 2, floor: false, minutesAgo: 7, stale: false });
     expect(plain).toMatch(/7 min ago — not live\.$/);
     const both = pendingCaption({ kind: 'count', count: 2, floor: true, minutesAgo: 90, stale: true });
-    expect(both).toMatch(/has not recorded a pass since/);
+    expect(both).toMatch(/no pass has counted since/);
     expect(both).toMatch(/At least this many/);
   });
 });

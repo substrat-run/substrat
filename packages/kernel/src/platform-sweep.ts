@@ -75,6 +75,7 @@ import {
 import type { CloudflareUsageDay } from '@substrat-run/contracts';
 import { backoffAt, fetchLikeOf, type FetchLike } from './connector-transport.js';
 import { budgetedFetch, budgetSpentIn, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
+import type { StoredMailMode } from './email-intent.js';
 import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from './retention.js';
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
 import { UNDRAINED_SCAN_FACTOR, UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
@@ -606,17 +607,16 @@ export interface PlatformSweepOptions {
    * Where each scope's domain events are shipped (#1334). UNSET ⇒ no scope is
    * drained, exactly as before the seam existed — the same "absent is a supported
    * answer" shape `accessLogSink` and `recordSweepRun` already have.
-   */
-  eventSink?: EventSink;
-  /**
-   * #3464 (K-37 limit 6): seal each drained event's payload under its subject's own key before it
-   * reaches `eventSink`, so a later erasure reaches the lake copy. Only events the kernel
+   *
+   * #3464 (K-37 limit 6): each drained event's payload is sealed under its subject's own key before
+   * it reaches the sink, always, so a later erasure reaches the lake copy. Only events the kernel
    * classified (`piiClass` other than `none`) with a payload are sealed; the envelope stays in the
    * clear. A tombstoned subject's payload ships as `null` and no key is minted for them. A seal
-   * that fails throws before the ship, so nothing unsealed leaves and nothing is stamped. One
-   * `sealSubjectPayloads` call per scope batch. UNSET or false ships payloads as before.
+   * that fails throws before the ship, so nothing unsealed leaves and nothing is stamped: a host
+   * with a sink needs a `secretBox`, or a scope whose batch carries personal data waits
+   * (`LAKE_SEAL_KEY_MISSING`). One `sealSubjectPayloads` call per scope batch.
    */
-  sealEventPayloads?: boolean;
+  eventSink?: EventSink;
   /** Events drained per scope per pass. Default 200. */
   eventDrainBatch?: number;
   /**
@@ -660,6 +660,12 @@ export interface PlatformSweepOptions {
    * `OUTBOX_RETENTION_DAYS` (90). Only with `eventSink`: a scope that never drains is never pruned.
    */
   outboxRetentionDays?: number;
+  /**
+   * What the pass does with mail settled before every settle cleared it, in the visit it makes in each scope's
+   * prune hour and, once a day, in the platform's failure records. Absent: neither counted nor cleared. Mail
+   * settled since is cleared on that same visit whatever this says.
+   */
+  storedMail?: StoredMailMode;
   /**
    * Deliver cross-vertical events (#1705). For every active primary scope whose running code
    * imports from another vertical, resolve that vertical's instance in the SAME tenant, read
@@ -1669,6 +1675,12 @@ export interface EventDrainReport {
    */
   pruneUnsupported?: number;
 }
+
+/** The hour's first pass, of the four that run in it. */
+const isFirstPassOfHour = (nowMs: number): boolean => new Date(nowMs).getUTCMinutes() < 15;
+
+/** The day's one pass that looks at the text of old mail failures (`clearMailFailureText`, which says when this goes). */
+const isMailFailurePass = (nowMs: number): boolean => new Date(nowMs).getUTCHours() === 3 && isFirstPassOfHour(nowMs);
 
 /** One scope's share of `EventDrainReport.skipped`. */
 export interface EventDrainSkipped {
@@ -2867,6 +2879,8 @@ async function runPlatformSweepPass(
             due,
             // What `drainedBefore` was cut with, for a scope handed its prune: its alarm deletes by the same retention.
             retentionDays,
+            // Counting reads the same mails each time, so the hour's first pass asks and the others do not. Clearing moves on.
+            ...(due && options.storedMail && (options.storedMail === 'clear' || isFirstPassOfHour(sweptAt)) ? { storedMail: options.storedMail } : {}),
           });
           if (pruned === null) report.eventDrain!.pruneUnsupported = (report.eventDrain!.pruneUnsupported ?? 0) + 1;
           else if (pruned > 0) report.eventDrain!.pruned = (report.eventDrain!.pruned ?? 0) + pruned;
@@ -2894,6 +2908,8 @@ async function runPlatformSweepPass(
       report.telemetry = await host.admin.pruneTelemetry(
         options.actor,
         options.telemetryBatch ?? TELEMETRY_PRUNE_BATCH,
+        // On one pass a day: it reads the failure records by age, which no other pass has to.
+        isMailFailurePass(Date.now()) ? options.storedMail : undefined,
       );
     } catch (err) {
       report.errors.push({ kind: 'telemetry', id: 'telemetry', error: message(err) });
@@ -3735,7 +3751,7 @@ export type EventDrainHost = { admin: Pick<HostAdmin, 'readUndrainedEvents' | 'm
 
 export async function drainScopeEvents(
   host: EventDrainHost,
-  options: Pick<PlatformSweepOptions, 'actor' | 'sealEventPayloads'>,
+  options: Pick<PlatformSweepOptions, 'actor'>,
   sink: EventSink,
   /**
    * `holdFrom` (K-69 check mode) holds the batch if every event is that young. `brokerHoldFrom`
@@ -3815,7 +3831,7 @@ export async function drainScopeEvents(
     }
     // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
     // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
-    const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
+    const shipping = await sealLakePayloads(host, options.actor, input, due);
     const answer = await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
     const unfit = new Set(answer.refused);
     const landed = unfit.size === 0 ? due : due.filter((e) => !unfit.has(e.id));
@@ -3847,12 +3863,12 @@ export async function drainScopeEvents(
 }
 
 /**
- * What the event drain says when the lake seals and the host holds no wrapping key: what to do, and
+ * What the event drain says when the host holds no wrapping key to seal with: what to do, and
  * that nothing is lost while it waits (only a row the lake has taken is ever pruned, `outbox-prune.ts`).
  */
 export const LAKE_SEAL_KEY_MISSING =
   'event drain: the lake seals personal data and this host holds no wrapping key, so this scope ships nothing. ' +
-  'Give the host its wrapping key, or turn lake sealing off on purpose. Until then its events wait in the outbox, ' +
+  'Give the host its wrapping key. Until then its events wait in the outbox, ' +
   'unshipped and unstamped, and none is lost.';
 
 /**

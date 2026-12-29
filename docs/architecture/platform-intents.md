@@ -160,7 +160,8 @@ CREATE TABLE _substrat_platform_requests (
   last_error    TEXT,
   result        TEXT,                          -- JSON, e.g. { scopeId } once done
   requested_at  TEXT NOT NULL,
-  settled_at    TEXT
+  settled_at    TEXT,
+  mail_due      TEXT                           -- a settled mail's next step (§3b)
 );
 CREATE INDEX _substrat_platform_requests_pending
   ON _substrat_platform_requests (status) WHERE status = 'pending';
@@ -365,28 +366,55 @@ intent redaction's kind-agnostic walk already matches that pair, so erasing the 
 tombstones the row and cancels it if it is still pending. A send without a `subjectId` is not
 linked to anybody.
 
-**A message that carries a capability (#3568).** A confirmation link, a password reset or a
-sign-in link is a credential while it is valid, and the intent journal is never pruned. So a
-sender may set `clearOnSettle: true`, with `clearAlso` naming `fromName`, `attachments` or
-`about` when those must go too. The kernel then replaces `subject`, `html` and `text` (and those
-fields) with a `_substratCleared` marker naming what went and when. It does this in the
-transaction that moves the row out of `pending`, whichever way it ends: sent, refused,
-dead-lettered, settled inert on a preview (#2005), given up at the ceiling, or settled "not
-carried" by a copy (#1686). Every settle writer runs it: `settlePlatformRequestIn`, the Durable
-Object's event-less settle verb, and `settleCopiedWork`. The row keeps its envelope (`to`,
-`from`, `subjectId`, `about` unless cleared, the requester, the times, the outcome, `last_error`),
-and the outcome event never carried the message. A cleared payload fails `sendEmailRequest`, so
-it can never be sent as mail. Module code still writes no `_substrat_*` table.
+**The message goes when the send is over, for every mail.** A confirmation link, a password reset or a
+sign-in link is a credential while it is valid, and nothing deletes a request. So the kernel replaces the
+subject, the bodies and the attachments of a `send-email` row, and the subject and message of a
+`connect-link-send` row, with a `_substratCleared` marker naming what went and when. No flag asks for it. It
+happens in the transaction that moves the row out of `pending`, whichever way it ends: sent, refused,
+dead-lettered, settled inert on a preview (#2005), given up at the ceiling, or settled "not carried" by a copy
+(#1686). Every settle writer runs it: `settlePlatformRequestIn`, the Durable Object's event-less settle verb,
+and `settleCopiedWork`. `clearOnSettle: true` (#3568) is still accepted, and is what `clearAlso` needs: it
+names `fromName`, `attachments` or `about` to go at once too. The outcome event never carried the message. A
+cleared payload fails `sendEmailRequest`, so it can never be sent as mail. Module code still writes no
+`_substrat_*` table.
+
+**Who it was to, and why it failed, go 14 days later.** Until then the row answers the two questions somebody
+asks about a mail: was it sent to me, and why not. After `MAIL_PERSON_DAYS` the row keeps what the code lists
+to stay (`MAIL_FIELDS`, `MAIL_RESULT_KEPT`): the sending address, `about`, the requester, the times, the status,
+the outcome's code and the provider's message id. `last_error` then says that the reason was cleared. The
+recipient's address is taken out of an error before it is stored at all (`withoutRecipient`). An error it cannot
+be taken out of is withheld whole, and the request settles like any other.
+
+- **How a row says where it is.** `mail_due` on the row: NULL is no step taken, an instant is when the second
+  step is due, `done` is nothing left, `unreadable` is a payload that does not parse, which is left whole. The
+  mark is on the row, so a load, a copy or a rollback takes it along. A partial index holds the mail that still
+  has a step to come, and mail that still waits, which each read leaves out: a condition on `status` would have the
+  index's build load every stored mail in full, at a scope's first wake. A row settled by a version older than the column has no mark, and counts as stored mail.
+- **When.** At least 14 days, until the scope is next visited: `clearSettledMail` runs on the retention prune's
+  visit, in the scope's own hour. A scope the platform does not visit, a suspended one, keeps them until it does.
+  A visit takes at most `DUE_MAIL_PER_VISIT` rows, and each mail settled takes two due ones with it, so a scope
+  that sends more than its visits clear does not fall behind. The visit's prune is committed first, so a failure
+  here is logged by the scope and costs the prune nothing.
+- **Stored mail** is mail settled before the scope ran a version with this. The first visit of a scope's hour counts it, and the pass
+  logs one `settled-mail` line with the figures. It is cleared only while the control plane's `CLEAR_STORED_MAIL`
+  is `on`, at most `STORED_MAIL_PER_VISIT` rows a visit, after what is due and under its own limit. A scope with a
+  lot of it takes days. Switched off again, stored mail stays as it is and newer mail goes on being cleared.
+- **An erased row** keeps what the erasure wrote and is only marked done. **A pending row** is never touched,
+  whatever it waits for: a retry, the daily quota or its sender. Every statement checks the status itself.
+- The scope owns the work: `clearSettledMail` takes the time, the limits and what to do with stored mail. The
+  pass's visit is only today's caller. In the target the scope's own alarm makes the call (K-69).
 
 Where the message is kept, copy by copy:
 
 | Copy | Keeps the message? |
 |---|---|
 | The intent row, while pending | Yes. The platform reads it to send. |
-| The intent row, once settled | No, when the sender asked. |
+| The intent row, once settled | No. The recipient and the error's text stay for 14 days, then go. |
 | The outbox and the outcome event | Never. The outcome payload carries no address and no message. |
-| The delivery broker (K-74; `broker_messages.body`, which every dead letter is) | No. A flagged intent is handed off already cleared, since no receiver reads an intent's body: the live receiver reads the intent's state, and the recorder keeps no body. |
+| The delivery broker (K-74; `broker_messages.body`, which every dead letter is) | No, and no recipient. A mail is handed off already cleared, since no receiver reads an intent's body: the live receiver reads the intent's state and asks for a drain, which sends from the row in the scope. |
 | A dump, export, snapshot or fork taken while pending | Yes, in that artifact, for as long as the artifact is kept. A copy loaded from it settles the intent "not carried", which clears the copy's row. |
+| The platform's failure records | No, and neither the recipient nor the sender's answer: a record about a mail says the code, the stage and the request. An older record's answer goes after 14 days, under the same switch as stored mail. |
+| A backup or dump taken after the settle | What the row held when it was taken, for as long as the artifact is kept. |
 | Durable Object point-in-time recovery | Yes, for the storage's recovery window. Restoring to a bookmark taken while pending brings the row back pending. |
 | SQLite free pages | Possibly, until the page is reused. Neither adapter runs `secure_delete`. |
 | Logs | No. Neither the kernel, the drain nor the email handler writes a payload into a log line. The local `devMailOutbox` writes each mail to a `.eml` file and logs its subject line; it is a development tool and runs nowhere hosted. |

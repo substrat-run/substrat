@@ -109,9 +109,16 @@ async function provision(preview: boolean, expiresAt?: string) {
   await h.admin.createTenant(actor, { id: t, slug: `due-${t.toLowerCase()}`, name: 'Due work' });
   await h.provisionScope(actor, {
     tenantId: t, scopeId: s,
-    ...(preview ? { kind: 'preview', expiresAt: expiresAt ?? lapsed() } : {}),
+    ...(preview ? { kind: 'preview', expiresAt: expiresAt ?? new Date(Date.now() + 30 * 60_000).toISOString() } : {}),
   });
   await h.admin.activateScope(actor, t, s);
+  if (preview && !expiresAt) {
+    // Lapsed on the row alone. Provisioned lapsed, the directory arms the tenant's own alarm a second on,
+    // and a test slower than that has its preview reaped under it.
+    await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_instance, state) => {
+      state.storage.sql.exec('UPDATE scopes SET expires_at = ? WHERE scope_id = ?', lapsed(), s);
+    });
+  }
   return { h, t, s };
 }
 

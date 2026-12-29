@@ -29,3 +29,15 @@ export function forgeBoundOperationsForTest(
 
 /** How many migration set digests this isolate computed (#2349): a scope with nothing pending computes none. */
 export { migrationSetDigestComputations } from './migration-digest.js';
+
+/**
+ * The notes a subject erasure and a settle leave on a routed connector delivery, and the rule that
+ * empties one: what the shared host suite and the hosted route test assert. Both adapters reach the
+ * rule only through `redactSubjectIntentsIn` and the settle fragments, so it is not on the index.
+ */
+export {
+  CONNECTOR_DELIVERY_REDACTED_NOTE,
+  CONNECTOR_DELIVERY_SETTLED_NOTE,
+  CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE,
+  connectorDeliveryWithoutSubject,
+} from './subject-redaction.js';

@@ -24,7 +24,10 @@ export const fixtureEntities = defineEntities({
 
 export const FIXTURE_PERMISSIONS = ['fixture:send', 'fixture:connect'] as const;
 
-/** What `fixture/mail-requests` answers for each `send-email` intent this scope wrote, newest first. */
+/**
+ * What `fixture/mail-requests` answers for each `send-email` intent this scope wrote, newest first. `to` is null
+ * and `lastError` says only that it was cleared once the platform has cleared who a settled mail was to.
+ */
 export const mailRequest = z.object({
   id: z.string(),
   status: z.string(),

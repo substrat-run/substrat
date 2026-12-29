@@ -278,6 +278,7 @@ import type {
   ExecutorRetryPolicy,
   ScopedConnectorConnection,
 } from './connector-transport.js';
+import type { StoredMailMode } from './email-intent.js';
 import type { TelemetryPruneReport } from './retention.js';
 import type { LiveReadSurface, LiveUpgradeRequest } from './live-read.js';
 import type { ReadTable } from './read-signals.js';
@@ -6006,7 +6007,7 @@ export interface HostAdmin {
    * telemetry, not evidence. Optional so a host that predates it degrades the sweep's phase
    * to `null`.
    */
-  pruneTelemetry?(actor: PlatformActorId, limit: number): Promise<TelemetryPruneReport>;
+  pruneTelemetry?(actor: PlatformActorId, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport>;
   /**
    * The stored storage gauge (#1524): record the scheduled pass's attempts to read scope
    * database sizes. Each attempt replaces the scope's attempt row (what the pass picks due

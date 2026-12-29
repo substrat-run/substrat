@@ -611,6 +611,7 @@ export function App() {
             tenant={tenantDetail}
             scopes={scopes.filter((s) => s.tenantId === tenantDetail.id)}
             entitlements={entitlements.get(tenantDetail.id) ?? []}
+            retention={retention}
             hostnames={hostnames}
             runtime={runtime}
             provisionedByName={
@@ -633,6 +634,7 @@ export function App() {
             scopes={scopes}
             entitlements={entitlements}
             notBilled={notBilled}
+            retention={retention}
             onOpen={setOpenTenant}
             onChanged={() => void load()}
             onToast={notify}

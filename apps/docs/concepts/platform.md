@@ -278,9 +278,9 @@ leave it.
 
 The pass ships nothing itself for such a scope. It hands the scope to its drain object, which leaves
 events younger than ten minutes to the broker and ships older ones as a backstop. For an app the
-platform names, and a script new enough to do its part, the pass visits such a scope for its events
-only during one hour of the day. Outside it the scope asks its drain object itself once an event is
-ten minutes old, and its own alarm prunes what was shipped more than 90 days ago.
+platform names, and a script new enough to do its part, the pass normally visits such a scope for its
+events only during one hour of the day. Outside it the scope asks its drain object itself once an
+event is ten minutes old, and its own alarm prunes what was shipped more than 90 days ago.
 
 The platform can also retire the drain for such a scope, per tenant or app, once its version is
 recorded as handing all its work to the broker. Then only the broker ships the scope's events and runs its
