@@ -182,11 +182,13 @@ function promotedIn({ args }: SubstratCall, printed: string): { slug: string; ve
 
 /**
  * The review to read for a promote refused because it renames the entitlement its installs hold
- * (#3721), or undefined for any other call. That refusal comes before the diffs are judged and
- * prints neither them nor a token, so the pane reads the whole review for that version instead.
+ * (#3721), or undefined for any other call. Both refusals, a tenant left without the new key and
+ * more tenants than one promote reads, come before the diffs are judged and print neither them nor
+ * a token, so the pane reads the whole review for that version instead. They share only the name of
+ * the acknowledgement, which control-plane-api's `promote-entitlement-rename.test.ts` pins.
  */
 export function renameReviewArgs(call: SubstratCall, printed: string): string[] | undefined {
-  if (!isPromote(call) || !printed.includes('promote with --ack-entitlement-change')) return undefined;
+  if (!isPromote(call) || !printed.includes('acknowledge.entitlementChange')) return undefined;
   const v = promotedIn(call, printed);
   return v && ['promote', v.slug, '--version', v.versionId, '--review-only', '--json'];
 }
