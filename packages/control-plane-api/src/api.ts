@@ -9034,7 +9034,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // the promoted one, which the promote gate judged only from the channel's previous version:
     // an install lagging behind that is judged again, and passes on the promote's ack or not at all.
     acknowledge?: BindAcknowledgement,
-  ): Promise<{ refused: ExportBreak[]; refusal?: string; notMoved?: { scopeId: string; reason: string }[] }> => {
+  ): Promise<{ refused: ExportBreak[]; refusal?: string; notMoved?: { scopeId: string; reason: string; intact?: boolean }[] }> => {
     const actor = c.get('actor');
     const none = { refused: [] };
     const serving = await c.var.admin.verticalServing(actor, slug);
@@ -9053,7 +9053,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // An install whose script answers from a copy marked as carried away holds none of its data
     // there, so it cannot be moved. It is named, with why, and the rest still move: the version is
     // already served, and a promote that answered 502 now would hide that and stop the others.
-    const notMoved: { scopeId: string; reason: string }[] = [];
+    const notMoved: { scopeId: string; reason: string; intact?: boolean }[] = [];
     const waits: MoveWaits = { leftMs: moveWaitsCapMs };
     for (const s of owned) {
       try {
@@ -9088,6 +9088,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               : e instanceof CopyNeverStill
               ? `it was written to while it was being copied, so it is served as it was: ${e.why}`
               : `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went`,
+            // The one kind with nothing to repair: a client adds what an emptied copy needs to the other.
+            ...(e instanceof CarriedAwaySource ? {} : { intact: true }),
           });
           recordFailure({
             actor: c.get('actor'),
@@ -21214,7 +21216,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
     };
     let backfill: { minted: MintedStore[]; error?: string } = { minted: [] };
-    let adopted: { refused: ExportBreak[]; refusal?: string; notMoved?: { scopeId: string; reason: string }[] } = { refused: [] };
+    let adopted: { refused: ExportBreak[]; refusal?: string; notMoved?: { scopeId: string; reason: string; intact?: boolean }[] } = { refused: [] };
     let people: PeopleAfterPromote = { dryRun: true, settled: [] };
     let machineClients: MachineClientsAfterPromote = { settled: [], failed: [] };
     if (channel === 'prod') {
@@ -21373,7 +21375,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(safetyCopiesSkipped.length > 0 ? { safetyCopiesSkipped } : {}),
       // K-79 (amended): the installs it migrated with no copy at all, in counts, as the person acknowledged them.
       ...(noCopyTaken ? { noCopyTaken } : {}),
-      // The installs it did not move onto the new version, for the same reason, each with why.
+      // The installs it did not move onto the new version, each with why.
       ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
       // #2446: scopes whose deployment predates the role-state read were moved unjudged, in counts.
       ...(roles.unread > 0 ? { roleStateUnread: { scopes: roles.unread, note: ROLE_STATE_UNREAD_NOTE } } : {}),

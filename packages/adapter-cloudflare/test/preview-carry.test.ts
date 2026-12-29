@@ -4136,7 +4136,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         const text = await promoted.text();
         expect(promoted.status, text).toBe(200);
         expect((JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved).toEqual([
-          { scopeId: w.sid, reason: expect.stringMatching(/took longer than a move may, so it is served as it was/) },
+          { scopeId: w.sid, reason: expect.stringMatching(/took longer than a move may, so it is served as it was/), intact: true },
         ]);
         expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
         expect(await w.record(other)).toEqual({ servingRef: w.stable, versionId: w.to });
@@ -4154,7 +4154,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const text = await promoted.text();
       expect(promoted.status, text).toBe(200);
       expect((JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved).toEqual([
-        { scopeId: w.sid, reason: expect.stringMatching(/written to while it was being copied, so it is served as it was: .*try again/) },
+        { scopeId: w.sid, reason: expect.stringMatching(/written to while it was being copied, so it is served as it was: .*try again/), intact: true },
       ]);
       expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
       expect(await w.record(other)).toEqual({ servingRef: w.stable, versionId: w.to });

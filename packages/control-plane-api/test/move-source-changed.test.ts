@@ -351,7 +351,7 @@ describe('a move whose source changes after its copy was read', () => {
       const text = await res.text();
       const left = (JSON.parse(text) as { installsNotMoved?: { scopeId: string; reason: string }[] }).installsNotMoved;
       // A promote is served, and names the install it left; every other path is this move alone.
-      if (left) expect([res.status, left]).toEqual([200, [{ scopeId: sid, reason: expect.stringMatching(/written to while it was being moved.*fewer people work in it/) }]]);
+      if (left) expect([res.status, left]).toEqual([200, [{ scopeId: sid, reason: expect.stringMatching(/written to while it was being moved.*fewer people work in it/), intact: true }]]);
       else {
         expect(res.status, text).toBe(409);
         expect(text).toMatch(/nothing was moved or bound.*fewer people work in it/);

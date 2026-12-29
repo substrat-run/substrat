@@ -938,6 +938,12 @@ describe('installs a refused promote left behind', () => {
     expect(notMovedIn(JSON.stringify({ detail: 'x', installsNotMoved: [left, { scopeId: 1 }] }))).toEqual([left]);
     expect(notMovedIn('not json')).toEqual([]);
     expect(promotedToast('acme/helpdesk', 'prod', [], [left]).detail).toContain(notMovedSentence(left));
+    // One whose move stopped is served as it was: nothing of it was emptied, and nobody has to repair it.
+    const busy = { scopeId: 's2', reason: 'it was written to, so it is served as it was; promote this version again', intact: true };
+    expect(notMovedIn({ installsNotMoved: [busy] })).toEqual([busy]);
+    expect(promotedToast('acme/helpdesk', 'prod', [], [busy]).detail).toContain(
+      `Install s2 was not moved onto the new version: ${busy.reason}. The installs that could move did.`);
+    expect(notMovedSentence(busy)).not.toMatch(/emptied|staff/);
   });
 });
 

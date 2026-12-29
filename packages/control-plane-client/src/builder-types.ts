@@ -224,9 +224,10 @@ export interface PromoteResult {
    * The installs of a private app this promote did NOT move onto the new version, each with why: the
    * script an install runs on serves a copy marked as carried away, which holds none of its data, so
    * there was nothing to move. The version is served and every other install moved; the install stays
-   * on the version it had.
+   * on the version it had. `intact`: its move stopped for a reason of its own instead (it was written to
+   * all the while, or took too long), so it is served as it was, with its data in place.
    */
-  installsNotMoved?: { scopeId: string; reason: string }[];
+  installsNotMoved?: { scopeId: string; reason: string; intact?: boolean }[];
   /**
    * K-65 (#3539): present when the promote released the version into an earlier major, on that
    * major's own script. `channel` and `versionId` are then prod's as they stand, untouched.

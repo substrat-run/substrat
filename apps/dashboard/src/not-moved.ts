@@ -1,6 +1,6 @@
 /**
- * What a promote says of an install it did not move onto the new version because the copy its
- * script serves was carried away. One sentence for the toast after a promote that landed
+ * What a promote says of an install it did not move onto the new version: the copy its script
+ * serves was carried away, or its move stopped and it is served as it was. One sentence for the toast after a promote that landed
  * (`promotedToast`) and for the failed one that names the same installs (the 409 the worker
  * forwards), so a person reads the same words either way. No imports: the worker and the page
  * both take it.
@@ -8,9 +8,12 @@
 export interface NotMovedInstall {
   scopeId: string;
   reason: string;
+  /** Its move stopped, no copy was carried away: it is served as it was, and the reason says what to do. */
+  intact?: boolean;
 }
 
 export function notMovedSentence(s: NotMovedInstall): string {
+  if (s.intact) return `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The installs that could move did.`;
   return (
     `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The installs that could move did. ` +
     'It keeps running on the version it had, and shows that emptied copy until it is fixed. ' +

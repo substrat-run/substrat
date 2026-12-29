@@ -1,5 +1,5 @@
 import { FACET_SCOPES_NEED_CLASS_REASON, isPrePromoteCopyRefusal, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, promoteReviewReasonIn, type PromoteCopySkip, type PromoteNoCopy, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
-import { notMovedSentence } from '../../../src/not-moved.js';
+import { notMovedSentence, type NotMovedInstall } from '../../../src/not-moved.js';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
 
@@ -520,8 +520,8 @@ export function promotedToast(
   slug: string,
   channel: string,
   skipped: readonly SkippedSafetyCopy[] = [],
-  /** Installs it did not move onto the new version, for the same reason: they stay on the version they had. */
-  notMoved: readonly SkippedSafetyCopy[] = [],
+  /** Installs it did not move onto the new version: they stay on the version they had. */
+  notMoved: readonly NotMovedInstall[] = [],
   held?: HeldInstalls,
 ): { status: 'success' | 'warning'; title: string; detail: string } {
   const left = held ? heldSentence(held) : null;
