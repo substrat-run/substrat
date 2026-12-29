@@ -1,4 +1,4 @@
-import { CONNECTOR_OAUTH_LAPSED_REASON, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { CONNECTOR_OAUTH_LAPSED_REASON, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice, type InstallReview } from '@substrat-run/control-plane-api';
 import { installChoiceIn, installChoicesOn } from '@substrat-run/control-plane-api/app-install';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
@@ -28,7 +28,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type PromoteNoCopy, type SourceBuildRequest } from '@substrat-run/contracts';
+import { credentialsTheAppSees, typedHostFieldOf, importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type PromoteNoCopy, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
@@ -64,6 +64,7 @@ import { createModelHost, type ModelHost, type ModelTool } from '@substrat-run/v
 import { answeredTurn, cleanText, endedTurn, fitToolOutput, readFailed, rowsOf, shapeForModel, type AskRead } from '@substrat-run/contracts/assistant-turn';
 import { ASK_MAX_STEPS, ASK_SYSTEM, READ_FAILED, REFUSED, askSummary, exposedReads, toolNameOf } from './ask.js';
 import { conceptPage } from './concept.js';
+import { permissionsMdOfRegistry } from './review-permissions.js';
 import {
   DEFAULT_EXPLANATION_MODEL,
   EXPLANATION_SENT,
@@ -3351,41 +3352,64 @@ const connectorLine = (c: unknown): string => {
   return `${k.label ?? k.provider} (${k.provider})${asks ? ` — asks for ${asks}` : ''}${does ? ` — ${does}` : ''}`;
 };
 
-/** The review as the move's dialog draws it: every fact the review has, in lines (#3614). */
-async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
-  const review = await moveReviewRead(ctx, appScopeId);
-  if (!review) return { review: null };
-  const { roles, permissions: declared, ...otherRegistry } = (review.permissions ?? {}) as Record<string, unknown> & {
-    roles?: { key: string; permissions: string[] }[]; permissions?: { key: string; description: string; holder?: string }[];
+/** A connector declaration as the review's screen words it, with its whole declaration line beside. */
+const connectorView = (c: NonNullable<InstallReview['connectors']>[number]) => {
+  const declared = { ...c, fields: c.fields ?? [] };
+  return {
+    name: reviewLine(c.label ?? c.provider),
+    description: reviewLine(c.description ?? ''),
+    asks: declared.fields.map((f) => reviewLine(f.label ?? f.key)),
+    readable: credentialsTheAppSees(declared).map((f) => reviewLine(f.label ?? f.key)),
+    typedHost: typedHostFieldOf(declared) !== undefined,
+    detail: connectorLine(c),
   };
-  const registry = Object.entries(otherRegistry)
-    .filter(([name, rows]) => name !== 'permissions' && Array.isArray(rows) && rows.length > 0)
+};
+
+/** A plane's review as the install form and the move dialog draw it: every fact it has, in lines (#3614). */
+function reviewView(review: InstallReview) {
+  const allows = new Map<string, string>((review.permissions?.permissions ?? []).map((p) => [p.key, p.description]));
+  const registryRows = (review.permissions ?? {}) as Record<string, unknown>;
+  const registry = Object.entries(registryRows)
+    // The permission half is `permissionsMd`; each other declaration is a line per row.
+    .filter(([name, rows]) => !['permissions', 'roles', 'entityGrants'].includes(name) && Array.isArray(rows) && rows.length > 0)
     .map(([name, rows]) => ({ name, rows: (rows as unknown[]).map(lineOf) }));
   const contracts = Object.entries(review.contracts ?? {}).map(([name, value]) => ({
     name,
     rows: name === 'plugin' ? ['a plugin: installed under a host it binds to'] : Object.entries((value ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([contract, members]) => contractLine(contract, members)),
   }));
   return {
-    review: {
-      versionId: review.version.versionId,
-      version: review.version.version,
-      major: review.version.major,
-      digest: review.review.digest,
-      permissionDefs: (declared ?? []).map((d) => ({ key: d.key, description: d.description, system: d.holder === 'system' })),
-      roles: (roles ?? []).map((r) => ({ key: r.key, permissions: [...r.permissions] })),
-      registry,
-      ownerGrants: [...(review.ownerGrants ?? [])],
-      outbound: [...(review.outbound ?? [])],
-      connectors: (review.connectors ?? []).map(connectorLine),
-      publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
-      apps: review.apps.named.map((n) => `${n.app} (${n.via.join(', ')})`),
-      dependencies: (review.dependencies ?? []).map(lineOf),
-      contracts,
-      // null is "not available", never "none" (InstallReviewFacts).
-      migrations: review.migrations === null || review.migrations === undefined ? null : review.migrations.length,
-      unreadable: [...review.unreadable],
-    },
+    versionId: review.version.versionId,
+    version: review.version.version,
+    major: review.version.major,
+    digest: review.review.digest,
+    permissionsMd: review.permissions ? permissionsMdOfRegistry(review.permissions) : null,
+    registry,
+    ownerGrants: (review.ownerGrants ?? []).map((key) => ({ key, description: allows.has(key) ? reviewLine(allows.get(key)!) : null })),
+    outbound: [...(review.outbound ?? [])],
+    connectors: (review.connectors ?? []).map(connectorView),
+    publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
+    apps: review.apps.named.map((n) => ({ app: n.app, people: n.via.includes('people') })),
+    dependencies: (review.dependencies ?? []).map(lineOf),
+    contracts,
+    // null is "not available", never "none" (InstallReviewFacts).
+    migrations: review.migrations === null || review.migrations === undefined ? null : review.migrations.length,
+    unreadable: [...review.unreadable],
   };
+}
+
+async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
+  const review = await moveReviewRead(ctx, appScopeId);
+  return { review: review ? reviewView(review) : null };
+}
+
+/**
+ * D-84 (#3614, plugin-listing.md §5): the review of the version a new install of `verticalSlug` would
+ * bind, for the install form. The plane decides whether the team may read the app. Null when nothing
+ * serves yet or the plane predates the read; an app the team may not read, or an outage, is thrown.
+ */
+async function installReviewIn({ c, node }: TeamContext, verticalSlug: string) {
+  const review = await controlPlaneFor(c.env, node.tenantId, node.principal).installReview(verticalSlug);
+  return { review: review ? reviewView(review) : null };
 }
 
 /**
@@ -8026,6 +8050,7 @@ const routeHandlers = {
   'dashboard/get-app-release-comparison': async (ctx, { scopeId: app }) => appReleaseComparisonIn(ctx, app),
   'dashboard/get-app-release-notice': async (ctx, { scopeId: app }) => appReleaseNoticeIn(ctx, app),
   'dashboard/get-app-move-review': async (ctx, { scopeId: app }) => appMoveReviewIn(ctx, app),
+  'dashboard/install-review': async (ctx, { verticalSlug }) => installReviewIn(ctx, verticalSlug),
   'dashboard/move-installed-app-major': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, moveInstalledAppMajorIn(ctx, app, body)),
   'dashboard/rewind-app': async (ctx, { scopeId: app, bookmark }) => rewindAppIn(ctx, app, bookmark),
