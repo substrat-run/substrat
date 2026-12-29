@@ -243,9 +243,15 @@ function feedOf(secret: Readonly<Record<string, string>>): IcsFeedUrl {
 }
 
 const encoder = new TextEncoder();
-async function feedVersion(etag: string | null, text: string): Promise<string> {
+/**
+ * What identifies the feed this pass read: its etag, else a digest of what the events say, never of the raw text.
+ * A feed that stamps each download (DTSTAMP, a generated header) differs byte for byte on every read, which would
+ * read as "the feed moved" and end a pass after two chunks; the events' own fingerprints are what a landing is by.
+ */
+async function feedVersion(etag: string | null, events: readonly IcsEventUpsert[]): Promise<string> {
   if (etag !== null) return `etag:${etag}`;
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
+  const lines = (await Promise.all(events.map(async (e) => `${e.eventId}:${await fingerprint(e)}`))).sort();
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(lines.join('\n'))));
   return `sha256:${[...digest.slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
@@ -459,7 +465,7 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
     skipped: synced.failing.filter((f) => f.attempts >= ICS_ROW_ATTEMPTS).length,
     unreadable: unreadable.length,
     unreadZones: synced.unreadZones,
-    ...(options.reportVersion ? { version: await feedVersion(fetched.etag, fetched.text) } : {}),
+    ...(options.reportVersion ? { version: await feedVersion(fetched.etag, events) } : {}),
   };
 }
 

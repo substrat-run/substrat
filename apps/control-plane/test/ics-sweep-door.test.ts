@@ -90,6 +90,7 @@ function world(chunk = 2) {
     tried: {} as Record<string, number>,
     feedHeaders: [] as Record<string, string>[],
     dropSync: false,
+    noEtag: false,
     landed: [] as { uid: string; change: string }[],
     callsMade: 0,
     local: 0,
@@ -106,7 +107,7 @@ function world(chunk = 2) {
     const sent = init?.headers ?? {};
     w.feedHeaders.push(sent);
     if (sent['if-none-match'] === `"v${w.feed.length}"`) return new Response(null, { status: 304 });
-    return new Response(w.feed, { status: 200, headers: { etag: `"v${w.feed.length}"` } });
+    return new Response(w.feed, { status: 200, headers: w.noEtag ? {} : { etag: `"v${w.feed.length}"` } });
   };
   const callScript = async (target: unknown, raw: unknown): Promise<ConnectorCallTransportResult> => {
     w.callsMade += 1;
@@ -336,6 +337,17 @@ describe("the iCal sweep on the connector's script, landing through a door (§5.
     expect(w.landed.map((l) => l.uid)).toEqual(['a', 'c']);
     expect(w.tried['b']).toBeUndefined();
     expect(w.scopeState.rows.get('sync')).toMatchObject({ failing: [{ attempts: 1, error: expect.stringContaining('larger than the landing door admits') }] });
+  });
+
+  it('does not read a feed that stamps each download as a feed that moved, so a pass goes on through its chunks', async () => {
+    const { w, serve } = world(1);
+    w.noEtag = true;
+    const base = feedOf('a', 'b', 'c', 'd', 'e');
+    // Every read of the calendar carries a new stamp, as an export generated on request does.
+    Object.defineProperty(w, 'feed', { get: () => base.replace('X-WR-CALNAME', `DTSTAMP:2026120${(w.callsMade % 9) + 1}T000000Z\r\nX-WR-CALNAME`) });
+    const answer = outcomeOf(await serve());
+    expect(answer).toMatchObject({ landed: 5, more: false });
+    expect(w.callsMade).toBe(5);
   });
 
   it('judges the carried state by its bytes: a state the contract would refuse stays in process, though it is fewer characters', async () => {
