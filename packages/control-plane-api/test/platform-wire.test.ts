@@ -369,6 +369,7 @@ describe('every call a client makes, resolved for a scope', () => {
     listPlatformRequestPage: [T, S, null],
     settlePlatformRequest: [T, S, X, { status: 'done' }],
     moveBrokerQueue: [T, { verb: 'resume', target: {} }],
+    signInRecords: ['read', T, S, {}],
     moveBrokerDeadLetter: [T, 'resend', {}],
     snapshotScope: [{ tenantId: T, sourceScopeId: S, newScopeId: Y }],
     restoreScope: [T, S, []],

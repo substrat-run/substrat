@@ -1,7 +1,7 @@
 /**
  * How the platform reads and writes one scope's rows in a vertical's identity store (vertical-auth's
  * `IdentityDO`: one object per tenant and script, rows by `scope_id`), for a scope that is served by
- * another script. Nothing calls these routes yet.
+ * another script. The caller is `src/sign-in-move.ts`, and the wire is stated in `src/sign-in-records.ts`.
  *
  * Two halves, in a module of its own that stands between the platform entry and the app's entry, for a
  * bundle that binds the store and for no other:

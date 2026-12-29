@@ -436,6 +436,8 @@ export interface RebindVerticalResult {
   alreadyBound?: boolean;
   tables?: number;
   dataAbandoned?: boolean;
+  /** Settings that did not go along to the other app, by name: set them again there. */
+  settingsLeftOut?: string[];
 }
 
 export interface ProvisionScopeResult {

@@ -2,6 +2,7 @@ import { errorCodeOf, type PlatformActorId, type ScopeId, type TenantId } from '
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
+import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, leftRecordsOf } from './sign-in-move.js';
 import type { VerticalClient } from './vertical-client.js';
 
 export interface ScopeCopyCleanup {
@@ -122,10 +123,13 @@ async function retryEligibleCopy(
   if (!route || route === copy.scriptRef) return 'skipped';
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
+  // The other store of the copy, before anything of it goes: changed there, the copy is kept whole.
+  const records = { admin: input.admin, actor: input.actor, copy, holder, primary: isPrimaryScope(scope), resolveRef: (ref: string) => input.resolveRef(ref, scope) };
+  const left = await leftRecordsOf(records);
   const result = await holder.wipeCarriedCopy({
     scopeId: copy.scopeId,
     expectLoadStamp: copy.loadStamp,
-    expectRevision: copy.revision,
+    expectRevision: left.state === 'changed' ? SIGN_IN_RECORDS_CHANGED : copy.revision,
     protectIfChanged: true,
     carriedTo: route,
     at: new Date().toISOString(),
@@ -139,18 +143,24 @@ async function retryEligibleCopy(
       'retained', { loadStamp: copy.loadStamp, revision: copy.revision });
     return 'retained';
   }
-  if (!result.wiped) {
-    // An earlier wipe may have committed and only the ledger receipt failed. Its tombstone is
-    // proof of deletion, whereas a changed store with no tombstone must be kept for review.
-    const alreadyWiped = await hasCarriedAwayTombstone(holder, copy.scopeId);
-    if (!alreadyWiped) await recordKeptSource(input, copy);
+  // An earlier wipe may have committed and only the ledger receipt failed. Its tombstone is
+  // proof of deletion, whereas a changed store with no tombstone must be kept for review.
+  if (!result.wiped && !(await hasCarriedAwayTombstone(holder, copy.scopeId))) {
+    await recordKeptSource(input, copy);
     await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
-      alreadyWiped ? 'done' : 'kept', { loadStamp: copy.loadStamp, revision: copy.revision });
-    return alreadyWiped ? 'foundWiped' : 'kept';
+      'kept', { loadStamp: copy.loadStamp, revision: copy.revision });
+    return 'kept';
+  }
+  // The scope's own copy is gone. What changed in the other store between the two stays, named for staff, reap and erasure.
+  if (left.state === 'changed' || (left.state === 'left' && !(await dropLeftRecords(records, left.digest)))) {
+    await recordKeptSource(input, copy);
+    await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
+      'retained', { loadStamp: copy.loadStamp, revision: copy.revision });
+    return 'retained';
   }
   await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
     'done', { loadStamp: copy.loadStamp, revision: copy.revision });
-  return 'done';
+  return result.wiped ? 'done' : 'foundWiped';
 }
 
 /**
@@ -251,6 +261,8 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy): P
   if (copy.role !== 'destination' || !copy.loadStamp) return 'retained';
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
+  // First, and whatever the wipe answers: this move can no longer land, so the sign-in records it brought are nobody's.
+  await dropArrivedRecords(holder, copy.tenantId, copy.scopeId, copy.moveId);
   const result = await holder.wipeCarriedCopy({
     scopeId: copy.scopeId,
     expectLoadStamp: copy.loadStamp,

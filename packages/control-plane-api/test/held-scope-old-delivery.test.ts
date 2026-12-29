@@ -171,9 +171,9 @@ describe('an install brought back from a version that needs the drain (K-74)', (
   });
 
   it('stays held, its data where it was, while its version holds state the move does not carry', async () => {
-    const w = await held('holds-state', 'archived', { own: ['IdentityDO'] });
+    const w = await held('holds-state', 'archived', { own: ['NotesDO'] });
     const res = await post(required, w, 'unarchive');
-    expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ detail: expect.stringContaining('holds state the platform cannot move (IdentityDO)') })]);
+    expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ detail: expect.stringContaining('holds state the platform cannot move (NotesDO)') })]);
     expect(await record(w)).toEqual({ status: 'archived', servingRef: null, versionId: w.from });
     expect(storeOf(w.serving).has(w.s)).toBe(false);
   });

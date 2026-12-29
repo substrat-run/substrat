@@ -5,14 +5,16 @@ import {
 import type { HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { followingChildrenOf } from './child-scopes.js';
+import { PLATFORM_IDENTITY_CLASS } from './platform-entry.generated.js';
 import { runningVersionsOf } from './platform-entry.js';
 import { SCOPE_STORAGE_BINDING } from './scope-copy-cleanup.js';
 
 /**
- * What a move between scripts carries is the scope's own store. A Durable Object lives in the script
- * that declares its class, so anything a version keeps in a class of its own stays behind when the
- * scope is routed to another script. This module judges, from the directory alone, whether the version
- * a scope runs declares such a class, and a move is refused where it does or where nobody can tell.
+ * What a move between scripts carries is the scope's own store and its rows in the app's sign-in store
+ * (`sign-in-move.ts`). A Durable Object lives in the script that declares its class, so anything a version
+ * keeps in another class of its own stays behind when the scope is routed to another script. This module
+ * judges, from the directory alone, whether the version a scope runs declares such a class, and a move is
+ * refused where it does or where nobody can tell.
  */
 
 /** Classes the platform supplies or rebuilds on the script a scope moves to: nothing in them is the app's. */
@@ -50,6 +52,17 @@ export function uncarriedClassesOf(manifestJson: string | null | undefined): rea
   return [...named].filter((cls) => cls !== scopeClass && !PLATFORM_CLASSES.has(cls)).sort();
 }
 
+/**
+ * Whether a stored manifest binds the app's sign-in store, and once: the class the platform's entry reads it
+ * through, by its class and not by the binding's name. Bound a second time, it may hold objects under names a
+ * move does not know, so it is not one a move carries.
+ */
+export function bindsSignInStore(manifestJson: string | null | undefined): boolean {
+  if (!uncarriedClassesOf(manifestJson)?.includes(PLATFORM_IDENTITY_CLASS)) return false;
+  const { bindings } = storedState.parse(JSON.parse(manifestJson!));
+  return bindings.filter((b) => b.type === 'durable_object_namespace' && b.class_name === PLATFORM_IDENTITY_CLASS && !b.script_name).length === 1;
+}
+
 /** A move refused because it would leave something of the install behind, or nobody can tell. Nothing was moved. */
 export class InstallNotMovable extends ControlPlaneError {
   constructor(readonly scopeId: string, readonly why: string) {
@@ -57,22 +70,42 @@ export class InstallNotMovable extends ControlPlaneError {
   }
 }
 
-/** {@link InstallNotMovable} for `scope`, judged by the version it runs now, or undefined when a move carries all it holds. Directory reads only. */
-export async function uncarriedStateRefusal(
-  admin: Pick<HostAdmin, 'verticalServing' | 'listEnvironments' | 'getVersion' | 'versionManifest'>,
+type StateAdmin = Pick<HostAdmin, 'verticalServing' | 'listEnvironments' | 'getVersion' | 'versionManifest'>;
+
+/**
+ * What a move of `scope` has to carry beside its own store, judged by the version it runs now: `signIn` when
+ * that version keeps a sign-in store, or the refusal when it holds state no move carries. Directory reads only.
+ */
+export async function stateToMove(
+  admin: StateAdmin,
   actor: PlatformActorId,
   scope: Pick<Scope, 'id' | 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>,
-): Promise<InstallNotMovable | undefined> {
+): Promise<{ signIn: boolean; verticalSlug: string } | InstallNotMovable> {
   const [versionId] = await runningVersionsOf(admin, actor, [scope]);
   // By id alone: a scope may name its app under the bare spelling of a prefixed slug (#417).
   const version = versionId ? await admin.getVersion(actor, versionId) : undefined;
   if (!version) return new InstallNotMovable(scope.id, 'the platform has no record of the version it runs, so it cannot tell what that version holds');
-  const classes = uncarriedClassesOf(await admin.versionManifest(actor, version.verticalSlug, version.id));
+  const manifest = await admin.versionManifest(actor, version.verticalSlug, version.id);
+  const signIn = bindsSignInStore(manifest);
+  const classes = uncarriedClassesOf(manifest)?.filter((cls) => !(signIn && cls === PLATFORM_IDENTITY_CLASS)) ?? null;
   if (classes === null) {
     return new InstallNotMovable(scope.id, `what version ${version.version} of '${version.verticalSlug}' holds could not be read`);
   }
-  if (classes.length === 0) return undefined;
+  if (classes.length === 0) return { signIn, verticalSlug: version.verticalSlug };
   return new InstallNotMovable(scope.id, `version ${version.version} of '${version.verticalSlug}' holds state the platform cannot move (${classes.join(', ')})`);
+}
+
+/**
+ * {@link InstallNotMovable} for `scope`, or undefined when a move carries all it holds. `ownStoreOnly`, for the
+ * moves that take the scope's own store and nothing else: a preview's own, and one that leaves the data behind.
+ */
+export async function uncarriedStateRefusal(
+  admin: StateAdmin, actor: PlatformActorId, scope: Parameters<typeof stateToMove>[2], opts: { ownStoreOnly?: boolean } = {},
+): Promise<InstallNotMovable | undefined> {
+  const state = await stateToMove(admin, actor, scope);
+  if (state instanceof InstallNotMovable) return state;
+  if (!opts.ownStoreOnly || !state.signIn) return undefined;
+  return new InstallNotMovable(scope.id, `the version it runs of '${state.verticalSlug}' keeps sign-in records, and this move does not take them along`);
 }
 
 /** What a preview's or a fork's carry says of the state it did not bring: allowed, since the scope holds a copy, but never silent. */

@@ -20,6 +20,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
@@ -37,6 +38,9 @@ describe('a move whose source changes after its copy was read', () => {
 
   interface Store { ids: string[]; loadStamp: string | null; revision: number }
   const stores = new Map<string, Store>();
+  const signIn = new SignInStores();
+  /** What the apps published from here on bind beside the scope's store. */
+  let alsoBound: { class_name: string }[] = [];
   const storeOf = (ref: string, sid: string): Store => {
     const key = `${ref} ${sid}`;
     if (!stores.has(key)) stores.set(key, { ids: [], loadStamp: null, revision: 0 });
@@ -52,6 +56,7 @@ describe('a move whose source changes after its copy was read', () => {
   const deployment = (ref: string): VerticalClient =>
     ({
       ...NO_SERVICE_ACCOUNTS,
+      ...signIn.of(ref),
       exportScope: async (sid: string) => tables(storeOf(ref, sid).ids),
       exportScopeStamped: async (sid: string) => {
         const { ids, loadStamp, revision } = storeOf(ref, sid);
@@ -92,7 +97,7 @@ describe('a move whose source changes after its copy was read', () => {
         s.ids = s.ids.filter((id) => id !== principal);
         return {};
       },
-      ownerSeat: async () => (await hooks.seatRead?.(), { state: 'claimed' }),
+      ownerSeat: async () => (await hooks.seatRead?.(), { state: alsoBound.length ? 'unknown' : 'claimed' }),
       provisionInstance: async ({ scopeId: sid, owner }: { scopeId: string; owner: string }) => {
         write(ref, sid as ScopeId, owner);
         return {};
@@ -129,8 +134,8 @@ describe('a move whose source changes after its copy was read', () => {
     const one = async (version: string) => {
       const fd = new FormData();
       fd.set('manifest', JSON.stringify(await heldManifest({
-        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
-        bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', ...alsoBound.map((b) => b.class_name)],
+        bindings: [SCOPE_STORE_BINDING, ...alsoBound],
         digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
         registry: { permissions: [], roles: [], entityGrants: [] },
       })));
@@ -179,7 +184,7 @@ describe('a move whose source changes after its copy was read', () => {
     const publish = async (version: string) => {
       const id = ulid();
       const carried = await heldManifest({
-        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [SCOPE_STORE_BINDING], migrations: [],
+        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [SCOPE_STORE_BINDING, ...alsoBound], migrations: [],
         digests: { manifest: `m-${version}`, permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
       });
       await host.admin.publishVersion(staff, {
@@ -602,6 +607,39 @@ describe('a move whose source changes after its copy was read', () => {
       };
       const res = await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: v2 });
       await refusedWith(res, sid, /longer than a move may/);
+    });
+  });
+
+  // The rules are held in `sign-in-move.test.ts`; here, that no path goes past them.
+  describe('of an app that keeps sign-in records', () => {
+    beforeEach(() => void (alsoBound = [SIGN_IN_BINDING]));
+    afterEach(() => {
+      alsoBound = [];
+      signIn.without.clear();
+    });
+
+    it.each(PATHS)('%s takes them along', async (_name, make) => {
+      const { sid, go } = await make();
+      const from = await routed(sid);
+      signIn.fill(from, t, sid);
+      signIn.run(from, t, 'DELETE FROM site'); // a parent and its child are no two sites here
+      const res = await go();
+      expect(res.status, await res.clone().text()).toBe(200);
+      const to = await routed(sid);
+      expect(to).not.toBe(from);
+      expect((await signIn.held(to, t, sid)).people).toEqual(['member', 'owner']);
+      expect((await signIn.held(from, t, sid)).marks.left).not.toBeNull();
+    });
+
+    it.each(['preview', 'child'] as const)("an environment's first serve that cannot take those of its %s along uploads nothing", async (moving) => {
+      const { sid, go } = await environment(moving);
+      const from = await routed(sid);
+      signIn.without.set(from, () => new Response('not found', { status: 404 }));
+      vi.mocked(fetch).mockClear();
+      const res = await go();
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('Push the app again')]);
+      expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'PUT')).toEqual([]);
+      expect(await routed(sid)).toBe(from);
     });
   });
 

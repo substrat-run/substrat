@@ -255,6 +255,7 @@ const schemaRecordOf = (raw: unknown): { schemaRecord?: SchemaRecordWire } => {
   return parsed.success ? { schemaRecord: parsed.data } : {};
 };
 import { enforcesOf, removedOf, type ConfigureAnswer } from './configure-answer.js';
+import { SIGN_IN_RECORDS_PATH, signInRecordsAnswer, type SignInRecordsAnswer, type SignInRecordsCalls, type SignInRecordsOp } from './sign-in-records.js';
 
 /**
  * A 404 the vertical's router answered because it has no such route: a non-empty body that is
@@ -3203,6 +3204,25 @@ export class VerticalClient {
       );
     }
     return { wiped };
+  }
+
+  /**
+   * One call on the scope's sign-in records in this script (`sign-in-records.ts`). Both ids are in the body,
+   * so the call is signed for this scope: the script answers no other.
+   */
+  async signInRecords<O extends SignInRecordsOp>(
+    op: O, tenantId: TenantId, scopeId: ScopeId, input: SignInRecordsCalls[O],
+  ): Promise<SignInRecordsAnswer<O>> {
+    const verb = `sign-in-records ${op}`;
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, async (signal) =>
+      signInRecordsAnswer(op, await this.reach(verb, () =>
+        this.options.fetch(`${base}${SIGN_IN_RECORDS_PATH}${op}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          body: JSON.stringify({ tenantId, scopeId, ...input }),
+          signal,
+        }))));
   }
 
   /**
