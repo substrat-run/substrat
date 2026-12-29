@@ -601,8 +601,7 @@ export function runTupleRead(
   | ConnectLink[]
   | { principal: string; scopeId: string | null }
   | ReturnType<typeof runConnectionRead>
-  | ScopeRow
-  | ScopeRow[]
+  | ReturnType<typeof runScopeRead>
   | HostnameRow[]
   | HostnameRow
   | RecordReadResult

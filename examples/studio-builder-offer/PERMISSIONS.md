@@ -5,7 +5,7 @@
 
 # Permission snapshot — studio-builder-offer-fixture
 
-3 keys · 1 modules · 1 roles
+4 keys · 1 modules · 1 roles
 
 ## 1. Registry — every key a registered manifest declares
 
@@ -13,6 +13,7 @@
 | --- | --- | --- | --- |
 | `builders:manage` | Let a login build in the studio for this app’s scopes, or stop it | `@fixture/studio-builder-offer` | — |
 | `builders:read` | See which logins may build | `@fixture/studio-builder-offer` | — |
+| `shelf:read` | See the things on the shelf | `@fixture/studio-builder-offer` | — |
 | `studio:answer` | Answer the platform when it asks whether a login may build | `@fixture/studio-builder-offer` | yes |
 
 ## 2. Roles — as defined by this app's provisioning code
@@ -21,7 +22,7 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 
 | Role | Permissions |
 | --- | --- |
-| `admin` | `builders:manage`, `builders:read` |
+| `admin` | `builders:manage`, `builders:read`, `shelf:read` |
 
 ## 3. Coverage — which roles hold each key
 
@@ -29,6 +30,7 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | --- | --- |
 | `builders:manage` | `admin` |
 | `builders:read` | `admin` |
+| `shelf:read` | `admin` |
 | `studio:answer` | — no role — |
 
 ## 4. Offered to bound installs — what an app using a contract may do here
@@ -46,6 +48,7 @@ keys stand instead.
 
 | Contract | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
+| `@fixture/shelf@1` | `@fixture/studio-builder-offer` | `shelf/list` | `shelf:read` |
 | `@substrat/studio.builder@1` | `@fixture/studio-builder-offer` | `studio/may-build` | `studio:answer` |
 
 ## 5. Operations — which key each checks
@@ -61,6 +64,7 @@ shapes.
 | `builders/allow` | `builders:manage` | the scope | `@fixture/studio-builder-offer` |
 | `builders/read` | `builders:read` | the scope | `@fixture/studio-builder-offer` |
 | `builders/remove` | `builders:manage` | the scope | `@fixture/studio-builder-offer` |
+| `shelf/list` | `shelf:read` | the scope | `@fixture/studio-builder-offer` |
 | `studio/may-build` | `studio:answer` | the scope | `@fixture/studio-builder-offer` |
 
 ## 6. Not covered by this artifact
