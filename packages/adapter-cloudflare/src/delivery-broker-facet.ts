@@ -40,6 +40,7 @@ import {
   type IntentState,
 } from '@substrat-run/kernel';
 import { brokerClass, type DeliveryBrokerDOClass, type DeliveryBrokerOptions } from './delivery-broker-do.js';
+import { brokerMoveFacet } from './broker-move.js';
 import { brokerCarriedOf, type BrokerAsk, type BrokerFacetEnv, type BrokerPlatformHandle as Handle } from './broker-facet-seam.js';
 
 /** #3469: the relay a facet's broker runs with where its supervisor carries one, every end a call on the handle. */
@@ -72,9 +73,21 @@ function handleRelay(env: BrokerFacetEnv) {
  * The broker class built for a facet, with `defineDeliveryBrokerDO`'s options over `BrokerFacetEnv`.
  * A receiver reaches the platform only through `env.platform()`, during a call.
  */
-export function defineDeliveryBrokerFacet(options: DeliveryBrokerOptions<BrokerFacetEnv> = {}): DeliveryBrokerDOClass<BrokerFacetEnv> {
-  return brokerClass(options, 'facet');
+export function defineDeliveryBrokerFacet(options: DeliveryBrokerOptions<BrokerFacetEnv> = {}): DeliveryBrokerFacetClass {
+  const Facet = brokerClass(options, 'facet');
+  return Object.assign(Facet, {
+    // `this`: the class the bundle exports, which may be one a fixture made from it.
+    importing(this: DeliveryBrokerDOClass<BrokerFacetEnv>) {
+      return brokerMoveFacet(this);
+    },
+  });
 }
+
+/** The facet's class, and step B's other class over the same database: an end of a move, never a broker. */
+export type DeliveryBrokerFacetClass = DeliveryBrokerDOClass<BrokerFacetEnv> & {
+  /** What the entry of a facet loaded for one attempt exports in this class's place (`brokerFacetEntrySource`). */
+  importing(): ReturnType<typeof brokerMoveFacet>;
+};
 
 /** An ask's answer, or its failure thrown again as the delivery failure it was. */
 export function unwrapAsk<T>(answer: BrokerAsk<T>): T {
@@ -118,7 +131,7 @@ export function definePlatformDeliveryBrokerFacet(
     random?: () => number;
     now?: () => number;
   } = {},
-): DeliveryBrokerDOClass<BrokerFacetEnv> {
+): DeliveryBrokerFacetClass {
   return defineDeliveryBrokerFacet({
     ...(overrides.timing ? { timing: overrides.timing } : {}),
     ...(overrides.random ? { random: overrides.random } : {}),

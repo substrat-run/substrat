@@ -65,7 +65,12 @@ import {
   type RecordedSignIn,
   type SignInBegun,
 } from './directory-tenant-sign-in.js';
-import { bumpLifecycleRevisionIn, forgetLifecycleDeliveriesIn, forgetScopeLifecycleIn } from './directory-tenant-lifecycle.js';
+import {
+  bumpLifecycleRevisionIn,
+  forgetLifecycleDeliveriesIn,
+  forgetScopeLifecycleIn,
+  scopeLifecycleRevisionsIn,
+} from './directory-tenant-lifecycle.js';
 
 export const SCOPES = 'scopes';
 
@@ -572,8 +577,14 @@ export interface ScopeMoveSet {
   servingRef?: string | null;
 }
 
-/** The SET clause and its arguments, in the order the directory has always written them. */
-export function scopeMoveSetSql(set: ScopeMoveSet): { sql: string; args: (string | null)[] } {
+/**
+ * The SET clause and its arguments, in the order the directory has always written them.
+ *
+ * A move onto another script takes the scope's reconcile receipt with it, in the same write: the receipt says
+ * what was seated in the copy the scope leaves, so the copy it now runs in is owed a reconcile of its own, at
+ * the same version too. `moved` is a move that confirms a copy; without one, a changed pin says it.
+ */
+export function scopeMoveSetSql(set: ScopeMoveSet, moved: boolean): { sql: string; args: (string | null)[] } {
   const parts: string[] = [];
   const args: (string | null)[] = [];
   if (set.versionId !== undefined) {
@@ -585,6 +596,13 @@ export function scopeMoveSetSql(set: ScopeMoveSet): { sql: string; args: (string
     args.push(set.servingRef);
   }
   if (parts.length === 0) throw new Error('a scope move sets nothing');
+  for (const receipt of ['provisioned_version_id', 'retirements_finished_version_id', 'bound_shapes']) {
+    if (moved) parts.push(`${receipt} = NULL`);
+    else if (set.servingRef !== undefined) {
+      parts.push(`${receipt} = CASE WHEN serving_ref IS ? THEN ${receipt} END`);
+      args.push(set.servingRef);
+    }
+  }
   return { sql: parts.join(', '), args };
 }
 
@@ -623,7 +641,7 @@ export function moveScopeIn(
    */
   clearSignIn?: SignInClear,
 ): boolean {
-  const { sql: setSql, args } = scopeMoveSetSql(set);
+  const { sql: setSql, args } = scopeMoveSetSql(set, confirm !== null);
   const moved = store.sql.exec(
     `UPDATE scopes SET ${setSql} WHERE scope_id = ? AND tenant_id = ?
      ${cond.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
@@ -756,6 +774,9 @@ export function bumpErasureEpochIn(store: ScopeStore, tenantId: string, scopeId:
  * The version a scope's provision last ran against (#1172), with the version whose retirements finished
  * (#2185), the shapes it bound (#2184) and the contract bindings it delivered (app contracts step 5b). The caller has already withheld the receipt of a scope that
  * owes a switch re-assert (#2045).
+ *
+ * `routedBy`: the pin the scope had when the reconcile was read. A scope moved since keeps no receipt of it:
+ * what the reconcile seated is in the copy the scope left.
  */
 export function markScopeProvisionedIn(
   store: ScopeStore,
@@ -766,10 +787,13 @@ export function markScopeProvisionedIn(
   audit: ScopeAdminEntry | null,
   contracts?: readonly string[] | null,
   entitlements?: readonly string[] | null,
+  routedBy?: { ref: string | null } | null,
 ): boolean {
   const written = store.sql.exec(
-    'UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ? WHERE scope_id = ?',
+    `UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ?
+     WHERE scope_id = ?${routedBy ? ' AND serving_ref IS ?' : ''}`,
     versionId, versionId !== null && retirementsFinished === true ? versionId : null, boundShapesColumn(versionId, boundShapes, contracts, entitlements), scopeId,
+    ...(routedBy ? [routedBy.ref] : []),
   ).rowsWritten > 0;
   if (written) {
     touchedScope(store, scopeId);
@@ -849,7 +873,7 @@ export type ScopeOp =
   | { kind: 'claimReap'; scopeId: string; expiredBy: string | null; copiesPending: boolean; unlessEnvironment?: boolean }
   | { kind: 'claimErasure'; scopeId: string; fence: SubjectErasureFence; vertical: string | null }
   | { kind: 'bumpErasure'; scopeId: string }
-  | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; contracts?: string[] | null; entitlements?: string[] | null; audit: ScopeAdminEntry | null }
+  | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; contracts?: string[] | null; entitlements?: string[] | null; routedBy?: { ref: string | null } | null; audit: ScopeAdminEntry | null }
   | { kind: 'clearReceipt'; scopeId: string }
   // `hostnames`: the tenant's bindings are its object's too (the tenth family), so the unit removes them.
   // `own`, here and on a transition: so are the other rows beside the scope's that it names (`ScopeStore`).
@@ -921,7 +945,7 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
     case 'bumpErasure':
       return bumpErasureEpochIn(store, tenantId, op.scopeId);
     case 'provisioned':
-      return markScopeProvisionedIn(store, op.scopeId, op.versionId, op.retirementsFinished ?? undefined, op.boundShapes ?? undefined, op.audit, op.contracts, op.entitlements);
+      return markScopeProvisionedIn(store, op.scopeId, op.versionId, op.retirementsFinished ?? undefined, op.boundShapes ?? undefined, op.audit, op.contracts, op.entitlements, op.routedBy);
     case 'clearReceipt':
       clearScopeReceiptIn(store, op.scopeId);
       return null;
@@ -936,7 +960,9 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
 export type ScopeRead =
   | { kind: 'scope'; scopeId: string }
   | { kind: 'scopes'; filter: ScopeListFilter }
-  | { kind: 'children'; parentScopeId: string; statuses: string[] };
+  | { kind: 'children'; parentScopeId: string; statuses: string[] }
+  /** Asked only of a tenant whose lifecycle rows are cut over, and so its scopes too (#5537). */
+  | { kind: 'revisions'; scopeIds: string[] };
 
 /** `listScopes`'s filter, as the directory takes it. */
 export type ScopeListFilter = Parameters<ControlPlaneDO['listScopes']>[0];
@@ -996,7 +1022,11 @@ export function keysetTail(
 }
 
 /** The family's reads, answered from `sql`'s rows. */
-export function runScopeRead(sql: SqlStorage, tenantId: string, q: ScopeRead): ScopeRow | ScopeRow[] | string[] | null {
+export function runScopeRead(
+  sql: SqlStorage,
+  tenantId: string,
+  q: ScopeRead,
+): ScopeRow | ScopeRow[] | string[] | Record<string, string> | null {
   switch (q.kind) {
     case 'scope':
       // An absent scope is answered null: `undefined` is not a value every hop keeps.
@@ -1006,5 +1036,7 @@ export function runScopeRead(sql: SqlStorage, tenantId: string, q: ScopeRead): S
       return listScopesIn(sql, q.filter);
     case 'children':
       return childScopeIdsIn(sql, tenantId, q.parentScopeId, q.statuses);
+    case 'revisions':
+      return scopeLifecycleRevisionsIn(sql, tenantId, q.scopeIds);
   }
 }

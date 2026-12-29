@@ -9312,4 +9312,10 @@ app.onError((err, c) => {
   return problem(c, err instanceof HTTPException ? err.status : 400, m);
 });
 
+// Last: a method and path no route above owns is refused like any other request here, rather than
+// with Hono's text 404.
+app.all('/api/*', (c) => {
+  throw substratError('not_found', `no such route: ${c.req.method} ${c.req.path}`);
+});
+
 export default app;

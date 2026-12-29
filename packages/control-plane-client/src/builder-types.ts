@@ -176,11 +176,13 @@ export interface PromoteReviewBinding {
   digest: string;
 }
 
-/** An install a promote left where it was, and why. `overtaken`: a later promote or a bind reached it first. */
+/** An install a promote left where it was, and why. `overtaken`: a later promote or a bind reached it first.
+ *  `intact`: its move stopped, and it is served as it was. */
 export interface InstallNotMoved {
   scopeId: string;
   reason: string;
   overtaken?: boolean;
+  intact?: boolean;
 }
 
 export interface PromoteResult {
@@ -246,7 +248,8 @@ export interface PromoteResult {
    * there was nothing to move; or the app at one end was built before a copy could carry a value the
    * install holds. The version is served and every other install moved; the install stays
    * on the version it had. `overtaken`: a later promote or a bind reached the install first, and it
-   * was left to that change instead.
+   * was left to that change instead. `intact`: its move stopped for a reason of its own (it was written
+   * to all the while, or took too long), so it is served as it was, with its data in place.
    */
   installsNotMoved?: InstallNotMoved[];
   /**

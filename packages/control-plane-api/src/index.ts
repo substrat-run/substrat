@@ -339,7 +339,8 @@ export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export { environmentPeerCap, installPeerCap, namedEnvironmentOf, reconcileEnvironmentScope } from './environment-reconcile.js';
 export type { EnvironmentReconcileDeps, EnvironmentScopeReconcileDeps } from './environment-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
-export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
+export { MOVED_RECONCILE_MS } from './moved-scope-reconcile.js';
+export { CONNECTION_REVOCATIONS_MAX, reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, resendConnectionRevocations, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
 export type { ReconcilePayload, ReconcileGatherAdmin } from './reconcile.js';
 // K-69: the on-wake provision reconcile's handler, and the progress count staff read.
 export {
@@ -843,7 +844,7 @@ export {
   type ModelReconcilePassReport,
   type WorkersAiGroup,
 } from './model-reconcile.js';
-export { MODEL_RECONCILIATION_MAX_DAYS, costAnomaliesOf } from './api.js';
+export { MODEL_RECONCILIATION_MAX_DAYS, MOVE_RETRY_WAITS_MS, MOVE_WAITS_CAP_MS, costAnomaliesOf } from './api.js';
 // #1923: the one sanctioned reading of a line's `outputFields` — tenant- and app-scoped, aggregate only.
 export { tallyFieldCoverage, FIELD_COVERAGE_OPERATIONS_MAX } from './field-coverage-tally.js';
 export type { FieldCoverageTally, FieldCoverageScope, OperationFieldCoverage, FieldCoverageCount } from './field-coverage-tally.js';

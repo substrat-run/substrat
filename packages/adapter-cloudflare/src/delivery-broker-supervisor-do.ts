@@ -71,6 +71,7 @@ import {
   type LakeShipAnswer,
 } from '@substrat-run/kernel';
 import {
+  BROKER_ATTEMPT_KEY,
   BROKER_CARRIED_KEY,
   BROKER_FACET,
   BROKER_FACET_CLASS,
@@ -211,7 +212,8 @@ const SCOPE_KEY = 'scope:';
  * The module the facet is loaded through: the bundle's class, constructed with the broker's name as a
  * constant compiled into code, so the Worker Loader's env stays `{}` and no binding or secret reaches
  * the facet. The name is safe as a constant because the isolate id carries all of it. Exported for
- * the test that reads it.
+ * the test that reads it. With an attempt among the constants (step B) it is constructed as an end of a
+ * move instead, by the class's own `importing()`.
  */
 export function brokerFacetEntrySource(mainModule: string, className: string, constants: Record<string, string>): string {
   return [
@@ -219,7 +221,7 @@ export function brokerFacetEntrySource(mainModule: string, className: string, co
     `const constants = Object.freeze(${JSON.stringify(constants)});`,
     `const Facet = bundle[${JSON.stringify(className)}];`,
     `if (typeof Facet !== 'function') throw new Error(${JSON.stringify(`broker bundle: no export '${className}'`)});`,
-    `export class ${BROKER_FACET_CLASS} extends Facet {`,
+    `export class ${BROKER_FACET_CLASS} extends ${BROKER_ATTEMPT_KEY in constants ? 'Facet.importing()' : 'Facet'} {`,
     `  constructor(ctx, env) { super(ctx, { ...constants }); }`,
     `}`,
   ].join('\n');
@@ -279,6 +281,61 @@ function digestOf(text: string): string {
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return h.toString(16).padStart(8, '0');
+}
+
+/** What a broker's facet is opened with, besides the object it lives in. */
+export interface BrokerFacetOpening {
+  readonly env: DeliveryBrokerSupervisorEnv;
+  readonly options: Pick<DeliveryBrokerSupervisorOptions, 'code' | 'limits'>;
+  /** The broker's whole name, `brokerName(tenant, app, environment)`. */
+  readonly name: string;
+  readonly carried: readonly BrokerCarried[];
+  /** K-74: the imports the version declares, when the relay is carried. */
+  readonly imports: string | null;
+  /** Step B: the attempt the facet is opened for as an end of a move (`brokerMoveFacet`). Absent: it serves. */
+  readonly attempt?: string;
+}
+
+/**
+ * The broker's facet of one object. A facet already running under the name is what the runtime answers
+ * with, whatever is asked here: to open it in the other mode, end it first (`ctx.facets.abort`, or
+ * `delete`, which takes its rows).
+ */
+export function openBrokerFacet(ctx: DurableObjectState, o: BrokerFacetOpening): unknown {
+  const release = o.env.SUBSTRAT_VERSION_ID ?? 'unversioned';
+  // Every constant the entry compiles in is in the id, since the loader caches an isolate's code
+  // under it: the name, what is carried when anything is, the relay's imports when it relays, and the attempt.
+  const id =
+    `${release}:broker:${o.name}${o.carried.length ? `:${o.carried.join(',')}` : ''}` +
+    (o.imports !== null ? `:imports-${digestOf(o.imports)}` : '') +
+    (o.attempt !== undefined ? `:attempt-${o.attempt}` : '');
+  return ctx.facets.get(BROKER_FACET, () => {
+    const worker = o.env.SCOPE_LOADER.get(id, () => brokerFacetCode(o));
+    return { class: worker.getDurableObjectClass(BROKER_FACET_CLASS) };
+  });
+}
+
+function brokerFacetCode(o: BrokerFacetOpening): WorkerLoaderWorkerCode {
+  const code = typeof o.options.code === 'function' ? o.options.code(o.env) : o.options.code;
+  if (FACET_ENTRY_MODULE in code.modules) throw new Error(`broker bundle: '${FACET_ENTRY_MODULE}' is the supervisor's`);
+  return {
+    compatibilityDate: code.compatibilityDate,
+    ...(code.compatibilityFlags ? { compatibilityFlags: [...code.compatibilityFlags] } : {}),
+    mainModule: FACET_ENTRY_MODULE,
+    modules: {
+      ...code.modules,
+      [FACET_ENTRY_MODULE]: brokerFacetEntrySource(code.mainModule, code.className ?? BROKER_FACET_CLASS, {
+        SUBSTRAT_BROKER_NAME: o.name,
+        ...(o.carried.length ? { [BROKER_CARRIED_KEY]: o.carried.join(',') } : {}),
+        // K-74: the imports the version declares, read by the relay as a script reads the uploader's var.
+        ...(o.imports !== null ? { [RELAY_IMPORTS_BINDING]: o.imports } : {}),
+        ...(o.attempt !== undefined ? { [BROKER_ATTEMPT_KEY]: o.attempt } : {}),
+      }),
+    },
+    env: {},
+    globalOutbound: null,
+    ...(o.options.limits ? { limits: { ...o.options.limits } } : {}),
+  };
 }
 
 /** An environment as every record spells production's: none. */
@@ -581,40 +638,7 @@ export function defineDeliveryBrokerSupervisorDO(
     }
 
     #facet(pins: BrokerPins): FacetStub {
-      const release = this.env.SUBSTRAT_VERSION_ID ?? 'unversioned';
-      // Every constant the entry compiles in is in the id, since the loader caches an isolate's code
-      // under it: the name, what is carried when anything is, and the relay's imports when it relays.
-      const { carried, imports } = this.#constants();
-      const id =
-        `${release}:broker:${pins.name}${carried.length ? `:${carried.join(',')}` : ''}` +
-        (imports !== null ? `:imports-${digestOf(imports)}` : '');
-      return this.ctx.facets.get(BROKER_FACET, () => {
-        const worker = this.env.SCOPE_LOADER.get(id, () => this.#code(pins));
-        return { class: worker.getDurableObjectClass(BROKER_FACET_CLASS) };
-      }) as unknown as FacetStub;
-    }
-
-    #code(pins: BrokerPins): WorkerLoaderWorkerCode {
-      const code = typeof options.code === 'function' ? options.code(this.env) : options.code;
-      const { carried, imports } = this.#constants();
-      if (FACET_ENTRY_MODULE in code.modules) throw new Error(`broker bundle: '${FACET_ENTRY_MODULE}' is the supervisor's`);
-      return {
-        compatibilityDate: code.compatibilityDate,
-        ...(code.compatibilityFlags ? { compatibilityFlags: [...code.compatibilityFlags] } : {}),
-        mainModule: FACET_ENTRY_MODULE,
-        modules: {
-          ...code.modules,
-          [FACET_ENTRY_MODULE]: brokerFacetEntrySource(code.mainModule, code.className ?? BROKER_FACET_CLASS, {
-            SUBSTRAT_BROKER_NAME: pins.name,
-            ...(carried.length ? { [BROKER_CARRIED_KEY]: carried.join(',') } : {}),
-            // K-74: the imports the version declares, read by the relay as a script reads the uploader's var.
-            ...(imports !== null ? { [RELAY_IMPORTS_BINDING]: imports } : {}),
-          }),
-        },
-        env: {},
-        globalOutbound: null,
-        ...(options.limits ? { limits: { ...options.limits } } : {}),
-      };
+      return openBrokerFacet(this.ctx, { env: this.env, options, name: pins.name, ...this.#constants() }) as FacetStub;
     }
 
     #handle(pins: BrokerPins): BrokerPlatform {

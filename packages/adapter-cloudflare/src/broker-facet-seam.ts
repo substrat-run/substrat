@@ -168,6 +168,12 @@ export type BrokerCarried = (typeof BROKER_CARRIED)[number];
 /** The facet's env key naming what is carried, comma-separated; absent when nothing is. */
 export const BROKER_CARRIED_KEY = 'SUBSTRAT_BROKER_CARRIED';
 
+/**
+ * Step B: the facet's env key naming the attempt it takes rows for, a constant of its entry. A facet
+ * loaded with it is an end of a move and no broker (`brokerMoveFacet`); without it, it serves.
+ */
+export const BROKER_ATTEMPT_KEY = 'SUBSTRAT_BROKER_ATTEMPT';
+
 /** What a facet's env says is carried. Anything it does not name is not. */
 export function brokerCarriedOf(env: { readonly SUBSTRAT_BROKER_CARRIED?: string } | undefined): Set<BrokerCarried> {
   const named = (env?.SUBSTRAT_BROKER_CARRIED ?? '').split(',');

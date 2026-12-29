@@ -6,6 +6,7 @@
 |---|---|---|
 | `builders:manage` | Let a login build for this app's scopes, or stop it | the `admin` role (the owner seat) |
 | `builders:read` | See which logins may build | the `admin` role |
+| `shelf:read` | See the things on the shelf, a fixed list | the `admin` role, and a plugin bound to `@fixture/shelf@1`, on the scope it is bound to |
 | `studio:answer` | Answer the platform when it asks whether a login may build | **no person**: reserved to a system principal (`holder: 'system'`); the offer seats it for the module's own system principal. `substrat push --check` refuses a role that carries it |
 
 One table, `builders` (issuer, sub), in the fixture's own scope database; one migration, inside the fixture. Its entitlement key is
@@ -26,6 +27,9 @@ pins and refuses a difference, and that is all of this app CI looks at.
   subject, the verified address and the scope; it answers `allowed` when `builders` holds a row for exactly that issuer and
   subject, and no otherwise. It has no HTTP route and no person's role holds its key (`studio:answer`, reserved to a system
   principal in `PERMISSIONS.md`).
+- `shelf/list` (GET `/api/shelf`) answers three fixed things, and is the one member (`list`) of `@fixture/shelf@1`, which this app
+  offers as well. A plugin built in the studio for a scope must use a contract the scope's app offers, and the studio does not
+  show a builder the one the platform itself calls, so the shelf is what a plugin for this app is built on.
 - `builders/allow`, `builders/remove` (POST `/api/builders`, `/api/builders/remove`) and `builders/read` (GET `/api/builders`):
   who may build, written by the `admin` role. The platform asks again within five minutes of a change, so a removal takes
   effect inside that.

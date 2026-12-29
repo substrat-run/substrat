@@ -8578,7 +8578,24 @@ function scopeClass(
         }
       }
       await this.armDueAtProjection(tenant);
+      await this.wakeForWaitingWork(tenant);
       return { noted: true };
+    }
+
+    /**
+     * K-69: a scope moved here from another script brought its rows and none of its storage keys, so a request
+     * or an event that waits in it has no wake, and the scope has heard no delivery mode. Arm the wake as the
+     * commit that wrote them did: its ask sends for the work, and the answer brings the mode. Two indexed
+     * reads, and no more where nothing waits.
+     */
+    private async wakeForWaitingWork(tenantId: TenantId): Promise<void> {
+      try {
+        const scope = scopeIdOf.safeParse(this.ctx.id.name);
+        const work = this.wakeWork();
+        if (scope.success && (work.pendingIntents || work.undrainedEvents)) await this.noteScopeWake(tenantId, scope.data);
+      } catch (err) {
+        console.error('substrat: scope wake not armed where the scope is served; the pass is the backstop', err);
+      }
     }
 
     /**

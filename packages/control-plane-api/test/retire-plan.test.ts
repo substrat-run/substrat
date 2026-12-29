@@ -101,6 +101,17 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     expect(await statusOf(w.t, w.s)).toBe('archived');
   });
 
+  it('a scope suspended and unsuspended after the confirmation refuses the archive (#5537)', async () => {
+    const w = await world();
+    const confirmed = await w.plan();
+    await host.admin.suspendScope(staff, w.t, w.s);
+    await host.admin.unsuspendScope(staff, w.t, w.s);
+    const res = await w.post('archive', { plan: confirmed });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ reason: 'plan_changed', changes: [`${w.s} is active again, after its status changed`] });
+    expect(await statusOf(w.t, w.s)).toBe('active');
+  });
+
   it('a change made while the copy is taken refuses the reap after it: names kept, nothing wiped', async () => {
     const w = await world({
       status: 'archived',

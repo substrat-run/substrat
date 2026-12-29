@@ -497,6 +497,18 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     });
   });
 
+  // A move compares this marker to tell whether its source was written to (#1722).
+  it('a pass that hands over nothing and an alarm that finds nothing due leave the load marker as it was', async () => {
+    const s = await running();
+    const at = await host.loadMarkerLocal(s);
+    expect(at).not.toBe('unfenced');
+    expect(await pass(s)).toMatchObject({ fired: 0, skipped: 2 });
+    expect(await host.loadMarkerLocal(s)).toEqual(at);
+    expect(await fire(s)).toBe(true);
+    expect(await ticks(s)).toBe(1);
+    expect(await host.loadMarkerLocal(s)).toEqual(at);
+  });
+
   it('a copy arms nothing, and the sweeper runs the work where the bundle gives the scope no host', async () => {
     const copy = await freshScope();
     await (scopeDo(copy) as unknown as { markCopy(): Promise<boolean> }).markCopy();

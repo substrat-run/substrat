@@ -1563,6 +1563,21 @@ export interface ReconcileOutcome {
    * unknown: the install is reconciled again.
    */
   entitlements?: string[];
+  /**
+   * The serving pin the scope had when the reconcile was read. The receipt is written only while the
+   * scope still has it: a scope moved to another script since was reconciled in the copy it left, and
+   * the copy it runs in is still owed one. Absent writes whatever the route.
+   */
+  routedBy?: { ref: string | null };
+}
+
+/** Which of a tenant's connection grants `listConnectionGrants` answers: the live ones, unless it says. */
+export interface ConnectionGrantsOf {
+  /**
+   * The grants taken back on this scope and not given again since, tenant-wide ones included: what a
+   * copy of the scope that was read before the removal still holds.
+   */
+  takenBackOn?: ScopeId;
 }
 
 export type MigrateScopeOutcome =
@@ -2611,7 +2626,7 @@ export interface HostAdmin {
    * invoke". Returns LIVE rows only — a grant whose connection was revoked is
    * tombstoned by the revoke cascade and absent here.
    */
-  listConnectionGrants(actor: PlatformActorId, tenantId: TenantId): Promise<ConnectionGrantRecord[]>;
+  listConnectionGrants(actor: PlatformActorId, tenantId: TenantId, opts?: ConnectionGrantsOf): Promise<ConnectionGrantRecord[]>;
   /**
    * Grant a permission to a MODULE's system principal (#383) — how a scheduled
    * operation is allowed to act on a scope without impersonating a person.
@@ -3782,8 +3797,10 @@ export interface HostAdmin {
     scriptRef: string, moveId: string,
     state: 'eligible' | 'retained' | 'kept' | 'done' | 'stranded',
     marker?: { loadStamp: string | null; revision: string | null },
-    /** A sweep's own claim: the entry settles only while it is still pending under that owner. */
-    opts?: { claimedBy?: string; strandedClass?: string | null },
+    /** `claimedBy`, a sweep's own claim: the entry settles only while it is still pending under that owner.
+     *  `ifPending`: only while it is pending at all, so a move that stopped never takes back what its bind
+     *  confirmed when only the answer to that bind was lost. */
+    opts?: { claimedBy?: string; strandedClass?: string | null; ifPending?: boolean },
   ): Promise<boolean>;
   /**
    * Record a copy made before this ledger existed (#1722's backfill) as `retained`: reached by reap
@@ -4626,6 +4643,18 @@ export interface HostAdmin {
     tenantId: TenantId,
     scopeId: ScopeId,
   ): Promise<Scope | undefined>;
+
+  /**
+   * #5537: a status revision for each named scope of `tenantId`. It moves with every status change, so
+   * one that left a status and came back reads differently, also across a directory restore. Compare a scope's string with an earlier one
+   * from the same host for equality, nothing else. A scope with none recorded, unknown, or another
+   * tenant's is absent.
+   */
+  scopeLifecycleRevisions(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeIds: readonly ScopeId[],
+  ): Promise<Partial<Record<ScopeId, string>>>;
 
   // -- scope data introspection (kernel-design §5.4's admin-query RPC) --------
   // A read-only window into a scope's OWN database — the console/dashboard "Data"

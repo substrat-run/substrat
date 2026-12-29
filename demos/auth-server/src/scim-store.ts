@@ -1,4 +1,5 @@
 import type { EndedHere } from './app-logouts.js';
+import { wholeOrNotDone } from './erasure-mark.js';
 import type { SqlExec } from './introspect.js';
 import { claimKey } from './partition-claims.js';
 import { randomAlphanumeric } from './partitioned-adapter.js';
@@ -296,7 +297,7 @@ export function peopleScimStore(
     async erase(id) {
       const shutOut = await shuttingOut(id);
       if (!people.inOneObject) return void (await erasePerson(issuer, people, id, shutOut));
-      issuer.transaction(() => eraseUser(issuer.sql, id));
+      wholeOrNotDone('deletion over SCIM', () => issuer.transaction(() => eraseUser(issuer.sql, id)));
       await shutOut();
     },
     exclusive: (id, fn) => people.exclusive(id, fn),

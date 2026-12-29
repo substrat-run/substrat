@@ -48,7 +48,10 @@ export function icsFeedUrl(input: string): IcsFeedUrl {
   if (url.protocol !== 'https:') throw new IcsFeedUrlError(`the address must start with https:// or webcal://, not ${url.protocol}//`);
   if (url.username !== '' || url.password !== '') throw new IcsFeedUrlError('the address must not carry a user name or password');
   if (url.port !== '') throw new IcsFeedUrlError('the address must be served on the default port');
-  const host = url.hostname.toLowerCase();
+  // Normalised before it is checked: a trailing dot names the same host, and must not step past the checks below.
+  const host = url.hostname.toLowerCase().replace(/\.+$/, '');
+  url.hostname = host;
+  if (host.includes('*')) throw new IcsFeedUrlError('the address must name one host, not a pattern');
   if (host.startsWith('[') || /^\d+(\.\d+){3}$/.test(host)) throw new IcsFeedUrlError('the address must name a host, not an IP address');
   if (!host.includes('.')) throw new IcsFeedUrlError('the address does not name a public host');
   if (PRIVATE_SUFFIXES.some((s) => host === s.slice(1) || host.endsWith(s))) {
@@ -69,8 +72,28 @@ export function withoutAddress(message: string, input: string | undefined): stri
     const feed = icsFeedUrl(input);
     spellings.add(feed.url);
     spellings.add(feed.url.replace(/^https:\/\//, ''));
+    spellings.add(encodeURIComponent(feed.url));
+    spellings.add(encodeURIComponent(input.trim()));
+    const parts = new URL(feed.url);
+    if (parts.search.length > 1) {
+      spellings.add(parts.search);
+      spellings.add(parts.search.slice(1));
+      spellings.add(`${feed.path}${parts.search}`);
+      for (const pair of parts.search.slice(1).split('&')) {
+        const value = pair.slice(pair.indexOf('=') + 1);
+        spellings.add(value);
+        try {
+          spellings.add(decodeURIComponent(value));
+        } catch {
+          // A value that does not decode has no decoded spelling.
+        }
+      }
+    }
     if (feed.path.length > 1) {
       spellings.add(feed.path);
+      spellings.add(encodeURIComponent(feed.path));
+      // The token on its own: a long path segment, as the services carry it.
+      for (const segment of feed.path.split('/')) if (segment.length >= 16) spellings.add(segment);
       try {
         spellings.add(decodeURIComponent(feed.path));
       } catch {
