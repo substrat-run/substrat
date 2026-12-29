@@ -1,7 +1,8 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { REAP_CONNECTIONS_PER_UNIT, recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenantOwnerOf, ulid, type ScopeHost } from '@substrat-run/kernel';
-import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts';
+import { roleDefinition, upstreamReferenceMarker, type Scope } from '@substrat-run/contracts';
+import { removeAtScope } from '../../control-plane-api/dist/removal-at-scope.js';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { appInstallIndexStub, INSTALL_INTENTS_TABLE } from '../src/app-install-index.js';
@@ -2824,6 +2825,32 @@ describe('directory cut-over, script copies (K-68 step 3e)', () => {
     await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', { version: on.sinceVersion + 50, tenantId: t, op: { kind: 'copy', op } });
     expect(await copiesIn(directory, t)).toEqual([]);
     expect(await directory.beginScopeScriptReap(t, a)).toBe('pending');
+  });
+
+  it('a removal sees a move the object recorded and the directory never heard of, and raises the scope’s number for it', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    const a = ulid();
+    await directory.provisionScope(t, a, scopeRecord('alpha'), NOW);
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
+    const op = { kind: 'record', key: { scopeId: a, scriptRef: 'script-2', moveId: 'move-1' }, role: 'destination', loadStamp: null, dueAt: Date.parse(FAR) } as const;
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', { version: on.sinceVersion + 50, tenantId: t, op: { kind: 'copy', op } });
+    expect(await copiesIn(directory, t)).toEqual([]);
+
+    const scope = { id: a, tenantId: t } as unknown as Scope;
+    const before = await directory.scopeErasureEpoch(t, a);
+    const admin = {
+      getScopeRecord: async () => scope,
+      listScopeScriptCopies: async (_actor: string, filter: Parameters<typeof directory.listScopeScriptCopies>[0]) =>
+        (await directory.listScopeScriptCopies(filter)).map((row) => ({ scriptRef: row.script_ref, moveId: row.move_id })),
+      bumpScopeErasureEpoch: (_actor: string, tenantId: string, scopeId: string) => directory.bumpScopeErasureEpoch(tenantId, scopeId),
+    } as unknown as Parameters<typeof removeAtScope>[0]['admin'];
+    let sends = 0;
+    await removeAtScope({ admin, actor: 'staff' as never, routeOf: async () => 'script-1' }, scope, { send: async () => { sends += 1; } });
+    // Before the send and after it; the move is one not seen before only at the first look.
+    expect(await directory.scopeErasureEpoch(t, a)).toBe(before + 2);
+    expect(sends).toBe(1);
   });
 
   it('the fleet’s claim skips a cut-over tenant whose object cannot claim, and still returns and claims the others', async () => {

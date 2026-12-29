@@ -108,7 +108,8 @@ export interface ScopeMark {
  * directory gave it, by the directory's own clock; what is left over is for a call given up here that the instance
  * still carries out. No call under a mark starts that could go on past this: a settings delivery gets only the time
  * left (`deliverSettings`), and a change to an app's people is not started with less than its own deadline left
- * (`changePeople`).
+ * (`changePeople`). A removal that is sent again (`removeAtScope`) is the exception: it reads the open moves and the
+ * route around each send itself.
  */
 export const UNDER_MARK_MS = 70_000;
 
