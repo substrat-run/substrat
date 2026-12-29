@@ -90,6 +90,8 @@ describe('wire header names, moved to contracts (#1978)', () => {
       WRITE_REVISION_HEADER: 'x-substrat-write-revision',
       // #4137: which version answered a reconcile, so a refusal ends an ask only for that version.
       RUNNING_VERSION_HEADER: 'x-substrat-running-version',
+      // A copy of a scope that is no longer the one served names the scope on its refusal, for the router.
+      SCOPE_MOVED_HEADER: 'x-substrat-scope-moved',
       SCOPE_PROMPT_PATH: '/internal/drain-scope',
       SCOPE_PROMPTS_BINDING: 'SUBSTRAT_SCOPE_PROMPTS',
       SCOPE_PROMPTS_ENTRYPOINT: 'ScopePrompts',

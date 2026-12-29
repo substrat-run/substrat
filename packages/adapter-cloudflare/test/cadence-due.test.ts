@@ -174,7 +174,8 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
         }
       };
       await state.storage.deleteAlarm();
-      // Inside the run, which the runtime may answer as the alarm standing, once: the next work is a second away.
+      // Inside the run, a read answering the time being run as the alarm standing, once (a stand-in: the runtime never
+      // answers so by itself): the next work is a second away.
       const scheduledTime = Date.now() - 5;
       await answering(scheduledTime, () => runAlarm(state.storage, { scheduledTime }, () => scope.armAlarmBy(Date.now() + 1_000, false)));
       const afterRun = await getAlarm();
@@ -383,6 +384,117 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     expect((await pass(s)).fired).toBe(0);
     // The alarm itself, armed for now: nothing here fires it.
     await vi.waitFor(async () => expect(await ticks(s)).toBe(2), { timeout: 10_000 });
+  });
+
+  it('a due schedule the host answers for without running it waits its cadence, not a minute', async () => {
+    const s = await running();
+    await lastRan(s, HOUR + 1_000);
+    const own = slot[KEY];
+    // A host that runs none of them and gives no reason (one without the cadence switch): not held, not failed.
+    slot[KEY] = (e: typeof env) =>
+      Object.assign(cadenceDueHost(e.CADENCE_DUE_SCOPE), { runDueSchedules: async () => ({ fired: 0, skipped: 2, failed: 0, errors: [], runs: [] }) });
+    const t = Date.now();
+    try {
+      await fire(s);
+    } finally {
+      slot[KEY] = own;
+    }
+    expect(await ticks(s)).toBe(1);
+    expect((await alarmAt(s))!).toBeGreaterThanOrEqual(t + HOUR);
+  });
+
+  describe('a run another caller holds the claim of', () => {
+    const OPS = [TICK, 'freshness:sched.ticked'];
+    type Claims = {
+      claimScheduleRun(o: string, ms: number): Promise<{ token: string } | null>;
+      releaseScheduleRun(o: string, t: string): Promise<void>;
+      recordScheduleRun(...a: unknown[]): Promise<void>;
+    };
+    const claims = (s: ScopeId) => scopeDo(s) as unknown as Claims;
+    const record = (s: ScopeId) => runInDurableObject(scopeDo(s), async (_i, st) => ({ held: (await st.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!, at: await st.storage.getAlarm() }));
+    /** The scope's alarm, run directly, with its wait lifted and its real alarm parked: only this call runs it. */
+    const alarm = async (s: ScopeId) => {
+      await runInDurableObject(scopeDo(s), async (_i, st) => {
+        const { notBefore: _n, untilPass: _u, ...held } = (await st.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+        await st.storage.put(PURGE_ALARM_KEY, held satisfies PurgeAlarmState);
+        await st.storage.deleteAlarm();
+      });
+      await runInDurableObject(scopeDo(s), (i) => (i as unknown as { alarm(x: unknown): Promise<void> }).alarm({ isRetry: false, retryCount: 0, scheduledTime: Date.now() }));
+    };
+    const switchOff = (s: ScopeId) => sql(s, `INSERT INTO _substrat_tuples (subject, relation, object) VALUES (?, 'switch:off', ?)`, `system:${DUE}`, `scope:${s}`);
+    const take = async (s: ScopeId) => {
+      const tokens: string[] = [];
+      for (const o of OPS) tokens.push((await claims(s).claimScheduleRun(o, 15 * MINUTE))!.token);
+      return tokens;
+    };
+
+    // `off`: another module's schedules are switched off on the scope, which its sweeper reports as held: the claim still says why nothing ran.
+    it.each([false, true])('is asked for again after the floor’s minute, not a cadence on, when its holder ends without recording it (another module off: %s)', async (off) => {
+      const s = await running();
+      await lastRan(s, HOUR + 1_000);
+      if (off) await switchOff(s);
+      const tokens = await take(s);
+      const n0 = await ticks(s);
+      const t = Date.now();
+      await alarm(s);
+      expect(await ticks(s)).toBe(n0);
+      const { held, at } = await record(s);
+      // The floor, not the hour's cadence; and the record does not wait for a pass.
+      expect(held.notBefore! - t).toBeLessThanOrEqual(MINUTE + 5_000);
+      expect(held.untilPass).toBeUndefined();
+      expect(at! - t).toBeLessThanOrEqual(MINUTE + 5_000);
+      // The holder gives the claim back with no run recorded, and no pass comes: the alarm, a minute on, runs it.
+      for (const [k, o] of OPS.entries()) await claims(s).releaseScheduleRun(o, tokens[k]!);
+      await alarm(s);
+      expect(await ticks(s)).toBe(n0 + 1);
+    });
+
+    it.each([false, true])('is next asked for at its due time when another caller ran it between the alarm’s look and its claim (another module off: %s)', async (off) => {
+      const s = await running();
+      await lastRan(s, HOUR + 1_000);
+      if (off) await switchOff(s);
+      const ran = Date.now() - 5_000;
+      // The other caller's run is recorded just before the alarm takes the claim: the claim is given, the last run
+      // has moved. On the class, where a call through the stub finds it, for this scope alone, and put back.
+      const proto = await runInDurableObject(scopeDo(s), (instance) => Object.getPrototypeOf(instance) as Claims & Record<string, unknown>);
+      const take = proto.claimScheduleRun;
+      proto['claimScheduleRun'] = async function (this: Claims & { ctx: DurableObjectState }, o: string, ms: number) {
+        if (this.ctx.id.name === s) await this.recordScheduleRun(o, new Date(ran).toISOString(), 'ok', 'schedule', ulid());
+        return take.call(this, o, ms);
+      };
+      const n0 = await ticks(s);
+      try {
+        await alarm(s);
+      } finally {
+        proto['claimScheduleRun'] = take;
+      }
+      expect(await ticks(s)).toBe(n0);
+      const { held, at } = await record(s);
+      expect(held.untilPass).toBeUndefined();
+      expect(at!).toBeLessThanOrEqual(ran + HOUR + 1_000);
+    });
+
+    it('leaves no wait past the next due time when the holder ran it (two alarms at that time run it once)', async () => {
+      const s = await running();
+      await lastRan(s, HOUR);
+      const tokens = await take(s);
+      const T = Date.now();
+      // The skipping alarm writes its record after the holder began, and before it records its run.
+      await alarm(s);
+      for (const [k, o] of OPS.entries()) {
+        await claims(s).recordScheduleRun(o, new Date(T).toISOString(), 'ok', 'schedule', ulid());
+        await claims(s).releaseScheduleRun(o, tokens[k]!);
+      }
+      const { held } = await record(s);
+      expect(held.notBefore!).toBeLessThan(T + HOUR);
+      // At the next due time, both alarms at once: the run is made, once.
+      await runInDurableObject(scopeDo(s), async (_i, st) => {
+        st.storage.sql.exec(`UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - HOUR).toISOString());
+      });
+      const n0 = await ticks(s);
+      await Promise.all([alarm(s), alarm(s)]);
+      expect(await ticks(s)).toBe(n0 + 1);
+    });
   });
 
   // A move compares this marker to tell whether its source was written to (#1722).

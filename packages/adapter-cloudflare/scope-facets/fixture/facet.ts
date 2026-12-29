@@ -141,9 +141,19 @@ export class ScopeFacet extends Base {
     return out;
   }
 
+  /**
+   * From now on, every reply answers `at` as the facet's wake, or `at` ms after the time of the reply when
+   * `relative` (null: its own again): a facet stuck on a past wake, or one whose next wake is always ahead.
+   */
+  async wakeAnswer(at: number | null, relative = false): Promise<void> {
+    if (at === null) await this.ctx.storage.delete('fixture:wake-answer');
+    else await this.ctx.storage.put('fixture:wake-answer', { at, relative });
+  }
+
   async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, upTo?: number, unarmed?: boolean): Promise<SupervisedReply> {
     const reply = await inherited.supervisedCall.call(this, method, args, platform, routedUnder, upTo, unarmed);
     const claimed = await this.ctx.storage.get<string>('fixture:claimed-tenant');
-    return claimed === undefined ? reply : { ...reply, tenant: claimed };
+    const wake = await this.ctx.storage.get<{ at: number; relative: boolean }>('fixture:wake-answer');
+    return { ...reply, ...(claimed === undefined ? {} : { tenant: claimed }), ...(wake === undefined ? {} : { wakeAt: wake.relative ? Date.now() + wake.at : wake.at }) };
   }
 }

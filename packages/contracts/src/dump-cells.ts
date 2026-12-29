@@ -197,7 +197,7 @@ const isFts5Shadow = ({ name, ddl }: { name: string; ddl?: string }): boolean =>
   );
 
 /** A name as a refusal may show it: a plain identifier, or `?` for anything else a dump calls itself. */
-const nameOf = (name: string | undefined): string => (name !== undefined && /^[A-Za-z_]\w{0,127}$/.test(name) ? name : '?');
+export const shownDumpName = (name: string | undefined): string => (name !== undefined && /^[A-Za-z_]\w{0,127}$/.test(name) ? name : '?');
 
 export interface CellPlace {
   table: string;
@@ -213,10 +213,44 @@ export function strayCell(tables: readonly { name: string; ddl?: string; columns
     if (!Array.isArray(t.rows) || isNeverLoaded(t.name) || isFts5Shadow(t)) continue;
     for (const row of t.rows as readonly unknown[][]) {
       const at = row.findIndex((v) => typeof v === 'object' && v !== null && bytesOf(v) === null);
-      if (at >= 0) return { table: nameOf(t.name), column: nameOf(t.columns?.[at]) };
+      if (at >= 0) return { table: shownDumpName(t.name), column: shownDumpName(t.columns?.[at]) };
     }
   }
   return null;
+}
+
+/** A column a dump has cells with no value for: an object holding nothing, which no column can hold. */
+export interface EmptyCells extends CellPlace {
+  cells: number;
+}
+
+const isEmptyCell = (v: unknown): boolean =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) && bytesOf(v) === null && Object.keys(v).length === 0;
+
+/**
+ * `tables` with each empty cell null, and the columns they were in, by the names the dump gives. A load does
+ * this only on a person's word. Any other value no column can hold is left where it is, and still refused.
+ */
+export function withoutEmptyCells<T extends { name: string; ddl?: string; columns?: readonly string[]; rows: Rows }>(
+  tables: readonly T[],
+): { tables: T[]; empty: (EmptyCells & { ddl: string })[] } {
+  const empty: (EmptyCells & { ddl: string })[] = [];
+  const kept = tables.map((t) => {
+    if (isNeverLoaded(t.name) || isFts5Shadow(t)) return t;
+    const counts = new Map<number, number>();
+    const rows = t.rows.map((row) =>
+      row.some(isEmptyCell)
+        ? row.map((cell, i) => {
+            if (!isEmptyCell(cell)) return cell;
+            counts.set(i, (counts.get(i) ?? 0) + 1);
+            return null;
+          })
+        : row,
+    );
+    for (const [i, cells] of counts) empty.push({ table: t.name, column: t.columns?.[i] ?? '', cells, ddl: t.ddl ?? '' });
+    return counts.size > 0 ? { ...t, rows } : t;
+  });
+  return { tables: kept, empty };
 }
 
 /** Refuse a dump holding a value no column can, before any of it is loaded. */
@@ -230,7 +264,7 @@ export function assertStorableCells(tables: Parameters<typeof strayCell>[0]): vo
  * rowid as a number, which would name another row there. A table's rowid is its INTEGER PRIMARY KEY.
  */
 export const largeRowidMessage = (table: string): string =>
-  `table "${nameOf(table)}" has a row whose key (its INTEGER PRIMARY KEY) is past 2^53, which a copy cannot carry, so nothing was copied`;
+  `table "${shownDumpName(table)}" has a row whose key (its INTEGER PRIMARY KEY) is past 2^53, which a copy cannot carry, so nothing was copied`;
 
 /** The refusal of a load that meets a value no column can hold. */
 export function strayCellMessage({ table, column }: CellPlace): string {

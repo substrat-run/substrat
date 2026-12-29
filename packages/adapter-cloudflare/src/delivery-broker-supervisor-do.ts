@@ -737,6 +737,7 @@ export function defineDeliveryBrokerSupervisorDO(
         await this.#preArm();
         const want = this.#wantAt();
         if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
+        // alarm-info-allow: the facet never sets an alarm; this object sets it, inside its own runAlarm(info).
         reply = await this.#facet(pins).supervisedCall('alarm', [], this.#handle(pins));
       } catch (err) {
         console.error('substrat: broker facet alarm failed; armed again', err);

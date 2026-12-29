@@ -65,7 +65,7 @@ export function DeleteAppDialog({
       if (DEV_MOCK) setExported('Export is not available in the preview.');
       else {
         const dump = await downloadAppExport(teamId, app.app_scope_id);
-        setExported(`Exported ${dump.tables.length} tables${dump.masked ? ', with recognized personal data pseudonymized' : ', full fidelity'}.`);
+        setExported(`Exported ${dump.tables.length} tables${dump.masked ? ', with recognized personal data pseudonymized. It cannot be imported back into an app' : ', full fidelity'}.`);
       }
     } catch (e) {
       setExportErr(e instanceof Error ? e.message : String(e));

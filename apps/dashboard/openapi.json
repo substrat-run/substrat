@@ -34537,7 +34537,8 @@
                     "type": "string",
                     "minLength": 1
                   },
-                  "sourceScopeId": {}
+                  "sourceScopeId": {},
+                  "masked": {}
                 },
                 "required": [
                   "tables",
