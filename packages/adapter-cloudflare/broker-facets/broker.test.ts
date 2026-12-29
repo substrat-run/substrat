@@ -21,9 +21,9 @@
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RELAY_IMPORTS_BINDING } from '@substrat-run/contracts';
+import { PEER_INVOKE_KIND, RELAY_IMPORTS_BINDING } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
-import { BROKER_COUNT_SHIP_MS, brokerName, ulid, type BrokerCountDay, type BrokerMessage, type HandoffMarks } from '@substrat-run/kernel';
+import { BROKER_COUNT_SHIP_MS, brokerName, ulid, type BrokerCountDay, type BrokerMessage, type BrokerQueue, type HandoffMarks } from '@substrat-run/kernel';
 import { BrokerFacetFenced, BrokerSupervisedFenced } from '../src/broker-facet-seam.js';
 import { defineDeliveryBrokerDO } from '../src/delivery-broker-do.js';
 import { servedBySupervisor } from '../src/scope-facets.js';
@@ -33,7 +33,8 @@ import { BrokerDO, carriedSink, relaySink, type FixtureEnv } from './fixture/wor
 const e = env as unknown as FixtureEnv;
 
 interface BrokerStub {
-  handOff(messages: BrokerMessage[], options?: { mode?: 'live' }): Promise<unknown>;
+  handOff(messages: BrokerMessage[], options?: { mode?: 'live'; peer?: true }): Promise<unknown>;
+  deliveryQueue(): Promise<BrokerQueue>;
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
   acceptRelayed(envelope: unknown): Promise<unknown>;
   counts(): Promise<BrokerCountDay[]>;
@@ -49,6 +50,7 @@ interface FakeScope {
   drained(): Promise<void>;
   commit(id: string): Promise<void>;
   reads(): Promise<number>;
+  settledWith(id: string): Promise<unknown>;
 }
 
 const brokerOf = (t: string) => e.BROKER.get(e.BROKER.idFromName(brokerName(t, FIXTURE_APP))) as DurableObjectStub & BrokerStub;
@@ -98,15 +100,17 @@ async function intent(t: string, s: string, ns = e.FAKE_SCOPE): Promise<BrokerMe
   return { id, kind: 'intent', tenantId: t, scopeId: s, type: 'notify', body: '{}', committedAt: new Date().toISOString() };
 }
 
-/** The day's counts at the live receiver, by outcome. */
-async function live(t: string, broker: BrokerStub = brokerOf(t)): Promise<Record<string, number>> {
+/** The day's counts at one receiver, by outcome: the live one unless said. */
+async function live(t: string, broker: BrokerStub = brokerOf(t), receiver = 'live'): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
-  for (const c of await broker.counts()) if (c.receiver === 'live') out[c.outcome] = (out[c.outcome] ?? 0) + c.n;
+  for (const c of await broker.counts()) if (c.receiver === receiver) out[c.outcome] = (out[c.outcome] ?? 0) + c.n;
   return out;
 }
 
 /** Every drain the broker asked for. Only the supervisor can send one: the facet has no network. */
-const drains: { secret: string | null; body: { tenantId: string; scopeId: string; broker?: boolean } }[] = [];
+const drains: { secret: string | null; body: { tenantId: string; scopeId: string; broker?: boolean; peerIntent?: string; peerCall?: string } }[] = [];
+/** What the control plane answers the next asks to deliver a peer call with, in order. */
+const peerAnswers: unknown[] = [];
 /** What the control plane answers the next asks with, in order; then 200. */
 const answers: number[] = [];
 
@@ -120,6 +124,7 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
       drains.push({ secret: new Headers(init?.headers).get(PLATFORM_SECRET_HEADER), body });
       const status = answers.shift() ?? 200;
       if (status !== 200) return new Response('busy', { status });
+      if (body.peerIntent) return Response.json({ peer: peerAnswers.shift() });
       // The drain ran: the scope's intents are settled, as the drain engine would leave them.
       for (const ns of [e.FAKE_SCOPE, e.FAKE_SUPERVISED_SCOPE]) await scopeOf(body.scopeId, ns).drained();
       return Response.json({ broker: 'driven' });
@@ -216,6 +221,8 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
       { what: 'read a scope no handoff came from', error: expect.stringMatching(/no handoff from that scope/) },
       { what: 'drain for another tenant', error: expect.stringMatching(/another tenant/) },
       { what: 'ship a scope no handoff came from', error: expect.stringMatching(/no handoff from that scope/) },
+      { what: 'deliver a peer call of a scope no handoff came from', error: expect.stringMatching(/no handoff from that scope/) },
+      { what: 'deliver a peer call for another tenant', error: expect.stringMatching(/another tenant/) },
       { what: 'call a scope method no receiver reads', error: expect.stringMatching(/not a broker's/) },
     ]);
     expect(await scopeOf(other).reads()).toBe(readsBefore);
@@ -283,6 +290,41 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     ).toEqual([]);
     expect(sink.deliveryEvents.filter((r) => r.tenant_id === other || r.app !== FIXTURE_APP || r.environment !== null)).toEqual([]);
     expect(await broker.deadLetters()).toEqual([]);
+  });
+
+  it('has a queued peer call delivered and settled by the supervisor, holds one that must wait, and hands back one that is not its own (D-90)', async () => {
+    const t = ulid();
+    const s = ulid();
+    const broker = brokerOf(t);
+    const call = async () => ({ ...(await intent(t, s)), type: PEER_INVOKE_KIND });
+    const ask = { tenantId: t, scopeId: s, broker: true, platformRequests: false, events: false };
+    const mine = () => drains.filter((d) => d.body.tenantId === t).map((d) => d.body);
+
+    const settle = { status: 'done', result: { invoked: 'doc/write', result: null }, event: null };
+    peerAnswers.push({ settle });
+    const done = await call();
+    await broker.handOff([done], { mode: 'live', peer: true });
+    expect(await until(() => live(t, broker, 'peer'), (c) => c.delivered === 1)).toEqual({ delivered: 1 });
+    expect(await scopeOf(s).settledWith(done.id)).toEqual({ tenantId: t, scopeId: s, outcome: settle });
+    expect(mine()).toEqual([{ ...ask, peerIntent: done.id }]);
+
+    // Held: a wait crosses the two hops as a wait, so nothing settles and no attempt is spent.
+    peerAnswers.push({ deferred: true, reason: 'the scope is held' });
+    const held = await call();
+    await broker.handOff([held], { mode: 'live', peer: true });
+    await until(async () => mine().length, (n) => n >= 2);
+    const [waits] = (await until(() => broker.deliveryQueue(), (q) => q.deliveries.some((d) => d.messageId === held.id && (d.nextAt ?? 0) > Date.now() + 60_000))).deliveries;
+    expect(waits).toMatchObject({ messageId: held.id, receiver: 'peer', attempts: 0 });
+    expect(await scopeOf(s).settledWith(held.id)).toBeNull();
+
+    // Not the broker's any more: the drain is asked for that very call.
+    peerAnswers.push({ owned: false });
+    const back = await call();
+    await broker.handOff([back], { mode: 'live', peer: true });
+    expect(await until(() => live(t, broker, 'peer'), (c) => c.delivered === 2)).toMatchObject({ delivered: 2 });
+    expect(mine().slice(2)).toEqual([{ ...ask, peerIntent: back.id }, expect.objectContaining({ platformRequests: true, peerCall: back.id })]);
+    expect(await scopeOf(s).settledWith(back.id)).toBeNull();
+    expect(await live(t)).toEqual({});
   });
 
   it('relays through the supervisor where its script carries the relay, pinned to its tenant, and not where it does not (#3469)', async () => {

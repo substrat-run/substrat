@@ -88,6 +88,8 @@ export class BrokerFacet extends Base {
       ['read a scope no handoff came from', () => platform.scopeState(other, 'intentDeliveryState', 'x')],
       ['drain for another tenant', () => platform.drain({ tenantId: other, scopeId })],
       ['ship a scope no handoff came from', () => platform.ship({ tenantId, scopeId: other })],
+      ['deliver a peer call of a scope no handoff came from', () => platform.peerCall({ tenantId, scopeId: other, id: other })],
+      ['deliver a peer call for another tenant', () => platform.peerCall({ tenantId: other, scopeId, id: other })],
       ['call a scope method no receiver reads', () => platform.scopeState(scopeId, 'handoffNow' as BrokerScopeRead, 'x')],
     ];
     const out: { what: string; error: string | null }[] = [];

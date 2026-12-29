@@ -93,7 +93,16 @@ export type BrokerAsk<T> =
       readonly status?: number;
       readonly retryAfterMs?: number;
       readonly permanent?: boolean;
+      /** Not a failure: the receiver has it and asks for this long (`DeliveryFailure`'s `waitMs`). */
+      readonly waitMs?: number;
     };
+
+/** One intent of one scope, as a facet names it to its supervisor. */
+export interface BrokerIntentRef {
+  readonly tenantId: string;
+  readonly scopeId: string;
+  readonly id?: string;
+}
 
 /** The scope reads a broker's receivers make, and nothing else of the scope's surface. */
 export const BROKER_SCOPE_READS = ['intentDeliveryState', 'eventLakeState'] as const;
@@ -109,8 +118,18 @@ export type BrokerScopeRead = (typeof BROKER_SCOPE_READS)[number];
 export interface BrokerPlatformHandle {
   /** A5, A6: one primary-key read of a scope's intent or event state, for a receiver. */
   scopeState(scopeId: string, read: BrokerScopeRead, id: string): Promise<IntentState | EventLakeState>;
-  /** A5: ask the control plane to drain one scope's intents now (`askControlPlaneToDrain`). */
-  drain(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<DriveAnswer>>;
+  /**
+   * A5: ask the control plane to drain one scope's intents now (`askControlPlaneToDrain`). The intent's
+   * id and type go with it: a drain that leaves an app's queued peer calls to the broker runs the one named.
+   */
+  drain(message: BrokerIntentRef & { type?: string }): Promise<BrokerAsk<DriveAnswer>>;
+  /**
+   * D-90 (§5): deliver one queued peer call now. The supervisor runs the whole of it, as the object form's
+   * broker does (`platformPeerReceiver`): it reads the call from its scope, has the control plane deliver
+   * it, and settles the answer in the scope. The facet names the call and never its outcome. `not-owned`
+   * is the way back: the call is the drain's.
+   */
+  peerCall(message: BrokerIntentRef & { id: string }): Promise<BrokerAsk<'delivered' | 'not-owned'>>;
   /** A6: ask the control plane to ship one scope's events to the lake now (`askControlPlaneToShip`). */
   ship(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<LakeShipAnswer>>;
   /**
