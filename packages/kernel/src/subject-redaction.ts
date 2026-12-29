@@ -274,12 +274,8 @@ export const CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE =
  * that read the delivery before the erasure can settle it after, with a reply about what it was
  * handed; any later pass works from the envelope alone. The two cannot be told apart from the row,
  * so neither text is kept, and neither is a result (`SETTLE_RESULT_SQL`). The status and the
- * attribution (`last_failure`) are. A connector that cannot go on without the payload fails parsing
- * it, every issue at the root; the hosted drain settles that `failed` at the first attempt, as
- * `validation_failed`, under this note, since every later attempt would parse the same envelope
- * (control-plane-api's `EMPTIED_DELIVERY_UNREAD`). A parse failing on a field is something else and
- * keeps the retry, and an outside connector's delivery is not judged this way: it is retried to the
- * attempt ceiling.
+ * attribution (`last_failure`) are. A delivery whose connector cannot go on without the payload is
+ * retried to the ordinary attempt ceiling, and then stands `failed`, under this note.
  *
  * Not reached from here: the drain files a failure row in the directory before it settles, with the
  * raw error on staff's row. A pass that read the payload before the erasure and fails after it

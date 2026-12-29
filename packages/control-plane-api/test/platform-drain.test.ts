@@ -40,8 +40,6 @@ import {
   setEntitlementsHandler,
   CarriedStateBusy,
   connectorDispatchHandler,
-  EMPTIED_DELIVERY_UNREAD,
-  ConnectorCallFailed,
   modelUsageHandler,
   modelBackstopAt,
   modelBackstopRequestId,
@@ -1098,46 +1096,6 @@ describe('connectorDispatchHandler — executes a routed connector delivery (#57
 
     expect(report).toEqual({ drained: 1, done: 0, failed: 0, pending: 1 });
     expect(settled).toEqual([]);
-  });
-
-  // #37: an erasure emptied the routed event's payload. A connector that parses it fails identically on
-  // every attempt, so the first settles it failed, with a fixed text that quotes nothing the parse said;
-  // in process the Zod error itself arrives, hosted the call answers its message. A parse failing on a
-  // field (a stored credential, a provider's answer) is something else, and keeps the retry.
-  it('settles an emptied delivery its connector cannot read failed at the first attempt, with the fixed text', async () => {
-    const thrown = (run: () => unknown): Error => {
-      try {
-        run();
-      } catch (e) {
-        return e as Error;
-      }
-      throw new Error('the parse did not fail');
-    };
-    const atRoot = thrown(() => z.object({ instanceId: z.string() }).parse(null));
-    const answered = new ConnectorCallFailed({ ok: false, refused: false, error: atRoot.message, uses: [] } as never);
-    const onAField = thrown(() => z.object({ token: z.string() }).parse({ token: 1 }));
-    const emptied = () => routedEvent({ piiClass: 'pseudonymous', subjectId: ulid(), payload: null });
-    const cases = [
-      [emptied(), atRoot, 'failed'],
-      [emptied(), answered, 'failed'],
-      [emptied(), onAField, 'pending'],
-      [emptied(), new ConnectorCallFailed({ ok: false, refused: false, error: atRoot.message.slice(0, 20), uses: [] } as never), 'pending'],
-      [routedEvent({ payload: { other: 1 } }), atRoot, 'pending'],
-    ] as const;
-    const failures: Array<{ message: string }> = [];
-    for (const [event, error, settles] of cases) {
-      const { client, settled } = fakeTransport([intent('connector:scrive', { payload: { executorId: 'scrive', event } })]);
-      const { host } = recordingHost();
-      host.dispatchConnector = async () => {
-        throw error;
-      };
-      await drainScopePlatformRequests(client, ctx, { 'connector:scrive': connectorDispatchHandler({ host, connector }) }, { recordFailure: (e) => failures.push(e) });
-      expect(settled[0]).toMatchObject({ status: settles });
-      if (settles === 'failed') {
-        expect(settled[0]).toMatchObject({ lastError: EMPTIED_DELIVERY_UNREAD, failure: { origin: 'platform', code: 'validation_failed' } });
-      }
-    }
-    expect(JSON.stringify(failures.slice(0, 2))).not.toContain('instanceId');
   });
 
   // #618. The production case: three signature requests failed on a permanent 409 since
