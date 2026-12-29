@@ -36,6 +36,7 @@ import { failingText, syncOnly } from '../lib/overview-status';
 import { MailInCard } from './MailInCard';
 import { ConnectionFolders } from './ConnectionFolders';
 import { ConnectionShares } from './ConnectionShares';
+import { ConnectionWebhookAddress } from './ConnectionWebhookAddress';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 
 /**
@@ -2084,6 +2085,7 @@ export function Integrations({ teamId }: { teamId: string }) {
                       <HealthLine conn={c} lapsedFrom={{ provider: p.name, apps: c.apps, teamId }} />
                       {/* #4315 (rfc §25): only an app-defined connector that takes uploads has folders with a mode. */}
                       {isVerticalConnectorProvider(p.provider) && p.takesUploads === true && !formless && <ConnectionFolders teamId={teamId} provider={p.provider} connection={c} />}
+                      {isVerticalConnectorProvider(p.provider) && c.ownerScopeId === null && !formless && <ConnectionWebhookAddress teamId={teamId} connectionId={c.id} />}
                       {c.ownerScopeId === null && !formless && <ConnectionShares teamId={teamId} connection={c} />}
                       <SweepStrip runs={c.sweepRuns ?? []} skippedNote="nothing polls this connection" />
                     </div>

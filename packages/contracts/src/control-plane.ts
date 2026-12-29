@@ -2529,6 +2529,8 @@ export const connectionRelayRequest = z.object({
    * (`/internal/connections/bind`).
    */
   owner: z.enum(['tenant', 'scope']).default('tenant'),
+  /** #4806: also answer the address the provider's webhook is pointed at ({@link connectionRelayResult}). */
+  webhookAddress: z.literal(true).optional(),
 });
 export type ConnectionRelayRequest = z.infer<typeof connectionRelayRequest>;
 
@@ -2875,6 +2877,13 @@ export const connectionRelayResult = z.object({
    * with 422 and writes nothing.
    */
   probe: connectionProbe.optional(),
+  /**
+   * The full address to point the provider's webhook at (#4806), when the request asked for it; null for a
+   * connection that takes no webhook now. Absent from a control plane that predates it, or when it could not
+   * be read: the credential is stored all the same. Ask when a person needs it rather than keep it, and
+   * never log it: whoever holds it can use up this connection's room for calls that do not verify.
+   */
+  webhookAddress: z.string().url().nullable().optional(),
 });
 export type ConnectionRelayResult = z.infer<typeof connectionRelayResult>;
 

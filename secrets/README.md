@@ -445,7 +445,8 @@ works while the outboxes still hold the rows: 90 days from when each was shipped
 ## Rotation caveats
 
 - **`SECRET_BOX_KEY`** seals stored connection credentials at rest. Replacing it orphans
-  every sealed credential (recovery = reconnect each provider). Set once, back up, and
+  every sealed credential (recovery = reconnect each provider), and the control plane's also
+  ends every webhook address handed out to an app's own connector. Set once, back up, and
   leave out of any rotation. The `webCryptoSecretBox` a worker deploys holds ONE key and
   `open()` throws on a keyId mismatch; real rotation needs a keyring box plus a re-seal
   sweep, and the keyId field is ready while the implementation is not.

@@ -4328,6 +4328,12 @@ async function connectionSharesIn(ctx: TeamContext, connectionId: string) {
   return connectionShareViewIn(await connectionShareTargetIn(ctx, connectionId));
 }
 
+/** #4806: for a person who may manage integrations, held to the same connections and the same check as the share list. */
+async function connectionWebhookAddressIn(ctx: TeamContext, connectionId: string) {
+  const { cp, row } = await connectionShareTargetIn(ctx, connectionId);
+  return cp.connectionWebhookAddress(row.id);
+}
+
 async function shareConnectionIn(ctx: TeamContext, connectionId: string, app: string) {
   const target = await connectionShareTargetIn(ctx, connectionId);
   if (!target.holder) throw new HTTPException(403, { message: 'only the person who connected it may share it with another app' });
@@ -8105,6 +8111,7 @@ const routeHandlers = {
   'dashboard/disconnect-team-connection': async (ctx, { connectionId: id }) => disconnectTeamConnectionIn(ctx, id),
   'dashboard/connection-folders': async (ctx, { provider, connectionId: id }) => connectionFoldersIn(ctx, provider, id),
   'dashboard/connection-shares': async (ctx, { connectionId: id }) => connectionSharesIn(ctx, id),
+  'dashboard/connection-webhook-address': async (ctx, { connectionId: id }) => connectionWebhookAddressIn(ctx, id),
   'dashboard/reconnect-connection': async (ctx, { connectionId: id, returnPath }) => reconnectConnectionIn(ctx, id, returnPath),
   'dashboard/share-connection': async (ctx, { connectionId: id, scopeId: app }) => shareConnectionIn(ctx, id, app),
   'dashboard/unshare-connection': async (ctx, { connectionId: id, scopeId: app }) => unshareConnectionIn(ctx, id, app),

@@ -794,6 +794,13 @@ export interface DashboardClient {
   connectionShares(input: { connectionId: string }): Promise<{ shares: { scopeId: string; name: string; sharedAt: string }[]; candidates: { scopeId: string; name: string }[]; canShare: boolean }>;
 
   /**
+   * The address to give the provider of one of the team's connections for its webhook; null when the connection takes none
+   *
+   * `GET /integrations/connections/{connectionId}/webhook-address` — `dashboard/connection-webhook-address`
+   */
+  connectionWebhookAddress(input: { connectionId: string }): Promise<{ address: string | null }>;
+
+  /**
    * Connector calls for this team on Pulse's time axis
    *
    * `GET /observability/connector-calls` — `dashboard/connector-calls`
@@ -2013,6 +2020,8 @@ export const reads = {
   connectionFolders: read("dashboard/connection-folders", "connectionFolders"),
   /** The apps one of the team's connections is shared with, and, to the person who connected it, the apps it could be shared with */
   connectionShares: read("dashboard/connection-shares", "connectionShares"),
+  /** The address to give the provider of one of the team's connections for its webhook; null when the connection takes none */
+  connectionWebhookAddress: read("dashboard/connection-webhook-address", "connectionWebhookAddress"),
   /** Connector calls for this team on Pulse's time axis */
   connectorCalls: read("dashboard/connector-calls", "connectorCalls"),
   /** What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use */
@@ -2350,6 +2359,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}/folders`, "GET", undefined, omit(input, ["provider","connectionId"])),
     connectionShares: (input: Args) =>
       send(`/integrations/connections/${encodeURIComponent(String(input.connectionId))}/shares`, "GET", undefined, omit(input, ["connectionId"])),
+    connectionWebhookAddress: (input: Args) =>
+      send(`/integrations/connections/${encodeURIComponent(String(input.connectionId))}/webhook-address`, "GET", undefined, omit(input, ["connectionId"])),
     connectorCalls: (input: Args) =>
       send("/observability/connector-calls", "GET", undefined, input),
     contractChoices: (input: Args) =>

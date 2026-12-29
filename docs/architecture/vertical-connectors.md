@@ -358,8 +358,19 @@ A connector whose provider calls back declares it, and the platform verifies the
 }
 ```
 
-The provider is pointed at `POST /connectors/webhooks/<connectionId>` on the control plane, served only
-while `CONNECTOR_WEBHOOKS=on`, which no environment sets. A call whose declared length is over 1 MiB is
+The provider is pointed at `POST /connectors/webhooks/<connectionId>.<mark>` on the control plane, served only
+while `CONNECTOR_WEBHOOKS=on`, which no environment sets.
+
+The mark is HMAC-SHA-256 over the connection id, under a key derived (HKDF) from the control plane's
+`SECRET_BOX_KEY`, so an app cannot make up an address: it is given one. The answer to storing a
+credential carries it when the request asks (`webhookAddress: true`), and a person who manages
+integrations reads it on the connection in the dashboard. Both answer `null` for a connection that takes no
+webhook now. It is in no list, no log line and no admin-log row. The mark says that the platform handed the address
+out, checked by calculation in any copy of the worker; the signature below is still what authenticates a
+call. It covers the id and not the hostname. Replacing `SECRET_BOX_KEY` ends every address handed out.
+
+An address without a right mark is a 404 before anything is looked up, the same whether or not its id exists.
+Behind a right mark, a call whose declared length is over 1 MiB is
 a 413 before anything else, the same for every id. Otherwise the route finds the connection and the
 serving version's declaration, reads the signing secret from the connection's credential, only then
 reads the body up to 1 MiB (a larger one is answered as an unknown connection is), and verifies the
@@ -370,8 +381,8 @@ call (control-plane-api's `receiveConnectorWebhook`):
 | `github` | `X-Hub-Signature-256: sha256=` HMAC-SHA256 of the body | none signed | the signature, for up to a day |
 | `slack-v0` | `X-Slack-Signature: v0=` HMAC-SHA256 of `v0:<timestamp>:<body>` | at most 300 s either way | timestamp and signature, for up to ten minutes |
 
-Only `slack-v0` signs a time, so only it has an age bound. The route reads the one connection the id names (`listConnections` narrowed by `connectionId`), never the tenant's roster. Before any of it, each source and each
-connection id is held to a per-minute limit, and an id the directory did not know, or whose connection is
+Only `slack-v0` signs a time, so only it has an age bound. The route reads the one connection the id names (`listConnections` narrowed by `connectionId`), never the tenant's roster. Before any of it, each source at each connection, and each
+connection id, is held to a per-minute limit, and an id the directory did not know, or whose connection is
 revoked, is answered from memory for ten minutes (`WebhookAdmission`, per isolate), so a refused id costs
 no body read. A connection that takes webhooks, with what its serving version declares, is held for a
 minute; any other refusal is asked again at the next call, so a version that starts to declare a webhook
@@ -379,18 +390,17 @@ is seen at once (but for the bound on asking, below). A version that stops decla
 answered 200, its run lands nothing and files a row for staff. A version that names another `secretField`
 is seen within it too, and until then a call signed with that field's secret is refused. The sweep is the floor for both. The
 credential is never held: it is opened for every call. A call that does not verify thus writes nothing to
-the directory but the recorded reads of one lookup a minute. A refusal's log line begins with the connection id the call named,
+the directory but the recorded reads of one lookup a minute. A refusal's log line begins with the connection id the call named, or says that its address has no right mark,
 and no line carries the provider's or the app's words.
 
-A source is the address a call comes from, an IPv6 one counted by its /64. It has two limits a minute. A call takes one of 120 places when it arrives and
+A source is the address a call comes from, an IPv6 one counted by its /64. Calls without a right mark are held to 120 a minute for each source, on a count apart from every other. A call with one takes
+one of 120 places of its source at that connection when it arrives and
 gives it back once its signature verifies; one that is refused, throws or hangs up first keeps it until the minute is over.
-What verified counts toward the source's own 1,200, a repeat included. That number is chosen, not
-measured. A provider may send for many customers from one address, so with the 120 used up a call is still
-judged where its connection verified one in the last ten minutes, and what is refused of those counts toward 120 for that
-address and connection. A connection's own limit, 600 a minute from any source, counts the calls that verified; refused
+No limit holds a source across connections: a provider may send for many customers from one address, and a wrong secret at one of
+them stops no other. A connection's own limit, 600 a minute from any source, counts the calls that verified; refused
 calls are held per address. The directory is asked about one id at most 600 times a minute; with those
 used up, a version that starts to declare a webhook is seen once that minute is over, and until then the answer is 429. The counts and the
-connections remembered are bounded in number: with no room left a verified call keeps its place and no further call is let past.
+connections remembered are bounded in number, the oldest forgotten first: with no room left a call is judged, never refused for that.
 Over a limit the answer is 429, and one over its source's limits writes no log line.
 
 The comparison is Web Crypto's `verify`, in constant time. A delivery is remembered by what is signed,
