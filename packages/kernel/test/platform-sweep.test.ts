@@ -925,11 +925,11 @@ describe('runPlatformSweep', () => {
       sweepers: {},
       drainPlatformRequestsFn: async () => {
         calls++;
-        if (calls === 1) throw new Error('vertical down');
+        if (calls === 1) throw Object.assign(new Error('vertical down'), { status: 502 });
         return { drained: 1, done: 1, failed: 0, pending: 0, attempted: [] };
       },
     });
-    expect(report.errors.some((e) => e.kind === 'platform-request')).toBe(true);
+    expect(report.errors).toEqual([{ kind: 'platform-request', id: scopes[0]!.id, error: 'vertical down', status: 502 }]);
     expect(report.platformRequestTotals.done).toBe(1); // the other scope still drained
   });
 
@@ -1759,14 +1759,16 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
       run: async () => ({
         fired: 0,
         skipped: 0,
-        failed: 1,
-        errors: [{ operation: 'sched/tick', error: 'boom' }],
+        failed: 2,
+        errors: [{ operation: 'sched/tick', error: 'boom' }, { operation: 'sched/purge (note:n-1)', error: 'in use' }],
       }),
     });
     const report = await runPlatformSweep(host, opts());
-    expect(report.schedules).toEqual({ scopes: 1, fired: 0, skipped: 0, failed: 1 });
+    expect(report.schedules).toEqual({ scopes: 1, fired: 0, skipped: 0, failed: 2 });
+    // The name is the declared operation, without the entity a purge failed on.
     expect(report.errors).toEqual([
-      { kind: 'schedule', id: expect.stringContaining(':sched/tick'), error: 'boom' },
+      { kind: 'schedule', id: expect.stringContaining(':sched/tick'), name: 'sched/tick', error: 'boom' },
+      { kind: 'schedule', id: expect.stringContaining(':sched/purge (note:n-1)'), name: 'sched/purge', error: 'in use' },
     ]);
   });
 
@@ -1779,7 +1781,7 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
     });
     const report = await runPlatformSweep(host, opts());
     expect(report.errors).toEqual([
-      { kind: 'schedule', id: expect.stringContaining(`:${SCHED_MOD}`), error: 'DO unreachable' },
+      { kind: 'schedule', id: expect.stringContaining(`:${SCHED_MOD}`), name: SCHED_MOD, error: 'DO unreachable' },
     ]);
   });
 
@@ -1973,7 +1975,7 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
       expect(report.platformRequestTotals).toMatchObject({ pending: 5, unsettleable: 1, unreachable: 0 });
       expect(report.platformRequestUnsettleable).toEqual([{ tenantId: T, scopeId: c.sending, count: 1, ids: ['x'] }]);
       expect(report.errors).toEqual([
-        { kind: 'platform-request', id: c.sending, error: expect.stringContaining('second drain of this pass reached no deployment') },
+        { kind: 'platform-request', id: c.sending, error: expect.stringContaining('second drain of this pass reached no deployment'), own: true },
       ]);
     });
 
@@ -1985,9 +1987,9 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
     });
 
     it('records a second drain that throws, and the pass goes on', async () => {
-      const c = redrainCase({ sending: [{ drained: 1, done: 1, failed: 0, pending: 0, attempted: [] }, new Error('vertical down')] });
+      const c = redrainCase({ sending: [{ drained: 1, done: 1, failed: 0, pending: 0, attempted: [] }, Object.assign(new Error('vertical down'), { status: 502 })] });
       const report = await runPlatformSweep(c.host, opts({ drainPlatformRequestsFn: c.drainPlatformRequestsFn }));
-      expect(report.errors).toEqual([{ kind: 'platform-request', id: c.sending, error: 'vertical down' }]);
+      expect(report.errors).toEqual([{ kind: 'platform-request', id: c.sending, error: 'vertical down', status: 502 }]);
       // The first drain's figures stand.
       expect(report.platformRequestTotals).toMatchObject({ scopes: 1, drained: 1, done: 1 });
     });
@@ -2977,6 +2979,20 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(report.eventDrain).not.toHaveProperty('notHeld');
     expect(report.errors).toEqual([{ kind: 'event-drain', id: scope, error: 'the deployment answered 500' }]);
   });
+
+  it('a failure carries the status and code it was thrown with beside its text, and is never marked as written here', async () => {
+    const scope = sid();
+    const h = eventHost(scope, () => {
+      throw Object.assign(substratError('not_found', 'the app says so'), { status: 404 });
+    });
+    const report = await sweep(h);
+    expect(report.errors).toEqual([{ kind: 'event-drain', id: scope, error: 'the app says so', status: 404, code: 'not_found' }]);
+
+    const foreign = eventHost(scope, () => {
+      throw Object.assign(new Error('refused'), { code: 'Ada Example' });
+    });
+    expect((await sweep(foreign)).errors).toEqual([{ kind: 'event-drain', id: scope, error: 'refused', code: 'unknown' }]);
+  });
 });
 
 /**
@@ -3246,6 +3262,7 @@ describe('registryImportCandidates (#1705 PR 2)', () => {
       expect.objectContaining({ kind: 'vertical-events', unit: `${only!.id}:*`, outcome: 'failed', error: expect.stringMatching(/redeploy/) }),
     ]);
     expect(report.errors).toEqual([expect.objectContaining({ kind: 'vertical-events', id: `${only!.id}:*` })]);
+    expect(report.errors[0]).not.toHaveProperty('name');
   });
 
   it('a superset narrowing (a plain filter, which the contract allows) never turns "imports nothing" into a failure', async () => {
@@ -3328,6 +3345,15 @@ describe('runCrossVerticalFrom (#1705 PR 2)', () => {
       expect.objectContaining({ state: 'idle', producer: { vertical: 'acme/crm', scopeId: crm.id } }),
     ]);
     expect(out.errors).toEqual([]);
+  });
+
+  it('an edge that failed is named by its installed producer', async () => {
+    const { host, reach } = setup(all);
+    reach.readExports = async () => {
+      throw new Error('down');
+    };
+    const out = await runCrossVerticalFrom(host, { actor: ACTOR, crossVertical: { reach } }, { tenantId: T, scopeId: crm.id });
+    expect(out.errors).toEqual([expect.objectContaining({ kind: 'vertical-events', name: 'acme/crm', error: 'down' })]);
   });
 
   it('a kick naming a scope that is not the producer\'s resolved install runs nothing', async () => {
