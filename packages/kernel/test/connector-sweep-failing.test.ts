@@ -28,6 +28,8 @@ function world() {
   const state = new Map<string, string>();
   const bindings = [{ scopeId: 's1', operation: 'op', permission: 'p', boundAt: '2026-01-01T00:00:00.000Z' }];
   const grants: unknown[] = [];
+  /** The connection's own health line, which a stored credential or a use that works clears. */
+  const health: { status: string; lastError: string | null } = { status: 'active', lastError: null };
   const rotate = (generation: number) =>
     void state.set(SOURCE_CREDENTIAL_GENERATION_KEY, JSON.stringify({ generation, rotatedAt: '2026-01-05T00:00:00.000Z' }));
   let seq = 0;
@@ -50,7 +52,9 @@ function world() {
     admin: {
       listScopes: async () => [],
       listConnectionGrants: async () => grants,
-      listConnections: async () => [{ id: ID, provider: 'acme', tenantId: T, vertical: 'v', revokedAt: null, ownerScopeId: null }],
+      listConnections: async () => [{ id: ID, provider: 'acme', tenantId: T, vertical: 'v', revokedAt: null, ownerScopeId: null, ...health }],
+      recordConnectionUse: async (_id: string, use: { ok: boolean; error?: string }) =>
+        void Object.assign(health, use.ok ? { status: 'active', lastError: null } : { status: 'error', lastError: use.error }),
       getConnectorState: async (_id: string, key: string) => {
         const v = state.get(key);
         return v === undefined ? undefined : JSON.parse(v);
@@ -103,7 +107,7 @@ function world() {
     for (; (clock.now - START) / MIN <= untilMinutes; clock.now += PASS) await run(extra);
   };
   return {
-    host, clock, ledger, bindings, grants, rotate, calls, filed, promised, marker, run, passes, write,
+    host, clock, ledger, bindings, grants, health, rotate, calls, filed, promised, marker, run, passes, write,
     answers: (next: (door: ScopeHost) => unknown) => void (answer = next),
   };
 }
@@ -287,5 +291,91 @@ describe('a sweep that achieves nothing is waited out in growing steps', () => {
     w.answers(() => result);
     await w.passes(75);
     expect(w.calls).toEqual([0, 15, 30, 45, 60, 75]);
+  });
+});
+
+describe('a connection that waits for a person', () => {
+  const WAITS = { scopeId: 's1', error: 'sign in again', whole: true, waitsForPerson: 'sign-in-ended' };
+  const LINE = 'waits for a person to sign in again at the provider, since 2026-01-05T00:00:00.000Z';
+  const waiting = () => {
+    const w = world();
+    w.answers(() => ({ found: 1, failed: [WAITS] }));
+    return w;
+  };
+
+  it('is swept once more and then once a day, says what it waits for and since when, and files no failure', async () => {
+    const w = waiting();
+    await w.passes(49 * 60);
+    expect(w.calls).toEqual([0, 15, 15 + 24 * 60, 15 + 48 * 60]);
+    expect(w.health).toEqual({ status: 'error', lastError: LINE });
+    // Written once, however often it is looked at.
+    expect(w.ledger.filter((r) => r.kind === 'connector').map((r) => [r.outcome, r.error])).toEqual([['skipped', LINE]]);
+    expect(w.filed).toEqual([]);
+  });
+
+  it.each([
+    ['a new credential is stored', (w: ReturnType<typeof world>): void => { Object.assign(w.health, { status: 'active', lastError: null }); w.rotate(2); }],
+    ['a connection test or any other use works', (w: ReturnType<typeof world>): void => void Object.assign(w.health, { status: 'active', lastError: null })],
+    ['a poll of it succeeds', (w: ReturnType<typeof world>) => w.write({ kind: 'connector', unit: ID, outcome: 'ok', tenantId: T })],
+  ] as const)('is swept at the next pass once %s', async (_name, change) => {
+    const w = waiting();
+    await w.passes(45);
+    expect(w.calls).toEqual([0, 15]);
+    w.clock.now = START + 59 * MIN;
+    await change(w);
+    w.clock.now = START + 60 * MIN;
+    await w.passes(90);
+    expect(w.calls).toEqual([0, 15, 60, 75]);
+  });
+
+  it('goes back to its usual cadence once the daily look finds it working, with nothing left on it', async () => {
+    const w = waiting();
+    await w.passes(24 * 60);
+    w.answers(() => ({ found: 1, failed: [] }));
+    await w.passes(24 * 60 + 45);
+    expect(w.calls).toEqual([0, 15, 1455, 1470, 1485]);
+    expect(w.health).toEqual({ status: 'active', lastError: null });
+    expect(w.marker()?.failing).toBeUndefined();
+  });
+
+  it.each([
+    ['another binding landed', 2, [WAITS], [0, 15, 30, 45, 60, 75]],
+    ['another binding failed for its own reason', 2, [WAITS, { scopeId: 's2', error: 'refused', whole: true }], [0, 15, 45]],
+    ['the binding that waits also failed for another reason', 1, [WAITS, { scopeId: 's1', error: 'refused', whole: true }], [0, 15, 45]],
+  ])('is recorded and paced as any failed sweep where %s', async (_name, found, failed, calls) => {
+    const w = world();
+    w.answers(() => ({ found, failed }));
+    await w.passes(75);
+    expect(w.calls).toEqual(calls);
+    expect(w.filed).toHaveLength(calls.length);
+    expect(w.ledger.filter((r) => r.kind === 'connector').map((r) => r.outcome)).toEqual(calls.map(() => 'failed'));
+    expect(w.health.lastError).toBeNull();
+  });
+
+  it('is filed as a failure, at the usual cadence, for a provider declared never waited out', async () => {
+    const w = waiting();
+    await w.passes(45, { sweepNeverWaitedOut: new Set(['acme']) });
+    expect(w.calls).toEqual([0, 15, 30, 45]);
+    expect(w.filed).toHaveLength(4);
+    expect(w.health.lastError).toBeNull();
+  });
+
+  it('is looked at every hour for a provider that takes payments', async () => {
+    const w = waiting();
+    await w.passes(2 * 60 + 15, {
+      connectionLandings: {
+        read: async () => ({ kind: 'none' }),
+        binders: { acme: { exclusive: true, list: async () => w.bindings, bind: async () => undefined } },
+      },
+    });
+    expect(w.calls).toEqual([0, 15, 75, 135]);
+  });
+
+  it('starts counting where a run of failures turns into a wait, so its second answer is still asked for', async () => {
+    const w = world();
+    await w.passes(30);
+    w.answers(() => ({ found: 1, failed: [WAITS] }));
+    await w.passes(24 * 60);
+    expect(w.calls).toEqual([0, 15, 45, 60]);
   });
 });

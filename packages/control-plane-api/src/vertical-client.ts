@@ -130,6 +130,23 @@ import {
   removedManagedClient,
   STUDIO_CLIENT_PATH,
   removedStudioClient,
+  ISSUER_REWIND_PATH,
+  issuerPoint,
+  issuerRewindEnded,
+  issuerRewindSettled,
+  issuerRewindStarted,
+  issuerRewindState,
+  type IssuerPoint,
+  type IssuerPointTake,
+  type IssuerRewindAddress,
+  type IssuerRewindCheck,
+  type IssuerRewindEnd,
+  type IssuerRewindEnded,
+  type IssuerRewindSettle,
+  type IssuerRewindSettled,
+  type IssuerRewindStart,
+  type IssuerRewindStarted,
+  type IssuerRewindState,
   MACHINE_CLIENT_PATH,
   ensuredMachineClient,
   pausedMachineClient,
@@ -2462,8 +2479,45 @@ export class VerticalClient {
     return this.previewClientCall('DELETE', MACHINE_CLIENT_PATH, input, removedMachineClient, 'machine-client remove', input.scopeId, 'machine clients (#3134)');
   }
 
+  /**
+   * Taking an ISSUER back to an earlier point of its own data (contracts' `issuer-rewind.ts`), under the
+   * skew rule of the verbs above. Only the staff routes in `api.ts` call these; `issuer-rewind.ts` is the order.
+   */
+  async issuerRewindState(at: IssuerRewindAddress): Promise<IssuerRewindState> {
+    return this.issuerRewindCall('GET', '', at, issuerRewindState, 'read');
+  }
+  async checkIssuerRewind(input: IssuerRewindCheck): Promise<IssuerPoint> {
+    return this.issuerRewindCall('POST', '/check', input, issuerPoint, 'check');
+  }
+  async takeIssuerPoint(input: IssuerPointTake): Promise<IssuerPoint> {
+    return this.issuerRewindCall('POST', '/point', input, issuerPoint, 'point');
+  }
+  async startIssuerRewind(input: IssuerRewindStart): Promise<IssuerRewindStarted> {
+    return this.issuerRewindCall('POST', '/start', input, issuerRewindStarted, 'start');
+  }
+  async settleIssuerRewind(input: IssuerRewindSettle): Promise<IssuerRewindSettled> {
+    return this.issuerRewindCall('POST', '/settle', input, issuerRewindSettled, 'settle');
+  }
+  async endIssuerRewind(input: IssuerRewindEnd): Promise<IssuerRewindEnded> {
+    return this.issuerRewindCall('POST', '/end-everything', input, issuerRewindEnded, 'end');
+  }
+
+  private async issuerRewindCall<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    { tenantId, scopeId, ...rest }: IssuerRewindAddress & Record<string, unknown>,
+    schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
+    verb: string,
+  ): Promise<T> {
+    const query = method === 'GET' ? `?${new URLSearchParams({ tenantId, scopeId })}` : '';
+    return this.previewClientCall(
+      method, `${ISSUER_REWIND_PATH}${path}${query}`, method === 'GET' ? undefined : { tenantId, scopeId, ...rest },
+      schema, `issuer-rewind ${verb}`, scopeId, 'going back to an earlier point',
+    );
+  }
+
   private async previewClientCall<T>(
-    method: 'POST' | 'PATCH' | 'DELETE',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown,
     schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
@@ -2477,7 +2531,7 @@ export class VerticalClient {
       lost: `the auth server serving scope ${issuerScopeId} may or may not have acted on it.`,
       predates:
         `the auth server serving scope ${issuerScopeId} predates ${feature} — redeploy it, ` +
-        `then re-run. Nothing was registered or deleted there.`,
+        `then re-run. Nothing was changed there.`,
       shape: `auth server answered ${verb} with an unexpected shape for scope ${issuerScopeId}.`,
     };
     return this.parsedAnswer(verb, rule, schema, () =>
@@ -3941,7 +3995,7 @@ export class VerticalClient {
       `${verb} (${path})`,
       res,
       'it may or may not have acted. If this deployment answers its app for /internal/*, it predates ' +
-        'this surface: redeploy the app (or, for a rebind, use abandonData).',
+        'this surface: redeploy the app, or ask platform staff.',
     )) as T;
   }
 

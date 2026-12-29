@@ -206,8 +206,10 @@ interface ScopedConnectionContext extends ConnectionContext {
 ```
 
 There is no tenant argument, no scope host and no admin. A connector that throws
-`ConnectorRefusal` fails terminally (an intent settles `failed`, a probe answers `refused: true`);
-any other throw is retried by whoever called it.
+`ConnectorRefusal` fails terminally (an intent settles `failed`, a probe answers `refused: true`).
+A sweep that throws `ConnectorWaitsForPerson` says that a person has to act at the provider first
+([scheduler.md](scheduler.md) says how long the platform then waits). Any other throw is retried by
+whoever called it.
 
 ## 6. How the platform runs it
 

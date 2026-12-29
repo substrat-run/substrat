@@ -148,6 +148,23 @@ describe('attentionRows (#1815)', () => {
     expect(integrationRows([stuck])[0]).toMatchObject({ state: 'Sync failing', tone: 'danger' });
   });
 
+  it.each([
+    ['sign-in-ended', 'Sign in to DocBox again, and store the new credential here if it gave you one, then press Test connection.'],
+    ['approval-needed', 'Approve the access at DocBox, then press Test connection.'],
+    ['account-action', 'Sign in at DocBox and do what the account asks for, then press Test connection.'],
+  ] as const)('says what a connection waits for a person to do, and since when, and not that the provider is failing (%s)', (code, step) => {
+    const waits = provider('DocBox', 'error', 'waits for a person');
+    // Its sync has landed nothing for a day too; the step is what ends that.
+    waits.connections[0]!.failing = { since: new Date().toISOString(), attempts: 7, lastSuccessAt: null, reason: null };
+    waits.connections[0]!.waitsFor = { code, since: new Date(Date.now() - 3 * 86_400_000).toISOString() };
+    const [row] = attentionRows({ apps: [], integrations: [waits] });
+    expect(row).toMatchObject({ badge: 'waits for a person', status: 'warning', action: 'Integration →' });
+    expect(row!.text).toMatch(/^Waiting for a person since 3\s?d/);
+    expect(row!.text).toContain(step);
+    expect(integrationRows([waits])[0]).toMatchObject({ state: 'Waits for a person', tone: 'warning', text: row!.text });
+    expect(statusSentence({ apps: rows([app('ok')], [health('ok', 'ok')]), healthRead: 'ok', integrations: [waits] }).headline).toBe('Your apps are working, but DocBox is waiting for a person.');
+  });
+
   it('says a failing sync in the headline, and that syncs went unchecked, without calling either fine', () => {
     const stuck = provider('Scrive', 'active');
     stuck.connections[0]!.failing = { since: new Date().toISOString(), attempts: 7, lastSuccessAt: null, reason: 'the sweep did not complete' };

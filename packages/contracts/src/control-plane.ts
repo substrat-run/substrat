@@ -305,6 +305,10 @@ export const adminAction = z.enum([
   // named in `caller` (who is also the row's `onBehalfOf`), so the control plane writes it
   // intent-first then outcome, like `transferOwner`.
   'manageScopeMember',
+  // Staff took a hosted issuer back to an earlier point of its own data, and ended what that brought back:
+  // changes in the issuer's own deployment, written intent-first then outcome (`issuer-rewind.ts`).
+  'rewindIssuer',
+  'endIssuerRewind',
   // #1720 — a tenant admin chooses or clears the instance one calling app reaches.
   'setPeerBinding',
   'bindConnectionScope',

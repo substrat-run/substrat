@@ -52,6 +52,8 @@ export const AUDITED_CHANGE_ACTIONS = [
   'bindConnectionScope',
   'transferOwner',
   'manageScopeMember',
+  'rewindIssuer',
+  'endIssuerRewind',
   'setPeerBinding',
   ...SWITCH_ACTIONS,
   'moveImportCursor',
@@ -333,7 +335,7 @@ const isAudited = (action: string): action is AuditedChangeAction =>
 const isSwitch = (action: string): action is SwitchAction => (SWITCH_ACTIONS as readonly string[]).includes(action);
 /** The actions whose rows have no schema of their own, so an `unknown` row is the intent's fields. */
 const copiesIntent = (action: string): boolean =>
-  isSwitch(action) || action === 'issueProjectClone' || action === 'moveImportCursor' || action === 'revokeCapability' ||
+  isSwitch(action) || action === 'issueProjectClone' || action === 'moveImportCursor' || action === 'revokeCapability' || action === 'rewindIssuer' || action === 'endIssuerRewind' ||
   (SCOPE_PERMISSION_ACTIONS as readonly string[]).includes(action);
 
 /**
