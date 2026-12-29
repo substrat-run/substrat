@@ -1046,6 +1046,13 @@ export const connectorCallFailure = z
      * Read by that caller alone; every other caller of a failure ignores it, as it did before the field.
      */
     land: connectorCallLandings.optional(),
+    /**
+     * A failed `sweep` that had begun nothing in its scope: no landing, no operation, no upload. An app's
+     * connector lands in its own deployment, where the platform does not see it, so only the app's host can
+     * say so. Counted by what was begun, never by what succeeded: a landing whose answer was lost was begun.
+     * Absent says nothing either way.
+     */
+    nothingLanded: z.literal(true).optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {
