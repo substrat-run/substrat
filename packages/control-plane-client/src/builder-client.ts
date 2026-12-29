@@ -1,3 +1,4 @@
+import { dumpFromJson, jsonDump } from '@substrat-run/contracts';
 import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, ConnectionShares, EntitlementGrant, EntitlementGrantInput, NotBillableInput, NotBillableReading, OpsFailureEntry, Page, RoleSeatTakeBack, RoleSeatTakeBackInput, RoleSeats, VerticalChanges } from '@substrat-run/contracts';
 
 import type {
@@ -354,14 +355,14 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
     return this.read(`${this.scopePath(tenantId, scopeId)}/role-seats/take-back`, this.write('POST', seat));
   }
 
-  exportScope(tenantId: string, scopeId: string, full: boolean): Promise<PulledDump> {
-    return this.read(`${this.scopePath(tenantId, scopeId)}/export${full ? '?full=true' : ''}`);
+  async exportScope(tenantId: string, scopeId: string, full: boolean): Promise<PulledDump> {
+    return dumpFromJson(await this.read<PulledDump>(`${this.scopePath(tenantId, scopeId)}/export${full ? '?full=true' : ''}`));
   }
 
   /** The restore's answer carries nothing the caller reads — only that it landed. */
   restoreScope(tenantId: string, scopeId: string, body: RestoreBody): Promise<void> {
     const path = `${this.scopePath(tenantId, scopeId)}/restore`;
-    return this.send(path, this.write('POST', body)).then(() => undefined);
+    return this.send(path, this.write('POST', jsonDump(body))).then(() => undefined);
   }
 
   adoptServing(tenantId: string, scopeId: string, body: ExportBreakAck): Promise<AdoptServingResult> {

@@ -41,7 +41,7 @@ describe('a canary-sized store through a paged backup and restore (#2854)', () =
   const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const VERTICAL = 'canary-sized';
   const PAGE_BYTES = storeDriverDumpPageBytes('graph');
-  const customers: ScopeDumpTable = { name: 'customers', ddl: 'CREATE TABLE customers (id TEXT)', columns: ['id'], rows: [['c1']] };
+  const customers: ScopeDumpTable = { name: 'customers', ddl: 'CREATE TABLE customers (id TEXT)', columns: ['id'], objects: [], rows: [['c1']] };
   let dir: string;
   let host: SqliteScopeHost;
   let versionId: string;

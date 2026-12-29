@@ -399,6 +399,7 @@ import {
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { SCRIPT_HOLDS_INDEX_DDL, retentionWindowDays, scopeRetentionDays, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { canonicalInstant, payerSql, provisionedParent, SERVING_PAYERS_DUE_OF_SQL, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -2903,7 +2904,7 @@ export class ControlPlaneDO extends DurableObject {
       quiet: () => this.routeCallDepth === 0,
       armRetry: async (at) => {
         const current = await ctx.storage.getAlarm();
-        if (current === null || current > at) await ctx.storage.setAlarm(at);
+        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
       },
     });
     this.directoryBackfill = directoryBackfillFor(env, this.directoryMirror, this.directoryBackfillLimits());
@@ -2918,7 +2919,7 @@ export class ControlPlaneDO extends DurableObject {
       applyCarried: (write) => this.applyCarried(write),
       armRetry: async (at) => {
         const current = await ctx.storage.getAlarm();
-        if (current === null || current > at) await ctx.storage.setAlarm(at);
+        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
       },
       // #4122: the alarm pass's rotation resumes where it stood after a restart.
       rotation: {
@@ -2933,12 +2934,12 @@ export class ControlPlaneDO extends DurableObject {
       if (this.directoryMirror?.backfillWanted() || this.directoryCutover?.wanted()) {
         const current = await ctx.storage.getAlarm();
         const at = Date.now() + 1_000;
-        if (current === null || current > at) await ctx.storage.setAlarm(at);
+        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
       } else if (this.directoryCutover?.readsWants()) {
         // K-68 3e: the registry decides, and may hold a want nothing local knows of; one pass reads them.
         const current = await ctx.storage.getAlarm();
         const at = Date.now() + CUTOVER_RETRY_MS;
-        if (current === null || current > at) await ctx.storage.setAlarm(at);
+        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
       }
     });
   }
@@ -3554,7 +3555,7 @@ export class ControlPlaneDO extends DurableObject {
 
   private async armAlarmBy(at: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+    if (current === null || current > at) await setAlarmAfterRunning(this.ctx.storage, at);
   }
 
   /** The object a restore names: a tenant's. The registry holds every tenant's keys, and its recovery is a rewind. */
@@ -3732,7 +3733,7 @@ export class ControlPlaneDO extends DurableObject {
   private async armRouteReadModelRetry(): Promise<void> {
     const at = Date.now() + ROUTE_PUBLISH_RETRY_MS;
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+    if (current === null || current > at) await setAlarmAfterRunning(this.ctx.storage, at);
   }
 
   /** The current flush, for a caller (and a test) that must see it land. */
@@ -3804,7 +3805,7 @@ export class ControlPlaneDO extends DurableObject {
     // An alarm already set is kept: it is the backfill's own next run, and a backoff retry
     // pulled forward to 1 s by any ordinary request would make the backoff meaningless.
     if ((await this.ctx.storage.getAlarm()) !== null) return;
-    await this.ctx.storage.setAlarm(Date.now() + BACKFILL_PAUSE_MS);
+    await setAlarmAfterRunning(this.ctx.storage, Date.now() + BACKFILL_PAUSE_MS);
   }
 
   /**
@@ -3816,7 +3817,12 @@ export class ControlPlaneDO extends DurableObject {
    * backfill would then stay stopped until the DO was next constructed. Nothing is lost
    * meanwhile, because a version the backfill has not reached reads from its manifest.
    */
-  override async alarm(): Promise<void> {
+  /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+  override async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    await runAlarm(this.ctx.storage, info, () => this.#alarm());
+  }
+
+  async #alarm(): Promise<void> {
     // #3395: the routing read model's retry. It lifts the backoff (and redoes a failed namespace
     // check); the flush itself starts when this alarm returns, as after any directory method.
     await this.retryRouteReadModel().catch((err: unknown) => console.error('route read model: retry failed', err));
@@ -3854,13 +3860,13 @@ export class ControlPlaneDO extends DurableObject {
           console.error('substrat: could not record the version-migrations backfill failure', recordErr);
         }
       }
-      await this.ctx.storage.setAlarm(Date.now() + delay);
+      await setAlarmAfterRunning(this.ctx.storage, Date.now() + delay);
       return;
     }
     if ((await this.ctx.storage.get<number>(BACKFILL_FAILURES_KEY)) !== undefined) {
       await this.ctx.storage.delete(BACKFILL_FAILURES_KEY);
     }
-    if (more) await this.ctx.storage.setAlarm(Date.now() + BACKFILL_PAUSE_MS);
+    if (more) await setAlarmAfterRunning(this.ctx.storage, Date.now() + BACKFILL_PAUSE_MS);
   }
 
   /**
@@ -4760,7 +4766,7 @@ export class ControlPlaneDO extends DurableObject {
     try {
       await this.ctx.storage.delete(BACKFILL_FAILURES_KEY);
       if (versionsAwaitSplit(this.kernelSql) || versionsAwaitDigest(this.kernelSql)) {
-        await this.ctx.storage.setAlarm(Date.now() + BACKFILL_PAUSE_MS);
+        await setAlarmAfterRunning(this.ctx.storage, Date.now() + BACKFILL_PAUSE_MS);
       }
     } catch (err) {
       console.error('substrat: the restore committed, but its version-migrations backfill was not armed', err);

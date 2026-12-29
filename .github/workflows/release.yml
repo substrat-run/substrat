@@ -54,6 +54,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           token: ${{ steps.app-token.outputs.token || github.token }}
+      # The checkout is shallow, and `changeset version` deepens it (`git fetch --deepen=50`, in
+      # @changesets/git) to find the commit that added each changeset. checkout leaves the remote's
+      # fetch rule at every branch, so that one fetch pulled every branch of the repository: about
+      # 80 s measured against 7 s for main alone, and growing with the number of branches. Main is
+      # the only history it needs. Only this workflow runs changesets on a shallow checkout.
+      - name: Deepen from main only
+        run: git config remote.origin.fetch '+refs/heads/main:refs/remotes/origin/main'
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
