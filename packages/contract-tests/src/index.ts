@@ -235,6 +235,8 @@ export { facetRecencyContractSuite, type FacetRecencyFixture } from './facet-rec
 export type { GrantExpiryFixture } from './grant-expiry-suite.js';
 export { entityCheckConformanceSuite, planEntityCheckCoverage } from './entity-check-suite.js';
 export type { EntityCheckFixture, EntityCheckSuiteOptions, PlannedCheck } from './entity-check-suite.js';
+export { paymentLandingConformanceSuite } from './payment-landing-suite.js';
+export type { PaymentLandingFixture, PaymentLandingOrder } from './payment-landing-suite.js';
 export { nodeOnlySuite, declaredNodeOnlySuite } from './node-only-suite.js';
 export type { NodeOnlyOptions } from './node-only-suite.js';
 export { declareEntityChecks, declareNodeOnly, assertNodeOnly } from './conformance.js';
