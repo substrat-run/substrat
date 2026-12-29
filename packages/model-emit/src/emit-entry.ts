@@ -615,7 +615,12 @@ export function renderEntry(config: EntryConfig): string {
     line(`  app: ${lit(supervisor.app)},`);
     line(`  relayHost: { modules: MODULES, permissions },`);
     line(`});`);
-    line('registerSupervisedDeliveryBroker(DeliveryBrokerDO);');
+    if (supervisor.newScopesOnly) {
+      line('// Both scope classes: a broker object that already holds rows stays an object; every other runs here.');
+      line('registerSupervisedDeliveryBroker(DeliveryBrokerDO, { keepObjectBrokers: true });');
+    } else {
+      line('registerSupervisedDeliveryBroker(DeliveryBrokerDO);');
+    }
   }
   line();
   line('/** The tenant\'s identity directory. Re-exported: workerd reads a class from the entry\'s exports. */');

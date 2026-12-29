@@ -512,14 +512,34 @@ describe('substrat entry (#3525)', () => {
     await expect(emitEntry(root)).rejects.toThrow(refusal);
   });
 
-  it('refuses a pinned emitter that would render the scopes unsupervised (#3466)', async () => {
-    declareScopes(() => {});
-    pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// the scope class as an object\\n"; }\n');
-    await expect(emitEntry(root)).rejects.toThrow(/0\.1\.0 does not render substrat\.entry\.scopes/);
+  // One emitter per case: the pinned emitter is imported by its path, so a second pin in the same
+  // project is not read again, and the refusal would come from the first one under the second's version.
+  it.each<[string, 'supervised' | 'new-supervised', string, RegExp]>([
+    ['the scopes unsupervised', 'supervised', '// the scope class as an object', /0\.1\.0 does not render substrat\.entry\.scopes\./],
     // One that knows the first spelling alone would supervise every scope, the ones that exist included.
-    declareScopes((s) => (s.entry.scopes = 'new-supervised'));
-    pinEmitter(root, '0.2.0', 'export function renderEntry() { return "export const ScopeDO = defineScopeSupervisorDO({});\\n"; }\n');
-    await expect(emitEntry(root)).rejects.toThrow(/0\.2\.0 does not render substrat\.entry\.scopes/);
+    ['every scope supervised, the ones that exist included', 'new-supervised', "export const ScopeDO = defineScopeSupervisorDO({ app: 'desk' });", /0\.1\.0 does not render substrat\.entry\.scopes: "new-supervised"/],
+  ])('refuses a pinned emitter that would render %s (#3466)', async (_label, scopes, rendered, refusal) => {
+    declareScopes((s) => (s.entry.scopes = scopes));
+    pinEmitter(root, '0.1.0', `export function renderEntry() { return ${JSON.stringify(rendered + '\n')}; }\n`);
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
+  // Step A: an app with both scope classes keeps its broker objects that hold rows. One emitter per case:
+  // the pinned emitter is imported by its path, so a second pin in the same project is not read again.
+  const brokerEmitter = (extra: string) => RENDER_CONFIG.replace("JSON.stringify(config) + '\\n'", `JSON.stringify(config) + '\\ndefineDeliveryBrokerSupervisorDO(${extra})\\n'`);
+  it.each<[string, 'supervised' | 'new-supervised', string, { app: string; newScopesOnly?: true; broker: true } | RegExp]>([
+    ['refuses an emitter that would run every broker of both scope classes through the supervisor', 'new-supervised', '', /0\.3\.0 does not render substrat\.entry\.broker beside scopes: "new-supervised"/],
+    ['passes both scope classes and the broker to one that keeps them', 'new-supervised', '{ keepObjectBrokers: true }', { app: 'desk', newScopesOnly: true, broker: true }],
+    ['asks nothing more where every scope is behind the supervisor', 'supervised', '', { app: 'desk', broker: true }],
+  ])('broker beside scopes (step A): %s', async (_label, scopes, extra, expected) => {
+    declareScopes((s) => {
+      s.entry.scopes = scopes;
+      s.entry.broker = 'supervised';
+    });
+    pinEmitter(root, '0.3.0', brokerEmitter(extra));
+    if (expected instanceof RegExp) return void (await expect(emitEntry(root)).rejects.toThrow(expected));
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).supervisor).toEqual(expected);
   });
 
   // As model-emit renders it: no routes module in the entry, the handles registered, and the declarations held.

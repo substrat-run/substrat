@@ -75,8 +75,9 @@ export interface EntryDeclaration {
   scopes?: 'supervised' | 'new-supervised';
   /**
    * `"supervised"`: the delivery broker is served through the platform's supervisor too, its facet the
-   * packaged broker (#3466). Off by default and only beside `scopes: "supervised"`. A push carries the
-   * broker's facet only to a plane that says it ships one (scope-facets.md §8).
+   * packaged broker (#3466). Off by default and only beside `scopes: "supervised"` or
+   * `"new-supervised"`; beside the second, a broker object that already holds rows stays an object. A
+   * push carries the broker's facet only to a plane that says it ships one (scope-facets.md §8).
    */
   broker?: 'supervised';
   /**
@@ -687,6 +688,14 @@ export async function emitEntry(
     );
   }
 
+  // Both scope classes and the broker: an emitter that does not keep the broker objects would run every
+  // broker through the supervisor, whose fence refuses each one that already holds rows.
+  if (supervisor?.broker && supervisor.newScopesOnly && !content.includes('keepObjectBrokers')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.broker beside scopes: "new-supervised".\n  Remedy: upgrade it to a release that keeps a broker holding rows as an object.`,
+    );
+  }
+
   // An older emitter ignores the field and imports the routes into the script: the app's code would run
   // beside every binding while its declaration says it runs in the facet.
   if (supervisor?.routesFacet && !content.includes('registerRoutesDoor')) {
@@ -1008,11 +1017,11 @@ export function routesFacetRefusal(decl: EntryDeclaration | undefined): string |
 export function supervisedBrokerDeclarationRefusal(decl: EntryDeclaration | undefined): string | null {
   if (decl?.broker === undefined) return null;
   if (decl.broker !== 'supervised') return 'substrat.entry.broker is "supervised" or absent';
-  if (decl.scopes !== 'supervised') {
+  if (decl.scopes !== 'supervised' && decl.scopes !== 'new-supervised') {
     return (
-      'substrat.entry.broker is "supervised", and substrat.entry.scopes is not: the broker\'s supervisor reaches the app\'s ' +
-      'scopes through their supervisor and loads its facet through the same loader.\n' +
-      '  Remedy: declare substrat.entry.scopes: "supervised" beside it, or remove substrat.entry.broker.'
+      'substrat.entry.broker is "supervised", and substrat.entry.scopes is neither "supervised" nor "new-supervised": the ' +
+      'broker\'s supervisor reaches the app\'s scopes through their supervisor and loads its facet through the same loader.\n' +
+      '  Remedy: declare substrat.entry.scopes beside it, or remove substrat.entry.broker.'
     );
   }
   return null;

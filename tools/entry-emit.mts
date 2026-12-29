@@ -451,10 +451,12 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     if (typeof s.slug !== 'string' || !s.slug) cannot(`${rel}: substrat.entry.scopes: "${decl.scopes}" names the facet's isolate by the app, and substrat.slug declares none`);
     supervisor = { app: s.slug, ...(decl.scopes === 'new-supervised' ? { newScopesOnly: true } : {}) };
   }
-  // As the CLI reads it (`supervisedBrokerDeclarationRefusal`): only beside supervised scopes.
+  // As the CLI reads it (`supervisedBrokerDeclarationRefusal`): only beside supervised scopes, of either spelling.
   if (decl.broker !== undefined) {
     if (decl.broker !== 'supervised') cannot(`${rel}: substrat.entry.broker is "supervised" or absent`);
-    if (decl.scopes !== 'supervised') cannot(`${rel}: substrat.entry.broker is "supervised", and substrat.entry.scopes is not`);
+    if (decl.scopes !== 'supervised' && decl.scopes !== 'new-supervised') {
+      cannot(`${rel}: substrat.entry.broker is "supervised", and substrat.entry.scopes is neither "supervised" nor "new-supervised"`);
+    }
     supervisor = { ...supervisor, broker: true };
   }
 
