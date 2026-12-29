@@ -103,6 +103,8 @@ export const COMPUTED_TARGETS = {
     { sites: 4, reason: "a directory copy's snapshot (#2868) and a paged restore's stage (#3494): their own tables and numbered row tables, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/capture-cut-sql.ts':
     { sites: 2, reason: "a busy copy's cut: the changed rows set aside into the copy's own numbered _substrat_capture_cut_* tables, which only the copy reads and which end with it" },
+  'packages/adapter-cloudflare/src/broker-move.ts':
+    { sites: 1, reason: "a delivery broker's rows copied between its object and its facet: only a broker_* table the target itself lists is written (BrokerEnd.take), in a broker's database, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/app-install-index.ts':
     { sites: 8, reason: "K-68 step 3f, part B: an app's install index (its self row, its tenants, its copy of the directory's scope rows, option A's install intents and a delete's close) and a tenant directory object's projection bookkeeping, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror.ts':

@@ -2435,7 +2435,7 @@ async function runPlatformSweepPass(
     const serving = await servingPointersFor(host.admin, options.actor, scopes);
     const contractsTo = await contractsToInstalls(host.admin, options.actor);
     const entitlementsOf = await entitlementsOfTenants(host.admin, options.actor);
-    const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean }[] = [];
+    const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean; routedBy: { ref: string | null } }[] = [];
     const wakeOnly = options.provisionReconcileWakeOnly;
     let leftToWake = 0;
     for (const s of scopes) {
@@ -2456,7 +2456,7 @@ async function runPlatformSweepPass(
         leftToWake += 1;
         continue;
       }
-      behind.push({ id: s.id, tenantId: s.tenantId, ...due });
+      behind.push({ id: s.id, tenantId: s.tenantId, ...due, routedBy: { ref: s.servingRef ?? null } });
     }
     provisionReconcile.behind = behind.length + leftToWake;
     if (wakeOnly !== undefined) provisionReconcile.leftToWake = leftToWake;
@@ -2506,7 +2506,7 @@ async function runPlatformSweepPass(
         // new version marked by a reconcile that ran against the old one. The serving
         // pointer is written only after its upload succeeds, so the version read here is
         // one the script was already running when the pass read it.
-        await host.admin.markScopeProvisioned(options.actor, s.tenantId, s.id, s.target, typeof outcome === 'object' ? outcome : undefined);
+        await host.admin.markScopeProvisioned(options.actor, s.tenantId, s.id, s.target, { ...(typeof outcome === 'object' ? outcome : {}), routedBy: s.routedBy });
         provisionReconcile.reconciled += 1;
       } catch (err) {
         // Left unmarked on purpose: it stays behind and is retried next pass, which is

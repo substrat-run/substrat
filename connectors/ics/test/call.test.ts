@@ -40,6 +40,9 @@ describe('probeIcsSecret', () => {
     server.answer(503);
     expect(await probe()).toMatchObject({ ok: false, refused: false, error: "the calendar's server answered 503" });
     expect(await probe('ftp://calendar.google.com/x')).toMatchObject({ ok: false, refused: true });
+    // The egress of the script stopped a hop to another host: the calendar reads in process, so it is not a refusal.
+    const egressRefused = (async () => ({ ok: false, status: 403, text: async () => '', json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0), body: null, headers: { get: (n: string) => (n.toLowerCase() === 'x-substrat-egress' ? 'refused' : null) } })) as never;
+    expect(await probeIcsSecret({ url: ADDRESS }, { fetch: boundFetch(egressRefused, { url: ADDRESS }) })).toMatchObject({ ok: false, refused: false, error: expect.stringContaining('another host') });
   });
 });
 
