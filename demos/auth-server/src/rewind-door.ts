@@ -17,7 +17,7 @@ export interface KeeperRpc {
 
 /** What a caller is told, with the status the route answers. */
 export class RewindRefused extends Error {
-  constructor(readonly status: 409 | 501 | 503, message: string) {
+  constructor(readonly status: 409 | 503, message: string) {
     super(message);
   }
 }
@@ -63,7 +63,7 @@ export class RewindDoor {
 
   #keeper(): KeeperRpc {
     const rpc = this.deps.keeper();
-    if (!rpc) throw new RewindRefused(501, NO_POINTS);
+    if (!rpc) throw new RewindRefused(409, NO_POINTS);
     return rpc;
   }
 
@@ -114,7 +114,7 @@ export class RewindDoor {
   /** One at a time, so one's note is never in another's bookmark. */
   #take(reason: StoredPoint['reason']): Promise<StoredPoint> {
     const run = async () => {
-      if (!this.#canRecord()) throw new RewindRefused(501, NO_POINTS);
+      if (!this.#canRecord()) throw new RewindRefused(409, NO_POINTS);
       // Rewound storage holds a note already, and must keep it.
       return takeBookmark(this.deps.storage, this.deps.pit(), reason, !this.#note, this.deps.now);
     };
@@ -166,7 +166,7 @@ export class RewindDoor {
   }
 
   async check(pointId: string): Promise<IssuerPoint> {
-    if (!this.#canRecord()) throw new RewindRefused(501, NO_POINTS);
+    if (!this.#canRecord()) throw new RewindRefused(409, NO_POINTS);
     if ((await this.gate()) === 'unknown') throw new RewindRefused(503, 'this issuer could not ask its keeper; try again');
     const { sql } = this.deps.storage;
     const point = await this.#point(pointId);
@@ -218,7 +218,7 @@ export class RewindDoor {
       if (told) await this.#ask('notRewound', input.rewindId).catch(() => undefined);
       if (error instanceof RewindRefused) throw error;
       log.error('a rewind was not armed, and nothing was changed', { error });
-      throw new RewindRefused(503, 'the rewind could not be started, and nothing was changed');
+      throw new RewindRefused(409, 'the rewind could not be started, and nothing was changed');
     }
     log.warn('this issuer restarts to go back to an earlier point', { point: point.id, takenAt: point.takenAt });
     this.deps.restart();

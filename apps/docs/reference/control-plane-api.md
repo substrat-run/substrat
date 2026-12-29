@@ -40,7 +40,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   tenant registry, lifecycle, identity links, and per-tenant SKU grants.
 - **Scopes** — `/scopes`, `/tenants/:t/scopes/:s` and its lifecycle verbs (`configure`,
   `version`, `snapshots`, `expires-at`, `restore`, `rewind`, `bookmarks`, `migrations`,
-  `migration-status`, `reap`), the
+  `migration-status`, `reap`), an auth server's own way back for staff (`issuer-rewind`: its points and
+  what is still to do, then `point`, `:rewindId/settle` and `end-everything`; `rewind` refuses one), the
   read-only data window (`tables`, `tables/:table`, `query`, `export`, `health`, and the
   six event reads over it — `history`, one record's story; `facets`, the outbox narrowed,
   grouped and counted; `cause` and `effects`, one event walked backwards to what started it

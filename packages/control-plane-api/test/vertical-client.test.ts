@@ -1572,7 +1572,7 @@ describe('VerticalClient preview-client verbs (#1704)', () => {
   });
 
   // #2010: a mint that ran and lost its answer may have left a client behind; it is a 502 that
-  // says so, never "Nothing was registered or deleted there".
+  // says so, never "Nothing was changed there".
   it.each([
     ['truncated JSON', truncated('{"clientId":"c1","clientSecret":')],
     ['a body whose stream fails mid-read', brokenStream],
@@ -1585,7 +1585,7 @@ describe('VerticalClient preview-client verbs (#1704)', () => {
       expect(err).toBeInstanceOf(ControlPlaneError);
       expect(err.status).toBe(502);
       expect(err.message).toMatch(new RegExp(`auth server serving scope ${issuer} may or may not have acted on it`));
-      expect(err.message).not.toMatch(/Nothing was registered|redeploy|clientSecret/);
+      expect(err.message).not.toMatch(/Nothing was changed|redeploy|clientSecret/);
     }
   });
 

@@ -182,7 +182,7 @@ it('refuses a point from before a deletion, and one it did not record', async ()
   }
   expect(await state(i)).toBe('open');
   expect(await objectOf(i).rewindCheck({ ...at(i), pointId: after })).toMatchObject({ ok: true });
-  expect(await objectOf(i).rewindCheck({ ...at({ ...i, tenantId: ulid() }), pointId: after })).toMatchObject({ ok: false, status: 404 });
+  expect(await objectOf(i).rewindCheck({ ...at({ ...i, tenantId: ulid() }), pointId: after })).toMatchObject({ ok: false, status: 403 });
 });
 
 it('opens again unchanged when the restore cannot be armed', async () => {
@@ -192,7 +192,7 @@ it('opens again unchanged when the restore cannot be armed', async () => {
   const [pointId, undoId, rewindId] = [await point(i, 'staff'), await point(i, 'undo'), ulid()];
   calls.restore = async () => { throw new Error('refused'); };
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  expect(await objectOf(i).rewindStart({ ...at(i), rewindId, pointId, undoId })).toMatchObject({ ok: false, status: 503 });
+  expect(await objectOf(i).rewindStart({ ...at(i), rewindId, pointId, undoId })).toMatchObject({ ok: false, status: 409 });
   expect(await state(i)).toBe('open');
   expect(await settled(i, rewindId)).toBe('not-rewound');
   expect(await status(remove())).toBe(204);
@@ -247,7 +247,7 @@ it('records a point before a start that changes its tables, and once a day', asy
 it('takes no point with its people in partitions', async () => {
   const i = await issuer(true);
   await provider(i);
-  expect(await objectOf(i).rewindPoint({ ...at(i), reason: 'staff' })).toMatchObject({ ok: false, status: 501 });
+  expect(await objectOf(i).rewindPoint({ ...at(i), reason: 'staff' })).toMatchObject({ ok: false, status: 409 });
 });
 
 it('wipes its keeper with itself', async () => {

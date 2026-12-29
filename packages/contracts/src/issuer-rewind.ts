@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { scopeId, tenantId } from './ids.js';
+import { AUDIT_ERROR_MAX } from './control-plane.js';
+import { auditOperationId, scopeId, tenantId } from './ids.js';
 
 /**
  * Taking a hosted issuer (`demos/auth-server`) back to an earlier point of its own data: the
@@ -14,7 +15,7 @@ import { scopeId, tenantId } from './ids.js';
  *   - `POST /internal/issuer-rewind/end-everything` — end every sign-in it brought back, and open the issuer again.
  *
  * An issuer goes back only to a point it recorded itself, never across the deletion of a person, and
- * stays closed until `end-everything`. An issuer deployed before these answers 501.
+ * stays closed until `end-everything`. A 4xx changed nothing. An issuer deployed before these answers 501.
  */
 export const ISSUER_REWIND_PATH = '/internal/issuer-rewind';
 
@@ -82,3 +83,54 @@ export const issuerRewindEnded = z.object({
   shutOutByRewind: z.array(z.string()),
 });
 export type IssuerRewindEnded = z.infer<typeof issuerRewindEnded>;
+
+// -- the control plane's side: the log rows, and what its staff routes answer ----------------------------
+
+const pointRef = z.object({ id, takenAt: z.string() });
+const auditRow = { ...address, operationId: auditOperationId, error: z.string().max(AUDIT_ERROR_MAX).optional() };
+const auditPhase = z.enum(['intent', 'applied', 'refused', 'unknown']);
+/**
+ * One row for `HostAdmin.recordIssuerRewind`: an `intent` before the issuer is asked, then its outcome,
+ * paired by `operationId`. A rewind's is the rewind's own id. `applied` is written when the issuer said
+ * that it went back, so an answer that was lost leaves the intent open until staff settle it.
+ */
+export const issuerRewindAudit = z.discriminatedUnion('change', [
+  z.object({ change: z.literal('rewind'), phase: auditPhase, ...auditRow, point: pointRef, undo: pointRef, note: z.string().max(500) }).strict(),
+  z.object({
+    change: z.literal('end'), phase: auditPhase, ...auditRow,
+    rewindIds: z.array(id).optional(),
+    signInsEnded: z.number().int().optional(), mailCancelled: z.number().int().optional(), shutOutAgain: z.number().int().optional(),
+  }).strict(),
+]);
+export type IssuerRewindAudit = z.infer<typeof issuerRewindAudit>;
+
+/** What staff send to take an issuer back: the point, and why. The note is staff's; a tenant's log is without it. */
+export const issuerRewindAsk = z.object({ pointId: id, note: z.string().trim().min(1).max(500) });
+
+/** One rewind as the control plane's log tells it. `asked` has no outcome yet; `rewound` is not ended yet. */
+export const issuerRewindEntry = z.object({
+  rewindId: z.string(),
+  askedAt: z.string(),
+  point: pointRef,
+  undo: pointRef,
+  note: z.string(),
+  status: z.enum(['asked', 'rewound', 'not-rewound', 'ended']),
+});
+export type IssuerRewindEntry = z.infer<typeof issuerRewindEntry>;
+
+/** What the rewind undid at the issuer, or never reached it while it was closed, and staff have to do again. */
+export const issuerRewindTodo = z.object({
+  since: z.string(),
+  /** What the platform did since then that the issuer may have been told of, oldest first. */
+  done: z.array(z.object({ at: z.string(), action: z.string(), tenantId: z.string().nullable(), scopeId: z.string().nullable() })),
+  /** What no log of the platform's shows. */
+  check: z.array(z.string()),
+});
+export type IssuerRewindTodo = z.infer<typeof issuerRewindTodo>;
+
+export const issuerRewindOverview = issuerRewindState.extend({
+  rewinds: z.array(issuerRewindEntry),
+  /** Null when no rewind of the last 35 days needs anything done. */
+  todo: issuerRewindTodo.nullable(),
+});
+export type IssuerRewindOverview = z.infer<typeof issuerRewindOverview>;

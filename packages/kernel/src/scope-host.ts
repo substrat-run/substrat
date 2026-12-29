@@ -63,6 +63,7 @@ import type {
   AccessLogEntry,
   DelegatedReadRecord,
   OwnerTransferAudit,
+  IssuerRewindAudit,
   MemberChangeAudit,
   PeerBindingAudit,
   ConnectionBindingAudit,
@@ -6410,6 +6411,12 @@ export interface HostAdmin {
    * cannot be written.
    */
   recordMemberChange(actor: PlatformActorId, entry: MemberChangeAudit): Promise<void>;
+
+  /**
+   * Record one phase of taking a hosted issuer back to an earlier point (`rewindIssuer`), or of ending
+   * what that brought back (`endIssuerRewind`): `recordMemberChange`'s shape, for its reason.
+   */
+  recordIssuerRewind(actor: PlatformActorId, entry: IssuerRewindAudit): Promise<void>;
 
   /** One intent or outcome of a tenant's peer-instance binding change (#1720). */
   recordConnectionBindingChange(actor: PlatformActorId, entry: ConnectionBindingAudit): Promise<void>;

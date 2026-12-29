@@ -252,6 +252,7 @@ import {
   personUsesOf,
   pushedIssuerScopeProblems,
   INSTALL_REVIEW_REASONS,
+  issuerRewindAsk,
 } from '@substrat-run/contracts';
 import type { DeploymentWireAuth, WireAuthRecord } from '@substrat-run/contracts';
 import type {
@@ -385,6 +386,7 @@ import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
+import { endIssuerRewind, issuerRewindOverview, openIssuerRewind, rewindIssuer, settleIssuerRewind, type IssuerRewindDeps } from './issuer-rewind.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
@@ -957,6 +959,8 @@ export interface ControlPlaneApiOptions {
   assistantTimeoutMs?: number;
   /** The longest an app has to say how far a scope migrated. `MIGRATION_STATUS_DEADLINE_MS` unless a test needs a shorter one. */
   migrationStatusDeadlineMs?: number;
+  /** How long a staff rewind of an issuer waits before it asks a restarting issuer again (1 s). */
+  issuerRewindWaitMs?: number;
   /** Monotonic clock for the bounded tenant usage composition (injectable in tests). */
   meteredUsageNow?: () => number;
   /**
@@ -12185,6 +12189,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // a scope whose stores were given up) it still refuses, with nothing asked and nothing copied.
       let copy: HeldScopeCopy | undefined;
       let unverified: HeldScopeUnverified | undefined;
+      if (action === 'unsuspend' || action === 'unarchive') {
+        const open = await openIssuerRewind({ admin: c.var.admin, actor: c.get('actor'), tenantId, scopeId });
+        if (open) return refuse(c, 'conflict', `${action} refused: ${open}`);
+      }
       const heldAs = action === 'unsuspend' ? 'suspended' : action === 'unarchive' ? 'archived' : null;
       if (heldAs) {
         const text = (await c.req.text()).trim();
@@ -16497,6 +16505,50 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     );
   });
 
+  /**
+   * Taking a team's auth-server back to an earlier point of its own data (`issuer-rewind.ts`). Staff
+   * only: in neither route list a tenant's or a builder's credential passes. The point, and whether the
+   * issuer goes back to it, are the issuer's to say, and nothing here overrides it.
+   */
+  const issuerFor = async (c: Context<{ Variables: Vars }>, statuses?: readonly Scope['status'][]): Promise<IssuerRewindDeps | Response> => {
+    if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    if (!(await isIssuerScope(c, scope))) return refuse(c, 'conflict', 'this app is not an auth server');
+    if (statuses && !statuses.includes(scope.status)) {
+      return refuse(c, 'conflict', `suspend the auth server first: it is ${scope.status}, and nobody may sign in there meanwhile`);
+    }
+    const issuer = await verticalForScope(c, scope);
+    if (!issuer) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, actor, scope));
+    return { admin: c.var.admin, actor, tenantId, scopeId, issuer, waitMs: options.issuerRewindWaitMs };
+  };
+  const isIssuerScope = async (c: ReqCtx, scope: Scope): Promise<boolean> => {
+    if (!scope.vertical) return false;
+    const actor = c.get('actor');
+    const slug = await registeredSlugOf(deploymentLadder(c), actor, scope.tenantId, scope.vertical);
+    return (await c.var.admin.listVerticals(actor)).some((v) => v.slug === slug && v.provides?.includes('oidc-issuer'));
+  };
+  const issuerRewindRoute = (method: 'get' | 'post', path: string, statuses: readonly Scope['status'][] | undefined, run: (deps: IssuerRewindDeps, c: Context<{ Variables: Vars }>) => Promise<object>) =>
+    app[method](`/tenants/:tenantId/scopes/:scopeId/issuer-rewind${path}`, async (c) => {
+      const deps = await issuerFor(c, statuses);
+      if (deps instanceof Response) return deps;
+      try {
+        return c.json(await run(deps, c));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+        throw e;
+      }
+    });
+  issuerRewindRoute('get', '', undefined, issuerRewindOverview);
+  issuerRewindRoute('post', '/point', undefined, ({ issuer, tenantId, scopeId }) => issuer.takeIssuerPoint({ tenantId, scopeId, reason: 'staff' }));
+  issuerRewindRoute('post', '', ['suspended'], async (deps, c) => rewindIssuer(deps, await readJsonBody(c, issuerRewindAsk)));
+  // An archive of a closed issuer is possible, so what opens it again must be too.
+  issuerRewindRoute('post', '/:rewindId/settle', ['suspended', 'archived'], async (deps, c) => ({ outcome: await settleIssuerRewind(deps, String(c.req.param('rewindId'))) }));
+  issuerRewindRoute('post', '/end-everything', ['suspended', 'archived'], endIssuerRewind);
+
   // #286's backout: rewind a scope to a pre-migration bookmark — schema AND data,
   // discarding every write since. Audited below the seam BEFORE the rewind runs;
   // the scope DO enforces the freshness window (24h unless force). Delegated to the
@@ -16511,6 +16563,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    // An issuer has a way of its own, which ends the sign-ins that came back before anyone may use one.
+    if (await isIssuerScope(c, scope)) return refuse(c, 'conflict', 'an auth server is taken back by the platform’s staff only: ask them');
     try {
       const vertical = await verticalForScope(c, scope);
       // #37: what the host judges a rewind across an erasure by: the bookmark's recorded time, read
@@ -26271,10 +26325,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #2064: each audited change's row says the outcome its operation stands at — the latest
     // outcome row wins — beside the raw row, which is returned as written.
     const resolved = await withAuditedOutcomes(c.var.admin, c.get('actor'), page.entries);
-    // #3186: a grant's note (staff's reason for a mark) is staff's: a tenant reading its own log gets the row without it.
+    // #3186: a grant's note (staff's reason for a mark), or a rewind's, is staff's: a tenant reading its own log gets the row without it.
     if (c.get('principal').kind !== 'staff') {
       for (const e of resolved) {
-        if (e.action !== 'grantEntitlement' || !e.after || typeof e.after !== 'object' || !('note' in e.after)) continue;
+        if ((e.action !== 'grantEntitlement' && e.action !== 'rewindIssuer') || !e.after || typeof e.after !== 'object' || !('note' in e.after)) continue;
         const { note: _staffOnly, ...rest } = e.after as Record<string, unknown>;
         e.after = rest;
       }

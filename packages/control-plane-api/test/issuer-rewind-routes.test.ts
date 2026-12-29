@@ -1,0 +1,170 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid } from '@substrat-run/kernel';
+import {
+  platformActorId, principalId, scopeId, tenantId,
+  type IssuerRewindOverview, type IssuerRewindSettled, type ScopeId, type TenantId,
+} from '@substrat-run/contracts';
+import {
+  ControlPlaneError, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, UNSAFE_devPlatformActorAuth, createControlPlaneApi, tenantTokenAuth, type VerticalClient,
+} from '../src/index.js';
+
+/**
+ * Staff take an auth-server back (`src/issuer-rewind.ts`): the order it is asked in, the rows it leaves
+ * and what they hold back. The issuer is a fake that answers as told; the real one is
+ * `demos/auth-server/test/workerd/issuer-rewind.test.ts`'s.
+ */
+describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
+  const SECRET = 'test-tenant-token-secret';
+  const staff = platformActorId.parse(ulid());
+  const staffHeaders = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const team = tenantId.parse(ulid());
+  const managed = tenantId.parse(ulid());
+  const stranger = tenantId.parse(ulid());
+  const takenAt = new Date(Date.now() - 1).toISOString();
+  const point = (id: string, reason = 'staff') => ({ id, takenAt, reason, refusal: null });
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  let issuer: ScopeId;
+
+  /** What the issuer answers next, and what it was asked. */
+  let asked: string[];
+  let fail: Record<string, ControlPlaneError>;
+  let settles: IssuerRewindSettled['outcome'][];
+  let started: string[];
+  const verb = <T>(name: string, answer: (input: { rewindId: string; pointId: string }) => T) => async (input: { rewindId: string; pointId: string }): Promise<T> => {
+    asked.push(name);
+    if (name === 'start') started.push(input.rewindId);
+    if (fail[name]) throw fail[name];
+    return answer(input);
+  };
+  const fakeIssuer = {
+    issuerRewindState: verb('state', () => ({ state: 'open', endFrom: null, points: [point('p1')] })),
+    checkIssuerRewind: verb('check', ({ pointId }) => point(pointId)),
+    takeIssuerPoint: verb('point', () => point('u1', 'undo')),
+    startIssuerRewind: verb('start', ({ rewindId }) => ({ rewindId, point: point('p1') })),
+    settleIssuerRewind: verb('settle', () => ({ outcome: settles.length > 1 ? settles.shift()! : settles[0]! })),
+    endIssuerRewind: verb('end', () => ({
+      rewindIds: started, endedAt: takenAt, signInsEnded: 3, mailCancelled: 1, shutOutAgain: 1,
+      administratorsReturned: ['person-a'], administratorsLost: [], shutOutByRewind: [],
+    })),
+  } as unknown as VerticalClient;
+
+  const scope = async (t: TenantId, vertical: string) => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
+    await host.admin.activateScope(staff, t, s);
+    return s;
+  };
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-issuer-rewind-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(SECRET, staff), tenantTokenSecret: SECRET,
+      verticals: { 'team-auth': fakeIssuer, desk: {} as VerticalClient }, issuerRewindWaitMs: 1,
+    });
+    await host.admin.registerVertical(staff, { slug: 'team-auth', name: 'Auth', source: 'builtin', provides: ['oidc-issuer'] });
+    await host.admin.registerVertical(staff, { slug: 'desk', name: 'Desk', source: 'builtin' });
+    await host.admin.createTenant(staff, { id: team, slug: 'acme', name: 'Acme' });
+    await host.admin.createTenant(staff, { id: managed, slug: 'tenant-a', name: 'A', provisionedByTenant: team });
+    await host.admin.createTenant(staff, { id: stranger, slug: 'tenant-b', name: 'B' });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  beforeEach(async () => {
+    [asked, fail, settles, started] = [[], {}, ['rewound'], []];
+    issuer = await scope(team, 'team-auth');
+  });
+
+  const call = async (path: string, body?: unknown, headers: Record<string, string> = staffHeaders, s: ScopeId = issuer) => {
+    const res = await app.request(`/tenants/${team}/scopes/${s}/${path}`, body === undefined ? { headers } : { method: 'POST', headers, body: JSON.stringify(body) });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> & Partial<IssuerRewindOverview> };
+  };
+  const ask = { pointId: 'p1', note: 'a wrong setting' };
+  const rows = async () => (await host.admin.auditLog(staff, { scopeId: issuer, action: ['rewindIssuer', 'endIssuerRewind', 'rewindScope'] }))
+    .map((r) => `${r.action} ${(r.after as { phase?: string }).phase}`);
+
+  it('goes back once it is suspended, and serves again only after everything that came back has ended', async () => {
+    expect(await call('issuer-rewind', ask)).toMatchObject({ status: 409 });
+    expect((await call('suspend', {})).status).toBe(200);
+    expect(await call('issuer-rewind', ask)).toMatchObject({ status: 200, body: { rewindId: started[0], outcome: 'rewound', undo: { id: 'u1' } } });
+    expect(asked).toEqual(['check', 'point', 'start', 'settle']);
+
+    // It is told of neither while it is closed; a stranger's is not its business.
+    const mine = await scope(managed, 'desk');
+    await scope(stranger, 'desk');
+    expect(await call('unsuspend', {})).toMatchObject({ status: 409 });
+    expect((await call('archive', {})).status).toBe(200);
+    expect(await call('unarchive', {})).toMatchObject({ status: 409 });
+
+    fail.end = new ControlPlaneError(409, 'not before then');
+    expect(await call('issuer-rewind/end-everything', {})).toMatchObject({ status: 409 });
+    expect(await call('unarchive', {})).toMatchObject({ status: 409 });
+    fail = {};
+    expect(await call('issuer-rewind/end-everything', {})).toMatchObject({ status: 200, body: { administratorsReturned: ['person-a'] } });
+    expect(await rows()).toEqual([
+      'rewindIssuer intent', 'rewindIssuer applied', 'endIssuerRewind intent', 'endIssuerRewind refused', 'endIssuerRewind intent', 'endIssuerRewind applied',
+    ]);
+    const { body } = await call('issuer-rewind');
+    expect(body.rewinds).toMatchObject([{ rewindId: started[0], status: 'ended', undo: { id: 'u1' }, note: ask.note }]);
+    expect(body.todo!.since).toBe(takenAt);
+    expect(body.todo!.done.map((d) => d.scopeId)).toContain(mine);
+    expect(body.todo!.done.filter((d) => d.tenantId === stranger || d.scopeId === issuer)).toEqual([]);
+    expect((await call('unarchive', {})).status).toBe(200);
+  });
+
+  it('leaves no row for a point the issuer refuses, and a refused one where the rewind is', async () => {
+    await call('suspend', {});
+    fail.check = new ControlPlaneError(409, 'a person was deleted after it');
+    expect(await call('issuer-rewind', ask)).toMatchObject({ status: 409 });
+    expect(await rows()).toEqual([]);
+    fail = { start: new ControlPlaneError(409, 'a person was deleted after it') };
+    expect(await call('issuer-rewind', ask)).toMatchObject({ status: 409 });
+    expect(await rows()).toEqual(['rewindIssuer intent', 'rewindIssuer refused']);
+    expect((await call('unsuspend', {})).status).toBe(200);
+  });
+
+  it('with the answer lost, stays suspended until the issuer says what became of it', async () => {
+    await call('suspend', {});
+    fail = { start: new ControlPlaneError(502, 'lost'), settle: new ControlPlaneError(502, 'lost') };
+    expect(await call('issuer-rewind', ask)).toMatchObject({ status: 200, body: { outcome: 'unknown' } });
+    expect(await rows()).toEqual(['rewindIssuer intent']);
+    expect(await call('unsuspend', {})).toMatchObject({ status: 409 });
+    [fail, settles] = [{}, ['restarting', 'not-rewound']];
+    expect(await call('issuer-rewind', ask)).toMatchObject({ status: 409 });
+    expect(started).toHaveLength(1);
+    expect(await call(`issuer-rewind/${started[0]}/settle`, {})).toMatchObject({ status: 200, body: { outcome: 'not-rewound' } });
+    expect(await rows()).toEqual(['rewindIssuer intent', 'rewindIssuer refused']);
+    expect(await call('issuer-rewind')).toMatchObject({ body: { todo: null } });
+    expect((await call('unsuspend', {})).status).toBe(200);
+  });
+
+  it('is staff’s, is an auth-server’s, and is the only way one goes back', async () => {
+    const minted = await app.request('/tenant-tokens', { method: 'POST', headers: staffHeaders, body: JSON.stringify({ tenantId: team, principal: principalId.parse(ulid()) }) });
+    const asTeam = { [SERVICE_TOKEN_HEADER]: ((await minted.json()) as { token: string }).token, 'content-type': 'application/json' };
+    for (const [path, body] of [['', undefined], ['', ask], ['/point', {}], [`/${ulid()}/settle`, {}], ['/end-everything', {}]] as const) {
+      expect((await call(`issuer-rewind${path}`, body, asTeam)).status).toBe(403);
+    }
+    for (const headers of [staffHeaders, asTeam]) {
+      expect(await call('rewind', { bookmark: 'b', force: true }, headers)).toMatchObject({ status: 409 });
+    }
+    expect(await call('issuer-rewind', undefined, staffHeaders, await scope(team, 'desk'))).toMatchObject({ status: 409 });
+    expect(asked).toEqual([]);
+    expect(await rows()).toEqual([]);
+
+    // Why staff did it is staff's.
+    await call('suspend', {});
+    await call('issuer-rewind', ask);
+    const log = await app.request(`/admin-log?tenantId=${team}&action=rewindIssuer`, { headers: asTeam });
+    expect(log.status).toBe(200);
+    const text = await log.text();
+    expect(text).toContain(started[0]);
+    expect(text).not.toContain(ask.note);
+  });
+});

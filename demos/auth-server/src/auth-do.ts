@@ -7,6 +7,8 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { Hono } from 'hono';
 import { compactVerify, createLocalJWKSet, type JSONWebKeySet } from 'jose';
 import {
+  PROBLEM_CONTENT_TYPE,
+  problemForStatus,
   ISSUER_MAIL_BROKER_BINDING,
   type IssuerDeliveryModeState,
   SEND_EMAIL_KIND,
@@ -1235,7 +1237,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
 
   /** One staff door: this issuer's own scope only, and a refusal as a value. */
   private async rewindCall<T>(at: { tenantId: string; scopeId: string }, fn: (door: RewindDoor) => Promise<T>): Promise<IssuerRewindOutcome<T>> {
-    if (this.ownsScope(at.tenantId, at.scopeId) !== true) return { ok: false, status: 404, error: `scope ${at.scopeId} is not the instance this issuer recorded` };
+    if (this.ownsScope(at.tenantId, at.scopeId) !== true) return { ok: false, status: 403, error: `scope ${at.scopeId} is not the instance this issuer recorded` };
     try {
       return { ok: true, value: await fn(this.rewind) };
     } catch (error) {
@@ -1524,7 +1526,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    */
   override async fetch(request: Request): Promise<Response> {
     if ((await this.rewind.gate()) !== 'open') {
-      return Response.json({ error: ISSUER_CLOSED }, { status: 503, headers: { 'retry-after': '60', 'cache-control': 'no-store' } });
+      return new Response(JSON.stringify(problemForStatus(503, ISSUER_CLOSED)), {
+        status: 503, headers: { 'content-type': PROBLEM_CONTENT_TYPE, 'retry-after': '60', 'cache-control': 'no-store' },
+      });
     }
     try {
       return await this.answer(request);
