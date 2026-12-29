@@ -248,6 +248,23 @@ describe('a person erased from an app that is being moved', () => {
     await erase({ tenantId: t, scopeId: s }, 'p');
     expect(calls).toEqual(['erased at v2', 'epoch']);
   });
+
+  it('is erased where the app runs now when it moved between the read of its scope and the mark', async () => {
+    const d = directory();
+    const [t, s] = [newTenant(), newScope()];
+    const calls: string[] = [];
+    await erasePersonAtScope({
+      admin: {
+        ...d.admin,
+        markScopeSettings: async (...a: [never, never, never]) => { d.moved.add(s); return d.admin.markScopeSettings!(...a); },
+        getScopeRecord: async () => ({ id: s, tenantId: t, verticalVersionId: d.moved.has(s) ? 'v2' : 'v1', servingRef: null }) as unknown as Scope,
+        bumpScopeErasureEpoch: async () => void calls.push('epoch'),
+      } as unknown as Parameters<typeof erasePersonAtScope>[0]['admin'],
+      actor,
+      deploymentOf: async (scope) => ({ erasePerson: async () => void calls.push(`erased at ${scope.verticalVersionId}`) }) as unknown as VerticalClient,
+    })({ tenantId: t, scopeId: s }, 'p');
+    expect(calls).toEqual(['erased at v2', 'epoch']);
+  });
 });
 
 describe('a secret made for an app', () => {

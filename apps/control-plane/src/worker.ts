@@ -6222,11 +6222,13 @@ async function armOwedErasuresMet(env: Env, due: readonly { tenantId: string; ne
 /** A `now` past every next try the ladder can set: the due read with it answers a tenant's earliest row. */
 const OWED_ERASURE_EARLIEST_NOW = '9999-12-31T23:59:59.999Z';
 
-/** K-63 (#3624): how the pass and the tenant's alarm ask a dependent's door: the API's own ladder, the dispatch rungs in its order. */
+/** K-63 (#3624): how the pass and the tenant's alarm ask a dependent's door: the API's own ladder, the dispatch rungs in its order.
+ *  An app being moved is not waited for: the rows behind it would wait too, and its row is tried again anyway. */
 function dependentEraseFor(env: Env, host: ReturnType<typeof hostFor>) {
   return erasePersonAtScope({
     admin: host.admin,
     actor: SWEEP_ACTOR,
+    moveWaitMs: 0,
     deploymentOf: async (scope) => (await scopeDeployment(scopeDeploymentLadderFor(env), SWEEP_ACTOR, scope))?.client,
   });
 }
