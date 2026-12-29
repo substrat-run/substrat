@@ -75,6 +75,8 @@ describe('a version without the supervisor class is refused while scopes live in
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
+      // A person acknowledges the missing safety copy of a release that migrates installs.
+      humanStaffActor: async () => staff,
       deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
       fetchVerticalModules: async () => [
         { name: 'worker.js', content: new TextEncoder().encode(ENTRY), contentType: 'application/javascript+module' },
@@ -342,9 +344,13 @@ describe('a version without the supervisor class is refused while scopes live in
     expect((await promote(w.slug, w.withClass.id)).status).toBe(200);
   });
 
-  it('refuses a release into an earlier major without the class, judged against that major\'s record', async () => {
+  /**
+   * A listed app at major 2, with `installs` scopes still on major 1's own script (it has the class),
+   * and an admitted 1.1.0 without the class. `release` puts that one into major 1.
+   */
+  const earlierMajorWorld = async (name: string, installs = 1) => {
     const admitted = async (version: string, withClass: boolean) => {
-      const v = await push('majors', version, withClass);
+      const v = await push(name, version, withClass);
       if ((await host.admin.getVersion(staff, v.id, v.verticalSlug))?.admission !== 'admitted') await host.admin.admitVersion(staff, v.id);
       return v;
     };
@@ -359,19 +365,87 @@ describe('a version without the supervisor class is refused while scopes live in
       method: 'POST', headers: json, body: JSON.stringify({ versionId: two.id, earlierMajorEndsAt: '2099-01-01T00:00:00.000Z' }),
     });
     expect(next.status, await next.clone().text()).toBe(200);
-    const s = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
-    await host.admin.activateScope(staff, t, s);
-    await host.admin.setScopeServingRef(staff, t, s, stem);
-    supervised.add(s);
+    const scopes: ScopeId[] = [];
+    for (let i = 0; i < installs; i++) {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, t, s);
+      await host.admin.setScopeServingRef(staff, t, s, stem);
+      scopes.push(s);
+    }
     const back = await admitted('1.1.0', false);
     const { review } = (await (await app.request(`/verticals/${encodeURIComponent(slug)}/versions/${back.id}/migrations?base=${one.id}`, { headers: auth })).json()) as { review: unknown };
-    const putsBefore = puts.length;
-    const res = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
-      method: 'POST', headers: json, body: JSON.stringify({ versionId: back.id, earlierMajor: 1, acknowledge: { migrationChange: true, review } }),
+    const release = () => app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: back.id, earlierMajor: 1, acknowledge: { migrationChange: true, review, noCopy: { installs, teams: 1 } } }),
     });
-    await refusedWith(res, '1 install of this app lives in a facet');
+    const servedByMajor = async () =>
+      (await host.admin.listVerticals(staff)).find((v) => v.slug === slug)?.earlierMajors?.find((m) => m.major === 1)?.versionId;
+    return { slug, one, back, scopes, stem, release, servedByMajor };
+  };
+  const askMove = (s: string) => app.request(`/tenants/${t}/scopes/${s}/facet-move`, { method: 'POST', headers: json });
+
+  it('refuses a release into an earlier major without the class, judged against that major\'s record', async () => {
+    const w = await earlierMajorWorld('majors');
+    supervised.add(w.scopes[0]!);
+    const putsBefore = puts.length;
+    await refusedWith(await w.release(), '1 install of this app lives in a facet');
     expect(puts.length).toBe(putsBefore);
+  });
+
+  it('registers no move while a release into an earlier major uploads: nothing but the upload\'s end records that release', async () => {
+    const w = await earlierMajorWorld('major-upload', 2);
+    const answers: { status: number; error: string }[] = [];
+    const uploading = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
+      if (init?.method === 'PUT' && String(url).endsWith(`/scripts/${w.stem}`) && !answers.length) {
+        const res = await askMove(w.scopes[0]!);
+        answers.push({ status: res.status, error: ((await res.json()) as { error: string }).error });
+      }
+      return uploading(url, init as never);
+    }));
+    const released = await w.release();
+    expect(released.status, await released.clone().text()).toBe(200);
+    expect(answers).toEqual([{ status: 409, error: expect.stringContaining('nothing was registered') }]);
+    expect(moveCalls).toEqual([]);
+    expect(await w.servedByMajor()).toBe(w.back.id);
+  });
+
+  it('uploads nothing into an earlier major while a move on it is being registered, and another scope may register beside it', async () => {
+    const w = await earlierMajorWorld('major-registering', 2);
+    let during: Response | undefined;
+    let beside: Response | undefined;
+    // The release finds no registration yet: the deployment has been asked and has not answered.
+    onRegister = async () => {
+      onRegister = null;
+      beside = await askMove(w.scopes[1]!);
+      registered.clear();
+      during = await w.release();
+      registered.add(w.scopes[0]!);
+    };
+    const putsBefore = puts.length;
+    expect((await askMove(w.scopes[0]!)).status).toBe(202);
+    expect(beside?.status).toBe(202);
+    expect(await during!.clone().text()).not.toContain('channel');
+    await refusedWith(during!, 'Nothing was uploaded: the version that ran before still serves.');
+    expect(puts.length).toBe(putsBefore);
+    expect(await w.servedByMajor()).toBe(w.one.id);
+    // The registration ended, and with it what held the release: its own judgement answers now.
+    await refusedWith(await w.release(), '1 install of this app lives in a facet or is moving');
+  });
+
+  it('uploads nothing into an earlier major once the release\'s own hold on it lapsed', async () => {
+    const w = await earlierMajorWorld('major-lapsed');
+    const real = host.admin.holdStoreDriver.bind(host.admin);
+    const spy = vi.spyOn(host.admin, 'holdStoreDriver').mockImplementation(async (actor, input) => (input.renew ? false : real(actor, input)));
+    const putsBefore = puts.length;
+    try {
+      await refusedWith(await w.release(), 'lapsed before the upload. Nothing was uploaded');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(puts.length).toBe(putsBefore);
+    // Its end freed the major: the same release goes through.
+    expect((await w.release()).status).toBe(200);
   });
 
   it.each([
