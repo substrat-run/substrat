@@ -728,26 +728,36 @@ export const directoryDumpPage = z.object({
   referenceCheck: z.array(directoryCopyReferenceCheck).optional(),
   /** #3389: on the first page of an `on` copy, each table read by reference and the rows it held at the copy's instant. */
   referenceTables: z.array(z.object({ table: z.string().min(1), kind: z.enum(['append-only', 'log']), rows: z.number().int().nonnegative() })).optional(),
+  /**
+   * On the page of an `on` copy that reads a by-reference table to its end: how many of the rows it held at the
+   * copy's instant the table still holds, counted in the same turn as that last read.
+   */
+  referenceRemaining: z.array(z.object({ table: z.string().min(1), rows: z.number().int().nonnegative() })).optional(),
 });
 export type DirectoryDumpPage = z.infer<typeof directoryDumpPage>;
 
 /**
  * What a copy that read tables by reference holds of them (#3389). `expected` is the rows the table held at
- * the copy's instant (its horizon), `read` the rows the copy carries.
+ * the copy's instant (its horizon), `read` the rows the copy carries, `left` how many of the `expected` rows had
+ * left the table (retention, a drain or a prune) when it had been read to its end. `left` is absent on a copy
+ * stored before it was counted.
  */
 export const directoryCopyReferenceTable = z.object({
   table: z.string().min(1),
   kind: z.enum(['append-only', 'log']),
   expected: z.number().int().nonnegative(),
   read: z.number().int().nonnegative(),
+  left: z.number().int().nonnegative().optional(),
 });
 export type DirectoryCopyReferenceTable = z.infer<typeof directoryCopyReferenceTable>;
 
 /**
  * The verdict a by-reference copy carries (#3389), stored with it: `whole` when every append-only table holds
- * exactly the rows it held at the copy's instant, and a log table holds no more than it did (rows that left
- * during the read, by drain or retention, are expected and are not a problem). A copy that is not whole is never
- * stored as one, so `problems` is for a copy a person reads about later.
+ * exactly the rows it held at the copy's instant, and the copy holds of each log table no fewer rows than the
+ * table still held when it had been read, and no more than it held at the start. Rows that left a log table during
+ * the read are expected and counted (`left`). The check compares counts: a gap in the read no larger than the
+ * number of rows that left after they were read is not seen. A copy that is not whole is refused, never stored as
+ * one, so `problems` is for a copy a person reads about later.
  */
 export const directoryCopyReferenceSummary = z.object({
   tables: z.array(directoryCopyReferenceTable),
@@ -774,7 +784,7 @@ export type DirectoryCopyTableSize = z.infer<typeof directoryCopyTableSize>;
  * reference was whole and when, whether a restore from it finds everything it refers to, and the faults filed
  * against it. `verdict` says it in one word; `note` says what a person does about it.
  *
- * - `whole`: the last copy by reference holds every row it should.
+ * - `whole`: the last copy by reference passed its counts (`directoryCopyReferenceSummary`; `note` says which).
  * - `not-whole`: it does not (`problems`).
  * - `none`: no stored copy was taken by reference (the switch is off, or has not yet run).
  * - `newest-not-by-reference`: the switch is on but the newest copy was taken the old way, so the last

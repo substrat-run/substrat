@@ -35,6 +35,7 @@ import type {
   DirectoryBackup,
   DirectoryCopyByReference,
   DirectoryCopyReferenceSummary,
+  DirectoryCopyReferenceTable,
   DirectoryCopyTableSize,
   DirectoryDump,
   ScopeBackup,
@@ -291,8 +292,8 @@ export interface DirectoryCopyPause extends DirectoryCopyStage {
   next: string;
   /** The tables the pages written so far hold. */
   tables: string[];
-  /** #3389: each table read by reference with its rows at the copy's instant, and the rows the pages so far hold of it. */
-  reference?: { table: string; kind: 'append-only' | 'log'; expected: number; read: number }[];
+  /** #3389: each table read by reference, as the pages so far leave it: its rows at the copy's instant and those read. */
+  reference?: DirectoryCopyReferenceTable[];
 }
 
 /** The pages of one copy written so far (#3422): its stage and each page's size, in order. */
