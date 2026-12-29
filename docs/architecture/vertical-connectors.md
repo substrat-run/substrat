@@ -381,7 +381,7 @@ credential is never held: it is opened for every call. A call that does not veri
 the directory but the recorded reads of one lookup a minute. A refusal's log line begins with the connection id the call named,
 and no line carries the provider's or the app's words.
 
-A source, the address a call comes from, has two limits a minute. A call takes one of 120 places when it arrives and
+A source is the address a call comes from, an IPv6 one counted by its /64. It has two limits a minute. A call takes one of 120 places when it arrives and
 gives it back once its signature verifies; one that is refused, throws or hangs up first keeps it until the minute is over.
 What verified counts toward the source's own 1,200, a repeat included. That number is chosen, not
 measured. A provider may send for many customers from one address, so with the 120 used up a call is still

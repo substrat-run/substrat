@@ -326,7 +326,9 @@ describe('receiveConnectorWebhook (#4806)', () => {
     return async (source: string, how: 'signed' | 'forged' = 'signed', over: { id?: string; body?: string } = {}) => {
       const body = over.body ?? `call ${n++}`;
       const headers = how === 'signed' ? await github(body) : headersOf({ 'x-hub-signature-256': `sha256=${'0'.repeat(64)}` });
-      return (await receiveConnectorWebhook(deps(), { connectionId: over.id ?? row.id, body: enc.encode(body), headers, admission, source })).status;
+      const id = over.id ?? row.id;
+      const place = admission.enterSource(source, id, Date.parse(clock));
+      return place ? (await receiveConnectorWebhook(deps(), { connectionId: id, body: enc.encode(body), headers, admission, place })).status : 429;
     };
   };
 
@@ -395,7 +397,7 @@ describe('receiveConnectorWebhook (#4806)', () => {
     const admission = new WebhookAdmission({ perSourcePerMinute: 2 });
     const call = callsUnder(admission);
     const broken = async (over: Partial<VerticalConnectorDeps> = {}) =>
-      receiveConnectorWebhook({ ...deps(), ...over }, { connectionId: row.id, body: async () => { throw new Error('the caller hung up'); }, headers: headersOf({}), admission, source: 'a' });
+      receiveConnectorWebhook({ ...deps(), ...over }, { connectionId: row.id, body: async () => { throw new Error('the caller hung up'); }, headers: headersOf({}), admission, place: admission.enterSource('a', row.id, Date.parse(clock))! });
     await expect(broken({ resolve: async () => { throw new Error('the directory did not answer'); } })).rejects.toThrow('did not answer');
     await expect(broken()).rejects.toThrow('hung up');
     expect(await call('a')).toBe(429);

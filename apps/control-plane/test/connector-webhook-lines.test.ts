@@ -40,7 +40,7 @@ beforeAll(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 /** One delivery through the worker's own route, answered and run to its end; every line it logged. Signed and answered 200 unless `sent` says otherwise. */
-async function deliver(call: () => Promise<unknown>, sent: { status?: number; init?: RequestInit } = {}): Promise<unknown[][]> {
+async function deliver(call: () => Promise<unknown>, sent: { status?: number; init?: RequestInit; from?: string } = {}): Promise<unknown[][]> {
   const body = JSON.stringify({ n: ulid(), said: PLANTED });
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey('raw', enc.encode(SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -49,7 +49,7 @@ async function deliver(call: () => Promise<unknown>, sent: { status?: number; in
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation((...line: unknown[]) => void lines.push(line));
   const ctx = createExecutionContext();
   const res = await worker.fetch(
-    new Request(`https://cp.test${CONNECTOR_WEBHOOK_ROUTE.replace(':connectionId', conn)}`, { method: 'POST', body, headers: { 'x-hub-signature-256': `sha256=${signature}` }, ...sent.init }),
+    new Request(`https://cp.test${CONNECTOR_WEBHOOK_ROUTE.replace(':connectionId', conn)}`, { method: 'POST', body, headers: { 'x-hub-signature-256': `sha256=${signature}`, ...(sent.from ? { 'cf-connecting-ip': sent.from } : {}) }, ...sent.init }),
     { ...env, CONNECTOR_WEBHOOKS: 'on', CONNECTOR_CALLS: { call } } as never,
     ctx,
   );
@@ -116,7 +116,8 @@ it('adds no access-log row for a call that does not verify, while its connection
   expect(await count()).toBe(before);
 });
 
-it('holds one address to its places, and writes no line for a call over them', async () => {
+it('holds one address to its places, an IPv6 one by its /64, gives back that of a signed call, and writes no line for a call over them', async () => {
+  await deliver(nothing, { from: '2001:db8:1:2::1' });
   const lines: unknown[][] = [];
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation((...line: unknown[]) => void lines.push(line));
   // A malformed id asks the directory nothing, so the 120 places are cheap to use up.
@@ -128,8 +129,8 @@ it('holds one address to its places, and writes no line for a call over them', a
     return res.status;
   };
   const statuses: number[] = [];
-  for (let n = 0; n < WEBHOOK_ADMISSION_DEFAULTS.perSourcePerMinute + 1; n++) statuses.push(await call('203.0.113.7'));
+  for (let n = 0; n < WEBHOOK_ADMISSION_DEFAULTS.perSourcePerMinute + 1; n++) statuses.push(await call(`2001:db8:1:2:${n % 2 ? 'aaaa' : 'bbbb'}::1`));
   expect([new Set(statuses.slice(0, -1)), statuses.at(-1)]).toEqual([new Set([404]), 429]);
   expect(lines).toHaveLength(WEBHOOK_ADMISSION_DEFAULTS.perSourcePerMinute);
-  expect(await call('203.0.113.8')).toBe(404);
+  expect(await call('2001:db8:1:3::1')).toBe(404);
 });
