@@ -78,6 +78,25 @@ describe('a temporary copy\'s removal is armed from the write', () => {
     expect(handed[1]).toEqual({ tenant: tenantId, items: [{ kind: 'snapshot', unit: fork, dueAt: Date.parse(later) }] });
   });
 
+  it('arms a preview\'s deadline moved by a poll while its copy move is live', async () => {
+    const { cp, tenantId } = await directory();
+    const { handed, ns } = capture();
+    const [preview, move] = [ulid(), ulid()];
+    const first = IN_AN_HOUR();
+    const next = new Date(Date.parse(first) + 3_600_000).toISOString();
+    await runInDurableObject(cp, async (instance, state) => {
+      expect(await instance.provisionScope(tenantId, preview, { ...PREVIEW, slug: 'poll', expiresAt: first }, NOW())).toBe(true);
+      expect(await instance.recordScopeScriptCopy(tenantId, preview, 'script', move)).toBe('recorded');
+      const status = String(state.storage.sql.exec('SELECT status FROM scopes WHERE scope_id = ?', preview).one()['status']);
+      Object.assign(instance, { env: { ...env, TENANT_DUE_WORK: ns } });
+      blind(instance);
+      expect(await instance.keepAlivePendingScopeCopy(tenantId, preview, move, status, first, next, entry(tenantId, preview))).toBe(true);
+    });
+    await expect.poll(() => handed.filter((h) => h.items.some((i) => i.kind === 'snapshot')).length).toBe(1);
+    expect(handed.find((h) => h.items.some((i) => i.kind === 'snapshot'))).toEqual(
+      { tenant: tenantId, items: [{ kind: 'snapshot', unit: preview, dueAt: Date.parse(next) }] });
+  });
+
   it('arms nothing for a scope that is not a temporary copy', async () => {
     const { cp, tenantId } = await directory();
     const { handed, ns } = capture();
