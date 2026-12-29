@@ -13,7 +13,7 @@ import { peopleOfManifestJson, shredStatusNoteOf, type DependentErasure, type De
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { followBinding, whileNotMoving, type ScopeMarks } from './sign-in-record.js';
+import { followBinding, changePeople, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /** A page of versions read while judging a scope whose serving script names no version. */
@@ -165,7 +165,7 @@ export async function dependentsOf(
 /**
  * Ask the deployment that serves a dependent scope to erase a person there. A scope the directory
  * no longer has, or that no deployment serves, is not reached: it stays owed, and the reason says so. So does one
- * that is being moved (`whileNotMoving`): nothing was erased there, and the next try asks where it then runs.
+ * that is being moved (`changePeople`): nothing was erased there, and the next try asks where it then runs.
  */
 export function erasePersonAtScope(deps: {
   admin: Pick<HostAdmin, 'getScopeRecord' | 'bumpScopeErasureEpoch' | ScopeMarks>;
@@ -180,8 +180,8 @@ export function erasePersonAtScope(deps: {
     const deployment = await deps.deploymentOf(scope);
     if (!deployment) throw new Error(`no deployment serves scope ${scopeId}`);
     const at = followBinding(deps, scope, deployment, deps.deploymentOf);
-    const outcome = await whileNotMoving(deps, scope.tenantId, scope.id, async (mark) =>
-      (await at(mark)).erasePerson({ tenantId, scopeId, principal }),
+    const outcome = await changePeople(deps, scope.tenantId, scope.id, at, (instance) =>
+      instance.erasePerson({ tenantId, scopeId, principal }),
     ).catch((err: unknown) => {
       // A deployment with no door (501: its version wires none; 404: pushed before the route existed) is told apart
       // from one that is down, by a mark at the head of the reason the ledger keeps (`ownDataWaitOf`). Every 404 is a

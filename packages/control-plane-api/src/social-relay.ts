@@ -336,7 +336,7 @@ export async function reconcileScopeSocialRelay<S extends RelayScope>(
         const now = boundAs(mark, scope) ? scope : await deps.getScope(tenantId, scopeId);
         const at = now === scope ? deployment : now && (await deps.deploymentOf(now));
         if (!at) throw new ControlPlaneError(503, `scope ${scopeId} has no deployment to deliver to`);
-        await at.configureInstance({ tenantId, scopeId, entries }, { deadlineMs });
+        await at.configureInstance({ tenantId, scopeId, entries }, { deadlineMs: deadlineMs() });
       }),
     ...(opts.rotate === undefined ? {} : { rotate: opts.rotate }),
   });

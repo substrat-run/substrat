@@ -236,7 +236,7 @@ function deliverMachineClient(deps: AppMachineClientDeps & { under?: ScopeMark |
   const at = followBinding(deps, app, client, deps.resolveVerticalForScope);
   const entries = [{ key: MACHINE_CLIENT_CONFIG_KEY, value }];
   return deliverSettings(deps, app.tenantId, app.id, entries, async (deadlineMs, mark) =>
-    (await at(mark)).configureInstance({ tenantId: app.tenantId, scopeId: app.id, entries }, { deadlineMs }));
+    (await at(mark)).configureInstance({ tenantId: app.tenantId, scopeId: app.id, entries }, { deadlineMs: deadlineMs() }));
 }
 
 /**

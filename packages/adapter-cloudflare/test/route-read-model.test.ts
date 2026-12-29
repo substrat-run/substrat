@@ -478,6 +478,8 @@ describe('#3395: the routing read model', () => {
       expect((kind === 'settings' ? dir.markScopeSettings(w.tenant, w.scope) : dir.markScopeMove(w.tenant, w.scope)).mark).toMatch(new RegExp(`^${kind}:`));
       expect(deliver('b')).toBe(true);
       expect(recorded()).toBeNull();
+      // The tests after this one count the whole table.
+      sql.exec(`DELETE FROM scope_sign_in_holds WHERE scope_id = ?`, w.scope);
     });
   });
 

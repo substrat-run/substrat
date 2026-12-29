@@ -2415,7 +2415,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         try {
           const entries = Object.entries(payload.config).map(([key, value]) => ({ key, value }));
           await deliverSettings({ admin: deps.host.admin, actor: deps.actor }, tenantId, scopeId, entries,
-            async (deadlineMs, mark) => (await verticalAt(mark)).configureInstance({ tenantId, scopeId, entries }, { deadlineMs }));
+            async (deadlineMs, mark) => (await verticalAt(mark)).configureInstance({ tenantId, scopeId, entries }, { deadlineMs: deadlineMs() }));
         } catch (e) {
           // 501 = the vertical has no live-config support — authored but not delivered,
           // the same tolerance the settings route extends. Anything else is transient.
@@ -2517,7 +2517,7 @@ export async function registerManagedSignIn(
     ];
     try {
       await deliverSettings({ ...delivery, under }, app.tenantId, app.scopeId, delivered, async (deadlineMs, mark) =>
-        (await app.verticalAt(mark)).configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered }, { deadlineMs }));
+        (await app.verticalAt(mark)).configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered }, { deadlineMs: deadlineMs() }));
     } catch (e) {
       // 501 = a deployment with no live configuration: no retry gives it a sign-in, and the request
       // settles failed. The client just ensured would then be listed by nothing and removed by
@@ -2546,7 +2546,7 @@ export async function registerManagedSignIn(
       ...(app.beside ? [] : [{ key: `${PLACES_CONFIG_PREFIX}${app.tenantId}`, value: JSON.stringify([place]) }]),
     ];
     await deliverSettings({ ...delivery, under }, signIn.tenantId, signIn.scopeId, entries, async (deadlineMs, mark) =>
-      (await signIn.clientAt(mark)).configureInstance({ tenantId: signIn.tenantId, scopeId: signIn.scopeId, entries }, { deadlineMs }));
+      (await signIn.clientAt(mark)).configureInstance({ tenantId: signIn.tenantId, scopeId: signIn.scopeId, entries }, { deadlineMs: deadlineMs() }));
   });
   return { clientId: client.clientId };
 }

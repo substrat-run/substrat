@@ -1,20 +1,21 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { platformActorId, scopeId, tenantId, type Scope } from '@substrat-run/contracts';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { settleAppMachineClient, type AppMachineClientDeps } from '../src/app-machine-client.js';
+import { AUDITED_CALL_DEADLINE_MS } from '../src/vertical-client.js';
 import { unlistManagedTenant, type ManagedSignInDeps } from '../src/managed-sign-in.js';
 import { registerManagedSignIn } from '../src/platform-drain.js';
-import { deliverSettings, SCOPE_MOVING, SIGN_IN_DELIVERY_DEADLINE_MS, UNDER_MARK_MS, whileNotMoving } from '../src/sign-in-record.js';
+import { changePeople, deliverSettings, SCOPE_MOVING, SIGN_IN_DELIVERY_DEADLINE_MS, UNDER_MARK_MS, whileNotMoving } from '../src/sign-in-record.js';
 import { lex } from '../../../tools/bare-regexp.mjs';
 
 /**
  * Every delivery to an app, and every change to its people, runs while the app is not being moved, and goes to the
- * script it runs on then (`whileNotMoving`, `deliverSettings`).
+ * script it runs on then (`deliverSettings`, `changePeople`).
  */
 const actor = platformActorId.parse(ulid());
 const newTenant = () => tenantId.parse(ulid());
@@ -43,7 +44,7 @@ function directory() {
 
 describe('every call that writes to an app goes through the one door', () => {
   const WRITES = new Set(['configureInstance', 'inviteMember', 'changeMemberRole', 'removeMember', 'takeBackRoleSeat', 'transferOwner', 'mintOwnerClaim', 'erasePerson']);
-  const DOORS = new Set(['deliverSettings', 'whileNotMoving', 'auditedMemberChange']);
+  const DOORS = new Set(['deliverSettings', 'changePeople', 'auditedMemberChange']);
   /** Clients of the control plane's own HTTP routes: the route they reach is the one that marks. */
   const OVER_HTTP = ['tenant-plane.ts', 'person-install.ts'];
 
@@ -68,7 +69,7 @@ describe('every call that writes to an app goes through the one door', () => {
     const src = join(__dirname, '../src');
     const files = readdirSync(src).filter((f) => f.endsWith('.ts') && !f.includes('.generated.') && !OVER_HTTP.includes(f));
     expect(files.flatMap((f) => pastTheDoor(f, readFileSync(join(src, f), 'utf8')))).toEqual([]);
-    expect(pastTheDoor('a.ts', 'await client.configureInstance({});\nawait whileNotMoving(d, t, s, () => client.removeMember({}));')).toEqual(['a.ts:1: configureInstance']);
+    expect(pastTheDoor('a.ts', 'await client.configureInstance({});\nawait changePeople(d, t, s, at, (i) => i.removeMember({}));\nawait whileNotMoving(d, t, s, () => client.erasePerson({}));')).toEqual(['a.ts:1: configureInstance', 'a.ts:3: erasePerson']);
   });
 });
 
@@ -80,10 +81,10 @@ describe('deliverSettings', () => {
     const d = directory();
     const deps = { admin: d.admin, actor, moveWaitMs: 0 };
     const seen: number[] = [];
-    await deliverSettings(deps, t, s, [], async (ms) => seen.push(ms));
+    await deliverSettings(deps, t, s, [], async (ms) => seen.push(ms()));
     expect(d.marks).toEqual([]);
-    await deliverSettings(deps, t, s, entries, async (ms) => seen.push(ms));
-    await deliverSettings(deps, t, s, [], async (ms) => seen.push(ms), { removes: true });
+    await deliverSettings(deps, t, s, entries, async (ms) => seen.push(ms()));
+    await deliverSettings(deps, t, s, [], async (ms) => seen.push(ms()), { removes: true });
     expect([d.marks.length, d.open.size]).toEqual([2, 0]);
     expect(seen).toEqual([SIGN_IN_DELIVERY_DEADLINE_MS, SIGN_IN_DELIVERY_DEADLINE_MS, SIGN_IN_DELIVERY_DEADLINE_MS]);
   });
@@ -103,12 +104,54 @@ describe('deliverSettings', () => {
     await whileNotMoving(deps, t, s, async (under) => {
       d.moving.add(s);
       expect(under!.until - Date.now()).toBeLessThanOrEqual(UNDER_MARK_MS);
-      await deliverSettings({ ...deps, under: { ...under!, until: Date.now() + 1_000 } }, t, s, entries, async (deadline) => { ms = deadline; });
-      await expect(deliverSettings({ ...deps, under: { ...under!, until: Date.now() } }, t, s, entries, async () => { ms = -1; })).rejects.toMatchObject({ status: 503 });
+      await deliverSettings({ ...deps, under: { ...under!, until: Date.now() + 1_000 } }, t, s, entries, async (deadline) => { ms = deadline(); });
+      await expect(deliverSettings({ ...deps, under: { ...under!, until: Date.now() } }, t, s, entries, async (deadline) => { deadline(); ms = -1; })).rejects.toMatchObject({ status: 503 });
     });
     expect(d.marks).toHaveLength(1);
     expect(ms).toBeGreaterThan(0);
     expect(ms).toBeLessThanOrEqual(1_000);
+  });
+});
+
+describe('no call starts that could go on past its mark', () => {
+  const [t, s] = [newTenant(), newScope()];
+  const entries = [{ key: 'GREETING', value: 'hi' }];
+  let now = 0;
+  beforeEach(() => {
+    now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+  });
+  afterEach(() => void vi.restoreAllMocks());
+
+  it('a settings delivery gets only what is left once its instance is found', async () => {
+    const d = directory();
+    const deps = { admin: d.admin, actor };
+    const seen: number[] = [];
+    const found = (after: number) => deliverSettings(deps, t, s, entries, async (deadlineMs) => {
+      now += after;
+      seen.push(deadlineMs());
+    });
+    await found(20_000);
+    await found(30_000);
+    await expect(found(UNDER_MARK_MS)).rejects.toMatchObject({ status: 503 });
+    expect(seen).toEqual([45_000, 40_000]);
+  });
+
+  it("a change to an app's people is not sent with less than its own deadline left, and frees the scope", async () => {
+    const d = directory();
+    const sent: number[] = [];
+    const change = (after: number) => changePeople({ admin: d.admin, actor }, t, s, async () => { now += after; }, async () => sent.push(after));
+    await change(UNDER_MARK_MS - AUDITED_CALL_DEADLINE_MS);
+    await expect(change(UNDER_MARK_MS - AUDITED_CALL_DEADLINE_MS + 1)).rejects.toMatchObject({ status: 409 });
+    expect(sent).toEqual([10_000]);
+    expect(d.open.size).toBe(0);
+  });
+
+  it('counts from before the mark was asked for, so a slow directory leaves less time and never more', async () => {
+    const d = directory();
+    const slow = { ...d.admin, markScopeSettings: async (...a: [never, never, never]) => { now += 5_000; return d.admin.markScopeSettings!(...a); } };
+    const until = await whileNotMoving({ admin: slow, actor }, t, s, async (mark) => mark!.until);
+    expect(until).toBe(1_000_000 + UNDER_MARK_MS);
   });
 });
 

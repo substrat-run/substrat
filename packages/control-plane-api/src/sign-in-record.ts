@@ -1,6 +1,7 @@
 import { errorCodeOf, substratError, type PlatformActorId, type Scope, type ScopeId, type ScopeSignIn, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { HostAdmin } from '@substrat-run/kernel';
+import { AUDITED_CALL_DEADLINE_MS } from './vertical-client.js';
 
 /**
  * K-67: the directory records, per scope, the sign-in an instance was delivered, and the router
@@ -95,13 +96,16 @@ export type DeliveryDeps = SignInRecordDeps & MarkDeps;
 export interface ScopeMark {
   readonly versionId: string | null;
   readonly servingRef: string | null;
-  /** This process's clock: when a call under the mark must have been given up, well before the mark ends. */
+  /** This process's clock: when every call under the mark must have been given up, well before the mark ends. */
   readonly until: number;
 }
 
 /**
- * How long calls may go on under one mark. A mark ends 90 s after the directory gave it, by the directory's
- * own clock; what is left over is for a call given up here that the instance still carries out.
+ * How long calls may go on under one mark, counted from before it was asked for. A mark ends 90 s after the
+ * directory gave it, by the directory's own clock; what is left over is for a call given up here that the instance
+ * still carries out. No call under a mark starts that could go on past this: a settings delivery gets only the time
+ * left (`deliverSettings`), and a change to an app's people is not started with less than its own deadline left
+ * (`changePeople`).
  */
 export const UNDER_MARK_MS = 70_000;
 
@@ -130,6 +134,7 @@ export async function whileNotMoving<T>(
   if (!admin.markScopeSettings) return run(null);
   let left = deps.moveWaitMs ?? MOVE_WAIT_MS;
   let step = MOVE_WAIT_FIRST_STEP_MS;
+  let asked = Date.now();
   let marked = await admin.markScopeSettings(actor, tenantId, scopeId);
   while (marked === null) {
     // The class every caller already reads a refusal of the instance as: a 4xx, so nothing was written there.
@@ -138,6 +143,7 @@ export async function whileNotMoving<T>(
     await new Promise((resolve) => setTimeout(resolve, pause));
     left -= pause;
     step = Math.min(step * 2, MOVE_WAIT_LAST_STEP_MS);
+    asked = Date.now();
     marked = await admin.markScopeSettings(actor, tenantId, scopeId);
   }
   const { mark } = marked;
@@ -145,7 +151,7 @@ export async function whileNotMoving<T>(
   const release = () => admin.releaseScopeSettings?.(actor, tenantId, scopeId, mark).catch(() => undefined);
   let result: T;
   try {
-    result = await run({ versionId: marked.versionId, servingRef: marked.servingRef, until: Date.now() + UNDER_MARK_MS });
+    result = await run({ versionId: marked.versionId, servingRef: marked.servingRef, until: asked + UNDER_MARK_MS });
   } catch (e) {
     if (answered(e)) await release();
     throw e;
@@ -158,6 +164,28 @@ export async function whileNotMoving<T>(
 function answered(e: unknown): boolean {
   if (e instanceof ControlPlaneError) return (e.status >= 400 && e.status < 500) || e.status === 501;
   return errorCodeOf(e) !== undefined;
+}
+
+/**
+ * One change to the people of an app (`change`), at the instance `at` finds once the scope is marked: the one function
+ * in front of a member's invite, role change and removal, a seat taken back, the owner's claim link and hand-over,
+ * and a person's erasure. Each has a deadline of `AUDITED_CALL_DEADLINE_MS`, so when finding the instance took
+ * so long that the call could go on past the mark, it is refused with a 409 and nothing is sent.
+ */
+export async function changePeople<C, T>(
+  deps: MarkDeps,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  at: (mark: ScopeMark | null) => Promise<C>,
+  change: (instance: C) => Promise<T>,
+): Promise<T> {
+  return whileNotMoving(deps, tenantId, scopeId, async (mark) => {
+    const instance = await at(mark);
+    if (mark && mark.until - Date.now() < AUDITED_CALL_DEADLINE_MS) {
+      throw new ControlPlaneError(409, 'finding where this app runs took too long, and nothing was changed; try again');
+    }
+    return change(instance);
+  });
 }
 
 /** Whether the scope, as a caller read it, was still bound to the same version and script when the mark was given. */
@@ -192,8 +220,9 @@ export const SIGN_IN_DELIVERY_DEADLINE_MS = 45_000;
  * plane (`test/settings-delivery.test.ts` refuses one that goes past it). The delivery runs while the scope is not
  * being moved (`whileNotMoving`) and records the sign-in it carries (`deliverSignIn`).
  *
- * `deliver` is one attempt, given its deadline and the mark (`followBinding`). A retry calls this again, so each
- * attempt has a mark of its own. A delivery that changes nothing, which asks the instance what it enforces, takes
+ * `deliver` is one attempt, given its deadline and the mark (`followBinding`). `deadlineMs` is asked as the call
+ * starts, once its instance is found: what is left of the mark then, and a 503 with nothing sent when that is
+ * nothing. A retry calls this again, so each attempt has a mark of its own. A delivery that changes nothing, which asks the instance what it enforces, takes
  * no mark: `removes` says that one without entries removes something.
  */
 export async function deliverSettings(
@@ -201,19 +230,19 @@ export async function deliverSettings(
   tenantId: TenantId,
   scopeId: ScopeId,
   entries: readonly { key: string; value: string }[],
-  deliver: (deadlineMs: number, mark: ScopeMark | null) => Promise<unknown>,
+  deliver: (deadlineMs: () => number, mark: ScopeMark | null) => Promise<unknown>,
   opts: { readonly versionId?: string | undefined; readonly removes?: boolean } = {},
 ): Promise<void> {
   if (entries.length === 0 && !opts.removes) {
-    await deliver(SIGN_IN_DELIVERY_DEADLINE_MS, null);
+    await deliver(() => SIGN_IN_DELIVERY_DEADLINE_MS, null);
     return;
   }
   await whileNotMoving(deps, tenantId, scopeId, (mark) =>
-    deliverSignIn(deps, tenantId, scopeId, entries, async () => {
+    deliverSignIn(deps, tenantId, scopeId, entries, () => deliver(() => {
       const left = mark ? mark.until - Date.now() : SIGN_IN_DELIVERY_DEADLINE_MS;
       if (left <= 0) throw new ControlPlaneError(503, 'preparing the delivery took too long, and nothing was delivered; try again');
-      await deliver(Math.min(SIGN_IN_DELIVERY_DEADLINE_MS, left), mark);
-    }, opts.versionId));
+      return Math.min(SIGN_IN_DELIVERY_DEADLINE_MS, left);
+    }, mark), opts.versionId));
 }
 
 /**

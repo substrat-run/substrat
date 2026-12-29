@@ -122,7 +122,7 @@ async function issuersFor(deps: ManagedSignInDeps, tenantId: TenantId, reaped?: 
 function tellIssuer(deps: ManagedSignInDeps, scope: Scope, client: VerticalClient, entries: { key: string; value: string }[]): Promise<void> {
   const at = followBinding(deps, scope, client, deps.resolveVerticalForScope);
   return deliverSettings(deps, scope.tenantId, scope.id, entries, async (deadlineMs, mark) =>
-    (await at(mark)).configureInstance({ tenantId: scope.tenantId, scopeId: scope.id, entries }, { deadlineMs }));
+    (await at(mark)).configureInstance({ tenantId: scope.tenantId, scopeId: scope.id, entries }, { deadlineMs: deadlineMs() }));
 }
 
 async function eachIssuer(

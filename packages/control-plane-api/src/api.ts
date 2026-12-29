@@ -463,7 +463,7 @@ import { rollupReads } from './rollup-history.js';
 import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
 import { AdminArchiveReadRefused, readAdminArchive } from './directory-lake-admin-archive.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
-import { deliveredSignIn, deliverSettings, followBinding, whileNotMoving, type DeliveryDeps, type ScopeMark } from './sign-in-record.js';
+import { changePeople, deliveredSignIn, deliverSettings, followBinding, whileNotMoving, type DeliveryDeps, type ScopeMark } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
@@ -12165,8 +12165,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuse(c, 'conflict', `scope ${scopeId} has no hostname bound — a claim link needs an address to open on`);
     }
     try {
-      const link = await whileNotMoving(deliveryDeps(c), tenantId, scopeId, async (mark) =>
-        (await scopeFollowed(c, scope, vertical)(mark)).mintOwnerClaim({ tenantId, scopeId, origin, actor }));
+      const link = await changePeople(deliveryDeps(c), tenantId, scopeId, scopeFollowed(c, scope, vertical),
+        (instance) => instance.mintOwnerClaim({ tenantId, scopeId, origin, actor }));
       return c.json(link, 201);
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
@@ -12245,7 +12245,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /**
    * Run one audited member change: intent, the vertical's call, then the outcome row. The app is asked where it
-   * runs now, and never while it is being moved (`whileNotMoving`): that is a 409, audited as refused.
+   * runs now, and never while it is being moved (`changePeople`): that is a 409, audited as refused.
    */
   const auditedMemberChange = <T,>(
     c: Context<{ Variables: Vars }>,
@@ -12259,7 +12259,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return auditedChange({
       flow: 'member-change',
       operationId,
-      run: () => whileNotMoving(deliveryDeps(c), entry.tenantId, entry.scopeId, async (mark) => change(await at(mark))),
+      run: () => changePeople(deliveryDeps(c), entry.tenantId, entry.scopeId, at, change),
       // A 4xx is the vertical's refusal: nothing was written there.
       refused: (e) => e instanceof ControlPlaneError && e.status < 500,
       record: (row) =>
@@ -12431,8 +12431,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedChange({
       flow: 'owner-transfer',
       operationId,
-      run: () => whileNotMoving(deliveryDeps(c), tenantId, scopeId, async (mark) =>
-        (await scopeFollowed(c, scope, vertical)(mark)).transferOwner({ tenantId, scopeId, ...body })),
+      run: () => changePeople(deliveryDeps(c), tenantId, scopeId, scopeFollowed(c, scope, vertical),
+        (instance) => instance.transferOwner({ tenantId, scopeId, ...body })),
       // Only the vertical's 409 is a refusal: anything else may have stopped part-way.
       refused: (e) => e instanceof ControlPlaneError && e.status === 409,
       record: (row) =>
@@ -12489,7 +12489,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
       await deliverSettings(deliveryDeps(c), tenantId, scopeId, input.entries,
         async (deadlineMs, mark) => {
-          const answer = await (await at(mark)).configureInstance({ tenantId, scopeId, entries: input.entries, ...(remove ? { remove } : {}), ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs });
+          const answer = await (await at(mark)).configureInstance({ tenantId, scopeId, entries: input.entries, ...(remove ? { remove } : {}), ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs: deadlineMs() });
           enforces = enforcesOf(answer?.enforces);
           if (remove) removed = removedOf(answer?.removed, remove);
         }, { removes: remove !== undefined });
@@ -24227,7 +24227,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await retryUnlessHeld(c.var.admin, found, () => whileNotMoving(deliveryDeps(c), tenantId, previewId, async (under) => {
         const entries = await carried();
         await deliverSettings({ ...deliveryDeps(c), under }, tenantId, previewId, entries,
-          (deadlineMs) => entries.length === 0 ? Promise.resolve() : deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs }),
+          (deadlineMs) => entries.length === 0 ? Promise.resolve() : deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs: deadlineMs() }),
           { versionId: deliveredVersion });
       }));
     };
@@ -24319,7 +24319,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const now = [...plain, ...Object.entries(opened)].map(([key, value]) => ({ key, value }));
         if (now.length > 0) {
           await deliverSettings({ ...deliveryDeps(c), under }, tenantId, previewId, now,
-            (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries: now }, { deadlineMs }), { versionId: deliveredVersion });
+            (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries: now }, { deadlineMs: deadlineMs() }), { versionId: deliveredVersion });
         }
         return now;
       }));
@@ -24356,7 +24356,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             const deliverTo = target;
             if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
             await retryUnlessHeld(c.var.admin, entries, () => deliverSettings(deliveryDeps(c), tenantId, previewId, entries,
-              (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs }),
+              (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs: deadlineMs() }),
               { versionId: deliveredVersion }));
           },
         });
@@ -24454,7 +24454,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
       const seededAuth = [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }];
       await retryUnlessHeld(c.var.admin, seededAuth, () => deliverSettings(deliveryDeps(c), tenantId, previewId, seededAuth,
-        (deadlineMs) => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }, { deadlineMs }),
+        (deadlineMs) => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }, { deadlineMs: deadlineMs() }),
         { versionId: deliveredVersion }));
       const offered = personas.filter((p) => p.sub);
       return {
@@ -25817,14 +25817,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           if (value === undefined) return false;
           const entries = [{ key, value }];
           await deliverSettings({ ...deliveryDeps(c), under }, tenantId, into.scopeId, entries, async (deadlineMs, mark) =>
-            (await into.at(mark)).configureInstance({ tenantId, scopeId: into.scopeId, entries }, { deadlineMs }));
+            (await into.at(mark)).configureInstance({ tenantId, scopeId: into.scopeId, entries }, { deadlineMs: deadlineMs() }));
           return true;
         });
         if (replaced) return { removedFromApp: true, fromProduction: true };
       }
       let removed: string[] = [];
       await deliverSettings(deliveryDeps(c), tenantId, into.scopeId, [], async (deadlineMs, mark) => {
-        const answer = await (await into.at(mark)).configureInstance({ tenantId, scopeId: into.scopeId, entries: [], remove: [key] }, { deadlineMs });
+        const answer = await (await into.at(mark)).configureInstance({ tenantId, scopeId: into.scopeId, entries: [], remove: [key] }, { deadlineMs: deadlineMs() });
         removed = removedOf(answer?.removed, [key]);
       }, { removes: true });
       return { removedFromApp: removed.length === 1 };
@@ -25885,7 +25885,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           });
           if (values.length) {
             await deliverSettings({ ...deliveryDeps(c), under }, tenantId, into.scopeId, values, async (deadlineMs, mark) =>
-              (await into.at(mark)).configureInstance({ tenantId, scopeId: into.scopeId, entries: values }, { deadlineMs }));
+              (await into.at(mark)).configureInstance({ tenantId, scopeId: into.scopeId, entries: values }, { deadlineMs: deadlineMs() }));
           }
           return values;
         });
@@ -25942,7 +25942,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       try {
         const entries = [{ key, value: parsed.data.value }];
         await deliverSettings(deliveryDeps(c), tenantId, scope.id, entries, async (deadlineMs, mark) =>
-          (await at(mark)).configureInstance({ tenantId, scopeId: scope.id, entries }, { deadlineMs }));
+          (await at(mark)).configureInstance({ tenantId, scopeId: scope.id, entries }, { deadlineMs: deadlineMs() }));
         delivered = true;
       } catch (e) {
         if (!(e instanceof ControlPlaneError)) throw e;

@@ -268,7 +268,7 @@ export async function wirePreviewAuth(deps: PreviewAuthDeps, input: WirePreviewA
         if (scopeId === input.previewId && which === 'active') registeredHosts = hosts;
         const entries = [previewResourcesEntry(scopeId, hosts.map((h) => mcpResourceOf(`https://${h}`)))];
         await deliverSettings({ ...deps, under }, input.tenantId, claim.scope.id, entries, async (deadlineMs, mark) =>
-          (await issuerAt(mark)).configureInstance({ tenantId: input.tenantId, scopeId: claim.scope.id, entries }, { deadlineMs }));
+          (await issuerAt(mark)).configureInstance({ tenantId: input.tenantId, scopeId: claim.scope.id, entries }, { deadlineMs: deadlineMs() }));
         return hosts;
       }),
     );
@@ -471,7 +471,7 @@ export async function retireAllPreviewClients(
     const at = followBinding(deps, scope, client, (now) => deps.issuerClient(now));
     const entries = [previewResourcesEntry(previewScopeId, [])];
     await deliverSettings(deps, tenantId, scope.id, entries, async (deadlineMs, mark) =>
-      (await at(mark)).configureInstance({ tenantId, scopeId: scope.id, entries }, { deadlineMs }),
+      (await at(mark)).configureInstance({ tenantId, scopeId: scope.id, entries }, { deadlineMs: deadlineMs() }),
     ).catch((e: unknown) => {
       if (!predates(e)) throw e;
     });
