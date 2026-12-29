@@ -1073,6 +1073,33 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     expect(await askedFor(s)).toHaveLength(3);
   });
 
+  it('a new kick starts the steps of a failing pass over, and a pass that finds the producer gone leaves nothing', async () => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_THROW, t, s);
+    const ask = () => (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['events']);
+    const stored = () => runInDurableObject(stub, async (_i, state) => (await state.storage.get<{ lastStartedAt: number; failures?: number }>('state'))!);
+    await ask();
+    const at = await runInDurableObject(stub, async (_i, state) => {
+      const st = await state.storage.get<{ lastStartedAt: number }>('state');
+      await state.storage.put('state', { ...st!, failures: 9 });
+      await state.storage.setAlarm(st!.lastStartedAt + 900_000);
+      return st!.lastStartedAt;
+    });
+    // Inside the window: served at its end, not at the end of the ninth step.
+    expect(await ask()).toBe('deferred');
+    expect((await storageOf(stub)).alarm).toBe(at + 60_000);
+    expect(await stored()).not.toHaveProperty('failures');
+    // The window over: the pass runs, and its failure is the first in a row.
+    await runInDurableObject(stub, async (_i, state) => state.storage.put('state', { ...(await state.storage.get<object>('state')), lastStartedAt: at - 60_000, failures: 9 }));
+    expect(await ask()).toBe('ran');
+    expect(await stored()).toMatchObject({ failures: 1, dirty: true });
+    await (env.KICK_LOG.get(env.KICK_LOG.idFromName('log')) as unknown as { record(l: string): Promise<void> }).record(`gone:${s}`);
+    await runInDurableObject(stub, async (_i, state) => state.storage.put('state', { ...(await state.storage.get<object>('state')), lastStartedAt: at - 900_000 }));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });
+  });
+
   it('a failed pass whose onError hook throws still keeps its ask, its count and the alarm', async () => {
     const t = ulid();
     const s = ulid();

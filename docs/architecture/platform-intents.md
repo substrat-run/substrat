@@ -723,6 +723,13 @@ the connector deliveries a full room left due (`/internal/platform-requests/rout
 stops with more to do runs again at the end of the object's two-second window. Kicks within one
 window cost one drain and a trailing one.
 
+A drain that throws (its app or the directory did not answer) keeps what it was asked for and is tried
+again after a wait that doubles with each failure in a row, up to fifteen minutes. A drain that runs
+through starts the steps over, and so does a new kick. The object ends only with its scope: a run that
+reads the scope's record as `reaped` calls no app, deletes the object's alarm and everything it stored.
+An archived or suspended scope keeps its ask at those steps, since it can come back with its intents, and
+so does one whose record could not be read.
+
 **What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
 `Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object
 that ran the broker's kick comes back for it by itself after 15 seconds, one minute, four minutes and

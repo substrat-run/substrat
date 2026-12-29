@@ -756,6 +756,8 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
         peerReturned: peerCallsReturnedIn(wants),
         brokerSeed: wants?.has(BROKER_SEED_KICK) === true,
       });
+      // The scope is reaped: nothing is left to drain, now or later, so its drain object ends.
+      if (report.gone) return { gone: true };
       // #3540: what this drain left pending, in the tenant due index, where the setting selects the app.
       await noteIntentDue(env, storage, t, s, report);
       // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
@@ -780,10 +782,18 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // asks again on its back-off.
       const backlog = wants?.has(LAKE_BACKLOG_KICK) === true;
       const byBroker = brokerAskedFor(wants, 'events');
+      let failed = false;
       const full = await drainScopeLake(env, t, s, { byBroker, backlog }, storage).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
+        failed = true;
         return false;
       });
+      // A scope that is reaped asks no more, and its drain object ends. The intents' drain above has read the
+      // record where it ran; a record that cannot be read here says nothing.
+      if (failed && !asked('intents')) {
+        const rec = await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s).catch(() => undefined);
+        if (rec?.status === 'reaped') return { gone: true };
+      }
       // A full batch continues the lake alone: the next pass ships events and runs no intent. The rest of
       // a broker's ask is still the broker's, as for its intents above: a retired scope would hold it otherwise.
       if (full) more.push('events', ...(byBroker ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
@@ -7859,10 +7869,15 @@ async function drainOneScope(
   /** #3540: the drained scope's vertical, and which script served it (`scopeScriptKey`), when a queue was reached. */
   vertical?: string;
   script?: string;
+  /** The scope is reaped, which is final: its queue went with its data, and its app was not called. */
+  gone?: true;
 }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
   const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
+  // `reaped` alone: an archived or suspended scope can come back with its intents, and a record that cannot
+  // be read throws here, which keeps the drain object's ask.
+  if (record?.status === 'reaped') return { drained: 0, done: 0, failed: 0, pending: 0, attempted: [], gone: true };
   // Keep the reserve and broker on one per-scope runner. The app setting stays in place
   // when cutting back, so an outstanding live kick cannot race an inline reserve send.
   if (opts?.issuerMailReserve && env.PLATFORM_DRAIN_KICK && env.AUTH_SERVER_MAIL_BROKER_APP &&

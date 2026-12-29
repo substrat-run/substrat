@@ -13,7 +13,8 @@ export const CROSS_VERTICAL_KICK_WINDOW_MS = 5_000;
 /**
  * The longest a failed pass's ask waits before it is tried again. A pass that throws keeps what it
  * was asked for, and each failure in a row doubles the window before the next one, up to this, so a
- * producer whose pass keeps failing costs one pass per this long rather than one per window.
+ * producer whose pass keeps failing costs one pass per this long rather than one per window. A pass that
+ * runs through starts the steps over, and so does a new kick: it is served at the window's end.
  */
 export const KICK_FAILED_PASS_MAX_MS = 15 * 60_000;
 
@@ -46,11 +47,16 @@ export interface KickCoalescerDo {
  * What a pass reports: `more`, the work it had left (#3365, K-69); `later: false`, nothing for its
  * return to come back for (K-74); `keep`, names its return must ask for as well, which only the pass
  * learned (D-90 §5: a call it started that the return must follow). `keep` joins a stored return only.
+ * `gone`: the producer no longer exists and never will again, so its object ends here. Its alarm and all
+ * it stores are deleted, a subclass's own keys, a stored return and a kick made during the pass included.
+ * Only for a producer the pass has read as gone: one it could not read is a pass that throws, which keeps
+ * the ask.
  */
 export interface KickPassOutcome {
   more?: boolean | readonly string[];
   later?: false;
   keep?: readonly string[];
+  gone?: true;
 }
 
 export interface KickCoalescerConfig<Env> {
@@ -87,7 +93,8 @@ export interface KickCoalescerConfig<Env> {
   later?: { waitsMs: readonly number[]; of(wants: KickWants): readonly string[] | null };
   /**
    * A pass that threw. Never rethrown, and the ask is not lost: it is stored again, and tried at the end
-   * of a window that doubles with each failure in a row (up to {@link KICK_FAILED_PASS_MAX_MS}).
+   * of a window that doubles with each failure in a row (up to {@link KICK_FAILED_PASS_MAX_MS}), or of
+   * one plain window when a kick asks again.
    */
   onError?(err: unknown, env: Env): void;
 }
@@ -163,18 +170,19 @@ export function defineKickCoalescerDO<Env>(
 
     async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
       const prior = await this.ctx.storage.get<KickState>('state');
-      const base: KickState = prior ?? { producer: { tenantId, scopeId }, lastStartedAt: 0, dirty: false };
+      // A new ask starts a failed one's steps over: both are served at the end of one plain window.
+      const { failures: _failed, ...base }: KickState = prior ?? { producer: { tenantId, scopeId }, lastStartedAt: 0, dirty: false };
       const state: KickState = { ...base, wants: wantsUnion(base, wants ?? null) };
       if (this.#running) {
         await this.#keepDirty(prior, state);
         return 'coalesced';
       }
       const now = Date.now();
-      if (config.passesFromAlarm || now - state.lastStartedAt < windowAfter(state.failures)) {
+      if (config.passesFromAlarm || now - state.lastStartedAt < windowMs) {
         await this.#keepDirty(prior, state);
         // A kick's due window end is set for now (after a due time this object set already), so its pass runs at once; one made while this object's
         // alarm runs is set after the time that run is for.
-        await this.#armFor(state.lastStartedAt, state.failures);
+        await this.#armFor(state.lastStartedAt);
         return 'deferred';
       }
       await this.#pass(state);
@@ -235,9 +243,14 @@ export function defineKickCoalescerDO<Env>(
       const { failures: failedBefore = 0, ...unfailed } = state;
       await this.ctx.storage.put<KickState>('state', { ...unfailed, lastStartedAt: startedAt, dirty: false, wants: [], ...(later ? { later } : {}) });
       let failures = 0;
+      let gone = false;
       this.#running = (async () => {
         try {
           const outcome = await config.run(this.env, state.producer, wants, isReturn ? (later?.returns ?? 0) : 0, this.ctx.storage);
+          if (outcome?.gone) {
+            gone = true;
+            return;
+          }
           if (left && outcome?.later === false) {
             const now = await this.ctx.storage.get<KickState>('state');
             if (now) {
@@ -263,8 +276,9 @@ export function defineKickCoalescerDO<Env>(
           // (`later`) already comes back for is left to it, as before.
           const kept = wants === null ? null : [...wants].filter((w) => !left?.includes(w));
           if (kept === null || kept.length > 0) {
-            failures = failedBefore + 1;
             const now = await this.ctx.storage.get<KickState>('state');
+            // A kick made during the pass (dirty again) starts the steps over, as one made after it does.
+            failures = now?.dirty ? 1 : failedBefore + 1;
             if (now) await this.ctx.storage.put('state', { ...now, wants: wantsUnion(now, kept), dirty: true, failures });
           }
           config.onError?.(err, this.env);
@@ -274,9 +288,14 @@ export function defineKickCoalescerDO<Env>(
         await this.#running;
       } finally {
         this.#running = null;
-        // Always, at this window's end: the alarm runs the trailing pass if a kick arrived since
-        // this one started, and clears this object's storage if none did.
-        await this.#armFor(startedAt, failures);
+        if (gone) {
+          await this.ctx.storage.deleteAlarm();
+          await this.ctx.storage.deleteAll();
+        } else {
+          // Always, at this window's end: the alarm runs the trailing pass if a kick arrived since
+          // this one started, and clears this object's storage if none did.
+          await this.#armFor(startedAt, failures);
+        }
       }
     }
 
