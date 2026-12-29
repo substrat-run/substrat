@@ -93,22 +93,22 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
   const record = (s: ScopeId) => host().admin.getScopeRecord(staff, t, s);
   const failures = (s: ScopeId, operation = 'sweep.provision-reconcile') => host().admin.listOpsFailures(staff, { scopeId: s, operation });
   /** One alarm per answer, on one install, and how many rows staff hold for it after each. */
-  const told = async (s: ScopeId, answers: (() => Response)[], operation?: string): Promise<number[]> => {
+  const told = async (s: ScopeId, answers: (() => Response)[], freshBefore?: number): Promise<number[]> => {
     const ns = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
     const counts: number[] = [];
     await runInDurableObject(ns.get(ns.idFromName(tenantDueWorkName(t))), async (_instance, state) => {
       const key = `row:reconcile:${s}`;
-      for (const answer of answers) {
+      for (const [i, answer] of answers.entries()) {
         const app = {
           PLATFORM_SECRET: 'test-secret',
           DISPATCH: { get: () => ({ fetch: async (url: string) => (new URL(url).pathname === '/internal/reconcile' ? answer() : new Response('{}', { status: 404 })) }) },
         };
         const owner = new TenantDueWorkDO(state, { ...env, RECONCILE_OWNER: 'tenant', ...app } as never);
-        await owner.ensure(t, [{ kind: 'reconcile', unit: s, dueAt: Date.now() - 1 }]);
+        await owner.ensure(t, [{ kind: 'reconcile', unit: s, dueAt: Date.now() - 1, ...(i === freshBefore ? { fresh: true } : {}) }]);
         await state.storage.put(key, { ...(await state.storage.get<TenantDueRow>(key)), nextAt: Date.now() - 1 });
         await state.storage.setAlarm(Date.now() + 60_000);
         await owner.alarm();
-        counts.push((await failures(s, operation)).length);
+        counts.push((await failures(s)).length);
       }
       await state.storage.deleteAll();
     });
@@ -301,6 +301,8 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     // A run that reconciled ends the count, whether it finished the install or left it owed something.
     expect(await told(await on(), [refused, refused, finished, refused, refused])).toEqual([0, 0, 0, 0, 0]);
     expect(await told(await on(), [open, open, open, refused, refused, open, refused, refused])).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+    // So does fresh work: what failed before it says nothing about it.
+    expect(await told(await on(), [refused, refused, refused, refused], 2)).toEqual([0, 0, 0, 0]);
   });
 
   const publish = async (): Promise<string> => {
@@ -375,7 +377,8 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     expect(reconcileFailureReason(answered(409, { code: 'conflict', reason: 'ada_lovelace' }))).toBe(`the app's deployment answered 409 (conflict)${said}`);
     expect(reconcileFailureReason(answered(403, { code: 'ada_lovelace', reason: ROLE_NOT_ON_SCOPE_TYPE }))).toBe(`the app's deployment answered 403 (${ROLE_NOT_ON_SCOPE_TYPE})${said}`);
     // What the deployment's code threw comes in the transport's sentence.
-    const none = "the run failed without an answer from the app's deployment";
+    // Nor is the deployment said to have been silent: a plain error can follow its good answer.
+    const none = 'the run failed';
     expect(reconcileFailureReason(new ControlPlaneError(0, 'control plane unreachable: Ada Lovelace'))).toBe(`${none}${said}`);
     expect(reconcileFailureReason(new ControlPlaneError(504, 'Ada Lovelace'))).toBe(`${none} (504)${said}`);
     expect(reconcileFailureReason(new Error('Ada Lovelace'))).toBe(`${none}${said}`);

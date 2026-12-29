@@ -33,7 +33,9 @@ const PLATFORM_REASONS: ReadonlySet<string> = new Set([ROLE_NOT_ON_SCOPE_TYPE]);
 /**
  * A failed call into an app's deployment, for a row staff read: the status, a code of the platform's own list and
  * a reason of `PLATFORM_REASONS`, never a message. A thrown one is no safer than an answer: what the deployment's
- * code threw rides in the transport's own sentence.
+ * code threw rides in the transport's own sentence. Without an answer that refuses, nothing more is said than that
+ * the run failed: an answer that did not parse, and a row of our own that could not be written after a good
+ * answer, come here too.
  */
 export function failureInOurWords(err: unknown): string {
   const answered = err instanceof ControlPlaneError && err.body !== undefined ? err : null;
@@ -43,7 +45,7 @@ export function failureInOurWords(err: unknown): string {
     ...(answered ? [answered.problemCode] : [status, errorCodeOf(err)]),
     reason !== undefined && PLATFORM_REASONS.has(reason) ? reason : undefined,
   ].filter((v): v is string => v !== undefined);
-  const what = answered ? `the app's deployment answered ${status}` : "the run failed without an answer from the app's deployment";
+  const what = answered ? `the app's deployment answered ${status}` : 'the run failed';
   return `${what}${named.length > 0 ? ` (${named.join(', ')})` : ''}; the log has the words`;
 }
 
