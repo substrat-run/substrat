@@ -267,6 +267,7 @@ import {
   type MintedCapability,
   type PrincipalId,
   type ProcessRunStatus,
+  type PromoteSafetyCopy,
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
@@ -410,6 +411,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, LoadSchemaRecord } from '@substrat-run/kernel';
 import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
@@ -854,8 +856,8 @@ import {
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported, releaseScopeHostnames } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow, type ScriptHolds } from '@substrat-run/kernel';
-import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
-import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
+import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub, type ImportAnswer } from '@substrat-run/kernel';
+import { dumpObjectsPlan, PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { callTraceIdOf } from '@substrat-run/kernel';
 import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
@@ -1988,6 +1990,8 @@ export interface LocalLoadAnswer {
   switchedOff?: SwitchedOff[];
   rolesProjected?: true;
   moduleObjects?: ModuleObjectsRecord;
+  /** What a load let through under `acceptSchemaLoss`, and why. */
+  schemaRecord?: LoadSchemaRecord;
   /** How many subjects the caller sent as owed: present whenever it sent the field, so a caller can
    *  tell a deployment that took them from one built before it could. */
   erasuresOwed?: number;
@@ -2964,11 +2968,13 @@ interface ScopeStubRpc {
       owedErasures?: readonly string[];
       /** More of them than one call carries, staged first (`stageOwedErasures`). */
       owedStage?: string;
+      /** A person's way past the schema guard; a store built before it ignores it. */
+      acceptSchemaLoss?: AcceptSchemaLoss;
     },
   ): Promise<
     | { refused: 'changed' | 'kept' | 'lapsed' }
     | { refused: 'tenant' | 'roles'; message: string }
-    | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord; erasuresReapplied?: number; erasureIncomplete?: true; erasureFailure?: string }
+    | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord; erasuresReapplied?: number; erasureIncomplete?: true; erasureFailure?: string }
   >;
   /** #2531: `importDumpChecked` with the role repair judged and projected in the load's transaction. */
   importDumpJudged(
@@ -2981,9 +2987,9 @@ interface ScopeStubRpc {
   importDumpProjected(
     tables: ScopeDumpTable[],
     destScopeId: ScopeId,
-    opts: { switchOff?: RecordedOffCarry & { at: string }; sourceScopeId?: ScopeId; exact?: boolean; owedErasures?: readonly string[]; owedStage?: string },
+    opts: { switchOff?: RecordedOffCarry & { at: string }; sourceScopeId?: ScopeId; exact?: boolean; owedErasures?: readonly string[]; owedStage?: string; acceptSchemaLoss?: AcceptSchemaLoss },
     projection: LoadProjection | null,
-  ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>>;
+  ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>>;
   /** #2531: `commitStagedDumpChecked` with the role repair in the load's transaction. */
   commitStagedDumpJudged(
     stageId: string,
@@ -5946,7 +5952,7 @@ export class CloudflareScopeHost implements ScopeHost {
     destScopeId: ScopeId,
     tenantId?: TenantId,
     opts?: { maxBytes?: number },
-  ): Promise<{ tables: number; pages: number }> {
+  ): Promise<{ tables: number; pages: number; skippedObjects?: string[] }> {
     if (tenantId !== undefined && (await this.scopeStub(sourceScopeId).admission(tenantId)).verdict === 'foreign') {
       throw unknownScopeForTenant(tenantId, sourceScopeId);
     }
@@ -6043,7 +6049,11 @@ export class CloudflareScopeHost implements ScopeHost {
         markCopy: true,
         provisionedFor: tenantId,
       });
-      if (out.refused === false) return { tables: out.tables ?? 0, pages: done.pages };
+      // A copy goes ahead past a trigger that writes (`markCopy`), and says which.
+      if (out.refused === false) {
+        const skipped = out.moduleObjects?.skipped ?? [];
+        return { tables: out.tables ?? 0, pages: done.pages, ...(skipped.length > 0 ? { skippedObjects: [...skipped] } : {}) };
+      }
       // A refused load keeps its stage; nothing commits it, so it goes now.
       await this.abandonSnapshot(source, dest, stageId, false);
       if (out.refused === 'kept') throw substratError('conflict', KEPT_COPY_REFUSAL);
@@ -6101,6 +6111,8 @@ export class CloudflareScopeHost implements ScopeHost {
       owedErasures?: readonly string[];
       /** More of them than one call carries, staged first (`stageOwedErasuresLocal`) under this id. */
       owedStage?: string;
+      /** A person's way past the schema guard (`loadSchemaLoss`), for a governed restore. */
+      acceptSchemaLoss?: AcceptSchemaLoss;
     },
   ): Promise<LocalLoadAnswer> {
     const out = await this.loadLocal(scopeId, opts, (load, repair) =>
@@ -6258,6 +6270,7 @@ export class CloudflareScopeHost implements ScopeHost {
       provisionedFor: opts?.tenantId,
       ...(opts?.carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
       ...(opts?.owedStage ? { owedStage: opts.owedStage } : await owedLoadOptions(this.scopeStub(scopeId), opts?.owedErasures)),
+      ...(opts?.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
     };
     // The refusals come back as values (a throw over the RPC carries only its message) and are
     // thrown here, in the vertical's own isolate, so its route answers 409 or 412, not a fault.
@@ -6276,6 +6289,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // Only a load that ran the judged method can say the repair landed in it.
         ...(repair && out.rolesProjected === true ? { rolesProjected: true as const } : {}),
         ...(out.moduleObjects ? { moduleObjects: out.moduleObjects } : {}),
+        ...(out.schemaRecord ? { schemaRecord: out.schemaRecord } : {}),
         ...(opts?.owedErasures || opts?.owedStage ? { erasuresOwed: opts.owedErasures?.length ?? 0 } : {}),
         ...(out.erasuresReapplied !== undefined ? { erasuresReapplied: out.erasuresReapplied } : {}),
         ...(out.erasureIncomplete ? { erasureIncomplete: true as const } : {}),
@@ -7923,7 +7937,7 @@ export class CloudflareScopeHost implements ScopeHost {
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<StoreErasureReplay | void> {
+  ): Promise<ImportAnswer | void> {
     return withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
@@ -7937,7 +7951,7 @@ export class CloudflareScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
     judge: boolean,
-  ): Promise<StoreErasureReplay | void> {
+  ): Promise<ImportAnswer | void> {
     // #2995: a copy carries no parent link. A link is written by provision-child alone, so a copy of a
     // child is a scope of its type with no parent, and nothing reaches it through the source's parent.
     if (input.parentScopeId !== undefined) {
@@ -7964,7 +7978,8 @@ export class CloudflareScopeHost implements ScopeHost {
     // A fork: its callers (snapshotScope) hand it a dump the platform exported. Its source's erasures
     // are owed: the copy may predate them.
     const shredded = await this.shreddedForLoad(actor, input.tenantId, input.scopeId, dump.scopeId as ScopeId);
-    const load = { sourceScopeId: dump.scopeId as ScopeId, exact: true, ...(await owedLoadOptions(this.scopeStub(input.scopeId), owedSubjectsOf(shredded))) };
+    // A copy for trying: it goes ahead past a trigger that writes, and says so (`skippedObjects`).
+    const load = { sourceScopeId: dump.scopeId as ScopeId, exact: true, copy: true, ...(await owedLoadOptions(this.scopeStub(input.scopeId), owedSubjectsOf(shredded))) };
     // #2555: an import lands with the directory's current permission state, as a restore does. A
     // snapshot is left as it was: a same-instant copy of a live scope the fan-out keeps current.
     const projection = judge ? await this.loadProjectionFor(input.tenantId, input.vertical, input.scopeId) : undefined;
@@ -8002,16 +8017,18 @@ export class CloudflareScopeHost implements ScopeHost {
     const replay = await this.replayShreddedStoreErasures(actor, input.tenantId, input.scopeId, dump.scopeId as ScopeId, shredded);
     await this.admin.activateScope(actor, input.tenantId, input.scopeId);
     await this.recordImport(actor, input, dump, reprojected, replay);
-    return replay;
+    const skipped = dumpObjectsPlan(dump.tables).skipped;
+    return skipped.length > 0 ? { ...replay, skippedObjects: [...skipped] } : replay;
   }
 
   private async recordImport(actor: PlatformActorId, input: ProvisionScopeInput, dump: ScopeDumpInput, reprojected: Reprojected | undefined, replay?: StoreErasureReplay): Promise<void> {
+    const skipped = dumpObjectsPlan(dump.tables).skipped;
     await this.recordAdmin(
       actor,
       'importScope',
       { tenantId: input.tenantId, scopeId: input.scopeId },
       null,
-      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}), ...(reprojected ? { reprojected } : {}), ...replay },
+      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}), ...(reprojected ? { reprojected } : {}), ...(skipped.length > 0 ? { skippedObjects: [...skipped] } : {}), ...replay },
     );
   }
 
@@ -8020,7 +8037,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
   ): Promise<StoreErasureReplay | void> {
     // Read for the store hold only, so unaudited: the held body reads and audits it as before.
     const rec = await this.cp.getScopeRecord(tenantId, scopeId);
@@ -8032,7 +8049,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
   ): Promise<StoreErasureReplay | void> {
     // Restore never creates a scope (that is importScope) — an unknown target fails closed.
     const existing = await this.admin.getScopeRecord(actor, tenantId, scopeId);
@@ -8056,12 +8073,13 @@ export class CloudflareScopeHost implements ScopeHost {
     const shredded = await this.shreddedForLoad(actor, tenantId, scopeId, source);
     // As on the pure host: the load will owe these erasures, so the epoch moves before it, and a refused move refuses the restore.
     if (owedSubjectsOf(shredded).length > 0) await this.cp.bumpScopeErasureEpoch(tenantId, scopeId);
-    const { switchedOff, moduleObjects, erasures } = await this.loadProjected(
+    const { switchedOff, moduleObjects, erasures, schemaRecord } = await this.loadProjected(
       scopeId,
       dump.tables,
       {
         switchOff: carry ? { at: replayAt, ...carry } : undefined,
         sourceScopeId: opts?.sourceScopeId ?? (dump.scopeId as ScopeId),
+        ...(opts?.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
         ...(await owedLoadOptions(this.scopeStub(scopeId), owedSubjectsOf(shredded))),
       },
       projection,
@@ -8087,6 +8105,9 @@ export class CloudflareScopeHost implements ScopeHost {
         // #2820: only where this load IS the scope's store. A hosted scope is loaded again in its
         // deployment after this row is written, so what this copy took would say nothing true there.
         ...(ownStore ? { moduleObjects } : {}),
+        // Asked is recorded whether or not this copy lost anything: a person said it, and a deployment may have.
+        ...(opts?.acceptSchemaLoss ? { acceptSchemaLossAsked: opts.acceptSchemaLoss.reason } : {}),
+        ...(schemaRecord ? { schemaRecord } : {}),
         ...replay,
         ...(reprojected ? { reprojected } : {}),
       },
@@ -12153,7 +12174,7 @@ export class CloudflareScopeHost implements ScopeHost {
         channel,
         versionId: string,
         acknowledge?: PromotionAcknowledgement,
-        options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean },
+        options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[] },
       ) => {
         const incoming = await this.cp.readVersion(versionId);
         if (!incoming) throw substratError('not_found', `unknown version ${versionId}`);
@@ -12324,7 +12345,7 @@ export class CloudflareScopeHost implements ScopeHost {
           'promoteVersion',
           { tenantId: null, vertical: verticalSlug },
           outgoing ? { versionId: outgoing.id, version: outgoing.version } : null,
-          { channel, versionId, version: incoming.version, acknowledged: ack },
+          { channel, versionId, version: incoming.version, acknowledged: ack, ...(options?.safetyCopies?.length ? { safetyCopies: options.safetyCopies } : {}) },
         ), breakingWithinMajor);
         if (!moved) throw promoteRaceRefusal(channel);
         // For a PRIVATE vertical, prod IS what the owner's apps run: re-point the
@@ -17432,13 +17453,14 @@ export class CloudflareScopeHost implements ScopeHost {
     opts: Parameters<ScopeStubRpc['importDumpProjected']>[2],
     projection: LoadProjection | null,
     verb: 'restore' | 'import',
-  ): Promise<{ switchedOff: SwitchedOff[]; moduleObjects: ModuleObjectsRecord; erasures?: ErasureReapply }> {
+  ): Promise<{ switchedOff: SwitchedOff[]; moduleObjects: ModuleObjectsRecord; erasures?: ErasureReapply; schemaRecord?: LoadSchemaRecord }> {
     const loaded = unwrapReply(await this.scopeStub(scopeId).importDumpProjected(tables, scopeId, opts, projection));
     // #2820: what the load did with the dump's own objects; a store that does not say put none back.
     if ('switchedOff' in loaded) {
       return {
         switchedOff: loaded.switchedOff,
         moduleObjects: loaded.moduleObjects ?? MODULE_OBJECTS_NOT_CARRIED,
+        ...(loaded.schemaRecord ? { schemaRecord: loaded.schemaRecord } : {}),
         ...(loaded.erasuresReapplied !== undefined
           ? { erasures: { erasuresReapplied: loaded.erasuresReapplied, erasureIncomplete: loaded.erasureIncomplete === true, ...(typeof loaded.erasureFailure === 'string' ? { erasureFailure: loaded.erasureFailure } : {}) } }
           : {}),

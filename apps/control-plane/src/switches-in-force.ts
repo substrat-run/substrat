@@ -173,6 +173,8 @@ export interface SwitchesEnv {
   DIRECTORY_LAKE_PRUNE?: string;
   DIRECTORY_LAKE_ADMIN_ARCHIVE?: string;
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
+  CREDENTIAL_RESOLVER?: string;
+  CHILD_SCOPES_FOLLOW?: string;
 }
 
 /**
@@ -279,5 +281,7 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofDirectoryPrune(env.DIRECTORY_LAKE_PRUNE),
     ofAdminArchive(env.DIRECTORY_LAKE_ADMIN_ARCHIVE),
     ofAdminWindow(env.DIRECTORY_LAKE_ADMIN_WINDOW_DAYS),
+    ofOnOff('CREDENTIAL_RESOLVER', env.CREDENTIAL_RESOLVER, false),
+    ofOnOff('CHILD_SCOPES_FOLLOW', env.CHILD_SCOPES_FOLLOW, false),
   ];
 }

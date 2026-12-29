@@ -39,7 +39,10 @@ describe('a held install is copied before its data is migrated', () => {
     exportScopeStamped: async () => (calls.push('copy'), { tables: answer(runs!.dump), loadStamp: null }),
     readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
     // A fork inside the app's own script, for a scope whose data may not leave its region.
-    snapshotScope: async () => void calls.push('fork'),
+    snapshotScope: async () => {
+      calls.push('fork');
+      return { tables: 1 };
+    },
     redactSubject: async (s: string) => {
       calls.push('erase');
       erased.push(s);

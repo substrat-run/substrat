@@ -526,6 +526,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SCHEDULE_DUE_NONE',
   'SCHEDULE_STATE_DDL',
   'SCHEDULE_STATE_REBUILD',
+  // the staff schema check: what a scope holds against what its applied migrations make.
+  'SCHEMA_OBJECTS_QUERY',
   // K-82: a scope that effects membership itself keeps its removal fence and admin log in its own storage.
   'SCOPE_ADMIN_LOG_TABLE',
   'SCOPE_COPY_LEASE_MS',
@@ -656,6 +658,8 @@ export const INDEX_VALUE_EXPORTS = [
   'UNREADABLE_SCOPE_ROWS_NAMED',
   'UNRECORDED_OUTCOME_LOG',
   'UNSAFE_allowAllChecker',
+  // The reason an uploaded file that names none of its schema loads under; the dashboard and the restore route set it.
+  'UPLOADED_FILE_REASON',
   'UPLOAD_LINK_DDL',
   'UPLOAD_LINK_GONE',
   'UPLOAD_LINK_REPLAY_MISMATCH',
@@ -735,6 +739,7 @@ export const INDEX_VALUE_EXPORTS = [
   'appOwnerIn',
   // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
   'appStoreProofMinter',
+  'appliedSchemaObjects',
   // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
   'applyContractBindings',
   'applyRegistryTenantSummaryIn',
@@ -770,6 +775,8 @@ export const INDEX_VALUE_EXPORTS = [
   // A module may not take the routing's system name as its id: its requests would pass for routed ones.
   'assertModuleIdNotReserved',
   'assertNoCallerPurge',
+  // a load refuses, before it drops anything, to end without the indexes, triggers and views it began with.
+  'assertNoSchemaLoss',
   'assertNoSecret',
   'assertPermissionKey',
   'assertPlatformRequestRoom',
@@ -927,8 +934,10 @@ export const INDEX_VALUE_EXPORTS = [
   // App contracts step 5: the union of the registered modules' `offers`; both adapters' doors read it.
   'collectOffers',
   'collectPeers',
+  'compareAppliedSchema',
   // K-69: the pass's snapshot beside the first wakes' readings; both adapters run it.
   'compareMeterDayRows',
+  'compareSchemaObjects',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
   // #3471 (A5): one kind of the comparison, recorder against drain.
   // #3684: a comparison's commit-time bound, as both sides store commit times.
@@ -1355,6 +1364,8 @@ export const INDEX_VALUE_EXPORTS = [
   'loadDirectoryDump',
   // #2450: a staged load drops a copy's capability rows by table name, never holding them as an array.
   'loadDropsRowsOf',
+  'loadSchemaLoss',
+  'loadSchemaRecord',
   // #3721: the sentence a restore's role refusal ends with when its data came from another scope,
   // shared by vertical-host's restore route and adapter-cloudflare's load so both name it alike.
   'loadedFromScopeNote',
@@ -2099,6 +2110,8 @@ export const INDEX_VALUE_EXPORTS = [
   'unreadableIndexes',
   'unsettledCopyRefusal',
   'uploadContentTypeAllowed',
+  // Asked at the two upload doors after the staff gate: a file that names none of its schema loads as it always did.
+  'uploadedFileAccept',
   'verifiedStream',
   // K-70: an admin row's sealed archive opened and compared before the prune takes it.
   'verifyAdminArchive',
@@ -2111,6 +2124,7 @@ export const INDEX_VALUE_EXPORTS = [
   'versionsAwaitSplit',
   'verticalOwnerNow',
   'verticalScopeStoresOf',
+  'viewsMadeBy',
   'visibleContinuation',
   // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
   'visitOrphanAttachmentScope',
@@ -2131,6 +2145,8 @@ export const INDEX_VALUE_EXPORTS = [
   'withRecorded',
   'withStoreAppHold',
   'withTransitions',
+  // A load's record once its replay left out views it could not read, under a person's reason.
+  'withViewsLeftOut',
   'withheldKeysFor',
   'withheldNote',
   // #2554: a tenant-filed failure whose text only staff read, for every writer, the hosts' included.
