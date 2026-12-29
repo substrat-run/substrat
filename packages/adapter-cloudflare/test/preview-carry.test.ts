@@ -2321,7 +2321,11 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
           id, verticalSlug: target, version: '1.0.0', manifestDigest: 'm-dst', permissionDigest: 'p', migrationDigest: 'g',
           deploymentRef: `${target}-${id.toLowerCase()}`,
           // #2339: the same migration set as the source lineage, so the crossing is not a migration change.
-          manifestJson: JSON.stringify({ doClasses: ['ScopeDO'] }),
+          // Its only class is the scope's own store, so a scope may move away from it again (`uncarried-state.ts`).
+          manifestJson: JSON.stringify({
+            doClasses: ['ScopeDO'],
+            bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+          }),
         }));
         await dir.admin.setVerticalServing(staff, target, { ref: targetServing, versionId: id, doClasses: [], migrationTag: 't1' });
       })();
