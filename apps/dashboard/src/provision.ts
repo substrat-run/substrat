@@ -1668,9 +1668,9 @@ export async function exportAppData(
  *
  * A file that names none of the app's indexes, triggers and views (every export before they were
  * carried, and every masked one) loads as it always did, under `uploadedFileAccept`'s reason, and the
- * load's answer and admin row name what was not put back. A load refused after the copy (by the
- * deployment, which holds the scope) takes its safety copy away again and leaves no restore row, so
- * a retry does not pile copies up.
+ * load's answer and admin row name what was not put back. Once the copy is made it stays, whatever
+ * happens after: a load that fails then may have replaced the data, so the copy can be the only whole
+ * data left. The row says the restore was tried, and the error names the preview the copy lives on.
  */
 export async function restoreAppData(
   host: ScopeHost,
@@ -1708,17 +1708,10 @@ export async function restoreAppData(
   try {
     notPutBack = await loadUpload(host, input, accept);
   } catch (e) {
-    if (e instanceof Error && /\bload refused:/.test(e.message)) {
-      // Refused for its schema, nothing was loaded: the copy of the unchanged app goes again, and no row says it was restored.
-      const staff = platformActorId.parse(ulid());
-      const gone = input.controlPlane
-        ? input.controlPlane.deleteSnapshot(scopeIdSchema.parse(safety.id))
-        : host.deleteSnapshot(staff, input.node.tenantId, scopeIdSchema.parse(safety.id));
-      await gone.catch(() => undefined);
-    } else {
-      // Any other failure (a timeout, a load that failed halfway) may have replaced the data: the row says it was tried.
-      await trail();
-    }
+    // Whatever failed after the copy may have replaced the data: the row says it was tried, the copy
+    // stays, and the person is told where it is. A row that fails too does not hide the first error.
+    await trail().catch(() => undefined);
+    if (e instanceof Error) e.message = `${e.message.trimEnd()} ${keptAsPreview(safety.id)}`;
     throw e;
   }
   await trail();
@@ -1741,8 +1734,12 @@ async function loadUpload(
       input.stores ?? [],
       input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined,
     ));
-    // An app on a build from before the record answers none: what it did not put back cannot be named, only said.
-    if (!answer.schemaRecord && accept) return [UNNAMED_NOT_PUT_BACK];
+    // An app on a build from before the record answers none: what it did not put back cannot be named,
+    // only said. A file whose every module table names its indexes and triggers got those back.
+    if (!answer.schemaRecord && accept) {
+      const named = input.tables.every((t) => t.name.startsWith('_substrat_') || t.objects !== undefined);
+      return [named ? UNNAMED_VIEWS_NOT_PUT_BACK : UNNAMED_NOT_PUT_BACK];
+    }
     return [...(answer.schemaRecord?.lacking ?? [])];
   } else {
     // No schedule-switch re-assert here (#1674): a CP-less host has no directory, so no switch
@@ -1770,6 +1767,12 @@ async function loadUpload(
 
 /** What was not put back, said for an app whose build answers no record of it. */
 export const UNNAMED_NOT_PUT_BACK = 'any indexes, triggers and views the app had';
+/** The same, for a file that named every module table's indexes and triggers: only its views can be gone. */
+export const UNNAMED_VIEWS_NOT_PUT_BACK = 'any views the app had';
+
+/** Where the data from before a failed import is, as the Previews tab shows the copy's id. */
+export const keptAsPreview = (id: string): string =>
+  `The data from before the import is kept as preview ${id.length > 12 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id} in the Previews tab.`;
 
 /** What a person importing in the dashboard can do about an upload refused for its schema: the dashboard sends no override. */
 export const UPLOAD_SCHEMA_ADVICE = 'Ask support, who can load it with a written reason.';

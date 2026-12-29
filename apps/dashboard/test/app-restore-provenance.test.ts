@@ -6,7 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, problemDetail, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, ROLES, provisionDashboard } from '../src/index.js';
-import { UNNAMED_NOT_PUT_BACK } from '../src/provision.js';
+import { UNNAMED_NOT_PUT_BACK, UNNAMED_VIEWS_NOT_PUT_BACK } from '../src/provision.js';
 import { walkAll } from '../src/walk-all.js';
 
 /**
@@ -173,15 +173,23 @@ describe('the app restore and rewind routes', () => {
     expect(await restoredRows()).toHaveLength(0);
   });
 
-  it('a load the plane refuses for its schema takes its safety copy back and writes no row; any other failure writes the row', async () => {
-    restoreAnswer = problem(422, 'load refused: it names trigger t_w, which a load cannot put back; nothing was loaded. A person can load it anyway with acceptSchemaLoss and a reason, which the admin log records');
-    expect((await upload({})).status).toBeGreaterThanOrEqual(400);
-    expect(planeCalls.filter((p) => p.startsWith('DELETE '))).toHaveLength(1);
-    expect(await restoredRows()).toHaveLength(0);
-    restoreAnswer = problem(500, 'the load failed halfway');
-    expect((await upload({})).status).toBeGreaterThanOrEqual(400);
-    expect(planeCalls.filter((p) => p.startsWith('DELETE '))).toHaveLength(1);
-    expect(await restoredRows()).toHaveLength(1);
+  it('once the safety copy is made it stays: a refusal from the plane or a lost answer writes the row and names the preview', async () => {
+    const refusal = 'load refused: it names trigger t_w, which a load cannot put back; nothing was loaded. A person can load it anyway with acceptSchemaLoss and a reason, which the admin log records';
+    const lost = () => { throw new TypeError('network connection lost'); };
+    for (const [i, answer] of [problem(422, refusal), lost].entries()) {
+      restoreAnswer = answer;
+      const res = await upload({});
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(await res.text()).toMatch(/The data from before the import is kept as preview \S+ in the Previews tab\./);
+      expect(planeCalls.filter((p) => p.startsWith('DELETE '))).toEqual([]);
+      expect(await restoredRows()).toHaveLength(i + 1);
+    }
+  });
+
+  it('an answer with no record says only views may be gone when every module table named its objects', async () => {
+    const res = await upload({ tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], rows: [], objects: [{ type: 'index', name: 't_x', ddl: 'CREATE INDEX t_x ON t (x)' }] }] });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { notPutBack?: string[] }).notPutBack).toEqual([UNNAMED_VIEWS_NOT_PUT_BACK]);
   });
 
   it('a viewer is refused rewind with 403 before any plane call', async () => {
