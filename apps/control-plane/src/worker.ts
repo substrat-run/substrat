@@ -540,6 +540,7 @@ import { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWeb
 import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
+import { tellCopyFailures, type FailedCopy } from './copy-failure.js';
 import { failureInOurWords, tellCannotReconcile, tellReconcileFailure } from './reconcile-failure.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { assistantFor } from './assistant.js';
@@ -4048,12 +4049,13 @@ function connectorOAuthRoundDepsFor(env: Env, waitUntil: (p: Promise<unknown>) =
     client: (vertical, provider) => connectorOAuthClientIn(clients, vertical, provider),
     now: () => Date.now(),
     fetch: (request) => fetch(request),
-    store: async (input) => {
+    store: async ({ renews, ...input }) => {
       const result = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, input, {
         ...upsert,
         accountFromProbe: (provider) => provider === input.provider || upsert.accountFromProbe?.(provider) === true,
         // #5269: the round's half of a connection that also takes a webhook; the signing secret is kept.
         oauthRound: true,
+        ...(renews !== undefined ? { renews } : {}),
       });
       return { account: result.probe?.accountRef ?? null };
     },
@@ -6418,8 +6420,21 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       if (!resolveRef) return 'done';
       // A unit other than the tenant (a scoped probe's, from before #3540's probe was retired) is dropped unrun.
       if (row.unit !== tenant || !scopeCopyOwnedByTenant(env, tenant)) return 'done';
-      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: t });
-      if (result.failed) return 'retry';
+      // K-69: the copies a run could not wipe or settle. Every copy is tried first; the run then throws, so the
+      // object counts it, and from the third such run in a row staff are told, or at once for a pending copy whose
+      // move began long ago (`tellCopyFailures`).
+      const failed: FailedCopy[] = [];
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, {
+        tenantId: t,
+        onCopy: (copy, outcome) => {
+          if (outcome === 'failed') failed.push({ scopeId: copy.scopeId, moveId: copy.moveId, pending: copy.state === 'pending' });
+        },
+      });
+      if (result.failed) {
+        await tellCopyFailures(admin, SWEEP_ACTOR, { failed, tries: (row.thrownRuns ?? 0) + 1 });
+        // Still a failed run: the object logs it and tries again on its back-off.
+        throw new Error(`${result.failed} of the tenant's scope copies could not be wiped or settled; they are tried again on the back-off`);
+      }
       const checkedAt = Date.now();
       const next = await copyDueDirectory(env).nextScopeCopyDue(t, new Date(checkedAt).toISOString());
       if (next === null) return 'done';
@@ -8489,6 +8504,17 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...(env.SOURCE_ITEM_UPLOAD === 'on' ? { sourceBindingModes: () => sourceBindingModesFor(env, SERVICE_ACTOR)! } : {}),
     // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
     connectState: connectStateKeysOf(env),
+    // #4806: the dashboard's reconnect of an app-defined connector's lapsed sign-in, on the same rounds.
+    ...(appConnectorOAuthOn(env)
+      ? {
+          connectorReconnect: {
+            ...(env.PLATFORM_CONNECT_URL ? { connectOrigin: env.PLATFORM_CONNECT_URL } : {}),
+            connectState: connectStateKeysOf(env),
+            flows: connectFlowsFor(),
+            ...appOAuthMintOptionFor(env),
+          },
+        }
+      : {}),
     // #2343: a mail connection's send test, through the senders the email relay uses.
     mailSenders: mailSendersFor(env),
     // #2611: a team's door to its apps' mail-in addresses (the dashboard's Integrations tab).

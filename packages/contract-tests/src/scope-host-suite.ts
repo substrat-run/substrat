@@ -7393,6 +7393,24 @@ export function scopeHostContractSuite(
       expect((await host.admin.getScopeRecord(staff, t1, s))!.verticalVersionId).toBe(v1);
     });
 
+    it('the copy ledger is read across scopes, past every entry of a script and none of the next (#1722)', async () => {
+      const [low, high] = [scopeId.parse(ulid()), scopeId.parse(ulid())].sort();
+      for (const id of [low!, high!]) await host.provisionScope(staff, { tenantId: t1, scopeId: id });
+      const script = `version-${ulid().toLowerCase()}`;
+      const entries = [[low!, `${script}-b`], [low!, `${script}-b`], [low!, `${script}-c`], [high!, `${script}-a`]] as const;
+      for (const [id, ref] of entries) await host.admin.recordScopeScriptCopy(staff, t1, id, ref, ulid());
+      const walked: string[] = [];
+      let afterCopy = { scopeId: low!, scriptRef: '' };
+      for (let page = 0; page < 3; page++) {
+        const [entry] = await host.admin.listScopeScriptCopies(staff, { state: 'pending', limit: 1, afterCopy });
+        walked.push(`${entry!.scopeId} ${entry!.scriptRef}`);
+        afterCopy = { scopeId: entry!.scopeId, scriptRef: entry!.scriptRef };
+      }
+      expect(walked).toEqual([`${low} ${script}-b`, `${low} ${script}-c`, `${high} ${script}-a`]);
+      const first = (await host.admin.listScopeScriptCopies(staff, { limit: 1000, afterCopy: null })).map((copy) => copy.scopeId);
+      expect(first).toEqual([...first].sort());
+    });
+
     it('copy ledger is additive, scoped by tenant and scope, and fences old move receipts (#1722)', async () => {
       const s = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t1, scopeId: s });

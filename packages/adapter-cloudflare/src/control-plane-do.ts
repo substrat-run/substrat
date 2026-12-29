@@ -9514,7 +9514,7 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The fleet's list, from this copy; one tenant's, when cut over, from its object. */
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
-    after?: { scriptRef: string; moveId: string } }): ScopeScriptCopyRow[] | Promise<ScopeScriptCopyRow[]> {
+    after?: { scriptRef: string; moveId: string }; afterCopy?: { scopeId: string; scriptRef: string } | null }): ScopeScriptCopyRow[] | Promise<ScopeScriptCopyRow[]> {
     const bounded = { ...filter, limit: assertRowLimit('limit', filter.limit ?? 100) };
     if (filter.tenantId && this.copiesCutOver(filter.tenantId)) return this.copyRead(filter.tenantId, { kind: 'copies', filter: bounded });
     return listScopeCopiesIn(this.sql, bounded);
