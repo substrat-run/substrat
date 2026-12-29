@@ -46,6 +46,7 @@ const manifest = moduleManifest.parse({
   }),
   ...manifestEntities(fixtureEntities, {}),
   lists: listsDeclaredBy(fixtureOperations, fixtureEntities),
+  // No `bind`, so for every install: the platform's connector pass binds the connection, and the app never asks for it.
   connections: [{ provider: 'fixture.hook', operation: 'callbacks/land', permission: 'callbacks:land' }],
   // The SKU flag that gates loading (D-20): a tenant without this entitlement loads none of these operations.
   entitlementKey: 'connector-callbacks',

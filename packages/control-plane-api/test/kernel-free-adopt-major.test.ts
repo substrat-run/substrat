@@ -1,4 +1,5 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,7 +47,7 @@ describe('adopt-major onto a version with no kernel scope (K-74)', () => {
     await host.admin.publishVersion(staff, {
       id, verticalSlug: slug, version, manifestDigest: `m-${version}`, permissionDigest: 'p',
       migrationDigest: await migrationDigestOf({ doClasses: ['ScopeDO'], migrations: [] }),
-      deploymentRef: `${slug}-${id.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses: ['ScopeDO'], migrations: [], ...extra }),
+      deploymentRef: `${slug}-${id.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses: ['ScopeDO'], migrations: [], bindings: [SCOPE_STORE_BINDING], ...extra }),
     });
     await host.admin.admitVersion(staff, id).catch(() => undefined);
     return id;

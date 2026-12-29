@@ -942,6 +942,21 @@ export const permissions = {
     expect(out.digest).toBe(await permissionDigest(out.registry));
   });
 
+  it.runIf(built)('refuses a schedule whose operation does not accept the input it is handed', () => {
+    const r = runCheck(verticalWith(`
+export const permissions = {
+  modules: [{
+    manifest: { id: '@acme/tick', permissions: [], schedules: [{ operation: 'tick/run', cadence: { everyMinutes: 5 }, permissions: [] }] },
+    operations: { inputs: { 'tick/run': { parse(v) { if (v === undefined) throw new Error('expected object'); return v; } } } },
+  }],
+  roles: [],
+  entityGrants: [],
+};
+`));
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("@acme/tick's schedule of 'tick/run' hands it no input the operation refuses (expected object)");
+  });
+
   /** #2430: an engine declaring `run:drive` reserved to a system principal, beside a person's key. */
   const reservedSurface = (roles: unknown, schedules: unknown = []) => `
 export const permissions = {

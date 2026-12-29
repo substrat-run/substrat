@@ -77,6 +77,7 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
     }),
     list: async () => [],
     get: async () => null,
+    holds: async () => false,
     endAll: async () => undefined,
   };
 
@@ -708,7 +709,9 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       await vertical('acme/coaching');
       const put = async (slug: string, digest: string) => {
         const id = ulid();
-        await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: digest, deploymentRef: null });
+        // It says which class is the scope's own store, which a move asks of the version it leaves.
+        const manifestJson = JSON.stringify({ doClasses: ['ScopeDO'], bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }] });
+        await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: digest, deploymentRef: null, manifestJson });
         await host.admin.admitVersion(staff, id);
         return id;
       };

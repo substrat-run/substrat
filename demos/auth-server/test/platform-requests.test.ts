@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { EmailError } from '@substrat-run/adapter-email';
 import { SEND_EMAIL_KIND, isPlatformRequest, platformRequestEntry, sendEmailRequest, type PlatformRequest } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { MAIL_PERSON_DAYS, ulid } from '@substrat-run/kernel';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import type { SqlExec } from '../src/introspect.js';
 import { IntentEmailTransport } from '../src/email-intent.js';
@@ -14,6 +14,9 @@ import {
   pendingPlatformRequests,
   platformRequestHistory,
   settlePlatformRequest,
+  settledBefore,
+  clearsStoredMail,
+  clearDueRecipients,
 } from '../src/platform-requests.js';
 
 /**
@@ -106,7 +109,7 @@ describe('the settle, as the kernel settles', () => {
     expect((settled as PlatformRequest).payload).toEqual({
       to: 'ada@example.com',
       clearOnSettle: true,
-      _substratCleared: { reason: 'settled', at: at.toISOString(), fields: ['subject', 'html', 'text'] },
+      _substratCleared: { reason: 'settled', at: at.toISOString(), fields: ['subject', 'html', 'text'], personUntil: new Date(at.getTime() + MAIL_PERSON_DAYS * DAY).toISOString() },
     });
     // A repeated settle — a drain whose answer was lost — changes nothing.
     expect(settlePlatformRequest(sql, id, { status: 'failed', lastError: 'late' }, at)).toBe(false);
@@ -115,6 +118,83 @@ describe('the settle, as the kernel settles', () => {
 });
 
 describe('what the journal keeps', () => {
+  afterEach(() => void vi.restoreAllMocks());
+
+  it(`clears who a settled mail was to, and why it was refused, on the first look after ${MAIL_PERSON_DAYS} days, never on a write`, () => {
+    const mail = { to: 'ada@example.com', subject: 's', html: 'h', text: 't', fromName: 'Ada', clearOnSettle: true };
+    const refused = enqueuePlatformRequest(sql, { kind: SEND_EMAIL_KIND, payload: mail }, T0);
+    const waiting = enqueuePlatformRequest(sql, { kind: SEND_EMAIL_KIND, payload: mail }, T0);
+    db.prepare(`INSERT INTO platform_request (id, kind, payload, status, requested_at, settled_at) VALUES ('0BROKEN', 'send-email', 'not json', 'done', ?, ?)`).run(T0.toISOString(), T0.toISOString());
+    settlePlatformRequest(sql, refused, { status: 'failed', lastError: 'no mailbox for Ada' }, T0);
+    settlePlatformRequest(sql, waiting, { status: 'pending', lastError: 'throttled' }, T0);
+    const row = (id: string) => db.prepare('SELECT status, payload, last_error, settled_at FROM platform_request WHERE id = ?').get(id) as Record<string, string>;
+    const due = T0.getTime() + MAIL_PERSON_DAYS * DAY;
+
+    // A write reads no mail of anyone's: the look is the object's alarm's, and a settle's once an hour.
+    enqueuePlatformRequest(sql, { kind: 'other', payload: {} }, new Date(due));
+    expect(row(refused)).toMatchObject({ last_error: 'no mailbox for Ada', payload: expect.stringContaining('ada@') });
+    // A look before the time clears nothing, and answers when it is next needed.
+    expect(clearDueRecipients(sql, new Date(due - 1))).toBe(due);
+    expect(row(refused)).toMatchObject({ last_error: 'no mailbox for Ada', payload: expect.stringContaining('ada@') });
+    expect(clearDueRecipients(sql, new Date(due))).toBeNull();
+    expect(JSON.stringify(row(refused))).not.toMatch(/ada/i);
+    expect(row(refused)).toMatchObject({ status: 'failed', settled_at: T0.toISOString() });
+    expect(JSON.parse(row(waiting).payload!)).toEqual(mail);
+    expect(row(waiting).last_error).toBe('throttled');
+    expect(row('0BROKEN').payload).toBe('not json');
+  });
+
+  it('a due mail that clearing changes nothing else in loses its time, so no look answers a time that has passed', () => {
+    // A marked mail with neither `to` nor `fromName` (a restored or hand-written row): nothing of a person is left to take.
+    const past = new Date(T0.getTime() - DAY).toISOString();
+    db.prepare(`INSERT INTO platform_request (id, kind, payload, status, requested_at, settled_at) VALUES ('0BARE', 'send-email', ?, 'done', ?, ?)`).run(
+      JSON.stringify({ _substratCleared: { reason: 'settled', at: past, fields: ['subject', 'html', 'text'], personUntil: past } }),
+      past,
+      past,
+    );
+    for (const look of [0, 1, 2]) {
+      const next = clearDueRecipients(sql, new Date(T0.getTime() + look * 60_000));
+      expect(next === null || next > T0.getTime() + look * 60_000).toBe(true);
+    }
+    const mark = JSON.parse((db.prepare(`SELECT payload FROM platform_request WHERE id = '0BARE'`).get() as { payload: string }).payload)._substratCleared;
+    expect(mark).toEqual({ reason: 'settled', at: past, fields: ['subject', 'html', 'text'] });
+    // A mark whose time is not a time asks for no alarm, look after look.
+    db.prepare(`INSERT INTO platform_request (id, kind, payload, status, requested_at, settled_at) VALUES ('0NOTIME', 'send-email', ?, 'done', ?, ?)`).run(
+      JSON.stringify({ _substratCleared: { reason: 'settled', at: past, fields: ['subject', 'html', 'text'], personUntil: 'not a time' } }),
+      past,
+      past,
+    );
+    for (const look of [0, 1, 2]) expect(clearDueRecipients(sql, new Date(T0.getTime() + look * 60 * 60_000))).toBeNull();
+  });
+
+  it('mail settled before a settle marked it is only counted until the setting says exactly `on`, then keeps its days', () => {
+    const said: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: string) => void said.push(line));
+    // As the version before wrote them: the message gone, the address there, no time beside the mark.
+    const before = JSON.stringify({ to: 'ada@example.com', fromName: 'Ada', clearOnSettle: true, _substratCleared: { reason: 'settled', at: T0.toISOString(), fields: ['subject'] } });
+    const plant = (id: string, days: number) =>
+      db.prepare(`INSERT INTO platform_request (id, kind, payload, status, last_error, requested_at, settled_at) VALUES (?, 'send-email', ?, 'failed', 'no mailbox for Ada', ?, ?)`)
+        .run(id, before, T0.toISOString(), new Date(T0.getTime() + days * DAY).toISOString());
+    plant('0OLD', 0);
+    plant('0YOUNG', 10);
+    const payload = (id: string) => (db.prepare('SELECT payload FROM platform_request WHERE id = ?').get(id) as { payload: string }).payload;
+    const now = new Date(T0.getTime() + 20 * DAY);
+
+    for (const setting of [undefined, '', 'ON', 'true', ' on']) expect(clearsStoredMail(setting)).toBe(false);
+    enqueuePlatformRequest(sql, { kind: 'other', payload: {} }, now);
+    expect(settledBefore(sql, now, 'S1', clearsStoredMail(undefined))).toBe(2);
+    expect([payload('0OLD'), payload('0YOUNG')]).toEqual([before, before]);
+    expect(said.map((line) => JSON.parse(line))).toEqual([{ substrat: 'issuer-settled-mail', scopeId: 'S1', mode: 'count', mails: 2, oldest: T0.toISOString() }]);
+
+    expect(settledBefore(sql, now, 'S1', clearsStoredMail('on'))).toBe(2);
+    expect(payload('0OLD')).not.toMatch(/ada/i);
+    expect(payload('0YOUNG')).toContain('ada@');
+    expect(settledBefore(sql, now, 'S1', true)).toBe(0);
+    expect(clearDueRecipients(sql, new Date(T0.getTime() + 24 * DAY))).toBeNull();
+    expect(payload('0YOUNG')).not.toMatch(/ada/i);
+    expect(said.join()).not.toMatch(/ada/i);
+  });
+
   it(`prunes settled rows past ${SETTLED_RETENTION_DAYS} days on the next write, never a pending one`, () => {
     const old = enqueuePlatformRequest(sql, { kind: SEND_EMAIL_KIND, payload: {} }, T0);
     const stale = enqueuePlatformRequest(sql, { kind: SEND_EMAIL_KIND, payload: {} }, T0);

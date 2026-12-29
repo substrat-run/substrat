@@ -73,6 +73,8 @@ export interface BrokerTiming {
   maxPauseMs: number;
   /** The slow-down after a `429` that names no `Retry-After`. */
   slowDownMs: number;
+  /** The least a receiver or a delivery it asked to wait is left alone, whatever it names (`Retry-After`, `waitMs`). */
+  minSlowDownMs: number;
   /** The most a `Retry-After` is honoured for. */
   maxSlowDownMs: number;
   /** How long a dead letter is kept, to be resent or discarded. */
@@ -88,6 +90,7 @@ export const BROKER_TIMING: BrokerTiming = {
   pauseMs: 30_000,
   maxPauseMs: 10 * 60_000,
   slowDownMs: 5_000,
+  minSlowDownMs: 1_000,
   maxSlowDownMs: 60 * 60_000,
   deadLetterRetentionMs: 14 * 24 * 60 * 60_000,
   deliveredRetentionMs: 24 * 60 * 60_000,

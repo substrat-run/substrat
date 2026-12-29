@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, problemDetail, problemForStatus, scopeId, substratError, tenantId, toProblem } from '@substrat-run/contracts';
+import { MASKED_RESTORE_REFUSAL, PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, problemDetail, problemForStatus, scopeId, substratError, tenantId, toProblem } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { installReviewDigest, installReviewFactsOf } from '@substrat-run/control-plane-api';
@@ -158,6 +158,18 @@ it('keeps a dump store through export and restore route parsing', async () => {
   expect(restored.status).toBe(200);
   expect(restoreBodies).toHaveLength(1);
   expect(restoreBodies[0]).toMatchObject({ stores: [store] });
+});
+
+it('passes a file’s word on masking through the restore route: a masked one is refused, the other word reaches the plane', async () => {
+  const tables = [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], rows: [] }];
+  const refused = await send('owner', 'POST', path('restore'), { tables, masked: true });
+  expect(refused.status).toBe(400);
+  expect(problemDetail(await refused.json())).toBe(MASKED_RESTORE_REFUSAL);
+  expect(restoreBodies).toEqual([]);
+  expect(planeCalls.filter((call) => call.endsWith('/snapshots'))).toEqual([]);
+
+  expect((await send('owner', 'POST', path('restore'), { tables, masked: false })).status).toBe(200);
+  expect(restoreBodies).toEqual([expect.objectContaining({ masked: false })]);
 });
 
 it('keeps lifecycle reads and writes on the path team after another tab switches the cookie', async () => {

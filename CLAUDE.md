@@ -748,6 +748,12 @@ place the `FetchLike` cast lives — never as the bare global, in any spelling. 
 throws `Illegal invocation` when a connector calls the bare global as `input.fetch(…)`,
 and neither Node nor the workers vitest pool does, so no suite can catch it; the Fortnox
 consent callback shipped green and failed every hosted round that way, #1291),
+`lint:alarm-info` (`tools/alarm-info.mjs`, fixtures via `pnpm test:alarm-info`: an `alarm` method, or the
+private `#alarm` a handler hands its body to, that hands the wake on, by `super.alarm(…)` or by forwarding
+`'alarm'` to an inner object, takes the `AlarmInvocationInfo` and passes it. The kernel's `runAlarm` sets a
+handler's next alarm after the time the running one is for, and a handler handed no info is judged against
+now alone. An `alarm` that forwards nothing is its own handler and is not judged; a reasoned exception is
+`alarm-info-allow: <reason>` on the line above the method or the call),
 `lint:vite-proxy` (`tools/vite-proxy-host.mjs`: a demo's dev proxy passes Host through, in
 the object form with `changeOrigin: false` written out — the string shorthand expands to
 `changeOrigin: true`, and the API builds its OIDC `redirect_uri` from the Host it is handed,
@@ -799,6 +805,11 @@ directory — from a cold tree, one vertical at a time. Every other job builds t
 an app reading a package's `dist` the builder never built passed them all and failed only when pushed
 (demos/todo's app and `@substrat-run/elements`). Refuses a tree that already holds a built `dist`: run it
 locally in a fresh worktree after `pnpm install --frozen-lockfile`),
+`lint:fixture-entries` (`tools/fixture-entries.mjs`, CI's `fixture-entries` corner job: mark 3 for the
+`src/worker.generated.ts` of each fixture under `examples/` that declares `substrat.entry`. `lint:entry`
+does not judge those, since this checkout's emitter is ahead of the releases they pin, so each is copied
+outside the workspace, installed from its own lockfile and held by its own `substrat entry --check`. It runs on a
+PR that touches them and in the nightly run, not on a push to main, because it needs npm),
 `lint:worker-node-imports` (`tools/worker-node-imports.mjs`: a worker deployed without
 `nodejs_compat` — the dashboard, the router, the scaffold — statically or dynamically imports no node builtin
 its flags do not give it, and `nodejs_als` gives `node:async_hooks` alone. workerd refuses to start such a bundle, and no node suite can see it; a shared

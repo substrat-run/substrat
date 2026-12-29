@@ -2,9 +2,8 @@
  * Track B, step B (broker RFC §6.2, #3466): a delivery broker's rows copied between the two databases
  * one object can hold, its own storage and its facet's, and the two held equal before either serves.
  *
- * **Nothing calls this yet.** No route, no switch and no marker: which form serves is still decided by
- * `chooseBrokerForm` alone, and a broker object that holds rows still stays an object. This is the copy
- * and the compare a move is made of, both ways, and the refusals in front of them.
+ * This is the copy and the compare a move is made of, both ways, and the refusals in front of them. The
+ * move itself, what stops the broker and which form serves, is `broker-mover.ts`'s.
  *
  * One copy (`copyBroker`) has two ends, each a {@link BrokerEnd} over one database. The source is read
  * and never written. The target takes rows for one attempt, by its id, and is not a broker meanwhile:
@@ -25,7 +24,7 @@
  * beyond 2^53 over rounded, at both ends alike, so no compare can see it changed: one refuses the copy.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { BrokerStore, type BrokerSql } from '@substrat-run/kernel';
+import { BrokerStore, PEER_RECEIVER, type BrokerSql } from '@substrat-run/kernel';
 import { SUPERVISOR_MARKER_TABLE } from './scope-facets.js';
 import { BROKER_ATTEMPT_KEY } from './broker-facet-seam.js';
 import { BROKER_FAILED_PASSES_KEY, brokerMoveViewOf } from './delivery-broker-do.js';
@@ -112,6 +111,12 @@ export class BrokerMoveDiffers extends Error {
     super(`broker move given up: the copy differs from its source: ${differences.join('; ')}`);
   }
 }
+
+/** The object's key-value entries for a move (`broker-mover.ts`): its mark while it runs, and how the last one ended. */
+export const BROKER_MOVING_KEY = 'broker:moving';
+export const BROKER_LAST_MOVE_KEY = 'broker:last-move';
+/** The keys a copy leaves where they are: the failed passes travel beside the rows, and a move is the object's own. */
+const OWN_KEYS: ReadonlySet<string> = new Set([BROKER_FAILED_PASSES_KEY, BROKER_MOVING_KEY, BROKER_LAST_MOVE_KEY]);
 
 /** How much one page carries, in characters of text (a number counts as eight). One larger row goes alone. */
 export const BROKER_PAGE_BYTES = 1024 * 1024;
@@ -203,7 +208,7 @@ export class BrokerEnd implements BrokerSource, BrokerTarget {
             `SELECT receiver, COUNT(*) AS deliveries FROM broker_deliveries WHERE state IN ('pending', 'dead') GROUP BY receiver ORDER BY receiver`,
           )
         : [],
-      unknown: [...strangers.map((r) => `table ${r.name}`), ...[...keys.keys()].filter((k) => k !== BROKER_FAILED_PASSES_KEY).map((k) => `key ${k}`)],
+      unknown: [...strangers.map((r) => `table ${r.name}`), ...[...keys.keys()].filter((k) => !OWN_KEYS.has(k)).map((k) => `key ${k}`)],
     };
   }
 
@@ -278,13 +283,16 @@ export class BrokerEnd implements BrokerSource, BrokerTarget {
     }
   }
 
+  /** Every row of the broker, and no counter. For the caller to put in a transaction. */
+  clear(): void {
+    // Messages first: a delivery deleted while its message is there makes the schema stamp the message.
+    for (const table of this.#tables()) this.storage.sql.exec(`DELETE FROM ${quoted(table)}`);
+  }
+
   async begin(attempt: string): Promise<{ facts: BrokerFacts; view: BrokerMoveView }> {
     this.#refuseOther(attempt);
     if (this.opts.clears) {
-      this.storage.transactionSync(() => {
-        // Messages first: a delivery deleted while its message is there makes the schema stamp the message.
-        for (const table of this.#tables()) this.storage.sql.exec(`DELETE FROM ${quoted(table)}`);
-      });
+      this.storage.transactionSync(() => this.clear());
     }
     const held = this.#tables().filter((table) => this.#all(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).length > 0);
     if (held.length > 0) throw new BrokerMoveRefused([`the target already holds rows, in ${held.join(', ')}`]);
@@ -335,18 +343,33 @@ const receiverKey = (r: BrokerReceiverView) => JSON.stringify([r.eventTypes, r.e
  * has is a refusal when a delivery is open for it: such a delivery would never go and never die, and the
  * copy would still compare equal. One it owes nothing is named in the report (`missingReceivers`), since a
  * new message is then owed what the target has.
+ *
+ * With `peerCalls` that is not enough for the peer receiver: the app's next queued peer call would go
+ * another way after the move, with nothing here saying so. A target without it refuses, owed or not.
  */
 export function brokerMoveRefusals(
   from: { facts: BrokerFacts; view: BrokerMoveView },
   to: { facts: BrokerFacts; view: BrokerMoveView },
+  asked: Pick<BrokerMoveAsked, 'peerCalls' | 'limit'>,
 ): string[] {
   const out = from.facts.unknown.map((what) => `the source holds something the move does not carry: ${what}`);
   if (from.facts.schemaVersion !== to.facts.schemaVersion) {
     out.push(`the source's schema is at step ${from.facts.schemaVersion} and the target's at ${to.facts.schemaVersion}`);
   }
+  // Not said is not no: it may come from a caller the compiler never saw.
+  if (typeof asked.peerCalls !== 'boolean') out.push('whoever asked did not say whether the broker delivers this app\'s queued peer calls');
   const has = new Map(to.view.receivers.map((r) => [r.name, r]));
   for (const { receiver, deliveries } of from.facts.open) {
     if (!has.has(receiver)) out.push(`${deliveries} open deliveries are for the receiver '${receiver}', which the target does not have`);
+  }
+  if (asked.limit) {
+    const rows = from.facts.tables.reduce((n, t) => n + t.rows, 0);
+    const bytes = from.facts.tables.reduce((n, t) => n + t.bytes, 0);
+    if (rows > asked.limit.rows) out.push(`it holds ${rows} rows, more than the ${asked.limit.rows} one stop may copy`);
+    if (bytes > asked.limit.bytes) out.push(`it holds ${bytes} bytes, more than the ${asked.limit.bytes} one stop may copy`);
+  }
+  if (asked.peerCalls && !has.has(PEER_RECEIVER)) {
+    out.push(`the broker delivers this app's queued peer calls, and the target has no receiver '${PEER_RECEIVER}' for them`);
   }
   for (const r of from.view.receivers) {
     const there = has.get(r.name);
@@ -384,12 +407,24 @@ export function brokerMoveDifferences(
   return out;
 }
 
+/** What whoever starts a move has to say, since no broker can: it is the control plane's to know. */
+export interface BrokerMoveAsked {
+  /** Whether the platform has this app's queued peer calls on the broker (`DELIVERY_BROKER_PEER`). */
+  readonly peerCalls: boolean;
+  /** The most one stop may copy, counted as the report counts it. */
+  readonly limit?: { readonly rows: number; readonly bytes: number };
+  /** Default `BROKER_PAGE_BYTES`. */
+  readonly pageBytes?: number;
+}
+
 export interface BrokerCopyReport {
   readonly rows: number;
   readonly bytes: number;
   readonly pages: number;
   /** Receivers the source has and the target has not, owed nothing now. */
   readonly missingReceivers: readonly string[];
+  /** When the copy next needs waking for, or null. */
+  readonly wakeAt: number | null;
 }
 
 /**
@@ -398,9 +433,10 @@ export interface BrokerCopyReport {
  * another attempt begun. The caller has stopped the source: a row that changes while this runs makes the
  * compare differ, which is the answer wanted.
  */
-export async function copyBroker(from: BrokerSource, to: BrokerTarget, attempt: string, pageBytes: number = BROKER_PAGE_BYTES): Promise<BrokerCopyReport> {
+export async function copyBroker(from: BrokerSource, to: BrokerTarget, attempt: string, asked: BrokerMoveAsked): Promise<BrokerCopyReport> {
+  const pageBytes = asked.pageBytes ?? BROKER_PAGE_BYTES;
   const before = { facts: await from.facts(), view: await from.view() };
-  const reasons = brokerMoveRefusals(before, await to.begin(attempt));
+  const reasons = brokerMoveRefusals(before, await to.begin(attempt), asked);
   if (reasons.length > 0) throw new BrokerMoveRefused(reasons);
   let pages = 0;
   for (let at: BrokerCursor | null = null, first = true; first || at !== null; first = false) {
@@ -420,6 +456,7 @@ export async function copyBroker(from: BrokerSource, to: BrokerTarget, attempt: 
     rows: copied.facts.tables.reduce((n, t) => n + t.rows, 0),
     bytes: copied.facts.tables.reduce((n, t) => n + t.bytes, 0),
     pages,
+    wakeAt: copied.view.wakeAt,
     missingReceivers: before.view.receivers.filter((r) => !names.has(r.name)).map((r) => r.name),
   };
 }

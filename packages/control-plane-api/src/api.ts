@@ -165,6 +165,11 @@ import {
   sweepRunKind,
   sweepRunOutcome,
   scopeDump,
+  isMarkedDump,
+  isMaskedDump,
+  MASKED_BACKUP_REFUSAL,
+  MASKED_DUMP_MARKER,
+  MASKED_RESTORE_REFUSAL,
   mergeDumpPages,
   dataSubjectId as dataSubjectIdSchema,
   scopeId as scopeIdSchema,
@@ -296,8 +301,9 @@ import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddres
 import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
-import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost, JudgedBinding } from '@substrat-run/kernel';
-import { rebindRaceRefusal, rebindReviewRefusalOf, setSweepFailing, uploadedFileAccept } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, JudgedBinding, LoadMarker, LoadSchemaRecord, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
+import type { DumpObjectRow } from '@substrat-run/contracts';
+import { rebindRaceRefusal, rebindReviewRefusalOf, schemaObjectsGone, setSweepFailing, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, COPY_RESTORE_FENCE_LAPSED, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
@@ -386,9 +392,10 @@ import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
+import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
-import { COPY_MAX_BYTES, CopyNeverStill, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -444,6 +451,7 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
+import { InstallNotMovable, familyRefusal, leftBehindNote, uncarriedStateRefusal } from './uncarried-state.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -488,7 +496,7 @@ import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { PLAN_CHANGED, judgePlan, planIsWhole, retirePlanBody, retirePlanOf, type RetirePlan } from './retire-plan.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
-import { maskDump, maskRecords } from './mask.js';
+import { maskConnections, maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
 import { assembleSubjectAccess, notSearchedOf, renderSubjectAccessHtml } from './subject-access.js';
 import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, subjectReadPageCount, type SubjectNotSearched, type SubjectReadPage } from '@substrat-run/contracts';
@@ -552,7 +560,7 @@ import type {
   VerticalBundle,
 } from './deploy.js';
 import { STARTUP_TOO_SLOW, isStartupTooSlow, retryingSlowStartup } from './startup-refusal.js';
-import type { PatchScriptBindingsFn } from './wfp.js';
+import { ScriptMissingError, type PatchScriptBindingsFn } from './wfp.js';
 
 /**
  * Answer with a problem document (#113 phase 4).
@@ -687,8 +695,9 @@ import type {
   ScopeBackupStoreEntries,
   ScopeBackupWriter,
   ScopeDumpHeader,
+  StoredScopeBackup,
 } from './backups.js';
-import { CopyReadBackOverBudget, CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
+import { CopyReadBackOverBudget, CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups, SCOPE_ID_USED_REASON, scopeIdUsedBefore, scopeIdUsedRefusal } from './backups.js';
 import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
@@ -733,6 +742,8 @@ import {
   platformRoutesFacetDecision,
   platformHostDecision,
   platformSweeperDecision,
+  ownReservedModule,
+  reservedModuleName,
 } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
@@ -7853,6 +7864,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const paused = await paymentRefusal(c, confinedTenant(c.get('principal')));
       if (paused) return paused;
     }
+    // Without the slug: an install is finished in place, and its next attempt may derive another one.
+    const named = { tenantId: input.tenantId, scopeId: input.scopeId, vertical: input.vertical ?? null };
+    if (await scopeIdUsedBefore(c.var.admin, options.scopeBackups, c.get('actor'), named)) {
+      return refuse(c, 'conflict', scopeIdUsedRefusal(input.scopeId), { reason: SCOPE_ID_USED_REASON });
+    }
     await c.var.host.provisionScope(c.get('actor'), input as Parameters<ScopeHost['provisionScope']>[1]);
     const record = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
     return c.json(record, 201);
@@ -7999,7 +8015,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // platform-intent drain's `provision-sibling` handler (platform-intents.md B2).
     try {
       const result = await provisionSiblingScope(
-        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope) },
+        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
         {
           tenantId,
           parentScopeId: input.parentScopeId,
@@ -8009,6 +8025,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           owner: input.owner,
         },
       );
+      if (!result.ok && result.reason) return refuse(c, 'conflict', result.error, { reason: result.reason });
       // #2993 (K-64): the host's refusal of a sibling beside a typed app's home scope, a coded conflict.
       if (!result.ok && result.refusal) return refuse(c, 'conflict', result.error, { reason: SIBLING_OF_HOME_REASON });
       if (!result.ok) return refuseStatus(c, result.status, result.error);
@@ -8493,6 +8510,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return restored;
   };
 
+  /**
+   * Asked by every caller of `moveOntoServing`, and by a primary scope's carry, before anything is
+   * uploaded, copied or recorded: a move carries the scope's own store and nothing else, so one whose
+   * running version holds other state, or cannot be read, stays where it is (`uncarried-state.ts`).
+   */
+  const refuseUncarriedState = async (c: ReqCtx, scope: Scope): Promise<void> => {
+    const refusal = await uncarriedStateRefusal(c.var.admin, c.get('actor'), scope);
+    if (refusal) throw refusal;
+  };
+
+  /** Asked beside {@link refuseUncarriedState} by the two moves that take one scope alone, adopt and rebind. */
+  const refuseSplitFamily = async (c: ReqCtx, scope: Scope, to: string): Promise<void> => {
+    const refusal = await familyRefusal(c.var.admin, c.get('actor'), scope, to);
+    if (refusal) throw refusal;
+  };
+
   const adoptScopeOntoServing = async (
     c: ReqCtx,
     tenantId: TenantId,
@@ -8530,6 +8563,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       servingRef: serving.ref,
       acknowledge: opts.acknowledge,
     });
+    await refuseUncarriedState(c, scope);
+    await refuseSplitFamily(c, scope, serving.ref);
     const source = await verticalForScope(c, scope);
     const dest = await options.resolveVerticalRef?.(serving.ref, scope);
     if (!source || !dest) {
@@ -8692,6 +8727,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       servingRef: current.ref,
       acknowledge: opts.acknowledge,
     });
+    await refuseUncarriedState(c, scope);
     // Each end at exactly the script named: no fallback, since a guessed source would be exported,
     // found empty, and moved as if it were the data.
     const source = await options.resolveVerticalRef?.(on.entry.ref, scope);
@@ -8985,7 +9021,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     if (plan.carried === null) return 'not known';
     const names = [...plan.skipped, ...unreadableIndexes.map((u) => u.name)];
-    return names.length > LEFT_OUT_NAMED ? [...names.slice(0, LEFT_OUT_NAMED), `and ${names.length - LEFT_OUT_NAMED} more`] : names;
+    const named = names.length > LEFT_OUT_NAMED ? [...names.slice(0, LEFT_OUT_NAMED), `and ${names.length - LEFT_OUT_NAMED} more`] : names;
+    // A build that names its indexes and triggers and says nothing of views, where the platform could not read them.
+    return plan.viewsKnown ? named : [...named, 'any views the app has'];
   };
 
   /**
@@ -9122,8 +9160,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const refused: ExportBreak[] = [];
     let refusal: string | undefined;
     // An install whose script answers from a copy marked as carried away holds none of its data
-    // there, so it cannot be moved. It is named, with why, and the rest still move: the version is
-    // already served, and a promote that answered 502 now would hide that and stop the others.
+    // there, so it cannot be moved; nor can one whose data the app at one end was built too early to
+    // carry. It is named, with why, and the rest still move: the version is already served, and a
+    // promote that answered 502 now would hide that and stop the others.
     // One a later promote or a bind reached first is named too (`overtaken`), and left to it.
     const notMoved: InstallNotMoved[] = [];
     const waits: MoveWaits = { leftMs: moveWaitsCapMs };
@@ -9155,7 +9194,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const overtaken: InstallNotMoved = { scopeId: s.id, reason: OVERTAKEN_REASON, overtaken: true };
         let left: InstallNotMoved | null = null;
         if (e instanceof CarriedAwaySource) {
-          left = { scopeId: s.id, reason: `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went` };
+          left = {
+            scopeId: s.id,
+            reason: `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went. ` +
+              'It shows that emptied copy until this is fixed, and a later promote moves it once its script serves where its data is',
+          };
+        } else if (e instanceof CopyNotCarried) {
+          // Its words do not say to promote this version again, so it needs no serving check.
+          left = { scopeId: s.id, intact: true, reason: `${e.why}. Nothing was changed, and its data is whole where it runs` };
+        } else if (e instanceof InstallNotMovable) {
+          left = { scopeId: s.id, reason: e.why, intact: true };
         } else if (e instanceof InstallLeft || e instanceof CopyNeverStill) {
           // Its reason says to promote this version again, which is right only while this one is served.
           const now = await c.var.admin.verticalServing(actor, slug);
@@ -9177,7 +9225,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             vertical: slug,
             version: versionId,
             status: e instanceof ControlPlaneError ? e.status : 412,
-            message: messageOfThrow(e),
+            // Not its own message, which says to serve another version first: that does not reach an install on a script of its own.
+            message: e instanceof CopyNotCarried ? `scope ${s.id} was not moved: ${left.reason}` : messageOfThrow(e),
           }, e);
         } else if (isBindExportBreakRefusal(e) || (e instanceof ControlPlaneError && e.message.startsWith(BIND_EXPORT_BREAK_REFUSAL))) {
           refusal ??= e.message; // the host's own refusal (the answer moved under us): counts only
@@ -9281,6 +9330,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       servingRef: serving.ref,
       acknowledge: bindAck,
     });
+    // Also where the data is to be left behind: that says so of the scope's data, not of what else its version holds.
+    await refuseUncarriedState(c, scope);
+    await refuseSplitFamily(c, scope, serving.ref);
     const move = { acknowledge: bindAck };
     if (opts.abandonData) {
       // Directory-only crossing: no bytes move, so the frontier gate has nothing to
@@ -9948,6 +10000,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const to = incoming.deploymentRef ?? null;
     const from = await routeOf(c, scope);
     if (!to || !from || from === to) return null;
+    // A preview's or a fork's carry goes on: it holds a copy, and starts over from the install it copies.
+    if (isPrimaryScope(scope)) await refuseUncarriedState(c, scope);
     // Resolve each end at exactly the script named above. No fallback to the prod channel:
     // a guessed source would be exported, found empty, and carried as if it were the data.
     const source = scope.servingRef
@@ -13760,13 +13814,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * last.
    */
   const backupStage = (writer: ScopeBackupWriter, sealer: SubjectSealer) => {
-    const none = (stageId: string) => ({ stageId, entries: 0, tables: new Map<string, ScopeDumpObject[] | undefined>(), holdsData: false });
+    const none = (stageId: string) => ({ stageId, entries: 0, tables: new Map<string, Pick<ScopeDumpTable, 'objects' | 'objectKinds'> | undefined>(), holdsData: false });
     let last = none('');
-    const took = (stageId: string, seq: number, tables: readonly { name: string; rows: readonly unknown[]; objects?: ScopeDumpObject[] }[]) => {
+    const took = (stageId: string, seq: number, tables: readonly { name: string; rows: readonly unknown[]; objects?: ScopeDumpObject[]; objectKinds?: ScopeDumpTable['objectKinds'] }[]) => {
       if (stageId !== last.stageId) last = none(stageId);
       last.entries = Math.max(last.entries, seq + 1);
-      // A table's indexes and triggers ride with its first page.
-      for (const t of tables) last.tables.set(t.name, last.tables.get(t.name) ?? t.objects);
+      // A table's indexes, triggers and views, and which of them were looked for, ride with its first page.
+      for (const t of tables) {
+        last.tables.set(t.name, last.tables.get(t.name) ?? (t.objects ? { objects: t.objects, ...(t.objectKinds ? { objectKinds: t.objectKinds } : {}) } : undefined));
+      }
       last.holdsData ||= holdsScopeData(tables);
     };
     return {
@@ -13788,7 +13844,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       /** Whether any row written says the scope holds state (`SPINE_DATA_TABLES`, or a module table's). */
       holdsData: () => last.holdsData,
       /** What a restore of the copy does with the app's own indexes and triggers. Throws where it would refuse the copy for one. */
-      objects: () => dumpObjectsPlan([...last.tables].map(([name, objects]) => ({ name, ddl: '', ...(objects ? { objects } : {}) }))),
+      objects: () => dumpObjectsPlan([...last.tables].map(([name, held]) => ({ name, ddl: '', ...held }))),
       /** The scope's own stage as written: what a job that finishes the backup commits. */
       scopeStage: () => ({ stageId: last.stageId, entries: last.entries, tables: last.tables.size }),
       discard: () => writer.discard(last.stageId),
@@ -15426,8 +15482,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         : copies[0] !== last
           ? 'newest-not-by-reference'
           : 'whole';
+    const logs = (last?.reference?.tables ?? []).filter((t) => t.kind === 'log');
+    const left = logs.reduce((n, t) => n + (t.left ?? 0), 0);
+    // Only what was checked: a copy stored before log tables were counted says nothing about them.
+    const logsSaid = logs.every((t) => t.left !== undefined)
+      ? `Its log tables were counted against what each table still held when it had been read, and the copy holds no fewer; ${left} row(s) had left them meanwhile, by retention, a drain or a prune.`
+      : 'It was taken before log tables were counted: that a log table lacks no row it should hold was not checked.';
     const note = {
-      whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row it should. A restore from it finds all of them; the PITR rewind it names stays possible for 30 days.`,
+      whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row its append-only tables held when it began. ${logsSaid} The PITR rewind it names stays possible for 30 days.`,
       'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on that copy; the copies before it are kept. Leave the switch as it is and report the copy: turning it off makes the next copy a snapshot of every table in one transaction, which is not shown to be safe for a large directory.',
       none: mode === 'on' ? 'No stored copy was taken by reference yet. The first one is taken at the next due pass; read this again after it.' : 'The switch is not on, so no copy reads by reference. Nothing to rely on yet.',
       'newest-not-by-reference': 'The newest copy was taken the old way; the last by reference is older. Read the faults: the by-reference copy was refused or failed since.',
@@ -16432,7 +16494,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ref: s.ref,
           createdAt: s.createdAt,
         })),
-        connections: mask ? await maskRecords(connections, mask) : connections,
+        connections: mask ? await maskConnections(connections, mask) : connections,
         adminLog,
         data: data.map((dump) => jsonDump(dump)),
       };
@@ -16457,31 +16519,69 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // a vertical deployment, the same dump is then loaded THERE — the bytes the router
   // actually serves. (Yes, that stores the dump twice in delegated mode; the
   // placeholder copy is the price of one canonical audited path, same as export.)
-  /** #1869: the optional re-point hint a restore body may carry beside the dump. */
+  /**
+   * What a restore body may carry beside the dump: #1869's re-point hint, an export's own word that it is
+   * masked, and a person's way past the schema guard (`loadSchemaLoss`) in an emergency, whose reason
+   * goes in the admin row.
+   */
   const restoreSourceHint = z.object({
     sourceScopeId: scopeIdSchema.optional(),
-    /** A person's way past the schema guard (`loadSchemaLoss`) in an emergency: the reason goes in the admin row. */
+    masked: z.unknown().optional(),
     acceptSchemaLoss: z.object({ reason: z.string().trim().min(1).max(500) }).strict().optional(),
+    /** Platform staff's word to load the copy's empty cells as NULL (`emptyCellJudge`): the reason goes in the admin row. */
+    acceptEmptyCells: z.object({ reason: z.string().trim().min(1).max(500) }).strict().optional(),
   });
 
-  /** The schema record this host's last restore of `scopeId` wrote in its admin row, as a load's answer carries it. */
-  const hostSchemaRecord = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId): Promise<{ schemaRecord?: unknown }> => {
-    const rows = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'restoreScope', order: 'desc', limit: 1 });
-    const after = rows[0]?.after as { schemaRecord?: unknown } | null | undefined;
-    return after?.schemaRecord ? { schemaRecord: after.schemaRecord } : {};
-  };
-  const ACCEPT_SCHEMA_LOSS_STAFF = 'only platform staff can load a file past what it cannot put back (acceptSchemaLoss)';
-  /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
-  const heldBackupRestoreBody = z.object({ sourceScopeId: scopeIdSchema.optional(), acceptSchemaLoss: restoreSourceHint.shape.acceptSchemaLoss }).strict();
-  const HELD_BACKUP_BODY = 'a backup restore takes no body, or { "sourceScopeId": "<scope>", "acceptSchemaLoss": { "reason": "<why>" } }, each optional';
   /**
-   * The source a held backup's restore names, and a person's word past the schema guard, or why its
+   * Whether a held backup is of a masked copy, judged by the mark alone: a backup of a live app
+   * may hold dead seats. Every entry is read, so one in parts is judged before any is staged.
+   */
+  const heldBackupIsMasked = async (held: StoredScopeBackup): Promise<boolean> => {
+    for (let index = 0; index < held.entries; index++) {
+      if (isMarkedDump((await held.entry(index)).tables)) return true;
+    }
+    return false;
+  };
+
+  /**
+   * The schema record this host's last restore of `scopeId` wrote in its admin row, as a load's answer carries it.
+   * For a scope a deployment serves, what is gone is read there after the load, against `before`: a build that
+   * answers no record may not put back what the file names either. Unread on either side, no record is answered,
+   * so nobody is told that nothing is gone.
+   */
+  const hostSchemaRecord = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    vertical?: VerticalClient,
+    before?: readonly DumpObjectRow[],
+  ): Promise<{ schemaRecord?: unknown }> => {
+    const now = vertical && before ? await servingObjectsOf(vertical, scopeId) : undefined;
+    if (vertical && !(before && now)) return {};
+    const rows = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'restoreScope', order: 'desc', limit: 1 });
+    const recorded = (rows[0]?.after as { schemaRecord?: LoadSchemaRecord } | null | undefined)?.schemaRecord;
+    if (!before || !now) return recorded ? { schemaRecord: recorded } : {};
+    const lacking = schemaObjectsGone(before, now);
+    if (!recorded && lacking.length === 0) return {};
+    return { schemaRecord: { ...(recorded ?? { unknown: [], skipped: [], unknownViews: [] }), lacking } };
+  };
+  /** Either word past what a restore refuses is platform staff's alone, on every route that takes one. */
+  const staffWordRefusal = (c: Context<{ Variables: Vars }>, said: { acceptSchemaLoss?: unknown; acceptEmptyCells?: unknown }): string | null => {
+    if (staffCaller(c)) return null;
+    if (said.acceptSchemaLoss) return 'only platform staff can load a file past what it cannot put back (acceptSchemaLoss)';
+    return said.acceptEmptyCells ? 'only platform staff can load a file with cells that hold no value (acceptEmptyCells)' : null;
+  };
+  /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
+  const heldBackupRestoreBody = restoreSourceHint.omit({ masked: true }).strict();
+  const HELD_BACKUP_BODY = 'a backup restore takes no body, or { "sourceScopeId": "<scope>", "acceptSchemaLoss": { "reason": "<why>" }, "acceptEmptyCells": { "reason": "<why>" } }, each optional';
+  /**
+   * The source a held backup's restore names, and a person's word past what it refuses, or why its
    * body is refused. No body names neither. A restore whose stores a job stages is finished by a later
    * call to this route, and that call's body is the one the load reads, so it carries the word again.
    */
   const heldBackupSourceOf = async (
     c: Context<{ Variables: Vars }>,
-  ): Promise<{ sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss } | { refused: string }> => {
+  ): Promise<z.infer<typeof heldBackupRestoreBody> | { refused: string }> => {
     const text = await c.req.text();
     if (text.trim() === '') return {};
     let raw: unknown;
@@ -16492,10 +16592,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const parsed = heldBackupRestoreBody.safeParse(raw);
     if (!parsed.success) return { refused: HELD_BACKUP_BODY };
-    return {
-      ...(parsed.data.sourceScopeId === undefined ? {} : { sourceScopeId: parsed.data.sourceScopeId }),
-      ...(parsed.data.acceptSchemaLoss === undefined ? {} : { acceptSchemaLoss: parsed.data.acceptSchemaLoss }),
-    };
+    return parsed.data;
   };
 
   app.post('/tenants/:tenantId/scopes/:scopeId/restore', async (c) => {
@@ -16519,17 +16616,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #1869: where the uploaded file says it came from, when the caller had to set the dump's
     // own `scopeId` to something else. A hint for the grant re-point ONLY: the dump's
     // `tenantId`/`scopeId` below still choose the keys that open its sealed payloads.
-    const { sourceScopeId: sourceHint, acceptSchemaLoss: asked } = restoreSourceHint.parse(raw);
-    if (asked && !staffCaller(c)) return refuse(c, 'forbidden', ACCEPT_SCHEMA_LOSS_STAFF);
+    const said = restoreSourceHint.parse(raw);
+    // A tenant's own credential reaches this route for an app's import, and that is no person's word.
+    const notStaff = staffWordRefusal(c, said);
+    if (notStaff) return refuse(c, 'forbidden', notStaff);
+    const { sourceScopeId: sourceHint, masked, acceptEmptyCells } = said;
     // An uploaded file that names none of the app's schema loads as it always did, and says what was
     // not put back (`uploadedFileAccept`). Staff's own reason wins. Set here, after the gate, and only
     // at this door: a move, a promote copy, a fork and a rollback are judged by the guard alone.
-    const acceptSchemaLoss = asked ?? uploadedFileAccept(dump.tables);
+    const acceptSchemaLoss = said.acceptSchemaLoss ?? uploadedFileAccept(dump.tables);
     // A backup with no tables is not a scope dump — name that plainly rather than letting
     // the empty replay reach the checker and surface as a bare `internal error` (#321).
     if (dump.tables.length === 0) {
       return refuseStatus(c, 422, 'restore refused: the backup has no tables — not a scope dump');
     }
+    // A file from before the mark may only say so itself. It gets the mark here, so a copy it is
+    // loaded into, and every backup of that copy, is known too.
+    const carried = masked === true && !isMarkedDump(dump.tables) ? [...dump.tables, MASKED_DUMP_MARKER] : dump.tables;
+    // A masked copy loads into a preview or a snapshot copy, never over a live app's data.
+    if (isPrimaryScope(scope) && isMaskedDump(carried, masked)) return refuseStatus(c, 422, MASKED_RESTORE_REFUSAL);
     // #2207: the dump's stores against the destination's declaration, before anything is written.
     if (options.platformScopeStores) {
       try {
@@ -16550,8 +16655,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // keyed by (scope, subject), so a copy of scope A landing in scope B — a backout onto
       // a different scope, a world loaded sideways — must be opened with A's keys. Using
       // the destination's would find no key, null every payload, and call it a restore.
-      const tables = await openDump(dump.tables, sealerFor(c, tenantIdSchema.parse(dump.tenantId), scopeIdSchema.parse(dump.scopeId)));
-      return c.json(await loadIntoScope(c, scope, { header: dump, tables, sourceHint, ...(acceptSchemaLoss ? { acceptSchemaLoss } : {}) }));
+      const emptyCells = emptyCellJudge(acceptEmptyCells);
+      const tables = emptyCells.take(await openDump(carried, sealerFor(c, tenantIdSchema.parse(dump.tenantId), scopeIdSchema.parse(dump.scopeId))));
+      return c.json(await loadIntoScope(c, scope, { header: dump, tables, sourceHint, loadedFrom: 'file', emptyCells, ...(acceptSchemaLoss ? { acceptSchemaLoss } : {}) }));
     } catch (e) {
       return restoreFailed(c, scope, e);
     }
@@ -16577,7 +16683,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!store) return refuseStatus(c, 501, 'no backup target configured');
     const named = await heldBackupSourceOf(c);
     if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
-    if (named.acceptSchemaLoss && !staffCaller(c)) return refuse(c, 'forbidden', ACCEPT_SCHEMA_LOSS_STAFF);
+    const notStaff = staffWordRefusal(c, named);
+    if (notStaff) return refuse(c, 'forbidden', notStaff);
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     const fenced = await refuseStoresFenced(c, scope);
@@ -16598,6 +16705,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const held = await store.get({ tenantId, scopeId: sourceScopeId, capturedAt });
     if (!held) return refuse(c, 'not_found', `no backup for scope ${sourceScopeId} at ${capturedAt}`);
     const { header } = held;
+    // A copy loaded from a masked file can be backed up, and that backup is masked too. Asked only of
+    // another scope's backup: a live scope takes no masked load, so its own is never one, and putting
+    // it back reads no entry beyond the load's.
+    if (isPrimaryScope(scope) && sourceScopeId !== scopeId) {
+      try {
+        if (await heldBackupIsMasked(held)) return refuseStatus(c, 422, MASKED_BACKUP_REFUSAL);
+      } catch (e) {
+        return restoreFailed(c, scope, e);
+      }
+    }
     // A backup taken since D-69 holds its stores as store pages; one taken before, inline in its header.
     const pagedStores: RestoreStore[] = held.storeEntries.map((entry) => ({
       binding: entry.binding,
@@ -16664,7 +16781,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return started;
         }
       : undefined;
+    const emptyCells = emptyCellJudge(named.acceptEmptyCells);
     const jobInput = {
+      emptyCells,
       ...(staged ? { staged } : {}),
       ...(handOff ? { handOff } : {}),
       ...(named.acceptSchemaLoss ? { acceptSchemaLoss: named.acceptSchemaLoss } : {}),
@@ -16686,8 +16805,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (tables.length === 0) {
           return refuseStatus(c, 422, 'restore refused: the backup has no tables — not a scope dump');
         }
-        const opened = await openDump(mergeDumpPages([tables]), sealer);
-        return await answer(() => loadIntoScope(c, scope, { header, tables: opened, pagedStores, ...jobInput }));
+        const opened = emptyCells.take(await openDump(mergeDumpPages([tables]), sealer));
+        return await answer(() => loadIntoScope(c, scope, { header, tables: opened, pagedStores, loadedFrom: 'held-backup', ...jobInput }));
       }
       // The host judges the roles the backup seats or defines before anything is replaced (#2555), and
       // records the tables it restores. So it is handed every table's schema and the role tables' rows,
@@ -16701,11 +16820,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             const entry = await held.entry(index);
             let staged: { staged: boolean } | 'predates';
             if (entry.kind === 'page') {
-              const tables = await openDump(entry.tables, sealer);
+              const tables = emptyCells.take(await openDump(entry.tables, sealer));
               judged.page(tables);
               staged = await retryTransient(() => vertical.stageScopePage(scopeId, stageId, index, tables));
             } else {
-              const tables = await openDump(entry.tables, sealer);
+              const tables = emptyCells.take(await openDump(entry.tables, sealer));
               judged.changes(tables);
               staged = await retryTransient(() => vertical.stageScopeChanges(scopeId, stageId, index, tables));
             }
@@ -16719,7 +16838,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
         return { dump: { stageId }, tables: judged.tables() };
       };
-      return await answer(() => loadIntoScope(c, scope, { header, tables: [], stage, pagedStores, ...jobInput }));
+      return await answer(() => loadIntoScope(c, scope, { header, tables: [], stage, pagedStores, loadedFrom: 'held-backup', ...jobInput }));
     } catch (e) {
       return restoreFailed(c, scope, e);
     }
@@ -16743,7 +16862,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       tables: ScopeDumpTable[];
       stage?: (vertical: VerticalClient) => Promise<{ dump: StagedDump; tables: ScopeDumpTable[] }>;
       sourceHint?: ScopeId;
+      /** What the route was handed, for the restore's admin row. */
+      loadedFrom: 'file' | 'held-backup';
       acceptSchemaLoss?: AcceptSchemaLoss;
+      /** Has judged `tables`, or judges what `stage` reads: read once the tables are in hand. */
+      emptyCells: EmptyCellJudge;
       /** A backup's stores held as store pages (D-69). Inline ones are the header's `stores`. */
       pagedStores?: readonly RestoreStore[];
       /** The stores already staged at the scope by a job (D-69, #2854): committed here, not moved again. */
@@ -16813,9 +16936,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const tables = staged?.tables ?? input.tables;
       const landing = { ...header, tables, stores: platform ? [] : header.stores };
       const accept = input.acceptSchemaLoss ? { acceptSchemaLoss: input.acceptSchemaLoss } : {};
+      // This host's copy of a scope a deployment serves is a placeholder: what the load leaves the scope
+      // without is judged, refused and recorded by what the deployment holds now.
+      const servingObjects = vertical ? await servingObjectsOf(vertical, scopeId) : undefined;
+      const emptied = input.emptyCells.accepted();
       const hostReplay = await c.var.host.restoreScope(
         actor, tenantId, scopeId, landing,
-        sourceHint || input.acceptSchemaLoss ? { ...(sourceHint ? { sourceScopeId: sourceHint } : {}), ...accept } : undefined,
+        {
+          loadedFrom: input.loadedFrom,
+          ...(sourceHint ? { sourceScopeId: sourceHint } : {}),
+          ...accept,
+          ...(emptied ? { acceptEmptyCells: emptied } : {}),
+          ...(servingObjects ? { servingObjects } : {}),
+        },
       );
       // #1742: the recorded OFF positions ride the restore, so the deployment switches them
       // off in the replay's own event — its own sweeper cannot land in between.
@@ -16866,11 +16999,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return {
         restored: scopeId,
         tables: tables.length,
+        ...(emptied?.cells.length ? { emptyCells: emptied.cells } : {}),
         // #2820: what the deployment serving the scope did with the dump's own indexes and triggers.
         ...(restored ? { moduleObjects: restored.moduleObjects } : {}),
-        // What the load recorded of the schema (what was not put back among it): the deployment's, or with
-        // none, this host's own, which its restore's admin row holds.
-        ...(restored?.schemaRecord ? { schemaRecord: restored.schemaRecord } : !vertical ? await hostSchemaRecord(c, tenantId, scopeId) : {}),
+        // What the load recorded of the schema (what was not put back among it): the deployment's own, or
+        // where its build answers none, this host's.
+        ...(restored?.schemaRecord ? { schemaRecord: restored.schemaRecord } : await hostSchemaRecord(c, tenantId, scopeId, vertical, servingObjects)),
         ...storeReplayFields(replays),
       };
     } catch (e) {
@@ -17160,11 +17294,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { acknowledge } = await readJsonBody(c, adoptVerticalServingBody);
     const adopted: string[] = [];
     const alreadyAdopted: string[] = [];
+    // An install a move would leave something of behind stays where it is, and the rest still move.
+    const left: InstallNotMovable[] = [];
     const waits: MoveWaits = { leftMs: moveWaitsCapMs };
     try {
       for (const s of owned) {
-        const r = await adoptScopeOntoServing(c, s.tenantId, s.id, { acknowledge, waits });
-        (r.alreadyAdopted ? alreadyAdopted : adopted).push(s.id);
+        try {
+          const r = await adoptScopeOntoServing(c, s.tenantId, s.id, { acknowledge, waits });
+          (r.alreadyAdopted ? alreadyAdopted : adopted).push(s.id);
+        } catch (e) {
+          if (!(e instanceof InstallNotMovable)) throw e;
+          left.push(e);
+        }
+      }
+      if (left.length > 0) {
+        return refuse(c, 'conflict', left.map((e) => e.message).join('\n'),
+          { adopted, alreadyAdopted, installsNotMoved: left.map((e) => ({ scopeId: e.scopeId, reason: e.why, intact: true })) });
       }
     } catch (e) {
       if (e instanceof ControlPlaneError) {
@@ -17613,6 +17758,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
       if (pruned) throw pruned;
     }
+    // Read before anything moves, off the version it runs now. An install's carry is refused instead (`carryEnds`).
+    const behind = scope && !isPrimaryScope(scope) ? await uncarriedStateRefusal(c.var.admin, actor, scope) : undefined;
     // A refusal throws a ControlPlaneError, which the app's error boundary relays with its
     // status and records as an ops failure. An unknown scope carries nothing, and the bind
     // below refuses it as it always has.
@@ -17636,6 +17783,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         recarry: () => carryOntoVersion(c, scope, versionId, { dropServingRef: repairPreviewPin }),
       });
     };
+    const answer = async () => ({
+      ...(await c.var.admin.getScopeRecord(actor, tenantId, scopeId)),
+      ...(carried && behind ? { leftBehind: leftBehindNote(behind) } : {}),
+    });
     if (snapshot) {
       if (!scope) {
         return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
@@ -17672,11 +17823,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await carry();
         await bind({ acknowledge, snapshot: true });
       }
-      return c.json(await c.var.admin.getScopeRecord(actor, tenantId, scopeId));
+      return c.json(await answer());
     }
     await carry();
     await bind({ acknowledge });
-    return c.json(await c.var.admin.getScopeRecord(actor, tenantId, scopeId));
+    return c.json(await answer());
   });
 
   /** K-70: what a history read needs, per request (every data set's, not only the admin log's). */
@@ -18789,6 +18940,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           { reason: BUNDLE_NOT_ADMITTED_REASON, version: version.id },
         );
       }
+      const unread = version ? await judgeArchivedBytes(c, slug, version, 'listing') : null;
+      if (unread) return unread;
     }
     await c.var.admin.setVerticalListed(c.get('actor'), slug, listed);
     return c.json({ slug, listed });
@@ -19359,20 +19512,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * #3612: judge the bytes an upload read back from `version`'s archive script against the digest the
-   * control plane took at its push, before they are uploaded anywhere. Every upload writes one
-   * `bundle-admission` line saying what it found. Bytes that are not the stored ones are recorded as
-   * an operational failure and refused; so is a listed
-   * app's version pushed before the digest (`undigestedListedRefusal`).
+   * #3612: judge the bytes read back from `version`'s archive script against the digest the control plane
+   * took at its push: before an upload carries them anywhere, before a promote moves the channel, and
+   * before a listing (`judgeArchivedBytes`). Every judgement writes one `bundle-admission` line saying what it found. Bytes that are not the stored ones are recorded as
+   * an operational failure and refused; so is a version carrying a module of its own under a reserved
+   * name (`ownReservedModule`), and a listed app's version pushed before the digest (`undigestedListedRefusal`).
    */
   const judgeUploadBytes = async (
     admin: HostAdmin,
     actor: PlatformActorId,
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
-    modules: VerticalBundle['modules'],
-    upload: 'serve' | 'environment' | 'rewrap',
+    { entry, modules }: Pick<VerticalBundle, 'entry' | 'modules'>,
+    upload: 'serve' | 'environment' | 'rewrap' | 'promote' | 'listing',
   ): Promise<void> => {
+    const nothing = upload === 'promote' ? 'nothing was promoted' : upload === 'listing' ? 'the app was not listed' : 'nothing was uploaded';
     const outcome = await bundleAdmissionOutcome(version.bundleDigest, modules);
     console.log(JSON.stringify({ substrat: 'bundle-admission', vertical: slug, versionId: version.id, upload, outcome: outcome.kind, enforced: true }));
     if (outcome.kind === 'mismatched') {
@@ -19380,12 +19534,55 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `the module bytes read back from version ${version.id}'s archive script are not the ones the control plane ` +
         `stored at its push (stored ${outcome.admitted.slice(0, 12)}…, read ${outcome.digest.slice(0, 12)}…)`;
       recordFailure({ actor, operation: 'deploy.bundle-admission', stage: upload, vertical: slug, version: version.id, message });
-      throw substratError('conflict', `${message}; nothing was uploaded. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
+      throw substratError('conflict', `${message}; ${nothing}. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
+    }
+    const reserved = ownReservedModule({ entry, modules });
+    if (reserved !== undefined) {
+      const message = `version ${version.id} carries '${reserved}', a name the platform reserves for a module it adds`;
+      recordFailure({ actor, operation: 'deploy.bundle-admission', stage: upload, vertical: slug, version: version.id, message });
+      throw substratError('conflict', `${message}; ${nothing}. Rename the module and push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
     }
     if (outcome.kind === 'undigested') {
       const refusal = await undigestedListedRefusal(admin, actor, slug, version);
       if (refusal) throw refusal;
     }
+  };
+
+  /**
+   * The same judgement where nothing is uploaded yet: a promote asks it before the channel moves, and a
+   * listing asks it of the version on prod. Null when the version passes; bytes that do not pass throw as
+   * they do at an upload. A script that cannot be read is not judged, so it is refused too: the caller tries
+   * again, and it is logged rather than filed, since nothing changed and the next try may read it. One that is
+   * gone is filed, since no later try reads it. A version with no manifest is the serve's to refuse, and a
+   * control plane that serves nothing in place reads none.
+   */
+  const judgeArchivedBytes = async (
+    c: Context<{ Variables: Vars }>,
+    slug: string,
+    version: Pick<VerticalVersion, 'id' | 'bundleDigest' | 'deploymentRef'>,
+    door: 'promote' | 'listing',
+  ): Promise<Response | null> => {
+    if (!options.deployVertical || !options.fetchVerticalModules || !version.deploymentRef) return null;
+    const actor = c.get('actor');
+    const manifestJson = await c.var.admin.versionManifest(actor, slug, version.id);
+    if (!manifestJson) return null;
+    const { entry } = storedDeployManifest.parse(JSON.parse(manifestJson));
+    let modules: VerticalBundle['modules'];
+    try {
+      modules = await options.fetchVerticalModules(version.deploymentRef);
+    } catch (e) {
+      const nothing = door === 'promote' ? 'nothing was promoted' : 'the app was not listed';
+      if (e instanceof ScriptMissingError) {
+        throw new ControlPlaneError(
+          502, `the script of version ${version.id} is missing; ${nothing}. Push the app again as a new version and promote that one`, undefined, { cause: e },
+        );
+      }
+      console.warn('bundle-admission: the archive script could not be read', { vertical: slug, versionId: version.id, door, error: messageOfThrow(e) });
+      c.set('failureRecorded', true);
+      return refuse(c, 'unavailable', `the script of version ${version.id} could not be read, so it could not be judged; ${nothing}. Try again`);
+    }
+    await judgeUploadBytes(c.var.admin, actor, slug, version, { entry, modules }, door);
+    return null;
   };
 
   // -- Track B: a version without the supervisor class never serves a scope a facet holds ----------
@@ -19797,7 +19994,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
     const modules = await options.fetchVerticalModules(version.deploymentRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
-    await judgeUploadBytes(admin, actor, slug, version, modules, 'serve');
+    await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules }, 'serve');
     // D-85 (#3752): the pass box, read from the version's own bundle (it carries `substrat-passes.js`)
     // and kept on a serving script that already has its class, as the broker is.
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
@@ -20215,6 +20412,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // which a move registered on one of these scopes takes too, so no move starts between here and the bind.
     const held = await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses);
     if (held) throw held;
+    // Before the upload, for each scope this serve would move onto `ref`: one already there is not moved.
+    for (const moving of [scope, ...following]) {
+      const refusal = moving.servingRef === ref ? undefined : await uncarriedStateRefusal(admin, actor, moving);
+      if (refusal) {
+        throw new ControlPlaneError(409, `${refusal.message}. This app cannot serve an environment from a new script yet. The environments it serves already go on as they are`);
+      }
+    }
     // K-74: the preview and its followers run this version from the upload: judged before anything is deleted, uploaded or moved.
     // What runs under the environment's scopes is what ITS script serves now (`prior`), not the vertical's serving pointer.
     if (prior?.versionId !== versionId) {
@@ -20224,7 +20428,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     const modules = await deps.fetchVerticalModules(archiveRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
-    await judgeUploadBytes(admin, actor, slug, version, modules, 'environment');
+    await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules }, 'environment');
     // D-85 (#3752): the pass box, read from the version's own bundle (it carries `substrat-passes.js`)
     // and kept on a serving script that already has its class, as the broker is.
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
@@ -20451,7 +20655,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * D-83 with K-65: delete each script in `left` (scripts a named environment left for a newer major)
    * that `environmentScriptDeleteRefusal` lets go, and answer the ones deleted, for the record to forget.
-   * One the guard keeps (its rollback point not yet expired, a copy not yet swept) is kept, and asked
+   * One the guard keeps (its rollback point not yet expired, a scope moved from it still living) is kept, and asked
    * again at the next serve. Nothing is deleted without a deleter. A delete that fails (a 5xx, a 429) is
    * logged and kept too: an old script must never fail the serve it rides on (the review on #4036).
    */
@@ -20464,7 +20668,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<string[]> => {
     if (!left.length || !options.deleteVerticalScript) return [];
     const actor = c.get('actor');
-    const inputs = await environmentScriptDeleteInputs(c.var.admin, actor, tenantId, slug);
+    const inputs = await environmentScriptDeleteInputs(c.var.admin, actor, tenantId, slug, left.map((e) => e.ref));
     const gone: string[] = [];
     for (const e of left) {
       const kept = environmentScriptDeleteRefusal({ slug, name, ref: e.ref, storageStranded: false, ...inputs });
@@ -20827,6 +21031,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return out;
   };
 
+  /**
+   * #3721: what a review says of the scopes' roles: the promote's own refusal, narrowed as it is, and
+   * `roleRefusalsUnavailable` for whatever could not be judged. It never throws, because the rest of
+   * the review stands without it, and it never leaves an unjudged scope unsaid.
+   */
+  const reviewedRolesOf = async (c: ReqCtx, slug: string, versionId: string, pin: string | null): Promise<Record<string, unknown>> => {
+    try {
+      const roles = await releaseRoleRefusalsOf(c, slug, versionId);
+      const unjudged = roles.failed.length + roles.unread;
+      return {
+        ...(roles.refused.length > 0 ? roleStateAnswer(roles, pin)?.extra : {}),
+        ...(unjudged > 0 ? { roleRefusalsUnavailable: `the roles of ${unjudged} of the scopes this version would move could not be judged` } : {}),
+      };
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 503) return { roleRefusalsUnavailable: e.message };
+      console.warn('promote.role-state.unjudged', { slug, versionId, detail: messageOfThrow(e) });
+      return { roleRefusalsUnavailable: 'the roles could not be judged' };
+    }
+  };
+
   // #1705 PR 3: which installed apps promoting `?versionId=` would break (an export they import,
   // dropped or re-versioned), BEFORE promoting, so a dialog can show it and ask for the
   // acknowledgement up front, as it does for the digests. The promote's own 409 carries the same
@@ -20853,7 +21077,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         throw e;
       },
     );
-    return c.json({ affected: visible, ...(otherTenants ? { otherTenants } : {}), ...rename });
+    // #3721: likewise the scopes whose stored seats refuse this version's roles, which no
+    // acknowledgement passes. Only for a caller that asks (`?roles=1`): it reads the version's manifest,
+    // and each scope the promote would move when the version declares a system-held role.
+    const roles = c.req.query('roles') === '1' ? await reviewedRolesOf(c, slug, versionId, pin) : {};
+    return c.json({ affected: visible, ...(otherTenants ? { otherTenants } : {}), ...rename, ...roles });
   });
 
   app.post('/verticals/:slug/channels/:channel/promote', async (c) => {
@@ -21012,6 +21240,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       const unbound = stored ? unboundCredentialRefusal(versionId, stored.data) : null;
       if (unbound) throw unbound;
+    }
+    // #3612: the bytes the serve will read back are judged now, before a copy is taken or the channel moves; the
+    // serve judges them again right before its upload. One that is not admitted is the host's to refuse, below.
+    if (channel === 'prod' && incoming?.admission === 'admitted') {
+      const unread = await judgeArchivedBytes(c, slug, incoming, 'promote');
+      if (unread) return unread;
     }
     // #2351: a version whose bundle was never read is read now, before anything moves.
     const bundleRefusal = await bundleMigrationsRefusal(c.var.admin, c.get('actor'), slug, versionId);
@@ -21880,6 +22114,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         content: new Uint8Array(await value.arrayBuffer()),
         contentType: value.type || 'application/javascript+module',
       });
+    }
+    const reserved = reservedModuleName(modules.map((m) => m.name));
+    if (reserved !== undefined) {
+      return refuseStatus(c, 422, `'${reserved}' is a name the platform reserves for a module it adds; rename the module and push again`);
     }
     if (!modules.some((m) => m.name === manifest.entry)) {
       return refuse(c, 'validation_failed', `entry module '${manifest.entry}' is not among the uploaded files`);
@@ -25633,11 +25871,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         (s) => s.kind === 'preview' && s.slug === previewSlug(gate.slug, name) && s.status !== 'reaped',
       );
       if (ref || earlierRefs.length) {
-        const before = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug);
-        const others = {
-          scopes: before.scopes.filter((s) => s.id !== preview?.id),
-          copies: before.copies.filter((cp) => cp.scopeId !== preview?.id),
-        };
+        const others = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug, [...(ref ? [ref] : []), ...earlierRefs], preview?.id);
         for (const r of [...(ref ? [ref] : []), ...earlierRefs]) {
           const held = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref: r, storageStranded: false, ...others });
           // An earlier major's script is held by the rollback point its scope left there (owner decision
@@ -25661,7 +25895,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       let script: { scriptDeleted: string } | { scriptKept: string } | undefined;
       const earlierScripts: { deleted: string[]; kept: string[] } = { deleted: [], kept: [] };
       if (ref || earlierRefs.length) {
-        const after = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug);
+        const after = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug, [...(ref ? [ref] : []), ...earlierRefs]);
         const deleteOne = async (r: string): Promise<string | null> => {
           const kept = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref: r, storageStranded, ...after })
             ?? (options.deleteVerticalScript ? null : `the script '${r}' of the environment '${name}' is kept: this control plane deletes no scripts`);
@@ -28033,7 +28267,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
     const modules = await options.fetchVerticalModules(ref);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
-    await judgeUploadBytes(admin, actor, slug, version, modules, 'rewrap');
+    await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules }, 'rewrap');
     // The supplies as the push decided them: the sweeper and the broker as recorded, the pass box and
     // the facet read from the same bundle the push read them from.
     const supplyBroker = manifest.platformBroker === true;
