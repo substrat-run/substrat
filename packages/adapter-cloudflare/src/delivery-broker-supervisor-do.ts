@@ -30,7 +30,7 @@
  * that dies halfway runs again from this alarm.
  *
  * **What reaches out** goes through a handle made per call (`BrokerPlatformHandle`): a scope read, a
- * drain or a lake ship. Each is pinned to this broker's tenant, and a scope is reachable
+ * drain, a lake ship or a queued peer call's delivery (D-90). Each is pinned to this broker's tenant, and a scope is reachable
  * only once a handoff from it has passed through this supervisor (`#admit`), so a facet can never
  * read a scope of another tenant that shares the app's `SCOPE` namespace.
  *
@@ -44,6 +44,7 @@
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
 import {
+  PEER_INVOKE_KIND,
   PLATFORM_BROKER_FACET_KEY,
   PLATFORM_BROKER_TWO_FORMS_KEY,
   PLATFORM_DELIVERY_BROKER_KEY,
@@ -82,6 +83,7 @@ import {
   holdsBrokerData,
   type BrokerAsk,
   type BrokerCarried,
+  type BrokerIntentRef,
   type BrokerPlatformHandle,
   type BrokerScopeRead,
   type BrokerSupervisedReply,
@@ -92,6 +94,7 @@ import {
   askControlPlaneToDrain,
   askControlPlaneToShip,
   platformBrokerRelay,
+  platformPeerReceiver,
   type PlatformBrokerEnv,
   type PlatformBrokerRelayHost,
   type ScopeDeliveryRpc,
@@ -241,8 +244,7 @@ interface BrokerPins {
 }
 
 /** A delivery failure as plain values, since its detail does not survive the RPC hop (`BrokerAsk`). */
-function askFailed(err: unknown): BrokerAsk<never> {
-  const message = err instanceof Error ? err.message : String(err);
+function askFailed(err: unknown, message = err instanceof Error ? err.message : String(err)): BrokerAsk<never> {
   if (!(err instanceof DeliveryFailure)) return { ok: false, message };
   return {
     ok: false,
@@ -250,8 +252,12 @@ function askFailed(err: unknown): BrokerAsk<never> {
     ...(err.status !== undefined ? { status: err.status } : {}),
     ...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}),
     ...(err.permanent !== undefined ? { permanent: err.permanent } : {}),
+    ...(err.waitMs !== undefined ? { waitMs: err.waitMs } : {}),
   };
 }
+
+/** All a facet is told of a peer call that was not delivered. */
+const PEER_CALL_NOT_DELIVERED = "the queued peer call was not delivered; its intent in the scope says where it stands";
 
 /**
  * What this script binds for a broker to be observed by, and whether it relays, and so what its facet is
@@ -383,12 +389,29 @@ class BrokerPlatform extends RpcTarget implements BrokerPlatformHandle {
     return this.#scope('a scope read', scopeId)[read](id);
   }
 
-  async drain(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<DriveAnswer>> {
+  async drain(message: BrokerIntentRef & { type?: string }): Promise<BrokerAsk<DriveAnswer>> {
     const m = this.#message('a drain ask', message);
+    // The scope is the one pinned above; the intent is named inside it.
+    const named = typeof message.id === 'string' && typeof message.type === 'string' ? { id: message.id, type: message.type } : {};
     try {
-      return { ok: true, value: await askControlPlaneToDrain(this.#env, m) };
+      return { ok: true, value: await askControlPlaneToDrain(this.#env, { ...m, ...named }) };
     } catch (err) {
       return askFailed(err);
+    }
+  }
+
+  async peerCall(message: BrokerIntentRef & { id: string }): Promise<BrokerAsk<'delivered' | 'not-owned'>> {
+    const m = this.#message('a peer call', message);
+    let value: 'delivered' | 'not-owned' = 'delivered';
+    const fallback = { deliver: async () => void (value = 'not-owned') };
+    // Whatever kind the facet says it is, it is read as a peer call: the control plane judges the row itself.
+    const call: BrokerMessage = { ...m, id: String(message.id), kind: 'intent', type: PEER_INVOKE_KIND, body: '{}', committedAt: '' };
+    try {
+      await platformPeerReceiver(this.#env, { fallback }).deliver(call);
+      return { ok: true, value };
+    } catch (err) {
+      // When to ask again crosses, and never the reason: it can carry what the called app answered.
+      return askFailed(err, PEER_CALL_NOT_DELIVERED);
     }
   }
 
