@@ -218,7 +218,7 @@ This is the core of the context. It also carries `relink`, the archive and trash
 | `storeProof` | the single-use proof a [scope store](/concepts/scope-stores#calling-it) call needs |
 | `sourceItems` | links to [files that stay at the customer's storage](/concepts/files-at-source) |
 | `pageContinuation` | seals the cursor of a list `pageVisible` filters row by row, so it names no row the caller cannot see |
-| `noteTransition` | a [lifecycle](/concepts/lifecycle) move for the request's log line; `assertTransition` calls it for you |
+| `noteTransition` | a [lifecycle](/concepts/lifecycle) move for the request's log line; `assertTransition` calls it when you hand it `ctx` and the record |
 | `scheduleDue` | when a schedule declared `due: 'event'` [next has work](/book/11-the-two-clocks#work-due-by-event-runs-from-the-scope-s-own-alarm) |
 
 - **`sql`** queries the scope's own database — synchronously, because the data is local
