@@ -110,6 +110,7 @@ import {
   type BrokerSupervisedReply,
 } from './broker-facet-seam.js';
 import { armAlarmNoLaterThan, runAlarm } from '@substrat-run/kernel/alarm';
+import type { BrokerMoveView, BrokerReceiverView } from './broker-move.js';
 
 /**
  * How long the broker waits before its next pass after one that threw, doubling with each pass in a row
@@ -271,6 +272,8 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
   const DeliveryBrokerDO = class DeliveryBrokerDO extends DurableObject<Env> implements DeliveryBrokerRpc, DeliveryBrokerDeadLetterRpc, DeliveryBrokerRelayRpc {
     private readonly store: BrokerStore;
     private readonly receivers: Record<string, DeliveryReceiver>;
+    /** Step B: the same receivers as a move compares them (`moveView`). */
+    private readonly receiverViews: readonly BrokerReceiverView[];
     private readonly telemetry: BrokerTelemetry | null;
     /** Track B: hands a facet's points on through the call's handle; absent for a dataset written directly. */
     private readonly flushTelemetry: (() => Promise<void>) | undefined;
@@ -350,6 +353,12 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
         ...(this.relay ? importSubscriptionsOf(imports, importPolicy).map((spec) => ({ ...spec, receiver: this.relay!.importReceiver() })) : []),
       ];
       this.receivers = Object.fromEntries(all.map((s) => [s.name, s.receiver]));
+      this.receiverViews = all.map((s) => ({
+        name: s.name,
+        eventTypes: s.eventTypes ? [...s.eventTypes].sort() : null,
+        explicit: s.explicit === true,
+        ordered: s.policy?.ordered === true,
+      }));
       if (options.deliveryLake) {
         this.deliveryLake = options.deliveryLake(env);
       } else {
@@ -595,6 +604,23 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
         deliveryShip === null ? null : Math.max(deliveryShip, this.deliveryShipBlockedUntil),
       ].filter((t): t is number => t !== null);
       return times.length ? Math.min(...times) : null;
+    }
+
+    /**
+     * Step B: what this broker is, for a move to compare (`broker-move.ts`): its receivers, what is
+     * carried for it, and its next wake. Not of the RPC surface: only code holding the instance calls it.
+     */
+    moveView(): BrokerMoveView {
+      return {
+        receivers: this.receiverViews,
+        carried: {
+          relay: this.relay !== null,
+          telemetry: this.telemetry !== null,
+          counts: this.lake !== null,
+          deliveryEvents: this.deliveryLake !== null,
+        },
+        wakeAt: this.nextWakeAt(),
+      };
     }
 
     // -- Track B: the facet's door for its supervisor (`defineDeliveryBrokerFacet`) ------------
