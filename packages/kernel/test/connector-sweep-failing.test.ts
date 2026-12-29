@@ -379,3 +379,105 @@ describe('a connection that waits for a person', () => {
     expect(w.calls).toEqual([0, 15, 45, 60]);
   });
 });
+
+describe("the interval an app's own connector asks for", () => {
+  const OK = { found: 1, failed: [], landed: 0, sweepEveryMinutes: 60 };
+  const hourly = () => {
+    const w = world();
+    w.answers(() => OK);
+    return w;
+  };
+
+  it('holds from the second good sweep on, writes nothing while it holds, and promises the alarm no time', async () => {
+    const w = hourly();
+    await w.passes(45);
+    expect(await w.run()).toMatchObject({ connectionsSkipped: 1, connectionsSwept: 0, connectionsBackingOff: 0, errors: [] });
+    w.clock.now += PASS;
+    // The first sweep learns the interval; the second ran against a state read before it, which can be compared.
+    expect(w.calls).toEqual([0, 15]);
+    expect(w.ledger.filter((r) => r.kind === 'connector')).toHaveLength(2);
+    expect(await w.run()).toMatchObject({ connectionsSwept: 1 });
+    w.clock.now += PASS;
+    await w.passes(3 * 60);
+    expect(w.calls).toEqual([0, 15, 75, 135]);
+    expect(w.promised).toEqual([]);
+  });
+
+  it('sweeps at a pass that starts a little early, not a whole pass later', async () => {
+    const w = hourly();
+    await w.passes(60);
+    w.clock.now = START + 75 * MIN - 20_000;
+    await w.run();
+    expect(w.calls).toHaveLength(3);
+  });
+
+  it.each([
+    ['a binding is added', (w: ReturnType<typeof world>): void => { w.bindings.push({ ...w.bindings[0]!, scopeId: 's2' }); }, [60]],
+    ['it is granted a key', (w: ReturnType<typeof world>): void => void w.grants.push({ connectionId: ID, revokedAt: null, scopeId: 's1', permission: 'p', expiresAt: null }), [60]],
+    ['its credential is rotated', (w: ReturnType<typeof world>): void => w.rotate(2), [60]],
+    // The hook forgets the interval too, so it is learned again.
+    ['its credential is stored again', (w: ReturnType<typeof world>) => setSweepFailing(w.host, { id: ID, tenantId: T }, null), [60, 75]],
+  ] as const)('is swept at the next pass once %s', async (_name, change, then) => {
+    const w = hourly();
+    await w.passes(45);
+    w.clock.now = START + 59 * MIN;
+    await change(w);
+    w.clock.now = START + 60 * MIN;
+    await w.passes(105);
+    expect(w.calls).toEqual([0, 15, ...then]);
+  });
+
+  it('does not hold after a credential stored while the sweep ran on the old one', async () => {
+    const w = hourly();
+    await w.passes(0);
+    w.answers(async () => {
+      await setSweepFailing(w.host, { id: ID, tenantId: T }, null);
+      return OK;
+    });
+    await w.run();
+    w.answers(() => OK);
+    w.clock.now += PASS;
+    await w.passes(60);
+    expect(w.calls).toEqual([0, 15, 30]);
+  });
+
+  it.each([
+    ['a binding failed', { found: 2, failed: [{ scopeId: 's1', error: 'refused' }], landed: 0, sweepEveryMinutes: 60 }],
+    // No interval in the answer: a binding has more to read, or its version names none.
+    ['the answer names no interval', { found: 1, failed: [], landed: 0 }],
+  ])('keeps the usual cadence where %s, though the sweep before it was held', async (_name, answer) => {
+    const w = hourly();
+    await w.passes(60);
+    w.answers(() => answer);
+    await w.passes(120);
+    expect(w.calls).toEqual([0, 15, 75, 90, 105, 120]);
+  });
+
+  it('does not hold a retry after a sweep that never finished', async () => {
+    const w = hourly();
+    await w.passes(30);
+    const m = w.marker()!;
+    const died = new Date(START + 30 * MIN).toISOString();
+    await w.host.admin.swapConnectorState(ID, SWEEP_MARKER_KEY, m, { ...m, every: { ...m.every!, minutes: 1440 }, open: true, startedAt: died, until: died }, { tenantId: T });
+    await w.passes(4 * 60);
+    expect(w.calls.filter((c) => c > 15)).not.toEqual([]);
+  });
+
+  it("is not read for a provider with an interval of the platform's own", async () => {
+    const w = hourly();
+    await w.passes(45);
+    await w.passes(90, { sweepEveryMinutes: { acme: 15 } });
+    expect(w.calls).toEqual([0, 15, 60, 75, 90]);
+  });
+
+  it('never holds a sweep back over a state it cannot read', async () => {
+    const w = hourly();
+    await w.passes(45, {
+      connectionLandings: {
+        read: async () => ({ kind: 'none' }),
+        binders: { acme: { list: async () => { throw new Error('unreadable'); }, bind: async () => undefined } },
+      },
+    });
+    expect(w.calls).toEqual([0, 15, 30, 45]);
+  });
+});
