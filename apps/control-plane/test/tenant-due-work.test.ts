@@ -231,6 +231,8 @@ describe('K-69 tenant due work', () => {
         get: (ref: string) => ({
           fetch: async (url: string, init: RequestInit) => {
             expect(ref).toBe('copy-source');
+            // An app that keeps no sign-in records.
+            if (new URL(url).pathname === '/internal/identity-carry/read') return new Response(null, { status: 404 });
             expect(new URL(url).pathname).toBe('/internal/wipe-carried');
             wipes.push(JSON.parse(String(init.body)));
             return Response.json({ wiped: true });
@@ -319,6 +321,8 @@ describe('K-69 tenant due work', () => {
         get: (ref: string) => ({
           fetch: async (url: string, init: RequestInit) => {
             expect(ref).toBe('copy-destination');
+            // An app that keeps no sign-in records.
+            if (new URL(url).pathname === '/internal/identity-carry/read') return new Response(null, { status: 404 });
             expect(new URL(url).pathname).toBe('/internal/wipe-carried');
             wipes.push(JSON.parse(String(init.body)));
             return Response.json({ wiped: true });
