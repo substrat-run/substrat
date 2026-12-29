@@ -304,12 +304,16 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     return last.step === 'shut' && last.outcome !== 'done' && Date.now() - last.at > BROKER_SCRIPT_HOLD_MS;
   };
 
-  /** The broker as it stands, and what follows from it: a hold nothing needs any more dropped, and staff told of a shut one. */
-  const look = async (given?: BrokerMoveStanding): Promise<Look> => {
+  /**
+   * The broker as it stands, and what follows from it: a hold nothing needs any more dropped, and staff told of a shut
+   * one. `compare` is false for `shut` alone, which reads the facet anew: it is the way out where there is no row to
+   * compare with.
+   */
+  const look = async (given?: BrokerMoveStanding, compare = true): Promise<Look> => {
     let state = given ?? read(brokerMoveState, await ask({ do: 'state' }));
     let calls = await history();
     let lasting = await hold(lastingHolder, BROKER_SHUT_HOLD_MS, true);
-    if (!state.shut && !state.moving && state.form === 'facet' && standing(calls).back) {
+    if (compare && !state.shut && !state.moving && state.form === 'facet' && standing(calls).back) {
       // Asked to go to a recovery point, and answering as the facet: its rows may be from before an erasure.
       await tell(Date.now(), lasting);
       await comparedAndCancelled(calls);
@@ -453,7 +457,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
 
     /** Shut the facet and read what a recovery would lose. Asked again, it reads again. */
     async shut(): Promise<BrokerMoveView> {
-      const before = await look();
+      const before = await look(undefined, false);
       if (before.state.form !== 'facet') throw refusal('this delivery broker is an object: there is nothing to put back');
       if (!before.lasting) await mayBegin();
       const call = ulid();

@@ -381,6 +381,13 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       half.broker.asFacet();
       const res = await app.request(path(half), { headers: asStaff });
       expect([res.status, await res.text(), half.broker.done()]).toEqual([409, expect.stringMatching(/Nothing was asked/), []]);
+      // Shut, as that says, reads it anew, and cancel runs every erasure in it before it answers.
+      const erased = ulid();
+      await host.admin.shredSubject(staff, half.t, half.s, erased);
+      expect(await ok(half, '/shut')).toMatchObject({ shut: { next: 'put back, or cancel' }, held: 'shut' });
+      expect(await ok(half, '/cancel')).toMatchObject({ form: 'facet', shut: null, held: 'no' });
+      expect(half.broker.calls.at(-1)).toMatchObject({ do: 'cancel', erasures: [{ subjectId: erased }] });
+      expect(await free(half)).toBe(true);
     });
 
     it('opens on cancel whatever failed inside shut', async () => {
