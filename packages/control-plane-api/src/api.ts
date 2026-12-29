@@ -15985,6 +15985,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   });
 
   /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
+  /** The schema record this host's last restore of `scopeId` wrote in its admin row, as a load's answer carries it. */
+  const hostSchemaRecord = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId): Promise<{ schemaRecord?: unknown }> => {
+    const rows = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'restoreScope', order: 'desc', limit: 1 });
+    const after = rows[0]?.after as { schemaRecord?: unknown } | null | undefined;
+    return after?.schemaRecord ? { schemaRecord: after.schemaRecord } : {};
+  };
   const ACCEPT_SCHEMA_LOSS_STAFF = 'only platform staff can load a file past what it cannot put back (acceptSchemaLoss)';
   const heldBackupRestoreBody = z.object({ sourceScopeId: scopeIdSchema.optional(), acceptSchemaLoss: restoreSourceHint.shape.acceptSchemaLoss }).strict();
   const HELD_BACKUP_BODY = 'a backup restore takes no body, or { "sourceScopeId": "<scope>", "acceptSchemaLoss": { "reason": "<why>" } }, each optional';
@@ -16382,7 +16388,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         tables: tables.length,
         // #2820: what the deployment serving the scope did with the dump's own indexes and triggers.
         ...(restored ? { moduleObjects: restored.moduleObjects } : {}),
-        ...(restored?.schemaRecord ? { schemaRecord: restored.schemaRecord } : {}),
+        // What the load recorded of the schema (what was not put back among it): the deployment's, or with
+        // none, this host's own, which its restore's admin row holds.
+        ...(restored?.schemaRecord ? { schemaRecord: restored.schemaRecord } : !vertical ? await hostSchemaRecord(c, tenantId, scopeId) : {}),
         ...storeReplayFields(replays),
       };
     } catch (e) {
