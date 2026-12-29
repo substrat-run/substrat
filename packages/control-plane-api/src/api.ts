@@ -2713,8 +2713,8 @@ const rebindScopeVerticalBody = z.object({
   // predates the `/internal/export` surface (#236) and so cannot be dumped at all.
   // The data is not deleted: it stays on the source script, which remains the
   // backout copy exactly as in a carried rebind. The scope must be re-provisioned
-  // on the target afterwards (`/verticals/:slug/instances` is idempotent, K-31), which for
-  // a scope in use needs the target to hold an owner of record for it.
+  // on the target afterwards (`/verticals/:slug/instances` is idempotent, K-31).
+  // Taken only for a scope still `provisioning`: one in use is refused, nothing moved.
   abandonData: z.boolean().optional(),
   // #1756: within one lineage the rebind is an adopt, refused when it breaks an app in the tenant.
   // #2347: `review`, the rebind review `ackMigrations` answers (`GET …/rebind-review`).
@@ -9191,12 +9191,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     });
     const move = { acknowledge: bindAck };
     if (opts.abandonData) {
+      // Data is left behind only for a scope that never came up. One in use would be provisioned on the
+      // target with no owner of record there (`established-install.ts`), so it would stand moved and
+      // unfinishable: refused here, before anything is written.
+      if (scope.status !== 'provisioning') {
+        throw new ControlPlaneError(
+          409,
+          `scope ${scopeId} is in use, so it cannot be moved to '${target}' without its data: the install could not ` +
+            'be finished in that app. Rebind it with its data (export and restore), or ask platform staff. Nothing was moved',
+        );
+      }
       // Directory-only crossing: no bytes move, so the frontier gate has nothing to
       // protect — the target provisions its own schema from scratch. The source script's
       // copy is the only copy of the scope's data, and its deployment predates the export a
       // fenced wipe needs, so it is kept (`retained`), never swept, and reap and erasure still
-      // reach it. The scope serves nothing until `/verticals/:slug/instances` re-provisions it,
-      // which needs the target to hold an owner of record for it (established-install.ts).
+      // reach it. The scope serves nothing until `/verticals/:slug/instances` re-provisions it.
       const sourceRef = await routeOf(c, scope);
       const moveId = sourceRef && sourceRef !== serving.ref ? ulid() : null;
       if (moveId && sourceRef) {

@@ -3940,7 +3940,7 @@ export class VerticalClient {
       `${verb} (${path})`,
       res,
       'it may or may not have acted. If this deployment answers its app for /internal/*, it predates ' +
-        'this surface: redeploy the app (or, for a rebind, use abandonData).',
+        'this surface: redeploy the app, or ask platform staff.',
     )) as T;
   }
 

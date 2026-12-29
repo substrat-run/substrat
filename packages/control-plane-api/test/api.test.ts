@@ -8409,7 +8409,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
 
   // Set up a legacy scope: push v1, provision the scope BEFORE any prod promote (so it is
   // born servingRef-null), bind it to v1, and seed its data into v1's per-version script.
-  const legacyScope = async (pin: string) => {
+  const legacyScope = async (pin: string, { activate = true } = {}) => {
     const t = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: pin, name: pin });
     const v1res = await push(pin, manifest({ version: '0.1.0' }));
@@ -8417,7 +8417,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
     const slug: string = v1.verticalSlug;
     const sc = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: sc, vertical: slug });
-    await host.admin.activateScope(staff, t, sc);
+    if (activate) await host.admin.activateScope(staff, t, sc);
     await host.admin.bindScopeVersion(staff, t, sc, v1.id);
     ensure(deploymentRefFor(slug, v1.id)).set(sc, [customers]); // its data lives on v1's script
     return { t, slug, sc, v1: v1.id as string };
@@ -8998,8 +8998,9 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
     // The prod shape this exists for: a scope whose source script predates
     // `/internal/export` (#236) and so cannot be dumped at all. The scope stays
     // LEGACY (servingRef null) — the carried path would have to reach its
-    // per-version script; abandonData never touches it.
-    const { t, slug, sc, v1 } = await legacyScope('abandon-src');
+    // per-version script; abandonData never touches it. It is taken for a scope
+    // still `provisioning` alone.
+    const { t, slug, sc, v1 } = await legacyScope('abandon-src', { activate: false });
     // The target's migration history diverges (g2 ≠ g1): with no data carried the
     // frontier gate has nothing to protect, so no acknowledgement is demanded.
     const target = await targetLineage('abandon-dst', {
@@ -9022,6 +9023,23 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
     // re-provisioned), and the source script's copy is intact — it is the backout.
     expect(scripts.get(stableDeploymentRefFor(target.slug))?.has(sc)).toBeFalsy();
     expect(scripts.get(deploymentRefFor(slug, v1))?.get(sc)).toEqual([customers]);
+  });
+
+  it('refuses abandonData for a scope in use, leaving the row and the old script as they were', async () => {
+    const { t, slug, sc, v1 } = await legacyScope('abandon-used-src');
+    const target = await targetLineage('abandon-used-dst', {
+      version: '0.1.0',
+      digests: { manifest: 'm1', permission: 'p1', migration: 'g2' },
+    });
+    const before = await host.admin.getScopeRecord(staff, t, sc);
+
+    const res = await rebind(t, sc, { vertical: target.slug, abandonData: true });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { detail: string }).detail).toMatch(/is in use.*export and restore.*Nothing was moved/);
+    expect(await host.admin.getScopeRecord(staff, t, sc)).toEqual(before);
+    expect(scripts.get(deploymentRefFor(slug, v1))?.get(sc)).toEqual([customers]);
+    expect(scripts.get(stableDeploymentRefFor(target.slug))?.has(sc)).toBeFalsy();
+    expect(await host.admin.listScopeScriptCopies!(staff, { tenantId: t, scopeId: sc })).toEqual([]);
   });
 
   it('refuses a rebind to a lineage with no serving script, and an unknown scope (#389)', async () => {
