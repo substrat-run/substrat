@@ -1586,8 +1586,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   PLATFORM_HOST?: string;
   /**
    * K-74, H (#3473): `on` refuses a push whose version would still need the drain (`brokerHandOffRequired`):
-   * no platform broker, or scopes that do not hand a sweeper's report to it. Unset, or anything else,
-   * accepts it, and it keeps the drain. Set in no environment.
+   * no platform broker, or scopes that do not hand a sweeper's report to it. A suspended or archived install
+   * on such a version's own script is moved off it as it is brought back, or stays held. Unset, or anything
+   * else, accepts it, and it keeps the drain. Set in no environment.
    */
   BROKER_HANDOFF_REQUIRED?: string;
   /**
