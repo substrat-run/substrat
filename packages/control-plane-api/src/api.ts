@@ -20524,8 +20524,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ControlPlaneError(409, `another serve of the environment '${name}' is in progress: retry once it finishes`);
     }
     try {
-      return await serveEnvironmentClaimed(c, { deployVertical, fetchVerticalModules, resolveVerticalRef },
-        tenantId, slug, name, scope.id, versionId, firstRef, claim, acknowledge);
+      return await withBrokerScriptHolds(admin, actor, (holds) =>
+        serveEnvironmentClaimed(c, { deployVertical, fetchVerticalModules, resolveVerticalRef, holds },
+          tenantId, slug, name, scope.id, versionId, firstRef, claim, acknowledge));
     } finally {
       await admin.releaseEnvironmentServe(actor, input, claim).catch(() => undefined);
     }
@@ -20538,6 +20539,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       deployVertical: NonNullable<typeof options.deployVertical>;
       fetchVerticalModules: NonNullable<typeof options.fetchVerticalModules>;
       resolveVerticalRef: NonNullable<typeof options.resolveVerticalRef>;
+      /** Dropped as the serve ends. */
+      holds: BrokerScriptHolds;
     },
     tenantId: TenantId,
     slug: string,
@@ -20664,8 +20667,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // reads, so a refused serve deletes nothing; before the upload, so nothing about an old script can
     // leave this serve's upload without its record (the review on #4036); and before the record forgets
     // it, so a delete whose record failed is found again, deleted again (a 404) and forgotten by the next serve.
-    // #3466: asked here and not only at the upload, so a serve refused for its broker deletes nothing either.
-    if (brokerFacetDecision.supply) await withBrokerScriptHolds(admin, actor, (holds) => holds.take([ref], `the serve of '${name}'`));
+    // #3466: held from here to the end of the serve, so one refused for its broker deletes nothing either.
+    if (brokerFacetDecision.supply) await deps.holds.take([ref], `the serve of '${name}'`);
     const forget = await deleteLeftEnvironmentScripts(c, tenantId, slug, name, earlierMajors.filter((e) => e.ref !== scope.servingRef));
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(

@@ -201,10 +201,12 @@ export function classifyError(thrown: unknown): ErrorClassification | undefined 
  * same answer, and a caller cannot tell the race from the routing. The control plane keeps the
  * refusal as thrown (`conflict` naming the status), for the operator.
  *
- * A delivery broker being moved answers `unavailable`, which the text it threw across objects says (#3466).
+ * A delivery broker being moved answers `unavailable`, which the text it threw across objects says (#3466). Only a
+ * throw that declared nothing is read by its text.
  */
 function atTheEdge(err: unknown): unknown {
-  return isScopeGateRefusal(err) ? substratError('not_found', NO_APPLICATION_DETAIL) : brokerErrorOf(err);
+  if (isScopeGateRefusal(err)) return substratError('not_found', NO_APPLICATION_DETAIL);
+  return err instanceof HTTPException || errorCodeOf(err) !== undefined ? err : brokerErrorOf(err);
 }
 
 /** The gate's neutral answer, classified: what no mapper may widen. */

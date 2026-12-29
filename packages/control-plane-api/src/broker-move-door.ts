@@ -43,9 +43,11 @@ import {
   BROKER_MOVE_LAST_MOMENT_MS,
   BROKER_SCRIPT_HOLD_MS,
   BROKER_SHUT_HOLD_MS,
+  BROKER_SHUT_LOCK_MS,
   brokerMoveHolder,
   brokerScriptHoldKey,
   brokerShutHolder,
+  brokerShutLockKey,
 } from './broker-script-hold.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -107,22 +109,23 @@ const person = (e: { scopeId: string; subjectId: string }) => `${e.scopeId}/${e.
  * What the calls since the broker last opened say, `calls` newest first. `report`: what `shut` read, where the
  * facet cannot have answered anybody since. `least`: the same, also where it may have, which is still the least a
  * facet that lost nothing has, since its numbers and its erased people only grow. `back`: it was asked to go to a
- * recovery point, so the facet's own rows may be older than either.
+ * recovery point, so the facet's own rows may be older than either. `shut`: staff asked for it to be shut.
  */
-function standing(calls: readonly Kept[]): { report: BrokerShutRow | null; least: BrokerShutRow | null; back: boolean } {
+function standing(calls: readonly Kept[]): { report: BrokerShutRow | null; least: BrokerShutRow | null; back: boolean; shut: boolean } {
   let [report, least]: (BrokerShutRow | null)[] = [null, null];
-  let [back, opened] = [false, false];
+  let [back, opened, shut] = [false, false, false];
   for (const c of calls) {
     if (c.outcome === 'refused') continue;
     if (c.step === 'move' || (c.outcome === 'done' && (c.step === 'open' || c.step === 'cancel'))) break;
     // Nobody knows whether it answered again after this one.
     if (c.step === 'cancel') opened = true;
     if (c.step === 'put-back' || c.step === 'undo') back = true;
+    if (c.step === 'shut') shut = true;
     if (c.step !== 'shut' || c.outcome !== 'done') continue;
     least ??= c.report ?? null;
     if (!opened) report ??= c.report ?? null;
   }
-  return { report: report ?? null, least: least ?? null, back };
+  return { report: report ?? null, least: least ?? null, back, shut };
 }
 
 /** The higher of two reads of one facet: a second one may be of rows a recovery took back. */
@@ -180,6 +183,24 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
   /** The hold of a broker being put back, taken again where 30 days have ended it. */
   const keepHold = async () => {
     if (!(await hold(lastingHolder, BROKER_SHUT_HOLD_MS))) throw taken();
+  };
+  const pause = () => new Promise((resolve) => setTimeout(resolve, d.askAgainMs ?? ASK_AGAIN_MS));
+  /**
+   * That hold is one per broker, whoever takes it. So a `shut` taking it and a read letting go of it run one at a
+   * time, or the read drops the hold of a `shut` it never saw. False where another call has not ended.
+   */
+  const alone = async (run: () => Promise<void>): Promise<boolean> => {
+    const lock = { driver: brokerShutLockKey(script), holder: ulid() };
+    for (let i = 1; !(await admin.holdStoreDriver(actor, { ...lock, mode: 'exclusive', ttlMs: BROKER_SHUT_LOCK_MS })); i += 1) {
+      if (i >= ASK_AGAIN_TIMES) return false;
+      await pause();
+    }
+    try {
+      await run();
+      return true;
+    } finally {
+      await admin.releaseStoreDriverHold(actor, lock).catch(() => undefined);
+    }
   };
 
   const write = async (step: Kept['step'], call: string, outcome: Kept['outcome'], more: Partial<BrokerMoveAudit> = {}): Promise<void> => {
@@ -269,7 +290,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
   const openIssue = async () =>
     (await admin.listIssues(actor, { operation: issue.operation })).find((i) => i.fingerprint === opsFailureFingerprint(issue) && (i.status === 'new' || i.status === 'regressed'));
   /** Never throws, as every teller: what it tells of stands either way. */
-  const tell = async (since: number, lasting: boolean): Promise<void> => {
+  const tell = async (since: number, lasting: boolean, asked = lasting): Promise<void> => {
     try {
       if (await openIssue()) return;
       await admin.recordOpsFailure({
@@ -278,7 +299,9 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
           `the delivery broker of ${d.app} for tenant ${tenantId}${d.environment ? `, environment ${d.environment},` : ''} is shut since ${new Date(since).toISOString()}: it takes and delivers nothing. ` +
           (lasting
             ? `Every upload to the script '${script}' is refused until it is open, a security fix too. That hold ends ${new Date(Date.now() + BROKER_SHUT_HOLD_MS).toISOString()} unless its state is read again.`
-            : `Probably a stop in the middle of a move. 'open' opens it.`),
+            : asked
+              ? `Another call has the script '${script}', so no upload to it is refused yet. Read its state again.`
+              : `Probably a stop in the middle of a move. 'open' opens it.`),
       });
     } catch (e) {
       console.error('substrat: that a delivery broker is shut could not be recorded', e);
@@ -315,7 +338,6 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     let lasting = await hold(lastingHolder, BROKER_SHUT_HOLD_MS, true);
     if (compare && !state.shut && !state.moving && state.form === 'facet' && standing(calls).back) {
       // Asked to go to a recovery point, and answering as the facet: its rows may be from before an erasure.
-      await tell(Date.now(), lasting);
       await comparedAndCancelled(calls);
       state = await stateAfter();
       calls = await history();
@@ -326,16 +348,23 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
       await drop(brokerMoveHolder(move!.call));
       moveHeld = false;
     }
-    if (lasting && holdIsOver(calls, state)) {
-      await drop(lastingHolder);
-      lasting = false;
+    // Let go of where it is over, and taken again where thirty days unread ended it with the broker still shut by staff.
+    if (lasting ? holdIsOver(calls, state) : state.shut && standing(calls).shut) {
+      await alone(async () => {
+        // On what stands now: another call may have shut or opened the broker since the reads above.
+        state = read(brokerMoveState, await ask({ do: 'state' }));
+        calls = await history();
+        if (holdIsOver(calls, state)) {
+          await drop(lastingHolder);
+          lasting = false;
+        } else if (state.shut && standing(calls).shut) lasting = await hold(lastingHolder, BROKER_SHUT_HOLD_MS);
+      });
     }
-    if (state.shut) await tell(state.shut.since, lasting);
+    if (state.shut) await tell(state.shut.since, lasting, standing(calls).shut);
     else if (!lasting && calls.some((c) => c.step !== 'move')) await settled();
     return { state, calls, lasting, moveHeld };
   };
 
-  const pause = () => new Promise((resolve) => setTimeout(resolve, d.askAgainMs ?? ASK_AGAIN_MS));
   /** Asked until it answers: the object restarts after the call before. `first` is what that one threw, if it did. */
   const untilAnswered = async <T>(run: () => Promise<T>, first?: unknown): Promise<T> => {
     let last = first;
@@ -368,6 +397,45 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
   };
 
   /**
+   * `shut`, written down around it, and what it read kept with it. With `compared`, refused where the facet has
+   * less than `least`, and every erasure at the app's instances is read too.
+   */
+  const madeShut = async (least: BrokerShutRow | null, compared: boolean): Promise<BrokerErasureRef[]> => {
+    const call = ulid();
+    const begun = await alone(async () => {
+      await write('shut', call, 'asked');
+      await keepHold().catch(async (e) => {
+        await failed('shut', call, e);
+        throw e;
+      });
+    });
+    if (!begun) throw taken();
+    try {
+      await tell(Date.now(), true);
+      const answer = read(brokerShutAnswer, await ask({ do: 'shut' }));
+      const lower = compared && least ? lowerThan(least, answer) : [];
+      if (lower.length > 0) throw refusal(`the facet's own rows went back too: ${lower.join('; ')}. It stays shut; put it back, then open it`);
+      const scopes = compared ? await admin.listScopes(actor, { tenantId, vertical: d.app }) : [];
+      const erasures = await erasuresOf([...answer.erased, ...scopes.map((s) => ({ tenantId: s.tenantId, scopeId: s.id }))]);
+      const known = new Set(erasures.map(person));
+      const report = brokerShutRow.parse({
+        bookmark: answer.bookmark,
+        undo: answer.undo,
+        counters: answer.counters,
+        erased: answer.erased.length,
+        missing: answer.erased.filter((e) => !known.has(person(e))),
+        taken: answer.taken.length,
+        takenIds: answer.taken.slice(0, BROKER_TAKEN_KEPT),
+      });
+      await write('shut', call, 'done', { report: together(least, report) });
+      return erasures;
+    } catch (e) {
+      await failed('shut', call, e);
+      throw e;
+    }
+  };
+
+  /**
    * The facet answers again after the object was asked to go to a recovery point: only where it has everything
    * `shut` read, and after every erasure has run in it. It is shut for as long as that takes, and stays shut
    * where its rows are older.
@@ -376,22 +444,14 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     // Before it is stopped: without this there is nothing to compare with.
     const { least } = standing(calls);
     if (!least) throw refusal("what 'shut' read of this delivery broker is not in the admin log, so whether its facet lost rows cannot be told. Nothing was asked; ask 'shut' again");
-    const now = read(brokerShutAnswer, await ask({ do: 'shut' }));
-    const lower = lowerThan(least, now);
-    if (lower.length > 0) {
-      const why = `the facet's own rows went back too: ${lower.join('; ')}. It stays shut; put it back, then open it`;
-      await write('shut', ulid(), 'refused', { reason: why.slice(0, 500) });
-      throw refusal(why);
-    }
-    const scopes = await admin.listScopes(actor, { tenantId, vertical: d.app });
-    const erasures = await erasuresOf([...now.erased, ...scopes.map((s) => ({ tenantId: s.tenantId, scopeId: s.id }))]);
+    const erasures = await madeShut(least, true);
     await made('cancel', { do: 'cancel', erasures: withMissing(erasures, least) });
   };
 
   // -- what staff read ------------------------------------------------------------------------
 
   const view = ({ state, calls, lasting, moveHeld }: Look): BrokerMoveView => {
-    const { report } = standing(calls);
+    const { report, shut: asked } = standing(calls);
     const { shut, form, moving } = state;
     const notes: string[] = [];
     if (moving) notes.push('A move was asked for. Nobody is answered while the rows are copied; read this again for how it ended.');
@@ -401,9 +461,11 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
       notes.push(`Every upload to the script is refused, a security fix too, until the broker is open. That hold ends ${new Date(Date.now() + BROKER_SHUT_HOLD_MS).toISOString()}, and each read of this renews it.`);
     }
     if (shut && lasting && !report) notes.push("What 'shut' read is not in the admin log, so nothing is put back or opened on it. While the broker is a facet, 'shut' can be asked again, and 'cancel' opens it.");
-    if (shut && !lasting && form === 'object') notes.push("Nobody asked for this: probably a stop in the middle of a move. 'open' opens it.");
+    if (shut && !lasting && asked) notes.push('Another call has the script, so no upload to it is refused yet. Read this again.');
+    if (shut && !lasting && !asked && form === 'object') notes.push("Nobody asked for this: probably a stop in the middle of a move. 'open' opens it.");
     if (shut && report) {
-      notes.push(`${report.taken} messages were taken since the move, and are only listed in the admin log: nobody puts them back. What was delivered since goes out again where it was waiting at the move.`);
+      notes.push(`${report.taken} of the messages taken since the move are still kept, and are only listed in the admin log: nobody puts them back. What was delivered since goes out again where it was waiting at the move.`);
+      notes.push('The daily counts go on from those of the move. What was counted since and not yet sent to the lake is lost, and on a day more was sent, new counts are not seen there until they pass that number.');
       notes.push("What a recovery of the object does to the facet's own rows is not shown on TEST, so do not rely on 'undo'.");
     }
     if (!shut && !moving && lasting) {
@@ -460,25 +522,9 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
       const before = await look(undefined, false);
       if (before.state.form !== 'facet') throw refusal('this delivery broker is an object: there is nothing to put back');
       if (!before.lasting) await mayBegin();
-      const call = ulid();
-      await write('shut', call, 'asked');
       try {
-        await keepHold();
-        await tell(Date.now(), true);
-        const answer = read(brokerShutAnswer, await ask({ do: 'shut' }));
-        const known = new Set((await erasuresOf(answer.erased)).map(person));
-        const report = brokerShutRow.parse({
-          bookmark: answer.bookmark,
-          undo: answer.undo,
-          counters: answer.counters,
-          erased: answer.erased.length,
-          missing: answer.erased.filter((e) => !known.has(person(e))),
-          taken: answer.taken.length,
-          takenIds: answer.taken.slice(0, BROKER_TAKEN_KEPT),
-        });
-        await write('shut', call, 'done', { report: together(standing(before.calls).least, report) });
+        await madeShut(standing(before.calls).least, false);
       } catch (e) {
-        await failed('shut', call, e);
         // Refused, and open as before: nothing is left to hold. Refused on its way, it says so itself.
         if (refusedForGood(e)) await look().catch(() => undefined);
         throw e;

@@ -17,7 +17,7 @@ export interface BrokerFacetLeaves {
   readonly counters: BrokerFacts['counters'];
   /** Every subject erased in the facet. */
   readonly erased: readonly BrokerErasureTarget[];
-  /** The ids of the messages it took since the switch. Nobody puts them back. */
+  /** The ids of the messages it took since the switch and still holds. Nobody puts them back. */
   readonly taken: readonly string[];
 }
 

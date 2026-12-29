@@ -73,7 +73,7 @@ export type BrokerMoveAsk = z.input<typeof brokerMoveAsk>;
 export const brokerMoveStep = z.enum(['shut', 'put-back', 'open', 'cancel', 'undo']);
 export type BrokerMoveStep = z.infer<typeof brokerMoveStep>;
 
-/** How many ids of the messages taken since the switch a row keeps; `taken` is always the whole number. */
+/** How many ids a row keeps of the messages taken since the switch; `taken` is the number the facet still held, as a settled one is dropped in time. */
 export const BROKER_TAKEN_KEPT = 1_000;
 
 /** What `shut` read, as the admin log keeps it. No list of people: how many, and those the directory does not know, of which none is expected. */

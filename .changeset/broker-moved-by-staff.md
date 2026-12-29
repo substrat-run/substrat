@@ -7,4 +7,4 @@
 "@substrat-run/control-plane-api": minor
 ---
 
-Staff can have one delivery broker moved between its object and its facet, and put back; off by default. Uploads and deletions of its script are refused while it moves or is shut.
+Staff can have one delivery broker moved between its object and its facet, and put back; off by default. Uploads and deletions of its script are refused while it moves or is shut, an upload with a security fix too; for a shut one that ends 30 days after its state was last read.

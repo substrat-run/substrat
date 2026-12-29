@@ -96,22 +96,31 @@ it('takes the versions its budget pays for, and leaves the script whose broker i
     await host.admin.createTenant(staff, { id: owner, slug: 'acme', name: 'Acme' });
     await host.admin.registerVertical(staff, { slug: 'ledger', name: 'Ledger', source: 'cli', ownerTenant: owner });
     const refs: string[] = [];
-    for (let i = 0; i < 3; i++) {
+    const publish = async (i: number) => {
       const id = ulid();
       refs.push(deploymentRefFor('ledger', id));
       await host.admin.publishVersion(staff, { id, verticalSlug: 'ledger', version: `1.0.${i}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: refs[i]! });
       await host.admin.admitVersion(staff, id);
-    }
+    };
+    for (const i of [0, 1, 2]) await publish(i);
     let calls = 0;
+    const owner2 = tenantId.parse(ulid());
+    /** How many pages the copy ledger answers with, all of another script. */
+    let pages = 0;
+    let at = 0;
+    const ledger = async () => {
+      at = (at + 1) % pages;
+      return Array.from({ length: at === 0 ? 1 : 100 }, () => ({ scriptRef: 'another', moveId: ulid(), state: 'live' }));
+    };
     const counted = new Proxy(host.admin, {
       get: (admin, key) => {
-        const value = Reflect.get(admin, key) as unknown;
+        const value = (key === 'listScopeScriptCopies' && pages > 0 ? ledger : Reflect.get(admin, key)) as unknown;
         return typeof value === 'function' ? (...args: unknown[]) => (calls++, (value as (...a: unknown[]) => unknown).apply(admin, args)) : value;
       },
     });
     const deleteScript = brokerSafeDeleter(counted, staff, async () => (calls++, { deleted: true }));
     const run = (subrequests: number) => {
-      calls = 0;
+      [calls, at] = [0, 0];
       return pruneArchiveScripts({ admin: counted, actor: staff, deleteScript, now: Date.now() + 30 * DAY }, { mode: 'delete', rotation: 0, subrequests });
     };
     // The first reads, the holds twice and the moved-from names twice are 13; each version is five more.
@@ -124,8 +133,25 @@ it('takes the versions its budget pays for, and leaves the script whose broker i
     const [left] = refs.filter((ref) => !first.deleted.includes(ref));
     await host.admin.holdStoreDriver(staff, { driver: brokerScriptHoldKey(left!), holder: 'move', mode: 'exclusive', ttlMs: 60_000 });
     const kept = await run(150);
-    expect(kept.failed).toEqual([{ ref: left, error: expect.stringMatching(/is being moved, or is shut/) }]);
+    // Nothing was sent, so its version is no pruned one: it is served and judged again.
+    expect([kept.failed, kept.held]).toEqual([[], [{ ref: left, reason: expect.stringMatching(/is being moved, or is shut/) }]]);
     expect(kept.deleted).not.toContain(left);
+    expect((await host.admin.listVersions(staff, 'ledger')).find((v) => v.deploymentRef === left)?.bundlePrunedAt ?? null).toBeNull();
+
+    // A ledger longer than the page the estimate counts: read whole where that fits, and else not used.
+    await host.admin.releaseStoreDriverHold(staff, { driver: brokerScriptHoldKey(left!), holder: 'move' });
+    const s = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: owner2, slug: 'other', name: 'Other' });
+    await host.provisionScope(staff, { tenantId: owner2, scopeId: s, vertical: 'ledger' });
+    for (const i of [3, 4]) await publish(i);
+    pages = 6;
+    const short = await run(29);
+    expect([short.skipped, short.deleted]).toEqual([['ledger'], []]);
+    expect(calls).toBeLessThanOrEqual(29);
+    // By the estimate all three fit; by what the read cost, one.
+    const whole = await run(30);
+    expect([whole.skipped, whole.deleted.length]).toEqual([[], 1]);
+    expect(calls).toBeLessThanOrEqual(30);
   } finally {
     await host.close();
     rmSync(dir, { recursive: true, force: true });

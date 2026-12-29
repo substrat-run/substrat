@@ -97,7 +97,7 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     await inside(t, async (state) => expect(await facetRows(state, t)).toBe(0));
     expect((await brokerOf(t).marks(t, waiting.scopeId)).intent).toBe(waiting.id);
     // What was waiting at the switch goes out by itself, and what the facet took since is not here.
-    await until(async () => drains.includes(waiting.scopeId), Boolean);
+    expect(await until(async () => drains.includes(waiting.scopeId), Boolean)).toBe(true);
     expect((await brokerOf(t).marks(t, late.scopeId)).intent).toBeUndefined();
   });
 
@@ -156,7 +156,7 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     await until(() => brokerOf(t).moveState(), (s) => s.shut === null);
     expect((await brokerOf(t).marks(t, m.scopeId)).intent).toBe(m.id);
     busy.clear();
-    expect(await until(() => live(t), (c) => (c.delivered ?? 0) >= 3)).toMatchObject({ delivered: expect.any(Number) });
+    expect((await until(() => live(t), (c) => (c.delivered ?? 0) >= 3)).delivered).toBeGreaterThanOrEqual(3);
   });
 
   it('a call that never ends does not keep it from being shut', async () => {
