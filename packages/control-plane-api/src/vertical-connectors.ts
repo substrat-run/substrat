@@ -15,6 +15,7 @@ import {
   connectorConnectionSweepResult,
   connectorDispatchPayload,
   connectorSweepResult,
+  errorCodeOf,
   scopeId as scopeIdSchema,
   typedAddressHost,
   typedHostFieldOf,
@@ -69,6 +70,7 @@ import type { ConnectionInspector } from './api.js';
 import { unboundSecretFields } from './credential-binding-reads.js';
 import type { PlatformRequestHandler } from './platform-drain.js';
 import { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
+import { failureFacts, type FailureFacts } from './failure-facts.js';
 import { isTerminalDispatchFailure } from './provider-error.js';
 import type { ScopeSync } from './connection-binding-relay.js';
 import { checkSourceReadHeaders, sourceHeaderCheckFact, type SourceHeaderCheckDeps } from './source-read-headers.js';
@@ -416,7 +418,8 @@ async function applyConnectorCall(
 /** A call that answered `ok: true`, with its uses not yet recorded; or why it did not. */
 type Answered =
   | { ok: true; response: Extract<ConnectorCallResponse, { ok: true }>; recordUses(): Promise<void> }
-  | { ok: false; refused: boolean; error: string; answer?: ConnectorCallFailure };
+  /** `status`: the HTTP status of a call that gave no usable answer. */
+  | { ok: false; refused: boolean; error: string; answer?: ConnectorCallFailure; status?: number };
 
 /**
  * Make one call and read its answer (§6.3): the half of {@link applyConnectorCall} that every role
@@ -431,9 +434,9 @@ async function answerOf(
   request: ConnectorCallRequest,
   held?: HeldLease,
 ): Promise<Answered> {
-  const unanswered = async (error: string): Promise<Answered> => {
+  const unanswered = async (error: string, status?: number): Promise<Answered> => {
     await deps.host.admin.recordConnectionUse(connection.id, { ok: false, error: error.slice(0, USE_ERROR_MAX) }, { tenantId: connection.tenantId });
-    return { ok: false, refused: false, error };
+    return { ok: false, refused: false, error, ...(status === undefined ? {} : { status }) };
   };
   let answer: { status: number; body: unknown };
   // D-93 Q4: a connection answered from a recording reaches no host, whatever the app's version does with the call.
@@ -443,7 +446,7 @@ async function answerOf(
   } catch (e) {
     return unanswered(`the call into the app's connector did not complete: ${message(e)}`);
   }
-  if (answer.status !== 200) return unanswered(`the app's connector answered HTTP ${answer.status}`);
+  if (answer.status !== 200) return unanswered(`the app's connector answered HTTP ${answer.status}`, answer.status);
   const parsed = connectorCallResponse.safeParse(answer.body);
   if (!parsed.success) return unanswered("the app's connector answered something that is not a connector-call response");
   const response = parsed.data;
@@ -494,7 +497,7 @@ export async function storedBindings(host: ScopeHost, connection: OwnedConnectio
 }
 
 /** What sweeping one stored binding came to: skipped (its connector sweeps nothing), busy, failed, or ran. */
-type BindingSweep = { skipped: true } | { busy: true } | { held: string } | { failed: string } | { landed: number; more: boolean };
+type BindingSweep = { skipped: true } | { busy: true } | { held: string } | { failed: string; whole?: true } | { landed: number; more: boolean };
 
 /**
  * The lease every call that writes a scope's connector state holds while it reads that state, calls,
@@ -587,10 +590,14 @@ async function sweepBinding(
   value: unknown,
 ): Promise<BindingSweep> {
   const binding = verticalConnectorBinding.safeParse(value);
-  if (!binding.success || binding.data.scopeId !== scopeId) return { failed: 'its stored binding does not read as one' };
+  if (!binding.success || binding.data.scopeId !== scopeId) return { failed: 'its stored binding does not read as one', whole: true };
+  // The app lands in its own deployment as its sweep runs, out of the platform's sight: once the call
+  // is made, a failure does not say that nothing was landed.
+  let called = false;
+  const failure = (failed: string): BindingSweep => ({ failed, ...(called ? {} : { whole: true as const }) });
   try {
     const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.data.scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
-    if ('refused' in resolved) return resolved.held ? { held: resolved.refused } : { failed: resolved.refused };
+    if ('refused' in resolved) return resolved.held ? { held: resolved.refused } : failure(resolved.refused);
     // A connector with no sweep polls nothing; its binding is the dispatch's, not a poll's.
     if (!resolved.declaration.sweeps) return { skipped: true };
     const lease = await claimStateLease(deps, connection, scopeId);
@@ -599,6 +606,7 @@ async function sweepBinding(
     try {
       const state = await stateOf(deps.host, connection, scopeId);
       const through = await callThrough(deps, resolved, await opened());
+      called = true;
       const outcome = await applyConnectorCall(deps, connection, scopeId, through.target, {
         role: 'sweep',
         provider: connection.provider,
@@ -606,14 +614,14 @@ async function sweepBinding(
         binding: binding.data,
         state,
       }, held);
-      if (!outcome.ok) return { failed: outcome.error };
+      if (!outcome.ok) return failure(outcome.error);
       const result = connectorSweepResult.safeParse(outcome.result);
-      return result.success ? result.data : { failed: 'the connector answered a sweep result that does not read as one' };
+      return result.success ? result.data : failure('the connector answered a sweep result that does not read as one');
     } finally {
       await releaseStateLease(deps, connection, scopeId, lease);
     }
   } catch (e) {
-    return { failed: message(e) };
+    return failure(message(e));
   }
 }
 
@@ -653,7 +661,7 @@ export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection
       found += 1;
       // Another sweep of this binding is running (an on-request poll): it does this pass's work.
       if ('busy' in swept) continue;
-      if ('failed' in swept) failed.push({ scopeId, error: swept.failed });
+      if ('failed' in swept) failed.push({ scopeId, error: swept.failed, ...(swept.whole ? { whole: true as const } : {}) });
       else landed += swept.landed;
     }
     return { found, failed, landed };
@@ -689,14 +697,14 @@ async function sweepWholeConnection(
   connection: Connection,
   open: ConnectorCallConnection,
   rows: readonly { key: string; value: unknown }[],
-): Promise<{ found: number; failed: { scopeId: string; error: string }[]; landed: number; rest: typeof rows } | null> {
+): Promise<{ found: number; failed: { scopeId: string; error: string; whole?: true }[]; landed: number; rest: typeof rows } | null> {
   // A named environment's own connection serves that one scope, whose running version is not the serving
   // one: its credential goes to the scope's own deployment, by the per-binding call (#3530 step 6).
   if (connection.ownerScopeId !== null || rows.length > CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) return null;
   const level = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
   if ('refused' in level || level.declaration.sweepsConnection !== true) return null;
 
-  const failed: { scopeId: string; error: string }[] = [];
+  const failed: { scopeId: string; error: string; whole?: true }[] = [];
   const carried: VerticalConnectorBinding[] = [];
   const rest: { key: string; value: unknown }[] = [];
   let found = 0;
@@ -706,7 +714,7 @@ async function sweepWholeConnection(
     const binding = verticalConnectorBinding.safeParse(row.value);
     if (!binding.success || binding.data.scopeId !== scopeId) {
       found += 1;
-      failed.push({ scopeId, error: 'its stored binding does not read as one' });
+      failed.push({ scopeId, error: 'its stored binding does not read as one', whole: true });
       continue;
     }
     try {
@@ -714,7 +722,7 @@ async function sweepWholeConnection(
       if ('refused' in resolved) {
         if (resolved.held) continue;
         found += 1;
-        failed.push({ scopeId, error: resolved.refused });
+        failed.push({ scopeId, error: resolved.refused, whole: true });
         continue;
       }
       // A connector with no sweep in this scope's version polls nothing here; the binding is the dispatch's.
@@ -725,7 +733,7 @@ async function sweepWholeConnection(
       }
     } catch (e) {
       found += 1;
-      failed.push({ scopeId, error: message(e) });
+      failed.push({ scopeId, error: message(e), whole: true });
       continue;
     }
     found += 1;
@@ -738,7 +746,7 @@ async function sweepWholeConnection(
   if (!lease) return { found, failed, landed, rest };
   const held = heldLease(deps, lease);
   const failAll = (error: string) => {
-    for (const b of carried) failed.push({ scopeId: b.scopeId, error });
+    for (const b of carried) failed.push({ scopeId: b.scopeId, error, whole: true });
   };
   try {
     const state = await stateOf(deps.host, connection, null);
@@ -769,6 +777,7 @@ async function sweepWholeConnection(
         failed.push({ scopeId: answer.scopeId, error: 'the connector answered for a scope this call did not carry; none of it was landed' });
         continue;
       }
+      const before = landed;
       try {
         if (answer.land.length > 0) {
           const scope = await deps.host.getConnectorScope(connection.id, binding.scopeId, { tenantId: connection.tenantId });
@@ -779,7 +788,7 @@ async function sweepWholeConnection(
         }
         for (const w of answer.state) writes.set(w.key, w.value ?? null);
       } catch (e) {
-        failed.push({ scopeId: answer.scopeId, error: `landing through ${binding.operation} failed: ${message(e)}` });
+        failed.push({ scopeId: answer.scopeId, error: `landing through ${binding.operation} failed: ${message(e)}`, ...(landed === before ? { whole: true as const } : {}) });
       }
     }
     if (writes.size > 0) {
@@ -811,6 +820,19 @@ export interface WebhookRunReport {
   held?: string[];
 }
 
+/** What a delivery's run came to, for the rows staff read: each failure by scope (`*` for the call) and its facts, and where it worked. */
+export interface WebhookNoted {
+  failures: (FailureFacts & { scopeId: string })[];
+  /** `*` when the app answered the call; a scope when something landed in it. */
+  worked: string[];
+}
+
+/** A throw's facts, with the taxonomy code it carries however it crossed the hop. */
+export function webhookFactsOf(err: unknown): FailureFacts {
+  const facts = failureFacts(err);
+  return { ...facts, code: errorCodeOf(err) ?? facts.code };
+}
+
 /** #4806: the live credential of a vertical-defined connection, opened as a call carries it. The ingress reads the signing secret from it. */
 export async function openVerticalConnection(deps: Pick<VerticalConnectorDeps, 'host'>, row: Connection): Promise<ConnectorCallConnection> {
   return openFor(deps, row);
@@ -832,24 +854,34 @@ export async function runVerticalConnectorWebhook(
   deps: VerticalConnectorDeps,
   connection: Connection,
   delivery: ConnectorWebhookDelivery,
+  noted: WebhookNoted = { failures: [], worked: [] },
 ): Promise<WebhookRunReport> {
   const failed: WebhookRunReport['failed'] = [];
   const held: string[] = [];
-  const reported = (more: WebhookRunReport['failed'] = []): WebhookRunReport => ({ landed, failed: [...failed, ...more], ...(held.length > 0 ? { held } : {}) });
+  const reported = (): WebhookRunReport => ({ landed, failed, ...(held.length > 0 ? { held } : {}) });
+  // `facts` is a throw's or an answer's own, or the platform's one word for a reason of its own.
+  const fail = (scopeId: string, error: string, facts: FailureFacts | string, notedAs = scopeId) => {
+    failed.push({ scopeId, error });
+    noted.failures.push({ scopeId: notedAs, ...(typeof facts === 'string' ? { status: null, type: facts, code: null } : facts) });
+  };
+  const failCall = (error: string, facts: FailureFacts | string): WebhookRunReport => {
+    fail('*', error, facts);
+    return reported();
+  };
   let landed = 0;
   const level = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
-  if ('refused' in level) return { landed, failed: [{ scopeId: '*', error: level.refused }] };
-  if (!level.declaration.webhook) return { landed, failed: [{ scopeId: '*', error: `the serving version declares no webhook for '${connection.provider}'` }] };
+  if ('refused' in level) return failCall(level.refused, 'app_not_resolved');
+  if (!level.declaration.webhook) return failCall(`the serving version declares no webhook for '${connection.provider}'`, 'no_webhook_declared');
   const rows = (await deps.host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, { tenantId: connection.tenantId })).filter((r) => r.value !== null);
   if (rows.length > CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) {
-    return { landed, failed: [{ scopeId: '*', error: `the connection has more than ${CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS} bindings, which one webhook call does not carry; its sweep lands them` }] };
+    return failCall(`the connection has more than ${CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS} bindings, which one webhook call does not carry; its sweep lands them`, 'too_many_bindings');
   }
   const carried: VerticalConnectorBinding[] = [];
   for (const row of rows) {
     const scopeId = row.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length);
     const binding = verticalConnectorBinding.safeParse(row.value);
     if (!binding.success || binding.data.scopeId !== scopeId) {
-      failed.push({ scopeId, error: 'its stored binding does not read as one' });
+      fail(scopeId, 'its stored binding does not read as one', 'binding_unreadable');
       continue;
     }
     try {
@@ -857,13 +889,13 @@ export async function runVerticalConnectorWebhook(
       if ('refused' in resolved) {
         // Not carried while the scope is not active: the provider's cursor stays, and its sweep reads it.
         if (resolved.held) held.push(scopeId);
-        else failed.push({ scopeId, error: resolved.refused });
+        else fail(scopeId, resolved.refused, 'app_not_resolved');
         continue;
       }
       // Another script runs other code, whose landing input this answer is not: the scope's sweep reads it.
       if (resolved.target.deploymentRef !== level.target.deploymentRef) continue;
     } catch (e) {
-      failed.push({ scopeId, error: message(e) });
+      fail(scopeId, message(e), webhookFactsOf(e));
       continue;
     }
     carried.push(binding.data);
@@ -880,7 +912,14 @@ export async function runVerticalConnectorWebhook(
       state: await stateOf(deps.host, connection, null),
       delivery,
     });
-    if (!answered.ok) return reported([{ scopeId: '*', error: answered.error }]);
+    if (!answered.ok) {
+      const { answer } = answered;
+      return failCall(answered.error, {
+        status: (answer ? answer.status : answered.status) ?? null,
+        type: answer ? (answer.refused ? 'app_refused' : 'app_failed') : 'app_unanswered',
+        code: answer?.code ?? null,
+      });
+    }
     const result = connectorConnectionSweepResult.safeParse(answered.response.result);
     const { state, swaps, land, holds } = answered.response;
     const writes = state.length > 0 || (swaps?.length ?? 0) > 0 || (land?.length ?? 0) > 0 || (holds?.length ?? 0) > 0 || (result.success && result.data.scopes.some((s) => s.state.length > 0));
@@ -889,13 +928,15 @@ export async function runVerticalConnectorWebhook(
       const error = !result.success
         ? 'the connector answered a webhook result that does not read as one'
         : 'a webhook answer writes no state and lands only per scope: deliveries run side by side under no lease, so the cursor stays the sweep\'s; nothing was landed';
-      return reported([{ scopeId: '*', error }]);
+      return failCall(error, result.success ? 'app_wrote_state' : 'app_answer_unreadable');
     }
+    noted.worked.push('*');
     const byScope = new Map(carried.map((b) => [b.scopeId, b]));
     for (const scoped of result.data.scopes) {
       const binding = byScope.get(scoped.scopeId);
       if (!binding) {
-        failed.push({ scopeId: scoped.scopeId, error: 'the connector answered for a scope this call did not carry; none of it was landed' });
+        // Filed as the call's: the scope is the app's word, and may not be this tenant's.
+        fail(scoped.scopeId, 'the connector answered for a scope this call did not carry; none of it was landed', 'scope_not_carried', '*');
         continue;
       }
       try {
@@ -908,7 +949,7 @@ export async function runVerticalConnectorWebhook(
             continue;
           }
           if ('refused' in now || now.target.deploymentRef !== level.target.deploymentRef) {
-            failed.push({ scopeId: scoped.scopeId, error: 'the scope moved to another version while the connector answered; nothing was landed, and its sweep reads it' });
+            fail(scoped.scopeId, 'the scope moved to another version while the connector answered; nothing was landed, and its sweep reads it', 'version_moved');
             continue;
           }
           const scope = await deps.host.getConnectorScope(connection.id, binding.scopeId, { tenantId: connection.tenantId });
@@ -916,15 +957,16 @@ export async function runVerticalConnectorWebhook(
             await scope.invoke(binding.operation, input);
             landed += 1;
           }
+          noted.worked.push(scoped.scopeId);
         }
       } catch (e) {
-        failed.push({ scopeId: scoped.scopeId, error: `landing through ${binding.operation} failed: ${message(e)}` });
+        fail(scoped.scopeId, `landing through ${binding.operation} failed: ${message(e)}`, webhookFactsOf(e));
       }
     }
     await answered.recordUses();
     return reported();
   } catch (e) {
-    return reported([{ scopeId: '*', error: message(e) }]);
+    return failCall(message(e), webhookFactsOf(e));
   }
 }
 

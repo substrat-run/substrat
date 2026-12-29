@@ -18,8 +18,9 @@ Full documentation: **[substrat.net/connectors/stripe](https://substrat.net/conn
   read back from Stripe; only Stripe's answers land.
 - **Money is exact.** Decimal strings to minor units by `BigInt`, never rounded, with the
   currencies Stripe counts differently refused by name (`src/money.ts`).
-- **One connection per call** (#3377). The probes, the bind and the sweep's re-read of each
-  checkout are calls over the one connector call contract (`runStripeCall`), made in the control
+- **One connection per call** (#3377). The preparation of a key before it is stored (`prepare`, which
+  is handed the stored credential's account and never its key), the probes, the bind and the sweep's
+  re-read of each checkout are calls over the one connector call contract (`runStripeCall`), made in the control
   plane's process. The sweep opens its connection once a pass, on the account its rows name, and
   each outstanding row is one `reconcile` call over it (`firstPartyPassReturnDoor`): the row's
   checkout is the record, its scope the call's one scope, and the ledger (live) and a door into that

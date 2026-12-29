@@ -22,7 +22,8 @@ Signs in with a per-connection certificate the platform generates (the private k
 the platform; the tenant uploads the certificate), or with a client secret. Host code, never
 module code.
 
-It is handed one connection per call, never the host (#3377). The probes, the file writes and the
+It is handed one connection per call, never the host (#3377). The preparation of a credential before
+it is stored (`prepare`: the keypair made, kept or rotated), the probes, the file writes and the
 folder lookup of a bind are calls over the one connector call contract (`runMicrosoft365Call`),
 made in the control plane's process: a probe carries the connection's mail-verified rows as its
 state, a write is handed the connection's state live and the event's attachments as streams, and a

@@ -288,6 +288,7 @@ import {
   delegatedReadRecord,
   ownerTransferAudit,
   memberChangeAudit,
+  fleetRegionPauseAudit,
   peerBindingAudit,
   connectionBindingAudit,
   connectionShareAudit,
@@ -649,6 +650,7 @@ import {
   type ConnectLinkAudit,
   createFindingRule,
   findingOfOpsFailure,
+  OPS_FAILURE_HELD_SQL,
   findingOfSweepRun,
   pruneFindings,
   listFindingRules,
@@ -1382,6 +1384,9 @@ import {
   type StoreErasureReplay,
   versionRetirementJudgement,
   CONNECTION_USE_WINDOW,
+  SHIPPED_ACCESS_IDS_MAX,
+  accessLogShipmentFields,
+  type AccessLogShipment,
 } from '@substrat-run/kernel';
 import {
   declaredEntitlementHeld,
@@ -1452,6 +1457,7 @@ import {
 } from '@substrat-run/kernel';
 import { canonicalInstant, type ConnectionNamedBy } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
+import { assertSweepStreakBound, connectorSweepStreakOf, connectorSweepStreaksStatement, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import {
   advanceMarks,
   handoffQueries,
@@ -1488,6 +1494,7 @@ import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf,
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
   ADMIN_LOG_INDEXES_SQL,
+  adminActionCondition,
   SETTLE_INTENT_SQL,
   SETTLE_OUTCOME_SQL,
   settleOutcomeParamsOf,
@@ -1516,6 +1523,7 @@ import {
   requireKeySql,
   type Requirement,
 } from '@substrat-run/kernel';
+import { afterScopeReturns, type AfterScopeReturns } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, HELD_SUBJECT_KEY_TOMBSTONES_SQL, HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL, HELD_OWED_ERASURES_SQL, HELD_DEPENDENT_ERASURES_SQL, HELD_SCOPE_EPOCHS_SQL, reapplyKeyTombstones, type HeldKeyTombstones, REAP_CONNECTIONS_PER_UNIT, reapConnectionsLeftRefusal, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
 import { ScopeActor } from './actor.js';
@@ -1881,6 +1889,12 @@ export interface SqliteScopeHostOptions {
   beforeConnectionsEnd?: BeforeConnectionsEnd;
   /** How long a change waits for `beforeConnectionsEnd`. Default `BEFORE_CONNECTIONS_END_MS`; a test passes a short one. */
   beforeConnectionsEndMs?: number;
+  /**
+   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`. Bounded
+   * (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
+   * with it, so what waited while the scope was held runs at once; absent, nothing runs.
+   */
+  afterScopeReturns?: AfterScopeReturns;
   /**
    * K-82: this host's scopes hold their roles as their own, so they effect membership in their own
    * store. At such a scope every door that gives or takes a person's scope role
@@ -3148,6 +3162,17 @@ function claimHostDir(dir: string): { release(): void } {
   };
 }
 
+/**
+ * The ids of one access-log shipment, checked before any is deleted (`deleteShippedAccessLog`): at least one,
+ * at most `SHIPPED_ACCESS_IDS_MAX`, each a string. Returns the batch's last id, which the egress entry names.
+ */
+function shippedAccessIds(ids: readonly string[]): string {
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > SHIPPED_ACCESS_IDS_MAX || ids.some((id) => typeof id !== 'string' || id.length === 0)) {
+    throw substratError('validation_failed', `ids must be 1 to ${SHIPPED_ACCESS_IDS_MAX} access-log ids, got ${Array.isArray(ids) ? ids.length : typeof ids}`);
+  }
+  return ids.reduce((max, id) => (id > max ? id : max));
+}
+
 export class SqliteScopeHost implements ScopeHost {
   readonly admin: HostAdmin;
   /**
@@ -3392,6 +3417,7 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly scheduleClaims = new ScheduleClaims();
   private readonly scheduleClaimMs: number;
   private readonly subjectScanRows: number | undefined;
+  private readonly onScopeReturned: AfterScopeReturns | undefined;
   private readonly connectionsEnding: { hook: BeforeConnectionsEnd | undefined; ms: number };
   /**
    * #3540: every registered schedule declared `due: 'event'`, by operation — what `ctx.scheduleDue`
@@ -3470,6 +3496,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
     this.subjectScanRows = options.subjectScanRows;
+    this.onScopeReturned = options.afterScopeReturns;
     this.connectionsEnding = { hook: options.beforeConnectionsEnd, ms: options.beforeConnectionsEndMs ?? BEFORE_CONNECTIONS_END_MS };
     this.versionId = options.versionId ?? null;
     this.ownRoles = options.ownRoles === true;
@@ -12033,6 +12060,10 @@ export class SqliteScopeHost implements ScopeHost {
     // a row with no tenant, which only staff read, carries the failure's own text. Counted once.
     const detail = entry.tenantId && typeof entry.detail === 'string' ? entry.detail : null;
     this.directory.transaction(() => {
+      if (
+        entry.once && !entry.tenantId &&
+        this.directory.prepare(OPS_FAILURE_HELD_SQL).get(fingerprint, entry.scopeId ?? null, entry.vertical ?? null, entry.version ?? null)
+      ) return;
       const insert = this.directory.prepare(
         `INSERT INTO _substrat_ops_failures
            (id, actor, operation, stage, tenant_id, scope_id, vertical, version, status, message, reference, origin, code, fingerprint, at)
@@ -15108,7 +15139,11 @@ export class SqliteScopeHost implements ScopeHost {
           args.push(filter.after.scriptRef, filter.after.scriptRef, filter.after.moveId);
         }
         const limit = assertRowLimit('limit', filter.limit ?? 100);
-        const order = filter.scopeId ? 'script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
+        if (filter.afterCopy) {
+          where.push('scope_id >= ? AND (scope_id > ? OR script_ref > ?)');
+          args.push(filter.afterCopy.scopeId, filter.afterCopy.scopeId, filter.afterCopy.scriptRef);
+        }
+        const order = filter.scopeId ? 'script_ref, move_id' : filter.afterCopy !== undefined ? 'scope_id, script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
         const rows = this.directory.prepare(
           `SELECT ${SCOPE_SCRIPT_COPY_COLUMNS} FROM scope_script_copies ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
            ORDER BY ${order} LIMIT ?`,
@@ -16702,8 +16737,10 @@ export class SqliteScopeHost implements ScopeHost {
       },
       suspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
-      unsuspendScope: async (actor, tenantId, scopeId, opts) =>
-        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy }),
+      unsuspendScope: async (actor, tenantId, scopeId, opts) => {
+        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy });
+        await afterScopeReturns(this.onScopeReturned, { tenantId, scopeId }, this);
+      },
       archiveScope: async (actor, tenantId, scopeId, opts) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
@@ -16744,6 +16781,7 @@ export class SqliteScopeHost implements ScopeHost {
         await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active', { copy: opts?.copy, unverified: opts?.unverified });
         // D-83 with D-89: an install returned is bound again, and so are the environments bound from it.
         await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
+        await afterScopeReturns(this.onScopeReturned, { tenantId, scopeId }, this);
       },
       reapScope: async (actor, tenantId, scopeId, opts) => {
         // #2995: a child does not outlive its parent, so a parent's reap reaps its children first,
@@ -18170,6 +18208,11 @@ export class SqliteScopeHost implements ScopeHost {
         const { tenantId, scopeId, ...after } = connectionShareAudit.parse(entry);
         this.recordAdmin(actor, 'shareConnectionScope', { tenantId, scopeId }, null, after);
       },
+      recordRegionPause: async (actor, entry) => {
+        const { paused, ...after } = fleetRegionPauseAudit.parse(entry);
+        this.recordAdmin(actor, paused ? 'pauseRegion' : 'resumeRegion', { tenantId: null, scopeId: null }, null, after);
+      },
+
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
         this.recordAdmin(actor, 'setPeerBinding', { tenantId, scopeId }, null, after);
@@ -18301,6 +18344,23 @@ export class SqliteScopeHost implements ScopeHost {
         });
         return pruned;
       },
+      deleteShippedAccessLog: async (actor, ids: readonly string[], drainedAt: string, shipment?: AccessLogShipment): Promise<number> => {
+        // The stamp and the prune of one confirmed shipment as one delete, of exactly its rows: a row is
+        // removed only once its own shipment is confirmed. `drained_at IS NULL` leaves a row an earlier release stamped to `pruneAccessLog`. Both admin
+        // rows, in their shapes, or neither.
+        const upToId = shippedAccessIds(ids);
+        const stored = accessLogShipmentFields(shipment);
+        let left = 0;
+        this.directoryWriteAndAudit(() => {
+          const del = this.directory.prepare('DELETE FROM _substrat_access_log WHERE id = ? AND drained_at IS NULL');
+          for (const id of ids) left += del.run(id).changes;
+          return left > 0;
+        }, () => {
+          this.recordAdmin(actor, 'drainAccessLog', { tenantId: null }, null, { drained: left, upToId, drainedAt, ...stored });
+          this.recordAdmin(actor, 'pruneAccessLog', { tenantId: null }, null, { pruned: left });
+        });
+        return left;
+      },
       // K-70: the directory's outbox to the lake (`directory-lake.ts`). Each change and its admin row
       // commit together; reads record their access row first, as every staff read does.
       setDirectoryLakeCapture: async (actor, datasets, options) => {
@@ -18424,9 +18484,10 @@ export class SqliteScopeHost implements ScopeHost {
         if (filter?.action) {
           const actions = Array.isArray(filter.action) ? filter.action : [filter.action];
           if (actions.length === 0) return []; // no action is acceptable — match nothing
-          // One JSON array, the shape the DO twin needs for its 100-parameter limit (#1776).
-          where.push('action IN (SELECT value FROM json_each(?))');
-          params.push(JSON.stringify(actions));
+          // The four filters above are the only ones pushed so far: each has an index of its own.
+          const condition = adminActionCondition(actions, where.length > 0);
+          where.push(condition.sql);
+          params.push(...condition.params);
         }
         if (filter?.since) {
           where.push('at >= ?');
@@ -18751,6 +18812,13 @@ export class SqliteScopeHost implements ScopeHost {
             at: r.at,
           }),
         );
+      },
+      listConnectorSweepStreaks: async (actor, query) => {
+        assertSweepStreakBound(query.connections.length);
+        const read = connectorSweepStreaksStatement(query.connections.map((c) => c.id), query.succeededSince);
+        const rows = this.directory.prepare(read.sql).all(...read.params) as ConnectorSweepStreakRow[];
+        this.recordAccess(actor, 'listConnectorSweepStreaks', { tenantId: null, scopeId: null }, { connections: query.connections.length }, rows.length);
+        return rows.map(connectorSweepStreakOf);
       },
       pruneTelemetry: async (_actor, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport> => {
         // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.

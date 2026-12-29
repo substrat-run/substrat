@@ -14,17 +14,22 @@ import {
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
 import { maskKeys } from './api.js';
 import type { StripeConnection, StripeScopeDoor, StripeState } from './connection.js';
-import { StripeCheckoutRefusal, createStripeCheckout, probeStripeConnection, probeStripeSecret, reconcileStripeRecord, stripeCallState, type StripeCallOptions } from './index.js';
+import { StripeCheckoutRefusal, StripeKeyRefusal, createStripeCheckout, prepareStripeCandidate, probeStripeConnection, probeStripeSecret, reconcileStripeRecord, stripeCallState, type StripeCallOptions } from './index.js';
 
 /**
  * Stripe over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
  * #3377), shaped as Shopify's `runShopifyCall`.
  *
  * The control plane calls {@link runStripeCall} in its own process for the roles the contract has and
- * Stripe serves: `probe-candidate` (the connect-time check), `probe` (the stored connection's,
+ * Stripe serves: `prepare` (contracts' `connectorPrepareCall`: a key pinned to its account before it is
+ * stored, {@link prepareStripeCandidate}; its refusal is the call's `result`), `probe-candidate` (the connect-time check), `probe` (the stored connection's,
  * opened by the account it is keyed on), `bind` and `reconcile` (the sweep's re-read of one
  * checkout). Nothing else of the platform is handed in: no `ScopeHost`, no `HostAdmin`, no tenant
  * to choose.
+ *
+ * A `prepare` judges a replacement against the account the connection is pinned to, so that is all of the
+ * stored credential it admits: a call carrying anything more of it, the stored key above all, is refused.
+ * It makes one read of Stripe, the account the new key names.
  *
  * A `bind` is where the connector says what a binding of it may carry. A Stripe binding names the
  * scope, the operation each outcome lands through and the key it checks, which the platform holds,
@@ -187,6 +192,21 @@ const stripeCheckoutCall = z
   .strict();
 type StripeCheckoutCall = z.infer<typeof stripeCheckoutCall>;
 
+/**
+ * The contract's `prepare` call (`connectorPrepareCall` in contracts), as this connector reads it. Its
+ * own copy because the role is newer than this connector's peer floor; stricter than the contract's in
+ * `previous`, which holds the stored credential's account and no more.
+ */
+const prepareCall = z
+  .object({
+    role: z.literal('prepare'),
+    provider: z.literal('stripe'),
+    candidate: z.record(z.string(), z.string()),
+    previous: z.object({ account: z.string().optional() }).strict().optional(),
+    config: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+
 const isCheckoutCall = (body: unknown): boolean =>
   typeof body === 'object' && body !== null && (body as { role?: unknown }).role === 'checkout';
 
@@ -196,12 +216,29 @@ const notACall = (error: { issues: readonly { path: readonly PropertyKey[]; mess
   return new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
 };
 
+/** A `prepare` call: the credential to store, or why it will not be, as the call's result. */
+async function runPrepare(body: object, deps: StripeCallDeps): Promise<ConnectorCallResponse> {
+  const { provider } = body as { provider?: unknown };
+  if (typeof provider === 'string' && provider !== 'stripe') throw new Error(`this connector serves stripe, not ${provider}`);
+  const parsed = prepareCall.safeParse(body);
+  if (!parsed.success) throw notACall(parsed.error);
+  const { candidate, previous, config } = parsed.data;
+  const options = { ...deps.options, ...stripeCallOptionsOf(config), fetch: deps.fetch };
+  try {
+    return { ok: true, result: await prepareStripeCandidate(options)(candidate, previous), state: [], uses: [] };
+  } catch (e) {
+    if (e instanceof StripeKeyRefusal) return { ok: true, result: { refusal: { status: e.status, error: message(e) } }, state: [], uses: [] };
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
+  }
+}
+
 /**
  * Serve one call. A call the contract does not admit (malformed, another provider, a role this
  * connector does not serve) throws, and the caller reports it as its own failure. A call that ran
  * answers the contract's response: a probe's verdict is its `result`.
  */
 export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promise<ConnectorCallResponse> {
+  if (typeof body === 'object' && body !== null && (body as { role?: unknown }).role === 'prepare') return runPrepare(body, deps);
   if (isCheckoutCall(body)) return runCheckoutCall(body, deps);
   const parsed = connectorScriptCallRequest.safeParse(body);
   if (!parsed.success) throw notACall(parsed.error);

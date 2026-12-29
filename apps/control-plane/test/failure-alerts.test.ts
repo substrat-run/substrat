@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { MockEmailTransport } from '@substrat-run/adapter-email';
-import { adminLogEntry, instant, platformActorId, principalId, scopeId, tenantId, type OpsFailureEntry, type SweepRunEntry } from '@substrat-run/contracts';
+import { adminLogEntry, instant, platformActorId, principalId, scopeId, tenantId, type OpsFailureEntry, type SweepRunEntry, type Vertical } from '@substrat-run/contracts';
 import { ulid, type OpsFailureInput, type SweepRunInput } from '@substrat-run/kernel';
 import { MALFORMED_OPERATION_ID_LOG, supersededUnknowns, withAuditedOutcomes } from '@substrat-run/control-plane-api';
 import {
@@ -80,7 +80,7 @@ function sweepRun(at: string, kind: SweepRunEntry['kind'] = 'schedule'): SweepRu
 }
 
 /** A stub ledger: records what the phase asked for, answers with what the test seeded. */
-function stubAdmin(seed: { failures?: OpsFailureEntry[]; sweepRuns?: SweepRunEntry[] } = {}) {
+function stubAdmin(seed: { failures?: OpsFailureEntry[]; sweepRuns?: SweepRunEntry[]; apps?: string[] } = {}) {
   const calls = { opsFilters: [] as unknown[], sweepFilters: [] as unknown[], recorded: [] as OpsFailureInput[] };
   const admin: FailureDigestOptions['admin'] = {
     listOpsFailures: async (_actor, filter) => {
@@ -97,6 +97,7 @@ function stubAdmin(seed: { failures?: OpsFailureEntry[]; sweepRuns?: SweepRunEnt
     recordOpsFailure: async (entry) => {
       calls.recorded.push(entry);
     },
+    listVerticals: async () => (seed.apps ?? []).map((slug) => ({ slug }) as Vertical),
     auditedOperations: async () => [],
   };
   return { admin, calls };
@@ -178,50 +179,94 @@ describe('sendFailureDigest', () => {
   it('failures since the previous pass: ONE digest, naming each of them', async () => {
     const previousPass = '2026-09-18T09:45:03.000Z';
     const stub = stubAdmin({
+      apps: ['todo', 'acme/crm'],
       sweepRuns: [sweepRun('2026-09-18T09:30:02.000Z', 'platform-request'), sweepRun(previousPass, 'platform-request')],
       failures: [
         failure('2026-09-18T09:40:00.000Z', 'already reported last pass'),
-        failure('2026-09-18T09:50:00.000Z', 'upload refused by the provider', { reference: 'cf-ref-1' }),
-        failure('2026-09-18T09:58:00.000Z', 'drain gave up', {
-          operation: 'platform-request.drain',
+        failure('2026-09-18T09:50:00.000Z', 'the provider answered: no mailbox ada@example.test', { reference: '0f3k9c2m7q1z8x4v', vertical: 'ada-example/crm' }),
+        failure('2026-09-18T09:52:00.000Z', 'reference = Ada', { operation: 'sweep.connector:acme.mail', stage: 'sweep', vertical: 'acme/crm', reference: 'Ada', code: 'ada@example.test' as never }),
+        failure('2026-09-18T09:53:00.000Z', 'Ada Example said no', { operation: 'sweep.vertical-events:acme/crm', stage: 'sweep' }),
+        failure('2026-09-18T09:54:00.000Z', 'Ada Example said no', { operation: 'sweep.vertical-events:ada-example', stage: 'Ada Example said no' }),
+        failure('2026-09-18T09:55:00.000Z', 'unknown kind', { operation: 'intent.mail ada@example.test', stage: 'terminal' }),
+        failure('2026-09-18T09:56:00.000Z', 'unknown kind', { operation: 'intent.connector:ada-example', stage: 'terminal' }),
+        failure('2026-09-18T09:57:00.000Z', 'Ada Example said no', { operation: 'intent.send-email', stage: 'terminal' }),
+        failure('2026-09-18T09:58:00.000Z', '<p>Ada Example</p>', {
+          operation: 'GET /scopes/:scopeId',
           stage: null,
           status: null,
           origin: 'platform',
           code: 'unavailable',
         }),
-      ],
+        failure('2026-09-18T09:58:10.000Z', 'Ada Example said no', { operation: 'webhook.connector:acme.hub', stage: 'webhook' }),
+        failure('2026-09-18T09:58:20.000Z', 'Ada Example said no', { operation: 'webhook.connector:Ada Example', stage: 'webhook' }),
+        // Fixed ids, so no random one can spell what the mail must not hold.
+      ].map((f, i) => ({ ...f, id: `01K500000000000000000000${String(i).padStart(2, '0')}` })),
     });
     const transport = new MockEmailTransport();
-    const out = await runPhase(stub, transport, { recipients: 'ops@example.com, oncall@example.com' });
+    const out = await runPhase(stub, transport, { recipients: 'ops@example.com, oncall@example.com', consoleUrl: 'https://console.example.com/' });
 
-    expect(out).toMatchObject({ status: 'sent', since: previousPass, failures: 2, reportErrors: 0 });
+    expect(out).toMatchObject({ status: 'sent', since: previousPass, failures: 10, reportErrors: 0 });
     expect(stub.calls.opsFilters).toEqual([{ since: previousPass, order: 'asc' }]);
 
     expect(transport.sent).toHaveLength(1);
     const mail = transport.last!;
     expect(mail.to.map((a) => a.email)).toEqual(['ops@example.com', 'oncall@example.com']);
     expect(mail.from).toEqual(FROM);
-    expect(mail.subject).toBe(`[substrat] 2 failures since ${previousPass}`);
-    expect(mail.text).toContain('upload refused by the provider');
-    expect(mail.text).toContain('reference=cf-ref-1');
-    expect(mail.text).toContain('deploy.upload/upload');
-    expect(mail.text).toContain('[502 provider]');
-    expect(mail.text).toContain('platform-request.drain');
-    expect(mail.text).toContain('[unavailable platform]');
-    expect(mail.text).not.toContain('already reported last pass');
-    expect(mail.html).toContain('upload refused by the provider');
+    expect(mail.subject).toBe(`[substrat] 10 failures since ${previousPass}`);
+    // A row links to its reference. One without, or whose reference is no id, links to its own id.
+    const failures = 'https://console.example.com/failures';
+    const rows = [
+      ['2026-09-18T09:50:00.000Z deploy.upload/upload [502 provider] reference=0f3k9c2m7q1z8x4v', `${failures}/0f3k9c2m7q1z8x4v`],
+      // An app the directory holds is named by its slug, and a connection by its provider.
+      ['2026-09-18T09:52:00.000Z sweep.connector:acme.mail/sweep vertical=acme/crm [502 unknown provider]', `${failures}/row/01K50000000000000000000002`],
+      ['2026-09-18T09:53:00.000Z sweep.vertical-events:acme/crm/sweep vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000003`],
+      // An app the directory does not hold is left out, and so is a stage that is no word.
+      ['2026-09-18T09:54:00.000Z sweep.vertical-events vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000004`],
+      ['2026-09-18T09:55:00.000Z intent.unknown/terminal vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000005`],
+      ['2026-09-18T09:56:00.000Z intent.connector/terminal vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000006`],
+      ['2026-09-18T09:57:00.000Z intent.send-email/terminal vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000007`],
+      ['2026-09-18T09:58:00.000Z GET /scopes/:scopeId vertical=todo [unavailable platform]', `${failures}/row/01K50000000000000000000008`],
+      // A delivery that failed names its connection's provider too, and only what reads as one.
+      ['2026-09-18T09:58:10.000Z webhook.connector:acme.hub/webhook vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000009`],
+      ['2026-09-18T09:58:20.000Z webhook.connector/webhook vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000010`],
+    ];
+    for (const [said, href] of rows) {
+      expect(mail.text).toContain(`  - ${said} ${href}\n`);
+      expect(mail.html).toContain(`<li><a href="${href}">${said}</a></li>`);
+    }
+    // Nothing a failure's text said, no name and no address, and no row the last pass mailed.
+    for (const part of [mail.subject, mail.text, mail.html]) expect(part).not.toMatch(/ada|example\.test|mailbox|09:40:00/i);
   });
 
   it("the pass's own errors ride the digest even when the ledger is empty", async () => {
     const stub = stubAdmin();
     const transport = new MockEmailTransport();
     const out = await runPhase(stub, transport, {
-      reportErrors: [{ kind: 'sweep', id: 'conn-9', error: 'connection secret cannot be opened' }],
+      reportErrors: [
+        { kind: 'event-drain', id: 'scope-1', error: 'app refused drain-events (502): <p>Ada Example, ada@example.test</p>', status: 502, code: 'unavailable' },
+        { kind: 'vertical-events', id: 'scope-2:ada-example/crm', error: 'Cloudflare said: no', code: 'ada@example.test' as never },
+        { kind: 'vertical-events', id: 'scope-3:acme/crm', name: 'acme/crm', error: 'Ada Example has no mailbox' },
+        { kind: 'schedule', id: 'scope-4:crm/purge (contact:ada@example.test)', name: 'crm/purge', error: 'Ada Example is in use' },
+        { kind: 'scope-row', id: 'ada@example.test', error: 'Cloudflare said: no' },
+        { kind: 'cost-rollup', id: '2026-09-17', error: 'Cloudflare said: no' },
+        { kind: 'provision-reconcile', id: 'handoff', error: '2 of 5 installs could not be handed over', own: true },
+      ],
     });
-    expect(out).toMatchObject({ status: 'sent', failures: 0, reportErrors: 1 });
+    expect(out).toMatchObject({ status: 'sent', failures: 0, reportErrors: 7 });
     expect(transport.sent).toHaveLength(1);
-    expect(transport.last!.subject).toMatch(/^\[substrat\] 1 failure since /);
-    expect(transport.last!.text).toContain('sweep conn-9: connection secret cannot be opened');
+    const { subject, text, html } = transport.last!;
+    expect(subject).toMatch(/^\[substrat\] 7 failures since [\dTZ:.-]+$/);
+    // A reason that is not the sweep's own words stays in the pass's log, and so does every name.
+    for (const part of [text, html]) {
+      expect(part).toContain('event-drain scope-1 [502 unavailable]');
+      expect(part).toContain('vertical-events scope-2 [unknown]');
+      expect(part).toContain('vertical-events scope-3 acme/crm');
+      expect(part).toContain('schedule scope-4 crm/purge');
+      expect(part).toContain('scope-row unknown');
+      expect(part).toContain('cost-rollup 2026-09-17');
+      expect(part).toContain('provision-reconcile handoff: 2 of 5 installs could not be handed over');
+      expect(part).not.toMatch(/ada|example\.test|refused|Cloudflare/i);
+    }
   });
 
   it('nothing since the watermark: no mail', async () => {
@@ -284,7 +329,7 @@ describe('sendFailureDigest', () => {
       const marker = `real-ledger-${ulid()}`;
       const run = (kind: SweepRunInput['kind']): SweepRunInput => ({ kind, unit: `unit-${ulid()}`, outcome: 'ok' });
       await host.admin.recordSweepRun(run('platform-request'));
-      await host.admin.recordOpsFailure({ actor: ACTOR, operation: 'deploy.upload', message: marker });
+      await host.admin.recordOpsFailure({ actor: ACTOR, operation: marker, message: 'refused' });
       // An app's own schedule outcome, landed by a drain between the two passes.
       await new Promise((r) => setTimeout(r, 2));
       await host.admin.recordSweepRun(run('schedule'));
@@ -328,9 +373,10 @@ describe('from one digest to the next', () => {
     return {
       transport,
       mark: () => mark,
-      fail: (when: Date, message: string) => void failures.push(failure(when.toISOString(), message)),
+      /** `operation` is what the mail names the row by. */
+      fail: (when: Date, operation: string) => void failures.push(failure(when.toISOString(), 'refused', { operation })),
       row: (when: Date, kind: SweepRunEntry['kind']) => void sweepRuns.push(sweepRun(when.toISOString(), kind)),
-      timesMailed: (message: string) => transport.sent.filter((m) => m.text.includes(message)).length,
+      timesMailed: (operation: string) => transport.sent.filter((m) => m.text.includes(operation)).length,
       async pass(startedAt: Date, over: { digest?: false; transport?: MockEmailTransport; ending?: () => void; ledgerDown?: true } = {}) {
         const since = await failureDigestWatermark({ admin: stub.admin, actor: ACTOR, passStartedAt: startedAt });
         sweepRuns.push(sweepRun(new Date(startedAt.getTime() + 60_000).toISOString(), 'platform-request'));
@@ -498,7 +544,7 @@ describe('a withheld failure in the digest (#2540)', () => {
     ]);
   });
 
-  it('lists a pair recorded on the real ledger once, as its own text, under its tenant', async () => {
+  it('lists a pair recorded on the real ledger once, by its reference, under its tenant', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     try {
       const t = tenantId.parse(ulid());
@@ -522,8 +568,9 @@ describe('a withheld failure in the digest (#2540)', () => {
       const out = await sendFailureDigest({ admin: host.admin, actor: ACTOR, transport, from: FROM, recipients: 'ops@example.com', since, reportErrors: [] });
       expect(out.status).toBe('sent');
       const mail = transport.last!.text;
-      expect(mail).toContain(`upstream text for ${reference}`);
-      expect(mail).not.toContain(`the serve failed (reference ${reference})`);
+      expect(mail.split(`reference=${reference}`)).toHaveLength(2);
+      expect(mail).toContain(`tenant=${t}`);
+      expect(mail).not.toMatch(/upstream text|the serve failed/);
     } finally {
       await host.close();
     }
@@ -618,7 +665,7 @@ describe('parseRecipients', () => {
 describe('failureDigestEmail', () => {
   it('caps the listing and escapes the html part', () => {
     const failures = Array.from({ length: 60 }, (_, i) =>
-      failure('2026-09-18T09:50:00.000Z', `<b>failure ${i}</b>`),
+      failure('2026-09-18T09:50:00.000Z', 'refused', { operation: `<b>failure ${i}</b>` }),
     );
     const msg = failureDigestEmail({
       to: ['ops@example.com'],
@@ -627,6 +674,7 @@ describe('failureDigestEmail', () => {
       until: '2026-09-18T10:00:00.000Z',
       failures,
       reportErrors: [],
+      apps: new Set(),
       consoleUrl: 'https://console.example.com',
     });
     expect(msg.subject).toBe('[substrat] 60 failures since 2026-09-18T09:45:00.000Z');

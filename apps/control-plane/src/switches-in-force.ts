@@ -9,6 +9,11 @@ import {
   intentDrainNetOf,
   lakePassNetOf,
   scopeFacetMoveApps,
+  SUPERVISOR_SIGNED_PATHS,
+  supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
+  supervisorSignedHeld,
+  type SupervisorSignedPath,
   sweepNetApps,
   parseDirectoryLakeAdminWindow,
   parseDirectoryLakeReads,
@@ -159,6 +164,10 @@ export interface SwitchesEnv {
   LAKE_PASS_NET?: string;
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   SCOPE_FACET_MOVE_APPS?: string;
+  SUPERVISOR_SIGNED_RELAY_APPS?: string;
+  SUPERVISOR_SIGNED_PEER_APPS?: string;
+  SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
+  WIRE_SIGN?: string;
   DELIVERY_BROKER_LAKE?: string;
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
   DELIVERY_DRAIN_RETIRED?: string;
@@ -236,6 +245,14 @@ function ofAdminWindow(value: string | undefined): SwitchInForce {
   }
 }
 
+/** A signed path asked for that no upload is given now, whatever the setting names, is `held`. A script uploaded before keeps what it was given. */
+function ofSignedPath(env: SwitchesEnv, path: SupervisorSignedPath): SwitchInForce {
+  const { setting } = SUPERVISOR_SIGNED_PATHS[path];
+  const row = ofSelection(setting, supervisorSignedApps(env[setting]));
+  const held = supervisorSignedHeld(path, supervisorSignedEnvironmentOf(env));
+  return row.state === 'selected' && held !== null ? { ...row, state: 'held', held: `for each new upload: ${held}` } : row;
+}
+
 /**
  * The settings the target document waits on that this worker reads, each as its own reader says. Left out, for want of a reader
  * of their own, are the ones parsed inline where they are used.
@@ -265,5 +282,8 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofAdminArchive(env.DIRECTORY_LAKE_ADMIN_ARCHIVE),
     ofAdminWindow(env.DIRECTORY_LAKE_ADMIN_WINDOW_DAYS),
     ofOnOff('CREDENTIAL_RESOLVER', env.CREDENTIAL_RESOLVER, false),
+    ofSignedPath(env, 'relay'),
+    ofSignedPath(env, 'peer'),
+    ofSignedPath(env, 'platform'),
   ];
 }

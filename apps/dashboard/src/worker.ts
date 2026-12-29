@@ -1,4 +1,4 @@
-import { CONNECTOR_OAUTH_LAPSED_REASON, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice, type InstallReview } from '@substrat-run/control-plane-api';
+import { connectorOAuthLapsed, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice, type InstallReview } from '@substrat-run/control-plane-api';
 import { installChoiceIn, installChoicesOn } from '@substrat-run/control-plane-api/app-install';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
@@ -3861,7 +3861,7 @@ const connectionView = (r: {
   lastErrorAt: r.lastErrorAt,
   createdAt: r.createdAt,
   // #4806: a lapse records exactly this reason and leaves the row in `error` (refreshConnectorOAuth).
-  lapsed: r.status === 'error' && r.lastError === CONNECTOR_OAUTH_LAPSED_REASON,
+  lapsed: connectorOAuthLapsed(r),
 });
 
 const providerForm = (spec: ProviderSpec, env: Env) => ({
@@ -4339,6 +4339,23 @@ async function unshareConnectionIn(ctx: TeamContext, connectionId: string, app: 
   const target = await connectionShareTargetIn(ctx, connectionId);
   await target.cp.unshareConnectionScope(target.row.id, scopeId.parse(app), target.principal);
   return connectionShareViewIn(target);
+}
+
+/**
+ * #4806: connect an app connector's lapsed sign-in again. Answers the URL the person's browser is sent to;
+ * the round comes back to `returnPath`, renews this connection for the account it already holds, and stores
+ * nothing for any other. The plane picks the install it runs through. Gated as connecting is. An app's own connection stays that app's to renew (#2732).
+ */
+async function reconnectConnectionIn(ctx: TeamContext, wantedId: string, returnPath: string) {
+  const { c, node } = ctx;
+  const dash = await teamScope(ctx);
+  const row = (await connectionsFor(c.env, node.tenantId, node.principal)).find(
+    (r) => r.id === wantedId && r.status !== 'revoked' && r.ownerScopeId === null && isVerticalConnectorProvider(r.provider),
+  );
+  if (!row) throw new HTTPException(404, { message: 'no such connection' });
+  const { principal } = (await dash.invoke('dashboard/begin-connection', { provider: row.provider })) as { principal: string };
+  const round = await controlPlaneFor(c.env, node.tenantId, node.principal).reconnectConnection(row.id, principal, returnPath);
+  return { url: round.url };
 }
 
 async function disconnectAppConnectionIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string) {
@@ -8088,6 +8105,7 @@ const routeHandlers = {
   'dashboard/disconnect-team-connection': async (ctx, { connectionId: id }) => disconnectTeamConnectionIn(ctx, id),
   'dashboard/connection-folders': async (ctx, { provider, connectionId: id }) => connectionFoldersIn(ctx, provider, id),
   'dashboard/connection-shares': async (ctx, { connectionId: id }) => connectionSharesIn(ctx, id),
+  'dashboard/reconnect-connection': async (ctx, { connectionId: id, returnPath }) => reconnectConnectionIn(ctx, id, returnPath),
   'dashboard/share-connection': async (ctx, { connectionId: id, scopeId: app }) => shareConnectionIn(ctx, id, app),
   'dashboard/unshare-connection': async (ctx, { connectionId: id, scopeId: app }) => unshareConnectionIn(ctx, id, app),
   'dashboard/connect-app-integration': async (ctx, { scopeId: app, provider, secret, label }) =>

@@ -102,6 +102,12 @@ async function activeScope(directory: Directory, tenantId: string, scopeId: stri
 describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
   it('a tenant cut over with every family reads and writes the same once the directory’s copy of it is gone', async () => {
     const { directory, w, dropCopy } = await cutOver(seeded);
+    const sweep = (kind: string, outcome: string, tenantId: string | null) => ({
+      id: ulid(), kind, unit: w.connection, outcome, tenant_id: tenantId, scope_id: null, vertical: 'meridian', version: null, operation: 'sweep.connector:scrive',
+      connection_id: w.connection, error: null, elapsed_ms: null, request_id: null, event_type: null, observed_at: null, platform_requests: null, at: new Date().toISOString(),
+    });
+    await directory.recordSweepRun(sweep('connector', 'failed', w.t) as never);
+    await directory.recordSweepRun(sweep('connector-attempt', 'started', null) as never);
 
     const reads = () => Promise.all([
       directory.getTenant(w.t),
@@ -122,6 +128,7 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
       directory.meterRows(w.t),
       directory.listOpsFailures({ tenantId: w.t, limit: 50 } as never),
       directory.listSweepRuns({ tenantId: w.t, limit: 50 } as never),
+      directory.listConnectorSweepStreaks({ connections: [{ id: w.connection, tenantId: w.t }], succeededSince: new Date().toISOString() }),
       directory.listScopeScriptCopies({ tenantId: w.t }),
       directory.listSystemSwitches({ tenantId: w.t } as never),
       directory.readTenantStorageGauge(w.t as never, 10),

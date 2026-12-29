@@ -26,7 +26,7 @@ export {
   firstBuilderAuth,
   confinedTenant,
 } from './auth.js';
-export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, ConnectionNotRenewed, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 export {
   consentedConnectionRequest,
   relayConsentedConnection,
@@ -67,6 +67,7 @@ export {
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
 export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
+export { connectorReconnectRequest, mintConnectorReconnect } from './connector-oauth-reconnect.js';
 export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
@@ -192,7 +193,7 @@ export {
   type StoreMoveJobs,
   type StoreMoveJobSpec,
 } from './store-move-job.js';
-export { sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
+export { problemReasonOf, sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
 export {
   ARCHIVE_SCRIPT_APPS_PER_PASS, ARCHIVE_SCRIPT_DELETES_PER_PASS, ARCHIVE_SCRIPT_GRACE_DAYS, ARCHIVE_SCRIPT_KEEP_PROMOTED, ARCHIVE_SCRIPT_PASS_SUBREQUESTS, ARCHIVE_SCRIPT_RETRY_DAYS,
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
@@ -350,6 +351,7 @@ export {
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
   type InstallReconcileDeps,
+  type OwnedReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
 export { oldSpellingRefusal, oldSpellingWarning, readOldSpellings, type OldSpellingsReading } from './old-spellings.js';
@@ -559,6 +561,17 @@ export { READ_SIGNALS_OFF, READ_SIGNALS_SETTING, readSignalsApps } from './read-
 export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
+export {
+  SUPERVISOR_SIGNED_PATH_NAMES,
+  SUPERVISOR_SIGNED_PATHS,
+  SUPERVISOR_SIGNED_PEER_HELD,
+  supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
+  supervisorSignedHeld,
+  supervisorSignedRefusal,
+  type SupervisorSignedApps,
+  type SupervisorSignedPath,
+} from './supervisor-signed-setting.js';
 export type { AppSelection } from './app-selection.js';
 export {
   LAKE_CUTOFF_SKEW_MS,
@@ -954,8 +967,9 @@ export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTa
 // #4806: webhook ingress for an app-defined connector, verified by the platform before the app runs.
 export { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
 export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
+export { failureFacts, type FailureFacts } from './failure-facts.js';
 export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
-export type { WebhookAdmissionOptions } from './connector-webhook-admission.js';
+export type { WebhookAdmissionOptions, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';
 // #4315: a read link for one item at the customer's own storage.
 export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceInstallCap, type SourceReadRelayOptions } from './source-item-presign.js';
 export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';
@@ -1068,6 +1082,7 @@ export {
   completeConnectorOAuthRound,
   refreshConnectorOAuth,
   startConnectorOAuthRound,
+  connectorOAuthLapsed,
   CONNECTOR_OAUTH_LAPSED_REASON,
   type ConnectorOAuthCompleteDeps,
   type ConnectorOAuthFetch,

@@ -46,11 +46,22 @@ export interface KickCoalescerDo {
  * What a pass reports: `more`, the work it had left (#3365, K-69); `later: false`, nothing for its
  * return to come back for (K-74); `keep`, names its return must ask for as well, which only the pass
  * learned (D-90 §5: a call it started that the return must follow). `keep` joins a stored return only.
+ *
+ * `gone`: the producer no longer exists and never will again, so its object ends here. Its alarm and all
+ * it stores are deleted, a subclass's own keys, a stored return and a kick made during the pass included.
+ * Only for a producer the pass has read as gone: one it could not read is a pass that throws, which keeps
+ * the ask.
+ *
+ * `rest`: the producer is held (it may come back), so nothing can be done for it now. What `wants` names,
+ * and what a stored return would ask for, stays asked, and is tried again `ms` after this pass started, or
+ * at the window's end once anything kicks: whoever brings the producer back kicks it. Said alone.
  */
 export interface KickPassOutcome {
   more?: boolean | readonly string[];
   later?: false;
   keep?: readonly string[];
+  gone?: true;
+  rest?: { ms: number; wants: readonly string[] };
 }
 
 export interface KickCoalescerConfig<Env> {
@@ -115,6 +126,8 @@ interface KickState {
    * nothing more than it did; each one doubles the window before the next pass (`windowAfter`).
    */
   failures?: number;
+  /** The producer was held at the last pass (`KickPassOutcome.rest`): when its kept ask is tried again without a kick, epoch ms. */
+  restsUntil?: number;
 }
 
 /** Fold one kick's ask into what the next pass is asked for. Everything absorbs any list. */
@@ -163,15 +176,16 @@ export function defineKickCoalescerDO<Env>(
 
     async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
       const prior = await this.ctx.storage.get<KickState>('state');
-      const base: KickState = prior ?? { producer: { tenantId, scopeId }, lastStartedAt: 0, dirty: false };
+      // A kick ends a rest: what was kept is asked for with it.
+      const { restsUntil: _rested, ...base }: KickState = prior ?? { producer: { tenantId, scopeId }, lastStartedAt: 0, dirty: false };
       const state: KickState = { ...base, wants: wantsUnion(base, wants ?? null) };
       if (this.#running) {
-        await this.ctx.storage.put('state', { ...state, dirty: true });
+        await this.#keepDirty(prior, state);
         return 'coalesced';
       }
       const now = Date.now();
       if (config.passesFromAlarm || now - state.lastStartedAt < windowAfter(state.failures)) {
-        await this.ctx.storage.put('state', { ...state, dirty: true });
+        await this.#keepDirty(prior, state);
         // A kick's due window end is set for now (after a due time this object set already), so its pass runs at once; one made while this object's
         // alarm runs is set after the time that run is for.
         await this.#armFor(state.lastStartedAt, state.failures);
@@ -196,6 +210,10 @@ export function defineKickCoalescerDO<Env>(
     async #alarm(): Promise<void> {
       const state = await this.ctx.storage.get<KickState>('state');
       if (!state || this.#running) return;
+      if (state.restsUntil !== undefined && state.restsUntil > Date.now()) {
+        await armAlarmNoLaterThan(this.ctx.storage, state.restsUntil);
+        return;
+      }
       // The window holds even against an early alarm: re-arm for its end rather than act.
       if (Date.now() - state.lastStartedAt < windowAfter(state.failures)) {
         await this.#armFor(state.lastStartedAt, state.failures);
@@ -232,12 +250,31 @@ export function defineKickCoalescerDO<Env>(
         // D-90 (§5): its time stays, and what this pass names joins what it asks for.
         later = { ...held, wants: namesUnion(held.wants, left) };
       }
-      const { failures: failedBefore = 0, ...unfailed } = state;
+      const { failures: failedBefore = 0, restsUntil: _rested, ...unfailed } = state;
       await this.ctx.storage.put<KickState>('state', { ...unfailed, lastStartedAt: startedAt, dirty: false, wants: [], ...(later ? { later } : {}) });
       let failures = 0;
+      let gone = false;
+      let restsUntil: number | undefined;
       this.#running = (async () => {
         try {
           const outcome = await config.run(this.env, state.producer, wants, isReturn ? (later?.returns ?? 0) : 0, this.ctx.storage);
+          if (outcome?.gone) {
+            gone = true;
+            return;
+          }
+          if (outcome?.rest) {
+            const now = await this.ctx.storage.get<KickState>('state');
+            if (now) {
+              const { later: returning, ...rest } = now;
+              // A kick made during the pass may be the one that says the producer is back: the window's end asks again.
+              if (!now.dirty) restsUntil = startedAt + outcome.rest.ms;
+              await this.ctx.storage.put<KickState>('state', {
+                ...rest, dirty: true, wants: wantsUnion(now, namesUnion(outcome.rest.wants, returning?.wants ?? [])),
+                ...(restsUntil === undefined ? {} : { restsUntil }),
+              });
+            }
+            return;
+          }
           if (left && outcome?.later === false) {
             const now = await this.ctx.storage.get<KickState>('state');
             if (now) {
@@ -274,10 +311,28 @@ export function defineKickCoalescerDO<Env>(
         await this.#running;
       } finally {
         this.#running = null;
-        // Always, at this window's end: the alarm runs the trailing pass if a kick arrived since
-        // this one started, and clears this object's storage if none did.
-        await this.#armFor(startedAt, failures);
+        if (gone) {
+          await this.ctx.storage.deleteAlarm();
+          await this.ctx.storage.deleteAll();
+        } else if (restsUntil !== undefined) {
+          await armAlarmNoLaterThan(this.ctx.storage, restsUntil);
+        } else {
+          // Always, at this window's end: the alarm runs the trailing pass if a kick arrived since
+          // this one started, and clears this object's storage if none did.
+          await this.#armFor(startedAt, failures);
+        }
       }
+    }
+
+    /**
+     * Store the kick's ask as dirty, unless the stored state already is exactly that: a kick that
+     * repeats an ask already held (dirty, the same wants) writes nothing. Only the put is skipped;
+     * the caller arms the window's end as before.
+     */
+    async #keepDirty(prior: KickState | undefined, state: KickState): Promise<void> {
+      const next: KickState = { ...state, dirty: true };
+      if (prior !== undefined && JSON.stringify(prior) === JSON.stringify(next)) return;
+      await this.ctx.storage.put('state', next);
     }
 
     /** Arm the trailing pass for the end of the window that started at `startedAt`, after `failures` in a row. */

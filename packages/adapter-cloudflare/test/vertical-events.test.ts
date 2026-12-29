@@ -1074,6 +1074,49 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     expect(await askedFor(s)).toHaveLength(3);
   });
 
+  it('a pass that finds the producer held rests with its ask until a kick, or for as long as it said; one that finds it gone leaves nothing', async () => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_THROW, t, s);
+    const record = (l: string) => (env.KICK_LOG.get(env.KICK_LOG.idFromName('log')) as unknown as { record(l: string): Promise<void> }).record(`${l}:${s}`);
+    const ask = (wants: string[]) => (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), wants);
+    const stored = () => runInDurableObject(stub, async (_i, state) => (await state.storage.get<{ lastStartedAt: number; wants: string[]; dirty: boolean; restsUntil?: number }>('state'))!);
+    const back = (ms: number) =>
+      runInDurableObject(stub, async (_i, state) => {
+        const st = (await state.storage.get<{ lastStartedAt: number; restsUntil?: number }>('state'))!;
+        await state.storage.put('state', { ...st, lastStartedAt: st.lastStartedAt - ms, ...(st.restsUntil ? { restsUntil: st.restsUntil - ms } : {}) });
+      });
+    await record('held');
+    await ask(['events', 'waiting']);
+    // The pass named what waits; the alarm stands a day on, and one that fires before it runs nothing.
+    const rested = await stored();
+    expect(rested).toMatchObject({ dirty: true, wants: ['waiting'], restsUntil: rested.lastStartedAt + 86_400_000 });
+    expect((await storageOf(stub)).alarm).toBe(rested.restsUntil);
+    await back(120_000);
+    await runDurableObjectAlarm(stub);
+    expect(await askedFor(s)).toHaveLength(1);
+    // The day over, it asks again by itself and rests again.
+    await back(86_400_000);
+    await runDurableObjectAlarm(stub);
+    expect(await askedFor(s)).toEqual([`asked:${s}=events,waiting`, `asked:${s}=waiting`]);
+    // A kick ends the rest: the kept ask runs with the kick's, at the window's end.
+    expect(await ask(['more'])).toBe('deferred');
+    const kicked = await stored();
+    expect(kicked).not.toHaveProperty('restsUntil');
+    expect((await storageOf(stub)).alarm).toBe(kicked.lastStartedAt + 60_000);
+    await record('back');
+    await record('heal');
+    await back(60_000);
+    await runDurableObjectAlarm(stub);
+    expect((await askedFor(s)).at(-1)).toBe(`asked:${s}=more,waiting`);
+    expect(await passesFor(s)).toHaveLength(1);
+    await record('gone');
+    await ask(['events']);
+    await back(60_000);
+    await runDurableObjectAlarm(stub);
+    expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });
+  });
+
   it('a failed pass whose onError hook throws still keeps its ask, its count and the alarm', async () => {
     const t = ulid();
     const s = ulid();

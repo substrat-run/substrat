@@ -224,21 +224,19 @@ describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', 
     expect((await done(s)).fires).toBe(0);
     // The sweeper's pass names the tenant its roster holds; the facet's receipt agrees, so it pins.
     // The budget: the pin is one row of `_substrat_supervisor` (2 with its index entry), written by the first
-    // pass and never again. A pass forwards only reads (`SUPERVISED_READS`), which reach the warm facet unarmed.
-    // The first pass leaves a wake shortly after it; that wake is run out before the second count, so it is
-    // never counted as the second pass's. It leaves the alarm an hour out, and the second pass writes it once
-    // to bring it back.
+    // pass and never again, and no other row or key. Alarm writes are left out of it: a pass also makes calls
+    // that are armed first (`migrate`, `dueScheduleGate`), which write the alarm only where no earlier one
+    // stands, so whether they do turns on how long the test paused. `alarm-writes.test.ts` holds those.
     await tallied(s);
     const outcome = await sweeper().sweepNow();
-    const first = tallyOf();
+    const { alarm: _firstArm, ...first } = tallyOf();
     expect('error' in outcome ? outcome.error : null).toBeNull();
     expect(await pinned(s)).toBe(t);
     await wakesRun(s);
     await tallied(s);
     await sweeper().sweepNow();
-    const second = tallyOf();
-    // As text, so a failure names each table.
-    expect(JSON.stringify({ first, second })).toBe(JSON.stringify({ first: { '_substrat_supervisor (tenant)': 2 }, second: { alarm: 1 } }));
+    const { alarm: _secondArm, ...second } = tallyOf();
+    expect({ first, second }).toEqual({ first: { '_substrat_supervisor (tenant)': 2 }, second: {} });
     // The refused run left the alarm to ask again after the cadence (an hour): that hour passes, as the
     // clock would, and the alarm now reaches the sweeper.
     const probe = supervisor(s) as unknown as { fixtureGet(k: string): Promise<unknown>; fixturePut(k: string, v: unknown): Promise<void> };

@@ -286,6 +286,7 @@ import {
   type SubjectReadPage,
   type SubjectReadRequest,
   BROKER_RELAY_PATH,
+  DOOR_HANDS_SIGNED_KEY,
   SUPERVISOR_SIGNED_PEER_VAR,
   SUPERVISOR_SIGNED_PLATFORM_VAR,
   SUPERVISOR_SIGNED_RELAY_VAR,
@@ -2285,6 +2286,8 @@ export function mountPlatformSurface<Env extends object>(
   // #3540: and for the vertical's own scope object, whose due alarm runs its work due by event
   // through this host rather than asking the sweeper to (`SCOPE_DUE_HOST_KEY` says why a key of its own).
   (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] = deps.hostFor;
+  // #3466: what the uploader reads from the bundle's text before it switches the signed calls on.
+  (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(DOOR_HANDS_SIGNED_KEY)] = true;
   if (deps.connectors !== undefined && !isVerticalConnectors(deps.connectors)) {
     throw new Error('mountPlatformSurface: connectors must be the value defineConnectors returns');
   }

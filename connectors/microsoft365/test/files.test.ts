@@ -1316,7 +1316,7 @@ describe('reads: the sync lands what is in the folder', () => {
     // Later passes do not call Graph at all, and writes refuse.
     const before = w.drive.calls.length;
     const sweep = await sweepMicrosoft365Files(w.host, w.conn, w.options);
-    expect(sweep.failed).toEqual([{ scopeId: w.s, error: expect.stringMatching(/no longer exists/) }]);
+    expect(sweep.failed).toEqual([{ scopeId: w.s, error: expect.stringMatching(/no longer exists/), whole: true }]);
     expect(w.drive.calls.length).toBe(before);
     const a = await w.attach('ok.txt', 'x');
     await w.send({ files: [{ attachmentId: a.id, size: a.size }], conflict: 'fail' });

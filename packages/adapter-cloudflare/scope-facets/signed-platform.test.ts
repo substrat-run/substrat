@@ -18,7 +18,7 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { jsonTables, platformActorId, principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
+import { SUPERVISOR_VERIFIES_SIGNED_KEY, jsonTables, platformActorId, principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
 import { ulid, WIRE_NONCE_LEDGER, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
@@ -42,6 +42,10 @@ const recordingRunner = (log: string[]): ScopeStoreRunner => ({
 });
 
 describe("the control plane's calls, held at the supervisor (#3466, Track B row 25)", () => {
+  it('says in the script that its supervisor verifies, which the uploader reads before it switches one on', () => {
+    expect((globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SUPERVISOR_VERIFIES_SIGNED_KEY)]).toBe(true);
+  });
+
   it("runs exactly the control plane's signed call once, and refuses the same method unsigned or replayed", async () => {
     const { t, s } = await freshScope();
     await expect(host.exportScopeLocal(s)).rejects.toThrow(FOR_NOW);

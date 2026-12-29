@@ -64,6 +64,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   // #3917: the secret box's canary row and its first-wrapped-secret probe.
   'readSecretBoxCanary', 'insertSecretBoxCanary', 'oldestWrappedSecret',
   'linkIdentityAndAudit', 'unlinkIdentityAndAudit', 'markAccessLogDrainedAndAudit', 'pruneAccessLogAndAudit',
+  'deleteShippedAccessLog',
   'writeImpersonationAndAudit', 'endImpersonationAndAudit', 'setIssueStatusAndAudit',
   'recordDependentErasures', 'holdDependentErasures', 'dueDependentErasures', 'scopeErasureEpoch', 'bumpScopeErasureEpoch',
   'holdOwedErasure', 'recordOwedErasure', 'dueOwedErasures', 'claimOwedErasure', 'claimDependentErasure', 'owedErasures',
@@ -98,7 +99,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'readAdminArchiveKey', 'readAdminArchiveKeys', 'insertAdminArchiveKey', 'shredAdminArchiveKey', 'writeImpersonation', 'readImpersonation', 'endImpersonation', 'listImpersonations',
   'recordAdmin', 'auditLog', 'lifecycleTargets', 'raiseLifecycleEpoch', 'recordTenantAsks',
   'recordLifecycleReceipt', 'recordLifecycleFailure', 'recordOpsFailure', 'settleUnrecordedOutcome',
-  'auditedOperations', 'redactSubjectText', 'listOpsFailures', 'recordSweepRun', 'recordSweepPulses', 'listSweepRuns',
+  'auditedOperations', 'redactSubjectText', 'listOpsFailures', 'recordSweepRun', 'recordSweepPulses', 'listSweepRuns', 'listConnectorSweepStreaks',
   'pruneTelemetry', 'pruneFindings', 'listFindings', 'setFindingStatus', 'createFindingRule',
   'revokeFindingRule', 'listFindingRules', 'giveSupportGrant', 'revokeSupportGrant', 'listSupportGrants', 'openSupportRead', 'listIssues', 'setIssueStatus', 'recordModelUsage',
   'recordBuildUsage', 'listTenantBuildUsage', 'listModelUsage', 'insertMarkupRowAndAudit', 'listMarkupRows',

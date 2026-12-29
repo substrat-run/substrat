@@ -52,6 +52,7 @@ import {
   PRODUCTION_ENVIRONMENT,
   relayAnswer,
   substratError,
+  SUPERVISOR_VERIFIES_SIGNED_KEY,
   supervisorSignedRelayOn,
   toWireFailure,
   type RelayAnswer,
@@ -815,6 +816,9 @@ export function defineScopeSupervisorDO(
 ): new (ctx: DurableObjectState, env: ScopeSupervisorEnv) => DurableObject<ScopeSupervisorEnv> {
   const prearmMs = options.prearmMs ?? DEFAULT_PREARM_MS;
   if (!(prearmMs > 0)) throw new Error('scope supervisor: prearmMs must be positive');
+  // What the uploader reads from the bundle's text before it switches the signed calls on (#3466).
+  // Here and not at module top level, so a bundle that defines no supervisor carries no key.
+  (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SUPERVISOR_VERIFIES_SIGNED_KEY)] = true;
   // The scope's RPC surface, written out (`SCOPE_RPC_METHODS`), whatever any bundle adds: never read
   // off a prototype, where a private helper is a function too (#3466). No app code is read to decide
   // what is forwarded.

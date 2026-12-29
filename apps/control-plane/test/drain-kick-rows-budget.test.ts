@@ -186,3 +186,36 @@ it.each([
     await state.storage.deleteAll();
   });
 });
+
+it('a kick repeating an ask already held writes no state, and still arms the window', async () => {
+  const s = scopeId.parse(ulid());
+  await runInDurableObject(drains.get(drains.idFromName(kickCoalescerName(t, s))), async (_i, state) => {
+    const drain = new PlatformDrainKickDO(state, bindings() as never);
+    // The object's storage carries its own `put` (the object-work meter's), which the prototype counter
+    // does not see, so the puts of the coalescer's key are counted on it.
+    const storage = state.storage as unknown as { put: (...a: unknown[]) => Promise<void> };
+    const put = storage.put;
+    let puts = 0;
+    storage.put = function (this: unknown, ...a: unknown[]) {
+      if (a[0] === 'state') puts++;
+      return put.apply(this, a);
+    };
+    try {
+      // The first ask is stored, and the four that repeat it find it stored as it would be written.
+      for (let i = 0; i < 5; i++) expect(await drain.kick(t, s, ['intents'])).toBe('deferred');
+      expect(puts).toBe(1);
+      // The put is all that is skipped: with the alarm gone, a repeated ask arms it again.
+      await state.storage.deleteAlarm();
+      await drain.kick(t, s, ['intents']);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      expect(puts).toBe(1);
+      // An ask the stored one does not hold is written.
+      await drain.kick(t, s, ['events']);
+      expect(puts).toBe(2);
+      expect((await state.storage.get<{ wants: string[] }>('state'))!.wants).toEqual(['events', 'intents']);
+    } finally {
+      storage.put = put;
+      await state.storage.deleteAll();
+    }
+  });
+});

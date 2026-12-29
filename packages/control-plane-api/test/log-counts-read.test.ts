@@ -189,10 +189,9 @@ describe('GET /observability/log-counts', () => {
     expect(Object.keys(body.counts)).toEqual([...LOG_COUNT_NAMES]);
     expect(body.next).toBeNull();
     expect(windows.splice(0)).toHaveLength(1);
-    // One reading of the clock for both ends: two readings would make the window a millisecond short now and then.
-    const end = Date.now() - 60_000;
-    const until = new Date(end).toISOString();
-    const since = new Date(end - 50 * 3_600_000).toISOString();
+    const now = Date.now();
+    const until = new Date(now - 60_000).toISOString();
+    const since = new Date(now - 60_000 - 50 * 3_600_000).toISOString();
     expect((await app.request(`/observability/log-counts?since=${since}&until=${until}`, { headers: asStaff })).status).toBe(200);
     expect(windows.splice(0).map((w) => (Date.parse(w.until) - Date.parse(w.since)) / 3_600_000)).toEqual([24, 24, 2]);
     // A filter from the caller is not a thing: nothing in the query names one, and an unknown one is not read.
