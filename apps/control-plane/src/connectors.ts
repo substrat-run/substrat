@@ -211,6 +211,7 @@ import {
 } from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
 import { credentialGuard } from './credential-guard.js';
+import { failureFacts } from './failure-facts.js';
 import { LOOPBACK_MAIL_PROVIDER, loopbackMailSender, loopbackProbe, type LoopbackMailEnv } from './loopback-mail.js';
 
 /**
@@ -1242,8 +1243,8 @@ const STRIPE: ConnectorRegistration = {
     } catch (err) {
       if (err instanceof ConnectionRelayError) throw err;
       if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
-      // Stripe or the network, in words that may carry the account's detail: staff's log, not the answer.
-      console.error('stripe-checkout: failed', { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });
+      // Stripe or the network: staff's log has the status, type and code, the answer none of them.
+      console.error('stripe-checkout: failed', { connectionId: row.id, scopeId, ...failureFacts(err) });
       throw new ConnectionRelayError('Stripe did not answer the checkout; ask again in a moment', 503);
     }
   },
@@ -1269,8 +1270,8 @@ const STRIPE: ConnectorRegistration = {
 /**
  * D-88 (#3186): a team's card on file, opened through the billing app's own Stripe connection (the
  * one `billing-card.ts` in control-plane-api finds). Each call opens the connection the way the
- * checkout does, by the account it is keyed on, and answers a connector refusal as its status; Stripe
- * or the network in words that may carry the account's detail go to staff's log, not the answer.
+ * checkout does, by the account it is keyed on, and answers a connector refusal as its status. A failure
+ * of Stripe or the network is logged by its status, type and code ({@link failureFacts}).
  */
 export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
   const through = async <T>(what: string, h: Parameters<PaymentCheckout>[0], row: Parameters<PaymentCheckout>[1], scopeId: string, run: (door: StripeConnectionDoor) => Promise<T>): Promise<T> => {
@@ -1281,7 +1282,7 @@ export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
     } catch (err) {
       if (err instanceof ConnectionRelayError) throw err;
       if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
-      console.error(`stripe-card: ${what} failed`, { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });
+      console.error(`stripe-card: ${what} failed`, { connectionId: row.id, scopeId, ...failureFacts(err) });
       throw new ConnectionRelayError('Stripe did not answer; ask again in a moment', 503);
     }
   };

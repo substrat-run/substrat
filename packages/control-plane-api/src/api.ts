@@ -6355,7 +6355,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         results.push({ tenantId: tenant.id, outcome: charged.already ? 'already' : 'charged', amountUsd, invoiceId: charged.invoiceId, live: charged.live });
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
-        console.warn(JSON.stringify({ event: 'billing-overage.failed', tenantId: tenant.id, month: month.data, amountUsd, error: detail }));
+        // A relay's refusal can quote Stripe: the answer carries its words, the line its status.
+        const said = err instanceof ConnectionRelayError ? { status: err.status } : { error: detail };
+        console.warn(JSON.stringify({ event: 'billing-overage.failed', tenantId: tenant.id, month: month.data, amountUsd, ...said }));
         results.push({ tenantId: tenant.id, outcome: 'failed', amountUsd, ...(err instanceof ConnectionRelayError ? { detail } : {}) });
       }
     }
