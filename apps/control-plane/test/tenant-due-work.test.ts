@@ -230,9 +230,9 @@ describe('K-69 tenant due work', () => {
       DISPATCH: {
         get: (ref: string) => ({
           fetch: async (url: string, init: RequestInit) => {
-            expect(ref).toBe('copy-source');
-            // An app that keeps no sign-in records.
+            // An app that keeps no sign-in records: both scripts of the move are asked.
             if (new URL(url).pathname === '/internal/identity-carry/read') return new Response(null, { status: 404 });
+            expect(ref).toBe('copy-source');
             expect(new URL(url).pathname).toBe('/internal/wipe-carried');
             wipes.push(JSON.parse(String(init.body)));
             return Response.json({ wiped: true });
