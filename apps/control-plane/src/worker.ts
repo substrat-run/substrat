@@ -2684,9 +2684,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   PLATFORM_MAIL_APP_SHARE?: string;
   /** #4374, step B: the one count of the platform's mail over the last day (`MailQuotaDO`). */
   MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
-  /** D-98 (#4846): the platform's own domains, and whether a call carries a typed host (`typed-hosts.ts`). */
+  /** D-98 (#4846): the platform's own domains, which a typed host may never name (`typed-hosts.ts`). */
   SUBSTRAT_PLATFORM_DOMAINS?: string;
-  CONNECTION_TYPED_HOSTS?: string;
   /**
    * #4315: `on` serves `/internal/connections/presign`, a read link for one item at a customer's own
    * storage, and `/internal/connections/process`, a task the connector runs on one item for the app's
