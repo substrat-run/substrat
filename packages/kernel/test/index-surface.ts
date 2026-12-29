@@ -571,6 +571,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how long a shadow record is kept.
   'SHAPE_MARKER_INDEX_DDL',
   'SHAPE_MARKER_READS_PER_ROW',
+  // K-24: the most ids one deleteShippedAccessLog takes, read by both adapters and by the sweep that slices.
+  'SHIPPED_ACCESS_IDS_MAX',
   // #2993 (K-64): the reason on a sibling refused beside a typed app's home scope, which the drain settles at once.
   'SIBLING_OF_HOME_REASON',
   // #4315 §4.14: one person's caps on reads at a customer's storage, a minute's burst and an hour's share.
