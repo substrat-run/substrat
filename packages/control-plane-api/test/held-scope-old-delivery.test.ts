@@ -8,6 +8,7 @@ import { ulid } from '@substrat-run/kernel';
 import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, platformActorId, scopeId, tenantId, type ScopeDumpTable } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { versionNeedsDrain } from '../src/platform-entry.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 
@@ -169,6 +170,15 @@ describe('an install brought back from a version that needs the drain (K-74)', (
     expect(adopted.status, await adopted.clone().text()).toBe(200);
     expect(await record(w)).toEqual({ status: 'archived', servingRef: w.serving, versionId: w.to });
     expect((await post(required, w, 'unarchive')).status).toBe(200);
+  });
+
+  it.each([
+    ['is missing', null, true],
+    ['does not parse', '{"platformBroker":true,', true],
+    ['is no object', '"x"', true],
+    ['records both halves', '{"platformBroker":true,"platformBrokerSweepHandOff":true}', false],
+  ])('a version whose manifest %s', async (_what, json, needs) => {
+    expect(await versionNeedsDrain({ versionManifest: async () => json }, staff, 'acme/app', ulid())).toBe(needs);
   });
 
   it('a move that fails leaves it held on its own script, its data where it was', async () => {
