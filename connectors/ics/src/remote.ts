@@ -1,17 +1,28 @@
-import { CONNECTOR_PROBE_PATH, connectorScriptCallRequest, type ConnectionUseOutcomeWire, type ConnectorCallResponse } from '@substrat-run/contracts';
+import {
+  CONNECTOR_CALL_PATH,
+  CONNECTOR_PROBE_PATH,
+  ConnectorLandingFailed,
+  connectorLandingDoor,
+  connectorLandingDoorClient,
+  connectorScriptCallRequest,
+  mintConnectorCallNonce,
+  type ConnectionUseOutcomeWire,
+  type ConnectorCallResponse,
+} from '@substrat-run/contracts';
 import { credentialBoundFetch, settleConnectionUse, type CredentialBoundFetchOptions, type FetchLike } from '@substrat-run/kernel';
-import { runIcsCall } from './call.js';
+import { runIcsCall, icsCallOptionsOf } from './call.js';
 import { icsCredentialHosts } from './credential-hosts.js';
 import { withoutAddress } from './feed-url.js';
-import { ICS_PROVIDER } from './index.js';
+import { ICS_PROVIDER, ICS_SEEN_BUCKETS, ICS_SYNC_STATE } from './index.js';
 
 /**
  * The iCal connector as a script's door (D-73, docs/rfc/connector-scripts.md): what
  * `script.ts` serves, over {@link runIcsCall}, the same call both placements run.
  *
- * The script serves the two probes and nothing else. A sweep is handed a scope door and the
- * connection's state beside the call, which no call carries over a hop yet, so it stays in the
- * control plane's process; it is refused here by name rather than answered.
+ * The script serves the two probes and one scope's sweep. A sweep lands through the door the control plane
+ * opened for the call (§5.1, signed by the router), and keeps what it knows of the scope in the state the
+ * call carries in and the writes it answers: nothing outlives the call here. A sweep without that door is
+ * refused, never answered, so a call that reaches this script some other way lands nothing.
  *
  * **The address is the credential.** Nothing this door answers or logs carries it: a failure's
  * words are cleaned of every spelling of it ({@link withoutAddress}), the uses it reports are
@@ -24,13 +35,20 @@ import { ICS_PROVIDER } from './index.js';
  * fact). The control plane's registration reads this to know which calls it may place on the script;
  * `REMOTE_CONNECTORS` only selects it. A role not listed runs in process whatever is switched on.
  */
-export const ICS_SCRIPT_ROLES = ['probe', 'probe-candidate'] as const;
+export const ICS_SCRIPT_ROLES = ['probe', 'probe-candidate', 'sweep'] as const;
+
+/**
+ * How the control plane runs this connector's sweep on its script: a call lands at most 50 changes, and the
+ * pass repeats the call while there is more. A call carries the scope's `sync` row and its fingerprint rows
+ * (`seen:0` to `seen:{@link ICS_SEEN_BUCKETS}`−1), whole: nothing else of the scope's state is read.
+ */
+export const ICS_SCRIPT_SWEEP = { chunk: 50, state: { keys: [ICS_SYNC_STATE], prefixes: ['seen:'] } } as const;
 
 /**
  * What this version declares (contracts' `connectorScriptDescription`): it enforces a binding a probe carries.
  * A function, since `index.ts` re-exports this module and the provider's name is read from it.
  */
-const description = () => ({ provider: ICS_PROVIDER, credentialBinding: true }) as const;
+const description = () => ({ provider: ICS_PROVIDER, credentialBinding: true, sweepDoor: true }) as const;
 
 /**
  * The path a connector script answers what its version declares on: contracts' `CONNECTOR_DESCRIBE_PATH`,
@@ -61,12 +79,14 @@ const secretUrlOf = (body: unknown): string | undefined => {
  */
 export async function serveIcsCall(path: string, method: string, body: unknown, fetch: FetchLike): Promise<IcsScriptAnswer> {
   if (path === DESCRIBE_PATH) return method === 'GET' ? { status: 200, body: description() } : { status: 405, body: { error: 'what a connector script declares is a GET' } };
-  if (path !== CONNECTOR_PROBE_PATH) return { status: 404, body: { error: `this connector script serves ${CONNECTOR_PROBE_PATH} only` } };
+  if (path !== CONNECTOR_PROBE_PATH && path !== CONNECTOR_CALL_PATH) return { status: 404, body: { error: `this connector script serves ${CONNECTOR_PROBE_PATH} and ${CONNECTOR_CALL_PATH} only` } };
   if (method !== 'POST') return { status: 405, body: { error: 'a connector call is a POST' } };
   const role = body !== null && typeof body === 'object' ? (body as { role?: unknown }).role : undefined;
   if (typeof role !== 'string' || !SERVED.includes(role)) {
     return { status: 400, body: { error: `${typeof role === 'string' ? role : 'that role'} is not served by this connector script; it serves ${SERVED.join(', ')}` } };
   }
+  // The router dispatches a scoped call on the call path and a connection-level one on the probe path.
+  if ((role === 'sweep') !== (path === CONNECTOR_CALL_PATH)) return { status: 404, body: { error: `a ${role} is not served at ${path}` } };
   const parsed = connectorScriptCallRequest.safeParse(body);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -77,7 +97,7 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
   if (req.provider !== ICS_PROVIDER) return { status: 400, body: { error: `this connector serves ${ICS_PROVIDER}, not ${req.provider}` } };
   const address = secretUrlOf(body);
   const uses: ConnectionUseOutcomeWire[] = [];
-  const outbound = scriptCredentialFetch(fetch, req.role === 'probe-candidate' ? { id: null, secret: req.secret } : { id: req.role === 'probe' ? req.connection.id : null, secret: 'connection' in req ? req.connection.secret : {} }, (body as { credentialBinding?: CredentialBoundFetchOptions['bindings'] } | null)?.credentialBinding, address);
+  const outbound = scriptCredentialFetch(fetch, req.role === 'probe-candidate' ? { id: null, secret: req.secret } : { id: 'connection' in req ? req.connection.id : null, secret: 'connection' in req ? req.connection.secret : {} }, (body as { credentialBinding?: CredentialBoundFetchOptions['bindings'] } | null)?.credentialBinding, address);
   // Every request the provider is sent is a use, whether it was answered, refused by the binding or failed.
   const recording: FetchLike = async (input, init) => {
     const started = Date.now();
@@ -96,6 +116,24 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
     }
   };
   try {
+    if (req.role === 'sweep') {
+      // Read structurally: the field is newer than this package's contracts floor, which holds the door's shape.
+      const carried = connectorLandingDoor.safeParse((req as { door?: unknown }).door);
+      const door = carried.success ? carried.data : undefined;
+      if (door === undefined) return { status: 400, body: { error: 'a sweep to this connector script carries the door the platform opened for it (door)' } };
+      const kept = carriedState(req.state);
+      const landing = connectorLandingDoorClient(fetch as unknown as (input: string, init: NonNullable<Parameters<FetchLike>[1]>) => Promise<Response>, { door, record: req.binding.scopeId }, mintConnectorCallNonce);
+      const answer = await runIcsCall(body, {
+        fetch: recording,
+        options: { reportVersion: true, ...('config' in req && req.config !== undefined ? icsCallOptionsOf(req.config) : {}) },
+        scope: async () => {
+          const scope = await landing.scope();
+          return { invoke: async (operation, input) => scope.invoke(operation, input).catch((e: unknown) => Promise.reject(refusalOf(e))) };
+        },
+        state: kept.state,
+      });
+      return { status: 200, body: answer.ok ? { ...answer, state: kept.writes(), uses } : { ...answer, uses } };
+    }
     const answer = await runIcsCall(body, { fetch: recording });
     return { status: 200, body: { ...answer, uses } };
   } catch (e) {
@@ -136,4 +174,38 @@ function scriptCredentialFetch(
     onViolation: (v) =>
       console.warn(JSON.stringify({ connector: 'credential-binding', provider: v.provider, connectionId: of.id, field: v.field, host: v.host, method: v.method, hop: v.hop, outcome: 'refused', admits: v.binding.hosts })),
   });
+}
+
+/**
+ * A scope's refusal of a landing, as the in-process door throws it: an error with the status and, where the
+ * scope's own code declared one, the code, which is what tells the app's refusal of a record from a failure.
+ */
+function refusalOf(e: unknown): unknown {
+  if (!(e instanceof ConnectorLandingFailed)) return e;
+  return Object.assign(new Error(e.message), { status: e.status, ...(e.code === undefined ? {} : { code: e.code }) });
+}
+
+/**
+ * The state a call carried in, as the connector reads and writes it, and the writes it made by the end: each
+ * key's last, a deleted key `null`. Kept in the call's memory only, so a call that dies writes nothing, and
+ * the pass that made it lands what it had landed again, which a landing by the provider's id allows.
+ */
+function carriedState(carried: ReadonlyArray<{ key: string; value: unknown }>): {
+  state: { get(key: string): Promise<unknown>; put(key: string, value: unknown): Promise<void>; list(prefix?: string): Promise<{ key: string; value: unknown }[]> };
+  writes(): { key: string; value: unknown }[];
+} {
+  const rows = new Map<string, unknown>(carried.map((r) => [r.key, r.value]));
+  const written = new Map<string, unknown>();
+  return {
+    state: {
+      get: async (key) => rows.get(key),
+      put: async (key, value) => {
+        if (value === null || value === undefined) rows.delete(key);
+        else rows.set(key, value);
+        written.set(key, value ?? null);
+      },
+      list: async (prefix = '') => [...rows].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+    },
+    writes: () => [...written].map(([key, value]) => ({ key, value })),
+  };
 }

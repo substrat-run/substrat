@@ -12,7 +12,7 @@ export { googleCalendarIdOf, icsFeedUrl, IcsFeedUrlError, icsServiceOf, withoutA
 export { icsContentLine, IcsParseError, icsText, parseIcs, type IcsComponent, type IcsProperty } from './ics.js';
 export { IcsZones, icsDurationMs, icsWhen, type CalendarTime, type IcsWhen } from './time.js';
 export { runIcsCall, icsCallOptionsOf, type IcsCallDeps, type IcsScopeDoor } from './call.js';
-export { ICS_SCRIPT_ROLES, serveIcsCall, type IcsScriptAnswer } from './remote.js';
+export { ICS_SCRIPT_ROLES, ICS_SCRIPT_SWEEP, serveIcsCall, type IcsScriptAnswer } from './remote.js';
 
 /**
  * The iCal connector (#3562) — one calendar, read from its **secret iCal address**, landed in a
@@ -134,6 +134,11 @@ export interface IcsSyncResult {
   /** Events the feed carries that cannot be read as events (no UID, no start). */
   unreadable: number;
   unreadZones: string[];
+  /**
+   * What identifies the feed this pass read (its etag, else a digest of its text), only where the call asks
+   * ({@link IcsConnectorOptions.reportVersion}): a platform that repeats a pass in chunks stops when it moves.
+   */
+  version?: string;
 }
 
 export interface IcsConnectorOptions {
@@ -142,6 +147,8 @@ export interface IcsConnectorOptions {
   now?: () => number;
   /** {@link ICS_LANDINGS_PER_PASS} by default. */
   landingsPerPass?: number;
+  /** Answer {@link IcsSyncResult.version}. Set by the connector's script, never by the configuration. */
+  reportVersion?: boolean;
   /** {@link ICS_MAX_FEED_BYTES} by default. */
   maxFeedBytes?: number;
 }
@@ -216,6 +223,12 @@ function feedOf(secret: Readonly<Record<string, string>>): IcsFeedUrl {
 }
 
 const encoder = new TextEncoder();
+async function feedVersion(etag: string | null, text: string): Promise<string> {
+  if (etag !== null) return `etag:${etag}`;
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
+  return `sha256:${[...digest.slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
 async function fingerprint(change: IcsEventUpsert): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(change))));
   return [...digest.slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -407,6 +420,7 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
     skipped: synced.failing.filter((f) => f.attempts >= ICS_ROW_ATTEMPTS).length,
     unreadable: unreadable.length,
     unreadZones: synced.unreadZones,
+    ...(options.reportVersion ? { version: await feedVersion(fetched.etag, fetched.text) } : {}),
   };
 }
 

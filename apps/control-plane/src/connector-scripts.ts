@@ -258,6 +258,11 @@ export interface InProcessCall {
    * them. In process only: the relay read them as the sending connection, and no hop carries them.
    */
   mail?: { attachments: readonly Uint8Array[] };
+  /**
+   * §5.1: the connection's own state (not a scope's), for a sweep a connector places on its script, which keeps
+   * the call's landing door there. In process it is never read.
+   */
+  connectionState?: FirstPartyConnectionState;
 }
 
 /**
@@ -267,7 +272,7 @@ export interface InProcessCall {
  * (`dispatch`, D-73's Bolagsverket pilot), which is handed no door and answers what it lands. Any other
  * scoped role needs a door into a scope, which no hop carries, so it is served in this process.
  */
-export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connection' | 'send' | 'reconcile' | 'dispatch';
+export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connection' | 'sweep' | 'send' | 'reconcile' | 'dispatch';
 
 /**
  * Where a connector may run beside this process (D-73): its own script in the dispatch namespace,
@@ -276,7 +281,26 @@ export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connectio
  */
 export interface ConnectorScriptPlacement {
   readonly roles: readonly ConnectorScriptRole[];
+  /** What a `sweep` placed on the script is declared with. Read with the roles, from the connector's own export. */
+  readonly sweep?: ConnectorScriptSweepPlacement;
 }
+
+/**
+ * How a connector's sweep runs on its script (§5.1): the script lands through a door the call carries, one
+ * chunk of at most {@link chunk} landings per call, and the platform repeats the call while the connector
+ * says there is more. The connector declares the sizes and the state its pass keeps, never the platform.
+ */
+export interface ConnectorScriptSweepPlacement {
+  /** Landings one call may make. Sent as the call's `landingsPerPass`, which the connector bounds a pass by. */
+  readonly chunk: number;
+  /** Calls one pass makes at most. 10 where the connector names none. */
+  readonly maxChunks?: number;
+  /** The scope state a call carries in, whole, by key, and by key prefix. */
+  readonly state: { readonly keys: readonly string[]; readonly prefixes: readonly string[] };
+}
+
+/** Calls one placed sweep makes in a pass, where the connector names no other bound. */
+export const CONNECTOR_SWEEP_MAX_CHUNKS = 10;
 
 /** A connector the control plane calls over the contract, in process or as its script. */
 export interface ConnectorScriptSpec {
@@ -510,16 +534,21 @@ function inProcessProbes(spec: ConnectorScriptSpec): ConnectorProbes {
  * (a 404 or 405), a script not deployed, an answer that does not parse.
  */
 async function scriptEnforcesCarriedBinding(env: ConnectorScriptEnv, spec: Pick<ConnectorScriptSpec, 'provider'>): Promise<boolean> {
+  return (await describedScript(env, spec))?.credentialBinding === true;
+}
+
+/** What the deployed script for `spec.provider` declares, or null where it declares nothing this provider's (see above). */
+async function describedScript(env: ConnectorScriptEnv, spec: Pick<ConnectorScriptSpec, 'provider'>) {
   const calls = env.CONNECTOR_CALLS;
   // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
-  if (!calls?.describeScript) return false;
+  if (!calls?.describeScript) return null;
   try {
     const answer = await calls.describeScript({ script: connectorScriptName(spec.provider) });
-    if (answer.status !== 200) return false;
+    if (answer.status !== 200) return null;
     const declared = connectorScriptDescription.safeParse(answer.body);
-    return declared.success && declared.data.provider === spec.provider && declared.data.credentialBinding;
+    return declared.success && declared.data.provider === spec.provider ? declared.data : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -598,6 +627,90 @@ export function placedProbeServe<Io extends { recordUse?: (use: ConnectionUseOut
     for (const use of uses) await io.recordUse?.(use);
     return { ok: true, result: probe, state: [], uses: [] };
   };
+}
+
+/**
+ * The `serve` of a keyed connector's sweep, placed on its script (§5.1, D-73) where its registration declares
+ * the placement (`script.sweep`, with a script serving `sweep`), `REMOTE_CONNECTORS` names the provider, the
+ * spec reads its binding, the call has the connection's state to keep a door in, and the deployed script
+ * declares, asked first and with no credential, that it enforces a binding carried in the call and lands a
+ * sweep through a door (`sweepDoor`). Anything else, and every other role, is `local`, untouched.
+ *
+ * One call per chunk. Each carries the scope's state the connector names (its `sync` row and its fingerprint
+ * rows), the credential's binding, and a door opened for that call's one scope in the connection's state; the
+ * script lands through it and answers the state writes of what it landed, which are applied here before the
+ * next call is made. The call repeats while the connector answers `more`, at most {@link
+ * ConnectorScriptSweepPlacement.maxChunks} times, and stops at once when the feed it read changed between two
+ * calls (`outcome.version`), leaving the rest to the next pass, which is where an unplaced sweep leaves it.
+ * A call that fails ends the pass there, what it landed kept: the writes an answer carries are applied only
+ * for an answer that came.
+ */
+export function placedSweepServe<Io extends { state?: ConnectionContext['state']; connectionState?: FirstPartyConnectionState; recordUse?: (use: ConnectionUseOutcomeWire) => Promise<void> }>(
+  env: ConnectorScriptEnv,
+  spec: Pick<ConnectorScriptSpec, 'provider' | 'script' | 'config' | 'hosts' | 'bindings'>,
+  local: (request: ConnectorScriptCallRequest, io: Io) => Promise<ConnectorCallResponse>,
+): (request: ConnectorScriptCallRequest, io: Io) => Promise<ConnectorCallResponse> {
+  return async (request, io) => {
+    const bindingsOf = spec.bindings;
+    const placement = spec.script?.sweep;
+    if (request.role !== 'sweep' || !bindingsOf || !placement || !io.state || !io.connectionState || !runsAsScript(env, spec, 'sweep')) return local(request, io);
+    const described = await describedScript(env, spec);
+    if (!described || !described.credentialBinding || described.sweepDoor !== true) return local(request, io);
+    const state = io.state;
+    const connectionState = io.connectionState;
+    const maxChunks = Math.max(1, placement.maxChunks ?? CONNECTOR_SWEEP_MAX_CHUNKS);
+    let landed = 0;
+    let last: { more: boolean; outcome: Record<string, unknown> } | undefined;
+    let version: unknown;
+    const totals = { upserts: 0, removed: 0 };
+    for (let chunk = 0; chunk < maxChunks; chunk++) {
+      const carried: { key: string; value: unknown }[] = [];
+      for (const key of placement.state.keys) {
+        const value = await state.get(key);
+        if (value !== undefined && value !== null) carried.push({ key, value });
+      }
+      for (const prefix of placement.state.prefixes) carried.push(...(await state.list(prefix)));
+      let response: ConnectorCallResponse;
+      try {
+        response = await scriptReconcile(env, spec as ConnectorScriptSpec, {
+          state: connectionState,
+          request: { ...request, state: carried, config: { ...spec.config(), landingsPerPass: String(placement.chunk) }, credentialBinding: bindingsOf(request.connection.secret) } as Extract<ConnectorScriptCallRequest, { role: 'sweep' }>,
+          landings: { operations: [request.binding.operation], uploads: 0 },
+          seconds: CONNECTOR_LANDING_DOOR_MAX_SECONDS,
+        });
+      } catch (e) {
+        // Nothing of this call is kept: its writes were never answered. What earlier chunks landed stands.
+        if (chunk === 0) throw e;
+        return { ok: true, result: sweptResult(landed, true, last?.outcome ?? {}, totals), state: [], uses: [] };
+      }
+      for (const use of response.uses) await io.recordUse?.(use);
+      if (!response.ok) {
+        if (chunk === 0) return { ...response, uses: [] };
+        return { ok: true, result: sweptResult(landed, true, last?.outcome ?? {}, totals), state: [], uses: [] };
+      }
+      for (const write of response.state) await state.put(write.key, write.value);
+      const result = response.result as { landed?: unknown; more?: unknown; outcome?: Record<string, unknown> } | null;
+      const outcome = result?.outcome;
+      if (!outcome || typeof result?.landed !== 'number') return { ok: true, result: response.result, state: [], uses: [] };
+      landed += result.landed;
+      totals.upserts += typeof outcome.upserts === 'number' ? outcome.upserts : 0;
+      totals.removed += typeof outcome.removed === 'number' ? outcome.removed : 0;
+      const more = result.more === true;
+      const changed = chunk > 0 && outcome.version !== undefined && version !== undefined && outcome.version !== version;
+      version = outcome.version;
+      last = { more, outcome };
+      // A pass that could not finish says so as the connector's own sweep does: the scope's outcome, not a failed call.
+      if (outcome.ok !== true || !more) break;
+      if (changed) break;
+    }
+    return { ok: true, result: sweptResult(landed, last?.more === true, last?.outcome ?? {}, totals), state: [], uses: [] };
+  };
+}
+
+/** The pass's answer: the last chunk's outcome, with what every chunk landed summed, and the feed's version left out. */
+function sweptResult(landed: number, more: boolean, outcome: Record<string, unknown>, totals: { upserts: number; removed: number }) {
+  const { version: _, ...rest } = outcome;
+  return { landed, more, outcome: outcome.ok === true ? { ...rest, upserts: totals.upserts, removed: totals.removed, changed: landed > 0 } : rest };
 }
 
 /**
@@ -1347,15 +1460,16 @@ export function placedReconcile<C extends { serve(request: ConnectorScriptCallRe
 async function scriptReconcile(
   env: ConnectorScriptEnv,
   spec: Pick<ConnectorScriptSpec, 'provider' | 'hosts'>,
-  call: { state: FirstPartyConnectionState; request: Extract<ConnectorScriptCallRequest, { role: 'reconcile' }>; landings: ConnectorLandingAllowance; seconds: number },
+  call: { state: FirstPartyConnectionState; request: Extract<ConnectorScriptCallRequest, { role: 'reconcile' | 'sweep' }>; landings: ConnectorLandingAllowance; seconds: number },
 ): Promise<ConnectorCallResponse> {
   const calls = env.CONNECTOR_CALLS;
   if (!calls?.callScript) throw new Error(`${spec.provider} reconciles as a script here, and this control plane has no route to it (CONNECTOR_CALLS.callScript)`);
   const id = mintConnectorCallNonce();
   await openLandingDoor(call.state, {
     id,
-    scopeId: call.request.scopeId,
-    record: call.request.record,
+    // A sweep is one scope's pass: its door names that scope, and its record is the scope itself.
+    scopeId: call.request.role === 'sweep' ? call.request.binding.scopeId : call.request.scopeId,
+    record: call.request.role === 'sweep' ? call.request.binding.scopeId : call.request.record,
     operations: call.landings.operations,
     uploads: call.landings.uploads,
     until: Date.now() + call.seconds * 1000,
@@ -1364,7 +1478,7 @@ async function scriptReconcile(
     let answer: ConnectorCallTransportResult;
     try {
       answer = await calls.callScript(
-        { script: connectorScriptName(spec.provider), tenantId: call.request.connection.tenantId, hosts: spec.hosts(), door: { id, seconds: call.seconds } },
+        { script: connectorScriptName(spec.provider), tenantId: call.request.connection.tenantId, hosts: spec.hosts(call.request), door: { id, seconds: call.seconds } },
         call.request,
       );
     } catch (e) {
