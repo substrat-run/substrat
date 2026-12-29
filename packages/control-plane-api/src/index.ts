@@ -339,7 +339,8 @@ export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export { environmentPeerCap, installPeerCap, namedEnvironmentOf, reconcileEnvironmentScope } from './environment-reconcile.js';
 export type { EnvironmentReconcileDeps, EnvironmentScopeReconcileDeps } from './environment-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
-export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
+export { MOVED_RECONCILE_MS } from './moved-scope-reconcile.js';
+export { CONNECTION_REVOCATIONS_MAX, reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, resendConnectionRevocations, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
 export type { ReconcilePayload, ReconcileGatherAdmin } from './reconcile.js';
 // K-69: the on-wake provision reconcile's handler, and the progress count staff read.
 export {

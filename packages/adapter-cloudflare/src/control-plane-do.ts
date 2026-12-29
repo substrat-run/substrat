@@ -8912,7 +8912,7 @@ export class ControlPlaneDO extends DurableObject {
       return this.armingReconciles(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), [scopeId, ...this.environmentsBoundFrom(cut, [scopeId])], { wrote: (moved) => moved });
     }
     const now = new Date().toISOString();
-    const { sql: setSql, args: setArgs } = scopeMoveSetSql(set);
+    const { sql: setSql, args: setArgs } = scopeMoveSetSql(set, cond.confirmMove !== undefined);
     let confirmedTenant: string | undefined;
     const written = this.writeAndAudit(() => {
       const tenant = (this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { tenant_id: string } | undefined)?.tenant_id;
@@ -9560,7 +9560,7 @@ export class ControlPlaneDO extends DurableObject {
    * for a repair that failed, which is the one outcome that must keep being retried.
    */
   markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[],
-    audit?: AdminEntryInput, contracts?: string[], entitlements?: string[]): void | Promise<void> {
+    audit?: AdminEntryInput, contracts?: string[], entitlements?: string[], routedBy?: { ref: string | null }): void | Promise<void> {
     // #2045: a scope owed a switch re-assert keeps no receipt, so the sweep reconciles it again
     // until its re-assert has settled every mark — including a mark written while this
     // reconcile ran, after its re-assert had read none.
@@ -9578,7 +9578,7 @@ export class ControlPlaneDO extends DurableObject {
         const kept = withheld ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
           kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
-          entitlements: entitlements ?? null,
+          entitlements: entitlements ?? null, routedBy: routedBy ?? null,
           audit: (withheld ? withheldReceiptEntry(audit, versionId) : audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined), scopeId, { receipt });
@@ -9587,7 +9587,7 @@ export class ControlPlaneDO extends DurableObject {
       audit = withheldReceiptEntry(audit, versionId);
       versionId = null;
     }
-    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements), audit);
+    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements, routedBy), audit);
     return this.armingReconcile(undefined, scopeId, { receipt });
   }
 
@@ -11281,10 +11281,14 @@ export class ControlPlaneDO extends DurableObject {
     clearSwitchOwedIn(this.switchStore(), subject, fence);
   }
 
-  /** The tenant's LIVE connection grants (#592) — the provision/reconcile gather read; a cut-over tenant's from its object. */
-  listConnectionGrants(tenantId: string): ConnectionGrantDoRow[] | Promise<ConnectionGrantDoRow[]> {
-    if (this.grantsCutOver(tenantId)) return this.connectionRead<ConnectionGrantDoRow[]>(tenantId, { kind: 'connectionGrants' });
-    return listConnectionGrantsIn(this.sql, tenantId);
+  /**
+   * The tenant's LIVE connection grants (#592) — the provision/reconcile gather read; a cut-over tenant's from
+   * its object. With `takenBackOn`, the ones taken back on that scope instead.
+   */
+  listConnectionGrants(tenantId: string, takenBackOn?: string): ConnectionGrantDoRow[] | Promise<ConnectionGrantDoRow[]> {
+    const of = takenBackOn === undefined ? {} : { takenBackOn };
+    if (this.grantsCutOver(tenantId)) return this.connectionRead<ConnectionGrantDoRow[]>(tenantId, { kind: 'connectionGrants', ...of });
+    return listConnectionGrantsIn(this.sql, tenantId, takenBackOn);
   }
 
   /**

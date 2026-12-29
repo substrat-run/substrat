@@ -21,7 +21,7 @@
  * tenant-level grant's record, ride the object's write there (`CarriedWrite`).
  */
 import { MAIL_IN_PROVIDER } from '@substrat-run/contracts';
-import { CONNECTION_USE_WINDOW } from '@substrat-run/kernel';
+import { CONNECTION_GRANTS_TAKEN_BACK_SQL, CONNECTION_USE_WINDOW } from '@substrat-run/kernel';
 import type { ConnectionDoRow, ConnectionGrantDoRow } from './control-plane-do.js';
 
 export const CONNECTIONS = '_substrat_connections';
@@ -424,9 +424,13 @@ export function revokeConnectionGrantIn(
 
 /**
  * The tenant's LIVE connection grants (#592) — the provision/reconcile gather read. #4857: the keys held
- * on one entity, from their own table, beside the scope-wide and tenant-wide ones.
+ * on one entity, from their own table, beside the scope-wide and tenant-wide ones. With `takenBackOn`, the
+ * grants taken back on that scope and not given again (`CONNECTION_GRANTS_TAKEN_BACK_SQL`).
  */
-export function listConnectionGrantsIn(sql: SqlStorage, tenantId: string): ConnectionGrantDoRow[] {
+export function listConnectionGrantsIn(sql: SqlStorage, tenantId: string, takenBackOn?: string): ConnectionGrantDoRow[] {
+  if (takenBackOn !== undefined) {
+    return sql.exec(CONNECTION_GRANTS_TAKEN_BACK_SQL, tenantId, takenBackOn, tenantId, takenBackOn).toArray() as unknown as ConnectionGrantDoRow[];
+  }
   return sql
     .exec(
       `SELECT connection_id, tenant_id, vertical, permission, scope_id, NULL AS entity,
@@ -768,7 +772,7 @@ export type ConnectionRead =
   | { kind: 'liveConnection'; vertical: string; provider: string; externalAccountRef?: string; ownerScopeId?: string }
   | { kind: 'connectorState'; id: string; key: string }
   | { kind: 'connectorStates'; id: string; prefix?: string }
-  | { kind: 'connectionGrants' };
+  | { kind: 'connectionGrants'; takenBackOn?: string };
 
 
 export function runConnectionRead(
@@ -796,6 +800,6 @@ export function runConnectionRead(
       sameTenant(sql, tenantId, q.id);
       return listConnectorStateIn(sql, q.id, q.prefix);
     case 'connectionGrants':
-      return listConnectionGrantsIn(sql, tenantId);
+      return listConnectionGrantsIn(sql, tenantId, q.takenBackOn);
   }
 }
