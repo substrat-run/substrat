@@ -14270,7 +14270,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      *   again, which also ends two apps naming each other.
      * - `none`: none, for the try at a dependent made from its master's erasure, which reached the whole chain itself.
      */
-    { walk = 'all' }: { walk?: 'all' | 'new' | 'none' } = {},
+    { walk = 'all', left }: {
+      walk?: 'all' | 'new' | 'none';
+      /** Filled with the scripts the scope left that the ledger still names, for `markOldCopies`. */
+      left?: Set<string>;
+    } = {},
   ): Promise<SubjectShredReceipt> => {
     const tenantId = scope.tenantId;
     const scopeId = scope.id;
@@ -14428,6 +14432,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // A stranded entry (#5537) belongs to a reaped scope, and its script cannot be reached: not asked.
     const refs = new Set(copies.filter((copy) => isLiveCopyState(copy.state)).map((copy) => copy.scriptRef));
+    for (const ref of refs) if (ref !== currentRef) left?.add(ref);
     if (currentRef) refs.add(currentRef);
     const redactions = [];
     for (const ref of refs) {
@@ -14441,9 +14446,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       storeErasures).catch(relayHostRefusal));
   };
 
-  /** Each script the scope left holds the sign-in records it had then: the person is marked erased there too. */
-  const markOldCopies = (c: ReqCtx, scope: Scope, subjectId: string): Promise<void> =>
-    markErasedInOldCopies({ admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef }, scope, subjectId);
+  /**
+   * Each script the scope left holds the sign-in records it had then: the person is marked erased there too.
+   * `left` is what the erasure's own read of the ledger found, so a scope that never moved is asked nothing more.
+   */
+  const markOldCopies = async (c: ReqCtx, scope: Scope, subjectId: string, left: ReadonlySet<string>): Promise<void> => {
+    if (left.size === 0) return;
+    await markErasedInOldCopies({ admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef }, scope, subjectId);
+  };
 
   /**
    * K-63: what the scheduled pass still has to hold for the person at each app of `chain`, ledger by ledger. An app
@@ -14509,10 +14519,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const key = [actor, scope.tenantId, scope.id, before.subjectId] as const;
     let receipt: SubjectShredReceipt;
+    const left = new Set<string>();
     try {
-      receipt = await shredOnce(c, scope, before.subjectId, actors, shredOptions);
+      receipt = await shredOnce(c, scope, before.subjectId, actors, { ...shredOptions, left });
       await beforeSettle?.();
-      await markOldCopies(c, scope, before.subjectId);
+      await markOldCopies(c, scope, before.subjectId, left);
     } catch (err) {
       const { status } = mapError(err);
       const reason = owedReasonOf(err, status);
@@ -15034,8 +15045,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const admin = c.var.admin;
     if (!admin.holdOwedErasure || !admin.recordOwedErasure) {
-      const receipt = await shredOnce(c, scope, subjectId, actors);
-      await markOldCopies(c, scope, subjectId);
+      const left = new Set<string>();
+      const receipt = await shredOnce(c, scope, subjectId, actors, { left });
+      await markOldCopies(c, scope, subjectId, left);
       return c.json(receipt);
     }
     // #37: held as owed BEFORE anything is erased, so a try that stops half way is the scheduled
