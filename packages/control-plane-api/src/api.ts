@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, BROKER_MOVE_MOST, brokerMoveAsk, brokerMoveStep, type BrokerMoveStep, type BrokerMoveView, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
@@ -448,6 +448,7 @@ import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
+import { brokerMoveDoor } from './broker-move-door.js';
 import { brokerScriptHolds, withBrokerScriptHolds, type BrokerScriptHolds } from './broker-script-hold.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, deletedAppScriptRefs, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
@@ -1338,6 +1339,16 @@ export interface ControlPlaneApiOptions {
    * nothing is listed. A version accepted while it was on is never refused at a later upload.
    */
   scopeFacets?: boolean;
+  /**
+   * Whether staff may have a delivery broker moved between its two forms (#3466, broker RFC §6.2). It stops one
+   * team's deliveries for the length of the copy, and deletes the rows it copied. Absent ⇒ off: no move and no
+   * stop for putting one back may begin, while a broker that is shut already can still be read, put back and opened.
+   */
+  brokerMoves?: boolean;
+  /** Whether an app's queued peer calls are its broker's to deliver (D-90 §5): a move is told, since the broker cannot see it. */
+  brokerPeerCalls?: (tenantId: TenantId, app: string) => boolean;
+  /** How long to wait before a broker that restarts is asked how it stands, each time: 1 s unless a test needs less. */
+  brokerMoveAskAgainMs?: number;
   /**
    * Serve an app's routes facet (25d A, scope-facets.md §9): a push whose bundle carries one
    * (`PLATFORM_ROUTES_FACET_MODULE`) is uploaded with the platform's routes module in front of its entry,
@@ -12010,6 +12021,71 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json(page);
   });
 
+  // #3466 (broker RFC §6.2): where the app's delivery broker lives, read, moved, and put back. Staff only: on
+  // neither allowlist. The instance names the broker as it does for the queue; the script is the one that
+  // instance runs, or, for a read and for what ends a stop, `script`: one an earlier call was made on, whose
+  // instances have left it since. `broker-move-door.ts` has the rules.
+  const brokerMoveAt = async (c: Context<{ Variables: Vars }>) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const [admin, actor] = [c.var.admin, c.get('actor')];
+    const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) throw new ControlPlaneError(404, `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const app = scope.vertical;
+    const asked = c.req.query('script');
+    if (asked !== undefined && asked !== scope.servingRef) {
+      const rows = await admin.auditLog(actor, { tenantId, action: 'moveDeliveryBroker' });
+      const known = rows.some((r) => (r.after as { app?: unknown; script?: unknown } | null)?.app === app && (r.after as { script?: unknown }).script === asked);
+      if (!known) throw new ControlPlaneError(404, `no call on a delivery broker of this app was ever made on the script '${asked}'`);
+    }
+    const script = asked ?? scope.servingRef;
+    if (!app || !script) throw new ControlPlaneError(409, 'this instance runs on no serving script, so its delivery broker is not moved');
+    const client = await options.resolveVerticalRef?.(script, scope);
+    if (!client) throw new ControlPlaneError(501, `this control plane cannot reach the script '${script}'`);
+    const environment = await brokerEnvironmentOf(admin, actor, scope);
+    return brokerMoveDoor({
+      admin, actor, tenantId, scopeId, app, script, client,
+      ...(environment ? { environment } : {}),
+      ...(options.brokerMoveAskAgainMs === undefined ? {} : { askAgainMs: options.brokerMoveAskAgainMs }),
+      peerCalls: environment === undefined && options.brokerPeerCalls?.(tenantId, app) === true,
+      refusal: async () => {
+        if (!options.brokerMoves) return 'moving a delivery broker is not switched on here';
+        if (script !== scope.servingRef || scope.status !== 'active') return `no active instance named here runs on the script '${script}'`;
+        const versionId = await versionOnScriptOf(admin, actor, scope);
+        if (!versionId || !(await brokerFacetRecordOf(admin, actor, app, { versionId }, false))?.recorded) {
+          return `the version on '${script}' was not pushed with a delivery broker that has both forms`;
+        }
+        return null;
+      },
+    });
+  };
+  const brokerMoveCalls = {
+    shut: (door) => door.shut(),
+    'put-back': (door) => door.putBack(),
+    open: (door) => door.open(),
+    cancel: (door) => door.cancel(),
+    undo: (door) => door.undo(),
+  } satisfies Record<BrokerMoveStep, (door: ReturnType<typeof brokerMoveDoor>) => Promise<BrokerMoveView>>;
+  const brokerMoveAnswer = async (c: Context<{ Variables: Vars }>, run: (door: ReturnType<typeof brokerMoveDoor>) => Promise<BrokerMoveView>): Promise<Response> => {
+    try {
+      return c.json(await run(await brokerMoveAt(c)));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+  };
+  app.get('/tenants/:tenantId/scopes/:scopeId/broker/move', (c) => brokerMoveAnswer(c, (door) => door.state()));
+  app.post('/tenants/:tenantId/scopes/:scopeId/broker/move', async (c) => {
+    const asked = brokerMoveAsk.safeParse(await c.req.json().catch(() => null));
+    if (!asked.success) return refuse(c, 'validation_failed', `say where it goes and, both or neither, the most it may copy: { to: 'facet' | 'object', limit?: { rows, bytes } }, at most ${BROKER_MOVE_MOST.rows} rows and ${BROKER_MOVE_MOST.bytes} bytes`);
+    return brokerMoveAnswer(c, (door) => door.move(asked.data));
+  });
+  app.post('/tenants/:tenantId/scopes/:scopeId/broker/move/:step', async (c) => {
+    const step = brokerMoveStep.safeParse(c.req.param('step'));
+    if (!step.success) return refuse(c, 'not_found', `no such call; there are ${brokerMoveStep.options.join(', ')}`);
+    return brokerMoveAnswer(c, brokerMoveCalls[step.data]);
+  });
+
   // #4737: a read an app declares it serves to staff (`staffReads` on its platform surface), for one
   // scope. Staff only: on neither allowlist, so a builder or a tenant credential is refused. GET only,
   // and the deployment is asked at the one route that takes a NAME, so no other `/internal/*` route,
@@ -19587,6 +19663,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     } catch {
       return null;
     }
+  };
+
+  /** The version on the script a scope is pinned to: the app's, an earlier major's or an environment's; null where none is recorded. */
+  const versionOnScriptOf = async (admin: HostAdmin, actor: PlatformActorId, scope: Scope): Promise<string | null> => {
+    const { vertical, servingRef: ref } = scope;
+    if (!vertical || !ref) return null;
+    const serving = await admin.verticalServing(actor, vertical);
+    if (serving?.ref === ref) return serving.versionId;
+    const major = (await verticalOf(admin, actor, vertical))?.earlierMajors?.find((m) => m.ref === ref);
+    if (major) return major.versionId;
+    for (const env of await admin.listEnvironments(actor, scope.tenantId, vertical)) {
+      const at = env.serving?.ref === ref ? env.serving : env.earlierMajors?.find((m) => m.ref === ref);
+      if (at) return at.versionId;
+    }
+    return null;
   };
 
   /**

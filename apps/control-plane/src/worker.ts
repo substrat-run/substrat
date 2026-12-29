@@ -1615,6 +1615,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SCOPE_FACETS?: string;
   /**
+   * #3466 (broker RFC §6.2): `on` lets staff have one delivery broker moved between its two forms, or stopped to
+   * be put back. Unset, or anything else, begins neither; a broker that is shut already can still be opened.
+   * Set in no environment.
+   */
+  BROKER_MOVES?: string;
+  /**
    * D-70, part 1 (#4596): `on` uploads a vertical's NEW store script with the supervised entry, which
    * runs the driver in a loaded isolate of its own (no network, an empty env) as a facet of the store
    * object. A script that exists keeps the entry it has, and a supervised script stays supervised.
@@ -8406,6 +8412,8 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     askStudioBuilder: askStudioBuilder(env),
     ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
     ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
+    ...(env.BROKER_MOVES === 'on' ? { brokerMoves: true } : {}),
+    brokerPeerCalls: (tenantId, app) => deliveryBrokerSwitchesOf(env).peerFor(tenantId, app, PRODUCTION_ENVIRONMENT),
     ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
     ...scopeFacetMoveUploadOptions(env),
     ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
