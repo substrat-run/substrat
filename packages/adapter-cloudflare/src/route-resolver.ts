@@ -18,6 +18,8 @@ import {
   type RouteTarget,
 } from '@substrat-run/contracts';
 import {
+  freshPeerCallRead,
+  freshRouteRead,
   peerCallKvKey,
   readModelPeerCallLookup,
   readModelPeerCallRead,
@@ -251,6 +253,21 @@ export function createRouteResolver(controlPlane: DurableObjectNamespace): Route
     ) as unknown as HostnameReader;
     return toRouteTarget(await cp.readRoute(normalizeHostname(hostname)));
   };
+}
+
+/**
+ * A route asked of the directory again, never of the read model: a copy of the scope the router routed to
+ * answered that it is no longer the one served (`SCOPE_MOVED_HEADER`). With the router's memory (`cache`), what
+ * it kept for the hostname is dropped and the directory's answer is kept in its place, so the requests after
+ * this one read it there. The directory is asked to publish what it answers, as on any miss.
+ */
+export function createFreshRouteResolver(opts: { controlPlane: DurableObjectNamespace; cache?: RouteMemoryCache; now?: () => number }): RouteResolver {
+  const directory = async (hostname: string) => {
+    const cp = opts.controlPlane.get(opts.controlPlane.idFromName('control-plane')) as unknown as HostnameReader;
+    return cp.readRoute(hostname, { publish: true });
+  };
+  const read = opts.cache ? freshRouteRead({ cache: opts.cache, directory, ...(opts.now ? { now: opts.now } : {}) }) : directory;
+  return async (hostname) => toRouteTarget(await read(normalizeHostname(hostname)));
 }
 
 /**
@@ -675,7 +692,18 @@ export function createPeerCallResolver(
    * for the target app (`ENVIRONMENT_RECORDED_PEER_CALLS`). Off, such a caller is refused as before.
    */
   opts?: { recorded?: boolean },
-): (caller: PeerCaller, target: string, scopeId?: string, personCall?: boolean) => Promise<PeerCallDecision> {
+): (
+  caller: PeerCaller,
+  target: string,
+  scopeId?: string,
+  personCall?: boolean,
+  /**
+   * Asked again: the target's copy answered that it is no longer the one served (`SCOPE_MOVED_HEADER`). What
+   * the router's memory kept for the call is dropped first. A call as the app is then asked of the directory,
+   * never of KV; a person's call reads published entries alone, as it always does.
+   */
+  fresh?: boolean,
+) => Promise<PeerCallDecision> {
   // Per call, never held: a stub belongs to the request that created it (see above).
   // `explain` (#3707): only `on` asks the directory to say why it answers, so `compare`'s ask is unchanged.
   const directory = (publish: boolean, explain = false) => (k: PeerCallKey & { serving?: string }): Promise<PeerCallTargetRowLike> => {
@@ -693,7 +721,8 @@ export function createPeerCallResolver(
   };
   const read = peerCallRead(directory, readModel);
   const readPerson = readModel && readModelPeerCallLookup({ ...readModel, memoryTtlMs: PERSON_PEER_MEMORY_TTL_MS }, 'person:');
-  return async (caller, target, scopeId, personCall) => {
+  const readFresh = readModel && freshPeerCallRead({ cache: readModel.cache, directory: directory(true), ...(readModel.now ? { now: readModel.now } : {}) });
+  return async (caller, target, scopeId, personCall, fresh) => {
     if (caller.depth >= PEER_CALL_DEPTH_MAX) {
       return { outcome: 'refused', code: 'forbidden', message: callDepthMessage(caller.depth) };
     }
@@ -709,6 +738,10 @@ export function createPeerCallResolver(
     const key: PeerCallKey = { tenantId: caller.tenantId, callerScopeId: caller.scopeId, callerVertical: caller.vertical, vertical: target, ...(scopeId === undefined ? {} : { scopeId }) };
     // D-96: only published routing facts can authorize a person call. Keep their short memory
     // lifetime separate from the regular peer cache, which can also contain directory answers.
+    if (fresh === true && readModel) {
+      const kvKey = peerCallKvKey(key);
+      for (const k of [`answer:${kvKey}`, kvKey, `person:${kvKey}`]) readModel.cache.delete(k);
+    }
     if (personCall === true) {
       const missKey = `person-miss:${peerCallKvKey(key)}`;
       const now = readModel?.now ?? Date.now;
@@ -747,6 +780,7 @@ export function createPeerCallResolver(
       const row = await directory(false)({ ...key, serving: scopeId });
       return peerCallDecisionOf(caller, target, row, scopeId, true);
     }
+    if (fresh === true) return peerCallDecisionOf(caller, target, await (readFresh ?? directory(true))(key), scopeId);
     return read(key, (row) => peerCallDecisionOf(caller, target, row, scopeId));
   };
 }

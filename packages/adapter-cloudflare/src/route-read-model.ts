@@ -393,6 +393,11 @@ export class RouteMemoryCache {
     }
   }
 
+  /** Forget one entry: the router drops a route it was told no longer serves (`freshRouteRead`). */
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
+
   get size(): number {
     return this.entries.size;
   }
@@ -472,14 +477,38 @@ function modelRouteRead(opts: ReadModelRouteReaderOptions) {
  * its answer is kept in memory briefly (a negative one too), so an unknown hostname probed in a
  * loop asks the directory once per isolate per `negativeTtlMs`, not once per request.
  */
+/** The memory key a directory's answer for a NORMALIZED hostname is kept under. */
+const routeAnswerKey = (hostname: string): string => `answer:${hostname}`;
+
+/**
+ * The directory's route for a NORMALIZED hostname, asked again: a copy of the scope it routed to answered that
+ * it is no longer the one served (`SCOPE_MOVED_HEADER`). What this isolate kept for the hostname is dropped
+ * first, the read model is not asked, and the directory's answer is kept as `readModelRouteRead` keeps one.
+ */
+export function freshRouteRead(
+  opts: Pick<ReadModelRouteReaderOptions, 'cache' | 'now' | 'memoryTtlMs' | 'negativeTtlMs'> & { directory: DirectoryRouteRead },
+): (hostname: string) => Promise<RouteRowLike | undefined> {
+  const now = opts.now ?? Date.now;
+  return async (hostname) => {
+    opts.cache.delete(routeAnswerKey(hostname));
+    opts.cache.delete(routeKvKey(hostname));
+    const row = await opts.directory(hostname);
+    opts.cache.set(
+      routeAnswerKey(hostname),
+      row ?? null,
+      now() + (row ? (opts.memoryTtlMs ?? ROUTE_MEMORY_TTL_MS) : (opts.negativeTtlMs ?? ROUTE_NEGATIVE_TTL_MS)),
+    );
+    return row;
+  };
+}
+
 export function readModelRouteRead(
   opts: ReadModelRouteReaderOptions & { directory: DirectoryRouteRead },
 ): (hostname: string) => Promise<{ row: RouteRowLike | undefined; source: RouteReadSource }> {
   const now = opts.now ?? Date.now;
   const fromModel = modelRouteRead(opts);
-  const answerKey = (hostname: string) => `answer:${hostname}`;
   return async (hostname) => {
-    const remembered = opts.cache.get(answerKey(hostname), now());
+    const remembered = opts.cache.get(routeAnswerKey(hostname), now());
     if (remembered) return { row: (remembered.value as RouteRowLike | null) ?? undefined, source: 'memory' };
     let modelled: { row: RouteRowLike | undefined | 'miss'; fromKv: boolean };
     try {
@@ -492,7 +521,7 @@ export function readModelRouteRead(
     const row = await opts.directory(hostname);
     const at = now();
     opts.cache.set(
-      answerKey(hostname),
+      routeAnswerKey(hostname),
       row ?? null,
       at + (row ? (opts.memoryTtlMs ?? ROUTE_MEMORY_TTL_MS) : (opts.negativeTtlMs ?? ROUTE_NEGATIVE_TTL_MS)),
     );
@@ -558,13 +587,38 @@ export type DirectoryPeerCallRead = (key: PeerCallKey) => Promise<PeerCallTarget
  * as a route, a refusal as long as a negative answer), so a caller retrying a refused call in a loop
  * asks the directory once per isolate per `negativeTtlMs`.
  */
+/** The memory key a directory's answer for one peer call is kept under. */
+const peerAnswerKey = (key: PeerCallKey): string => `answer:${peerCallKvKey(key)}`;
+
+/**
+ * One peer call's directory answer, asked again: the target's copy answered that it is no longer the one
+ * served (`SCOPE_MOVED_HEADER`). What this isolate kept for the call is dropped first (a person's call keeps
+ * its entries under `person:`), and the answer is kept as `readModelPeerCallRead` keeps one.
+ */
+export function freshPeerCallRead(
+  opts: Pick<ReadModelRouteReaderOptions, 'cache' | 'now' | 'memoryTtlMs' | 'negativeTtlMs'> & { directory: DirectoryPeerCallRead },
+): (key: PeerCallKey) => Promise<PeerCallTargetRowLike> {
+  const now = opts.now ?? Date.now;
+  return async (key) => {
+    const kvKey = peerCallKvKey(key);
+    for (const k of [peerAnswerKey(key), kvKey, `person:${kvKey}`]) opts.cache.delete(k);
+    const row = await opts.directory(key);
+    opts.cache.set(
+      peerAnswerKey(key),
+      row,
+      now() + (peerRowDispatches(row) ? (opts.memoryTtlMs ?? ROUTE_MEMORY_TTL_MS) : (opts.negativeTtlMs ?? ROUTE_NEGATIVE_TTL_MS)),
+    );
+    return row;
+  };
+}
+
 export function readModelPeerCallRead(
   opts: ReadModelRouteReaderOptions & { directory: DirectoryPeerCallRead },
 ): (key: PeerCallKey) => Promise<{ row: PeerCallTargetRowLike; source: RouteReadSource; kvError?: true }> {
   const now = opts.now ?? Date.now;
   const fromModel = readModelPeerCallLookup(opts);
   return async (key) => {
-    const answerKey = `answer:${peerCallKvKey(key)}`;
+    const answerKey = peerAnswerKey(key);
     const remembered = opts.cache.get(answerKey, now());
     if (remembered) return { row: remembered.value as PeerCallTargetRowLike, source: 'memory' };
     let modelled: { row: PeerCallTargetRowLike | 'miss'; fromKv: boolean } | undefined;
