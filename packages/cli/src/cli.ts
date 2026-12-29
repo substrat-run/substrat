@@ -112,6 +112,7 @@ import {
   assertGeneratedEntryCurrent,
   assertScopesDeployable,
   emitEntry,
+  entryDeclarationWarnings,
   formatEntryResult,
   generatedEntryRequired,
 } from './entry.js';
@@ -2713,7 +2714,9 @@ async function cmdConcept(): Promise<void> {
  */
 async function cmdEntry(): Promise<void> {
   try {
-    const result = await emitEntry(positional(0, ['check']) ?? '.', { check: argv.includes('--check') });
+    const dir = positional(0, ['check']) ?? '.';
+    entryDeclarationWarnings(dir).forEach((w) => console.error(w));
+    const result = await emitEntry(dir, { check: argv.includes('--check') });
     if (result.code === 0) console.log(formatEntryResult(result));
     else console.error(formatEntryResult(result));
     if (result.code !== 0) process.exit(result.code);

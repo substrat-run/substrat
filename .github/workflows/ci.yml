@@ -79,6 +79,7 @@ jobs:
       woocommerce_live: ${{ steps.corners.outputs.woocommerce_live }}
       plugin_hooks: ${{ steps.corners.outputs.plugin_hooks }}
       cold_app_build: ${{ steps.corners.outputs.cold_app_build }}
+      fixture_entries: ${{ steps.corners.outputs.fixture_entries }}
       builder_image: ${{ steps.corners.outputs.builder_image }}
     steps:
       # Full history, not the default depth-1. Two checks read it: docs-drift
@@ -89,9 +90,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # Which of the six jobs that test one corner of the repo this run needs: celld, mtls-wasm,
-      # woocommerce-live, plugin-hooks, cold-app-build and builder-image, each run only when its own files
-      # changed, and all but builder-image on a push to main. Decided here, not in each job, because a job skipped by its `if:` takes
+      # Which of the seven jobs that test one corner of the repo this run needs: celld, mtls-wasm,
+      # woocommerce-live, plugin-hooks, cold-app-build, fixture-entries and builder-image, each run only when its own files
+      # changed, and all but fixture-entries and builder-image on a push to main. Decided here, not in each job, because a job skipped by its `if:` takes
       # no runner: each used to start on every PR to find out it had nothing to do, and so queued
       # for a runner three times a run (in a queue of ~20 runners, often for half an hour). First in
       # the job, so a red step later on still hands the answer on.
@@ -111,6 +112,13 @@ jobs:
           corner woocommerce_live '^(connectors/woocommerce/|packages/contracts/src/commerce-source\.ts$)'
           corner plugin_hooks '^(plugin/|\.github/workflows/ci\.yml$)'
           corner cold_app_build '^(demos/[^/]+/package\.json$|demos/[^/]+/app/|packages/[^/]+/(package\.json|tsconfig[^/]*\.json)$|apps/builder/src/(build-runner|workspace-build)\.ts$|tools/cold-app-build\.mts$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
+          # It installs from npm, so a push to main skips it: main neither turns red nor holds a deploy because npm
+          # does not answer. The nightly run checks every fixture.
+          if [ "$EVENT" = "push" ]; then
+            echo "fixture_entries=false" | tee -a "$GITHUB_OUTPUT"
+          else
+            corner fixture_entries '^(examples/|tools/fixture-entries\.mjs$|\.github/workflows/ci\.yml$)'
+          fi
           # On a push it is skipped on purpose, a builder.Dockerfile change included: deploy-test builds the same
           # image and checks it before pushing it (tools/builder-deploy.sh), so this job is the PR's only.
           # The image installs only some members, so it also runs on a change to what the image check's
@@ -1151,6 +1159,24 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint:cold-app-build
 
+  # The committed worker entry of each fixture under examples/, re-emitted by the CLI and model-emit
+  # its own lockfile pins, in a copy outside the workspace. `lint:entry` in the checks job does not
+  # judge them: they are no workspace members, and this checkout's emitter is ahead of the releases
+  # they pin. No workspace install, so nothing here can stand in for what npm serves. An npm that does
+  # not answer is told apart from an entry that differs.
+  fixture-entries:
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.fixture_entries == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: node tools/fixture-entries.mjs
+
   # The builder's container image (builder.Dockerfile), built as its deploy builds it and checked for
   # what source builds rely on (tools/builder-image-check.sh), on a pull request that changes the
   # Dockerfile, the scripts it runs, the image's deploy script, the lockfile or the workspace file.
@@ -1174,12 +1200,12 @@ jobs:
 
   # The one verdict: green only when the checks, every shard and the Windows CLI suite
   # succeeded. A skipped or cancelled job is not a pass — with one exception, stated: a corner
-  # job (celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build, builder-image) that checks' `corners` step said this run does
+  # job (celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build, fixture-entries, builder-image) that checks' `corners` step said this run does
   # not need is skipped by design, and counts as done. Only `false` excuses it; an answer that never
   # arrived does not. Named `test` because that is the job name deploy-test waits on and the one a
   # merge has always been judged by.
   test:
-    needs: [checks, test-shard, test-windows, celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build, builder-image]
+    needs: [checks, test-shard, test-windows, celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build, fixture-entries, builder-image]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1246,15 +1272,17 @@ jobs:
           PLUGIN_HOOKS_NEEDED: ${{ needs.checks.outputs.plugin_hooks }}
           COLD_APP_BUILD: ${{ needs.cold-app-build.result }}
           COLD_APP_BUILD_NEEDED: ${{ needs.checks.outputs.cold_app_build }}
+          FIXTURE_ENTRIES: ${{ needs.fixture-entries.result }}
+          FIXTURE_ENTRIES_NEEDED: ${{ needs.checks.outputs.fixture_entries }}
           BUILDER_IMAGE: ${{ needs.builder-image.result }}
           BUILDER_IMAGE_NEEDED: ${{ needs.checks.outputs.builder_image }}
         run: |
-          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, celld: $CELLD (needed: $CELLD_NEEDED), mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED), cold app build: $COLD_APP_BUILD (needed: $COLD_APP_BUILD_NEEDED), builder image: $BUILDER_IMAGE (needed: $BUILDER_IMAGE_NEEDED)"
+          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, celld: $CELLD (needed: $CELLD_NEEDED), mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED), cold app build: $COLD_APP_BUILD (needed: $COLD_APP_BUILD_NEEDED), fixture entries: $FIXTURE_ENTRIES (needed: $FIXTURE_ENTRIES_NEEDED), builder image: $BUILDER_IMAGE (needed: $BUILDER_IMAGE_NEEDED)"
           corner() { [ "$1" = "success" ] || { [ "$1" = "skipped" ] && [ "$2" = "false" ]; }; }
           [ "$CHECKS" = "success" ] && [ "$SHARDS" = "success" ] && [ "$WINDOWS" = "success" ] \
             && corner "$CELLD" "$CELLD_NEEDED" \
             && corner "$MTLS_WASM" "$MTLS_WASM_NEEDED" && corner "$WOOCOMMERCE" "$WOOCOMMERCE_NEEDED" && corner "$PLUGIN_HOOKS" "$PLUGIN_HOOKS_NEEDED" \
-            && corner "$COLD_APP_BUILD" "$COLD_APP_BUILD_NEEDED" && corner "$BUILDER_IMAGE" "$BUILDER_IMAGE_NEEDED"
+            && corner "$COLD_APP_BUILD" "$COLD_APP_BUILD_NEEDED" && corner "$FIXTURE_ENTRIES" "$FIXTURE_ENTRIES_NEEDED" && corner "$BUILDER_IMAGE" "$BUILDER_IMAGE_NEEDED"
 
   # Deploy the prod apps to the shared TEST environment after every green run of main
   # (a merge overtaken while it waited is in the next run's tree). Prod itself is deployed

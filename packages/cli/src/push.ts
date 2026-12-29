@@ -589,6 +589,29 @@ export async function importBundledAsData<T>(dir: string, stem: string, contents
   }
 }
 
+/** The file `specifier` names when imported from `dir` under the `node` and `import` conditions, or null. */
+export async function resolveFromApp(dir: string, specifier: string): Promise<string | null> {
+  let found: string | null = null;
+  await build({
+    stdin: { contents: '', resolveDir: dir, loader: 'js' },
+    platform: 'node',
+    format: 'esm',
+    write: false,
+    nodePaths: [],
+    logLevel: 'silent',
+    plugins: [{
+      name: 'substrat-resolve-from-app',
+      setup(b) {
+        b.onStart(async () => {
+          const r = await b.resolve(specifier, { kind: 'import-statement', resolveDir: dir });
+          found = r.errors.length === 0 && r.path !== '' && !r.external ? r.path : null;
+        });
+      },
+    }],
+  });
+  return found;
+}
+
 // A source upload must not execute the project's code. Follow local imports from the
 // permissions entry for literal manifest keys. During --check the loaded registrations
 // decide which keys count, including computed ones, with the entry as a fallback location.

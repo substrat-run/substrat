@@ -182,6 +182,18 @@ describe('renderEntry', () => {
     expect(() => renderEntry({ ...BASE, operations: [{ from: './spec/model.js', names: ['mcpAppRoutes'] }] })).toThrow(/a name the entry binds itself/);
   });
 
+  it("mounts the app's own connectors and routes their events on every host it builds (#3525)", () => {
+    const before = renderEntry(BASE);
+    expect(before).not.toMatch(/connectors|declareConnectorEvents/);
+    const out = renderEntry({ ...BASE, host: './host.js', connectors: './connectors.js' });
+    expect(out).toContain("import { connectors } from './connectors.js';");
+    // On the host, not the surface alone: the sweeper and the inline drain route an event too.
+    expect(out).toMatch(/host\.registerModule\(m\);\n.*\n  declareConnectorEvents\(host, connectors\);\n  configureHost\(host\);\n  return host;/);
+    expect(out).toContain('mountPlatformSurface<Env>(app, {\n  platformSecret: (env) => env.PLATFORM_SECRET,\n  hostFor,\n  connectors,\n');
+    expect(() => renderEntry({ ...BASE, connectors: 'connectors.ts' })).toThrow(/connectors:/);
+    expect(() => renderEntry({ ...BASE, operations: [{ from: './spec/model.js', names: ['connectors'] }] })).toThrow(/a name the entry binds itself/);
+  });
+
   it("hands the door the offers its modules declare, for a bound person use to read with (D-89)", () => {
     expect(renderEntry(BASE)).not.toContain('manifest.offers');
     expect(renderEntry({ ...BASE, offers: true })).toContain('  offers: MODULES.flatMap((m) => m.manifest.offers ?? []),\n});');

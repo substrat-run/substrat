@@ -51,6 +51,14 @@ const pinHost = (root: string, version: string, body: string) => {
   write(root, 'node_modules/@substrat-run/vertical-host/index.js', body);
 };
 
+/** A pinned vertical-host at `version` with a `./connectors`, as every one from 0.164.0 has. */
+const pinConnectorsHost = (root: string, version = '0.164.0') => {
+  pinHost(root, version, 'export {};\n');
+  write(root, 'node_modules/@substrat-run/vertical-host/package.json',
+    JSON.stringify({ name: '@substrat-run/vertical-host', version, type: 'module', exports: { '.': './index.js', './connectors': './connectors.js' } }));
+  write(root, 'node_modules/@substrat-run/vertical-host/connectors.js', 'export function declareConnectorEvents() {}\n');
+};
+
 /** A vertical-host whose `operationSurfaceOf` says what it was handed, and by which copy. */
 const SURFACING_HOST = `export function operationSurfaceOf(operations, options) {
   return { kind: 'substrat.operation-surface', by: 'pinned host', operations: Object.keys(operations), options: options ?? null };
@@ -226,6 +234,68 @@ describe('substrat entry (#3525)', () => {
     declareMcpApps('export function mcpAppRoutes() { return []; }\n');
     pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// no apps\\n"; }\n');
     await expect(emitEntry(root)).rejects.toThrow(/model-emit 0\.1\.0 does not render substrat\.entry\.mcpApps/);
+  });
+
+  // #3525: the app's own connectors, from the module `substrat.connectors` names for the push.
+  const declareConnectors = (entry: unknown, module: string | undefined = 'src/connectors.ts') => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    if (module !== undefined) pkg.substrat.connectors = module;
+    if (entry !== undefined) pkg.substrat.entry.connectors = entry;
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'src/connectors.ts', 'export const connectors = { declarations: () => [] };\n');
+    pinConnectorsHost(root);
+  };
+
+  it('passes the connectors module to the emitter only when the entry asks for it (#3525)', async () => {
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    const emitted = () => JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).connectors;
+    // An app that declares connectors beside a generated entry today keeps the entry it has.
+    declareConnectors(undefined);
+    await emitEntry(root);
+    expect(emitted()).toBeUndefined();
+    declareConnectors(true);
+    await emitEntry(root);
+    expect(emitted()).toBe('./connectors.js');
+  });
+
+  it.each([
+    ['a path in place of true', () => declareConnectors('src/connectors.ts'), /substrat\.entry\.connectors is true or absent/],
+    ['no module named for the push', () => {
+      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      pkg.substrat.entry.connectors = true;
+      write(root, 'package.json', JSON.stringify(pkg));
+    }, /names none/],
+    ['a module exporting no connectors', () => { declareConnectors(true); write(root, 'src/connectors.ts', 'export const other = 1;\n'); }, /exports no connectors/],
+  ] as const)('refuses connectors declared with %s (#3525)', async (_, declare, refusal) => {
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    declare();
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
+  it('refuses a pinned emitter that would drop the connectors (#3525)', async () => {
+    declareConnectors(true);
+    pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// no connectors\\n"; }\n');
+    await expect(emitEntry(root)).rejects.toThrow(/model-emit 0\.1\.0 does not render substrat\.entry\.connectors/);
+  });
+
+  it('refuses connectors on a vertical-host that mounts none, naming the first that does (#3525)', async () => {
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    declareConnectors(true);
+    // As an app has it: its own module imports the subpath, which the bundler would refuse in its own words.
+    write(root, 'src/connectors.ts', "import { defineConnectors } from '@substrat-run/vertical-host/connectors';\nexport const connectors = defineConnectors({});\n");
+    pinHost(root, '0.163.0', 'export {};\n');
+    await expect(emitEntry(root)).rejects.toThrow(/vertical-host 0\.163\.0 mounts no connectors[^]*Remedy: the app needs @substrat-run\/vertical-host 0\.164\.0 or later/);
+  });
+
+  it('warns of a misspelt key before it judges the entry, which still pushes (#3525)', async () => {
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.entry.connector = true;
+    write(root, 'package.json', JSON.stringify(pkg));
+    await emitEntry(root);
+    const said: string[] = [];
+    expect(await assertGeneratedEntryCurrent(root, 'push', (w) => said.push(w))).toMatch(/matches its declarations/);
+    expect(said).toEqual([expect.stringMatching(/^⚠ substrat\.entry\.connector is not a key .*`connectors`/)]);
   });
 
   it.each([

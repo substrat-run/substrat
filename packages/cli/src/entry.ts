@@ -23,12 +23,12 @@
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { deployedEntryOf } from '@substrat-run/boundary-lint';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deployedEntryOf, entryWarnings, type ENTRY_KEYS } from '@substrat-run/boundary-lint';
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
 import { committedClientSource } from './client.js';
-import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, SUPERVISED_SCOPES } from './push.js';
+import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, resolveFromApp, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -51,6 +51,12 @@ export interface EntryDeclaration {
   host?: string;
   /** A module exporting `mcpAppRoutes(c)`, the register of the person's other apps at /api/mcp (#4532). */
   mcpApps?: string;
+  /**
+   * `true`: the entry mounts the module `substrat.connectors` names, the providers the app defines itself
+   * (#3525). Written out rather than read off `substrat.connectors`, so an app that already declares both
+   * keeps the entry it has until it asks.
+   */
+  connectors?: true;
   /** The key the vertical's service accounts are recorded under, roles from `SERVICE_ROLES` (#3524). */
   services?: string;
   /**
@@ -96,11 +102,19 @@ export interface EntryDeclaration {
   platformHost?: true;
 }
 
+/** `true` when `keys` lists every key of `T` and no other: a key added to one side alone does not compile. */
+type Lists<T, K extends readonly string[]> = [keyof Required<T>, K[number]] extends [K[number], keyof Required<T>] ? true : false;
+true satisfies Lists<EntryDeclaration, (typeof ENTRY_KEYS)['entry']>;
+true satisfies Lists<NonNullable<EntryDeclaration['people']>, (typeof ENTRY_KEYS)['people']>;
+true satisfies Lists<NonNullable<EntryDeclaration['signUp']>, (typeof ENTRY_KEYS)['signUp']>;
+
 interface Pkg {
   substrat?: {
     name?: string;
     slug?: string;
     permissions?: string;
+    /** The module of the app's own connectors, which a push reads the declarations from. */
+    connectors?: unknown;
     calls?: string[];
     people?: { master?: string; ttlSeconds?: number };
     dependencies?: unknown;
@@ -360,6 +374,21 @@ export async function emitEntry(
   // #4532 (D-96 step 6): the master half of the MCP chain, the register of the person's other apps.
   const mcpApps = await ownModule('mcpApps', 'register of the apps a person reaches over MCP', 'mcpAppRoutes', 'function');
 
+  // The app's own connectors (#3525): the module a push already reads their declarations from.
+  let connectors: string | undefined;
+  if (decl.connectors !== undefined) {
+    if (decl.connectors !== true) throw new CannotRun('substrat.entry.connectors is true or absent; the module is the one substrat.connectors names');
+    if (typeof s.connectors !== 'string' || !s.connectors) {
+      throw new CannotRun('substrat.entry.connectors mounts the module substrat.connectors names, and it names none');
+    }
+    await assertMountsConnectors(dir);
+    const mod = await load('substrat.connectors', s.connectors);
+    if (typeof (mod.connectors as { declarations?: unknown } | undefined)?.declarations !== 'function') {
+      throw new CannotRun(`substrat.connectors names ${s.connectors}, which exports no connectors (defineConnectors(...))`);
+    }
+    connectors = specifierFor(out, s.connectors);
+  }
+
   // The vertical's service accounts (#3524): one per role the provision module exports as
   // SERVICE_ROLES, each a role it defines, recorded under the declared key.
   if (decl.services !== undefined) {
@@ -563,6 +592,7 @@ export async function emitEntry(
     ...(door !== undefined ? { door } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(mcpApps !== undefined ? { mcpApps } : {}),
+    ...(connectors !== undefined ? { connectors } : {}),
     ...(decl.services !== undefined ? { services: decl.services } : {}),
     ...(people !== undefined ? { people } : {}),
     ...(delegated ? { delegations: true } : {}),
@@ -601,6 +631,7 @@ export async function emitEntry(
     ['door', doorDeclaration !== undefined ? undefined : door, "applies an app's own door options"],
     ['host', host, "configures the host an app declares"],
     ['mcpApps', mcpApps, "lists the person's other apps at an app's MCP endpoint"],
+    ['connectors', connectors, "mounts an app's own connectors"],
     ['services', decl.services, "mints an app's service accounts"],
     ['people', people?.resolve, "takes a dependent's people from its master"],
     ['people.profile', people?.profile, "keeps the platform's copy of a dependent's people's names"],
@@ -885,6 +916,36 @@ export async function worldDeclarationFor(dir: string, world: string): Promise<u
   return made.declaration;
 }
 
+/** The first `@substrat-run/vertical-host` whose `./connectors` the generated entry mounts connectors from (#3525). */
+const CONNECTORS_VERTICAL_HOST = '0.164.0';
+
+/**
+ * Refuses `substrat.entry.connectors` where the `@substrat-run/vertical-host` the app pins has no
+ * `./connectors`: the app's own module imports `defineConnectors` from it and the entry imports
+ * `declareConnectorEvents`, so either would fail in the bundler's words, naming no version.
+ */
+async function assertMountsConnectors(dir: string): Promise<void> {
+  const host = '@substrat-run/vertical-host';
+  if ((await resolveFromApp(dir, `${host}/connectors`)) !== null) return;
+  const entry = await resolveFromApp(dir, host);
+  const version = entry !== null ? versionAt(pathToFileURL(entry).href, host) : undefined;
+  throw new CannotRun(
+    `substrat.entry.connectors: ${host}${version ? ` ${version}` : ''} ${entry === null ? `does not resolve from ${dir}` : 'mounts no connectors'}.\n` +
+      `  Remedy: the app needs ${host} ${CONNECTORS_VERTICAL_HOST} or later, the first that does.`,
+  );
+}
+
+/**
+ * What the project's `substrat.entry` declares that nothing will act on ({@link entryWarnings}): what
+ * `substrat entry`, `push` and `serve` print before they judge the entry, so a misspelt key is named
+ * also when the refusal that follows is about its absence. None for a project that declares no entry.
+ */
+export function entryDeclarationWarnings(dirArg: string): string[] {
+  const dir = resolve(dirArg);
+  if (declaredEntry(dir) === undefined) return [];
+  return entryWarnings(dir, (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Pkg).substrat!).map((w) => `⚠ ${w}`);
+}
+
 /** The `substrat.entry` a project's package.json declares, or undefined when it declares none or cannot be read. */
 function declaredEntry(dir: string): EntryDeclaration | undefined {
   const pkgPath = join(dir, 'package.json');
@@ -1075,10 +1136,16 @@ export function supervisedBrokerRefusal(decl: EntryDeclaration | undefined): str
  * Resolves to the line to print when the entry is current; throws an `Error` naming the remedy
  * otherwise, including when the check itself cannot run (no model-emit pinned, a declaration the
  * modules do not bear out), since a declared entry nobody can re-emit is not one to ship.
+ * `warn` takes each {@link entryDeclarationWarnings} line first, on stderr by default.
  */
-export async function assertGeneratedEntryCurrent(dirArg: string, verb: 'push' | 'serve'): Promise<string | undefined> {
+export async function assertGeneratedEntryCurrent(
+  dirArg: string,
+  verb: 'push' | 'serve',
+  warn: (message: string) => void = console.error,
+): Promise<string | undefined> {
   const dir = resolve(dirArg);
   if (declaredEntry(dir) === undefined) return undefined;
+  entryDeclarationWarnings(dir).forEach((w) => warn(w));
   const refused = (why: string) =>
     new Error(`substrat ${verb} refused: the worker entry substrat.entry declares is not current.\n  ${why}`);
   let result: EntryResult;

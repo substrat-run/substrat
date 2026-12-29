@@ -127,6 +127,14 @@ export interface EntryConfig {
    */
   readonly mcpApps?: string;
   /**
+   * The module `substrat.connectors` names, exporting `connectors` (`defineConnectors`): the providers the
+   * app defines itself (#3525, vertical-connectors.md §5.1). The entry routes each event a connector
+   * declares on every host it builds (`declareConnectorEvents`) and hands the value to
+   * `mountPlatformSurface`, which serves the platform's calls into it. Absent, the entry is byte for byte
+   * as before. Not with an entry that holds its modules as data: a connector is code.
+   */
+  readonly connectors?: string;
+  /**
    * The key the vertical's service accounts are recorded under in the tenant's identity directory
    * (#3524), with the roles the provision module exports as `SERVICE_ROLES`: the door mints one per
    * role at provision and hands routes a stub acting as each, and the host is told them all.
@@ -309,6 +317,7 @@ const RESERVED = new Set([
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
   'mountRoutes', 'mcpAppRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
+  'connectors', 'declareConnectorEvents',
   'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
   'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
   'registerSupervisedDeliveryBroker', 'defineRoutesDoor', 'defineRoutesLiveDoor', 'localRoutesFacet',
@@ -362,6 +371,7 @@ export function renderEntry(config: EntryConfig): string {
   if (config.door !== undefined) specifier('door', config.door);
   if (config.host !== undefined) specifier('host', config.host);
   if (config.mcpApps !== undefined) specifier('mcpApps', config.mcpApps);
+  if (config.connectors !== undefined) specifier('connectors', config.connectors);
   if (config.services !== undefined && !config.services.trim()) fail('services: name the key the service accounts are recorded under');
   const people = config.people;
   if (people !== undefined) {
@@ -440,6 +450,9 @@ export function renderEntry(config: EntryConfig): string {
   // `rolesFromMaster` is code: a dependent's people are not data yet.
   if (declared && config.mcpApps !== undefined) {
     fail('mcpApps: an entry whose scopes and routes all run in their facets runs none of the app\'s code in the script, and mcpAppRoutes is code; declare no mcpApps with routesFacet');
+  }
+  if (declared && config.connectors !== undefined) {
+    fail('connectors: an entry whose scopes and routes all run in their facets runs none of the app\'s code in the script, and a connector is code; declare no connectors with routesFacet');
   }
   if (declared && people !== undefined) fail('people: an entry that holds its modules as data cannot map the master\'s roles yet (rolesFromMaster is code); declare no people with routesFacet');
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
@@ -546,6 +559,10 @@ export function renderEntry(config: EntryConfig): string {
   if (config.door !== undefined && !declared) line(`import { DOOR } from ${lit(config.door)};`);
   if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
   if (config.mcpApps !== undefined) line(`import { mcpAppRoutes } from ${lit(config.mcpApps)};`);
+  if (config.connectors !== undefined) {
+    line("import { declareConnectorEvents } from '@substrat-run/vertical-host/connectors';");
+    line(`import { connectors } from ${lit(config.connectors)};`);
+  }
   line();
   if (declared) {
     line('/**');
@@ -780,6 +797,10 @@ export function renderEntry(config: EntryConfig): string {
     line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');
   }
   line('  for (const m of MODULES) host.registerModule(m);');
+  if (config.connectors !== undefined) {
+    line('  // The events this app\'s own connectors take, for routing only: the platform dispatches each delivery.');
+    line('  declareConnectorEvents(host, connectors);');
+  }
   if (config.host !== undefined) line('  configureHost(host);');
   line('  return host;');
   line('}');
@@ -976,6 +997,7 @@ export function renderEntry(config: EntryConfig): string {
   line('mountPlatformSurface<Env>(app, {');
   line('  platformSecret: (env) => env.PLATFORM_SECRET,');
   line('  hostFor,');
+  if (config.connectors !== undefined) line('  connectors,');
   line('  roles: ROLES,');
   line('  ownerRoleKey: OWNER_ROLE_KEY,');
   line('  ...door.platform,');

@@ -139,7 +139,8 @@ export const connectors = defineConnectors({
 
 `substrat push` imports the module, reads the static half (`connectors.declarations()`), validates
 it (§7.1) and sends it in the manifest. The worker mounts the same value:
-`mountPlatformSurface(app, { …, connectors })`. An app whose modules emit a declared event
+`mountPlatformSurface(app, { …, connectors })`. A generated entry writes both this and the event
+routing below when the app declares `substrat.entry.connectors: true` (#3525). An app whose modules emit a declared event
 routes it with `declareConnectorEvents(host, connectors)` on its scope host, so the delivery
 becomes a `connector:<provider>` intent as a first-party routed connector's does.
 

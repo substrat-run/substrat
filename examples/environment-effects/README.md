@@ -5,8 +5,8 @@ environment given connections of its own (D-83, #3530 step 6) reconciles when it
 stored, and sends its queued and relayed mail through that connection, with no external account.
 
 It installs from npm and is **not** a workspace member, so no
-workspace gate reads it. Its worker entry is rendered by `substrat entry` before every typecheck and
-push and is never checked in.
+workspace gate reads it. Its worker entry (`src/worker.generated.ts`) is checked in: `substrat entry`
+renders it, a push renders it again, and `typecheck` and `check` refuse one that no longer matches.
 
 ## What it is
 

@@ -177,6 +177,7 @@ written from the declarations the rest of the project is emitted from.
 | `routes` | a module exporting `mountRoutes`, the project's own HTTP routes, mounted after sign-in and before the operations. They are outside the generated client, the OpenAPI document and every gate that reads the model |
 | `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section, `unbound: true` for an `/api/me` that tells signed out from signed in without a seat |
 | `host` | a module exporting `configureHost(host)`, called on every host the entry builds, for a declaration the host itself must carry, such as a connector the app declares |
+| `connectors` | `true`: mounts the module `substrat.connectors` names, for an app that [defines its own connector](/connectors/your-own), and routes the events its connectors declare |
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
 | `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
@@ -214,6 +215,10 @@ part of your source, so upgrading model-emit is the change that moves it. Commit
 `substrat entry --check` in CI so a hand edit or a stale entry fails the build. It refuses (exit 2)
 a declaration the modules do not bear out, such as an `ownerRole` no role defines, and a
 `src/worker.ts` left beside the generated entry.
+
+It warns, and goes on, about a key under `substrat.entry` that nothing reads, naming the nearest one
+that is read, and about connectors your app defines that the generated entry does not mount.
+`substrat push` and `substrat serve` print the same warnings.
 
 `substrat push` (and `push --check`) and `substrat serve` make the same check before they build
 anything, so a project that declares `substrat.entry` cannot ship or serve an entry that is

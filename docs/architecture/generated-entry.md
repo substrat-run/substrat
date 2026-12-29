@@ -30,11 +30,16 @@ declared its repair timeline and protocol list (that demo has since been removed
 its upload, profile and count-all routes, and keeps a delivered file in the scope's attachment
 store instead of on disk. `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
 item-note routes (`src/entry-routes.ts`), and Todo, its master, keeps refresh tokens and calls it as
-the signed-in person (below). The scaffold template runs on one too (below). No app in this repository writes its own entry
-now.
+the signed-in person (below). The scaffold template runs on one too (below). No demo or platform app on this
+shape writes its own entry now. Two pushed workers still do: the fixture
+`examples/connector-callbacks`, until a release carries `connectors`, and `demos/auth-server`, an issuer
+rather than an app on this shape.
 
-**From outside the workspace.** The TEST fixtures in `examples/environment-effects` and
-`examples/environment-edge` (`ask` and `answer`) install from npm outside the workspace. When PR
+**From outside the workspace.** The TEST fixtures under `examples/` that declare `substrat.entry` install
+from npm outside the workspace, so `lint:entry` does not judge them. `lint:fixture-entries`
+(`tools/fixture-entries.mjs`, CI's `fixture-entries` job) does: it copies each one out, installs its
+lockfile and runs the `substrat entry --check` it pins, on a PR that changed a file under
+`examples/` and in the nightly run. When PR
 CI selects `packages/template-check`, its test suite (`packages/template-check/outside`) renders,
 checks and serves a fresh scaffold's entry in a temporary directory with the CLI and model-emit
 built from the checkout. After
@@ -128,6 +133,11 @@ platform's version. The generated entry is the app's, at the version it pinned.
   wherever it is built (the request routes, the sweeper, the inline drain), such as a connector the
   app declares (`declareScriveConnector`). A route never gets the host; this is not a way to. Refused
   in an entry whose scopes and routes all run as facets, which runs none of the app's code in the script.
+- `connectors` (optional, `true`): the entry mounts the providers the app defines itself, from the module
+  `substrat.connectors` names for the push (`defineConnectors`, [vertical-connectors.md](vertical-connectors.md) §5.1).
+  It hands the value to `mountPlatformSurface`, which serves the platform's calls into it, and routes the
+  events the connectors declare on every host the entry builds (`declareConnectorEvents`), so `host` need
+  not. It needs `@substrat-run/vertical-host` 0.164.0 or later, and an older one is refused by that number. Refused, as `host` is, in an entry whose scopes and routes all run as facets.
 - `mcpApps` (optional): the module exporting `mcpAppRoutes(c)`, this app's register of the apps a
   person reaches through its MCP endpoint, each `{ app, resource }` (#4532, D-96 step 6). It makes the
   app a master of the MCP chain: the entry hands `mountOperations` `mcp: { apps: door.mcpApps(mcpAppRoutes) }`,
@@ -519,6 +529,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Routes of the app's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json` (#3378) |
 | Service principals minted at provision and kept in the identity directory | ticket0, the shop (its anonymous visitor) | yes, with `services` (#3524): minted by the door's provision hook, told to the host, acted as with `door.service` |
 | A connector the app declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | a declaration on the host, with `host` (#3524); ticket0's model host, attribution and mail transport are its routes module's, over its own bindings and `door.settings` |
+| The providers an app defines itself (`defineConnectors`), mounted on the platform surface and their events routed on the host | the fixture `examples/connector-callbacks` | yes, with `connectors` (#3525) |
 | A person given a declared bootstrap shape when a record links them (meridian's employee, `EMPLOYEE_SELF`) | meridian | with `routes`: `grantDeclaredShape` |
 | Background work kept alive with `executionCtx.waitUntil` | ticket0 | with `routes`: a route's own `c.executionCtx.waitUntil` (ticket0's assistant turn and its reply-mail sweep) |
 | Live reads: `/api/live`, and a feed of the app's own (ticket0's portal and widget feeds) | ticket0 | with `routes`, over `door.liveReads` and `door.caller` or `door.service` |
@@ -549,6 +560,7 @@ the first version of the renderer emits it. The rest are follow-ups.
   cannot be rendered from its declarations (D-76, `entryVerdict` beside `checkSurface`), so a push
   from an older CLI or a studio **Build release** is held the same way. Only a project that
   declares `substrat.entry` is judged.
-- `substrat push` does not refuse a hand-written entry. Every app in this repository and every
-  new builder studio build runs a generated one (#3591), so the refusal (#3525) is unblocked; a studio
-  project laid before #3591 still deploys the hand-written entry it was laid with.
+- `substrat push` does not refuse a hand-written entry (#3525). Every demo and platform app on this shape
+  and every new builder studio build runs a generated one (#3591). Still written by hand: the fixture
+  `examples/connector-callbacks`, until a release carries `connectors` (above), `demos/auth-server`, which
+  is not an app on this shape, and a studio project laid before #3591, which deploys the entry it was laid with.

@@ -8,9 +8,15 @@
   "substrat": {
     "slug": "studio-builder-offer",
     "permissions": "src/provision.ts",
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "spec/model.ts",
+      "operations": "builderOperations",
+      "ownerRole": "admin"
+    },
     "outbound": [],
     "runtimeNeeds": {
-      "entry": "src/worker.ts",
+      "entry": "src/worker.generated.ts",
       "stores": [
         {
           "binding": "SCOPE",
@@ -28,12 +34,14 @@
     }
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
-    "check": "substrat push --check",
-    "push": "substrat push"
+    "entry": "substrat entry",
+    "typecheck": "substrat entry --check && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "check": "substrat entry --check && substrat push --check",
+    "push": "substrat entry && substrat push"
   },
   "dependencies": {
     "@substrat-run/adapter-cloudflare": "^0.306.0",
+    "@substrat-run/attachment-extractors": "0.2.167",
     "@substrat-run/contracts": "^0.294.0",
     "@substrat-run/kernel": "^0.306.0",
     "@substrat-run/vertical-host": "^0.306.0",
