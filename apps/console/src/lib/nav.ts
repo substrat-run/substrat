@@ -12,8 +12,8 @@ import { SCOPE_PARAMS } from './scope-list';
  * The `actor` search param is left untouched (App's `useDevActor` owns it). The Scopes page
  * keeps its filters there too (`scope-list.ts`); no other view encodes its own state, yet.
  *
- * Detail identifier per view: id for tenant and scope, slug for vertical, a row's reference for
- * failures (the staff failure mail links there).
+ * Detail identifier per view: id for tenant and scope, slug for vertical, and for
+ * failures a reference or `row/<id>` (`failure-row.ts`; the staff failure mail links there).
  *
  * Parsing and building are pure functions of the URL so they can be tested without a
  * DOM; App holds the two-line `window`/`history` wrappers around them.
@@ -130,7 +130,7 @@ export interface Nav {
   tenant?: TenantId;
   scope?: ScopeId;
   vertical?: string;
-  reference?: string;
+  failure?: string;
 }
 
 export function parseNav(pathname: string, search: string): Nav {
@@ -153,7 +153,7 @@ export function parseNav(pathname: string, search: string): Nav {
     if (view === 'tenants') nav.tenant = detail as TenantId;
     else if (view === 'scopes') nav.scope = detail as ScopeId;
     else if (view === 'verticals') nav.vertical = detail;
-    else if (view === 'failures') nav.reference = detail;
+    else if (view === 'failures') nav.failure = detail;
   }
   return nav;
 }

@@ -197,7 +197,8 @@ describe('sendFailureDigest', () => {
           origin: 'platform',
           code: 'unavailable',
         }),
-      ],
+        // Fixed ids, so no random one can spell what the mail must not hold.
+      ].map((f, i) => ({ ...f, id: `01K5000000000000000000000${i}` })),
     });
     const transport = new MockEmailTransport();
     const out = await runPhase(stub, transport, { recipients: 'ops@example.com, oncall@example.com', consoleUrl: 'https://console.example.com/' });
@@ -210,19 +211,19 @@ describe('sendFailureDigest', () => {
     expect(mail.to.map((a) => a.email)).toEqual(['ops@example.com', 'oncall@example.com']);
     expect(mail.from).toEqual(FROM);
     expect(mail.subject).toBe(`[substrat] 8 failures since ${previousPass}`);
-    // A row with a reference links to itself. One without, or whose reference is no id, links to the list.
-    const list = 'https://console.example.com/failures';
+    // A row links to its reference. One without, or whose reference is no id, links to its own id.
+    const failures = 'https://console.example.com/failures';
     const rows = [
-      ['2026-09-18T09:50:00.000Z deploy.upload/upload [502 provider] reference=0f3k9c2m7q1z8x4v', `${list}/0f3k9c2m7q1z8x4v`],
+      ['2026-09-18T09:50:00.000Z deploy.upload/upload [502 provider] reference=0f3k9c2m7q1z8x4v', `${failures}/0f3k9c2m7q1z8x4v`],
       // An app the directory holds is named by its slug, and a connection by its provider.
-      ['2026-09-18T09:52:00.000Z sweep.connector:acme.mail/sweep vertical=acme/crm [502 unknown provider]', list],
-      ['2026-09-18T09:53:00.000Z sweep.vertical-events:acme/crm/sweep vertical=todo [502 provider]', list],
+      ['2026-09-18T09:52:00.000Z sweep.connector:acme.mail/sweep vertical=acme/crm [502 unknown provider]', `${failures}/row/01K50000000000000000000002`],
+      ['2026-09-18T09:53:00.000Z sweep.vertical-events:acme/crm/sweep vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000003`],
       // An app the directory does not hold is left out, and so is a stage that is no word.
-      ['2026-09-18T09:54:00.000Z sweep.vertical-events vertical=todo [502 provider]', list],
-      ['2026-09-18T09:55:00.000Z intent.unknown/terminal vertical=todo [502 provider]', list],
-      ['2026-09-18T09:56:00.000Z intent.connector/terminal vertical=todo [502 provider]', list],
-      ['2026-09-18T09:57:00.000Z intent.send-email/terminal vertical=todo [502 provider]', list],
-      ['2026-09-18T09:58:00.000Z GET /scopes/:scopeId vertical=todo [unavailable platform]', list],
+      ['2026-09-18T09:54:00.000Z sweep.vertical-events vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000004`],
+      ['2026-09-18T09:55:00.000Z intent.unknown/terminal vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000005`],
+      ['2026-09-18T09:56:00.000Z intent.connector/terminal vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000006`],
+      ['2026-09-18T09:57:00.000Z intent.send-email/terminal vertical=todo [502 provider]', `${failures}/row/01K50000000000000000000007`],
+      ['2026-09-18T09:58:00.000Z GET /scopes/:scopeId vertical=todo [unavailable platform]', `${failures}/row/01K50000000000000000000008`],
     ];
     for (const [said, href] of rows) {
       expect(mail.text).toContain(`  - ${said} ${href}\n`);

@@ -3,8 +3,7 @@ import { upstreamReferenceOf, type OpsFailureEntry, type Tenant, type TenantId }
 import { Badge, Button, Card, Input, Select, Table, Tag } from '../components';
 import { ActorCell } from '../patterns/ActorCell';
 import type { Api } from '../lib/api';
-
-const PAGE = 20;
+import { failureLink, failurePage } from '../lib/failure-row';
 
 /**
  * The handle a Cloudflare support ticket wants for a row: Cloudflare's own when the row names it
@@ -93,8 +92,10 @@ export interface OpsFailuresProps {
    * not claimed to agree exactly, only to point at the same rows.
    */
   initialQuery?: string;
-  /** The one failure a link named (`/failures/<reference>`): pre-fills the reference filter. */
-  initialReference?: string;
+  /** What the address names (`failureLink`): one row, shown open, or a reference, which pre-fills its filter. */
+  link?: string;
+  /** The view no longer shows what `link` named, so the address should not say it. */
+  onLeaveLink?: () => void;
 }
 
 /**
@@ -105,10 +106,10 @@ export interface OpsFailuresProps {
  * side — and copies out for a Cloudflare support ticket, which is the only place
  * a redacted storage fault's reference actually resolves.
  */
-export function OpsFailures({ api, tenants, initialVertical, initialFingerprint, initialQuery, initialReference }: OpsFailuresProps) {
+export function OpsFailures({ api, tenants, initialVertical, initialFingerprint, initialQuery, link, onLeaveLink }: OpsFailuresProps) {
   const [entries, setEntries] = useState<OpsFailureEntry[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<string>();
+  const [expanded, setExpanded] = useState(failureLink(link).row);
   const [error, setError] = useState<string>();
   const [copied, setCopied] = useState<string>();
 
@@ -117,7 +118,8 @@ export function OpsFailures({ api, tenants, initialVertical, initialFingerprint,
   // it embeds U+001F, so it arrives by navigation and leaves by the clear chip.
   const [fingerprint, setFingerprint] = useState(initialFingerprint);
   const [verticalInput, setVerticalInput] = useState(initialVertical ?? '');
-  const [referenceInput, setReferenceInput] = useState(initialReference ?? '');
+  const [referenceInput, setReferenceInput] = useState(failureLink(link).reference ?? '');
+  const [row, setRow] = useState(failureLink(link).row);
   // Server-side narrowing is EXACT match (vertical slug, upstream reference) —
   // debounced so typing doesn't refetch per keystroke. Free-text stays client-side.
   const vertical = useDebounced(verticalInput.trim());
@@ -135,7 +137,7 @@ export function OpsFailures({ api, tenants, initialVertical, initialFingerprint,
     let live = true;
     void (async () => {
       try {
-        const page = await api.listOpsFailures({ limit: PAGE, ...serverFilter });
+        const page = await failurePage(api, serverFilter, row);
         if (!live) return;
         setEntries(page.entries);
         setCursor(page.nextCursor);
@@ -150,13 +152,20 @@ export function OpsFailures({ api, tenants, initialVertical, initialFingerprint,
     return () => {
       live = false;
     };
-  }, [api, tenantFilter, vertical, reference, fingerprint]);
+  }, [api, tenantFilter, vertical, reference, fingerprint, row]);
 
   async function loadOlder() {
     if (!cursor) return;
-    const page = await api.listOpsFailures({ limit: PAGE, cursor, ...serverFilter });
+    const page = await failurePage(api, { ...serverFilter, cursor }, undefined);
     setEntries((prev) => [...prev, ...page.entries]);
     setCursor(page.nextCursor);
+  }
+
+  /** Every way out of what the address named: the one row, or its reference. */
+  function leaveLink(nextReference: string) {
+    setRow(undefined);
+    setReferenceInput(nextReference);
+    onLeaveLink?.();
   }
 
   function copyReference(ref: string) {
@@ -198,7 +207,12 @@ export function OpsFailures({ api, tenants, initialVertical, initialFingerprint,
           style={{ width: 160 }}
         />
         <Input placeholder="Vertical (exact slug)" mono value={verticalInput} onChange={(e) => setVerticalInput(e.target.value)} style={{ width: 200 }} />
-        <Input placeholder="reference = …" mono value={referenceInput} onChange={(e) => setReferenceInput(e.target.value)} style={{ width: 220 }} />
+        <Input placeholder="reference = …" mono value={referenceInput} onChange={(e) => leaveLink(e.target.value)} style={{ width: 220 }} />
+        {row && (
+          <Button variant="ghost" size="sm" onClick={() => leaveLink(referenceInput)}>
+            showing one failure · clear
+          </Button>
+        )}
         {fingerprint && (
           <Button variant="ghost" size="sm" onClick={() => setFingerprint(undefined)}>
             showing one issue's rows · clear
@@ -249,7 +263,7 @@ export function OpsFailures({ api, tenants, initialVertical, initialFingerprint,
                       // Every filter the staff row could miss: the tenant and the page text.
                       setTenantFilter('all');
                       setQ('');
-                      setReferenceInput(e.reference!);
+                      leaveLink(e.reference!);
                     }}
                   >
                     All rows with this reference
@@ -258,7 +272,7 @@ export function OpsFailures({ api, tenants, initialVertical, initialFingerprint,
               </div>
             </div>
           )}
-          emptyText={entries.length === 0 && !error ? 'No failures recorded — a quiet fleet.' : 'No entries match.'}
+          emptyText={row && !error ? 'This failure is no longer kept, or another filter hides it.' : entries.length === 0 && !error ? 'No failures recorded — a quiet fleet.' : 'No entries match.'}
           columns={[
             { header: 'Time', mono: true, muted: true, render: (e) => e.at.slice(0, 19).replace('T', ' ') },
             {

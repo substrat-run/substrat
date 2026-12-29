@@ -405,8 +405,8 @@ function operationSaid(operation: string, apps: ReadonlySet<string>): string {
 }
 
 /**
- * A row of the failure ledger, and the console page that shows its reason: the row's own by its reference, or
- * the list, where its time finds it. Never its text, and an app by its slug only where the directory holds it.
+ * A row of the failure ledger, and the console page that shows its reason: by its reference, which also shows
+ * the row filed beside it, or by its own id (the console's `failureLink` reads both). Never its text, and an app by its slug only where the directory holds it.
  */
 function failureLine(f: OpsFailureEntry, apps: ReadonlySet<string>, consoleUrl: string | undefined): DigestLine {
   const refusal = [f.status, codeSaid(f.code), f.origin].filter((v) => v != null).join(' ');
@@ -420,7 +420,7 @@ function failureLine(f: OpsFailureEntry, apps: ReadonlySet<string>, consoleUrl: 
     refusal ? `[${refusal}]` : null,
     reference ? `reference=${reference}` : null,
   ].filter(Boolean).join(' ');
-  return { said, ...(consoleUrl ? { href: `${consoleUrl.replace(/\/+$/, '')}/failures${reference ? `/${reference}` : ''}` } : {}) };
+  return { said, ...(consoleUrl ? { href: `${consoleUrl.replace(/\/+$/, '')}/failures/${reference ?? `row/${f.id}`}` } : {}) };
 }
 
 function messageOf(err: unknown): string {
