@@ -999,17 +999,22 @@ async function openDelivery(
  * `config` is the deployment's configuration, carried in the call. `guardsStored` holds the call's egress to
  * the credential the connection holds as well as the candidate, for a connector whose preparation signs in
  * with what is stored (Microsoft 365's waiting certificate); the candidate's value wins where both have one.
+ *
+ * `previousFields` names the only fields of the stored credential the call carries, for a connector that
+ * judges a replacement by less than the whole of it (Stripe, by its account); absent, all of it goes.
  */
 export function inProcessPrepare(spec: {
   readonly provider: string;
   readonly guard: CredentialGuard;
   readonly guardsStored?: true;
+  readonly previousFields?: readonly string[];
   config?(): Record<string, string>;
   serve(request: ConnectorPrepareCall, io: { fetch: FetchLike }): Promise<ConnectorCallResponse>;
 }): ConnectionCandidatePrepare {
   return async (candidate, previous) => {
+    const carried = previous && spec.previousFields ? Object.fromEntries(Object.entries(previous).filter(([key]) => spec.previousFields!.includes(key))) : previous;
     const response = await spec.serve(
-      { role: 'prepare', provider: spec.provider, candidate, ...(previous ? { previous } : {}), ...(spec.config ? { config: spec.config() } : {}) },
+      { role: 'prepare', provider: spec.provider, candidate, ...(carried ? { previous: carried } : {}), ...(spec.config ? { config: spec.config() } : {}) },
       { fetch: spec.guard(globalFetch, { provider: spec.provider, connectionId: null, secret: spec.guardsStored ? { ...previous, ...candidate } : candidate }) },
     );
     if (!response.ok) throw new ConnectorCallFailed(response);
