@@ -15,7 +15,7 @@ import { servedBySupervisor } from '../src/scope-facets.js';
 import { holdsAt, moveTimings } from './fixture/worker.js';
 import {
   ASKED, asking, brokerOf, busy, drains, ended, endOf, facetRows, inside, intent, live, moved, nameOf, objectBroker, objectRows, pause, restart, servesDrains, until,
-} from './moving.js';
+} from './fixture/moving.js';
 
 describe('a broker that serves, moved between its two forms (step B, slice 2)', () => {
   servesDrains();

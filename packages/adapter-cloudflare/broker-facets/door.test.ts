@@ -11,7 +11,7 @@ import { BROKER_LAST_MOVE_KEY, BROKER_MOVING_KEY, BROKER_SHUT_KEY } from '../src
 import type { BrokerLastMove } from '../src/broker-mover.js';
 import { recoveries } from './fixture/recovery.js';
 import { holdsAt, moveTimings } from './fixture/worker.js';
-import { ASKED, brokerOf, busy, drains, ended, facetRows, inside, intent, live, moved, nameOf, objectBroker, pause, restart, servesDrains, until } from './moving.js';
+import { ASKED, brokerOf, busy, drains, ended, facetRows, inside, intent, live, moved, nameOf, objectBroker, pause, restart, servesDrains, until } from './fixture/moving.js';
 
 const HOUR = 3_600_000;
 /** What an erasure takes out. The subject's id stays, in the note put in its place. */

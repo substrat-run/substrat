@@ -2,13 +2,13 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, expect, vi } from 'vitest';
 import { brokerName, ulid, type BrokerCountDay, type BrokerErasureTarget, type BrokerMessage, type HandoffMarks } from '@substrat-run/kernel';
-import type { BrokerReopening, BrokerScopeRef, BrokerShutReport } from '../src/broker-door.js';
-import { BROKER_FACET } from '../src/broker-facet-seam.js';
-import type { BrokerMoveAsked, BrokerSource, BrokerTarget } from '../src/broker-move.js';
-import type { BrokerForm, BrokerLastMove, BrokerMoveState } from '../src/broker-mover.js';
-import { openBrokerFacet } from '../src/delivery-broker-supervisor-do.js';
-import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL } from './fixture/constants.js';
-import { beforeStepA, fixtureSupervisorOptions, type FixtureEnv } from './fixture/worker.js';
+import type { BrokerReopening, BrokerScopeRef, BrokerShutReport } from '../../src/broker-door.js';
+import { BROKER_FACET } from '../../src/broker-facet-seam.js';
+import type { BrokerMoveAsked, BrokerSource, BrokerTarget } from '../../src/broker-move.js';
+import type { BrokerForm, BrokerLastMove, BrokerMoveState } from '../../src/broker-mover.js';
+import { openBrokerFacet } from '../../src/delivery-broker-supervisor-do.js';
+import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL } from './constants.js';
+import { beforeStepA, fixtureSupervisorOptions, type FixtureEnv } from './worker.js';
 
 export const e = env as unknown as FixtureEnv;
 export const ASKED: BrokerMoveAsked = { peerCalls: false, limit: { rows: 1_000, bytes: 1_000_000 } };
@@ -120,7 +120,7 @@ export function servesDrains(): void {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.origin !== FIXTURE_CONTROL_PLANE_URL) throw new Error(`this suite calls ${FIXTURE_CONTROL_PLANE_URL} alone, not ${url.origin}`);
       const body = JSON.parse(String(init?.body)) as { scopeId: string };
-      if (busy.has(body.scopeId)) return new Response('busy', { status: 503 });
+      if (busy.has(body.scopeId)) return Response.json({ code: 'unavailable' }, { status: 503, headers: { 'content-type': 'application/problem+json' } });
       drains.push(body.scopeId);
       await scopeOf(body.scopeId).drained();
       return Response.json({ broker: 'driven' });
