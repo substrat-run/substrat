@@ -15497,7 +15497,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const left = logs.reduce((n, t) => n + (t.left ?? 0), 0);
     // Only what was checked: a copy stored before log tables were counted says nothing about them.
     const logsSaid = logs.every((t) => t.left !== undefined)
-      ? `Its log tables were counted against what each table still held when it had been read, and the copy holds no fewer; ${left} row(s) had left them meanwhile, by retention, a drain or a prune.`
+      ? `Its log tables were counted against what each table still held when it had been read, and the copy holds no fewer; at least ${left} row(s) had left them meanwhile, by retention, a drain or a prune.`
       : 'It was taken before log tables were counted: that a log table lacks no row it should hold was not checked.';
     const note = {
       whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row its append-only tables held when it began. ${logsSaid} The PITR rewind it names stays possible for 30 days.`,

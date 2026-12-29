@@ -19,7 +19,7 @@ export const DIRECTORY_COPY_REFERENCE_OPERATION = 'directory.backup.reference';
 
 /**
  * `differs`: a `verify` copy found an append-only table changing under it. `refused`: a table read by reference
- * lost rows it may not lose or was altered while the copy was read, or the copy lacks rows a table still held, so the
+ * lost rows it may not lose, had rows replaced or was altered while the copy was read, or the copy lacks rows a table still held, so the
  * copy was not stored. `read-failed`: any other failure.
  */
 export type DirectoryCopyFaultCause = 'differs' | 'refused' | 'read-failed';
@@ -29,7 +29,7 @@ const TEXT_CHARS = 1500;
 /** The cause of a copy that threw while reading by reference. */
 export function directoryCopyFaultCauseOf(err: unknown): DirectoryCopyFaultCause {
   const message = err instanceof Error ? err.message : String(err);
-  return errorCodeOf(err) === 'conflict' && /(lost|lacks) \d+ row|was altered while|was not counted when/.test(message) ? 'refused' : 'read-failed';
+  return errorCodeOf(err) === 'conflict' && /(lost|lacks) \d+ row|was altered while|had rows replaced while|was not counted when/.test(message) ? 'refused' : 'read-failed';
 }
 
 /** The tables a `verify` copy found differing, with counts, as one sentence. */
