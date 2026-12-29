@@ -12,8 +12,9 @@
  * and tries at once.
  *
  * A row whose only step left is the mark in the sign-in records says so in its reason
- * (`owedForTheMarkAlone`), and is retried by that step alone. A hold means all of the erasure, so a
- * hold that finds such a row makes it a whole one again.
+ * (`owedForTheMarkAlone`): its retry asks for that step first, and runs the whole erasure once more when it
+ * is taken, since the person could sign in until then. A hold means all of the erasure, so a hold that
+ * finds such a row makes it a whole one again.
  *
  * The ledger is the dependents' (`dependent-erasure.ts`): the same statements, the same ladder (15
  * minutes, doubling, at most a day, never given up), a bounded batch per scheduled pass. It is a
@@ -81,9 +82,9 @@ export const OWED_ERASURE_ALERT_MS = 7 * 24 * 60 * 60_000;
 export const ERASE_MARK_OWED_REASON = '502: the sign-in records are not marked erased yet in';
 
 /**
- * Whether an owed erasure's row waits for nothing but that mark: everything else of it has landed. Such a row is
- * retried by asking those scripts alone, and holds no automatic removal back, since the removal is what clears
- * their records or names them.
+ * Whether an owed erasure's row waits for nothing but that mark: everything else of it has landed. Nothing else
+ * runs again while a script does not take it, and such a row holds no automatic removal back, since the removal is
+ * what clears their records or names them.
  */
 export const owedForTheMarkAlone = (reason: string): boolean => reason.startsWith(ERASE_MARK_OWED_REASON);
 

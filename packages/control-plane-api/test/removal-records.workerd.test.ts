@@ -3,6 +3,7 @@ import { Miniflare } from 'miniflare';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
@@ -506,7 +507,7 @@ describe('a person erased, in the script an app runs on and one a move left', ()
     expect(await swept(served, left, t, sc)).toBe('changed');
   });
 
-  it('is retried by asking that script alone, the erasure itself not run again however often', async () => {
+  it('is retried by asking that script alone, and the erasure is run once more when it takes the mark', async () => {
     const [served, left] = [script('again-served'), script('again-left', { old: true })];
     const { t, sc } = await moved(served, left);
     const on = api(served, left);
@@ -517,20 +518,27 @@ describe('a person erased, in the script an app runs on and one a move left', ()
     const owed = async () => (await host.admin.owedErasures!(staff, t)).erasures.length;
     let now = Date.now();
     const pass = () => on.retryOwedErasures({ actor: staff, now: new Date((now += 40 * 24 * 3_600_000)).toISOString() });
+    // Asked for eight days ago, by the host's own clock.
+    const db = new Database(join(dir, '_directory.sqlite'));
+    const ago = new Date(Date.now() - 8 * 24 * 3_600_000).toISOString();
+    db.prepare('UPDATE _substrat_owed_erasures SET first_at = ?, next_at = ? WHERE scope_id = ?').run(ago, ago, sc);
+    db.close();
     await pass();
     await pass();
     expect([await host.admin.scopeErasureEpoch(staff, t, sc), await shreds(), await owed()]).toEqual([epoch, 1, 1]);
-    expect(await host.admin.listOpsFailures(staff, { scopeId: sc })).toHaveLength(1);
+    // Told on the first day, and again once it has been owed a week.
+    expect((await host.admin.listOpsFailures(staff, { scopeId: sc })).map((f) => f.stage).sort()).toEqual(['owed', 'sign-in-mark-owed']);
     await left.pushAgain();
     await pass();
-    expect([await owed(), await shreds()]).toEqual([0, 1]);
+    // The person could sign in and write until the mark landed.
+    expect([await owed(), await shreds()]).toEqual([0, 2]);
   });
 
   // What a load that brought a person back, and could not erase them again, does: it holds them as owed.
   it.each([
-    ['held again is erased whole by the pass', false, 1, 0],
-    ['held while the mark is being taken stays owed, whole', true, 0, 1],
-  ])('a row owed for the mark alone, %s', async (_what, during, redactions, left) => {
+    ['held again is erased whole by the pass', false, [1, []]],
+    ['held while a mark that fails is being asked for stays owed whole', true, [0, ['not asked yet']]],
+  ])('a row owed for the mark alone, %s', async (_what, during, after) => {
     const n = String(during);
     const [served, old] = [script(`held-served-${n}`), script(`held-left-${n}`, { old: true })];
     const { t, sc } = await moved(served, old);
@@ -547,11 +555,13 @@ describe('a person erased, in the script an app runs on and one a move left', ()
     );
     expect((await on.request(`/tenants/${t}/scopes/${sc}/subjects/${subject}/shred`, { method: 'POST', headers: auth, body: '{}' })).status).toBe(202);
     redacted = 0;
-    await old.pushAgain();
     if (during) hold = true;
-    else await host.admin.holdOwedErasure!(staff, t, sc, subject, null);
+    else {
+      await old.pushAgain();
+      await host.admin.holdOwedErasure!(staff, t, sc, subject, null);
+    }
     await on.retryOwedErasures({ actor: staff, now: new Date(Date.now() + 40 * 24 * 3_600_000).toISOString() });
-    expect([redacted, (await host.admin.owedErasures!(staff, t)).erasures.length]).toEqual([redactions, left]);
+    expect([redacted, (await host.admin.owedErasures!(staff, t)).erasures.map((r) => r.reason)]).toEqual(after);
   });
 
   it('stays owed while the script cannot take the mark, and lands once it can', async () => {
@@ -589,6 +599,18 @@ describe('a person erased, in the script an app runs on and one a move left', ()
     expect(await served.store(t, 'run', 'SELECT principal FROM invite WHERE principal = ?', [gone])).toEqual([]);
     // Nobody else's: the owner still signs in.
     expect(await served.store(t, 'resolvePrincipal', sc, 'sub|owner')).toBe('P-owner');
+  });
+
+  it('through that door owes no mark to an app reached by its name whose script keeps no sign-in store', async () => {
+    const id = ulid();
+    const served = script(`by-name-${id.toLowerCase()}`, { old: true });
+    await host.admin.publishVersion(staff, {
+      id, verticalSlug: 'app', version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: served.ref,
+      manifestJson: JSON.stringify({ bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }] }),
+    });
+    const { t, sc } = await installed(served);
+    const res = await shred(api(served), t, sc, ulid());
+    expect(res.status, await res.text()).toBe(200);
   });
 
   it('through that door stays owed while the script the app runs on cannot take the mark, which the pass gives it', async () => {

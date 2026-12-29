@@ -26,23 +26,27 @@ export class EraseMarkOwed extends ControlPlaneError {
 }
 
 /**
- * Tell each of `stores` that `principal` is erased. Every one is asked, and `EraseMarkOwed` is thrown while one has
- * not taken it, which leaves the erasure owed. Run once the rest of the erasure has landed, so such a script holds
- * nothing else back.
+ * Tell the script `ref` that `principal` is erased, and answer how it is named where it has not taken that: its name,
+ * and the kind of failure only, since what an app's script answers could name a person.
  */
+export async function unmarkedSignIn(
+  deps: SignInMarks, scope: Scope, principal: string, ref: string, holder: Pick<VerticalClient, 'signInRecords'> | undefined,
+): Promise<string | undefined> {
+  if (!holder) return `'${ref}' (not reached)`;
+  try {
+    await markIn(deps, scope, ref, holder, principal);
+    return undefined;
+  } catch (err) {
+    return `'${ref}' (${err instanceof SignInRecordsRefused ? err.why : 'not reached'})`;
+  }
+}
+
+/** Tell each of `stores` that `principal` is erased. Every one is asked, and `EraseMarkOwed` is thrown while one has not taken it. */
 export async function markErasedSignIns(deps: SignInMarks, scope: Scope, principal: string, stores: SignInStores): Promise<void> {
   const unmarked: string[] = [];
   for (const [ref, holder] of stores) {
-    if (!holder) {
-      unmarked.push(`'${ref}' (not reached)`);
-      continue;
-    }
-    try {
-      await markIn(deps, scope, ref, holder, principal);
-    } catch (err) {
-      // The kind of failure only: what an app's script answers could name a person.
-      unmarked.push(`'${ref}' (${err instanceof SignInRecordsRefused ? err.why : 'not reached'})`);
-    }
+    const missed = await unmarkedSignIn(deps, scope, principal, ref, holder);
+    if (missed) unmarked.push(missed);
   }
   if (unmarked.length > 0) throw new EraseMarkOwed(scope.id, unmarked);
 }

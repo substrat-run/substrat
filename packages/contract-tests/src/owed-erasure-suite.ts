@@ -15,7 +15,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { platformActorId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
-import { DEPENDENT_ERASURE_RETRY_MS, ERASE_MARK_OWED_REASON, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { DEPENDENT_ERASURE_RETRY_MS, ERASE_MARK_OWED_REASON, rewindErasureRefusal, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 
 const later = (ms: number) => new Date(Date.now() + ms).toISOString();
@@ -95,8 +95,18 @@ export function owedErasureContractSuite(name: string, makeFixture: () => Promis
         host.admin.recordOwedErasure!(staff, tenant, scope, subject, attempt);
       await host.admin.holdOwedErasure!(staff, tenant, scope, subject, null);
       const marking = await record({ outcome: 'owed', reason, actors: null });
+      // The ledger and the log as this host keeps them; the scope was never provisioned, so it has no tombstones.
+      const admin = {
+        auditLog: host.admin.auditLog.bind(host.admin),
+        owedErasures: host.admin.owedErasures!.bind(host.admin),
+        listShreddedSubjects: async () => ({ subjects: [], nextCursor: null }),
+      };
+      const rewind = () => rewindErasureRefusal({ admin, actor: staff, tenantId: tenant, scopeId: scope, takenAt: later(0) });
+      // Waiting for the mark alone holds no rewind back; the hold does.
+      expect(await rewind()).toBeNull();
       const held = await host.admin.holdOwedErasure!(staff, tenant, scope, subject, null);
       expect(held).toEqual({ ...marking, reason: 'not asked yet' });
+      expect(await rewind()).not.toBeNull();
       expect(await record({ outcome: 'done', markOnly: true })).toEqual(held);
       expect(await record({ outcome: 'owed', reason, actors: null, markOnly: true })).toEqual(held);
       expect(await triesOf(subject)).toHaveLength(1);
