@@ -104,7 +104,8 @@ export const logsIncompleteOf = (headers: Headers): boolean => headers.get(LOGS_
  * empty, complete read of one script with no level or search filter, to a caller not confined to a tenant.
  *
  * - `not-mounted`: the script's last recorded upload went without the request log line.
- * - `no-calls`: no invocation of the script was counted in the window.
+ * - `no-calls`: no invocation of the script was counted in the window. It speaks of the script, not of
+ *   its app's traffic.
  * - `mounted-with-calls`: the upload carried the line and invocations were counted, so why is not known.
  * - `unknown`: what the platform holds does not say.
  */
