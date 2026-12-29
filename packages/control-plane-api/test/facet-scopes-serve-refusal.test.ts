@@ -405,8 +405,28 @@ describe('a version without the supervisor class is refused while scopes live in
     }));
     const released = await w.release();
     expect(released.status, await released.clone().text()).toBe(200);
-    expect(answers).toEqual([{ status: 409, error: expect.stringContaining('nothing was registered') }]);
+    expect(answers).toEqual([{ status: 409, error: expect.stringMatching(/once it finishes; a hold left by a release that stopped lapses within 15 minutes\. Nothing was registered/) }]);
     expect(moveCalls).toEqual([]);
+    expect(await w.servedByMajor()).toBe(w.back.id);
+  });
+
+  it('refuses a second release into an earlier major while the first one uploads, before its own upload', async () => {
+    const w = await earlierMajorWorld('major-two-releases');
+    let second: Response | undefined;
+    let putsMeanwhile = -1;
+    const uploading = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
+      if (init?.method === 'PUT' && String(url).endsWith(`/scripts/${w.stem}`) && !second) {
+        const before = puts.length;
+        second = await w.release();
+        putsMeanwhile = puts.length - before;
+      }
+      return uploading(url, init as never);
+    }));
+    const first = await w.release();
+    expect(first.status, await first.clone().text()).toBe(200);
+    expect(putsMeanwhile).toBe(0);
+    await refusedWith(second!, 'Try again once it finishes; a hold left by one that stopped lapses within 15 minutes, or release a version that has the class.');
     expect(await w.servedByMajor()).toBe(w.back.id);
   });
 

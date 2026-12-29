@@ -11308,7 +11308,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const hold = scope?.vertical && major !== undefined ? { driver: earlierMajorHoldKey(scope.vertical, major), holder: ulid() } : null;
     try {
       if (hold && !(await c.var.admin.holdStoreDriver(c.get('actor'), { ...hold, mode: 'shared', ttlMs: EARLIER_MAJOR_HOLD_MS }))) {
-        return { ok: false, outcome: 'major-releasing', error: new ControlPlaneError(409, `a release into major ${major} of this app is in progress: ask again once it finishes; nothing was registered`) };
+        return { ok: false, outcome: 'major-releasing', error: new ControlPlaneError(409, `a release into major ${major} of this app is in progress: ask again once it finishes; a hold left by a release that stopped lapses within 15 minutes. Nothing was registered`) };
       }
       return await facetMoveStepAsked(c, at, action, record, unwritten, strandedBy);
     } finally {
@@ -19163,17 +19163,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!declaresSupervisedClass(script?.doClasses) || declaresSupervisedClass(await versionClassesOf(admin, actor, slug, versionId))) return release();
     const hold = { driver: earlierMajorHoldKey(slug, major), holder: ulid() };
     const take = (renew: boolean) => admin.holdStoreDriver(actor, { ...hold, mode: 'exclusive', ttlMs: EARLIER_MAJOR_HOLD_MS, ...(renew ? { renew } : {}) });
-    const refused = (why: string) => substratError(
+    const refused = (why: string, again: string) => substratError(
       'conflict',
-      `This version has no supervisor class (SupervisedScopeDO), and ${why}. Nothing was moved or changed. Try again in a minute.`,
+      `This version has no supervisor class (SupervisedScopeDO), and ${why}. Nothing was moved or changed. ${again}, or release a version that has the class.`,
       { reason: FACET_SCOPES_NEED_CLASS_REASON },
     );
     if (!(await take(false))) {
-      throw refused(`an install on major ${major} of this app is being registered for a move into a facet, or another release into that major is in progress`);
+      throw refused(
+        `an install on major ${major} of this app is being registered for a move into a facet, or another release into that major is in progress`,
+        'Try again once it finishes; a hold left by one that stopped lapses within 15 minutes');
     }
     try {
       return await release(async () => {
-        if (!(await take(true))) throw refused(`its hold on major ${major} of this app lapsed before the upload`);
+        if (!(await take(true))) throw refused(`its hold on major ${major} of this app lapsed before the upload`, 'Try again');
       });
     } finally {
       await admin.releaseStoreDriverHold(actor, hold).catch(() => undefined);
