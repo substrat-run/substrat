@@ -688,7 +688,7 @@ import type {
   ScopeBackupWriter,
   ScopeDumpHeader,
 } from './backups.js';
-import { CopyReadBackOverBudget, CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
+import { CopyReadBackOverBudget, CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups, SCOPE_ID_USED_REASON, scopeIdUsedBefore, scopeIdUsedRefusal } from './backups.js';
 import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
@@ -733,6 +733,8 @@ import {
   platformRoutesFacetDecision,
   platformHostDecision,
   platformSweeperDecision,
+  ownReservedModule,
+  reservedModuleName,
 } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
@@ -7848,6 +7850,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const paused = await paymentRefusal(c, confinedTenant(c.get('principal')));
       if (paused) return paused;
     }
+    // Without the slug: an install is finished in place, and its next attempt may derive another one.
+    const named = { tenantId: input.tenantId, scopeId: input.scopeId, vertical: input.vertical ?? null };
+    if (await scopeIdUsedBefore(c.var.admin, options.scopeBackups, c.get('actor'), named)) {
+      return refuse(c, 'conflict', scopeIdUsedRefusal(input.scopeId), { reason: SCOPE_ID_USED_REASON });
+    }
     await c.var.host.provisionScope(c.get('actor'), input as Parameters<ScopeHost['provisionScope']>[1]);
     const record = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
     return c.json(record, 201);
@@ -7994,7 +8001,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // platform-intent drain's `provision-sibling` handler (platform-intents.md B2).
     try {
       const result = await provisionSiblingScope(
-        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope) },
+        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
         {
           tenantId,
           parentScopeId: input.parentScopeId,
@@ -8004,6 +8011,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           owner: input.owner,
         },
       );
+      if (!result.ok && result.reason) return refuse(c, 'conflict', result.error, { reason: result.reason });
       // #2993 (K-64): the host's refusal of a sibling beside a typed app's home scope, a coded conflict.
       if (!result.ok && result.refusal) return refuse(c, 'conflict', result.error, { reason: SIBLING_OF_HOME_REASON });
       if (!result.ok) return refuseStatus(c, result.status, result.error);
@@ -19339,15 +19347,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * #3612: judge the bytes an upload read back from `version`'s archive script against the digest the
    * control plane took at its push, before they are uploaded anywhere. Every upload writes one
    * `bundle-admission` line saying what it found. Bytes that are not the stored ones are recorded as
-   * an operational failure and refused; so is a listed
-   * app's version pushed before the digest (`undigestedListedRefusal`).
+   * an operational failure and refused; so is a version carrying a module of its own under a reserved
+   * name (`ownReservedModule`), and a listed app's version pushed before the digest (`undigestedListedRefusal`).
    */
   const judgeUploadBytes = async (
     admin: HostAdmin,
     actor: PlatformActorId,
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
-    modules: VerticalBundle['modules'],
+    { entry, modules }: Pick<VerticalBundle, 'entry' | 'modules'>,
     upload: 'serve' | 'environment' | 'rewrap',
   ): Promise<void> => {
     const outcome = await bundleAdmissionOutcome(version.bundleDigest, modules);
@@ -19358,6 +19366,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `stored at its push (stored ${outcome.admitted.slice(0, 12)}…, read ${outcome.digest.slice(0, 12)}…)`;
       recordFailure({ actor, operation: 'deploy.bundle-admission', stage: upload, vertical: slug, version: version.id, message });
       throw substratError('conflict', `${message}; nothing was uploaded. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
+    }
+    const reserved = ownReservedModule({ entry, modules });
+    if (reserved !== undefined) {
+      const message = `version ${version.id} carries '${reserved}', a name the platform reserves for a module it adds`;
+      recordFailure({ actor, operation: 'deploy.bundle-admission', stage: upload, vertical: slug, version: version.id, message });
+      throw substratError('conflict', `${message}; nothing was uploaded. Rename the module and push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
     }
     if (outcome.kind === 'undigested') {
       const refusal = await undigestedListedRefusal(admin, actor, slug, version);
@@ -19774,7 +19788,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
     const modules = await options.fetchVerticalModules(version.deploymentRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
-    await judgeUploadBytes(admin, actor, slug, version, modules, 'serve');
+    await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules }, 'serve');
     // D-85 (#3752): the pass box, read from the version's own bundle (it carries `substrat-passes.js`)
     // and kept on a serving script that already has its class, as the broker is.
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
@@ -20201,7 +20215,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     const modules = await deps.fetchVerticalModules(archiveRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
-    await judgeUploadBytes(admin, actor, slug, version, modules, 'environment');
+    await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules }, 'environment');
     // D-85 (#3752): the pass box, read from the version's own bundle (it carries `substrat-passes.js`)
     // and kept on a serving script that already has its class, as the broker is.
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
@@ -21857,6 +21871,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         content: new Uint8Array(await value.arrayBuffer()),
         contentType: value.type || 'application/javascript+module',
       });
+    }
+    const reserved = reservedModuleName(modules.map((m) => m.name));
+    if (reserved !== undefined) {
+      return refuseStatus(c, 422, `'${reserved}' is a name the platform reserves for a module it adds; rename the module and push again`);
     }
     if (!modules.some((m) => m.name === manifest.entry)) {
       return refuse(c, 'validation_failed', `entry module '${manifest.entry}' is not among the uploaded files`);
@@ -27961,7 +27979,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
     const modules = await options.fetchVerticalModules(ref);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
-    await judgeUploadBytes(admin, actor, slug, version, modules, 'rewrap');
+    await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules }, 'rewrap');
     // The supplies as the push decided them: the sweeper and the broker as recorded, the pass box and
     // the facet read from the same bundle the push read them from.
     const supplyBroker = manifest.platformBroker === true;
