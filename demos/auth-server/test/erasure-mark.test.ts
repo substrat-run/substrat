@@ -110,6 +110,20 @@ describe('across builds', () => {
     expect(mark(RECORDED_SINCE)).toBe(since);
   });
 
+  it.each(['DROP TRIGGER', 'CREATE TRIGGER', 'INSERT INTO config'])('claims no record where the set-up stops at %s, until a start completes it', (step) => {
+    db.exec('DROP TRIGGER user_erased_mark');
+    const stops: SqlExec = {
+      exec(query, ...bindings) {
+        if (query.startsWith(step)) throw new Error('stopped');
+        return sql.exec(query, ...bindings);
+      },
+    };
+    expect(() => recordErasures(stops)).toThrow('stopped');
+    expect(mark(RECORDED_SINCE)).toBeNull();
+    recordErasures(sql);
+    expect(mark(RECORDED_SINCE)).not.toBeNull();
+  });
+
   // No door knows of the mark, so a door run without a start of this build is an older build's.
   it('holds a person an older build deleted, after a stay on it', async () => {
     const since = anHourAgo();

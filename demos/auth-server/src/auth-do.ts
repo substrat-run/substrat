@@ -255,7 +255,12 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         log.info('schema upgraded', { upgrade });
       }
       for (const stmt of SCHEMA_STATEMENTS) ctx.storage.sql.exec(stmt);
-      recordErasures(ctx.storage.sql);
+      try {
+        recordErasures(ctx.storage.sql);
+      } catch (error) {
+        // People sign in without it. Nothing is claimed to be recorded until a start sets it up.
+        log.error('erasures are not recorded', { error });
+      }
       // Once per install, after the DDL that creates its tables (`user-activity.ts`).
       if (backfillActivity(ctx.storage.sql)) log.info('backfilled sign-in activity');
       const rewritten = rewritePlaceholderAddresses(ctx.storage.sql, Date.now());

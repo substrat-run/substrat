@@ -26,7 +26,13 @@ const TRIGGER = `CREATE TRIGGER ${NAME} AFTER DELETE ON user BEGIN
   INSERT INTO config (key, value) VALUES ('${LAST_ERASED_AT}', ${NOW}) ON CONFLICT (key) DO UPDATE SET value = excluded.value;
 END`;
 
-/** Run at every start, after the DDL, and when partitions are switched on. */
+/**
+ * Run at every start, after the DDL, and when partitions are switched on. `RECORDED_SINCE` goes first
+ * and is written last, so where this stops halfway the issuer claims no record. It may throw: a start
+ * goes on without it (`auth-do.ts`), and the next one tries again.
+ *
+ * To take the mark away: `DROP TRIGGER IF EXISTS user_erased_mark`, by a build that no longer calls this.
+ */
 export function recordErasures(sql: SqlExec): void {
   if (partitionCount(sql) !== undefined) {
     sql.exec('DELETE FROM config WHERE key = ?', RECORDED_SINCE);
@@ -34,7 +40,8 @@ export function recordErasures(sql: SqlExec): void {
   }
   const [kept] = sql.exec("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", NAME).toArray();
   if (kept?.sql === TRIGGER && sql.exec('SELECT 1 FROM config WHERE key = ?', RECORDED_SINCE).toArray().length) return;
+  sql.exec('DELETE FROM config WHERE key = ?', RECORDED_SINCE);
   sql.exec(`DROP TRIGGER IF EXISTS ${NAME}`);
   sql.exec(TRIGGER);
-  sql.exec(`INSERT OR REPLACE INTO config (key, value) VALUES (?, ${NOW})`, RECORDED_SINCE);
+  sql.exec(`INSERT INTO config (key, value) VALUES (?, ${NOW})`, RECORDED_SINCE);
 }
