@@ -7,11 +7,12 @@ import { warmControlPlane } from './do-warmup.js';
 
 /**
  * `listConnectorSweepStreaks` on the hosted directory: its statement reads the sweep record through an
- * index wherever it runs, and a cut-over tenant's object is asked in batches.
+ * index wherever it runs, leaves a skipped connection's history unread, and a cut-over tenant's
+ * object is asked in batches.
  */
 const SINCE = '2026-12-26T00:00:00.000Z';
 /** The names the statements give the sweep table. */
-const SWEEP_TABLE = ['o', 'ok', 'a', 'r', 'newest', 'n'];
+const SWEEP_TABLE = ['o', 'ok', 'a', 'r', 'newest', 't'];
 
 beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
 
@@ -34,6 +35,33 @@ describe('the sweep-streak read', () => {
     for (const step of ofTable) {
       expect(step).toEqual(expect.stringMatching(/^SEARCH \w+ USING (COVERING )?INDEX (_substrat_sweep_runs_unit|sqlite_autoindex__substrat_sweep_runs_1) /));
     }
+  });
+
+  it('reads none of the history of a connection that is skipped on every pass', async () => {
+    const rows = 1000;
+    const read = await runInDurableObject(directory(), (_i, state) => {
+      // Two connections with the same failed history; only what their newest row says differs.
+      for (const [unit, newest] of [['skipped-since', 'skipped'], ['still-failing', 'failed']] as const) {
+        state.storage.sql.exec(
+          `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+          INSERT INTO _substrat_sweep_runs (id, kind, unit, outcome, at)
+          SELECT printf('%s-%06d', ?, i), 'connector', ?, CASE WHEN i = ? THEN ? ELSE 'failed' END,
+            strftime('%Y-%m-%dT%H:%M:%fZ', ?, printf('+%d minutes', i)) FROM n`,
+          rows, unit, unit, rows, newest, SINCE,
+        );
+      }
+      return ['skipped-since', 'still-failing'].map((unit) => {
+        const { sql, params } = connectorSweepStreaksStatement([unit], SINCE);
+        const cursor = state.storage.sql.exec(sql, ...params);
+        const listed = cursor.toArray().length;
+        return { listed, rowsRead: cursor.rowsRead };
+      });
+    });
+    expect(read[0]!.listed).toBe(0);
+    expect(read[0]!.rowsRead).toBeLessThan(20);
+    // The twin shows the count does see a history that is read.
+    expect(read[1]!.listed).toBe(1);
+    expect(read[1]!.rowsRead).toBeGreaterThan(rows);
   });
 
   it('asks each cut-over tenant once, at most eight of them at a time', async () => {

@@ -816,9 +816,10 @@ many, the last success on record; no reason text). The rule is the one `GET /fai
 with, so staff and the tenant are told by one definition: no successful sweep for 24 hours while it
 was attempted. A paused or revoked connection is not listed by it. It reads the sweep record in one
 statement for all connections (`listConnectorSweepStreaks`; one more per tenant whose ledger has left
-the directory, eight tenants at a time): one index probe for a connection that succeeded within the
-day, and the rows the record still holds for one that did not. One read judges at most 500
-connections; with more, the oldest 500 by id are judged and the answer says so
+the directory, eight tenants at a time). A connection that succeeded within the day costs two index
+probes. One skipped on every pass (paused, held at the allowance, nothing to poll) costs its newest
+row and its attempt rows, and its history is not read. Any other costs the rows the record still
+holds for it. One read judges at most 500 connections; with more, the oldest 500 by id are judged and the answer says so
 (`syncFailingTruncated`, and `truncated` on `GET /failing-syncs`). It runs when the view is opened or
 the assistant asks, never in a scheduled pass. The contract suite holds the statement to the same
 answer as the rule applied over `listSweepRuns`, on both adapters. Connector dead letters are counted per provider from

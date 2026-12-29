@@ -8,7 +8,7 @@ import { SqliteScopeHost } from '../src/index.js';
 /** `listConnectorSweepStreaks` reads the sweep record through an index, on this adapter's own schema. */
 const SINCE = '2026-12-26T00:00:00.000Z';
 /** The names the statements give the sweep table. */
-const SWEEP_TABLE = ['o', 'ok', 'a', 'r', 'newest', 'n'];
+const SWEEP_TABLE = ['o', 'ok', 'a', 'r', 'newest', 't'];
 
 describe('the sweep-streak read', () => {
   it('reads the sweep record through an index', async () => {

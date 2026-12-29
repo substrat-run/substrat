@@ -78,34 +78,49 @@ export function connectorSweepAttemptsStatement(units: readonly string[]): { sql
  *
  * Answers for a connection that has a failed sweep since its newest OK and is still being attempted:
  * one whose newest outcome is a skip (paused, held at the allowance, nothing to poll) counts only
- * once a sweep has started since. Per connection it reads one index probe when it succeeded since
- * `succeededSince`, and otherwise the sweep rows the record still holds for it.
+ * once a sweep has started since.
+ *
+ * `attempted` judges that first, from the newest row and the attempt rows, so a connection skipped on
+ * every pass costs those and none of its history. One that succeeded since `succeededSince` costs two
+ * index probes. Any other costs the sweep rows the record still holds for it.
  */
 export function connectorSweepStreaksStatement(
   units: readonly string[],
   succeededSince: string,
   carried: readonly ConnectorSweepAttemptRow[] = [],
 ): { sql: string; params: string[] } {
-  const newestOk = `SELECT o.id FROM _substrat_sweep_runs o
-      WHERE o.kind = 'connector' AND o.unit = w.value AND o.outcome = 'ok' ORDER BY o.id DESC LIMIT 1`;
+  const newest = (outcome: string) => `SELECT o.id FROM _substrat_sweep_runs o
+      WHERE o.kind = 'connector' AND o.unit = w.unit${outcome} ORDER BY o.id DESC LIMIT 1`;
+  const newer = (row: string) => `(${row}.at > newest.at OR (${row}.at = newest.at AND ${row}.id > newest.id))`;
   return {
-    sql: `WITH wanted AS MATERIALIZED (
-    SELECT w.value AS unit, ok.at AS ok_at, ok.id AS ok_id
-    FROM json_each(?) w LEFT JOIN _substrat_sweep_runs ok ON ok.id = (${newestOk})
-    WHERE ok.at IS NULL OR ok.at < ?
+    sql: `WITH listed AS (
+    SELECT value AS unit FROM json_each(?)
   ),
-  attempt AS (
-    SELECT a.unit, a.error, a.at, a.id FROM wanted w CROSS JOIN _substrat_sweep_runs a
-      ON a.kind = 'connector-attempt' AND a.unit = w.unit
-    UNION ALL
-    SELECT json_extract(c.value, '$.unit'), json_extract(c.value, '$.error'), json_extract(c.value, '$.at'), json_extract(c.value, '$.id')
-    FROM json_each(?) c
+  carried AS MATERIALIZED (
+    SELECT json_extract(value, '$.unit') AS unit, json_extract(value, '$.error') AS error,
+      json_extract(value, '$.at') AS at, json_extract(value, '$.id') AS id
+    FROM json_each(?)
+  ),
+  attempted AS MATERIALIZED (
+    SELECT w.unit FROM listed w
+    LEFT JOIN _substrat_sweep_runs newest ON newest.id = (${newest('')})
+    WHERE newest.id IS NULL OR newest.outcome IN ('ok', 'failed')
+      OR EXISTS (SELECT 1 FROM _substrat_sweep_runs t WHERE t.kind = 'connector-attempt' AND t.unit = w.unit AND ${newer('t')})
+      OR EXISTS (SELECT 1 FROM carried c WHERE c.unit = w.unit AND ${newer('c')})
+  ),
+  wanted AS MATERIALIZED (
+    SELECT w.unit, ok.at AS ok_at, ok.id AS ok_id
+    FROM attempted w LEFT JOIN _substrat_sweep_runs ok ON ok.id = (${newest(" AND o.outcome = 'ok'")})
+    WHERE ok.at IS NULL OR ok.at < ?
   ),
   candidate AS (
     SELECT r.unit, r.kind, r.outcome, r.error, r.at, r.id FROM wanted w CROSS JOIN _substrat_sweep_runs r
       ON r.kind = 'connector' AND r.unit = w.unit
     UNION ALL
-    SELECT unit, 'connector-attempt', 'started', error, at, id FROM attempt
+    SELECT a.unit, 'connector-attempt', 'started', a.error, a.at, a.id FROM wanted w CROSS JOIN _substrat_sweep_runs a
+      ON a.kind = 'connector-attempt' AND a.unit = w.unit
+    UNION ALL
+    SELECT unit, 'connector-attempt', 'started', error, at, id FROM carried
   ),
   after_ok AS (
     SELECT c.unit, c.kind, c.outcome, c.error, c.at, c.id, w.ok_at,
@@ -124,18 +139,11 @@ export function connectorSweepStreaksStatement(
       ROW_NUMBER() OVER (PARTITION BY unit ORDER BY kind = 'connector' DESC, at DESC, id DESC) AS outcome_rank
     FROM failure
   )
-  SELECT f.unit AS unit, COUNT(*) AS failures, MIN(f.at) AS since, MAX(f.at) AS last_attempt_at,
-    MAX(f.ok_at) AS last_success_at,
-    MAX(CASE WHEN f.outcome_rank = 1 AND f.kind = 'connector' THEN f.error END) AS reason
-  FROM ranked f
-  LEFT JOIN _substrat_sweep_runs newest ON newest.id = (
-    SELECT n.id FROM _substrat_sweep_runs n WHERE n.kind = 'connector' AND n.unit = f.unit ORDER BY n.id DESC LIMIT 1
-  )
-  WHERE newest.id IS NULL OR newest.outcome IN ('ok', 'failed') OR EXISTS (
-    SELECT 1 FROM attempt t WHERE t.unit = f.unit AND (t.at > newest.at OR (t.at = newest.at AND t.id > newest.id))
-  )
-  GROUP BY f.unit`,
-    params: [JSON.stringify(units), succeededSince, JSON.stringify(carried)],
+  SELECT unit, COUNT(*) AS failures, MIN(at) AS since, MAX(at) AS last_attempt_at, MAX(ok_at) AS last_success_at,
+    MAX(CASE WHEN outcome_rank = 1 AND kind = 'connector' THEN error END) AS reason
+  FROM ranked
+  GROUP BY unit`,
+    params: [JSON.stringify(units), JSON.stringify(carried), succeededSince],
   };
 }
 
