@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { FetchLike } from '@substrat-run/kernel';
 import { prepareShopifyCandidate, probeShopifySecret, ShopifyKeyRefusal } from '../src/index.js';
 import { ShopifyMock, type ShopifyMockOptions } from '../src/mock.js';
 import { NOW } from './fixture.js';
@@ -54,5 +55,28 @@ describe('shopify candidate preparation', () => {
     const other = prepare(typed, { shop: 'other.myshopify.com' });
     await expect(other).rejects.toBeInstanceOf(ShopifyKeyRefusal);
     await expect(other).rejects.toThrow(/this connection is for other\.myshopify\.com/);
+  });
+});
+
+describe('shopify — a shop that quotes the credential it was sent', () => {
+  const secret = { shop: 'acme.myshopify.com', clientId: 'client-id', clientSecret: 'made-up+client-secret' };
+  const token = 'made-up-access-token';
+  const minted = () => Response.json({ access_token: token, scope: 'read_products,read_orders' });
+  const refused = (over: { status: number; body: unknown }) => async () => Response.json(over.body, { status: over.status });
+
+  it.each([
+    ['refusing the mint', refused({ status: 401, body: { error: `bad_${secret.clientSecret}`, error_description: `no app for ${secret.clientSecret} (${encodeURIComponent(secret.clientSecret)}) shpss_partly0001` } }), null],
+    ['failing the query', minted, refused({ status: 500, body: { errors: `no session for ${token} of ${secret.clientSecret}` } })],
+    ['naming it in a query error', minted, refused({ status: 200, body: { errors: [{ message: `no session for ${token}`, extensions: { code: `BAD_${token}` } }] } })],
+    // The words are cut at 300 characters: masked first, or the cut leaves the start of the secret.
+    ['with the secret across the cut', minted, refused({ status: 500, body: { errors: `${'x'.repeat(290)} ${secret.clientSecret}` } })],
+  ])('has it masked in every word repeated, %s', async (_, mint, query) => {
+    const fetch = (async (url: string) => (String(url).endsWith('/oauth/access_token') ? mint() : query!())) as unknown as FetchLike;
+    const refusal = await prepareShopifyCandidate({ fetch, sleep: async () => {} })(secret, undefined).then(() => '', (e: Error) => e.message);
+    const probed = (await probeShopifySecret(secret, { fetch, now: () => NOW, sleep: async () => {} })).error;
+    for (const words of [refusal, probed]) {
+      expect(words).toMatch(/failed|refused/);
+      expect(words).not.toMatch(/made-up|partly/);
+    }
   });
 });
