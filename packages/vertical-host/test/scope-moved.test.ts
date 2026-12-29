@@ -9,6 +9,8 @@ import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 import {
   fromWireFailure,
+  PEER_CALL_QUEUED,
+  PEER_CALL_QUEUED_HEADER,
   PLATFORM_SECRET_HEADER,
   SCOPE_MOVED_HEADER,
   SCOPE_MOVED_REASON,
@@ -81,6 +83,60 @@ describe('a moved copy is named to the router only on the routes the platform mo
     expect([own.status, own.headers.get(SCOPE_MOVED_HEADER)]).toEqual([418, null]);
     const refused = await operations(other).request('/api/items');
     expect(refused.headers.get(SCOPE_MOVED_HEADER)).toBeNull();
+  });
+});
+
+describe('a moved refusal met after the operation committed is never named to the router', () => {
+  // The invoke succeeded, so the router must not send the call again: a moved refusal from the run's poll or
+  // from the app's `respond` answers as any other error, with no header.
+  const after = (where: 'poll' | 'respond') => {
+    const app = new Hono();
+    mountOperations(
+      app,
+      { 'doc/review': { input: {}, http: { method: 'POST', path: '/docs' }, waits: { job: 'review' } } },
+      async () =>
+        ({
+          scopeId: s,
+          invoke: async (_n: string, _i: unknown, o?: { onProcessStarted?: (run: { job: string; runId: string }) => void }) => {
+            o?.onProcessStarted?.({ job: 'review', runId: 'r1' });
+            return { ok: true };
+          },
+          runStatus: async () => {
+            if (where === 'poll') throw moved();
+            return { id: 'r1', job: 'review', status: 'succeeded', startedAt: '2026-12-29T00:00:00.000Z', endedAt: '2026-12-29T00:00:01.000Z' };
+          },
+        }) as never,
+      { maxWaitMs: 50, waitPollMs: 1, respond: () => { if (where === 'respond') throw moved(); return new Response('{}'); } },
+    );
+    return app.request('/api/docs', { method: 'POST', headers: { prefer: 'wait=1' } });
+  };
+
+  it.each(['poll', 'respond'] as const)('from the %s', async (where) => {
+    const res = await after(where);
+    expect(res.headers.get(SCOPE_MOVED_HEADER)).toBeNull();
+  });
+
+  it("from a queued peer call's run-status read", async () => {
+    const app = new Hono<{ Bindings: Env }>();
+    mountPlatformSurface<Env>(app, {
+      platformSecret: (env: Env) => env.PLATFORM_SECRET,
+      hostFor: () =>
+        ({
+          verticalInvokeLocal: async (...args: unknown[]) => {
+            (args[5] as { onProcessStarted?: (run: { job: string; runId: string }) => void }).onProcessStarted?.({ job: 'j', runId: 'r1' });
+            return null;
+          },
+          verticalRunStatusLocal: async () => { throw moved(); },
+        }) as unknown as VerticalScopeHost,
+      roles: [],
+      ownerRoleKey: 'lead',
+    } as never);
+    const res = await app.request('/internal/vertical-invoke', {
+      method: 'POST',
+      headers: { [PLATFORM_SECRET_HEADER]: ENV.PLATFORM_SECRET, [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED, 'content-type': 'application/json' },
+      body: JSON.stringify(DOORS[0][1]),
+    }, ENV);
+    expect([res.status, res.headers.get(SCOPE_MOVED_HEADER)]).toEqual([409, null]);
   });
 });
 

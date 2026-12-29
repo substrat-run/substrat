@@ -824,6 +824,9 @@ export function mountOperations(
             }
           : undefined;
       const result = await stub.invoke(name, externalInput(payload), invokeOptions);
+      // It ran and committed: a moved refusal met after this (the run's poll, the app's `respond`) is no
+      // longer one where nothing ran, so it is never named to the router, which would send it again.
+      delete reached.scopeId;
       // #1331: the field walk, on the RESULT rather than the serialised body, and before
       // `respond`, so a vertical that owns its envelope is observed like every other. Only
       // when there is a record to write it to, and only on a request the router armed it for

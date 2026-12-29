@@ -4097,6 +4097,7 @@ export function mountPlatformSurface<Env extends object>(
     let status = 200;
     let problemCode: string | null = null;
     let principalKind: string = onBehalf === undefined ? 'vertical' : 'principal';
+    let committed = false;
     try {
       const options: InvokeOptions = {
         ...(body.idempotencyKey !== undefined ? { idempotencyKey: body.idempotencyKey } : {}),
@@ -4111,6 +4112,7 @@ export function mountPlatformSurface<Env extends object>(
       }
       if (onBehalf === undefined) {
         result = await host.verticalInvokeLocal!(caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
+        committed = true;
         // K-77 step 3: the call started a process here, so the answer names the run as the calling
         // app reads it. A run still going is this app answering accepted; the platform follows it.
         const run = processes[0];
@@ -4161,6 +4163,7 @@ export function mountPlatformSurface<Env extends object>(
         }
         principalKind = stub.subjectKind ?? principalKind;
         result = await stub.invoke(body.operation, externalInput(body.input), options);
+        committed = true;
       }
       // #2073: through the egress every transport shares (`wire.ts`).
       return externalJson(c, { result: result ?? null });
@@ -4171,7 +4174,8 @@ export function mountPlatformSurface<Env extends object>(
       status = answered.status;
       problemCode = answered.body.code ?? null;
       // The target's copy is no longer the one served, and nothing ran: said with the word the router reads.
-      const moved = scopeMovedProblem(c, e, body.scopeId);
+      // Only before the call ran: after it (the run's status read), the router must not send it again.
+      const moved = committed ? null : scopeMovedProblem(c, e, body.scopeId);
       if (moved) return moved;
       throw e;
     } finally {
