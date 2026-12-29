@@ -15017,6 +15017,7 @@ export class CloudflareScopeHost implements ScopeHost {
           code: entry.code ?? null,
           fingerprint: opsFailureFingerprint(entry),
           at: new Date().toISOString(),
+          ...(entry.once ? { once: true } : {}),
         });
       },
       listOpsFailures: async (actor, filter?: OpsFailureFilter): Promise<OpsFailureEntry[]> => {

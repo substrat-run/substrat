@@ -143,6 +143,7 @@ import {
   type ConnectorSweepOptions,
   type OpsFailureInput,
   runCrossVerticalFrom,
+  HOME_SCOPE_TYPE,
   isPrimaryScope,
   StorageReadUnsupported,
   takeScopeStorageReading,
@@ -531,6 +532,7 @@ import { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWeb
 import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
+import { failureInOurWords, tellCannotReconcile, tellReconcileFailure } from './reconcile-failure.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { assistantFor } from './assistant.js';
 import { backstopPriceOf, modelUsageBackstopOn } from './model-backstop.js';
@@ -6213,11 +6215,22 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
           return 'retry';
         }
       }
-      return runOwnedReconcile({
-        admin,
-        actor: RECONCILE_ALARM_ACTOR,
-        reconcile: (tenantOf, scope, target) => reconcileOneScope(env, tenantOf, scope, target),
-      }, t, scopeId.parse(row.unit));
+      const install = scopeId.parse(row.unit);
+      let versionId: string | null = null;
+      try {
+        return await runOwnedReconcile({
+          admin,
+          actor: RECONCILE_ALARM_ACTOR,
+          reconcile: (tenantOf, scope, target) => ((versionId = target), reconcileOneScope(env, tenantOf, scope, target)),
+          cannotReconcile: (refusedBy, why) => tellCannotReconcile(admin, SWEEP_ACTOR, {
+            scopeId: install, vertical: record?.vertical ?? null, scopeType: record?.scopeType ?? HOME_SCOPE_TYPE, versionId: refusedBy, why,
+          }),
+        }, t, install);
+      } catch (err) {
+        await tellReconcileFailure(admin, SWEEP_ACTOR, { scopeId: install, versionId, tries: (row.thrownRuns ?? 0) + 1, err });
+        // Still a failed run: the object logs it whole and tries again on its back-off.
+        throw err;
+      }
     }
     if (row.kind === 'gauge') {
       // One scope's storage reading, handed over by the pass right after its drain woke the scope.
@@ -6245,8 +6258,19 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       try {
         outcome = gone ? { refused: gone, reason: gone } : await visitOrphanAttachmentScope(host, SWEEP_ACTOR, phase, { id: s, tenantId: t }, out);
       } catch (err) {
-        // The pass's `attachment-sweep` error line; a later window draws the scope again.
-        console.error('orphan-attachment visit failed', { ...run, error: err instanceof Error ? err.message : String(err) });
+        // The pass's `attachment-sweep` error, which the failure digest mails; a later window draws the scope again.
+        const error = err instanceof Error ? err.message : String(err);
+        console.error('orphan-attachment visit failed', { ...run, error });
+        // Staff's row: one filed under the tenant is the tenant's to read (#2540). The digest prints no scope, so the
+        // message names it. One a UTC day for a scope: a small fleet's window draws the same scope every pass.
+        const operation = 'sweep.attachment-sweep';
+        const since = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+        try {
+          const told = await admin.listOpsFailures(SWEEP_ACTOR, { operation, scopeId: s, since, limit: 1 });
+          if (told.length === 0) await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation, tenantId: null, scopeId: s, code: null, message: `scope ${s}: ${failureInOurWords(err)}` });
+        } catch (e) {
+          console.error('orphan-attachment visit: the failure could not be recorded', { tenantId: t, scopeId: s, error: e instanceof Error ? e.message : String(e) });
+        }
         return 'done';
       }
       // One line for every visit that came to an answer, one that found nothing included: it writes no

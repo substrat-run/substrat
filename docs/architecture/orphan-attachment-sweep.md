@@ -102,7 +102,10 @@ deployment's side.
   counts them in `handedOver`; a tenant whose object cannot be reached is an `attachment-sweep`
   error for each of its scopes. The alarm makes the same visit (`visitOrphanAttachmentScope`) under
   the mode `ORPHAN_ATTACHMENT_SWEEP` holds when it runs, so turning the sweep off stops visits
-  already handed over.
+  already handed over. A visit that fails is an ops failure,
+  `sweep.attachment-sweep`, with no tenant (staff's to read), so the next pass's digest mails it:
+  one a UTC day for a scope. The row says the scope and the status or code; what the deployment
+  answered is in the log line only, as is a later failure of that scope the same day.
 - The alarm writes one `orphan-attachment visit` line for every visit that came to an answer, one that
   found nothing included, since such a visit leaves no admin-log row. `outcome` is `dry-run`,
   `delete`, `unsupported` or `refused`, and a refusal has a `reason` from a fixed list
@@ -199,8 +202,9 @@ The phase is **off** by default. Turn it on in this order, one step at a time:
    of the fleet.
 3. **Read the admin log.** Filter by `sweepOrphanAttachments`. For each row, check that the keys
    look like `scope/<scopeId>/att/<ulid>`, that the scope is one you expect to hold files, and
-   that the counts are plausible next to the scope's attachments. Also look at the tail and the
-   pass's errors:
+   that the counts are plausible next to the scope's attachments. Also look at the tail, the
+   pass's errors and the `sweep.attachment-sweep` ops failures (a visit made on a tenant's alarm;
+   the row has the status and code, the tail the sentence):
    - an `attachment-sweep` error saying a scope "holds attachment rows" but has no store is a
      missing store binding: re-push that app. (`noStore` is an app that keeps no files,
      and is not printed on its own);

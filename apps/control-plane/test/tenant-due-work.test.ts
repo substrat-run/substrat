@@ -850,8 +850,11 @@ describe('K-69 tenant due work', () => {
   }
 
   it("makes a scope's orphan-attachment visit on its tenant's alarm, not the pass (#3540)", async () => {
+    let down = false;
     const { h, t, s, asked, bindings, lines } = await orphanVisits((dryRun) =>
-      Response.json({ listed: 2, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'], dryRun }));
+      down
+        ? Response.json({ detail: 'the store of Ada Lovelace is down' }, { status: 500 })
+        : Response.json({ listed: 2, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'], dryRun }));
     const rows = () => h.admin.auditLog(actor, { scopeId: s, action: 'sweepOrphanAttachments' });
 
     const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
@@ -869,6 +872,17 @@ describe('K-69 tenant due work', () => {
       visits: [{ tenantId: t, scopeId: s, handedAt: new Date(handed[0]!.dueAt).toISOString(), generation: 1, mode: 'dry-run', outcome: 'dry-run', orphans: 1, deleted: 0 }],
       failures: [],
     });
+
+    // A visit that fails reaches staff as the pass's did: on the ledger the digest mails, and under no tenant.
+    const failures = async () => (await h.admin.listOpsFailures(actor, { scopeId: s })).filter((f) => f.operation === 'sweep.attachment-sweep');
+    expect(await failures()).toEqual([]);
+    down = true;
+    await fire(t, handed, bindings);
+    // The next window draws it again the same day: visited again, and told once.
+    await fire(t, handed, bindings);
+    expect(asked).toEqual([true, true, true]);
+    expect(await failures()).toEqual([expect.objectContaining({ tenantId: null, scopeId: s, message: `scope ${s}: the app's deployment answered 500; the log has the words` })]);
+    // Not retried: a later window draws the scope again.
     await runInDurableObject(ownerOf(t), async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBeNull();
     });

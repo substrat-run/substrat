@@ -174,6 +174,7 @@ import {
   type RedactionSql,
   assertRowLimit,
   type TelemetryPruneReport,
+  OPS_FAILURE_HELD_SQL,
   OPS_FAILURE_RETENTION_DAYS,
   SWEEP_RUN_RETENTION_DAYS,
   SWEEP_RUNS_INTENT_INDEX,
@@ -1295,6 +1296,8 @@ export interface OpsFailureRow {
    */
   detail?: string | null;
   detail_id?: string;
+  /** `OpsFailureInput.once`: nothing is written where the ledger holds a row like it. */
+  once?: boolean;
 }
 
 /** One issue row as stored (#1233) — see the issueEntry contract for field semantics. */
@@ -12220,6 +12223,7 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The body of `recordOpsFailure`, for a caller already inside a transaction. */
   private insertOpsFailure(row: OpsFailureRow): void {
+    if (row.once && row.tenant_id === null && this.sql.exec(OPS_FAILURE_HELD_SQL, row.fingerprint, row.scope_id, row.vertical, row.version).toArray().length > 0) return;
     recordOpsFailureIn(this.ledgerStore(), row, this.hereOnly);
     this.recordOpsFailureIssue(row);
   }
