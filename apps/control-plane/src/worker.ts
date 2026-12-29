@@ -757,10 +757,12 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     let held = false;
     // Taken whatever the run does, so a record is never held past the run it was carried to.
     const carried = takeCarried(t, s, returns, Date.now());
+    // Only from a kick that asked for the intents: a lake kick's record says nothing of the ask before it.
+    const forIntents = carried?.forIntents ? carried : undefined;
     if (asked('intents')) {
       const byBroker = brokerAskedFor(wants, 'intents');
       const report = await drainOneScope(env, t, s, {
-        ...(carried ? { rec: carried.rec, ...(carried.verdict ? { verdict: carried.verdict } : {}) } : {}),
+        ...(forIntents ? { rec: forIntents.rec, ...(forIntents.verdict ? { verdict: forIntents.verdict } : {}) } : {}),
         rounds: PLATFORM_DRAIN_KICK_ROUNDS,
         deadline: Date.now() + PLATFORM_DRAIN_KICK_BUDGET_MS,
         // A5: a broker's kick among those this pass covers drains the scope unheld.
@@ -842,7 +844,9 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
  *
  * Only a run whose NEWEST kick carried a record takes one: a kick without a record (the warm-up after a
  * promote re-pins the install, a connection upsert, a redriven delivery) clears what an earlier kick
- * carried, since it was sent to be served by a fresh read. A record past the bound and a run the coalescer
+ * carried, since it was sent to be served by a fresh read. And the intents take one only from a kick that asked
+ * for them (`forIntents`): a lake kick joining the run of an intents kick that carried none leaves the intents
+ * their fresh read. A record past the bound and a run the coalescer
  * starts again for what was left (the first run took the record) read afresh. A return the object makes on
  * its own reads afresh from its second on (`returns` > 0); the first return is passed 0, and so takes a
  * record only a kick carried within the bound, which is that kick's own. Memory only: the run in another instance, after an eviction, finds
@@ -850,17 +854,18 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
  */
 
 /** By drain object (`kickCoalescerName`): the record its last kick carried, and when the kick handed it over (in the door's request, just after its read). */
-const carriedRecords = new Map<string, { rec: Scope; at: number; verdict?: CarriedVerdict }>();
+const carriedRecords = new Map<string, HeldRecord>();
+type HeldRecord = CarriedScope & { forIntents: boolean; verdict?: CarriedVerdict };
 
 /**
  * Kept only for the scope the kick names, and only while young; older entries go as a new one comes. A kick
  * that carries no record (or one for another scope) clears the one an earlier kick left.
  */
-function carryRecord(t: TenantId, s: ScopeId, known: Scope | undefined, now: number, verdict?: CarriedVerdict): void {
+function carryRecord(t: TenantId, s: ScopeId, known: Scope | undefined, now: number, forIntents: boolean, verdict?: CarriedVerdict): void {
   for (const [key, held] of carriedRecords) if (now - held.at > CARRIED_RECORD_MS) carriedRecords.delete(key);
   const key = kickCoalescerName(t, s);
   if (!known || known.tenantId !== t || known.id !== s) carriedRecords.delete(key);
-  else carriedRecords.set(key, { rec: known, at: now, ...(carriedVerdictFor(known, verdict) ? { verdict: verdict! } : {}) });
+  else carriedRecords.set(key, { rec: known, at: now, forIntents, ...(carriedVerdictFor(known, verdict) ? { verdict: verdict! } : {}) });
 }
 
 /**
@@ -874,12 +879,12 @@ function carriedVerdictFor(rec: Scope, verdict: CarriedVerdict | undefined): boo
 }
 
 /** The carried record and its verdict, taken (never left for a second run), when the run is a kick's and the record young. */
-export function takeCarried(t: TenantId, s: ScopeId, returns: number, now: number): (CarriedScope & { verdict?: CarriedVerdict }) | undefined {
+export function takeCarried(t: TenantId, s: ScopeId, returns: number, now: number): HeldRecord | undefined {
   const key = kickCoalescerName(t, s);
   const held = carriedRecords.get(key);
   carriedRecords.delete(key);
   if (!held || returns > 0 || !stillCarried(held, now)) return undefined;
-  return { rec: held.rec, at: held.at, ...(held.verdict ? { verdict: held.verdict } : {}) };
+  return held;
 }
 
 /** K-73: a scope's record as the door read it, and when the kick handed it over. */
@@ -916,7 +921,7 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 
   override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[], known?: Scope, verdict?: CarriedVerdict): Promise<KickOutcome> {
-    carryRecord(tenantId, scopeId, known, Date.now(), verdict);
+    carryRecord(tenantId, scopeId, known, Date.now(), !wants || wants.includes('intents'), verdict);
     if (wants?.includes(LAKE_BACKLOG_KICK)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     if (wants?.includes(SCOPE_WAKE_KICK)) {
       await this.ctx.storage.put(SCOPE_WOKE_AT_KEY, new Date().toISOString());

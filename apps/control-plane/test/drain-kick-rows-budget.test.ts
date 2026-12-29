@@ -152,6 +152,13 @@ it.each([
   expect(await lakeRun({ wants, events, inOwnerCheck: LAKE_MOVES[move] })).toMatchObject(expected);
 });
 
+// The lake kick's record is not the intents': the kick that asked for them carried none, to be served by a fresh read.
+// One read more than a run whose one kick asked for both and carried a record (above).
+it('an intents kick without a record, joined by a lake kick with one, reads the record itself for the intents', async () => {
+  const run = await lakeRun({ first: ['intents'], wants: ['events', BROKER_LAKE_KICK], events: 0 });
+  expect(run).toMatchObject({ scopeReads: 3, asked: ['a/platform-requests', 'a/undrained-events'] });
+});
+
 it('the door hands the record it read to a lake ask, so the whole ask reads it twice when it ships', async () => {
   const run = await lakeRun({ door: true, events: 1 });
   expect(run).toMatchObject({ scopeReads: 2, asked: ['a/undrained-events', 'a/mark-drained'] });
@@ -178,6 +185,8 @@ beforeAll(async () => {
 /** One lake kick and its run on a new scope: the scope records the platform read (the door's too with `door`), and what each script was asked. */
 async function lakeRun(o: {
   door?: boolean;
+  /** What an earlier kick, carrying no record, asked for. */
+  first?: readonly string[];
   wants?: readonly string[];
   events: number;
   inOwnerCheck?: () => Promise<void>;
@@ -215,7 +224,12 @@ async function lakeRun(o: {
     }
     await runInDurableObject(drains.get(drains.idFromName(kickCoalescerName(t, s))), async (_i, state) => {
       const drain = new PlatformDrainKickDO(state, own);
-      if (!o.door) await drain.kick(t, s, o.wants!, (await host().admin.getScopeRecord(staff, t, s))!);
+      if (!o.door) {
+        // Read before either kick: a kick's alarm is due at once, and would run in any wait between them.
+        const rec = (await host().admin.getScopeRecord(staff, t, s))!;
+        if (o.first) await drain.kick(t, s, o.first);
+        await drain.kick(t, s, o.wants!, rec);
+      }
       const verdict = CloudflareScopeHost.prototype.brokerRetirementVerdict;
       vi.spyOn(CloudflareScopeHost.prototype, 'brokerRetirementVerdict').mockImplementation(async function (this: CloudflareScopeHost, ...a) {
         const answer = await verdict.apply(this, a);
