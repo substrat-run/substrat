@@ -141,6 +141,7 @@ export function App() {
   const [openTenant, setOpenTenant] = useState<TenantId | undefined>(() => readNav().tenant);
   const [openScope, setOpenScope] = useState<ScopeId | undefined>(() => readNav().scope);
   const [openVertical, setOpenVertical] = useState<string | undefined>(() => readNav().vertical);
+  const [openFailure, setOpenFailure] = useState<string | undefined>(() => readNav().failure);
   // A vertical's "view failures" jump pre-narrows the Failures view; sidebar nav clears it.
   const [failuresVertical, setFailuresVertical] = useState<string | undefined>();
   // The Issues → Failures exemplar jump (#1233): the fingerprint travels by
@@ -198,7 +199,7 @@ export function App() {
   useAutoRefresh(loadFailingSyncs, { enabled: authed, intervalMs: 5 * 60_000 });
 
   // The drilled-in segment for the current view (each view carries at most one).
-  const openDetail = view === 'tenants' ? openTenant : view === 'scopes' ? openScope : view === 'verticals' ? openVertical : undefined;
+  const openDetail = view === 'tenants' ? openTenant : view === 'scopes' ? openScope : view === 'verticals' ? openVertical : view === 'failures' ? openFailure : undefined;
 
   // Reflect nav into the URL so a refresh restores it.
   useEffect(() => {
@@ -214,6 +215,7 @@ export function App() {
       setOpenTenant(n.tenant);
       setOpenScope(n.scope);
       setOpenVertical(n.vertical);
+      setOpenFailure(n.failure);
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -323,6 +325,7 @@ export function App() {
     setOpenTenant(undefined);
     setOpenScope(undefined);
     setOpenVertical(undefined);
+    setOpenFailure(undefined);
   };
 
   // -- the search palette ---------------------------------------------------
@@ -611,6 +614,7 @@ export function App() {
             tenant={tenantDetail}
             scopes={scopes.filter((s) => s.tenantId === tenantDetail.id)}
             entitlements={entitlements.get(tenantDetail.id) ?? []}
+            retention={retention}
             hostnames={hostnames}
             runtime={runtime}
             provisionedByName={
@@ -633,6 +637,7 @@ export function App() {
             scopes={scopes}
             entitlements={entitlements}
             notBilled={notBilled}
+            retention={retention}
             onOpen={setOpenTenant}
             onChanged={() => void load()}
             onToast={notify}
@@ -709,11 +714,15 @@ export function App() {
       {view === 'admin-log' && <AdminLog api={api} tenants={tenantMap} />}
       {view === 'failures' && (
         <OpsFailures
+          key={openFailure}
           api={api}
           tenants={tenantMap}
           initialVertical={failuresVertical}
           initialFingerprint={failuresFingerprint}
           initialQuery={failuresQuery}
+          link={openFailure}
+          // The address only: clearing the state would remount the view and lose its other filters.
+          onLeaveLink={() => window.history.replaceState(null, '', navPath('failures', undefined, window.location.search).url)}
         />
       )}
       {view === 'issues' && (

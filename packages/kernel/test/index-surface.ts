@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_INDEXES_SQL',
   'ADMIN_LOG_INDEX_DDL',
   'ADMIN_LOG_LAKE_KEEP',
+  // The bound of a host's `afterScopeReturns`, and with it the function that runs one; both adapters call it.
+  'AFTER_SCOPE_RETURNS_MS',
   // K-70: the records an admin row is the source of, caught up in the unit that writes it; both adapters run them.
   // D-88: a paused scope is read-only and runs no background work; both read the delivered pause.
   'ALLOWANCE_PAUSE_REASON',
@@ -118,11 +120,15 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how many scopes one comparison read covers.
   // #2732: the live-connection key, owner included, as both adapters build it.
   'CONNECTIONS_LIVE_INDEX',
+  // The connection grants taken back on one scope, read over either adapter's directory.
+  'CONNECTION_GRANTS_TAKEN_BACK_SQL',
   // #5412: the health line's write-on-change rule, one for both hosts (the SQL and the window).
   'CONNECTION_USE_WINDOW',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
   // #4141: the text of the row a connection gets when no scope it lands in is active.
   'CONNECTOR_SWEEP_SCOPES_INACTIVE',
+  // One read of each connection's run of failed sweeps, for both adapters: the statement, its row, its bound.
+  'CONNECTOR_SWEEP_STREAK_MAX',
   'CONNECT_LINKS_DDL',
   'CONTAINER_OBJECT_CLASS',
   // D-85 (#3752): the container pass's door, its local runner and the box's registry, which both adapters reach.
@@ -328,6 +334,10 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how long the live receiver looks after asking the drain.
   'LIVE_SETTLE_WAITS_MS',
   'LOAD_STAMP_KEY',
+  // Settled mail: what a failure record about a mail says instead of the sender's answer; the control plane's drain files it.
+  'MAIL_FAILURE_WITHHELD',
+  // Settled mail: how long a settled mail's row still says who it was to; the issuer keeps its own rows as long.
+  'MAIL_PERSON_DAYS',
   'MAJOR_MIGRATIONS_DIVERGE_REASON',
   // #3316: the markup schedule's one write, its two reads, and the row both adapters store and list.
   'MARKUP_INSERT_SQL',
@@ -378,8 +388,11 @@ export const INDEX_VALUE_EXPORTS = [
   'OLDEST_WRAPPED_SECRET_SQL',
   // K-65 (#3539 part 2): whether a scope runs an earlier major.
   'ON_EARLIER_MAJOR_SQL',
+  'OPS_FAILURE_HELD_SQL',
   'OPS_FAILURE_RETENTION_DAYS',
+  'ORPHAN_ATTACHMENT_PASS_EVERY_MS',
   'ORPHAN_ATTACHMENT_SWEEP_BATCH',
+  'ORPHAN_ATTACHMENT_SWEEP_EVERY_MS',
   'ORPHAN_SWEEP_DRY_RUN_WINDOW_MS',
   'ORPHAN_SWEEP_FENCE_MS',
   'ORPHAN_SWEEP_GRACE_MS',
@@ -564,13 +577,20 @@ export const INDEX_VALUE_EXPORTS = [
   // #5489: D-88's day walk asks who pays for each tenant; both directories run the one statement.
   'SERVING_PAYERS_DUE_OF_SQL',
   'SETTLED_COPY_STATES',
+  // Settled mail: a scope's settled mail that still has something to clear; both adapters build it.
+  'SETTLED_MAIL_INDEX_DDL',
   'SETTLE_INTENT_SQL',
+  // A subject erasure: the settle fragments the hosted scope writes a connector delivery's outcome with, so an emptied delivery's note stays.
+  'SETTLE_LAST_ERROR_SQL',
   'SETTLE_OUTCOME_SQL',
+  'SETTLE_RESULT_SQL',
   // #3471 (A5): how young a message is still in flight for the comparison.
   // #3471 (A5): the recorder's subscription name.
   // #3471 (A5): how long a shadow record is kept.
   'SHAPE_MARKER_INDEX_DDL',
   'SHAPE_MARKER_READS_PER_ROW',
+  // K-24: the most ids one deleteShippedAccessLog takes, read by both adapters and by the sweep that slices.
+  'SHIPPED_ACCESS_IDS_MAX',
   // #2993 (K-64): the reason on a sibling refused beside a typed app's home scope, which the drain settles at once.
   'SIBLING_OF_HOME_REASON',
   // #4315 §4.14: one person's caps on reads at a customer's storage, a minute's burst and an hour's share.
@@ -695,6 +715,8 @@ export const INDEX_VALUE_EXPORTS = [
   'WatermarkPruned',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'WriteNotes',
+  // K-24: the checked shipment a drain's admin entry carries, run by both adapters.
+  'accessLogShipmentFields',
   // K-70: the directory outbox's statements, run by both adapters; so are advanceDirectoryLakeBackfill,
   // ensureDirectoryLakeTriggers, readDirectoryLakeBackfill, readDirectoryLakeCapture, readDirectoryOutbox
   // and setDirectoryLakeCapture.
@@ -705,6 +727,8 @@ export const INDEX_VALUE_EXPORTS = [
   'addStatePlans',
   // #2166: the host's hold on the updated stamps — both adapters call it, nothing else does.
   'addUpdatedStampPlans',
+  // The admin log's condition on the action; both adapters read the log with it.
+  'adminActionCondition',
   'adminArchiveKeyRecords',
   'adminArchiveOwnerOf',
   // K-70: the catch-ups an admin row is followed by, in its unit.
@@ -724,6 +748,7 @@ export const INDEX_VALUE_EXPORTS = [
   'advanceStoreDriverRebuildIn',
   'afterMigration',
   'afterRuntimeDdl',
+  'afterScopeReturns',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'allRequirementsQuery',
   'allowancePauseWriteRefusal',
@@ -800,6 +825,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertSessionUsable',
   'assertSpineTablesBuilt',
   'assertSupportGrantWindow',
+  'assertSweepStreakBound',
   // RFC wire-signing §7: a capability-record read's filter, judged before the read (and before the RPC).
   // D-90: an operation declared to wait names a process of its own module.
   'assertWaitsNameProcesses',
@@ -918,11 +944,15 @@ export const INDEX_VALUE_EXPORTS = [
   // #3625 (K-64): whether a provision is an install, which the Durable Object host sends its directory.
   'claimsHome',
   'clearCopyMarker',
+  // Settled mail: the sender's text in old failure records about a mail; both adapters' telemetry prune.
+  'clearMailFailureText',
   'clearOrphanSweepLicence',
   // #3568: a settled email intent's message, cleared when its sender asked.
   'clearSettledEmailIn',
   // #3374: every kind a settle clears — a mail-in address request's allowlist beside the email's message.
   'clearSettledIntentIn',
+  // Settled mail: a scope's settled mail, one bounded turn; both adapters run it on the prune visit.
+  'clearSettledMail',
   'clearStoreScriptQuietIn',
   'clearSwitchOwed',
   'clearedEmailPayload',
@@ -952,6 +982,9 @@ export const INDEX_VALUE_EXPORTS = [
   'connectionUsableBy',
   'connectionsLiveIndexHasOwner',
   'connectorCallRecord',
+  'connectorSweepAttemptsStatement',
+  'connectorSweepStreakOf',
+  'connectorSweepStreaksStatement',
   'connectorUploadBody',
   // #3105: the entitlement refusal and its server-side line.
   'consoleEntitlementDenialSink',
@@ -1320,6 +1353,7 @@ export const INDEX_VALUE_EXPORTS = [
   'jobRunOf',
   'jobSystemKeysOf',
   'judgeReadAnswers',
+  'judgedBindingsOf',
   'kernelJobFor',
   'keysStillNeeded',
   // #2498: a sized stream as the runtime's fetch and R2 take it; the R2 store and the vertical client use it.
@@ -1745,6 +1779,8 @@ export const INDEX_VALUE_EXPORTS = [
   'redactSecretText',
   'redactSecrets',
   'redactSubjectDirectoryText',
+  // A subject erasure's pass over the platform requests, one function both adapters run.
+  'redactSubjectIntentsIn',
   'redactSubjectJobRuns',
   'redactSubjectScopeText',
   'redeemOrReplayUploadLink',
@@ -1765,6 +1801,8 @@ export const INDEX_VALUE_EXPORTS = [
   'refuseDelivery',
   'refuseEntitlement',
   'refuseHeldEntity',
+  // Both adapters judge a scope store's incoming tables with it before a load writes anything.
+  'refuseStrayStoreCells',
   'refuseTrashedTarget',
   // D-80: no live tenant has a deleted manager; both adapters' directories refuse either way round.
   'refuseUnderDeletedManager',
@@ -1903,6 +1941,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3540: the earliest due-by-event schedule, which a scope arms its alarm for.
   'scheduleDueAt',
   'scheduleStateHasKind',
+  // What a restore left a scope without, from two reads of it around the load.
+  'schemaObjectsGone',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'schemaOf',
   // D-83 with D-89: the contract bindings to a scope, a named environment's derived from its install's.
@@ -1978,6 +2018,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530): an environment's own settings, recorded by both adapters' directories.
   'setEnvironmentSettingIn',
   'setFindingStatus',
+  // The connector sweep's failure back-off, ended where a person stores a credential again.
+  'setSweepFailing',
   'settleConnectionUse',
   'settleCopiedWork',
   // K-68 (directory split), step 3a: a crossing's settle, run by both directory objects.
@@ -1988,6 +2030,10 @@ export const INDEX_VALUE_EXPORTS = [
   'settlePlatformRequestIn',
   'settleSourceRead',
   'settleSourceUpload',
+  // Settled mail: what that visit answers, parsed by the control plane.
+  'settledMailAnswer',
+  // Settled mail: what is left of a mail's row after that, for the issuer's own table.
+  'settledMailWithoutPerson',
   'shapeProtectedTypesQuery',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'shapeReadInput',
@@ -2031,6 +2077,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-67: a host with no router in front of its store refuses a person's token, on both adapters.
   'storeOnBehalfUnverifiable',
   'storeScriptQuietIn',
+  // Settled mail: count or clear, as the prune visit is asked.
+  'storedMailMode',
   'storesFencedRefusal',
   'strandJudgmentsOf',
   'streamPosition',
@@ -2103,6 +2151,9 @@ export const INDEX_VALUE_EXPORTS = [
   'undrainedEventsOf',
   'undrainedOffsetOf',
   'undrainedReadOf',
+  'unjudgedAmong',
+  'unjudgedBindingCallers',
+  'unjudgedBindingRefusal',
   'unknownOutcomeOf',
   'unknownRoleError',
   'unknownScopeRefusal',

@@ -205,6 +205,28 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(uses).toHaveBeenCalledTimes(2);
   });
 
+  it('says an app sweep refused before its call was made landed nothing', async () => {
+    await bind(a);
+    const unresolved = { ...deps(), resolve: async () => ({ refused: 'the scope serves no version' }) };
+    const out = await verticalConnectorSweeper(unresolved, row)(host, row.id, { fetch: FETCH });
+    expect(out).toMatchObject({ found: 1, failed: [{ scopeId: a, error: 'the scope serves no version', whole: true }] });
+    expect(calls).toEqual([]);
+  });
+
+  it('does not say an app sweep that failed after the call was made landed nothing: the app lands as it runs', async () => {
+    await bind(a);
+    answer = async () => {
+      const scope = await host.getConnectorScope(row.id, a, { tenantId: t });
+      await scope.invoke('docs/land', { n: 1 });
+      await scope.invoke('docs/land', { n: 2 });
+      return { status: 200, body: { ok: false, refused: false, error: 'record 3 is refused', uses: [] } };
+    };
+    const out = (await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })) as { failed: unknown[] };
+    expect(landedInputs).toHaveLength(2);
+    expect(out.failed).toHaveLength(1);
+    expect(out.failed[0]).not.toHaveProperty('whole');
+  });
+
   it.each([false, true])('calls nothing for a scope nothing can land in, and sweeps the rest (#4141, whole connection: %s)', async (whole) => {
     onServing = new Set([a, b]);
     declaration = declare(whole ? { sweepsConnection: true } : {});
@@ -246,7 +268,7 @@ describe('vertical-defined connectors — the platform side', () => {
       expect(calls[0]!.target.scopeId).toBeNull();
       expect(calls[0]!.request).toMatchObject({ role: 'sweep-connection', state: [{ key: 'token', value: 'old' }], connection: { id: row.id } });
       expect((calls[0]!.request as { bindings: { scopeId: string }[] }).bindings.map((x) => x.scopeId).sort()).toEqual([a, b].sort());
-      expect(result).toEqual({ found: 2, failed: [{ scopeId: b, error: expect.stringMatching(/^landing through docs\/land failed/) }], landed: 2 });
+      expect(result).toEqual({ found: 2, failed: [{ scopeId: b, error: expect.stringMatching(/^landing through docs\/land failed/), whole: true }], landed: 2 });
       expect(landedInputs).toEqual([{ scopeId: a, input: { n: 1 } }, { scopeId: a, input: { n: 2 } }]);
       expect(await stateAt(null, `cursor:${a}`)).toBe('a2');
       expect(await stateAt(null, `cursor:${b}`)).toBeUndefined();
@@ -325,6 +347,46 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(await sync(host, row, a)).toEqual({ outcome: 'unchanged', pending: false, errors: [] });
     answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'box answered 503', uses: [] } });
     expect(await sync(host, row, b)).toEqual({ outcome: 'failed', pending: false, errors: ['box answered 503'] });
+  });
+
+  const pass = () =>
+    runPlatformSweep(host, {
+      actor: staff,
+      fetch: FETCH,
+      sweepers: {},
+      sweeperFor: (c) => verticalConnectorSweeper(deps(), c),
+      drainRetries: false,
+      recordSweepAttempt: (entry) => host.admin.recordSweepRun(staff, entry),
+      connectionLandings: { read: (slug, id) => host.versionConnectionLandings(slug, id), binders: {}, binderFor: () => verticalConnectorBinder(deps()) },
+    });
+
+  it.each([true, false])("waits out an app's own failing sweep where the app says it began nothing in the scope, and only there (says so: %s)", async (says) => {
+    await bind(a);
+    answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'sign in again', uses: [], ...(says ? { nothingLanded: true } : {}) } });
+    await pass();
+    await pass();
+    calls = [];
+
+    expect((await pass()).connectionsBackingOff).toBe(says ? 1 : 0);
+    expect(calls).toHaveLength(says ? 0 : 1);
+  });
+
+  it('holds only the scheduled pass back after failures: a poll asked for and a webhook still call the connector', async () => {
+    onServing = new Set([a]); // a webhook carries only the scopes that run the serving version
+    // A whole-connection sweep, whose failure proves nothing was landed: the platform lands what it answers.
+    declaration = { ...declare({ sweepsConnection: true }), webhook: { scheme: connectorWebhookScheme.options[0]!, secretField: 'token' } } as VerticalConnectorDeclaration;
+    await bind(a);
+    answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'box answered 503', uses: [] } });
+    await pass();
+    await pass();
+    calls = [];
+
+    expect((await pass()).connectionsBackingOff).toBe(1);
+    expect(calls).toEqual([]);
+
+    await verticalConnectorScopeSync(deps())(host, row, a);
+    await runVerticalConnectorWebhook(deps(), row, connectorWebhookDelivery.parse({ id: 'd1', scheme: connectorWebhookScheme.options[0]!, receivedAt: NOW, headers: {}, body: '{}' }));
+    expect(calls.map((c) => c.request.role)).toEqual(['sweep', 'webhook']);
   });
 
   describe('a scope that is not active, behind the real target resolution', () => {

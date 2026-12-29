@@ -29,6 +29,51 @@
     }
   },
   "offers": {
+    "@fixture/shelf@1": {
+      "operations": {
+        "list": {
+          "operation": "shelf/list",
+          "input": {
+            "type": "object",
+            "properties": {}
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "things": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "count"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "things"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
     "@substrat/studio.builder@1": {
       "operations": {
         "mayBuild": {

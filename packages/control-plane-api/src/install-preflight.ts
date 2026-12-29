@@ -28,7 +28,7 @@ import {
   type ScopeStatus,
   type TenantId,
 } from '@substrat-run/contracts';
-import { isPrimaryScope, majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
+import { isPrimaryScope, judgedBindingsOf, majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type JudgedBinding, type MajorsServed } from '@substrat-run/kernel';
 import { wholeInstallsOf } from './installs-mark.js';
 import { runningVersionOf } from './platform-scope-stores.js';
 import {
@@ -267,6 +267,23 @@ export interface ContractInstall {
   readonly tenantSlug?: string | null;
 }
 
+/** Every scope of the tenant in `statuses`. */
+async function tenantScopesOf(deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>, tenantId: TenantId, statuses: readonly ScopeStatus[]): Promise<Scope[]> {
+  const scopes: Scope[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await deps.admin.listScopes(deps.actor, {
+      tenantId,
+      status: [...statuses],
+      limit: LIST_PAGE_MAX,
+      ...(cursor ? { cursor } : {}),
+    });
+    scopes.push(...page);
+    if (page.length < LIST_PAGE_MAX) return scopes;
+    cursor = page.at(-1)!.id;
+  }
+}
+
 /**
  * Every primary install of the tenant in one of `statuses` whose running version declares a contract,
  * with the declaration. No fork and no preview, as `liveInstallsOf` reads them. Each version's
@@ -278,19 +295,7 @@ export async function contractInstallsOf(
   tenantId: TenantId,
   statuses: readonly ScopeStatus[],
 ): Promise<ContractInstall[]> {
-  const scopes: Scope[] = [];
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await deps.admin.listScopes(deps.actor, {
-      tenantId,
-      status: [...statuses],
-      limit: LIST_PAGE_MAX,
-      ...(cursor ? { cursor } : {}),
-    });
-    scopes.push(...page.filter((s) => !s.forkedFrom && s.kind !== 'preview' && s.vertical));
-    if (page.length < LIST_PAGE_MAX) break;
-    cursor = page.at(-1)!.id;
-  }
+  const scopes = (await tenantScopesOf(deps, tenantId, statuses)).filter((s) => !s.forkedFrom && s.kind !== 'preview' && s.vertical);
   const declaredBy = new Map<string, Promise<EmittedAppContracts | null>>();
   const out: ContractInstall[] = [];
   const tenantSlug = scopes.length > 0 ? ((await deps.admin.getTenant(deps.actor, tenantId))?.slug ?? null) : null;
@@ -396,6 +401,21 @@ export async function pluginHostsOf(
 export async function pluginInstallsOf(deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>, tenantId: TenantId): Promise<ScopeId[]> {
   const installs = await contractInstallsOf(deps, tenantId, ['provisioning', 'active', 'suspended', 'archiving', 'archived']);
   return installs.filter((i) => i.declared.plugin === true).map((i) => i.scope.id);
+}
+
+/**
+ * The contract bindings into `target` and the children an archive takes with it: `archiveScope`'s
+ * `judgedBindings` (#4401). Read BEFORE `retireBlockersOf` judges, so a binding made after this read is
+ * one the archive's own transaction refuses.
+ */
+export async function bindingsIntoFamily(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'contractBindingsTo'> },
+  target: Scope,
+): Promise<JudgedBinding[]> {
+  const scopes = await tenantScopesOf(deps, target.tenantId, ['provisioning', 'active', 'suspended']);
+  const family = [target.id, ...scopes.filter((s) => s.parentScopeId === target.id).map((s) => s.id)];
+  const held = await Promise.all(family.map(async (id) => judgedBindingsOf(id, await deps.admin.contractBindingsTo(deps.actor, target.tenantId, id))));
+  return held.flat();
 }
 
 /** `installsBoundTo`, for a scope that may be a copy or already taken down: neither has an install bound to it. */

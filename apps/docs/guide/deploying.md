@@ -189,22 +189,20 @@ deliberately won't let you bind for yourself:
 
 - `sendsEmail` — set it (`"sendsEmail": true`) if your app sends transactional mail
   (password resets, verification, invites). You get **no** `send_email` binding: a dispatch
-  script can't hold one, and the sandbox refuses it. Instead the platform sends on your behalf
-  through a relay, and your code just uses the ordinary `EmailTransport` seam. The declaration is a **request**;
-  it does nothing until a staff member grants the `emailSender` capability in the console.
-  Mail goes out from the platform's address unless you ask otherwise: construct the
-  `PlatformRelayEmailTransport` with `sender: 'from'` and the message is sent as its own
-  `from.email`, through the tenant's connected mailbox that covers it, with any attachments named
-  by id (`{ attachmentId }`). An address none of the tenant's connections covers is refused, never
-  sent as the platform instead. Send from your worker, not from inside a Durable Object: sending
-  as a tenant address needs the platform to know which app is calling.
+  script can't hold one, and the sandbox refuses it. Instead your operation asks, and the platform
+  sends on your behalf. The declaration is a **request**: nothing is sent until the team that owns
+  the app turns on **Send email** in the dashboard, under **Settings → Permissions**.
 
-  **Mail that an operation sends belongs in the operation.** The relay call above happens
-  outside your transaction: if the operation fails after it, the mail has still gone, and a
-  send that fails is not retried. Call `requestEmail(ctx, { to, subject, html, text, from?,
-  fromName?, attachments?, about?, subjectId? })` from `@substrat-run/kernel` inside the operation instead.
-  It writes the send into the same transaction, so a failed operation sends nothing. Once the
-  operation commits, the platform sends the mail through the same two routes as the relay. It
+  **Send from an operation.** Call `requestEmail(ctx, { to, subject, html, text, from?,
+  fromName?, attachments?, about?, subjectId? })` from `@substrat-run/kernel` inside it.
+  It writes the send into the same transaction, so a failed operation sends nothing.
+
+  Mail goes out from the platform's address unless you name a `from`. Then it is sent as that
+  address, through the tenant's connected mailbox that covers it, with any attachments named
+  by id (`{ attachmentId }`). An address none of the tenant's connections covers is refused, never
+  sent as the platform instead.
+
+  Once the operation commits, the platform sends the mail. It
   retries a throttled or failing provider (waiting as long as the provider's `Retry-After` asks)
   and then reports the result as an event your module can consume:
 
@@ -215,19 +213,23 @@ deliberately won't let you bind for yourself:
   Each event names the `request` id that `requestEmail` returned. It is written on the `about`
   entity when you name one, so that entity's history shows the mail. If the recipient is a
   person in your data, pass their `subjectId`. The queued send holds their address and the
-  message, and erasing that subject cancels a send that has not gone yet and removes both. The direct relay stays for
-  code that has no operation around it, such as the auth-server's sign-in mail.
+  message, and erasing that subject cancels a send that has not gone yet and removes both.
 
-  If the mail carries something that works as a key, such as a confirmation link, a password
-  reset or a sign-in link, pass `clearOnSettle: true`. Once the send is over (sent, refused or
-  given up), the platform removes the subject and both bodies from the queued send, in the same
-  step that records the result. The record of who was written to, when, and how it ended stays.
-  Say how long the link or code works with `expiresAt` (a time at most 48 hours ahead). The mail then waits
+  Once the send is over (sent, refused or given up), the platform removes the subject, both bodies and the
+  attachments from the queued send, in the same step that records the result. This happens to every mail.
+  The recipient's address and the reason a mail was refused stay for at least 14 days, until the scope is
+  next visited, and are then removed too. When it was sent, how it ended and what it was `about` stay. If
+  your app needs the text or the address for longer, keep them in a table of your own. An app gets this when
+  it is built with the platform release that carries it. Copies already taken, such as backups and exports, keep
+  what they hold.
+
+  If the mail carries something that works as a key, such as a confirmation link, a password reset or a
+  sign-in link, say how long it works with `expiresAt` (a time at most 48 hours ahead). The mail then waits
   for the platform's daily mail quota for as long as it is valid, and is not sent once it has passed. Without
   it a mail the quota refuses is tried for about three hours and then given up. With it, the link or code stays in
   the waiting request until the mail is sent or its time passes, and is removed then. Set it only once the platform
   you run on has it: an older platform refuses the mail for good.
-  Add `clearAlso: ['fromName']` (or `'attachments'`, `'about'`) to remove those too. Until the
+  Pass `clearOnSettle: true` with `clearAlso: ['fromName']` (or `'about'`) to remove those at once too. Until the
   send is over the message is kept, because the platform reads it to send, so a backup taken in
   that window still holds it.
 
@@ -239,7 +241,7 @@ deliberately won't let you bind for yourself:
 - `provisions` — the apps your manager app creates tenants of (the tenant-provisioner
   request), turned on the same way (`setVerticalTenantProvisioner`).
 - `usesModels` — set it (`"usesModels": true`) if your app answers with a language model.
-  This is the one request answered with a **binding** rather than a relay: the platform appends
+  This is the one request answered with a **binding**: the platform appends
   `env.AI` — its own model runtime, on its own AI account — to your script. You still hold no
   credential, and you still cannot bind `ai` yourself; the allowlist refuses that, and the
   platform adds the binding after checking what *you* declared. Two switches have to agree for it
@@ -468,6 +470,12 @@ Legacy scopes that predate the stable serving script hop onto it once with
 left in the old script is deleted by the platform's scheduled sweep, the same for a
 `substrat scope rebind` onto another lineage. If you want a way back, snapshot or back up the
 scope **before** the move; the old copy is not kept as one.
+
+A move to another script carries the scope's own database. Where the version a scope runs declares a
+Durable Object class of its own besides that, or its manifest cannot be read, the move is refused with
+**409** and the scope stays where it is. `adopt-serving` and `scope rebind` also refuse a scope whose
+parent or child scopes would stay behind. A promote still goes through, and lists the installs it left
+where they were in `installsNotMoved`.
 
 ### A rebind answers one review {#a-rebind-answers-one-review}
 

@@ -39,6 +39,7 @@ export interface CostChartModel {
 export const TOP_N = 8;
 export const UNATTRIBUTED = 'unattributed';
 export const PLATFORM = 'platform';
+export const TEST_ENVIRONMENT = 'test-environment';
 
 /**
  * The part of a cost in nobody's price: cost − (price − markup), where price − markup is the cost the
@@ -170,6 +171,8 @@ export function costChartModel(
       for (const d of reading.residual.days) {
         add(collect(rows, PLATFORM, 'Platform'), d.day, d.platform);
         add(collect(rows, UNATTRIBUTED, 'Unattributed'), d.day, addDecimal(d.unmapped, d.unknown));
+        // The other environment's scripts, kept apart so the cut still adds up to the day's cost.
+        if (d.test !== undefined && d.test !== '0') add(collect(rows, TEST_ENVIRONMENT, 'Test environment'), d.day, d.test);
       }
       for (const u of unbilled) {
         const r = u.tenantId

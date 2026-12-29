@@ -1,4 +1,4 @@
-import type { AcceptSchemaLoss } from './load-schema-guard.js';
+import type { RestoreScopeOptions } from './load-schema-guard.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -8,7 +8,7 @@ import type { SourceReadMintInput } from './source-read.js';
 import type { SourceUploadMintInput } from './source-upload.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
-import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
+import type { ContractBindingTo, ContractBindingsOfTarget, JudgedBinding } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { ScriptHolds } from './script-holds.js';
@@ -64,6 +64,7 @@ import type {
   DelegatedReadRecord,
   OwnerTransferAudit,
   MemberChangeAudit,
+  FleetRegionPauseAudit,
   PeerBindingAudit,
   ConnectionBindingAudit,
   ConnectionShareAudit,
@@ -268,6 +269,7 @@ import type {
   OutsideReleaseHolders,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
+import type { ConnectorSweepStreak, ConnectorSweepStreakQuery } from './connector-sweep-streaks.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
 import type { ByteBody } from './byte-stream.js';
 import type { AttachmentOpenOptions, BlobStoreProvisionInput, BlobStoreRecord, OpenedAttachment, OpenedAttachmentStream } from './attachment-bytes.js';
@@ -278,6 +280,7 @@ import type {
   ExecutorRetryPolicy,
   ScopedConnectorConnection,
 } from './connector-transport.js';
+import type { StoredMailMode } from './email-intent.js';
 import type { TelemetryPruneReport } from './retention.js';
 import type { LiveReadSurface, LiveUpgradeRequest } from './live-read.js';
 import type { ReadTable } from './read-signals.js';
@@ -1268,6 +1271,37 @@ export interface InvokeOptions {
 /** How many of an invocation's own events `onEmitted` names (#1746). `total` is uncapped. */
 export const EMITTED_REPORT_CAP = 20;
 
+/**
+ * The most ids one `HostAdmin.deleteShippedAccessLog` call takes (K-24). A sweep whose access-log
+ * batch is larger deletes its shipment in slices of this size.
+ */
+export const SHIPPED_ACCESS_IDS_MAX = 500;
+
+/**
+ * What one confirmed access-log shipment stored (K-24): the sink's `ref` for the object and the
+ * rows put in it. `HostAdmin.deleteShippedAccessLog` records it on its `drainAccessLog` entry, so
+ * a staff read of the admin log can hold every drain to an object that holds at least its rows.
+ */
+export interface AccessLogShipment {
+  ref: string;
+  rows: number;
+}
+
+/**
+ * A shipment handed to `deleteShippedAccessLog`, checked before anything is deleted: a non-empty
+ * `ref` (opaque, as the sink's own) and a positive whole number of rows. Returns the fields the
+ * `drainAccessLog` entry carries, none when there is no shipment. The sweep hands one over only
+ * when its sink named something, so a receipt never decides whether a drain runs.
+ */
+export function accessLogShipmentFields(shipment: AccessLogShipment | undefined): Partial<AccessLogShipment> {
+  if (shipment === undefined) return {};
+  const { ref, rows } = shipment ?? {};
+  if (typeof ref !== 'string' || ref.length === 0 || !Number.isInteger(rows) || rows <= 0) {
+    throw substratError('validation_failed', 'shipment must be a non-empty ref and a positive number of rows');
+  }
+  return { ref, rows };
+}
+
 /** One event an operation emitted, as `onEmitted` reports it (#1746). */
 export interface EmittedEvent {
   readonly type: string;
@@ -1529,6 +1563,21 @@ export interface ReconcileOutcome {
    * unknown: the install is reconciled again.
    */
   entitlements?: string[];
+  /**
+   * The serving pin the scope had when the reconcile was read. The receipt is written only while the
+   * scope still has it: a scope moved to another script since was reconciled in the copy it left, and
+   * the copy it runs in is still owed one. Absent writes whatever the route.
+   */
+  routedBy?: { ref: string | null };
+}
+
+/** Which of a tenant's connection grants `listConnectionGrants` answers: the live ones, unless it says. */
+export interface ConnectionGrantsOf {
+  /**
+   * The grants taken back on this scope and not given again since, tenant-wide ones included: what a
+   * copy of the scope that was read before the removal still holds.
+   */
+  takenBackOn?: ScopeId;
 }
 
 export type MigrateScopeOutcome =
@@ -1926,6 +1975,14 @@ export interface ScheduleRunReport {
   byAlarm?: number;
   /** K-69: the alarm's schedules this visit found already overdue, with the alarm unset or later (`ExecutorDrainReport.overdue`). */
   overdue?: number;
+  /**
+   * K-69: schedules this call found due and left because another caller's run of them held the scope's
+   * claim, or had run them by the time this call took it. Each is also in `skipped`. A caller that waits on its own clock asks again soon rather than a
+   * cadence on, since the holder may end without recording a run. Reported only by a host whose scopes
+   * run their schedules from their own alarm (the Durable Object host); absent when none, from a host
+   * that predates it, and from the SQLite host, which skips such a run the same way without counting it.
+   */
+  claimHeld?: number;
 }
 
 /**
@@ -2350,6 +2407,16 @@ export interface StoredChannelMove {
   readonly at: string;
 }
 
+export interface ArchiveScopeOptions {
+  /**
+   * The contract bindings into the scope and its children that the retire guard read before it judged
+   * them (`judgedBindingsOf`). Given, the archive's own transaction refuses (`conflict`) when a live one
+   * from an install outside them is not in the list: a binding made after the guard read (#4401).
+   * Absent: the archive judges no binding, as for a reap or a copy.
+   */
+  readonly judgedBindings?: readonly JudgedBinding[];
+}
+
 export interface HostAdmin {
   /**
    * This same admin, with every row written through it also naming `onBehalfOf` (#977, #2069),
@@ -2559,7 +2626,7 @@ export interface HostAdmin {
    * invoke". Returns LIVE rows only — a grant whose connection was revoked is
    * tombstoned by the revoke cascade and absent here.
    */
-  listConnectionGrants(actor: PlatformActorId, tenantId: TenantId): Promise<ConnectionGrantRecord[]>;
+  listConnectionGrants(actor: PlatformActorId, tenantId: TenantId, opts?: ConnectionGrantsOf): Promise<ConnectionGrantRecord[]>;
   /**
    * Grant a permission to a MODULE's system principal (#383) — how a scheduled
    * operation is allowed to act on a scope without impersonating a person.
@@ -3730,8 +3797,10 @@ export interface HostAdmin {
     scriptRef: string, moveId: string,
     state: 'eligible' | 'retained' | 'kept' | 'done' | 'stranded',
     marker?: { loadStamp: string | null; revision: string | null },
-    /** A sweep's own claim: the entry settles only while it is still pending under that owner. */
-    opts?: { claimedBy?: string; strandedClass?: string | null },
+    /** `claimedBy`, a sweep's own claim: the entry settles only while it is still pending under that owner.
+     *  `ifPending`: only while it is pending at all, so a move that stopped never takes back what its bind
+     *  confirmed when only the answer to that bind was lost. */
+    opts?: { claimedBy?: string; strandedClass?: string | null; ifPending?: boolean },
   ): Promise<boolean>;
   /**
    * Record a copy made before this ledger existed (#1722's backfill) as `retained`: reached by reap
@@ -3751,7 +3820,9 @@ export interface HostAdmin {
   listScopeScriptCopies(
     actor: PlatformActorId,
     filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: ScopeScriptCopy['state']; limit?: number;
-      after?: { scriptRef: string; moveId: string } },
+      after?: { scriptRef: string; moveId: string };
+      /** The whole ledger in scope and script order, past every entry of this one; `null` for its first page. */
+      afterCopy?: { scopeId: ScopeId; scriptRef: string } | null },
   ): Promise<ScopeScriptCopy[]>;
   /**
    * #5265: what the directory holds of these script names, across every tenant, read by name (kernel
@@ -4573,6 +4644,18 @@ export interface HostAdmin {
     scopeId: ScopeId,
   ): Promise<Scope | undefined>;
 
+  /**
+   * #5537: a status revision for each named scope of `tenantId`. It moves with every status change, so
+   * one that left a status and came back reads differently, also across a directory restore. Compare a scope's string with an earlier one
+   * from the same host for equality, nothing else. A scope with none recorded, unknown, or another
+   * tenant's is absent.
+   */
+  scopeLifecycleRevisions(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeIds: readonly ScopeId[],
+  ): Promise<Partial<Record<ScopeId, string>>>;
+
   // -- scope data introspection (kernel-design §5.4's admin-query RPC) --------
   // A read-only window into a scope's OWN database — the console/dashboard "Data"
   // view. §5.4 named this seam ("a grant is a tuple in the scope's own database and
@@ -5125,7 +5208,7 @@ export interface HostAdmin {
    * `archivedFromStatus` (#1524), so a scope abandoned while still provisioning, which never
    * held data, is not metered for storage.
    */
-  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: ArchiveScopeOptions): Promise<void>;
   /**
    * archived → active. A RESTORE, never a flag flip (control-plane.md §4.2):
    * §9's meter can only charge on "active scope" if un-archiving is a deliberate,
@@ -5979,6 +6062,12 @@ export interface HostAdmin {
   listOpsFailures(actor: PlatformActorId, filter?: OpsFailureFilter): Promise<OpsFailureEntry[]>;
   /** The sweep record, newest-first by default. Reads are access-logged (K-24). */
   listSweepRuns(actor: PlatformActorId, filter?: SweepRunFilter): Promise<SweepRunEntry[]>;
+  /**
+   * Each named connection's run of failed sweeps since its newest success (`connectorSweepStreaksStatement`),
+   * in one read however many are named; where a tenant's ledger has moved out of the directory, one more
+   * per such tenant. Read for a view somebody opens, never by a scheduled pass. Access-logged (K-24).
+   */
+  listConnectorSweepStreaks(actor: PlatformActorId, query: ConnectorSweepStreakQuery): Promise<ConnectorSweepStreak[]>;
 
   /**
    * The fingerprint-grouped failure classes (#1233), most recently seen first.
@@ -5996,7 +6085,7 @@ export interface HostAdmin {
    * telemetry, not evidence. Optional so a host that predates it degrades the sweep's phase
    * to `null`.
    */
-  pruneTelemetry?(actor: PlatformActorId, limit: number): Promise<TelemetryPruneReport>;
+  pruneTelemetry?(actor: PlatformActorId, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport>;
   /**
    * The stored storage gauge (#1524): record the scheduled pass's attempts to read scope
    * database sizes. Each attempt replaces the scope's attempt row (what the pass picks due
@@ -6401,6 +6490,12 @@ export interface HostAdmin {
    */
   recordMemberChange(actor: PlatformActorId, entry: MemberChangeAudit): Promise<void>;
 
+  /**
+   * D-77: a deployment region paused or resumed by staff, as `pauseRegion` / `resumeRegion`. A platform row. The control
+   * plane writes it BEFORE the region's status moves and must not move it if this throws.
+   */
+  recordRegionPause(actor: PlatformActorId, entry: FleetRegionPauseAudit): Promise<void>;
+
   /** One intent or outcome of a tenant's peer-instance binding change (#1720). */
   recordConnectionBindingChange(actor: PlatformActorId, entry: ConnectionBindingAudit): Promise<void>;
   /**
@@ -6460,6 +6555,34 @@ export interface HostAdmin {
    * now one the operator opts out of rather than one the platform imposes.
    */
   pruneAccessLog(actor: PlatformActorId, limit: number): Promise<number>;
+
+  /**
+   * Delete the access rows of one shipment, by their ids, which the sink has just confirmed
+   * it holds: the stamp and the prune of one shipment as one write, so a row is written once
+   * when it leaves instead of twice (stamped, then deleted). Returns how many rows left.
+   *
+   * By id: a row is removed only once its own shipment is confirmed, so a row not among
+   * `ids`, whatever its id, is left for its own shipment. A row already drained is not
+   * deleted either. At most `SHIPPED_ACCESS_IDS_MAX` ids; more, none, or one that is not a string is refused
+   * (`validation_failed`) before anything is deleted.
+   *
+   * **Called only AFTER the sink confirms the write**, as `markAccessLogDrained` is. A pass
+   * that dies between the confirmation and this call leaves the rows undrained, and the next
+   * pass ships them again — the same outcome as dying before the stamp.
+   *
+   * The admin log records it as before: a `drainAccessLog` entry (`drained`, `upToId` — the
+   * batch's last id — and `drainedAt`) and a `pruneAccessLog` entry (`pruned`), in the same
+   * transaction as the delete, and neither when nothing left. Given the `shipment` the sink just
+   * confirmed, the `drainAccessLog` entry also carries its `ref` and `rows`; a shipment deleted in
+   * slices names the same object on each slice's entry. Rows stamped by an earlier release are
+   * left to `pruneAccessLog`.
+   */
+  deleteShippedAccessLog(
+    actor: PlatformActorId,
+    ids: readonly string[],
+    drainedAt: string,
+    shipment?: AccessLogShipment,
+  ): Promise<number>;
 
   /**
    * K-70 (tenants × time data leaves the objects): reconcile which directory data sets capture
@@ -7119,6 +7242,13 @@ export interface OpsFailureInput {
    * writer keeps one only at the start of this text (`withUpstreamReference`; `referenceInText`).
    */
   detail?: string | null;
+  /**
+   * Write nothing, and count nothing on the issue, when the ledger already holds a row with this one's
+   * operation, stage, code, scope, app and version (`OPS_FAILURE_HELD_SQL`). Judged inside the write, so
+   * callers that meet leave one row between them, which a read and then a write does not. The row's retention
+   * ends it. Only for a row with no tenant: ignored on any other.
+   */
+  once?: boolean;
 }
 
 /** How long a recorded copy move owns its pending entries before a sweep may settle them (#1722). */
@@ -7600,14 +7730,18 @@ export interface ScopeHost {
    * refused before anything is dropped, naming them (`loadSchemaLoss`).
    * `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a default: the load goes
    * ahead and the admin row records the reason. Every load's admin row names what the scope held
-   * that the dump does not.
+   * that the dump does not; for a scope another deployment serves, that is read from
+   * `opts.servingObjects`, since this host's own copy is not what is being replaced.
+   *
+   * `opts.acceptEmptyCells` changes nothing in the load: the caller has already made those cells NULL, on a
+   * person's word, and the admin row records the reason and the columns. A dump still holding one is refused.
    */
   restoreScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void>;
 
   /**

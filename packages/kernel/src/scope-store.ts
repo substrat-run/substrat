@@ -25,6 +25,7 @@ import {
   storeStagePageResult,
   storeWipeResult,
   strayCell,
+  strayCellMessage,
   substratError,
   type CheckSubject,
   type PlatformActorId,
@@ -401,6 +402,15 @@ function reservedInput(operation: ReservedStoreOperation, input: unknown): unkno
 }
 
 /**
+ * Refuse a store's tables that hold a value no database column can, which a store would keep as text. A page is
+ * judged as it is staged; a host that loads a scope's tables before its stores judges them all ahead of both.
+ */
+export function refuseStrayStoreCells(tables: readonly ScopeDumpTable[], binding?: string): void {
+  const cell = strayCell(tables);
+  if (cell) throw substratError('conflict', `${binding === undefined ? '' : `scope store '${binding}': `}${strayCellMessage(cell)}`);
+}
+
+/**
  * The platform's caller (#2207). A name that is not reserved is refused before
  * `send`, the mirror of {@link callScopeStore}. The result is parsed against the
  * operation's schema, so a store that answers the wrong shape fails here, and the
@@ -415,6 +425,7 @@ export async function callReservedStoreOperation<O extends ReservedStoreOperatio
     throw substratError('forbidden', `store operation '${operation}' is not reserved for the platform`);
   }
   const parsedInput = reservedInput(operation, input);
+  if (operation === 'substrat.stage-page') refuseStrayStoreCells((parsedInput as z.output<typeof storeStagePageInput>).tables);
   const request = storeRequest.parse({
     operation,
     // A page crosses as JSON where the store is a script of its own, so its bytes go tagged; the driver's own parse reads them back.

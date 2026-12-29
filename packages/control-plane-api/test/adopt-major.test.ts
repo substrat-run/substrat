@@ -1,5 +1,6 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -83,13 +84,13 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
   ];
 
   /** A pushed, admitted version carrying `migrations`; its migration digest is the one the host derives from them. */
-  const publish = async (s: string, version: string, migrations: DeclaredMigration[]): Promise<string> => {
+  const publish = async (s: string, version: string, migrations: DeclaredMigration[], own: string[] = []): Promise<string> => {
     const id = ulid();
-    const doClasses = ['ScopeDO'];
+    const doClasses = ['ScopeDO', ...own];
     await host.admin.publishVersion(staff, {
       id, verticalSlug: s, version, manifestDigest: `m-${version}`, permissionDigest: 'p',
       migrationDigest: await migrationDigestOf({ doClasses, migrations }),
-      deploymentRef: `${s}-${id.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses, migrations }),
+      deploymentRef: `${s}-${id.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses, migrations, bindings: [SCOPE_STORE_BINDING] }),
     });
     await host.admin.admitVersion(staff, id).catch(() => undefined);
     return id;
@@ -284,6 +285,27 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
     expect((await forksOf(s)).length).toBe(1);
   });
 
+  it('keeps the rollback point when the route has changed and what follows it fails', async () => {
+    const apart = 'shelf-r';
+    const from = stableDeploymentRefFor(apart);
+    const to = majorServingRefFor(apart, 2);
+    await host.admin.registerVertical(staff, { slug: apart, name: 'Shelf R', source: 'cli', ownerTenant: other, listed: true });
+    const one = await publish(apart, '1.0.0', [MIGRATION_1]);
+    const two = await publish(apart, '2.0.0', [MIGRATION_1, MIGRATION_2]);
+    await host.admin.setVerticalServing(staff, apart, { ref: from, versionId: one, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+    const s = await install(apart, from, one, rows('r'));
+    await releaseMajor(apart, to, two, 1);
+    const reassert = vi.spyOn(host.admin, 'reassertSystemSwitches').mockRejectedValue(new ControlPlaneError(503, 'the deployment did not answer'));
+    try {
+      expect((await post(installer, s, 'adopt-major', { major: 2 })).status).toBe(503);
+    } finally {
+      reassert.mockRestore();
+    }
+    expect(await scope(s)).toMatchObject({ servingRef: to });
+    const [kept] = await forksOf(s);
+    expect(storeOf(from).get(kept!.id)).toEqual(rows('r'));
+  });
+
   it('refuses a move whose newer major does not continue from the migrations the scope applied', async () => {
     const diverged = 'shelf-b';
     await host.admin.registerVertical(staff, { slug: diverged, name: 'Shelf B', source: 'cli', ownerTenant: other, listed: true });
@@ -301,6 +323,21 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
     expect(await scope(s)).toMatchObject({ servingRef: stemB });
     expect(await forksOf(s)).toEqual([]);
     expect(storeOf(stemB).get(s)).toEqual(rows('b'));
+  });
+
+  it('refuses a move from a major that holds state the move does not carry, and moves nothing', async () => {
+    const own = 'shelf-d';
+    await host.admin.registerVertical(staff, { slug: own, name: 'Shelf D', source: 'cli', ownerTenant: other, listed: true });
+    const one = await publish(own, '1.0.0', [MIGRATION_1], ['IdentityDO']);
+    const two = await publish(own, '2.0.0', [MIGRATION_1, MIGRATION_2]);
+    const stemD = stableDeploymentRefFor(own);
+    await host.admin.setVerticalServing(staff, own, { ref: stemD, versionId: one, doClasses: ['ScopeDO', 'IdentityDO'], migrationTag: 'v1' });
+    const s = await install(own, stemD, one, rows('d'));
+    await releaseMajor(own, majorServingRefFor(own, 2), two, 1);
+    const res = await post(installer, s, 'adopt-major', { major: 2 }, asInstaller);
+    expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ detail: expect.stringContaining('holds state the platform cannot move (IdentityDO)') })]);
+    expect(await scope(s)).toMatchObject({ servingRef: stemD, verticalVersionId: one });
+    expect(await forksOf(s)).toEqual([]);
   });
 
   // K-65: each install is told about the update within its major after its pointer caught up, from

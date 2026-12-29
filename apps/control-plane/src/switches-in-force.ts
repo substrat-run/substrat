@@ -9,6 +9,11 @@ import {
   intentDrainNetOf,
   lakePassNetOf,
   scopeFacetMoveApps,
+  SUPERVISOR_SIGNED_PATHS,
+  supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
+  supervisorSignedHeld,
+  type SupervisorSignedPath,
   sweepNetApps,
   parseDirectoryLakeAdminWindow,
   parseDirectoryLakeReads,
@@ -16,7 +21,6 @@ import {
 } from '@substrat-run/control-plane-api';
 import { parseDirectoryLakeCapture } from '@substrat-run/kernel';
 import { parseAppSwitch } from './delivery-broker-switch.js';
-import { lakeSealStateOf } from './lake-seal.js';
 import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
 
 /** What the control plane reads to place a kind of due work. A structural subset of `Env`, so this module imports none of it. */
@@ -160,21 +164,21 @@ export interface SwitchesEnv {
   LAKE_PASS_NET?: string;
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   SCOPE_FACET_MOVE_APPS?: string;
+  SUPERVISOR_SIGNED_RELAY_APPS?: string;
+  SUPERVISOR_SIGNED_PEER_APPS?: string;
+  SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
+  WIRE_SIGN?: string;
   DELIVERY_BROKER_LAKE?: string;
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
   DELIVERY_DRAIN_RETIRED?: string;
   DELIVERY_BROKER_RELAY?: string;
   ENVIRONMENT_BROKER_RELAY?: string;
   DELIVERY_BROKER_PEER?: string;
-  LAKE_PAYLOAD_SEAL?: string;
-  SECRET_BOX_KEY?: string;
-  SECRET_BOX_KEY_ID?: string;
   DIRECTORY_LAKE_READS?: string;
   DIRECTORY_LAKE_PRUNE?: string;
   DIRECTORY_LAKE_ADMIN_ARCHIVE?: string;
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
   CREDENTIAL_RESOLVER?: string;
-  CHILD_SCOPES_FOLLOW?: string;
 }
 
 /**
@@ -199,17 +203,6 @@ function ofOnOff(setting: string, value: string | undefined, trimmed: boolean): 
   const v = trimmed ? value?.trim() : value;
   if (v === undefined || v === '' || v === 'off') return { setting, state: 'off' };
   return { setting, state: v === 'on' ? 'on' : 'unrecognised' };
-}
-
-/** `LAKE_PAYLOAD_SEAL` through `lakeSealStateOf`: whether it seals and whether a wrapping key of the right size is held. Never a value, never the key or its id. */
-function ofSeal(env: SwitchesEnv): SwitchInForce {
-  const seal = lakeSealStateOf(env);
-  if (!seal.valueKnown) return { setting: 'LAKE_PAYLOAD_SEAL', state: 'unrecognised' };
-  if (!seal.sealing) return { setting: 'LAKE_PAYLOAD_SEAL', state: 'off' };
-  // Sealing with no usable wrapping key seals nothing and the lake waits: that is not `on`.
-  return seal.wrappingKey
-    ? { setting: 'LAKE_PAYLOAD_SEAL', state: 'on' }
-    : { setting: 'LAKE_PAYLOAD_SEAL', state: 'held', held: 'sealing is asked for and there is no usable wrapping key: nothing is sealed and the lake waits' };
 }
 
 function ofDirectoryReads(value: string | undefined): SwitchInForce {
@@ -252,6 +245,14 @@ function ofAdminWindow(value: string | undefined): SwitchInForce {
   }
 }
 
+/** A signed path asked for that no upload is given now, whatever the setting names, is `held`. A script uploaded before keeps what it was given. */
+function ofSignedPath(env: SwitchesEnv, path: SupervisorSignedPath): SwitchInForce {
+  const { setting } = SUPERVISOR_SIGNED_PATHS[path];
+  const row = ofSelection(setting, supervisorSignedApps(env[setting]));
+  const held = supervisorSignedHeld(path, supervisorSignedEnvironmentOf(env));
+  return row.state === 'selected' && held !== null ? { ...row, state: 'held', held: `for each new upload: ${held}` } : row;
+}
+
 /**
  * The settings the target document waits on that this worker reads, each as its own reader says. Left out, for want of a reader
  * of their own, are the ones parsed inline where they are used.
@@ -276,12 +277,13 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofBrokerList('DELIVERY_BROKER_RELAY', env.DELIVERY_BROKER_RELAY),
     ofOnOff('ENVIRONMENT_BROKER_RELAY', env.ENVIRONMENT_BROKER_RELAY, false),
     ofBrokerList('DELIVERY_BROKER_PEER', env.DELIVERY_BROKER_PEER),
-    ofSeal(env),
     ofDirectoryReads(env.DIRECTORY_LAKE_READS),
     ofDirectoryPrune(env.DIRECTORY_LAKE_PRUNE),
     ofAdminArchive(env.DIRECTORY_LAKE_ADMIN_ARCHIVE),
     ofAdminWindow(env.DIRECTORY_LAKE_ADMIN_WINDOW_DAYS),
     ofOnOff('CREDENTIAL_RESOLVER', env.CREDENTIAL_RESOLVER, false),
-    ofOnOff('CHILD_SCOPES_FOLLOW', env.CHILD_SCOPES_FOLLOW, false),
+    ofSignedPath(env, 'relay'),
+    ofSignedPath(env, 'peer'),
+    ofSignedPath(env, 'platform'),
   ];
 }

@@ -395,6 +395,13 @@ describe('VerticalClient — refusal bodies surface verbatim (#424)', () => {
     expect(err!.message).toBe('not a platform call');
   });
 
+  it('a sentence past 2000 characters is cut in the message, and whole in the body', async () => {
+    const body = JSON.stringify({ detail: 'x'.repeat(5000) });
+    const err = await provisionErr(answering(503, body));
+    expect(err!.message).toBe('x'.repeat(2000));
+    expect(err!.body).toBe(body);
+  });
+
   it('JSON of any OTHER shape surfaces as its raw text rather than being dropped', async () => {
     const err = await provisionErr(answering(500, JSON.stringify({ message: 'boom', code: 7 })));
     expect(err!.message).toBe('app refused provisioning (500): {"message":"boom","code":7}');
@@ -725,6 +732,9 @@ describe('VerticalClient.pruneDrainedEventsReporting (#3540 c)', () => {
     [200, JSON.stringify({ pruned: 2 }), { pruned: 2 }],
     [200, JSON.stringify({ pruned: 2, alarmPruned: reported }), { pruned: 2, alarmPruned: reported }],
     [200, JSON.stringify({ pruned: 2, alarmPruned: { count: 'many' } }), { pruned: 2 }],
+    // Settled mail, the same way: figures that parse, and nothing from an answer that does not.
+    [200, JSON.stringify({ pruned: 2, settledMail: { due: 1, dueMore: false } }), { pruned: 2, settledMail: { due: 1, dueMore: false } }],
+    [200, JSON.stringify({ pruned: 2, settledMail: { due: 'ada@example.com' } }), { pruned: 2 }],
     [404, '{}', null],
     [501, '{}', null],
   ])('answers %i as %s', async (status, body, expected) => {
@@ -2073,6 +2083,7 @@ describe('bytes in a dump cross to a deployment and back, and one too old for th
       status: 409,
       body: undefined,
       message: expect.stringMatching(/^table "files", column "body" holds bytes, and the version of the app that runs was built before a copy could carry them: push the app again/),
+      why: 'its table "files", column "body" holds bytes, and the version of the app it runs was built before a copy could carry them',
     });
     await expect(read1(files('{}'))).resolves.toBeDefined();
   });
@@ -2094,7 +2105,7 @@ describe('bytes in a dump cross to a deployment and back, and one too old for th
     await load(now.client, bytes);
     expect(now.asked.map((a) => (a.body as { tables: unknown }).tables)).toMatchObject([[{ rows: { tagged: [['a'], [{ $bytes: 'AP8H' }]] } }]]);
     for (const deployment of olds) {
-      await expect(load(answering(deployment).client, bytes)).rejects.toMatchObject({ status: 409, body: undefined, message: expect.stringContaining('nothing was loaded: push the app again') });
+      await expect(load(answering(deployment).client, bytes)).rejects.toMatchObject({ status: 409, body: undefined, why: expect.stringContaining('the new version of the app was built before a load could take them'), message: expect.stringContaining('nothing was loaded: push the app again') });
       await expect(load(answering(deployment).client, 'text')).resolves.toBeDefined();
     }
     // Any other refusal is its own, whatever the load held.

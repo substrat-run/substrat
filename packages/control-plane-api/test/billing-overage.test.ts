@@ -6,7 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { connectionId, PAYMENT_METHOD_ENTITLEMENT, platformActorId, scopeId, tenantId, type CloudflareUsageDay, type TenantId } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox, type ConnectionBinder } from '@substrat-run/kernel';
 import { MANAGED_MONTHS_MAX } from '../src/billing-allowance.js';
-import { centsDown, createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type BillingCardDoors } from '../src/index.js';
+import { centsDown, ConnectionRelayError, createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type BillingCardDoors } from '../src/index.js';
 
 /**
  * D-88 (#3186): staff charge a closed month's overage. Only a team holding a card, whose month is
@@ -275,6 +275,25 @@ describe("charging a closed month's overage (D-88)", () => {
     } finally {
       charged.get(`${first}:${CARD}:${MONTH}`)!.finalized = true;
       boundTo = first;
+    }
+  });
+
+  it("answers a refused charge in the relay's words and logs its status", async () => {
+    const refusing = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service),
+      connectionLandings: { read: (slug, v) => host.versionConnectionLandings(slug, v), binders: { stripe: binder } },
+      billingCard: { app: APP, doors: { ...doors, chargeRecords: async () => [], charge: async () => { throw new ConnectionRelayError('Stripe refused to charge: buyer@example.com', 400); } } },
+      billingOverage: { now: () => NOW },
+    });
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const body = (await (await run(MONTH, refusing)).json()) as { results: { tenantId: TenantId; outcome: string; amountUsd?: string; detail?: string }[] };
+      const refused = body.results.find((r) => r.tenantId === CARD)!;
+      expect(refused).toMatchObject({ outcome: 'failed', detail: 'Stripe refused to charge: buyer@example.com' });
+      const lines = log.mock.calls.map(([line]) => JSON.parse(String(line)) as { tenantId: string }).filter((l) => l.tenantId === CARD);
+      expect(lines).toEqual([{ event: 'billing-overage.failed', tenantId: CARD, month: MONTH, amountUsd: refused.amountUsd, status: 400 }]);
+    } finally {
+      log.mockRestore();
     }
   });
 

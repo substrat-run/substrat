@@ -56,13 +56,20 @@ interface FenceStorage {
 /**
  * Does this object's own storage hold a broker's rows (the forward fence's question)? Any row in a
  * `broker_*` table but `broker_schema`, which a broker writes when it wakes whether or not it was
- * ever handed anything.
+ * ever handed anything. Or a counter such a table left behind: its numbers go on being part of the lake's
+ * key (`broker_delivery_events.seq`) after its rows are shipped and pruned, so a broker that started again
+ * at 1 would use a number twice.
  */
 export function holdsBrokerData(storage: FenceStorage): boolean {
   const tables = storage.sql
     .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'broker\\_%' ESCAPE '\\' AND name <> 'broker_schema'`)
     .toArray() as { name: string }[];
-  return tables.some(({ name }) => storage.sql.exec(`SELECT 1 FROM "${name.replaceAll('"', '""')}" LIMIT 1`).toArray().length > 0);
+  if (tables.some(({ name }) => storage.sql.exec(`SELECT 1 FROM "${name.replaceAll('"', '""')}" LIMIT 1`).toArray().length > 0)) return true;
+  // SQLite keeps `sqlite_sequence` from the first AUTOINCREMENT table on, with a row per table that ever numbered one.
+  return (
+    storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'`).toArray().length > 0 &&
+    storage.sql.exec(`SELECT 1 FROM sqlite_sequence WHERE name LIKE 'broker\\_%' ESCAPE '\\' LIMIT 1`).toArray().length > 0
+  );
 }
 
 /**
@@ -93,7 +100,16 @@ export type BrokerAsk<T> =
       readonly status?: number;
       readonly retryAfterMs?: number;
       readonly permanent?: boolean;
+      /** Not a failure: the receiver has it and asks for this long (`DeliveryFailure`'s `waitMs`). */
+      readonly waitMs?: number;
     };
+
+/** One intent of one scope, as a facet names it to its supervisor. */
+export interface BrokerIntentRef {
+  readonly tenantId: string;
+  readonly scopeId: string;
+  readonly id?: string;
+}
 
 /** The scope reads a broker's receivers make, and nothing else of the scope's surface. */
 export const BROKER_SCOPE_READS = ['intentDeliveryState', 'eventLakeState'] as const;
@@ -109,8 +125,18 @@ export type BrokerScopeRead = (typeof BROKER_SCOPE_READS)[number];
 export interface BrokerPlatformHandle {
   /** A5, A6: one primary-key read of a scope's intent or event state, for a receiver. */
   scopeState(scopeId: string, read: BrokerScopeRead, id: string): Promise<IntentState | EventLakeState>;
-  /** A5: ask the control plane to drain one scope's intents now (`askControlPlaneToDrain`). */
-  drain(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<DriveAnswer>>;
+  /**
+   * A5: ask the control plane to drain one scope's intents now (`askControlPlaneToDrain`). The intent's
+   * id and type go with it: a drain that leaves an app's queued peer calls to the broker runs the one named.
+   */
+  drain(message: BrokerIntentRef & { type?: string }): Promise<BrokerAsk<DriveAnswer>>;
+  /**
+   * D-90 (§5): deliver one queued peer call now. The supervisor runs the whole of it, as the object form's
+   * broker does (`platformPeerReceiver`): it reads the call from its scope, has the control plane deliver
+   * it, and settles the answer in the scope. The facet names the call and never its outcome, and of a
+   * failure it gets the status, the wait and one fixed text. `not-owned` is the way back: the call is the drain's.
+   */
+  peerCall(message: BrokerIntentRef & { id: string }): Promise<BrokerAsk<'delivered' | 'not-owned'>>;
   /** A6: ask the control plane to ship one scope's events to the lake now (`askControlPlaneToShip`). */
   ship(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<LakeShipAnswer>>;
   /**
@@ -160,6 +186,12 @@ export type BrokerCarried = (typeof BROKER_CARRIED)[number];
 
 /** The facet's env key naming what is carried, comma-separated; absent when nothing is. */
 export const BROKER_CARRIED_KEY = 'SUBSTRAT_BROKER_CARRIED';
+
+/**
+ * Step B: the facet's env key naming the attempt it takes rows for, a constant of its entry. A facet
+ * loaded with it is an end of a move and no broker (`brokerMoveFacet`); without it, it serves.
+ */
+export const BROKER_ATTEMPT_KEY = 'SUBSTRAT_BROKER_ATTEMPT';
 
 /** What a facet's env says is carried. Anything it does not name is not. */
 export function brokerCarriedOf(env: { readonly SUBSTRAT_BROKER_CARRIED?: string } | undefined): Set<BrokerCarried> {

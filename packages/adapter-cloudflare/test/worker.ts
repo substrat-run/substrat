@@ -60,6 +60,7 @@ import {
   DECLARED_ROLES_FIXTURE,
   DECLARED_ENTITLEMENTS_FIXTURE,
 } from '@substrat-run/contract-tests';
+import { SCOPE_PROMPTS_BINDING } from '@substrat-run/contracts/wire-headers';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
@@ -698,6 +699,8 @@ export interface DeliveryBrokerTestState {
   rejections: number;
   /** Passes still to throw from inside (the broker's clock throws on its next read), so `runPass` fails as a whole. */
   passThrows?: number;
+  /** While set, the ids of each batch the broker took, in order: a batch handed off twice is here twice. */
+  accepted?: string[][];
 }
 export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
   ((globalThis as Record<symbol, DeliveryBrokerTestState>)[DELIVERY_BROKER_TEST] ??= {
@@ -744,7 +747,9 @@ export class TestDeliveryBrokerDO extends TestDeliveryBrokerBase {
       state.refused.push([...messages]);
       throw new Error('broker unreachable');
     }
-    return super.handOff(messages);
+    const answer = await super.handOff(messages);
+    state.accepted?.push(messages.map((m) => m.id));
+    return answer;
   }
   override async eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure> {
     const state = deliveryBrokerTest();
@@ -763,8 +768,8 @@ export class TestDeliveryBrokerDO extends TestDeliveryBrokerBase {
    * runtime's own alarm would fire in the background and race the suite's reads, so it does nothing.
    */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 /** A broker with no receiver, as A1 ships it: it holds what it accepts. */
@@ -903,7 +908,19 @@ export class RealRelayReceiverBrokerDO extends RealRelayReceiverBrokerBase {
 }
 /** The app slug the broker scopes hand off under. */
 export const DELIVERY_BROKER_APP = 'broker-vertical';
-const BrokerScopeBase = defineScopeDO([orderedSenderMod], contractTestBareOps);
+/** A plain write as an app makes one: a row in an indexed table of its own, and one event. */
+const noteOps: typeof contractTestBareOps = {
+  'note/init': ((ctx) => {
+    ctx.sql.exec('CREATE TABLE note (id TEXT PRIMARY KEY, list TEXT NOT NULL)');
+    ctx.sql.exec('CREATE INDEX note_list ON note (list)');
+  }) as (typeof contractTestBareOps)[string],
+  'note/add': ((ctx, input: { id: string }) => {
+    ctx.sql.exec('INSERT INTO note (id, list) VALUES (?, ?)', [input.id, 'l1']);
+    ctx.emit({ type: 'note.added', schemaVersion: 1, entity: { entityType: 'note', entityId: input.id }, piiClass: 'none', payload: { id: input.id } });
+  }) as (typeof contractTestBareOps)[string],
+  'note/list': ((ctx) => ctx.sql.query('SELECT id FROM note ORDER BY id LIMIT 20')) as (typeof contractTestBareOps)[string],
+};
+const BrokerScopeBase = defineScopeDO([orderedSenderMod], { ...contractTestBareOps, ...noteOps });
 /** Scopes with the broker bound, as an app's script binds `SUBSTRAT_DELIVERY_BROKER`. */
 export class BrokerScopeDO extends BrokerScopeBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace; HOLDING_DELIVERY_BROKER: DurableObjectNamespace }) {
@@ -994,8 +1011,8 @@ export class TelemetryDeliveryBrokerDO extends TelemetryDeliveryBrokerBase {
   }
   /** Driven by the suite (`drive`), as `TestDeliveryBrokerDO` is. */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 export class TelemetryBrokerScopeDO extends BrokerScopeBase {
@@ -1192,6 +1209,42 @@ export class ShadowWakeScopeDO extends ShadowWakeBase {
 }
 
 /**
+ * Two deployed scripts of one app, for moving a scope between them (moved-scope-reconcile.test.ts): the
+ * schedules on the scope's own alarm, the wake's ask of the control plane (recorded, answered `live`) and a
+ * delivery broker, as a hosted script has them. The classes are identical, as `PreviewV1ScopeDO`'s are.
+ */
+export const MOVED_ASKS = Symbol.for('substrat.test.moved-asks');
+export const movedAsks = (): { scopeId: string }[] => ((globalThis as Record<symbol, { scopeId: string }[]>)[MOVED_ASKS] ??= []);
+type MovedEnv = ScopeDoEnv & CadenceDueEnv & { MOVED_FROM_SCOPE: DurableObjectNamespace; MOVED_TO_SCOPE: DurableObjectNamespace; SHADOW_DELIVERY_BROKER: DurableObjectNamespace };
+const movedScriptEnv = (env: MovedEnv, own: DurableObjectNamespace) => ({
+  ...env,
+  CADENCE_DUE_SCOPE: own,
+  SUBSTRAT_PURGE_DUE: 'event',
+  SUBSTRAT_CADENCE_DUE: 'alarm',
+  SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm',
+  SWEEPER: env.CADENCE_DUE_SWEEPER,
+  SUBSTRAT_DELIVERY_BROKER: env.SHADOW_DELIVERY_BROKER,
+  SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP,
+  [SCOPE_PROMPTS_BINDING]: {
+    fetch: async (_url: string, init: { body: string }) => {
+      movedAsks().push(JSON.parse(init.body) as { scopeId: string });
+      return Response.json({ wake: { platformRequests: 'scope', events: 'scope', broker: 'live' } });
+    },
+  },
+}) as unknown as ScopeDoEnv;
+const MovedBase = defineScopeDO([scheduleMod, dueMod], {});
+export class MovedFromScopeDO extends MovedBase {
+  constructor(ctx: DurableObjectState, env: MovedEnv) {
+    super(ctx, movedScriptEnv(env, env.MOVED_FROM_SCOPE));
+  }
+}
+export class MovedToScopeDO extends MovedBase {
+  constructor(ctx: DurableObjectState, env: MovedEnv) {
+    super(ctx, movedScriptEnv(env, env.MOVED_TO_SCOPE));
+  }
+}
+
+/**
  * #3471 (A5): the class the uploader supplies, forwarding to the broker this bundle's `defineScopeDO`
  * registered. Its control plane is an origin the suite answers itself (`fetch` is spied on), so
  * the live receiver's real ask is what a test sees.
@@ -1203,8 +1256,8 @@ export class SuppliedDeliveryBrokerDO extends SubstratDeliveryBrokerDO {
   }
   /** The suite runs the forwarded alarm itself (`drive`); one armed by a handoff would race it. */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 export class SuppliedBrokerScopeDO extends BrokerScopeBase {
@@ -1767,15 +1820,22 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
 
 /**
  * A coalescer whose pass records what it was asked for and then throws, until the log says
- * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost.
+ * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost. Once the log says
+ * `gone:<scope>` it stores a key of its own and answers that the producer is gone; once it says `held:<scope>`,
+ * and until `back:<scope>`, it rests for a day.
  */
 /** Set to make `KickThrowDO`'s `onError` hook throw too. */
 export const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
 export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
-  run: async (env, producer, wants) => {
+  run: async (env, producer, wants, _returns, storage) => {
     const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
     await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
+    if ((await log.lines()).includes(`gone:${producer.scopeId}`)) {
+      await storage.put('own', 1);
+      return { gone: true };
+    }
+    if ((await log.lines()).includes(`held:${producer.scopeId}`) && !(await log.lines()).includes(`back:${producer.scopeId}`)) return { rest: { ms: 86_400_000, wants: ['waiting'] } };
     if (!(await log.lines()).includes(`heal:${producer.scopeId}`)) throw new Error('the pass failed');
     await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
   },

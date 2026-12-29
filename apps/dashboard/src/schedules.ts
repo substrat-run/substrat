@@ -38,7 +38,7 @@ export function overdueGraceMinutes(everyMinutes: number): number {
  * How long the scope may go without ANY sweep row — skips included — before the
  * verdicts stop blaming schedules and start naming the sweeper. Two windows: one
  * window is an ordinary cron gap, two is a stopped loop. Plus one pass: a scope's liveness pulse is held
- * back while its newest row is under eight minutes old (`PULSE_ROW_REFRESH_MS`), which leaves a live
+ * back while its newest pulse is under eight minutes old (`PULSE_ROW_REFRESH_MS`), which leaves a live
  * scope's newest row up to about 30 minutes old when one pass misses it.
  */
 export const SWEEPER_SILENT_AFTER_MS = (2 * SWEEP_WINDOW_MINUTES + SWEEP_PASS_MINUTES) * 60_000;

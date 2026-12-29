@@ -120,7 +120,7 @@ export type ScimBulk = (operations: unknown[]) => Promise<{ location?: string }[
 export type ScimSet = (active: boolean, query?: string) => Promise<Response>;
 
 /** Bo, provisioned over SCIM (it changes only whom it made), with a password to sign in with. */
-export async function provisionBo(i: World, admin: string): Promise<{ id: string; scim: ScimSet; bulk: ScimBulk }> {
+export async function provisionBo(i: World, admin: string): Promise<{ id: string; scim: ScimSet; bulk: ScimBulk; remove: () => Promise<Response> }> {
   const at = (path: string, headers: Record<string, string>, method: string, body: unknown) =>
     i.stub.fetch(new Request(`${ORIGIN}${path}`, { method, headers: { origin: ORIGIN, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }));
   const registered = await at('/__admin/clients', { cookie: admin }, 'POST', { application_type: 'machine', client_name: 'Portal', client_credentials_scopes: ['users:provision'] });
@@ -143,7 +143,8 @@ export async function provisionBo(i: World, admin: string): Promise<{ id: string
     expect(answers.filter((o) => !o.status.startsWith('2'))).toEqual([]);
     return answers;
   };
-  return { id, scim, bulk };
+  const remove = () => at(`/scim/v2/Users/${id}`, bearer, 'DELETE', undefined);
+  return { id, scim, bulk, remove };
 }
 
 export const SHAPES = [['its own object', false], ['partitions', true]] as const;

@@ -80,6 +80,34 @@ describe('install intents (K-68 step 3f, option A)', () => {
     expect((await index(vertical).listScopes({ vertical })).map((r) => r.scope_id)).toEqual([committed]);
   });
 
+  it('a new intent sets the alarm where the one standing will not fire: an hour past, never run', async () => {
+    const vertical = app();
+    const stub = index(vertical);
+    const sets: number[] = [];
+    await runInDurableObject(stub, (_i, state) => {
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const realSet = storage['setAlarm']!.bind(state.storage);
+      storage['getAlarm'] = () => Promise.resolve(sets.length > 0 ? sets.at(-1)! : Date.now() - 3_600_000);
+      storage['setAlarm'] = (at: unknown) => {
+        sets.push(Number(at));
+        return realSet(at);
+      };
+    });
+    try {
+      const before = Date.now();
+      await stub.registerInstallIntent({ intentId: ulid(), tenantId: `t-${ulid()}`, scopeId: ulid(), vertical });
+      // Set again for now, which runs what is due and arms the next.
+      expect(sets).toHaveLength(1);
+      expect(sets[0]).toBeGreaterThanOrEqual(before);
+    } finally {
+      await runInDurableObject(stub, (_i, state) => {
+        const storage = state.storage as unknown as Record<string, unknown>;
+        delete storage['getAlarm'];
+        delete storage['setAlarm'];
+      });
+    }
+  });
+
   it('an overdue intent the directory cannot answer for is kept and says why; a projection settles it only by holding it', async () => {
     const vertical = app();
     const tenantId = `t-${ulid()}`;

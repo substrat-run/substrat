@@ -3504,6 +3504,10 @@ export function createCloudflareUsageDayReader(opts: {
 
   // The namespace's script names, once per reader.
   let scriptList: Promise<NonNullable<CloudflareUsageDay['scripts']>> | undefined;
+  // The other environment's namespace, by the rule the wrangler configs use: `<namespace>-test`. An
+  // environment whose own namespace already ends so has no other to read.
+  const otherNamespace = opts.dispatchNamespace && !opts.dispatchNamespace.endsWith('-test') ? `${opts.dispatchNamespace}-test` : null;
+  let otherScriptList: Promise<NonNullable<CloudflareUsageDay['scripts']>> | undefined;
   const listScripts = async (namespace: string): Promise<NonNullable<CloudflareUsageDay['scripts']>> =>
     (await listDispatchScripts({ accountId: opts.accountId, apiToken: opts.apiToken, namespace, fetch: send })).map((script) => ({ script }));
 
@@ -3606,6 +3610,15 @@ export function createCloudflareUsageDayReader(opts: {
         })
       : null;
     const scripts = scriptsNow !== null && day >= oldestScriptDay ? scriptsNow : null;
+    // Read only beside our own list, so a name in both can be left unknown; a failed read leaves the day without it.
+    const otherScripts =
+      scripts !== null && otherNamespace !== null
+        ? await (otherScriptList ??= listScripts(otherNamespace)).catch((err: unknown) => {
+            otherScriptList = undefined;
+            console.warn('cost-rollup: the other environment\'s script list was not read:', err instanceof Error ? err.message : String(err));
+            return null;
+          })
+        : null;
     namespaces ??= listNamespaces().catch((err: unknown) => {
       // A failed list is not kept: the next day's read asks again.
       namespaces = undefined;
@@ -3660,6 +3673,7 @@ export function createCloudflareUsageDayReader(opts: {
             })),
           }),
       ...(scripts === null ? {} : { scripts }),
+      ...(otherScripts === null ? {} : { otherEnvironmentScripts: otherScripts }),
       ...(volume !== null && 'rows' in volume ? { observability: volume.rows } : {}),
       ...(dispatchScripts !== null ? { dispatchScripts } : {}),
       ...(r2 !== null ? { r2 } : {}),

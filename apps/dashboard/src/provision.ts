@@ -14,6 +14,7 @@ import {
   type BindAcknowledgement,
   type ExportBreak,
   type Page,
+  type ParsedHostname,
   type PermissionKey,
   type PlatformActorId,
   type PrincipalId,
@@ -23,6 +24,9 @@ import {
   type ScopeStoreDump,
   type ScopeId,
   type TenantId,
+  isMaskedDump,
+  MASKED_RESTORE_REFUSAL,
+  SubstratError,
 } from '@substrat-run/contracts';
 import { assertNoSchemaLoss, bindExportBreakRefusal, loadSchemaLoss, uploadedFileAccept, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
 import { invitesModule } from '@substrat-run/engine-invites';
@@ -1361,6 +1365,8 @@ export async function updateApp(
     snapshot?: boolean;
     /** #1756: update even though prod drops an export another app in this tenant imports. */
     acknowledge?: BindAcknowledgement;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
 ): Promise<UpdateAppResult> {
@@ -1436,10 +1442,23 @@ export async function updateApp(
     appScopeId: input.appScopeId,
     verticalSlug: input.verticalSlug,
     appHostname,
+    baseDomain: input.baseDomain,
     ...(input.controlPlane ? { controlPlane: input.controlPlane } : {}),
   }).catch(() => {});
 
   return result;
+}
+
+/**
+ * The name an app's further names derive from: its own, except that a platform name outside
+ * `baseDomain` keeps its label and moves under it. TEST shares production's zone, so an app there may
+ * still have a name only production's router answers; a name derived beside it would be refused
+ * (#4245). A custom domain is never moved, and no `baseDomain` moves nothing.
+ */
+function derivedFrom(appHostname: string | null | undefined, baseDomain: string | undefined): ParsedHostname | undefined {
+  const parsed = appHostname ? parseHostname(appHostname) : undefined;
+  if (!parsed || !baseDomain || !isPlatformHost(appHostname!, [DEFAULT_PLATFORM_BASE_DOMAIN]) || isPlatformHost(appHostname!, [baseDomain])) return parsed;
+  return { label: parsed.label, rest: `global.${baseDomain}` };
 }
 
 /**
@@ -1458,6 +1477,8 @@ export async function snapshotApp(
     ttlDays?: number;
     /** The app's bound hostname — the preview URL is derived from its first label. */
     appHostname?: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
 ): Promise<{ id: string; expiresAt: string | null; url: string | null }> {
@@ -1507,12 +1528,13 @@ async function bindSnapshotHostname(
     node: DashboardNode;
     appScopeId: ScopeId;
     appHostname?: string | null;
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
   snapId: ScopeId,
 ): Promise<string | null> {
   // The parse is the guard — `includes('.')` passes for `.example.com` and a bare `.`.
-  const parsed = input.appHostname ? parseHostname(input.appHostname) : undefined;
+  const parsed = derivedFrom(input.appHostname, input.baseDomain);
   if (!parsed) return null;
   const hostname = withLabel(
     parsed,
@@ -1666,8 +1688,8 @@ export async function exportAppData(
  * (a team owner's or admin's, #2573) is asked before the fork, so a refused caller
  * leaves no copy and no row behind, and so does an upload the load would refuse for its schema.
  *
- * A file that names none of the app's indexes, triggers and views (every export before they were
- * carried, and every masked one) loads as it always did, under `uploadedFileAccept`'s reason, and the
+ * A masked file is refused. Of the rest, one that names none of the app's indexes, triggers and
+ * views (every export before they were carried) loads as it always did, under `uploadedFileAccept`'s reason, and the
  * load's answer and admin row name what was not put back. Once the copy is made it stays, whatever
  * happens after: a load that fails then may have replaced the data, so the copy can be the only whole
  * data left. The row says the restore was tried, and the error names the preview the copy lives on.
@@ -1679,8 +1701,12 @@ export async function restoreAppData(
     appScopeId: ScopeId;
     tables: ScopeDumpTable[];
     stores?: ScopeStoreDump[];
+    /** The file's own word on whether it is masked. */
+    masked?: unknown;
     /** The app's bound hostname — gives the safety copy a preview URL. */
     appHostname?: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
     /** #1869: the scope the uploaded file says it came from, a hint for the grant re-point only. */
     sourceScopeId?: ScopeId;
@@ -1688,6 +1714,8 @@ export async function restoreAppData(
 ): Promise<{ restored: ScopeId; tables: number; safetyCopyId: string; notPutBack?: string[] }> {
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
   await scope.invoke('dashboard/authorize-restore', {});
+  // The target here is always the app itself. Refused before the safety copy, so nothing is made.
+  if (isMaskedDump(input.tables, input.masked)) throw new SubstratError('validation_failed', MASKED_RESTORE_REFUSAL);
   // The load judges the dump alone, with the reason the upload doors set, so an upload it refuses is
   // refused here, before the copy and the row.
   const accept = uploadedFileAccept(input.tables);
@@ -1697,6 +1725,7 @@ export async function restoreAppData(
     appScopeId: input.appScopeId,
     ttlDays: RESTORE_SAFETY_TTL_DAYS,
     appHostname: input.appHostname,
+    baseDomain: input.baseDomain,
     controlPlane: input.controlPlane,
   });
   const trail = () =>
@@ -1732,7 +1761,10 @@ async function loadUpload(
       input.appScopeId,
       input.tables,
       input.stores ?? [],
-      input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined,
+      // The file's own word goes with its tables, so the control plane judges what was judged here.
+      input.sourceScopeId || input.masked !== undefined
+        ? { ...(input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : {}), masked: input.masked }
+        : undefined,
     ));
     // An app on a build from before the record answers none: what it did not put back cannot be named,
     // only said. A file whose every module table names its indexes and triggers got those back.
@@ -1757,7 +1789,11 @@ async function loadUpload(
       // boundary-lint-end R6
       tables: input.tables,
       stores: input.stores ?? [],
-    }, input.sourceScopeId || accept ? { ...(input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : {}), ...(accept ? { acceptSchemaLoss: accept } : {}) } : undefined));
+    }, {
+      loadedFrom: 'file',
+      ...(input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : {}),
+      ...(accept ? { acceptSchemaLoss: accept } : {}),
+    }));
     // This host answers no record; its restore's admin row holds it.
     const rows = await host.admin.auditLog(staff, { scopeId: input.appScopeId });
     const last = rows.filter((r) => r.action === 'restoreScope').at(-1)?.after as { schemaRecord?: { lacking?: string[] } } | null | undefined;
@@ -1774,17 +1810,21 @@ export const UNNAMED_VIEWS_NOT_PUT_BACK = 'any views the app had';
 export const keptAsPreview = (id: string): string =>
   `The data from before the import is kept as preview ${id.length > 12 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id} in the Previews tab.`;
 
-/** What a person importing in the dashboard can do about an upload refused for its schema: the dashboard sends no override. */
-export const UPLOAD_SCHEMA_ADVICE = 'Ask support, who can load it with a written reason.';
+/** What a person importing in the dashboard can do about an upload staff can load anyway: the dashboard sends no override. */
+export const UPLOAD_SCHEMA_ADVICE = 'The app was not changed. Ask support, who can load it with a written reason.';
 
 /**
- * A load's refusal for the upload's schema, with the override it names replaced by what the person
- * can do instead. Every other failure passes as it came.
+ * A load's refusal for the upload's schema or its empty cells, with the override it names replaced by
+ * what the person can do instead. Every other failure passes as it came.
  */
 function withUploadAdvice<T>(load: () => T): T {
   const advise = (e: unknown): never => {
     if (e instanceof Error && /\bacceptSchemaLoss\b/.test(e.message)) {
-      e.message = e.message.replace(/\s*A person can load it anyway with acceptSchemaLoss[^]*$/, '') + ` ${UPLOAD_SCHEMA_ADVICE}`;
+      const why = e.message.replace(/\s*A person can load it anyway with acceptSchemaLoss[^]*$/, '').replace(/; nothing was loaded\.?$/, '.').replace(/\bit names\b/, 'the file names');
+      e.message = `${why} ${UPLOAD_SCHEMA_ADVICE}`;
+    } else if (e instanceof Error && /\bacceptEmptyCells\b/.test(e.message)) {
+      const why = e.message.replace(/\s*Nothing was loaded\.\s*Platform staff can load it anyway with acceptEmptyCells[^]*$/, '').replace(/\bthis copy has\b/, 'the file has');
+      e.message = `${why} ${UPLOAD_SCHEMA_ADVICE}`;
     }
     throw e;
   };
@@ -1892,10 +1932,12 @@ export async function reconcileSurfaceHostnames(
     verticalSlug: string;
     /** The app's default hostname (`acme.global.substrat.run`) — the base for surface mints. */
     appHostname: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
 ): Promise<void> {
-  const parsedApp = input.appHostname ? parseHostname(input.appHostname) : undefined;
+  const parsedApp = derivedFrom(input.appHostname, input.baseDomain);
   if (!parsedApp) return;
   const surfaces = await declaredSurfacesFor({ host, controlPlane: input.controlPlane }, input.verticalSlug);
   if (surfaces.length < 2) return; // nothing beyond the primary to bind
@@ -2121,6 +2163,8 @@ export async function addAppHostname(
     customDomain?: string;
     /** The app's default hostname — the label source for a platform mint. */
     appHostname?: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     /**
      * The deployment's own platform zones, read from `PLATFORM_BASE_DOMAINS` by the
      * caller (`parsePlatformBaseDomains`). Widens the custom-domain refusal below;
@@ -2186,7 +2230,7 @@ export async function addAppHostname(
   // Platform mint. The app's default label carries the tenant suffix already
   // (`crm-sesamy`), so the surface rides between label and domain; the scope tail is
   // the collision belt, same ladder as the default hostname's.
-  const parsedApp = input.appHostname ? parseHostname(input.appHostname) : undefined;
+  const parsedApp = derivedFrom(input.appHostname, input.baseDomain);
   if (!parsedApp) {
     throw new Error('the app has no platform hostname to derive a surface hostname from');
   }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { canonicalContractName } from './app-contracts.js';
+import { channelsOf, type DelegationChannel } from './delegations.js';
 import { verticalSlug } from './ids.js';
 import { PEOPLE_TTL_SECONDS, peopleDeclaration, type PeopleDeclaration } from './people.js';
 
@@ -197,7 +198,9 @@ export interface OldSpellingInput {
   readonly registry?:
     | {
         readonly imports?: readonly { readonly from: string; readonly type: string }[] | undefined;
-        readonly delegations?: readonly { readonly actor?: string | undefined; readonly contract?: string | undefined }[] | undefined;
+        readonly delegations?:
+          | readonly { readonly actor?: string | undefined; readonly contract?: string | undefined; readonly channels?: readonly DelegationChannel[] | undefined }[]
+          | undefined;
       }
     | undefined;
 }
@@ -224,7 +227,9 @@ const OLD_SPELLING_NAMED = 5;
 /**
  * Which of `substrat.calls`, `substrat.people`, an import that names its sender (`consumes[].from`) and a
  * delegation that names an app (`delegations[].actor`) a stored manifest still writes: a call no dependency
- * entry names, a people declaration none carries, each import and each such delegation. It reads what a push
+ * entry names, a people declaration none carries, each import and each such delegation on the `peer` channel.
+ * One on `mcp` alone (what absent channels mean) is no old spelling: a contract is refused on that channel, so
+ * the app's name is the only way to write it. It reads what a push
  * records, never package.json, so a version pushed before the dependency existed, or by a client that folds
  * nothing, answers the same way. {@link OLD_SPELLINGS_NOT_COVERED} says what it cannot read. The old
  * spellings keep working: this names them and refuses nothing (D-89, Q5).
@@ -241,7 +246,7 @@ export function oldSpellingsOf(manifest: OldSpellingInput): OldSpelling[] {
     const named = imports.slice(0, OLD_SPELLING_NAMED).map((i) => `'${i.type}' from '${i.from}'`).join(', ');
     found.push({ spelling: 'imports', detail: imports.length > OLD_SPELLING_NAMED ? `${named} and ${imports.length - OLD_SPELLING_NAMED} more` : named });
   }
-  const actors = [...new Set((manifest.registry?.delegations ?? []).flatMap((d) => (d.actor ? [d.actor] : [])))];
+  const actors = [...new Set((manifest.registry?.delegations ?? []).flatMap((d) => (d.actor && channelsOf(d).includes('peer') ? [d.actor] : [])))];
   if (actors.length > 0) found.push({ spelling: 'delegations', detail: actors.map((a) => `'${a}'`).join(', ') });
   return found;
 }

@@ -77,15 +77,24 @@ async function quietScope(): Promise<{ t: TenantId; s: ScopeId }> {
 /**
  * Count the supervisor's own writes from here on, per table: each statement's rows (index entries
  * included) under its table (the pin's own row as `_substrat_supervisor (tenant)`), each key a `put` or
- * `delete` touches under `kv`, each alarm set or deleted under `alarm`. Installed on the object's own storage, so the writes later calls make are counted.
+ * `delete` touches under `kv`, each alarm set or deleted under `alarm`. Installed once on the object's own
+ * storage, so the writes later calls make are counted; each call starts the count again, for that storage
+ * alone: an earlier test's object, still counting, adds nothing to it. An object that reset has a storage
+ * of its own, and gets the counting again.
  */
 const TALLY = Symbol.for('substrat.test.pin-tally');
+const COUNTED = Symbol.for('substrat.test.pin-tally-installed');
 const tallied = (s: ScopeId) =>
   runInDurableObject(supervisor(s), (_i, state) => {
-    const tally: Record<string, number> = {};
-    (globalThis as Record<symbol, Record<string, number>>)[TALLY] = tally;
+    const g = globalThis as Record<symbol, unknown>;
+    g[TALLY] = { storage: state.storage, tally: {} };
+    const installed = (g[COUNTED] ??= new WeakSet<object>()) as WeakSet<object>;
+    if (installed.has(state.storage)) return;
+    installed.add(state.storage);
+    const mine = state.storage;
     const add = (table: string, n: number) => {
-      if (n > 0) tally[table] = (tally[table] ?? 0) + n;
+      const current = g[TALLY] as { storage: object; tally: Record<string, number> };
+      if (n > 0 && current.storage === mine) current.tally[table] = (current.tally[table] ?? 0) + n;
     };
     const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
     const sqlApi = state.storage.sql as unknown as { exec: (q: string, ...b: unknown[]) => { rowsWritten: number } };
@@ -107,7 +116,20 @@ const tallied = (s: ScopeId) =>
       };
     }
   });
-const tallyOf = () => ({ ...(globalThis as Record<symbol, Record<string, number>>)[TALLY] });
+const tallyOf = () => ({ ...(globalThis as Record<symbol, { tally: Record<string, number> }>)[TALLY]!.tally });
+
+/**
+ * Run the supervisor's wakes due within a minute to their end, so none lands inside a count: the count is of
+ * what the call under test writes, not of a wake that happens to fall in it.
+ */
+async function wakesRun(s: ScopeId): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    const at = await runInDurableObject(supervisor(s), (_i, state) => state.storage.getAlarm());
+    if (at === null || at > Date.now() + 60_000) return;
+    if (!(await runDurableObjectAlarm(supervisor(s)))) await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error('the supervisor keeps waking within the minute');
+}
 
 /**
  * The object form's class as a host reaches it, each `get` a stub of its own, with `around` given the first
@@ -202,16 +224,18 @@ describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', 
     expect((await done(s)).fires).toBe(0);
     // The sweeper's pass names the tenant its roster holds; the facet's receipt agrees, so it pins.
     // The budget: the pin is one row of `_substrat_supervisor` (2 with its index entry), written by the first
-    // pass and never again. Nothing else: a pass forwards only reads (`SUPERVISED_READS`), which reach the warm
-    // facet unarmed, so neither pass writes the alarm.
+    // pass and never again, and no other row or key. Alarm writes are left out of it: a pass also makes calls
+    // that are armed first (`migrate`, `dueScheduleGate`), which write the alarm only where no earlier one
+    // stands, so whether they do turns on how long the test paused. `alarm-writes.test.ts` holds those.
     await tallied(s);
     const outcome = await sweeper().sweepNow();
-    const first = tallyOf();
+    const { alarm: _firstArm, ...first } = tallyOf();
     expect('error' in outcome ? outcome.error : null).toBeNull();
     expect(await pinned(s)).toBe(t);
+    await wakesRun(s);
     await tallied(s);
     await sweeper().sweepNow();
-    const second = tallyOf();
+    const { alarm: _secondArm, ...second } = tallyOf();
     expect({ first, second }).toEqual({ first: { '_substrat_supervisor (tenant)': 2 }, second: {} });
     // The refused run left the alarm to ask again after the cadence (an hour): that hour passes, as the
     // clock would, and the alarm now reaches the sweeper.

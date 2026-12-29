@@ -22,6 +22,10 @@ describe('a promote that renames the entitlement its installs grant (#3721)', ()
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
+  /** The same plane, reading no tenant's entitlements: every rename is past its cap. */
+  let capped: ReturnType<typeof createControlPlaneApi>;
+  /** What the Substrat plugin's pane knows both refusals by (`renameReviewArgs`): reword it there too. */
+  const PANE_PHRASE = 'acknowledge.entitlementChange';
   const client = {
     exportScope: async () => [],
     exportScopeStamped: async () => ({ tables: [], loadStamp: null }),
@@ -35,7 +39,7 @@ describe('a promote that renames the entitlement its installs grant (#3721)', ()
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'cp-promote-entitlement-rename-'));
     host = new SqliteScopeHost({ dir });
-    app = createControlPlaneApi({
+    const options: Parameters<typeof createControlPlaneApi>[0] = {
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       deployVertical: async () => {},
@@ -44,7 +48,9 @@ describe('a promote that renames the entitlement its installs grant (#3721)', ()
       ],
       resolveVerticalRef: async () => client,
       resolveVerticalVersion: async (slug: string, versionId: string) => (void deploymentRefFor(slug, versionId), client),
-    });
+    };
+    app = createControlPlaneApi(options);
+    capped = createControlPlaneApi({ ...options, roleStateScopeCap: 0 });
   });
   afterAll(async () => {
     await host.close();
@@ -71,8 +77,8 @@ describe('a promote that renames the entitlement its installs grant (#3721)', ()
     return (await res.json()) as { id: string; verticalSlug: string };
   };
   const prodOf = async (slug: string) => (await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId;
-  const promote = (slug: string, versionId: string, acknowledge: object = {}) =>
-    app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+  const promote = (slug: string, versionId: string, acknowledge: object = {}, plane = app) =>
+    plane.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
       method: 'POST',
       headers: auth,
       body: JSON.stringify({ versionId, acknowledge }),
@@ -105,12 +111,23 @@ describe('a promote that renames the entitlement its installs grant (#3721)', ()
     expect(res.status).toBe(409);
     const said = (await res.json()) as { detail: string; entitlementRename: { dropped: string[]; added: string[]; affected: { tenantId: string }[] } };
     expect(said.detail).toContain(`substrat entitlements grant podcasts --tenant ${t}`);
+    expect(said.detail).toContain(PANE_PHRASE);
     expect(said.entitlementRename).toMatchObject({ dropped: ['workorder'], added: ['podcasts'], affected: [{ tenantId: t }] });
     expect(await prodOf(slug)).toBe(v1.id); // nothing moved
 
     await host.admin.grantEntitlement(staff, t, 'podcasts');
     expect((await promote(slug, v2.id)).status).toBe(200);
     expect(await prodOf(slug)).toBe(v2.id);
+  });
+
+  it('refuses a rename that moves more tenants than one promote reads, in words the pane knows', async () => {
+    const { slug, v1, v2 } = await setup('capped');
+    const res = await promote(slug, v2.id, { roleStateUnjudged: true }, capped); // past the role read, which has the same cap
+    expect(res.status).toBe(503);
+    const { detail } = (await res.json()) as { detail: string };
+    expect(detail).toContain('this version renames the entitlement');
+    expect(detail).toContain(PANE_PHRASE);
+    expect(await prodOf(slug)).toBe(v1.id);
   });
 
   it('moves the installs anyway with acknowledge.entitlementChange', async () => {

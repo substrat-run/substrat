@@ -58,7 +58,7 @@ const event = {
   payload: {},
 };
 
-function harness(d: ConnectorDefinition, fetchImpl?: FetchLike) {
+function harness(d: ConnectorDefinition, fetchImpl?: FetchLike, hostWith: Partial<ConnectorCallDeps['host']> = {}) {
   const calls: unknown[][] = [];
   const host: ConnectorCallDeps['host'] = {
     connectorInvokeLocal: async (...args) => {
@@ -70,6 +70,7 @@ function harness(d: ConnectorDefinition, fetchImpl?: FetchLike) {
       calls.push(['open', ...args]);
       return null;
     },
+    ...hostWith,
   };
   const fetch: FetchLike =
     fetchImpl ?? (async () => ({ ok: true, status: 200 }) as unknown as ConnectorResponse);
@@ -130,7 +131,7 @@ describe('runConnectorCall', () => {
     const thrower = (e: Error) => def({ sweep: async (ctx) => { await ctx.state.put('cursor', 9); throw e; } });
     const refused = await harness(thrower(new ConnectorRefusal('gone'))).run(sweepReq());
     const failed = await harness(thrower(new Error('x'.repeat(900)))).run(sweepReq());
-    expect(refused).toEqual({ ok: false, refused: true, error: 'gone', uses: [], origin: 'unknown' });
+    expect(refused).toEqual({ ok: false, refused: true, error: 'gone', uses: [], origin: 'unknown', nothingLanded: true });
     expect(failed).toMatchObject({ ok: false, refused: false });
     expect(failed).not.toHaveProperty('state');
     expect((failed as { error: string }).error).toHaveLength(600);
@@ -144,7 +145,41 @@ describe('runConnectorCall', () => {
     ['a throw with no status', new Error('socket closed'), { origin: 'unknown' }],
   ])('answers a failure carrying %s', async (_, thrown, facts) => {
     const answer = await harness(def({ sweep: async () => { throw thrown; } })).run(sweepReq());
-    expect(answer).toEqual({ ok: false, refused: false, error: thrown.message, uses: [], ...facts });
+    expect(answer).toEqual({ ok: false, refused: false, error: thrown.message, uses: [], ...facts, nothingLanded: true });
+  });
+
+  describe('a failed sweep says that nothing was landed only where that is certain', () => {
+    type Ctx = Parameters<NonNullable<ConnectorDefinition['sweep']>>[0];
+    const failed = (sweep: (ctx: Ctx) => Promise<unknown>, fetch?: FetchLike, host?: Partial<ConnectorCallDeps['host']>) =>
+      harness(def({ sweep: async (ctx) => { await sweep(ctx); throw new Error('sign in again'); } }), fetch, host).run(sweepReq());
+    const lost = async () => { throw new Error('the answer was lost'); };
+
+    it.each<[string, (ctx: Ctx) => Promise<unknown>]>([
+      ['a landing', (ctx) => ctx.land({ file: 'a.pdf' })],
+      ['an operation', (ctx) => ctx.invoke('documents/pending')],
+      ['an upload', (ctx) => ctx.attachments.upload({ filename: 'a.txt', contentType: 'text/plain', body: 'a' } as never)],
+    ])('not after %s was begun, whether it was answered or not', async (_, begin) => {
+      expect(await failed(begin)).not.toHaveProperty('nothingLanded');
+      const unanswered = await failed(begin, undefined, { connectorInvokeLocal: lost, connectorAttachmentUploadLocal: lost });
+      expect(unanswered).toMatchObject({ ok: false, error: 'the answer was lost' });
+      expect(unanswered).not.toHaveProperty('nothingLanded');
+    });
+
+    it('not while a provider request is still open: what waits for its answer may land', async () => {
+      let answer = (): void => {};
+      const slow: FetchLike = () => new Promise((resolve) => (answer = () => resolve(new Response('{}') as never)));
+      expect(await failed(async (ctx) => void ctx.fetch('https://box.example/'), slow)).not.toHaveProperty('nothingLanded');
+      answer();
+    });
+
+    it('says it once its requests are answered, and for no other role', async () => {
+      const provider: FetchLike = async () => new Response('{}', { status: 401 }) as never;
+      expect(await failed((ctx) => ctx.fetch('https://box.example/'), provider)).toMatchObject({ ok: false, nothingLanded: true });
+      const bind = harness(def({ bind: async () => { throw new Error('no such folder'); } }));
+      const answer = await bind.run({ role: 'bind', provider: P, connection, scopeId: binding.scopeId, options: {} });
+      expect(answer).toMatchObject({ ok: false, error: 'no such folder' });
+      expect(answer).not.toHaveProperty('nothingLanded');
+    });
   });
 
   it('returns the final value of every touched key on success, a delete as null', async () => {

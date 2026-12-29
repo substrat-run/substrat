@@ -674,7 +674,7 @@ describe('the delivery broker and the lake writer follow a moved scope', () => {
         ...both,
         SUBSTRAT_OUTBOX_LAKE: { send: async (batch: typeof rows) => void rows.push(...batch) },
         SUBSTRAT_LAKE_SEALER: {
-          seal: async () => ({ ok: true, seal: 'off', cells: [] }),
+          seal: async (_t, _s, items) => ({ ok: true, seal: 'on', cells: items.map(() => null) }),
           markShipped: async (_t, _s, ids) => (marked.push(...ids), { ok: true, drained: ids.length }),
         },
       },

@@ -7,6 +7,9 @@ import { migrationDigestOf, permissionDigestOf } from '@substrat-run/contracts';
  * fixture migration named by the tag and send the digest the server derives: same tag, same
  * digest; different tags, different digests. Migrations a fixture already carries are kept.
  */
+/** The scope's own store, bound as every pushed manifest binds it: what a move between scripts carries. */
+export const SCOPE_STORE_BINDING = { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' } as const;
+
 type Migrations = Parameters<typeof migrationDigestOf>[0]['migrations'];
 
 const fixtureMigrations = (tag: string): Migrations => [
@@ -28,11 +31,11 @@ export async function heldManifest<M extends Record<string, unknown>>(manifest: 
   return { ...manifest, migrations, digests: { ...digests, permission, migration: digest } };
 }
 
-/** A `publishVersion` input whose `migrationDigest` tag is turned into a held migration set. */
+/** A `publishVersion` input whose `migrationDigest` tag is turned into a held migration set, with the scope's store bound unless it names its bindings. */
 export async function heldVersion<V extends { migrationDigest: string; manifestJson?: string | null }>(input: V): Promise<V> {
   const manifest = input.manifestJson ? (JSON.parse(input.manifestJson) as Record<string, unknown>) : {};
   const { migrations, digest } = await derived(manifest, input.migrationDigest);
   const digests = manifest.digests as Record<string, unknown> | undefined;
-  const held = { ...manifest, migrations, ...(digests ? { digests: { ...digests, migration: digest } } : {}) };
+  const held = { bindings: [SCOPE_STORE_BINDING], ...manifest, migrations, ...(digests ? { digests: { ...digests, migration: digest } } : {}) };
   return { ...input, migrationDigest: digest, manifestJson: JSON.stringify(held) };
 }

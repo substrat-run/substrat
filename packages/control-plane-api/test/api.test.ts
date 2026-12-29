@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import type { DirectoryCopyReferenceReadout, DirectoryCopyReferenceSummary } from '@substrat-run/contracts';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PRE_PROMOTE_SNAPSHOT_TTL_MS, scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { PRE_PROMOTE_SNAPSHOT_TTL_MS, readSweepMarker, scopeNotHeldRefusal, setSweepFailing, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { moduleManifest, PLATFORM_BUILD_ADMISSION_NOTE, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
@@ -1238,6 +1238,7 @@ describe('control-plane API', () => {
         reconciled = input;
         return { tenantId: t1, scopeId: sA, owner };
       },
+      connectorGrants: async () => [],
     } as unknown as VerticalClient;
     const delegated = createControlPlaneApi({
       host,
@@ -1370,17 +1371,18 @@ describe('control-plane API', () => {
     // proving that means proving they carry a provider's answer without interpreting it.
     let sawLive: boolean | undefined;
     let sawSource: string | undefined;
+    let probeOk = true;
     const inspected = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       connectionInspectors: {
         scrive: {
           probe: async (_h, row) => ({
-            ok: true,
+            ok: probeOk,
             accountRef: `acct-for-${row.id}`,
             accountLabel: 'Mock Company',
             facts: [{ label: 'Company', value: 'Mock Company' }],
-            error: null,
+            error: probeOk ? null : 'the provider refused',
           }),
           activity: async (_h, _row, opts) => {
             sawLive = opts.live;
@@ -1414,6 +1416,17 @@ describe('control-plane API', () => {
     const verified = await ireq(`/tenants/${t1}/connections/${created.connectionId}/verify`, { method: 'POST' });
     expect(verified.status).toBe(200);
     expect(await verified.json()).toMatchObject({ ok: true, accountLabel: 'Mock Company' });
+
+    // A sweep's back-off ends on an answer that is OK, and on no other.
+    const swept = { id: connectionId.parse(created.connectionId), tenantId: t1 };
+    const waiting = { count: 3, at: '2026-01-01T00:00:00.000Z', notBefore: '2026-01-01T01:00:00.000Z', against: 'x' };
+    await setSweepFailing(host, swept, waiting);
+    probeOk = false;
+    await ireq(`/tenants/${t1}/connections/${created.connectionId}/verify`, { method: 'POST' });
+    expect((await readSweepMarker(host, swept)).marker?.failing).toEqual(waiting);
+    probeOk = true;
+    await ireq(`/tenants/${t1}/connections/${created.connectionId}/verify`, { method: 'POST' });
+    expect((await readSweepMarker(host, swept)).marker?.failing).toBeUndefined();
 
     const activity = await ireq(`/tenants/${t1}/connections/${created.connectionId}/activity?live=1`);
     expect(activity.status).toBe(200);
@@ -3519,6 +3532,47 @@ describe('control-plane API', () => {
       tag: 'pr-2', versionId: vId, empty: true, sourceScopeId: scopeId.parse(ulid()),
     });
     expect(bad.status).toBe(400);
+  });
+
+  it('holds a deployment that shares the zone to its own hostname domain (#4245)', async () => {
+    const vId = ulid();
+    const own = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: own, slug: `zone-${own.toLowerCase()}`, name: 'Z' });
+    await host.admin.registerVertical(staff, { slug: 'shared-zone', name: 'Z', source: 'cli', ownerTenant: own });
+    await host.admin.publishVersion(staff, {
+      id: vId, verticalSlug: 'shared-zone', version: '1.0.0',
+      manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+    });
+    const prod = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: own, scopeId: prod, vertical: 'shared-zone' });
+    await host.admin.activateScope(staff, own, prod);
+    await host.admin.bindScopeVersion(staff, own, prod, vId);
+    const app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), platformBaseDomains: ['substrat.run'],
+      platformHostnameDomain: 'test.substrat.run',
+      verticals: { 'shared-zone': {
+        ...NO_SERVICE_ACCOUNTS,
+        exportScope: async () => [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [] }],
+        restoreScope: async () => ({ tables: 1 }),
+      } as unknown as VerticalClient },
+    });
+    const post = (path: string, body: unknown) => app.request(path, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+    const bind = (hostname: string) => post('/hostnames', { hostname, tenantId: own, scopeId: prod, surface: 'app', region: null, canonical: false });
+
+    const refused = await bind('zone-acme.global.substrat.run');
+    expect(refused.status).toBe(422);
+    expect(await refused.text()).toContain('<label>.global.test.substrat.run');
+    expect(await host.admin.listHostnames(staff, { scopeId: prod })).toEqual([]);
+
+    // A name bound before such binds were refused: a fork takes its label, under the domain that is answered here.
+    await host.admin.bindHostname(staff, {
+      hostname: 'zone-old.global.substrat.run', tenantId: own, scopeId: prod, surface: 'app', region: null, canonical: true,
+    });
+    const fork = await post('/verticals/shared-zone/previews', { tag: 'pr-1', versionId: vId });
+    expect(fork.status, await fork.clone().text()).toBe(201);
+    expect(((await fork.json()) as { hostname: string }).hostname).toBe('zone-old--pr-1.global.test.substrat.run');
+
+    for (const hostname of ['zone-new.global.test.substrat.run', 'zone-custom.example.com']) expect((await bind(hostname)).status).toBe(201);
   });
 
   // -- the governed pull (preview-and-snapshots.md §6/§8) --------------------
@@ -8183,6 +8237,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
         return { tables: ensure(ref).get(sc) ?? [], loadStamp: null, revision: null };
       },
       ...NO_SERVICE_ACCOUNTS,
+      loadMarker: async () => 'unfenced',
       restoreScope: async (_t: string, sc: string, tables: ScopeDumpTable[]) => {
         dispatchCalls.push('restore');
         ensure(ref).set(sc, tables);

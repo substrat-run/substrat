@@ -19,6 +19,7 @@ import {
   type PlatformRequestSettle,
   type ProvisionScopeInput,
   type ScopeHost,
+  MAIL_FAILURE_WITHHELD,
 } from '@substrat-run/kernel';
 import { isTerminalDispatchFailure, providerErrorStatus } from './provider-error.js';
 import {
@@ -52,6 +53,7 @@ import {
   type ModelUsageLine,
   MODEL_USAGE_KIND,
   DELIVER_LOGOUT_KIND,
+  CONNECT_LINK_SEND_KIND,
   SEND_EMAIL_KIND,
   SWEEP_RUNS_KIND,
   isUndecodablePlatformRequest,
@@ -89,9 +91,10 @@ import {
   schedulePulseDue,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { withoutRecipient } from './email-intent.js';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
 import { connectionEntityGrantsForScope, connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
-import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
+import { bindingsIntoFamily, installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
 import { staffOnlyConfigKeyOf } from './issuer-config.js';
@@ -102,6 +105,7 @@ import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
+import { SCOPE_ID_USED_REASON, scopeIdUsedBefore, scopeIdUsedRefusal, type ScopeBackupStore } from './backups.js';
 
 /**
  * The platform-intent drain engine (Phase B2 of docs/architecture/platform-intents.md). A vertical
@@ -615,6 +619,13 @@ function intentFailure(
   );
 }
 
+/**
+ * An intent's error as the failure record keeps it. A mail's stays on the request alone, which clears it after
+ * `MAIL_PERSON_DAYS`; the record is kept far longer, so it says where to read it.
+ */
+const filedError = (kind: string, error: string | null | undefined): string =>
+  kind === SEND_EMAIL_KIND || kind === CONNECT_LINK_SEND_KIND ? MAIL_FAILURE_WITHHELD : (error ?? 'unknown');
+
 /** The stage of staff's row for a withheld failure on a pass that left the intent pending (#2556). */
 const WITHHELD_TRANSIENT_STAGE = 'transient';
 
@@ -701,7 +712,7 @@ async function withheldTransientReference(
   opts?.recordFailure?.(
     withheldStaffFailure(
       { ...entry, stage: WITHHELD_TRANSIENT_STAGE },
-      outcome.error ?? 'unknown',
+      filedError(kind, outcome.error),
       reference,
       opening,
     ),
@@ -806,6 +817,10 @@ export async function runIntentStep(
     }
   }
   if (outcome.status === 'deferred') return { step: 'deferred', kind, ...(outcome.more ? { more: true } : {}) };
+  // Before the error is journaled or filed, so no copy of it names who a mail was to.
+  if (outcome.error && !isUndecodablePlatformRequest(request)) {
+    outcome = { ...outcome, error: withoutRecipient(kind, request.payload, outcome.error) };
+  }
   // The attempt ceiling (#570): `attempts` counts SETTLED passes, so this pass is
   // attempts + 1. At the ceiling a still-pending outcome settles `failed` carrying its
   // last error — the truth the proposer's read actually surfaces — and the give-up
@@ -837,7 +852,7 @@ export async function runIntentStep(
         kind,
         'attempt-ceiling',
         outcome,
-        platformIntentFailureMessage(id, outcome.error ?? 'unknown'),
+        platformIntentFailureMessage(id, filedError(kind, outcome.error)),
         (r) => platformIntentFailureMessage(id, `${gaveUp} (reference ${r})`),
         reference,
       ),
@@ -858,7 +873,7 @@ export async function runIntentStep(
         kind,
         'terminal',
         outcome,
-        platformIntentFailureMessage(id, `failed: ${outcome.error ?? 'unknown'}`),
+        platformIntentFailureMessage(id, `failed: ${filedError(kind, outcome.error)}`),
         (r) => platformIntentFailureMessage(id, `failed (reference ${r})`),
         reference,
       ),
@@ -1274,13 +1289,8 @@ export interface ProvisionSiblingDeps {
    * not per scope), so this usually resolves existing handles and no-ops the patch.
    */
   patchScriptBindings?: PatchScriptBindingsFn;
-  /**
-   * K-64: a child is born on its parent's script, running its parent's version (`placeBesideParent`),
-   * rather than on the script that serves the app's new installs. Set by `CHILD_SCOPES_FOLLOW=on`.
-   * Absent ⇒ a child is placed as a sibling is, which splits it from a parent on an earlier major or
-   * on an environment's script: host code there reads it as unknown.
-   */
-  childFollowsParent?: boolean;
+  /** The held scope copies, read so that a scope id is used once. */
+  scopeBackups?: Pick<ScopeBackupStore, 'list'>;
 }
 
 export interface ProvisionSiblingInput {
@@ -1290,6 +1300,8 @@ export interface ProvisionSiblingInput {
   slug: string;
   name: string;
   owner: string;
+  /** The id was minted by this call, so no scope had it before and nothing is asked. */
+  minted?: boolean;
 }
 
 export type ProvisionSiblingResult =
@@ -1298,9 +1310,14 @@ export type ProvisionSiblingResult =
       ok: false;
       status: number;
       error: string;
-      /** #2995: the host's own refusal of a parent link, before it wrote anything. Settles the intent `failed`. */
+      /** A refusal made before anything was written (#2995: the host's own, of a parent link). Settles the intent `failed`. */
       refusal?: PlatformRequestFailure;
+      /** The problem `reason` of a refusal that names its own. */
+      reason?: typeof SCOPE_ID_USED_REASON;
     };
+
+/** How a create under a used scope id is classified: settled, since no retry changes it. */
+const SCOPE_ID_USED_FAILURE = { origin: 'platform', code: 'conflict', permission: null } as const;
 
 /** #2995: a child's input: the sibling's, plus the type the parent's type declares as a child. */
 export interface ProvisionChildInput extends ProvisionSiblingInput {
@@ -1356,6 +1373,24 @@ async function provisionScopeBeside(
   // #2993 part 3: a sibling is a scope of its parent's type. Named only when that is not 'home', so
   // a sibling of an untyped scope is provisioned exactly as before. #2995: a child is of its own type.
   const siblingType = child ? { scopeType: child.scopeType } : parent.scopeType === undefined ? {} : { scopeType: parent.scopeType };
+  const named = {
+    tenantId: input.tenantId,
+    scopeId: input.scopeId,
+    slug: input.slug,
+    vertical: parent.vertical,
+    ...siblingType,
+    ...(child ? { parentScopeId: input.parentScopeId } : {}),
+  };
+  // A scope is never made beside or under itself.
+  if (!input.minted && (input.scopeId === input.parentScopeId || (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, named)))) {
+    return {
+      ok: false,
+      status: 409,
+      error: scopeIdUsedRefusal(input.scopeId),
+      refusal: SCOPE_ID_USED_FAILURE,
+      reason: SCOPE_ID_USED_REASON,
+    };
+  }
   try {
     await host.provisionScope(actor, {
       tenantId: input.tenantId,
@@ -1386,7 +1421,7 @@ async function provisionScopeBeside(
     throw e;
   }
   const born = await admin.getScopeRecord(actor, input.tenantId, input.scopeId);
-  const created = child && deps.childFollowsParent
+  const created = child
     ? await placeBesideParent(host, actor, born, parent)
     : await adoptServingForProvisioning(host, actor, born);
   const vertical = created ? await deps.resolveVerticalForScope(created) : undefined;
@@ -1414,7 +1449,7 @@ async function provisionScopeBeside(
     patchBindings: deps.patchScriptBindings,
   });
   // #1674: a re-drain reuses the sibling's id, so this can re-seat a wiped, switched-off scope.
-  await reconcileThenReassert(admin, actor, { tenantId: input.tenantId, scopeId: input.scopeId }, (carry) =>
+  await reconcileThenReassert(admin, actor, { tenantId: input.tenantId, scopeId: input.scopeId }, vertical, (carry) =>
     vertical.provisionInstance({
       tenantId: input.tenantId,
       scopeId: input.scopeId,
@@ -1446,10 +1481,11 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
     if (!parsed.success) return malformedPayload('provision-sibling', parsed.error);
     const payload = parsed.data;
     const prior = request.result;
+    let minted = false;
     // The sibling's own input, checked before `provisionSiblingScope` writes its row, by the rules
     // that write applies: one it would refuse settles here and leaves no row behind.
     const checked = checkedBeforeWrites(() => {
-      const scopeId = provisionedScopeIdOf(prior, ulid);
+      const scopeId = provisionedScopeIdOf(prior, () => ((minted = true), ulid()));
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1463,6 +1499,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
         slug: payload.slug,
         name: payload.name,
         owner: payload.owner,
+        minted,
       });
       return r.ok
         ? { status: 'done', result: { scopeId, ...deliveryPathOf(ctx) } }
@@ -1491,8 +1528,9 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
     if (!parsed.success) return malformedPayload('provision-child', parsed.error);
     const payload = parsed.data;
     const prior = request.result;
+    let minted = false;
     const checked = checkedBeforeWrites(() => {
-      const scopeId = provisionedScopeIdOf(prior, ulid);
+      const scopeId = provisionedScopeIdOf(prior, () => ((minted = true), ulid()));
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1526,6 +1564,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
         name: payload.name,
         owner: payload.owner,
         scopeType: payload.scopeType,
+        minted,
       });
       if (r.ok) return { status: 'done', result: { scopeId, ...deliveryPathOf(ctx) } };
       return { status: 'failed', result: { scopeId }, error: r.error, ...(r.refusal ? { failure: r.refusal } : {}) };
@@ -1618,9 +1657,11 @@ export function archiveScopeHandler(deps: ArchiveScopeDeps): PlatformRequestHand
     if (target.vertical !== ctx.vertical) {
       return { status: 'failed', error: `scope ${payload.scopeId} runs '${target.vertical ?? 'none'}', not '${ctx.vertical}'` };
     }
+    // Read before the guard judges, so a bind made after it is refused by the archive itself (#4401).
+    const judgedBindings = await bindingsIntoFamily({ admin, actor: deps.actor }, target);
     const bound = installBoundRefusal(await retireBlockersOf({ admin, actor: deps.actor }, target));
     if (bound) return { status: 'failed', error: bound };
-    await admin.archiveScope(deps.actor, ctx.tenantId, payload.scopeId);
+    await admin.archiveScope(deps.actor, ctx.tenantId, payload.scopeId, { judgedBindings });
     return { status: 'done', result: { archived: payload.scopeId, ...deliveryPathOf(ctx) } };
   };
 }
@@ -2059,6 +2100,8 @@ export interface ManagedTenantDeps {
    * test), `provision-tenant` binds no hostname, as before.
    */
   hostnameDomain?: string;
+  /** The held scope copies, which `provision-tenant` reads so that a scope id is used once. */
+  scopeBackups?: Pick<ScopeBackupStore, 'list'>;
 }
 
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
@@ -2308,9 +2351,14 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
     // #2556: from here every write and call concerns the tenant being provisioned and the
     // payload vertical's deployment, neither of them the manager's, so a throw's text is withheld
     // from the manager's journal: it learns the step, and staff read the text under the reference.
-    let step = 'granting its entitlements';
+    let step = 'checking its scope id';
     let hostname: string | null = null;
     try {
+      // A scope id is used once, and this one is the payload's.
+      if (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, { tenantId, scopeId, slug: payload.instance.slug, vertical: payload.instance.vertical })) {
+        return { status: 'failed', result: { tenantId, scopeId }, error: scopeIdUsedRefusal(scopeId), failure: SCOPE_ID_USED_FAILURE };
+      }
+      step = 'granting its entitlements';
       // Granted BEFORE provisionInstance so the #310 projection carries them on day one.
       for (const grant of payload.entitlements) {
         await admin.grantEntitlement(actor, tenantId, grant.key, { plan: grant.plan });
@@ -2367,7 +2415,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
       const ownerEmail = payload.instance.ownerEmail;
       let provisioned;
       try {
-        provisioned = await reconcileThenReassert(admin, actor, { tenantId, scopeId }, (carry) =>
+        provisioned = await reconcileThenReassert(admin, actor, { tenantId, scopeId }, vertical, (carry) =>
           vertical.provisionInstance({
             tenantId,
             scopeId,
@@ -2772,7 +2820,7 @@ export function setEntitlementsHandler(deps: ManagedTenantDeps): PlatformRequest
         : [];
       // A refusal from the vertical is transient (`pending`), as is anything else thrown here.
       step = 'reconciling its instance';
-      await reconcileThenReassert(admin, actor, { tenantId, scopeId }, (carry) =>
+      await reconcileThenReassert(admin, actor, { tenantId, scopeId }, vertical, (carry) =>
         vertical.reconcileInstance({
           tenantId,
           scopeId,

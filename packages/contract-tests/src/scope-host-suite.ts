@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { connectorCalls, connectorTestFetch, resetConnectorCalls } from './connector-fixture.js';
 import {
   DUMP_OBJECT_KINDS,
@@ -35,6 +35,7 @@ import {
   MAIL_IN_ADDRESS_APPLIED,
   MAIL_IN_ADDRESS_KIND,
   PLATFORM_REQUEST_ENTITY_TYPE,
+  CONNECT_LINK_SEND_KIND,
   SEND_EMAIL_KIND,
   type OrgId,
   isUndecodablePlatformRequest,
@@ -62,6 +63,7 @@ import {
   type OutsideConnectorManifest,
   type OutsideConnectorReleaseAudit,
   MAIL_IN_PROVIDER,
+  MASKED_DUMP_MARKER,
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
@@ -85,6 +87,7 @@ import {
   rebindReviewRefusalOf,
   createUlid,
   ulid,
+  CONNECTOR_SWEEP_STREAK_MAX,
   STRANDED_MOVE_ID,
   PRE_PROMOTE_SNAPSHOT_TTL_MS,
   WIRE_AUTH_FILTER_TEXT_MAX,
@@ -94,6 +97,11 @@ import {
   type ScopeWalkPage,
   STORE_LOCAL_META_KEYS,
 } from '@substrat-run/kernel';
+import {
+  CONNECTOR_DELIVERY_REDACTED_NOTE,
+  CONNECTOR_DELIVERY_SETTLED_NOTE,
+  CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE,
+} from '@substrat-run/kernel/testing';
 import {
   billedMod,
   contractTestBareOps,
@@ -776,12 +784,12 @@ export function scopeHostContractSuite(
     });
 
     /**
-     * #3568: a send-email intent that asked to be cleared loses its message in the transaction that
-     * settles it — sent, refused, dead-lettered, inert, or not carried by a copy — and keeps its
-     * envelope. Pending, it is whole: the platform reads it to send. The twin that did not ask keeps
-     * its message, so "cleared" is the flag's doing, not every settle's.
+     * #3568: a mail loses its message in the transaction that settles it — sent, refused,
+     * dead-lettered, inert, or not carried by a copy — and keeps its envelope. Pending, it is whole:
+     * the platform reads it to send. The twins that did not ask (`plain`, a connect link mail) lose
+     * theirs too; what only the flag does is `clearAlso`.
      */
-    describe('an intent that clears is cleared once it settles: a mail that asked (#3568), an allowlist (#3374)', () => {
+    describe('an intent that clears is cleared once it settles: a mail (#3568), an allowlist (#3374)', () => {
       let s: ScopeId;
       const asked = {
         to: 'ada@example.com',
@@ -818,10 +826,11 @@ export function scopeHostContractSuite(
         await host.admin.activateScope(staff, t1, s);
       });
 
-      it('pending it is whole; a settle with its outcome event, or without one, clears it; the twin keeps its own', async () => {
+      it('pending it is whole; a settle with its outcome event, or without one, clears it, asked or not', async () => {
         const sent = await request(asked);
         const refused = await request(asked);
         const plain = await request({ ...asked, clearOnSettle: undefined, clearAlso: undefined });
+        const connect = await request({ provider: 'fortnox', to: 'ada@example.com', subject: 'Connect', message: asked.text }, CONNECT_LINK_SEND_KIND);
 
         // A transient settle leaves it pending, and whole.
         await host.settlePlatformRequest(t1, s, sent, { status: 'pending', lastError: 'try later' });
@@ -831,6 +840,7 @@ export function scopeHostContractSuite(
         // No event: the inert, unknown-kind and undecodable settles take this path.
         await host.settlePlatformRequest(t1, s, refused, { status: 'failed', lastError: 'not sent' });
         await host.settlePlatformRequest(t1, s, plain, { status: 'done', event: outcome(plain) });
+        await host.settlePlatformRequest(t1, s, connect, { status: 'done' });
 
         cleared(await payloadAt(s, sent));
         cleared(await payloadAt(s, refused));
@@ -838,7 +848,16 @@ export function scopeHostContractSuite(
           status: 'failed',
           lastError: 'not sent',
         });
-        expect(await payloadAt(s, plain)).toMatchObject({ subject: 'Confirm your address', text: asked.text });
+        expect(await payloadAt(s, plain)).toEqual({
+          to: 'ada@example.com',
+          fromName: 'Ada Desk',
+          _substratCleared: { reason: 'settled', at: expect.any(String), fields: ['subject', 'html', 'text'] },
+        });
+        expect(await payloadAt(s, connect)).toEqual({
+          provider: 'fortnox',
+          to: 'ada@example.com',
+          _substratCleared: { reason: 'settled', at: expect.any(String), fields: ['subject', 'message'] },
+        });
       });
 
       /**
@@ -3525,7 +3544,7 @@ export function scopeHostContractSuite(
 
         const lake: DrainedEvent[] = [];
         const sink = { ship: async (_scope: unknown, batch: DrainedEvent[]) => (lake.push(...batch), { ref: 'lake' }) };
-        const drain = () => drainScopeEvents(host, { actor: staff, sealEventPayloads: true }, sink, { tenantId: t1, scopeId: sLake, budget: 200 });
+        const drain = () => drainScopeEvents(host, { actor: staff }, sink, { tenantId: t1, scopeId: sLake, budget: 200 });
         const ofSubject = () => lake.filter((e) => e.subjectId === subject);
         expect((await drain()).shipped).toBe(2);
 
@@ -3672,6 +3691,18 @@ export function scopeHostContractSuite(
         const journal = async (kind: string): Promise<PlatformRequest[]> =>
           whole(await host.listPlatformRequestHistory(t1, s1, { kind }));
 
+        /** A kind that is not a connector delivery: an intent whose payload is the person's data. */
+        const copyKind = () => `erasure-copy-${ulid()}`;
+
+        // A connector delivery an erasure empties stays pending (it goes on without the event
+        // payload), so each test's are settled after it, or they would hold the scope's pending
+        // slots for the rest of the run.
+        afterEach(async () => {
+          for (const r of whole(await host.listPlatformRequests(t1, s1))) {
+            if (r.kind.startsWith('connector:erasure-')) await host.settlePlatformRequest(t1, s1, r.id, { status: 'done' });
+          }
+        });
+
         it('redacts the routed copy of the event, and leaves the neighbour intact', async () => {
           // A distinct kind per test: this scope's journal is shared with every other
           // suite that enqueues, and `connector:<provider>` IS a family of kinds.
@@ -3704,7 +3735,7 @@ export function scopeHostContractSuite(
         });
 
         it('keeps the envelope — the row is still there, still listed, still dated', async () => {
-          const kind = `connector:erasure-${ulid()}`;
+          const kind = copyKind();
           const erased = dataSubjectId.parse(ulid());
           const id = await routeIntent(kind, erased, 'Anna Ek');
           const before = (await journal(kind)).find((r) => r.id === id)!;
@@ -3729,8 +3760,8 @@ export function scopeHostContractSuite(
           });
         });
 
-        it('never leaves a redacted intent drainable — a pending one settles failed', async () => {
-          const kind = `connector:erasure-${ulid()}`;
+        it('never leaves a redacted intent drainable — a pending one that is not a connector delivery settles failed', async () => {
+          const kind = copyKind();
           const erased = dataSubjectId.parse(ulid());
           const id = await routeIntent(kind, erased, 'Anna Ek');
           expect((whole(await host.listPlatformRequests(t1, s1))).some((r) => r.id === id)).toBe(true);
@@ -3763,7 +3794,7 @@ export function scopeHostContractSuite(
           await host.admin.shredSubject(staff, t1, s1, erased);
 
           const after = (await journal(kind)).find((r) => r.id === id)!;
-          expect(after.lastError).not.toContain('Anna Ek');
+          expect(after.lastError).toBe(CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE);
           // Already settled, so the redaction does not re-date it or reopen it.
           expect(after.status).toBe('failed');
         });
@@ -3843,7 +3874,7 @@ export function scopeHostContractSuite(
           //
           // What this does NOT claim to stop is the DELIVERY: a handler that already read
           // the payload has it. Only the writeback onto the redacted row is refused.
-          const kind = `connector:erasure-${ulid()}`;
+          const kind = copyKind();
           const erased = dataSubjectId.parse(ulid());
           const id = await routeIntent(kind, erased, 'Anna Ek');
 
@@ -3888,18 +3919,165 @@ export function scopeHostContractSuite(
           await host.settlePlatformRequest(t1, s1, id, { status: 'done' });
         });
 
-        it('is idempotent — a second shred finds the tombstone and changes nothing', async () => {
+        for (const [what, kindOf] of [['a tombstone', copyKind], ['an emptied delivery', () => `connector:erasure-${ulid()}`]] as const) {
+          it(`is idempotent — a second shred finds ${what} and changes nothing`, async () => {
+            const kind = kindOf();
+            const erased = dataSubjectId.parse(ulid());
+            const id = await routeIntent(kind, erased, 'Anna Ek');
+
+            expect((await host.admin.shredSubject(staff, t1, s1, erased)).intentsRedacted).toBe(1);
+            const once = (await journal(kind)).find((r) => r.id === id)!;
+            // What is left names the subject, so it survives the candidate read and is
+            // declined by the predicate — which is the property, not a lucky shape.
+            expect((await host.admin.shredSubject(staff, t1, s1, erased)).intentsRedacted).toBe(0);
+            const twice = (await journal(kind)).find((r) => r.id === id)!;
+            expect(twice).toEqual(once);
+          });
+        }
+
+        // -- a routed connector delivery goes on without the event payload ------------
+        //
+        // The connector is handed the event as any consumer of the emptied outbox row is: the
+        // envelope, without the payload. A delivery still pending stays pending, and its text
+        // goes; a pass that read it before the erasure, settling after, writes back no text.
+
+        it('keeps a pending connector delivery pending, with the event payload gone and the envelope kept', async () => {
           const kind = `connector:erasure-${ulid()}`;
           const erased = dataSubjectId.parse(ulid());
           const id = await routeIntent(kind, erased, 'Anna Ek');
+          await host.settlePlatformRequest(t1, s1, id, {
+            status: 'pending',
+            lastError: 'HTTP 503: Anna Ek is busy',
+            failure: { origin: 'provider', code: null, permission: null },
+          });
+          const before = (await journal(kind)).find((r) => r.id === id)!;
 
-          expect((await host.admin.shredSubject(staff, t1, s1, erased)).intentsRedacted).toBe(1);
-          const once = (await journal(kind)).find((r) => r.id === id)!;
-          // The tombstone names the subject, so it survives the candidate read and is
-          // declined by the predicate — which is the property, not a lucky shape.
-          expect((await host.admin.shredSubject(staff, t1, s1, erased)).intentsRedacted).toBe(0);
-          const twice = (await journal(kind)).find((r) => r.id === id)!;
-          expect(twice).toEqual(once);
+          const receipt = await host.admin.shredSubject(staff, t1, s1, erased);
+
+          const after = (await journal(kind)).find((r) => r.id === id)!;
+          expect(JSON.stringify(after)).not.toContain('Anna Ek');
+          expect(receipt.intentsRedacted).toBe(1);
+          const { payload: _gone, ...envelope } = (before.payload as { event: Record<string, unknown> }).event;
+          expect(after.payload).toEqual({ executorId: 'signer', event: { ...envelope, payload: null } });
+          expect(after).toMatchObject({ status: 'pending', attempts: before.attempts, settledAt: null, result: null, failure: null });
+          expect(after.lastError).toBe(CONNECTOR_DELIVERY_REDACTED_NOTE);
+          expect(whole(await host.listPlatformRequests(t1, s1)).some((r) => r.id === id)).toBe(true);
+        });
+
+        it('a pass that read the delivery before the erasure settles it once, and writes back no text', async () => {
+          // The drain read the row whole, ran the handler, and settles after the erasure landed:
+          // the request is over (so nothing runs it again), and the reply, which can quote the
+          // person, is not journaled. Nothing a settle writes puts the payload back.
+          const kind = `connector:erasure-${ulid()}`;
+          const erased = dataSubjectId.parse(ulid());
+          const id = await routeIntent(kind, erased, 'Anna Ek');
+          await host.admin.shredSubject(staff, t1, s1, erased);
+          const emptied = (await journal(kind)).find((r) => r.id === id)!;
+
+          await host.settlePlatformRequest(t1, s1, id, {
+            status: 'done',
+            result: { eventId: 'delivered-before-the-shred' },
+            lastError: 'HTTP 200 with a warning: Anna Ek has no personal number',
+          });
+
+          const after = (await journal(kind)).find((r) => r.id === id)!;
+          expect(JSON.stringify(after)).not.toContain('Anna Ek');
+          expect(after).toMatchObject({ status: 'done', attempts: 1, lastError: CONNECTOR_DELIVERY_SETTLED_NOTE, result: null });
+          expect(after.payload).toEqual(emptied.payload);
+          expect(whole(await host.listPlatformRequests(t1, s1)).some((r) => r.id === id)).toBe(false);
+        });
+
+        it('a failed settle of an emptied delivery keeps its status and attribution, and no text', async () => {
+          const kind = `connector:erasure-${ulid()}`;
+          const erased = dataSubjectId.parse(ulid());
+          const id = await routeIntent(kind, erased, 'Anna Ek');
+          await host.admin.shredSubject(staff, t1, s1, erased);
+
+          await host.settlePlatformRequest(t1, s1, id, {
+            status: 'failed',
+            lastError: 'invalid payload: expected object, received undefined',
+            failure: { origin: 'platform', code: 'validation_failed', permission: null },
+          });
+
+          const after = (await journal(kind)).find((r) => r.id === id)!;
+          expect(after).toMatchObject({ status: 'failed', lastError: CONNECTOR_DELIVERY_SETTLED_NOTE });
+          expect(after.failure).toEqual({ origin: 'platform', code: 'validation_failed', permission: null });
+          expect(after.settledAt).not.toBeNull();
+        });
+
+        it('cleans the text beside a delivery whose event never had a payload, once', async () => {
+          // A settle from before this release wrote text onto such a row; this one writes none. The
+          // row is planted through a restore, as an older host left it.
+          const kind = `connector:erasure-${ulid()}`;
+          const erased = dataSubjectId.parse(ulid());
+          const scope = await host.getScope(alice, t1, s1);
+          const id = (await scope.invoke<string>('platform/request', {
+            kind,
+            payload: { executorId: 'signer', event: { ...envelopeFor(erased, 'x'), payload: null } },
+          })) as PlatformRequestId;
+          await host.settlePlatformRequest(t1, s1, id, { status: 'pending', result: { signer: 'Anna Ek' }, lastError: 'HTTP 503: Anna Ek is busy' });
+          // This release's settle kept no text on it.
+          expect(JSON.stringify((await journal(kind)).find((r) => r.id === id))).not.toContain('Anna Ek');
+
+          const s = scopeId.parse(ulid());
+          await host.provisionScope(staff, { tenantId: t1, scopeId: s, jurisdiction: 'eu', vertical: 'connector-vertical' });
+          await host.admin.activateScope(staff, t1, s);
+          const backup = await host.admin.exportScope(staff, t1, s1);
+          const requests = backup.tables.find((t) => t.name === '_substrat_platform_requests')!;
+          const col = (c: string) => requests.columns.indexOf(c);
+          await host.restoreScope(staff, t1, s, {
+            ...backup,
+            scopeId: s,
+            tables: backup.tables.map((t) =>
+              t === requests
+                ? {
+                    ...t,
+                    rows: t.rows.map((r) => {
+                      if (r[col('id')] !== id) return r;
+                      const old = [...r];
+                      old[col('last_error')] = 'HTTP 503: Anna Ek is busy';
+                      old[col('result')] = JSON.stringify({ signer: 'Anna Ek' });
+                      return old;
+                    }),
+                  }
+                : t,
+            ),
+          });
+          const restored = async () =>
+            whole(await host.listPlatformRequestHistory(t1, s, { kind })).find((r) => r.id === id)!;
+          expect(JSON.stringify(await restored())).toContain('Anna Ek');
+
+          expect((await host.admin.shredSubject(staff, t1, s, erased)).intentsRedacted).toBe(1);
+          const once = await restored();
+          expect(JSON.stringify(once)).not.toContain('Anna Ek');
+          expect(once).toMatchObject({ status: 'pending', lastError: CONNECTOR_DELIVERY_REDACTED_NOTE });
+          expect((await host.admin.shredSubject(staff, t1, s, erased)).intentsRedacted).toBe(0);
+          expect(await restored()).toEqual(once);
+          await host.settlePlatformRequest(t1, s, id, { status: 'done' });
+        });
+
+        it('tombstones and cancels a connector-kind intent in any shape but the platform\'s own', async () => {
+          const kind = `connector:erasure-${ulid()}`;
+          const erased = dataSubjectId.parse(ulid());
+          const scope = await host.getScope(alice, t1, s1);
+          const id = (await scope.invoke<string>('platform/request', {
+            kind,
+            payload: { executorId: 'signer', event: envelopeFor(erased, 'x'), note: 'Anna Ek' },
+          })) as PlatformRequestId;
+
+          await host.admin.shredSubject(staff, t1, s1, erased);
+
+          const after = (await journal(kind)).find((r) => r.id === id)!;
+          expect(JSON.stringify(after)).not.toContain('Anna Ek');
+          expect(after.status).toBe('failed');
+          expect(after.payload).toEqual({ [REDACTED_INTENT_MARKER]: expect.objectContaining({ subjectId: erased }) });
+        });
+
+        it('a settle of a connector delivery nobody erased journals its text as before', async () => {
+          const kind = `connector:erasure-${ulid()}`;
+          const id = await routeIntent(kind, dataSubjectId.parse(ulid()), 'Bo Lund');
+          await host.settlePlatformRequest(t1, s1, id, { status: 'failed', lastError: 'HTTP 409: Bo Lund requires a valid personal number field' });
+          expect((await journal(kind)).find((r) => r.id === id)!.lastError).toBe('HTTP 409: Bo Lund requires a valid personal number field');
         });
 
         // -- the free-text copies (#1632) ---------------------------------------
@@ -4813,6 +4991,31 @@ export function scopeHostContractSuite(
         expect((await host.admin.auditLog(staff, ownRestores)).length).toBe(restoresInCopy + 1);
       });
 
+      // #5537: a restore takes the directory's status history back, and the changes after it must not
+      // arrive at a revision that was read before it.
+      it('a status revision read before a restore does not come again after it (#5537)', async () => {
+        const t = tenantId.parse(ulid());
+        const sc = scopeId.parse(ulid());
+        await host.admin.createTenant(staff, { id: t, slug: `rev-${t.toLowerCase()}`, name: 'Revisions' });
+        await host.provisionScope(staff, { tenantId: t, scopeId: sc, jurisdiction: 'eu' });
+        await host.admin.activateScope(staff, t, sc);
+        const bounce = async () => {
+          await host.admin.suspendScope(staff, t, sc);
+          await host.admin.unsuspendScope(staff, t, sc);
+        };
+        const read = async () => (await host.admin.scopeLifecycleRevisions(staff, t, [sc]))[sc];
+        const backup = await host.admin.exportDirectory(staff);
+        // One more admin-log row than the restored history will have, so row numbers come round too.
+        const other = tenantId.parse(ulid());
+        await host.admin.createTenant(staff, { id: other, slug: `rev-${other.toLowerCase()}`, name: 'Other' });
+        await bounce();
+        const confirmed = await read();
+
+        await host.admin.restoreDirectory(staff, backup);
+        await bounce();
+        expect(await read()).not.toBe(confirmed);
+      });
+
       // #4828 (1), the owner's decision: a restore never brings back a connection revoked after the
       // copy was taken. The tombstone the revoke left in the directory is carried across the replace,
       // and the revoke applied again to the copy's live row: the secret, the connector state (where
@@ -5219,6 +5422,22 @@ export function scopeHostContractSuite(
           offset: 0,
         });
         expect(child.rows).toHaveLength(1);
+      });
+
+      it('a masked export’s mark loads into a copy and leaves with the copy’s own export', async () => {
+        const markScope = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t1, scopeId: markScope, jurisdiction: 'eu', vertical: 'connector-vertical' });
+        await host.admin.activateScope(staff, t1, markScope);
+        const copy = await host.snapshotScope(staff, t1, markScope, {});
+        const dump = await host.admin.exportScope(staff, t1, markScope);
+        await host.restoreScope(staff, t1, copy, { ...dump, tables: [...dump.tables, MASKED_DUMP_MARKER] });
+        const held = (await host.admin.exportScope(staff, t1, copy)).tables.find((x) => x.name === MASKED_DUMP_MARKER.name);
+        expect(held?.rows).toEqual([[1]]);
+        const restores = await host.admin.auditLog(staff, { scopeId: copy, action: 'restoreScope' });
+        expect(restores.at(-1)!.after).toMatchObject({ masked: true });
+        await host.restoreScope(staff, t1, copy, dump, { loadedFrom: 'held-backup' });
+        const again = await host.admin.auditLog(staff, { scopeId: copy, action: 'restoreScope' });
+        expect(again.map((row) => row.after)).toContainEqual(expect.objectContaining({ loadedFrom: 'held-backup', masked: false }));
       });
 
       it('re-points scope-level grants at the destination scope, so restored roles still resolve', async () => {
@@ -5862,6 +6081,32 @@ export function scopeHostContractSuite(
         expect(page1.length).toBe(1);
         expect(page2.length).toBe(1);
         expect(page2[0]!.id).not.toBe(page1[0]!.id);
+
+        // One row by its id, as the console's `/failures/row/<id>` reads it: nothing sorts between an id and
+        // that id with a character after it, so the page ending there begins with the row.
+        for (const { id } of recent) {
+          expect((await host.admin.listOpsFailures(staff, { limit: 1, cursor: `${id}0` })).map((f) => f.id)).toEqual([id]);
+        }
+      });
+
+      it('writes a row marked `once` one time for its operation, stage, app and version, also when two writers meet', async () => {
+        const row = { actor: staff, operation: 'contract.once', stage: 'home', vertical: 'acme/once', version: 'v1', message: 'first', once: true };
+        await Promise.all([host.admin.recordOpsFailure(row), host.admin.recordOpsFailure(row)]);
+        const held = () => host.admin.listOpsFailures(staff, { operation: 'contract.once', order: 'asc' });
+        expect(await held()).toHaveLength(1);
+        const [issue] = await host.admin.listIssues(staff, { operation: 'contract.once' });
+        expect(issue!.count).toBe(1);
+        // Another version, stage, scope or tenant is another row, and so is one that does not ask for it.
+        await host.admin.recordOpsFailure({ ...row, version: 'v2' });
+        await host.admin.recordOpsFailure({ ...row, stage: 'site' });
+        await host.admin.recordOpsFailure({ ...row, scopeId: s1 });
+        await host.admin.recordOpsFailure({ ...row, tenantId: t1 });
+        await host.admin.recordOpsFailure({ ...row, tenantId: t1 });
+        await host.admin.recordOpsFailure({ ...row, once: false });
+        expect((await held()).map((r) => [r.version, r.stage, r.scopeId, r.tenantId])).toEqual([
+          ['v1', 'home', null, null], ['v2', 'home', null, null], ['v1', 'site', null, null], ['v1', 'home', s1, null],
+          ['v1', 'home', null, t1], ['v1', 'home', null, t1], ['v1', 'home', null, null],
+        ]);
       });
 
       it('stamps and filters by version — the signals dimension that joins a failure to its push (#1231)', async () => {
@@ -6117,6 +6362,143 @@ export function scopeHostContractSuite(
     // -- the durable sweep record (#1232): what a pass touched, and how it went --
 
     describe('sweep runs (#1232)', () => {
+      it('answers each connection\'s run of failed sweeps since its newest success, in one call', async () => {
+        const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+        const [failing, recovered, paused, resumed, legacy, never] = [ulid(), ulid(), ulid(), ulid(), ulid(), ulid()];
+        const sweep = (unit: string, hours: number, outcome: 'ok' | 'failed' | 'skipped') =>
+          host.admin.recordSweepRun({ kind: 'connector', unit, connectionId: unit, tenantId: t1, outcome, at: ago(hours), error: outcome === 'ok' ? null : `${outcome} ${hours}h ago` });
+        const attempt = (unit: string, hours: number) =>
+          host.admin.recordSweepRun({ kind: 'connector-attempt', unit, connectionId: unit, tenantId: null, outcome: 'started', at: ago(hours) });
+
+        // The failure before the newest success is not part of the run.
+        for (const [hours, outcome] of [[60, 'failed'], [50, 'ok'], [30, 'failed'], [1, 'failed']] as const) await sweep(failing, hours, outcome);
+        await sweep(recovered, 30, 'failed');
+        await sweep(recovered, 2, 'ok');
+        // Skipped since and not attempted: it is not being swept.
+        await sweep(paused, 30, 'failed');
+        await sweep(paused, 1, 'skipped');
+        // Skipped, then a sweep that died: attempted again.
+        await sweep(resumed, 40, 'skipped');
+        await attempt(resumed, 30);
+        // Attempt rows noted before every sweep: the last of these three is the sweep that then failed.
+        for (const hours of [40, 30, 20]) await attempt(legacy, hours);
+        await sweep(legacy, 19, 'failed');
+
+        const connections = [failing, recovered, paused, resumed, legacy, never].map((id) => ({ id, tenantId: t1 }));
+        const runs = await host.admin.listConnectorSweepStreaks(staff, { connections, succeededSince: ago(24) });
+        const byUnit = new Map(runs.map((r) => [r.unit, r]));
+        expect([...byUnit.keys()].sort()).toEqual([failing, resumed, legacy].sort());
+        expect(byUnit.get(failing)).toMatchObject({ failures: 2, reason: 'failed 1h ago' });
+        expect(Date.parse(byUnit.get(failing)!.since)).toBeLessThan(Date.now() - 29 * 3_600_000);
+        expect(Date.parse(byUnit.get(failing)!.lastAttemptAt)).toBeGreaterThan(Date.now() - 2 * 3_600_000);
+        expect(Date.parse(byUnit.get(failing)!.lastSuccessAt!)).toBeLessThan(Date.now() - 49 * 3_600_000);
+        expect(byUnit.get(resumed)).toMatchObject({ failures: 1, reason: null, lastSuccessAt: null });
+        expect(byUnit.get(legacy)).toMatchObject({ failures: 3, reason: 'failed 19h ago' });
+        expect(await host.admin.listConnectorSweepStreaks(staff, { connections: [], succeededSince: ago(24) })).toEqual([]);
+      });
+
+      // The rule `GET /failing-syncs` applied in code over `listSweepRuns` before the one-statement read,
+      // kept here as that read's oracle: the same answer for the same record, on every adapter.
+      const byRows = async (unit: string, succeededSince: string) => {
+        type Row = Awaited<ReturnType<typeof host.admin.listSweepRuns>>[number];
+        const read = (kind: 'connector' | 'connector-attempt', more: { outcome?: 'ok'; limit?: number } = {}) =>
+          host.admin.listSweepRuns(staff, { kind, unit, limit: 500, ...more });
+        const newerThan = (a: Row, b: Row) => a.at > b.at || (a.at === b.at && a.id > b.id);
+        const [newest] = await read('connector', { limit: 1 });
+        if (newest && newest.outcome !== 'ok' && newest.outcome !== 'failed') {
+          const [last] = await read('connector-attempt', { limit: 1 });
+          if (!last || !newerThan(last, newest)) return undefined;
+        }
+        const [ok] = await read('connector', { outcome: 'ok', limit: 1 });
+        if (ok && ok.at >= succeededSince) return undefined;
+        const after = (rows: Row[]) => rows.filter((r) => !ok || newerThan(r, ok));
+        const inOrder = [...after(await read('connector')), ...after(await read('connector-attempt'))]
+          .sort((a, b) => (newerThan(a, b) ? -1 : 1));
+        const failures = inOrder.filter((r, i) =>
+          r.kind === 'connector-attempt'
+            ? r.error !== null || i === 0 || inOrder[i - 1]!.kind === 'connector-attempt'
+            : r.outcome === 'failed');
+        if (!failures.length) return undefined;
+        return {
+          unit,
+          failures: failures.length,
+          since: failures[failures.length - 1]!.at,
+          lastAttemptAt: failures[0]!.at,
+          lastSuccessAt: ok?.at ?? null,
+          reason: failures.find((r) => r.outcome === 'failed')?.error ?? null,
+        };
+      };
+      type Step = readonly [hours: number, what: 'ok' | 'failed' | 'skipped' | 'attempt' | 'died'];
+      /** Writes each history oldest first, as the record is written, then holds the read to the oracle. */
+      const agrees = async (histories: (readonly Step[])[]) => {
+        const now = Date.now();
+        const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
+        const units: string[] = [];
+        for (const history of histories) {
+          const unit = ulid();
+          units.push(unit);
+          for (const [hours, what] of history) {
+            const attempt = what === 'attempt' || what === 'died';
+            await host.admin.recordSweepRun({
+              kind: attempt ? 'connector-attempt' : 'connector', unit, connectionId: unit,
+              tenantId: attempt ? null : t1,
+              outcome: attempt ? 'started' : what,
+              at: ago(hours),
+              error: what === 'ok' || what === 'attempt' ? null : `${what} ${hours}h ago`,
+            });
+          }
+        }
+        const runs = await host.admin.listConnectorSweepStreaks(staff, {
+          connections: units.map((id) => ({ id, tenantId: t1 })), succeededSince: ago(24),
+        });
+        const expected = [];
+        for (const unit of units) {
+          const run = await byRows(unit, ago(24));
+          if (run) expected.push(run);
+        }
+        const byUnit = <T extends { unit: string }>(rows: T[]) => [...rows].sort((a, b) => a.unit.localeCompare(b.unit));
+        expect(byUnit(runs)).toEqual(byUnit(expected));
+        return units.map((u) => runs.find((r) => r.unit === u)?.failures);
+      };
+
+      it('answers as the rule over the rows did, for every case that rule was tested on', async () => {
+        const failures = await agrees([
+          [[60, 'failed'], [50, 'ok'], [30, 'failed'], [10, 'failed'], [1, 'failed']], // failing
+          [[30, 'ok'], [2, 'failed']], // failed only recently
+          [[30, 'failed'], [1, 'skipped']], // paused
+          [[30, 'failed']], // one old failure (revoked, or of an archived app: the caller's to drop)
+          [[40, 'attempt']], // every sweep died with the pass
+          [[72, 'ok'], [60, 'attempt'], [50, 'attempt'], [0.2, 'attempt'], [0.1, 'failed']], // retried
+          [[40, 'skipped'], [30, 'attempt']], // resumed
+          [[72, 'ok'], [60, 'died'], [50, 'died'], [0.1, 'failed']], // died sweeps written later
+          [[1, 'ok']], // healthy
+          [], // never swept
+          [[60, 'failed'], [50, 'ok'], [30, 'failed'], [0, 'ok']], // cleared by the next success
+          [[30, 'failed'], [30, 'ok'], [30, 'failed']], // the same instant: the later row is the newer
+        ]);
+        expect(failures).toEqual([3, 1, undefined, 1, 1, 3, 1, 3, undefined, undefined, undefined, 1]);
+      });
+
+      it('answers as the rule over the rows did, for generated histories', async () => {
+        // A fixed seed: the same histories every run.
+        let seed = 7;
+        const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+        const kinds = ['ok', 'failed', 'failed', 'skipped', 'attempt', 'attempt', 'died'] as const;
+        const histories = Array.from({ length: 40 }, () =>
+          Array.from({ length: 1 + next(6) }, () => [1 + next(80), kinds[next(kinds.length)]!] as const)
+            .sort((a, b) => b[0] - a[0]));
+        const failures = await agrees(histories);
+        // Both answers are in there, so agreeing is not agreeing on nothing.
+        expect(failures.filter((f) => f !== undefined).length).toBeGreaterThan(5);
+        expect(failures.filter((f) => f === undefined).length).toBeGreaterThan(5);
+      });
+
+      it('refuses a list of more connections than one read judges', async () => {
+        const connections = Array.from({ length: CONNECTOR_SWEEP_STREAK_MAX + 1 }, () => ({ id: ulid(), tenantId: t1 }));
+        await expect(host.admin.listConnectorSweepStreaks(staff, { connections, succeededSince: new Date().toISOString() }))
+          .rejects.toThrow(/at most/);
+      });
+
       it('records unit outcomes and walks them newest-first per unit, with a cursor', async () => {
         const conn = ulid();
         for (const outcome of ['ok', 'ok', 'failed'] as const) {
@@ -6271,6 +6653,24 @@ export function scopeHostContractSuite(
         // Another version of the app is a row of its own, not the old one's time moved on.
         await host.admin.recordSweepRun({ ...base, outcome: 'skipped', version: 'v2', at: at(50) });
         expect(await times()).toEqual([at(50), at(40), at(20), at(9)]);
+      });
+
+      it('holds a failure and its scope\'s pulse of one schedule each against its own kind, so neither breaks the other\'s hold, on both hosts', async () => {
+        const t0 = Date.now() - 3_600_000;
+        const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
+        const unit = `${s1}:${ulid()}/tick`;
+        const base = { kind: 'schedule', unit, tenantId: t1, scopeId: s1, operation: 'acme/tick' } as const;
+        const failed = (min: number) => host.admin.recordSweepRun({ ...base, outcome: 'failed', error: 'the provider is down', at: at(min) });
+        const pulse = (min: number) => host.admin.recordSweepRun({ ...base, outcome: 'skipped', at: at(min) });
+        const rows = async () => (await host.admin.listSweepRuns(staff, { unit })).map((r) => `${r.outcome} ${r.at}`);
+        await failed(0);
+        await pulse(0.5); // the first pulse: written
+        await failed(2); // the newest run is the same failure: held, whatever pulse came after it
+        await pulse(2.5); // the newest pulse is two minutes old: held, whatever failure came after it
+        expect(await rows()).toEqual([`skipped ${at(0.5)}`, `failed ${at(0)}`]);
+        await host.admin.recordSweepRun({ ...base, outcome: 'ok', at: at(4) }); // a run that went ok
+        await failed(6); // the newest run is the ok one: written at once
+        expect(await rows()).toEqual([`failed ${at(6)}`, `ok ${at(4)}`, `skipped ${at(0.5)}`, `failed ${at(0)}`]);
       });
 
       it('bounds the recorded error — one runaway provider body never becomes a runaway row', async () => {
@@ -6773,11 +7173,25 @@ export function scopeHostContractSuite(
         expect(await host.admin.listConnectionGrants(staff, t2)).toEqual([]);
       });
 
+      it('answers what was taken back on one scope, less what was given there again', async () => {
+        const takenBack = async (s: ScopeId) => (await host.admin.listConnectionGrants(staff, gt, { takenBackOn: s })).map((g) => g.permission);
+        const grant = { connectionId: gconn, permission: READ, node: { tenantId: gt, scopeId: gs } };
+        expect(await takenBack(gs)).toEqual([]);
+        await host.admin.revokeFromConnection(staff, { ...grant, revokedBy: staff });
+        expect(await takenBack(gs)).toEqual([READ]);
+        expect(await takenBack(s1)).toEqual([]);
+        expect(await host.admin.listConnectionGrants(staff, t2, { takenBackOn: gs })).toEqual([]);
+        await host.admin.grantToConnection(staff, { ...grant, grantedBy: staff });
+        expect(await takenBack(gs)).toEqual([]);
+      });
+
       it('tombstones the grants when the connection is revoked — absent from the gather', async () => {
         await host.admin.revokeConnection(staff, gconn);
         // A revoked connection's grants stop being delivered: the gather read
         // returns live rows only, so no later provision/reconcile carries them.
         expect(await host.admin.listConnectionGrants(staff, gt)).toEqual([]);
+        // And they are what a copy of the scope read before that still holds, the tenant-wide one too.
+        expect((await host.admin.listConnectionGrants(staff, gt, { takenBackOn: gs })).map((g) => g.permission)).toEqual([READ, RECORD].sort());
       });
     });
 
@@ -7173,6 +7587,24 @@ export function scopeHostContractSuite(
       expect((await host.admin.getScopeRecord(staff, t1, s))!.verticalVersionId).toBe(v1);
     });
 
+    it('the copy ledger is read across scopes, past every entry of a script and none of the next (#1722)', async () => {
+      const [low, high] = [scopeId.parse(ulid()), scopeId.parse(ulid())].sort();
+      for (const id of [low!, high!]) await host.provisionScope(staff, { tenantId: t1, scopeId: id });
+      const script = `version-${ulid().toLowerCase()}`;
+      const entries = [[low!, `${script}-b`], [low!, `${script}-b`], [low!, `${script}-c`], [high!, `${script}-a`]] as const;
+      for (const [id, ref] of entries) await host.admin.recordScopeScriptCopy(staff, t1, id, ref, ulid());
+      const walked: string[] = [];
+      let afterCopy = { scopeId: low!, scriptRef: '' };
+      for (let page = 0; page < 3; page++) {
+        const [entry] = await host.admin.listScopeScriptCopies(staff, { state: 'pending', limit: 1, afterCopy });
+        walked.push(`${entry!.scopeId} ${entry!.scriptRef}`);
+        afterCopy = { scopeId: entry!.scopeId, scriptRef: entry!.scriptRef };
+      }
+      expect(walked).toEqual([`${low} ${script}-b`, `${low} ${script}-c`, `${high} ${script}-a`]);
+      const first = (await host.admin.listScopeScriptCopies(staff, { limit: 1000, afterCopy: null })).map((copy) => copy.scopeId);
+      expect(first).toEqual([...first].sort());
+    });
+
     it('copy ledger is additive, scoped by tenant and scope, and fences old move receipts (#1722)', async () => {
       const s = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t1, scopeId: s });
@@ -7221,6 +7653,20 @@ export function scopeHostContractSuite(
           .every((copy) => copy.scriptRef === ref && [first, next].includes(copy.moveId))).toBe(true);
       }
       expect(beforeClaim.map((copy) => copy.moveId).sort()).toEqual([first, next].sort());
+    });
+
+    it('a settle asked for only while pending settles a pending entry, and leaves a settled one as it is (#1722)', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      const ref = `version-${ulid().toLowerCase()}`;
+      const move = ulid();
+      const settle = (to: 'eligible' | 'retained', ifPending: boolean) =>
+        host.admin.settleScopeScriptCopy(staff, t1, s, ref, move, to, undefined, { ifPending });
+      const state = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s })).map((c) => c.state);
+      await host.admin.recordScopeScriptCopy(staff, t1, s, ref, move);
+      expect([await settle('eligible', true), await state()]).toEqual([true, ['eligible']]);
+      expect([await settle('retained', true), await state()]).toEqual([false, ['eligible']]);
+      expect([await settle('retained', false), await state()]).toEqual([true, ['retained']]);
     });
 
     it('a settle to stranded keeps the class, writes an entry under the fixed move id where none is, and nothing settles it again (#5537)', async () => {
@@ -7569,6 +8015,36 @@ export function scopeHostContractSuite(
       const byRef = Object.fromEntries((await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s }))
         .filter((c) => c.moveId === BACKFILL_MOVE_ID).map((c) => [c.scriptRef, c.state]));
       expect(byRef).toEqual({ [to]: 'done', [other]: 'retained' });
+    });
+
+    it('a script change clears the reconcile receipt in the same write, and a receipt of a reconcile read before it writes nothing', async () => {
+      const s = scopeId.parse(ulid());
+      const slug = `receipt-${ulid().toLowerCase()}`;
+      await host.admin.registerVertical(staff, { slug, name: 'Receipt', source: 'builtin' });
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, t1, s);
+      const version = ulid();
+      await host.admin.publishVersion(staff, { id: version, verticalSlug: slug, version: `1.0.${version.toLowerCase()}`,
+        manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null });
+      await host.admin.admitVersion(staff, version);
+      const receipt = async () => (await host.admin.getScopeRecord(staff, t1, s))?.provisionedVersionId ?? null;
+      const [from, to] = [`version-${ulid().toLowerCase()}`, `version-${ulid().toLowerCase()}`];
+      await host.admin.setScopeServingRef(staff, t1, s, from);
+      await host.admin.markScopeProvisioned(staff, t1, s, version, { routedBy: { ref: from } });
+      expect(await receipt()).toBe(version);
+      // The route it already has is no move.
+      await host.admin.setScopeServingRef(staff, t1, s, from);
+      expect(await receipt()).toBe(version);
+      await host.admin.setScopeServingRef(staff, t1, s, to);
+      expect(await receipt()).toBeNull();
+      const marks = async () => (await host.admin.auditLog(staff, { action: 'markScopeProvisioned', scopeId: s, order: 'desc', limit: 5 })).length;
+      const before = await marks();
+      await host.admin.markScopeProvisioned(staff, t1, s, version, { routedBy: { ref: from } });
+      expect([await receipt(), await marks()]).toEqual([null, before]);
+      await host.admin.markScopeProvisioned(staff, t1, s, version, { routedBy: { ref: to } });
+      expect(await receipt()).toBe(version);
+      await host.admin.setScopeServingRef(staff, t1, s, null);
+      expect(await receipt()).toBeNull();
     });
 
     it('a reap claim refuses a conditional bind until the scope row is deleted (#1722)', async () => {
@@ -9948,6 +10424,24 @@ export function scopeHostContractSuite(
 
       const entries = await host.admin.auditLog(staff, { scopeId: sc });
       expect(entries.map((e) => e.action)).toContain('activateScope');
+    });
+
+    it('counts each status change of a scope, so one that moved and moved back reads differently (#5537)', async () => {
+      const t = tenantId.parse(ulid());
+      const sc = scopeId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: sc, jurisdiction: 'eu' });
+      const read = async () => (await host.admin.scopeLifecycleRevisions(staff, t, [sc]))[sc] ?? '';
+
+      const provisioned = await read();
+      await host.admin.activateScope(staff, t, sc);
+      const active = await read();
+      await host.admin.suspendScope(staff, t, sc);
+      await host.admin.unsuspendScope(staff, t, sc);
+      expect(new Set([provisioned, active, await read()]).size).toBe(3);
+
+      // Another tenant's scope, and one that does not exist, are absent.
+      expect(await host.admin.scopeLifecycleRevisions(staff, t1, [sc, scopeId.parse(ulid())])).toEqual({});
     });
 
     // -- the hostname map (K-26) ---------------------------------------------

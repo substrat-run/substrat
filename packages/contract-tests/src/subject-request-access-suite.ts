@@ -94,15 +94,16 @@ export function subjectRequestAccessContractSuite(adapterName: string, makeFixtu
       expect(await walk(fay)).toEqual([expect.objectContaining({ id: ids['fay'] })]);
     });
 
-    it('withholds a marked mail while its row holds the message, pending or settled, and says when it was cleared', async () => {
+    it('withholds a marked mail while its row holds the message, and says of a settled one that it was cleared', async () => {
       const read = await walk(eve);
       expect(byId(read, 'marked')).toEqual(expect.objectContaining({ status: 'pending', content: 'withheld', to: 'eve@example.test', review: 'message' }));
-      // expiresAt alone clears nothing at settle: the row still holds it, so it is withheld.
-      expect(byId(read, 'expiring')).toEqual(expect.objectContaining({ status: 'done', content: 'withheld' }));
+      // Every settled mail is cleared, marked or not.
+      expect(byId(read, 'expiring')).toEqual(expect.objectContaining({ status: 'done', content: 'cleared' }));
+      expect(byId(read, 'refused')).toEqual(expect.objectContaining({ status: 'failed', content: 'cleared' }));
       expect(byId(read, 'cleared')).toEqual(expect.objectContaining({ status: 'done', content: 'cleared', to: 'eve@example.test' }));
       // The clear took the HTML part with the rest of the message, so nothing is named as held.
       expect(byId(read, 'cleared')).not.toHaveProperty('notShown');
-      expect(byId(read, 'expiring')).toEqual(expect.objectContaining({ notShown: ['html'] }));
+      expect(byId(read, 'marked')).toEqual(expect.objectContaining({ notShown: ['html'] }));
       for (const key of ['marked', 'expiring', 'cleared']) {
         expect(byId(read, key)).not.toHaveProperty('text');
         expect(byId(read, key)).not.toHaveProperty('subject');

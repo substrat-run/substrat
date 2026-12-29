@@ -9,7 +9,7 @@ import { BUILDER_PERM, builderModule } from './module.js';
 
 export const MODULES = [builderModule];
 
-export const ROLES: RoleDefinition[] = [{ key: 'admin', permissions: [BUILDER_PERM.manage, BUILDER_PERM.read], source: 'vertical' }];
+export const ROLES: RoleDefinition[] = [{ key: 'admin', permissions: [BUILDER_PERM.manage, BUILDER_PERM.read, BUILDER_PERM.shelf], source: 'vertical' }];
 
 export const permissions = definePermissions({
   modules: MODULES,

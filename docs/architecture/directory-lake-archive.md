@@ -85,16 +85,16 @@ row. Anything else keeps the row, with why:
 
 ## Runbook: switching the archive on
 
-**This is a person's step, in each environment, and has not been run anywhere.** It copies admin rows,
+**This is a person's step, in production, and has not been run anywhere.** It copies admin rows,
 sealed, into the lake. It deletes nothing from the directory, and every step can be stopped and
-resumed. Run it in TEST first and read the result before PROD.
+resumed. It cannot be rehearsed in TEST, which has no directory lake (below), so the test suites are
+what hold it before production.
 
 **Every command names its environment.** The script's defaults are PROD's, so a command written
 without `--file` and `--cp` runs against PROD. Below, `<env>` stands for one of:
 
 | Environment | `<env>` |
 |---|---|
-| TEST | `--file secrets/platform.test.env --cp https://console-test.substrat.net` |
 | PROD | `--file secrets/platform.prod.env --cp https://console.substrat.net` |
 
 1. **Preconditions.** The control plane binds the directory lake stream, and `admin_log` captures (it
@@ -210,11 +210,12 @@ nothing else, and it is staff's alone.
 
 ## Runbook: the window
 
-**A person's step, in each environment, never run so far.** It deletes admin rows from the directory.
-They stay in the lake, but a deletion cannot be undone from the directory's side. Run it in TEST first,
-and only after the archive runbook above has ended there.
+**A person's step, in production, never run so far.** It deletes admin rows from the directory.
+They stay in the lake, but a deletion cannot be undone from the directory's side. It cannot be rehearsed
+in TEST, which has no directory lake (below), so the test suites are what hold it before production. Run it
+only after the archive runbook above has ended.
 
-**Before it, in each environment: the copy-ledger backfill has walked the whole log there.** The window
+**Before it: the copy-ledger backfill has walked the whole log where it runs.** The window
 takes the rows it read. Its route is gone from the release that retired it, so an environment where it
 has not run takes it from a release before that one.
 
@@ -297,8 +298,11 @@ refused too and is never read as `none`.
 **Outside this guard: the two storage-sample prunes** (a tenant's alarm, `STORAGE_PRUNE_ON_WAKE`, and the pass's
 own prune past retention). They delete samples of storage use, not an audit record, and they are not window
 prunes: they delete past retention as before, and only where a lake is bound do they also wait for the lake to hold
-the samples. Where no lake is bound they delete what is past retention, without it. They are not routed through this
-declaration, so the prune that is on in TEST keeps running.
+the samples. What each does depends on the data set's capture record, not on whether a lake is bound: a data set
+with none is `not-capturing`, so the alarm's prune refuses and deletes nothing and the pass's prune deletes what is past
+retention; a data set that does capture keeps its record when the binding is removed, and then both wait for the
+verdict (`not-backfilled`, `not-archived`, `queued-before-window`), the pass keeping a table whose verdict refuses.
+Neither is routed through this declaration.
 
 It is a **declaration, not a fact.** The code cannot read the bucket's lifecycle rules (the R2 binding exposes none),
 so a rule set by hand on the bucket is invisible to it. Before a window prune is switched on, a person reads the

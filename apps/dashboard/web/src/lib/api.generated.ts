@@ -1029,7 +1029,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/move-review` — `dashboard/get-app-move-review`
    */
-  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; permissionDefs: { key: string; description: string; system: boolean }[]; roles: { key: string; permissions: string[] }[]; registry: { name: string; rows: string[] }[]; ownerGrants: string[]; outbound: string[]; connectors: string[]; publicReadMaxBytes: number | null; apps: string[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number | null; unreadable: string[] } | null }>;
+  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; permissionsMd: string | null; registry: { name: string; rows: string[] }[]; ownerGrants: ({ key: string; description: string | null })[]; outbound: string[]; connectors: { name: string; description: string; asks: string[]; readable: string[]; typedHost: boolean; detail: string }[]; publicReadMaxBytes: number | null; apps: { app: string; people: boolean }[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number | null; unreadable: string[] } | null }>;
 
   /**
    * The outside apps this team lets reach one of its apps' API (#4395)
@@ -1198,6 +1198,13 @@ export interface DashboardClient {
    * `POST /apps` — `dashboard/install-app`
    */
   installApp(input: { verticalSlug: string; name: string; auth?: { source: "auth-server"; scopeId: string } | { source: "external"; issuer: string; clientId: string; clientSecret?: string; audience?: string }; config?: Record<string, string>; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string>; hostUses?: { scopeId: string; contract: string }[] } }): Promise<AppRow>;
+
+  /**
+   * What a new install of an app would ask of the team: permissions, hosts, connectors, contracts and migrations
+   *
+   * `GET /install/review` — `dashboard/install-review`
+   */
+  installReview(input: { verticalSlug: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; permissionsMd: string | null; registry: { name: string; rows: string[] }[]; ownerGrants: ({ key: string; description: string | null })[]; outbound: string[]; connectors: { name: string; description: string; asks: string[]; readable: string[]; typedHost: boolean; detail: string }[]; publicReadMaxBytes: number | null; apps: { app: string; people: boolean }[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number | null; unreadable: string[] } | null }>;
 
   /**
    * A pending invite's accept link and deadline, to copy; sends no email, and a lapsed invite is a 409
@@ -1521,7 +1528,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
    */
-  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number } }>;
+  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number } }>;
 
   /**
    * This team's public reads per app and host (D-86)
@@ -1608,6 +1615,13 @@ export interface DashboardClient {
   readPlatformUsage(input: { days?: number }): Promise<{ since: string; until: string; readAt: string; state: string; readDays: number; totalDays: number; lastReadAt: string | null; wouldCostUsd: string; liveWouldCostUsd: string; previewWouldCostUsd: string; chargedUsd: string; quantities: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string }; apps: ({ vertical: string | null; kind: string; wouldCostUsd: string; quantities: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string } })[]; days: ({ day: string; read: boolean; wouldCostUsd: string | null; liveWouldCostUsd: string | null; previewWouldCostUsd: string | null; quantities: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string } | null; wouldCostByDimension?: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string } | null; byApp: ({ vertical: string | null; kind: string; wouldCostUsd: string; wouldCostByDimension?: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string } })[] })[]; truncated: boolean; scheduledWakesCounted?: boolean }>;
 
   /**
+   * Start the sign-in again for an app connector's connection whose sign-in has ended; it renews that connection, with the same account only
+   *
+   * `POST /integrations/connections/{connectionId}/reconnect` — `dashboard/reconnect-connection`
+   */
+  reconnectConnection(input: { connectionId: string; returnPath: string }): Promise<{ url: string }>;
+
+  /**
    * Read this team's card from Stripe now, for a return from the card page (owner or admin)
    *
    * `POST /billing/card/refresh` — `dashboard/refresh-billing-card`
@@ -1682,7 +1696,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/restore` — `dashboard/restore-installed-app`
    */
-  restoreInstalledApp(input: { tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; stores?: ({ binding: string; driver: string; tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; kind?: never })[]; scopeId: string; sourceScopeId?: unknown }): Promise<{ restored: string; tables: number; safetyCopyId: string; notPutBack?: string[] }>;
+  restoreInstalledApp(input: { tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; stores?: ({ binding: string; driver: string; tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; kind?: never })[]; scopeId: string; sourceScopeId?: unknown; masked?: unknown }): Promise<{ restored: string; tables: number; safetyCopyId: string; notPutBack?: string[] }>;
 
   /**
    * Finish the install of an app stuck provisioning, in place (409 unless it is)
@@ -2085,6 +2099,8 @@ export const reads = {
   githubWorkflowPreview: read("dashboard/github-workflow-preview", "githubWorkflowPreview"),
   /** Whether this team's identity links in the dashboard and the shared directory agree */
   identityMirror: read("dashboard/identity-mirror", "identityMirror"),
+  /** What a new install of an app would ask of the team: permissions, hosts, connectors, contracts and migrations */
+  installReview: read("dashboard/install-review", "installReview"),
   /** One page of the control-plane admin log for one of this team's apps, newest first */
   listAppAudit: read("dashboard/list-app-audit", "listAppAudit"),
   /** The pre-migration rewind points for this app */
@@ -2450,6 +2466,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/identity-mirror", "GET", undefined, undefined),
     installApp: (input: Args) =>
       send("/apps", "POST", input, undefined),
+    installReview: (input: Args) =>
+      send("/install/review", "GET", undefined, input),
     inviteLink: (input: Args) =>
       send(`/members/invites/${encodeURIComponent(String(input.invitationId))}/link`, "POST", omit(input, ["invitationId"]), undefined),
     inviteMember: (input: Args) =>
@@ -2566,6 +2584,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/metered-usage", "GET", undefined, undefined),
     readPlatformUsage: (input: Args) =>
       send("/platform-usage", "GET", undefined, input),
+    reconnectConnection: (input: Args) =>
+      send(`/integrations/connections/${encodeURIComponent(String(input.connectionId))}/reconnect`, "POST", omit(input, ["connectionId"]), undefined),
     refreshBillingCard: () =>
       send("/billing/card/refresh", "POST", undefined, undefined),
     removeApp: (input: Args) =>

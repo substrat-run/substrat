@@ -271,15 +271,15 @@ test('decide: a wrangler config selects contracts, the router source selects the
   assert.deepEqual(ask(['apps/router/src/worker.ts']), ['@substrat-run/adapter-cloudflare', '@substrat-run/control-plane', '@substrat-run/vertical-egress']);
   assert.deepEqual(ask(['demos/todo/wrangler.jsonc', 'apps/router/test/a.test.ts', 'apps/router/src2/x.ts']), []);
 });
-test('decide: the adapter\'s scope DO selects the kernel and the store hops, other adapter source neither', () => {
+test('decide: the adapter\'s scope DO selects the kernel and the store hops, other adapter source only what reads it back', () => {
   const ask = (files) => {
     let asked;
     decide({ event: 'pull_request', base: 'B', files, lockfile: () => assert.fail('not read'), all, selectChanged: (extra) => ((asked = extra), [all[1]]) });
     return asked;
   };
-  assert.deepEqual(ask(['packages/adapter-cloudflare/src/scope-do.ts']), ['@substrat-run/kernel', '@substrat-run/vertical-egress']);
-  assert.deepEqual(ask(['packages/adapter-cloudflare/src/control-plane-do.ts']), ['@substrat-run/vertical-egress']);
-  assert.deepEqual(ask(['packages/adapter-cloudflare/src/index.ts']), []);
+  assert.deepEqual(ask(['packages/adapter-cloudflare/src/scope-do.ts']), ['@substrat-run/control-plane-api', '@substrat-run/kernel', '@substrat-run/vertical-egress']);
+  assert.deepEqual(ask(['packages/adapter-cloudflare/src/control-plane-do.ts']), ['@substrat-run/control-plane-api', '@substrat-run/vertical-egress']);
+  assert.deepEqual(ask(['packages/adapter-cloudflare/src/index.ts']), ['@substrat-run/control-plane-api']);
   // adapter-sqlite's own scope DO is not the kernel's to read (the CLI's push suite reads it: below).
   assert.deepEqual(ask(['packages/adapter-sqlite/src/scope-do.ts']), ['@substrat-run/cli']);
 });
@@ -338,10 +338,26 @@ test("readersOf: a billing judge's source selects contracts, whose suite lists e
 test('readersOf: kernel and adapter-sqlite source select the CLI, whose push links both into a fixture (#2321)', () => {
   assert.deepEqual(readersOf(['packages/kernel/src/migration-replay.ts']), ['@substrat-run/cli']);
   assert.deepEqual(readersOf(['packages/adapter-sqlite/src/index.ts']), ['@substrat-run/cli']);
-  assert.deepEqual(readersOf(['packages/kernel/test/migration-replay.test.ts', 'packages/adapter-cloudflare/src/index.ts']), []);
+  assert.deepEqual(readersOf(['packages/kernel/test/migration-replay.test.ts', 'packages/adapter-cloudflare/test/index.test.ts']), []);
+});
+test('readersOf: what a suite reads by path with no declared edge selects that suite\'s package', () => {
+  // The adapter and the control plane depend on control-plane-api, so no edge goes the other way.
+  assert.deepEqual(readersOf(['packages/adapter-cloudflare/src/scope-work.ts']), ['@substrat-run/control-plane-api']);
+  assert.deepEqual(readersOf(['apps/control-plane/src/worker.ts']), ['@substrat-run/contracts', '@substrat-run/control-plane-api']);
+  assert.deepEqual(readersOf(['apps/control-plane/test/idle-day/idle-day.test.ts']), []);
+  // The CLI's bump suite reads ticket0's artifacts, and its routes-facet suite bundles vertical-host's source.
+  assert.deepEqual(readersOf(['demos/ticket0/model.json', 'demos/ticket0/openapi.json']), ['@substrat-run/cli']);
+  assert.deepEqual(readersOf(['packages/vertical-host/src/routes-facet.ts']), ['@substrat-run/cli']);
+  assert.deepEqual(readersOf(['demos/ticket0/PERMISSIONS.md']), []);
+  // The dashboard's role gate reads two files of two other apps; peer parity reads both demos' models.
+  assert.deepEqual(readersOf(['apps/builder/src/project-repository.ts']), ['@substrat-run/contracts', '@substrat-run/dashboard']);
+  assert.ok(readersOf(['apps/builder/src/chats.ts']).includes('@substrat-run/dashboard'));
+  assert.ok(readersOf(['apps/control-plane/src/problem.ts']).includes('@substrat-run/dashboard'));
+  assert.deepEqual(readersOf(['apps/builder/test/scope-studio.test.ts']), []);
+  assert.deepEqual(readersOf(['demos/notes/model.json']), ['@substrat-run/adapter-cloudflare']);
 });
 test("readersOf: todo's model.json and PERMISSIONS.md select console-data, whose local suite reads them", () => {
-  assert.deepEqual(readersOf(['demos/todo/model.json']), ['@substrat-run/console-data']);
+  assert.deepEqual(readersOf(['demos/todo/model.json']), ['@substrat-run/adapter-cloudflare', '@substrat-run/console-data']);
   assert.deepEqual(readersOf(['demos/todo/PERMISSIONS.md']), ['@substrat-run/console-data']);
   assert.deepEqual(readersOf(['demos/todo/openapi.json', 'demos/shop/model.json']), []);
 });
@@ -441,7 +457,7 @@ test('a CLI shard builds the demos its push suite reads and their engine depende
     { name: demoNames[0], dir: 'demos/ticket0' },
     { name: demoNames[1], dir: 'demos/tock' }];
   const names = buildNames(['@substrat-run/cli'], all);
-  assert.deepEqual(names, ['@substrat-run/cli', ...demoNames]);
+  assert.deepEqual(names, ['@substrat-run/adapter-sqlite', '@substrat-run/cli', ...demoNames, '@substrat-run/kernel', '@substrat-run/vertical-host']);
   const selected = JSON.parse(execFileSync('pnpm', ['-r', ...names.map((name) => `--filter=${name}...`), 'list', '--depth', '-1', '--json'], {
     cwd: new URL('../', import.meta.url), encoding: 'utf8',
   })).map((p) => p.name);
@@ -456,6 +472,13 @@ test('a control-plane-api shard builds the adapter and the platform host its bun
     { name: '@substrat-run/platform-host', dir: 'packages/platform-host' }];
   assert.deepEqual(buildNames(['@substrat-run/control-plane-api'], all), ['@substrat-run/adapter-cloudflare', '@substrat-run/control-plane-api', '@substrat-run/platform-host']);
   assert.deepEqual(buildNames(['@substrat-run/platform-host'], all), ['@substrat-run/platform-host']);
+});
+
+test('a CLI shard builds what its dev and push suites read built: vertical-host, kernel and adapter-sqlite', () => {
+  const all = [{ name: '@substrat-run/cli', dir: 'packages/cli' }];
+  const names = buildNames(['@substrat-run/cli'], all);
+  for (const n of ['vertical-host', 'kernel', 'adapter-sqlite']) assert.ok(names.includes(`@substrat-run/${n}`), `${n} is built for a CLI shard`);
+  assert.deepEqual(buildNames(['@substrat-run/kernel'], all), ['@substrat-run/kernel']);
 });
 
 test('each split package\'s parts exist and together run its whole `test`', () => {

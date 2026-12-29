@@ -5,7 +5,7 @@ import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
-import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
+import { connectorRoutePayload, EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import {
   delegatedReadParams,
   operationSeriesCount,
@@ -186,6 +186,7 @@ import {
   delegatedReadRecord,
   ownerTransferAudit,
   memberChangeAudit,
+  fleetRegionPauseAudit,
   peerBindingAudit,
   connectionBindingAudit,
   connectionShareAudit,
@@ -310,7 +311,6 @@ import {
   type SubjectReadRequest,
   type ScopeId,
   connectorDispatchKind,
-  type ConnectorDispatchPayload,
   type PlatformRequestEntry,
   type PlatformRequestPage,
   type PlatformRequestFilter,
@@ -391,6 +391,7 @@ import {
   connectionId,
   studioBuilderAdmission,
   studioInstallConfirmation,
+  isMaskedDump,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
@@ -411,9 +412,11 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
-import type { AcceptSchemaLoss, LoadSchemaRecord } from '@substrat-run/kernel';
+import { assertSweepStreakBound, connectorSweepStreakOf, type ConnectorSweepStreakQuery, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, LoadSchemaRecord, RestoreScopeOptions } from '@substrat-run/kernel';
 import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
-import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
+import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, judgedBindingsOf, unjudgedAmong, type JudgedBinding, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
+import { afterScopeReturns, type AfterScopeReturns } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
 import { rewindErasureRefusal } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow } from '@substrat-run/kernel';
@@ -498,6 +501,7 @@ import {
   scopeTypeRuns,
   type ScopeTypePlan,
   ulid,
+  ulidFloor,
   SCHEDULE_CLAIM_MS,
   withheldOpsFailure,
   type CarriedAway,
@@ -516,6 +520,8 @@ import {
   type AuditedOperationRow,
   type IssueFilter,
   type TelemetryPruneReport,
+  type SettledMailAnswer,
+  type StoredMailMode,
   type AppliedMigration,
   type SweepRunFilter,
   type SweepRunInput,
@@ -856,8 +862,8 @@ import {
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported, releaseScopeHostnames } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow, type ScriptHolds } from '@substrat-run/kernel';
-import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub, type ImportAnswer } from '@substrat-run/kernel';
-import { dumpObjectsPlan, PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, regionGuard, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
+import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, refuseStrayStoreCells, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub, type ImportAnswer } from '@substrat-run/kernel';
+import { dumpObjectsPlan, PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest, regionGuard } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { callTraceIdOf } from '@substrat-run/kernel';
 import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
@@ -922,6 +928,8 @@ import type {
   LifecycleTargetRow,
   RepliedMethod,
 } from './control-plane-do.js';
+import { shippedAccessIds } from './shipped-access-ids.js';
+import { accessLogShipmentFields, type AccessLogShipment } from '@substrat-run/kernel';
 import { unwrapReply, type DoReply } from './do-reply.js';
 import {
   classMoveTarget,
@@ -1214,6 +1222,7 @@ export interface ControlPlaneStub {
     filter: { tenantId?: string; status?: string[]; vertical?: string; parentScopeId?: string; unsettled?: string } & ListPage,
   ): Promise<ScopeRow[]>;
   getScopeRecord(tenantId: string, scopeId: string): Promise<ScopeRow | undefined>;
+  scopeLifecycleRevisions(tenantId: string, scopeIds: string[]): Promise<Record<string, string>>;
   /** K-68 3f, B3: one page of every tenant's scopes from the install indexes; null where they are not read. */
   listFleetScopes(filter: { status?: string[]; limit: number; cursor?: string; order?: 'asc' | 'desc' }): Promise<{
     rows: ScopeRow[];
@@ -1249,6 +1258,7 @@ export interface ControlPlaneStub {
     scopeId: string,
     from: string[],
     action: string,
+    judged: JudgedBinding[] | null,
   ): Promise<
     | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[] }
     | { ok: false; code: ErrorCode | null; message: string }
@@ -1455,13 +1465,14 @@ export interface ControlPlaneStub {
   markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit: AdminEntry,
     deadlines?: { archivedBy?: string; deletingBy?: string }): Promise<void>;
   scopeStoresFencedAt(tenantId: string, scopeId: string): Promise<string | null>;
-  settleScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string, loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null): Promise<boolean>;
+  settleScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string, loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null, ifPending?: boolean): Promise<boolean>;
   touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): Promise<void>;
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs?: number): Promise<{ renewedAt: number; leaseUntil: string } | null>;
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
-    after?: { scriptRef: string; moveId: string } }): Promise<ScopeScriptCopyRow[]>;
+    after?: { scriptRef: string; moveId: string }; afterCopy?: { scopeId: string; scriptRef: string } | null }): Promise<ScopeScriptCopyRow[]>;
   scriptHolds(input: { refs: readonly string[]; vertical: string; limit: number }): Promise<ScriptHolds>;
-  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry, contracts?: string[], entitlements?: string[]): Promise<void>;
+  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry, contracts?: string[], entitlements?: string[],
+    routedBy?: { ref: string | null }): Promise<void>;
   setVerticalServing(
     slug: string,
     s: { ref: string; versionId: string; doClassesJson: string; migrationTag: string },
@@ -1707,7 +1718,7 @@ export interface ControlPlaneStub {
     revokedAt: string;
     tupleChanged: boolean;
   }, audit: AdminEntry): Promise<{ changed: boolean }>;
-  listConnectionGrants(tenantId: string): Promise<ConnectionGrantDoRow[]>;
+  listConnectionGrants(tenantId: string, takenBackOn?: string): Promise<ConnectionGrantDoRow[]>;
   // #1674, #2029: the kill switches' directory record — `system-switch-record.ts`. #2045 (Codex
   // r3): each write is also the call's write-ahead intent — the subject's owed mark and the scope's
   // cleared receipt land in the same transaction (`ControlPlaneDO.writeSwitchIntent`).
@@ -1813,6 +1824,7 @@ export interface ControlPlaneStub {
   } & ListPage): Promise<AccessLogRow[]>;
   markAccessLogDrained(upToId: string, drainedAt: string, audit?: AdminEntry): Promise<number>;
   pruneAccessLog(limit: number, audit?: AdminEntry): Promise<number>;
+  deleteShippedAccessLog(ids: readonly string[], drainedAt: string, drainAudit: AdminEntry, pruneAudit: AdminEntry, shipment?: AccessLogShipment): Promise<number>;
   // K-70: the directory's outbox to the lake. The writers' admin entry is required.
   setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntry, options?: DirectoryLakeCaptureOptions): Promise<DirectoryLakeCaptureResult>;
   directoryLakeCapture(): Promise<DirectoryLakeCaptureState[]>;
@@ -1879,9 +1891,10 @@ export interface ControlPlaneStub {
   recordSweepRun(row: SweepRunRow): Promise<void>;
   recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }>;
   listSweepRuns(query: SweepRunQuery): Promise<SweepRunEntry[]>;
+  listConnectorSweepStreaks(query: ConnectorSweepStreakQuery): Promise<ConnectorSweepStreakRow[]>;
   listIssues(query: IssueQuery): Promise<unknown[]>;
   /** #1632: the telemetry retentions, run by the scheduled pass — `telemetryRetentionStatements`. */
-  pruneTelemetry(limit: number): Promise<TelemetryPruneReport>;
+  pruneTelemetry(limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport>;
   pruneFindings(limit: number, audit: AdminEntry): Promise<FindingPruneReport>;
   // #1748 — findings; audited here, as every directory mutation is.
   listFindings(filter: FindingFilter): Promise<FindingEntry[]>;
@@ -2987,7 +3000,7 @@ interface ScopeStubRpc {
   importDumpProjected(
     tables: ScopeDumpTable[],
     destScopeId: ScopeId,
-    opts: { switchOff?: RecordedOffCarry & { at: string }; sourceScopeId?: ScopeId; exact?: boolean; owedErasures?: readonly string[]; owedStage?: string; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts: { switchOff?: RecordedOffCarry & { at: string }; sourceScopeId?: ScopeId; exact?: boolean; owedErasures?: readonly string[]; owedStage?: string; acceptSchemaLoss?: AcceptSchemaLoss; servingObjects?: RestoreScopeOptions['servingObjects'] },
     projection: LoadProjection | null,
   ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>>;
   /** #2531: `commitStagedDumpChecked` with the role repair in the load's transaction. */
@@ -3136,14 +3149,15 @@ interface ScopeStubRpc {
   undrainedEventsRead(limit: number, offset?: number): Promise<UndrainedRead>;
   markEventsDrained(eventIds: readonly string[], at: string): Promise<number>;
   /** #1334: the retention prune; executors are the coordinator's to name. */
-  pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
+  pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean, storedMail?: StoredMailMode): Promise<number>;
   /** #3540 (c): the same prune, answering also what the scope's alarm deleted since a visit last answered it. */
   pruneDrainedEventsReporting(
     drainedBefore: string,
     limit: number,
     executors: readonly OutboxSubscriber[],
     due?: boolean,
-  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }>;
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned; settledMail?: SettledMailAnswer }>;
   /** #3540 (c): the pass has recorded what the alarm deleted up to `upTo` rows in all; only that part is removed. */
   acknowledgeOutboxPruneReport(upTo: number): Promise<void>;
   /** #3540 (c): the prune handed to the scope's own alarm, or done here where the scope refuses it. */
@@ -3155,13 +3169,15 @@ interface ScopeStubRpc {
     executors: readonly OutboxSubscriber[],
     due?: boolean,
     retentionDays?: number,
-  ): Promise<OutboxPruneHandOffAnswer>;
+    storedMail?: StoredMailMode,
+  ): Promise<OutboxPruneHandOffAnswer & { settledMail?: SettledMailAnswer }>;
   pruneDrainedEventsCompared(
     drainedBefore: string,
     limit: number,
     executors: readonly OutboxSubscriber[],
     due?: boolean,
-  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }>;
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer; settledMail?: SettledMailAnswer }>;
   /** #1705: the producer's release, decided by the DO's own registered exports. */
   /** #2029: `door`, the consumer peer's door — pinned to its gate's instance, or held off. */
   exportedEventsRead(
@@ -3760,6 +3776,8 @@ export interface EventDrainDelegation {
     due?: boolean;
     /** The retention `drainedBefore` was cut with (`outboxRetentionDays`), for a scope that is handed its prune. */
     retentionDays?: number;
+    /** What a due visit does with stored mail (`clearSettledMail`). */
+    storedMail?: StoredMailMode;
   }): Promise<number | null | { pruned: number; alarmPruned?: OutboxAlarmPruned }>;
   /**
    * #3540 (c): the pass has written its row for what the scope's alarm deleted, up to `upTo` rows in all. Optional: a
@@ -3784,6 +3802,12 @@ export interface CloudflareScopeHostOptions {
   beforeConnectionsEnd?: BeforeConnectionsEnd;
   /** How long a change waits for `beforeConnectionsEnd`. Default `BEFORE_CONNECTIONS_END_MS`; a test passes a short one. */
   beforeConnectionsEndMs?: number;
+  /**
+   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`. Bounded
+   * (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
+   * with it, so what waited while the scope was held runs at once; absent, nothing runs.
+   */
+  afterScopeReturns?: AfterScopeReturns;
   /**
    * K-82: the scope class this host reaches declares its scopes' roles their own
    * (`defineScopeDO`'s `ownRoles`), so a membership executor may be mounted on this host at
@@ -4295,8 +4319,10 @@ export const SWITCH_HOLD_PENDING_MAX_MS = 5 * 60_000;
  * fence closes is an older OFF landing after a newer ON, and with every ON refused there is no
  * newer ON to land after, so an OFF goes through unfenced (#2045 follow-up). A kill switch that
  * cannot be pulled until every vertical is re-pushed is the outage the fence must never cause.
- * An unfenced OFF keeps its write-ahead owed mark, so the first re-assert after the vertical is
- * redeployed moves the scope again under the record's fence.
+ * An unfenced OFF keeps its write-ahead owed mark until a re-assert has moved it again and its call is
+ * `UNFENCED_OFF_SETTLED_MS` old. The scope then has a reconcile receipt for the version it runs. The
+ * vertical's next version makes the scope due again, and that reconcile re-asserts every recorded OFF
+ * under its record's fence, marked or not.
  *
  * This error fires when a deployment that attested the fence answers a move without it — a
  * rollback to an old build between the preflight and the move — or when an ON reaches a
@@ -4305,6 +4331,17 @@ export const SWITCH_HOLD_PENDING_MAX_MS = 5 * 60_000;
  * write-ahead owed mark stay, and the call is refused.
  */
 class UnattestedSwitch extends Error {}
+
+/**
+ * How old a switch call is before an OFF re-asserted on a deployment without the fence settles its mark.
+ * Such a scope cannot refuse an older call's ON that passed the preflight before a rollback and is still
+ * on its way. Until this has passed the mark keeps the scope due.
+ *
+ * It rests on the platform's call deadline of 60 seconds (`AUDITED_CALL_DEADLINE_MS`). A switch call sends at
+ * most three requests, the preflight, the move and one retry, so it stops sending within three minutes of its
+ * start. The rest is margin for a request already delivered when its caller gave up, which nothing bounds.
+ */
+export const UNFENCED_OFF_SETTLED_MS = 15 * 60_000;
 
 /** A fenced move answered without `fenced`: the deployment predates the fence. */
 const unfencedMessage = (scopeId: ScopeId): string =>
@@ -4584,6 +4621,7 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly cpLess: boolean;
   /** `CloudflareScopeHostOptions.scheduleClaimMs`. */
   private readonly scheduleClaimMs: number;
+  private readonly onScopeReturned: AfterScopeReturns | undefined;
   private readonly connectionsEnding: { hook: BeforeConnectionsEnd | undefined; ms: number };
   /** Project + evaluate permissions scope-locally (scope-local-permissions.md). */
   private readonly scopeLocalPermissions: boolean;
@@ -4777,6 +4815,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.scopeStoreLifecycle = scopeStoreLifecycleOf(this.scopeStoreRunners);
     this.cpLess = !options.controlPlane;
     this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
+    this.onScopeReturned = options.afterScopeReturns;
     this.connectionsEnding = { hook: options.beforeConnectionsEnd, ms: options.beforeConnectionsEndMs ?? BEFORE_CONNECTIONS_END_MS };
     this.cp = options.controlPlane
       ? (options.controlPlane.get(options.controlPlane.idFromName('control-plane')) as unknown as ControlPlaneStub)
@@ -5123,7 +5162,7 @@ export class CloudflareScopeHost implements ScopeHost {
               event.id,
               deliveryId,
               connectorDispatchKind(executor.provider),
-              JSON.stringify({ executorId: id, event } satisfies ConnectorDispatchPayload),
+              connectorRoutePayload(id, event),
               CONNECTOR_DISPATCH_REQUESTED_BY,
               invocationId,
             );
@@ -6790,8 +6829,14 @@ export class CloudflareScopeHost implements ScopeHost {
    * #3540 (c): `pruneDrainedEventsLocal`, answering also what the scope's own alarm deleted since a visit of the pass
    * last answered it (`alarmPruned`), for the pass to record: the plain visit forgets the alarm prune's state.
    */
-  async pruneDrainedEventsReportingLocal(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }> {
-    return this.scopeStub(scopeId).pruneDrainedEventsReporting(drainedBefore, limit, this.executorSubscribers(), due);
+  async pruneDrainedEventsReportingLocal(
+    scopeId: ScopeId,
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned; settledMail?: SettledMailAnswer }> {
+    return this.scopeStub(scopeId).pruneDrainedEventsReporting(drainedBefore, limit, this.executorSubscribers(), due, storedMail);
   }
 
   /** #3540 (c): `acknowledgeOutboxPruneReport` through the stub, for the deployment that holds the scope. */
@@ -6804,8 +6849,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * taken, the scope's alarm prunes by that retention (and this call only the day's batch, where the alarm has not
    * deleted this hour); refused, this prunes as `pruneDrainedEventsLocal` does. Without a retention it is refused.
    */
-  async takeOutboxPruneHandOffLocal(scopeId: ScopeId, handOff: { versionId: string; leaseMs: number; retentionDays?: number }, drainedBefore: string, limit: number, due?: boolean): Promise<OutboxPruneHandOffAnswer> {
-    return this.scopeStub(scopeId).takeOutboxPruneHandOff(handOff.versionId, handOff.leaseMs, drainedBefore, limit, this.executorSubscribers(), due, handOff.retentionDays);
+  async takeOutboxPruneHandOffLocal(scopeId: ScopeId, handOff: { versionId: string; leaseMs: number; retentionDays?: number }, drainedBefore: string, limit: number, due?: boolean, storedMail?: StoredMailMode): Promise<OutboxPruneHandOffAnswer & { settledMail?: SettledMailAnswer }> {
+    return this.scopeStub(scopeId).takeOutboxPruneHandOff(handOff.versionId, handOff.leaseMs, drainedBefore, limit, this.executorSubscribers(), due, handOff.retentionDays, storedMail);
   }
 
   /**
@@ -6817,8 +6862,9 @@ export class CloudflareScopeHost implements ScopeHost {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }> {
-    return this.scopeStub(scopeId).pruneDrainedEventsCompared(drainedBefore, limit, this.executorSubscribers(), due);
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer; settledMail?: SettledMailAnswer }> {
+    return this.scopeStub(scopeId).pruneDrainedEventsCompared(drainedBefore, limit, this.executorSubscribers(), due, storedMail);
   }
 
   /** The executors an outbox row waits on before it may be pruned (#1334); the DO adds its consumers. */
@@ -8039,7 +8085,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void> {
     // Read for the store hold only, so unaudited: the held body reads and audits it as before.
     const rec = await this.cp.getScopeRecord(tenantId, scopeId);
@@ -8051,7 +8097,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void> {
     // Restore never creates a scope (that is importScope) — an unknown target fails closed.
     const existing = await this.admin.getScopeRecord(actor, tenantId, scopeId);
@@ -8082,6 +8128,7 @@ export class CloudflareScopeHost implements ScopeHost {
         switchOff: carry ? { at: replayAt, ...carry } : undefined,
         sourceScopeId: opts?.sourceScopeId ?? (dump.scopeId as ScopeId),
         ...(opts?.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
+        ...(opts?.servingObjects ? { servingObjects: opts.servingObjects } : {}),
         ...(await owedLoadOptions(this.scopeStub(scopeId), owedSubjectsOf(shredded))),
       },
       projection,
@@ -8102,6 +8149,8 @@ export class CloudflareScopeHost implements ScopeHost {
         sourceScopeId: dump.scopeId,
         tables: dump.tables.length,
         capturedAt: dump.capturedAt,
+        ...(opts?.loadedFrom ? { loadedFrom: opts.loadedFrom } : {}),
+        masked: isMaskedDump(dump.tables),
         // A copy that left a text index out says so where it is loaded too, so nobody reads the load as whole.
         ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}),
         // #2820: only where this load IS the scope's store. A hosted scope is loaded again in its
@@ -8109,6 +8158,7 @@ export class CloudflareScopeHost implements ScopeHost {
         ...(ownStore ? { moduleObjects } : {}),
         // Asked is recorded whether or not this copy lost anything: a person said it, and a deployment may have.
         ...(opts?.acceptSchemaLoss ? { acceptSchemaLossAsked: opts.acceptSchemaLoss.reason } : {}),
+        ...(opts?.acceptEmptyCells ? { acceptEmptyCellsAsked: opts.acceptEmptyCells.reason, emptyCells: opts.acceptEmptyCells.cells } : {}),
         ...(schemaRecord ? { schemaRecord } : {}),
         ...replay,
         ...(reprojected ? { reprojected } : {}),
@@ -8648,7 +8698,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * unparsed dump would otherwise skip the driver comparison.
    */
   private refuseUnusableScopeStores(
-    stores: readonly { binding: string; driver?: string }[] | undefined,
+    stores: readonly { binding: string; driver?: string; tables: readonly ScopeDumpTable[] }[] | undefined,
     vertical?: string | null,
   ): void {
     const listed = stores ?? [];
@@ -8677,6 +8727,7 @@ export class CloudflareScopeHost implements ScopeHost {
           `dump's scope store '${store.binding}' is driver '${store.driver}', and this host binds driver '${driver ?? 'undeclared'}'`,
         );
       }
+      refuseStrayStoreCells(store.tables, store.binding);
     }
   }
 
@@ -9835,6 +9886,8 @@ export class CloudflareScopeHost implements ScopeHost {
       if (claim === null || (held !== null && held.lastRunAt !== last)) {
         if (held !== null) await this.releaseScheduleRun(stub, schedule.operation, held.token);
         report.skipped += 1;
+        // K-69: another caller's run holds it, which may end without recording one, or ran it meanwhile (`claimHeld`).
+        report.claimHeld = (report.claimHeld ?? 0) + 1;
         // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
@@ -10830,7 +10883,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // costs the next re-assert one idempotent move under this same record.
       //
       // An unfenced OFF that held something (a deployment built before the fence) confirmed nothing
-      // under its fence, so its mark stays for the first re-assert after the vertical is redeployed.
+      // under its fence, so its mark stays for a later re-assert to settle.
       const unfenced = outcome.held && outcome.fenced !== true;
       let recordError: string | null = null;
       let owedError: string | null = null;
@@ -11031,9 +11084,18 @@ export class CloudflareScopeHost implements ScopeHost {
       // #2045 (Codex r3): a subject's mark goes only once the scope has confirmed a move under the
       // record's fence — a fenced answer that was not superseded. A throw anywhere below leaves
       // every mark not yet confirmed for the next pass.
-      // An unfenced OFF (a deployment built before the fence) confirms nothing, so its mark stays.
-      const confirm = async (key: string, fence: string, outcome: SwitchOutcome): Promise<void> => {
-        if (owed.has(key) && !outcome.superseded && outcome.fenced === true) {
+      // An OFF a deployment without the fence says it holds settles the mark too, once its call is
+      // `UNFENCED_OFF_SETTLED_MS` old. Left owed, the scope never keeps a receipt and is reconciled for ever.
+      const settledBefore = ulidFloor(Date.now() - UNFENCED_OFF_SETTLED_MS);
+      const confirm = async (key: string, fence: string, outcome: SwitchOutcome, to: 'on' | 'off'): Promise<void> => {
+        const mark = owed.get(key);
+        if (mark === undefined) return;
+        if (outcome.superseded) {
+          // Nothing here can settle it: the scope holds a newer call than the record does.
+          console.warn(JSON.stringify({ event: 'switch-reassert.superseded', tenantId, scopeId, kind, subject: key, to }));
+          return;
+        }
+        if (outcome.fenced === true || (to === 'off' && outcome.held && mark < settledBefore)) {
           await this.cp.clearSwitchOwed(kind, tenantId, scopeId, key, fence);
         }
       };
@@ -11062,7 +11124,7 @@ export class CloudflareScopeHost implements ScopeHost {
         if (outcome.changed) {
           await this.recordAdmin(actor, action, target, null, { operationId: ulid(), ...staleCarryRevertRow(kind, key, outcome) });
         }
-        await confirm(key, fence, outcome);
+        await confirm(key, fence, outcome, 'on');
       }
       // Read AFTER the reverts: an OFF that landed meanwhile is switched off below.
       const { keys, tenantHeld, fences } = await this.recordedOff(kind, tenantId, scopeId, at);
@@ -11087,7 +11149,7 @@ export class CloudflareScopeHost implements ScopeHost {
           });
         }
         results.push(reassertEntry(kind, key, outcome));
-        await confirm(key, fence, outcome);
+        await confirm(key, fence, outcome, 'off');
       }
       // A subject marked owed converges to its record in either direction: OFF above, and here a
       // record of ON — sent whatever the scope reads now, because a scope that reads ON may still
@@ -11115,7 +11177,7 @@ export class CloudflareScopeHost implements ScopeHost {
             await this.recordAdmin(actor, action, target, null, { operationId: ulid(), ...reassertOnRow(kind, key, outcome.permissions) });
             results.push(reassertEntry(kind, key, outcome));
           }
-          await confirm(key, fence, outcome);
+          await confirm(key, fence, outcome, 'on');
         }
       }
       if (onWithheld.length) {
@@ -11533,7 +11595,8 @@ export class CloudflareScopeHost implements ScopeHost {
         const revoke = connectionRevoke.parse(raw);
         const conn = await this.cp.readConnection(revoke.connectionId, revoke.node.tenantId);
         if (!conn) throw new Error(`connection not found: ${revoke.connectionId}`);
-        if (!(await this.cp.getScopeRecord(revoke.node.tenantId, revoke.node.scopeId))) {
+        const before = await this.cp.getScopeRecord(revoke.node.tenantId, revoke.node.scopeId);
+        if (!before) {
           throw substratError('not_found', `unknown scope ${revoke.node.scopeId} in tenant ${revoke.node.tenantId}`);
         }
         const connectionId = revoke.connectionId as ConnectionId;
@@ -11566,6 +11629,26 @@ export class CloudflareScopeHost implements ScopeHost {
           { connectionId: revoke.connectionId, permission: revoke.permission, ...(revoke.revokedBy ? { revokedBy: revoke.revokedBy } : {}) },
           null,
         ));
+        // A scope that moved to another script in between had the key taken off the copy it left, and the
+        // move's own reconcile read the record as live: sent once more, to the copy that serves it now.
+        if (!this.connectorDelegation?.revoke) return;
+        const after = await this.cp.getScopeRecord(revoke.node.tenantId, revoke.node.scopeId);
+        if (after && (after.serving_ref !== before.serving_ref || after.vertical_version_id !== before.vertical_version_id)) {
+          await this.connectorDelegation.revoke({
+            connectionId, tenantId: revoke.node.tenantId, scopeId: revoke.node.scopeId, vertical: conn.vertical, permission: revoke.permission,
+          });
+          // Given again since the removal was recorded: a grant is recorded before it is delivered, so it is
+          // live here by now, and its delivery may have come before the removal just sent.
+          const again = (await this.cp.listConnectionGrants(revoke.node.tenantId)).find((g) =>
+            g.connection_id === revoke.connectionId && g.permission === revoke.permission && (g.scope_id === null || g.scope_id === revoke.node.scopeId));
+          if (again) {
+            const entity = entityOfGrantObject(again.entity);
+            await this.connectorDelegation.grant({
+              connectionId, tenantId: revoke.node.tenantId, scopeId: revoke.node.scopeId, vertical: conn.vertical, permission: revoke.permission,
+              ...(again.expires_at ? { expiresAt: instant.parse(again.expires_at) } : {}), ...(entity ? { entity } : {}),
+            });
+          }
+        }
       },
 
       grantToSystem: async (actor: PlatformActorId, raw: SystemGrant) => {
@@ -12498,6 +12581,7 @@ export class CloudflareScopeHost implements ScopeHost {
             || (opts?.expectedServing !== undefined && !await this.cp.servesNow(opts.expectedServing));
           throw raced ? lost() : substratError('precondition_failed', 'scope binding changed; reload the scope and retry');
         }
+        if (opts?.confirmMove) await this.deliverLifecycles(actor, { tenantId, scopeId, moved: true });
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         const result = await this.cp.recordScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, opts?.role ?? null, opts?.loadStamp ?? null,
@@ -12529,7 +12613,7 @@ export class CloudflareScopeHost implements ScopeHost {
         (await this.cp.claimExpiredScopeScriptCopies(input)).map(scopeScriptCopyOf),
       settleScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, state, marker, opts) =>
         this.cp.settleScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, state, marker?.loadStamp ?? null, marker?.revision ?? null,
-          opts?.claimedBy, state === 'stranded' ? (opts?.strandedClass ?? null) : undefined),
+          opts?.claimedBy, state === 'stranded' ? (opts?.strandedClass ?? null) : undefined, opts?.ifPending),
       touchScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId) =>
         this.cp.touchScopeScriptCopy(tenantId, scopeId, scriptRef, moveId),
       renewScopeScriptCopy: async (_actor, tenantId, scopeId, moveId, opts) =>
@@ -12554,7 +12638,7 @@ export class CloudflareScopeHost implements ScopeHost {
             versionId,
             ...(finished ? { retirementsFinished: true } : {}),
             ...(versionId !== null && outcome?.boundShapes ? { boundShapes: outcome.boundShapes } : {}),
-          }), outcome?.contracts, outcome?.entitlements);
+          }), outcome?.contracts, outcome?.entitlements, outcome?.routedBy);
       },
       verticalServing: async (actor, verticalSlug: string) => {
         const r = await this.cp.readVertical(verticalSlug);
@@ -12770,6 +12854,7 @@ export class CloudflareScopeHost implements ScopeHost {
             { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}) }))) {
           throw substratError('precondition_failed', 'scope erasure or reap changed; reload and retry');
         }
+        if (opts?.confirmMove) await this.deliverLifecycles(actor, { tenantId, scopeId, moved: true });
       },
       recordKeptCopyResolution: async (actor, tenantId, scopeId, r) => {
         const scope = await this.cp.getScopeRecord(tenantId, scopeId);
@@ -13097,6 +13182,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'listScopesReadable', { tenantId: filter?.tenantId ?? null }, filter, rows.length);
         return readableScopes(rows, mapScope);
       },
+      scopeLifecycleRevisions: async (_actor, tenantId, scopeIds) => this.cp.scopeLifecycleRevisions(tenantId, [...scopeIds]),
       getScopeRecord: async (actor, tenantId, scopeId): Promise<Scope | undefined> => {
         const row = await this.cp.getScopeRecord(tenantId, scopeId);
         await this.recordAccess(actor, 'getScopeRecord', { tenantId, scopeId }, null, row ? 1 : 0);
@@ -13387,8 +13473,9 @@ export class CloudflareScopeHost implements ScopeHost {
                 limit: input.limit,
                 ...(input.due === undefined ? {} : { due: input.due }),
                 ...(input.retentionDays === undefined ? {} : { retentionDays: input.retentionDays }),
+                ...(input.storedMail === undefined ? {} : { storedMail: input.storedMail }),
               })) ?? null)
-            : await this.scopeStub(scopeId).pruneDrainedEvents(input.drainedBefore, input.limit, this.executorSubscribers(), input.due);
+            : await this.scopeStub(scopeId).pruneDrainedEvents(input.drainedBefore, input.limit, this.executorSubscribers(), input.due, input.storedMail);
         const pruned = answered === null || typeof answered === 'number' ? answered : answered.pruned;
         const byAlarm = answered !== null && typeof answered === 'object' ? answered.alarmPruned : undefined;
         // Deleting a tenant's events is a mutation, so it is audited, and only when something went.
@@ -13774,9 +13861,11 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       suspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
-      unsuspendScope: async (actor, tenantId, scopeId, opts) =>
-        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy }),
-      archiveScope: async (actor, tenantId, scopeId) => {
+      unsuspendScope: async (actor, tenantId, scopeId, opts) => {
+        await transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy });
+        await afterScopeReturns(this.onScopeReturned, { tenantId, scopeId }, this);
+      },
+      archiveScope: async (actor, tenantId, scopeId, opts) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever.
         //
@@ -13790,10 +13879,18 @@ export class CloudflareScopeHost implements ScopeHost {
         // `archiveScopeFamilyOrRefusal` (an unknown scope, one not in `from`) are judged here read-only first.
         const archiving = await this.cp.getScopeRecord(tenantId, scopeId);
         if (archiving && archiving.tenant_id === tenantId && (from as string[]).includes(archiving.status)) {
-          const children = await this.cp.childScopeIds(tenantId, scopeId, from);
-          await Promise.all([scopeId, ...children].map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s as ScopeId })));
+          const family = [scopeId, ...await this.cp.childScopeIds(tenantId, scopeId, from)];
+          // #4401: a binding the guard did not read refuses the archive below, so nothing is ended for it.
+          const held = opts?.judgedBindings
+            ? await Promise.all(family.map(async (s) => judgedBindingsOf(s, await this.cp.contractBindingsTo(tenantId, s))))
+            : [];
+          if (!opts?.judgedBindings || unjudgedAmong(family, held.flat(), opts.judgedBindings).length === 0) {
+            await Promise.all(family.map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s as ScopeId })));
+          }
         }
-        const before = await this.cp.archiveScopeFamilyOrRefusal(tenantId, scopeId, from, 'archiveScope');
+        const before = await this.cp.archiveScopeFamilyOrRefusal(
+          tenantId, scopeId, from, 'archiveScope', opts?.judgedBindings ? [...opts.judgedBindings] : null,
+        );
         if (!before.ok) throw before.code ? substratError(before.code, before.message) : new Error(before.message);
         for (const child of before.children) {
           await this.recordAdmin(
@@ -13835,6 +13932,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // What remains is the race every pair of concurrent fan-outs has — snapshots
         // can land out of order — and the reconciliation sweep is what repairs that.
         await this.projectScope(tenantId, scopeId);
+        await afterScopeReturns(this.onScopeReturned, { tenantId, scopeId }, this);
       },
       reapScope: async (actor, tenantId, scopeId, opts) => {
         // Reap an ARCHIVED scope's DO storage (Cloudflare never GCs a DO) while keeping
@@ -14446,12 +14544,12 @@ export class CloudflareScopeHost implements ScopeHost {
         return rows.map(toConnection);
       },
 
-      listConnectionGrants: async (actor, tenantId: TenantId) => {
+      listConnectionGrants: async (actor, tenantId: TenantId, opts?: { takenBackOn?: ScopeId }) => {
         // #592: live rows only — the gather source for provision/reconcile delivery,
         // and the readable "what may this connection invoke". A revoked connection's
         // grants are tombstoned by the revoke cascade and absent by construction.
-        const rows = await this.cp.listConnectionGrants(tenantId);
-        await this.recordAccess(actor, 'listConnectionGrants', { tenantId }, null, rows.length);
+        const rows = await this.cp.listConnectionGrants(tenantId, opts?.takenBackOn);
+        await this.recordAccess(actor, 'listConnectionGrants', { tenantId }, opts?.takenBackOn ? { takenBackOn: opts.takenBackOn } : null, rows.length);
         return rows.map((r) => {
           const entity = entityOfGrantObject(r.entity);
           return connectionGrantRecord.parse({
@@ -14779,6 +14877,11 @@ export class CloudflareScopeHost implements ScopeHost {
         const { tenantId, scopeId, ...after } = connectionShareAudit.parse(entry);
         await this.recordAdmin(actor, 'shareConnectionScope', { tenantId, scopeId }, null, after);
       },
+      recordRegionPause: async (actor, entry) => {
+        const { paused, ...after } = fleetRegionPauseAudit.parse(entry);
+        await this.recordAdmin(actor, paused ? 'pauseRegion' : 'resumeRegion', { tenantId: null, scopeId: null }, null, after);
+      },
+
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
         await this.recordAdmin(actor, 'setPeerBinding', { tenantId, scopeId }, null, after);
@@ -14874,6 +14977,15 @@ export class CloudflareScopeHost implements ScopeHost {
         // Checked here as well as in the directory, so the refusal keeps its code across the hop.
         return this.directory('pruneAccessLogAndAudit', assertRowLimit('limit', limit),
           this.adminEntry(actor, 'pruneAccessLog', { tenantId: null }, null, null));
+      },
+      deleteShippedAccessLog: async (actor, ids: readonly string[], drainedAt: string, shipment?: AccessLogShipment): Promise<number> => {
+        // Checked here as well as in the directory, so the refusal keeps its code across the hop.
+        shippedAccessIds(ids);
+        const stored = accessLogShipmentFields(shipment);
+        return this.directory('deleteShippedAccessLog', [...ids], drainedAt,
+          this.adminEntry(actor, 'drainAccessLog', { tenantId: null }, null, null),
+          this.adminEntry(actor, 'pruneAccessLog', { tenantId: null }, null, null),
+          shipment === undefined ? undefined : { ref: stored.ref!, rows: stored.rows! });
       },
       // K-70: the directory's outbox to the lake. Reads record their access row here, as every staff
       // read on this host does; the writers' admin rows are written in the directory's transaction.
@@ -15019,6 +15131,7 @@ export class CloudflareScopeHost implements ScopeHost {
           code: entry.code ?? null,
           fingerprint: opsFailureFingerprint(entry),
           at: new Date().toISOString(),
+          ...(entry.once ? { once: true } : {}),
         });
       },
       listOpsFailures: async (actor, filter?: OpsFailureFilter): Promise<OpsFailureEntry[]> => {
@@ -15098,9 +15211,15 @@ export class CloudflareScopeHost implements ScopeHost {
         );
         return rows.map((r) => sweepRunEntry.parse(r));
       },
+      listConnectorSweepStreaks: async (actor, query) => {
+        assertSweepStreakBound(query.connections.length);
+        const rows = await this.cp.listConnectorSweepStreaks(query);
+        await this.recordAccess(actor, 'listConnectorSweepStreaks', { tenantId: null, scopeId: null }, { connections: query.connections.length }, rows.length);
+        return rows.map(connectorSweepStreakOf);
+      },
       // Checked here as well as in the directory, so the refusal keeps its code across the hop.
-      pruneTelemetry: async (_actor, limit: number): Promise<TelemetryPruneReport> =>
-        this.cp.pruneTelemetry(assertRowLimit('limit', limit)),
+      pruneTelemetry: async (_actor, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport> =>
+        this.cp.pruneTelemetry(assertRowLimit('limit', limit), mailText),
       // #1748: the DO writes each stale resolution's audit row in the same unit, from this one.
       pruneFindings: async (actor, limit: number): Promise<FindingPruneReport> =>
         this.cp.pruneFindings(
@@ -15474,10 +15593,14 @@ export class CloudflareScopeHost implements ScopeHost {
    * an owner the sweep delivers nothing. `retry` is the owner's own run: only a scope `owedToOwner`,
    * delivered even when the receipt says nothing changed (a failure is owed whatever the receipt), and
    * never handed over again.
+   *
+   * `moved` is the write that routed one scope to another copy: a load brings the lifecycle its source held
+   * when it was read, and the receipt says what the copy the scope left acknowledged. So the copy it runs in
+   * now is always told, live or held, before anything arms that copy's own work.
    */
   private async deliverLifecycles(
     actor: PlatformActorId,
-    filter: { tenantId?: TenantId; scopeId?: ScopeId; drift?: boolean; limit?: number; retry?: boolean },
+    filter: { tenantId?: TenantId; scopeId?: ScopeId; drift?: boolean; limit?: number; retry?: boolean; moved?: boolean },
   ): Promise<LifecycleDeliveryReport> {
     const report: LifecycleDeliveryReport = { attempted: 0, delivered: 0, failed: 0 };
     const delegation = this.lifecycleDelegation;
@@ -15578,6 +15701,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // delivered. A HOLD is always delivered, and so is a scope the heal asks for its tenant record.
       if (
         !filter.retry &&
+        !filter.moved &&
         !askTenant.has(scopeId) &&
         lifecycleRefusal(lifecycle) === null &&
         (t.delivered === null ? t.epoch === 0 : t.delivered === lifecycleReceipt(lifecycle))

@@ -8,6 +8,7 @@ import {
   generateCertificate,
   prepareMicrosoft365Candidate,
   probeMicrosoft365Secret,
+  runMicrosoft365Call,
   thumbprintS256,
 } from '../src/index.js';
 import {
@@ -443,5 +444,37 @@ describe('a client secret, named and kept (#3281)', () => {
     }
     const { secret } = await prepare({ ...base, signInWith: 'client-secret', clientSecret: 'S', clientSecretExpiresAt: '2099-01-01T00:00:00.000Z' });
     expect(secret).not.toHaveProperty('clientSecretExpiresAt');
+  });
+});
+
+describe('the prepare call (#3377)', () => {
+  const call = (body: Record<string, unknown>) =>
+    runMicrosoft365Call({ role: 'prepare', provider: 'microsoft365', ...body }, { fetch: async () => Promise.reject(new Error('never asked')), options: { now: () => NOW } });
+
+  it("answers the owner's pair and a client secret as the preparation does, each with the date it ends", async () => {
+    const pair = await ownerPair();
+    const owned = own(pair.keyPem, pair.certPem);
+    await expect(call({ candidate: owned })).resolves.toEqual({ ok: true, result: await prepare(owned), state: [], uses: [] });
+    const secret = { ...base, signInWith: 'client-secret', clientSecret: 'made-up-secret' };
+    await expect(call({ candidate: secret })).resolves.toEqual({ ok: true, result: { secret: { ...base, clientSecret: 'made-up-secret' }, expiresAt: null }, state: [], uses: [] });
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['an encrypted key', own('-----BEGIN ENCRYPTED PRIVATE KEY-----\nbWFkZS11cA==\n-----END ENCRYPTED PRIVATE KEY-----', 'bWFkZS11cA==')],
+    ['half a pair', own('bWFkZS11cA==', '')],
+    ['a sharing link as the site', { ...base, siteUrl: 'https://acme.sharepoint.com/:f:/s/Team/Eabc?e=x', clientSecret: 'made-up-secret' }],
+    ['an end that is no date', { ...base, clientSecret: 'made-up-secret', clientSecretExpiresOn: 'soon' }],
+  ])('refuses %s as its result, in the words and with the status of the preparation itself, and no credential', async (_, candidate) => {
+    const error = await refusalOf(prepare(candidate));
+    const answer = await call({ candidate });
+    expect(answer).toEqual({ ok: true, result: { refusal: { status: 422, error } }, state: [], uses: [] });
+    expect(JSON.stringify(answer)).not.toMatch(/bWFkZS11cA|made-up/);
+  });
+
+  it('refuses a call that does not read as one by its field, never its value', async () => {
+    const bad = await call({ candidate: { ...base, ownPrivateKey: ['made-up-key'] } }).then(() => '', String);
+    expect(bad).toMatch(/not a connector call: candidate\.ownPrivateKey/);
+    expect(bad).not.toContain('made-up');
+    await expect(call({ provider: 'shopify', candidate: base })).rejects.toThrow('this connector serves microsoft365, not shopify');
   });
 });

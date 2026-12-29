@@ -90,6 +90,27 @@ export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeS
   return outcome === 'foundWiped' ? 'done' : outcome;
 }
 
+/**
+ * Staff's row for a copy the sweep is about to settle `kept`, as a carry that keeps its own source writes one:
+ * the scope no longer reads what is in it, and only a person can say what becomes of it. Written before the
+ * settle, so a failure of either leaves the copy to the next sweep; once per move, by the move's id.
+ */
+async function recordKeptSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<void> {
+  const row = { operation: 'scope.carry', scopeId: copy.scopeId, reference: copy.moveId };
+  if ((await admin.listOpsFailures(actor, { ...row, limit: 1 })).length > 0) return;
+  await admin.recordOpsFailure({
+    ...row,
+    actor,
+    stage: 'source-copy-kept',
+    tenantId: null,
+    status: 409,
+    code: 'conflict',
+    message: `scope ${copy.scopeId}'s old copy changed after move ${copy.moveId} read it, so it was kept: it holds what ` +
+      `reached it in between, which the move did not copy (#1722). GET /tenants/${copy.tenantId}/scopes/${copy.scopeId}/copies ` +
+      'names its script, and POST …/kept-copy/resolve settles it',
+  });
+}
+
 /** `retryScopeScriptCopy`, telling a wipe this runner made from one it found already made (#3540's receipts). */
 async function retryEligibleCopy(
   input: ScopeCopyCleanup, copy: ScopeScriptCopy,
@@ -122,6 +143,7 @@ async function retryEligibleCopy(
     // An earlier wipe may have committed and only the ledger receipt failed. Its tombstone is
     // proof of deletion, whereas a changed store with no tombstone must be kept for review.
     const alreadyWiped = await hasCarriedAwayTombstone(holder, copy.scopeId);
+    if (!alreadyWiped) await recordKeptSource(input, copy);
     await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
       alreadyWiped ? 'done' : 'kept', { loadStamp: copy.loadStamp, revision: copy.revision });
     return alreadyWiped ? 'foundWiped' : 'kept';
@@ -154,7 +176,8 @@ export async function retryScopeScriptCopies(
       if (tenantId && outcome === 'skipped') {
         await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);
       }
-    } catch {
+    } catch (err) {
+      console.error('scope-copy cleanup: a copy could not be settled; it stays for the next sweep', { scopeId: copy.scopeId, moveId: copy.moveId, err });
       failed++;
       outcome = 'failed';
       await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);

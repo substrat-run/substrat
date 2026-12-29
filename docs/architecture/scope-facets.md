@@ -499,7 +499,10 @@ finishes and a rollback is the way back, and `withdrawn: false` once it has fini
 or a move holds it with nothing registered to withdraw), and `POST …/facet-rollback` rolls a moved scope back while the
 request waits. Only registering is refused for an app the setting does not name, before the app is asked;
 reading, withdrawing and rolling back are not, so what was registered or moved can always be seen, stopped
-and undone, also after the app is taken out of the setting, the natural way to stop. A rollback needs only
+and undone, also after the app is taken out of the setting, the natural way to stop. Registering is also
+refused (409) while a release of a version without the supervisor class goes into the earlier major the
+scope lives on: that release holds the major from before its judgement until its record is written, and
+it is refused in turn, with nothing uploaded, while a scope of that major is being registered. A rollback needs only
 the supervisor class on the script, which the bundle declares and a version serving scopes in facets keeps
 (a version without it is refused while they live there), never `SUBSTRAT_SCOPE_FACET_MOVE`: neither the
 rollback nor the wakes that finish one read the switch, so one still runs after the app was served or
@@ -1075,6 +1078,27 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   scope served as an object runs the call as `serveCall` would. Shown in local workerd
   (`scope-facets/signed-platform.test.ts`). The control plane's other calls (the queries, history,
   migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.
+
+  **Who gets a switch.** Each of the three is bound on a pushed script by the uploader alone, for the
+  apps a control plane setting names (`all`, or registry app ids; off by default):
+  `SUPERVISOR_SIGNED_RELAY_APPS`, `SUPERVISOR_SIGNED_PEER_APPS` and `SUPERVISOR_SIGNED_PLATFORM_APPS`, at
+  the app's next upload or serve. A named app gets a path only where its release can take it whole
+  (`supervisorSignedRefusal`): a scope facet, a supervisor and a door that carry the switch, each
+  read from the bundle by its key (`SUPERVISOR_VERIFIES_SIGNED_KEY`, `DOOR_HANDS_SIGNED_KEY`), and the
+  key lists and audience in the same upload. The relay also needs the platform's broker, and a release that runs
+  the supervisor alone, since a scope still served as an object takes no signed relay. The control plane's
+  calls also need the release to keep nonces. The control plane's own settings can hold a path for every app
+  (`supervisorSignedHeld`): the relay while `ENVIRONMENT_BROKER_RELAY` is on, since a supervisor refuses a relay
+  naming an environment for good, and the control plane's calls while its `WIRE_SIGN` is not on. Otherwise
+  the variable is not bound, the reason is logged, and the release uploads as before. All of it is read at the
+  upload, and nothing takes a bound variable off until the next one. So an app is taken out of the setting and
+  uploaded again before any of these: `ENVIRONMENT_BROKER_RELAY` goes on, either signer's `WIRE_SIGN` goes off,
+  or the script's key lists are withdrawn, which the fleet walk does without an upload and without touching these
+  variables. Two things are checked by hand before the relay's setting names an app, since no upload sees them:
+  that the router signs, and, where `ENVIRONMENT_BROKER_RELAY` was on, that no message for a named environment is
+  still queued, because the router's own switch of that name may still carry it and the supervisor would refuse
+  it for good. The peer path is refused for every app, whatever its release carries, until
+  the supervisor admits the peer call the control plane makes itself.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not
@@ -1109,14 +1133,16 @@ and every broker runs as it did. The local suite is `packages/adapter-cloudflare
   the broker is observed by (below), what it binds is the other constant (`SUBSTRAT_BROKER_CARRIED`),
   and the id ends with it, `<release>:broker:<name>:<carried>`, so it cannot differ in that either.
 - **What reaches out** goes through a handle made per call (`BrokerPlatformHandle`): a scope's intent
-  or event state, a scope's witness, the control plane's drain and lake ship. The `SCOPE` namespace, the
+  or event state, a scope's witness, the control plane's drain and lake ship, and a queued peer call's
+  delivery (D-90), which the supervisor runs whole, as the object form's broker does: the facet names the
+  call, and never reads it, says what became of it or settles it. The `SCOPE` namespace, the
   control plane's origin and the platform secret stay in the supervisor. A scope is reachable only once a
   handoff from it has passed through the supervisor, which records it in its own table: the `SCOPE`
   namespace holds every tenant's scopes, and a scope id alone does not say whose it is. A failed ask
   comes back as values (`BrokerAsk`), since a `DeliveryFailure`'s status and retry-after do not survive
   the RPC hop, and the facet throws it again for the broker's policy.
 - **The fences** are §5's, for a broker: the supervisor refuses an object whose own storage holds rows
-  in any `broker_*` table (`holdsBrokerData`) with `BrokerFacetFenced`, and writes the same marker,
+  in any `broker_*` table, or a counter one left (`holdsBrokerData`), with `BrokerFacetFenced`, and writes the same marker,
   `_substrat_supervisor`, which the broker class as an object refuses to construct on
   (`BrokerSupervisedFenced`). No broker's state moves.
 
@@ -1200,24 +1226,24 @@ supervisor loads it through the scope facet's `SCOPE_LOADER`. Held by
 `packages/control-plane-api/test/platform-entry.workerd.test.ts`: the wrapped bundle's supplied class
 forwards to the registered supervisor, which loads the published broker facet through the loader.
 
-**Beside both scope classes** (step A). An app that declares `scopes: "new-supervised"` will be able
-to declare the broker too; the control plane and the adapter are ready for it, and the CLI still refuses
-the declaration until its own half ships (below). Such an app's brokers may already hold rows, which the forward fence refuses, and moving a broker into a
+**Beside both scope classes** (step A). An app that declares `scopes: "new-supervised"` may declare the
+broker too. Its brokers may already hold rows, which the forward fence refuses, and moving a broker into a
 facet is not built, so each broker object takes one form when it is constructed (`chooseBrokerForm`):
-one whose own storage holds rows in a `broker_*` table and carries no supervisor marker stays the object
-broker, and every other runs through the supervisor. The entry asks for this
+one whose own storage holds rows in a `broker_*` table, or a counter one left, and carries no supervisor marker stays the object
+broker, and every other runs through the supervisor. The generated entry asks for this
 (`registerSupervisedDeliveryBroker(DeliveryBrokerDO, { keepObjectBrokers: true })`), keeping the object
-broker `defineScopeDO` registered first; rendering that call into the generated entry is the CLI's half. Step A changes *which* form a broker takes, never *what* it
+broker `defineScopeDO` registered first. Step A changes *which* form a broker takes, never *what* it
 holds: no row moves, an object holding rows keeps them, and a fresh broker starts in the facet. A broker
 that took a scope's handoff keeps its marks for good (`broker_marks` is never pruned), so it stays an
-object. The one broker that changes form is one whose tables are all empty, which only a broker that
-never took a handoff reaches (relay-only, after its prune window): it wakes as the supervisor, with
-nothing owed, and nothing is delivered again. The choice reads `sqlite_master` once and then at most one
+object. The one broker that changes form is one whose tables are all empty and that never numbered a delivery
+event, which only a broker that never took a handoff reaches (relay-only, after its prune window): it wakes
+as the supervisor, with nothing owed, and nothing is delivered again. The counter of its delivery events
+outlives their rows and is part of the lake's key, so a broker that has one stays an object. The choice reads `sqlite_master` once and then at most one
 row of one table per construction, whatever the broker holds; an object a supervisor served costs only
 the marker's lookup. `scopes: "supervised"` keeps the plain registration, and a broker with every scope an
-object stays refused. The push route refuses a two-class bundle whose adapter-cloudflare does not keep
-the objects (`PLATFORM_BROKER_TWO_FORMS_KEY`); the CLI's half will refuse a pinned model-emit that does
-not render the option. Held in local workerd
+object stays refused. The CLI refuses a pinned model-emit that does not render the option, and the push
+route refuses a two-class bundle whose adapter-cloudflare does not keep the objects
+(`PLATFORM_BROKER_TWO_FORMS_KEY`). Held in local workerd
 (`packages/adapter-cloudflare/broker-facets/two-forms.test.ts`): an object holding rows stays one and
 serves, an empty broker over a tenant's object scopes delivers each intent once, the emptied broker
 wakes as the supervisor, and the read budget.

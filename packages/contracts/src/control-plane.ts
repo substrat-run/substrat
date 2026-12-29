@@ -406,6 +406,10 @@ export const adminAction = z.enum([
   // Written to the tenant holding the scope before the install is made; names the scope, the plugin,
   // its version and scope, the digest of the review confirmed, and the login's issuer and subject.
   'confirmStudioInstall',
+  // D-77 — staff stopped the platform sending to a deployment region (no health poll, directory or send), or started it
+  // again. Platform rows; a pause names how many live scopes were placed there, which staff had to name to make it.
+  'pauseRegion',
+  'resumeRegion',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,
@@ -1635,7 +1639,7 @@ export const ACCESS_LOG_METHODS = [
   'listRequestDays', 'listRequestMeterDays', 'listRequestRollupDays', 'listRoles',
   'listScopeObjectsDue', 'listScopeStorage', 'listScopeStorageAttempts', 'listScopeTables',
   'listScopes', 'listScopesReadable', 'listShreddedSubjects', 'listStaleScopeTakes',
-  'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
+  'listStaleScopes', 'listSweepRuns', 'listConnectorSweepStreaks', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
   'openAdminArchive', 'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'passReceiptPrior', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
@@ -2082,9 +2086,36 @@ export const sweepRunKind = z.enum(['connector', 'schedule', 'freshness', 'verti
 export type SweepRunKind = z.infer<typeof sweepRunKind>;
 /** `skipped` records a pass with nothing to poll; `unsupported` records a known binding
  * awaiting a connector capability, without counting it as a failed poll. `started` is the
- * `connector-attempt` row's only outcome (#3324): work begun, its outcome on the row after it. */
-export const sweepRunOutcome = z.enum(['ok', 'failed', 'skipped', 'unsupported', 'started']);
+ * `connector-attempt` row's only outcome (#3324): work begun, its outcome on the row after it.
+ * `partial` is a `platform-request` row's alone: the pass finished, and every scope it could not
+ * count has been missing for the same reason for a day or more. It is not a success. */
+export const sweepRunOutcome = z.enum(['ok', 'failed', 'skipped', 'unsupported', 'started', 'partial']);
 export type SweepRunOutcome = z.infer<typeof sweepRunOutcome>;
+/** A stored value read back. One only a newer build writes reads as `unknown`, so a build that is behind
+ * (a rolled-back one) still answers the page that holds it. Never written, and no filter takes it. */
+const orUnknown = <T extends z.ZodType<string>>(known: T) => z.union([known, z.string().min(1).transform(() => 'unknown' as const)]);
+
+/** Why a scope's queue is missing from a pass's totals. */
+export const missingScopeKind = z.enum(['drain-failed', 'migration-failed', 'no-deployment', 'row-unreadable']);
+export type MissingScopeKind = z.infer<typeof missingScopeKind>;
+
+/**
+ * A scope whose queue one pass could not count, on that pass's `platform-request` row. The reason is a
+ * kind and a status and nothing else: what an app answered is its own text, and never lands here.
+ */
+export const missingScope = z.object({
+  /** As the directory holds it: a row that does not read as a scope may not hold a scope id. */
+  scopeId: z.string(),
+  kind: orUnknown(missingScopeKind),
+  /** The HTTP status the drain was answered with, on a `drain-failed` that had one. */
+  status: z.number().int().optional(),
+  /** The first pass in the unbroken run that has missed it for this kind and status. */
+  since: instant,
+});
+export type MissingScope = z.infer<typeof missingScope>;
+
+/** How many missing scopes one row names. */
+export const MISSING_SCOPES_NAMED = 50;
 
 /**
  * One pass of the platform-intent drain, summed over every active scope it reached
@@ -2115,6 +2146,10 @@ export const platformRequestDrainTotals = z.object({
    * long as they do. Not in `drained`.
    */
   unsettleable: z.number().int().nonnegative().default(0),
+  /** The scopes not in these counts, longest missing first, at most `MISSING_SCOPES_NAMED`. Absent when none is. */
+  missing: z.array(missingScope).optional(),
+  /** How many more are missing than `missing` names. Absent when it names them all. */
+  missingUnnamed: z.number().int().nonnegative().optional(),
 });
 export type PlatformRequestDrainTotalsEntry = z.infer<typeof platformRequestDrainTotals>;
 
@@ -2139,7 +2174,7 @@ export const sweepRunEntry = z.object({
   id: z.string().min(1), // ULID, stamped platform-side; sortable = chronological
   kind: sweepRunKind,
   unit: z.string().min(1),
-  outcome: sweepRunOutcome,
+  outcome: orUnknown(sweepRunOutcome),
   tenantId: tenantId.nullable(),
   scopeId: scopeId.nullable(),
   vertical: z.string().nullable(),
@@ -2166,8 +2201,9 @@ export const sweepRunEntry = z.object({
   elapsedMs: z.number().int().nonnegative().nullable(),
   /**
    * The drain pass's totals (#1840), on a `platform-request` row; null on every other
-   * kind. Optional as well as nullable only so a row built before the column existed
-   * still parses — both adapters always read it back, as null where it is absent.
+   * kind, and on the row of a pass that threw before it counted anything. Optional as well as
+   * nullable only so a row built before the column existed still parses — both adapters always
+   * read it back, as null where it is absent.
    */
   platformRequests: platformRequestDrainTotals.nullable().optional(),
   at: instant,
@@ -2305,6 +2341,9 @@ export const sweepRunsPayload = z.object({
           // scope's verdict: a schedule or freshness row says how something went.
           if (e.outcome === 'started') {
             ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['outcome'], message: 'a scope-drained entry says how a run went, never that one started' });
+          }
+          if (e.outcome === 'partial') {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['outcome'], message: 'partial is the outcome of a pass over every scope, never of one run' });
           }
           if (e.kind === 'freshness') {
             if (!e.eventType) {
@@ -3481,6 +3520,11 @@ export type CostDimension = z.infer<typeof costDimension>;
  *   twice) leaves the object `unmapped`, since which installation it serves is not guessed. A scope
  *   class's object stays `unmapped` until its id is recorded (`scope`).
  *
+ * - `test`: a script that belongs to the other environment of this account, told by the naming rule the
+ *   wrangler configs and the uploader already use: a platform worker named in `PLATFORM_SCRIPT_NAMES`
+ *   with the `-test` suffix, or a script the dispatch namespace `<namespace>-test` lists and this
+ *   environment's own directory and namespace do not. Never charged to a tenant. A script that fits
+ *   neither rule stays `unknown`.
  * - `bucket` (#3316): an R2 bucket the platform minted as one tenant's file store (#473): the tenant
  *   its ledger (`blob_stores`) records it for, or, for a tenant whose ledger is in its own directory
  *   object, the tenant id the platform wrote into the name it minted (`blobStoreBucketName`), only for
@@ -3490,7 +3534,7 @@ export type CostDimension = z.infer<typeof costDimension>;
  * `object`, `installation` and `bucket` name a tenant for the staff view only: they are in no tenant's
  * platform usage, allowance or charge (`UNBILLED_ATTRIBUTIONS`).
  */
-export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line', 'object', 'installation', 'bucket']);
+export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line', 'object', 'installation', 'bucket', 'test']);
 export type CostAttribution = z.infer<typeof costAttribution>;
 
 /**
@@ -3627,6 +3671,12 @@ export const cloudflareUsageDay = z.object({
    * list was, and for a backfilled day: a day without it says nothing of script count.
    */
   scripts: z.array(z.object({ script: z.string().min(1) })).optional(),
+  /**
+   * The scripts the other environment's dispatch namespace (`<namespace>-test`) lists, read with `scripts`.
+   * Only for attribution (`test`): a script named here and in neither this directory nor `scripts`.
+   * Absent when that list was not read; those scripts then stay `unknown`.
+   */
+  otherEnvironmentScripts: z.array(z.object({ script: z.string().min(1) })).optional(),
   /**
    * The scripts the platform's catalog holds live on the day (`wfp_catalog_script_days`): the versions'
    * archive scripts not marked pruned by then, and, for a day read within two days, the serving,

@@ -225,9 +225,9 @@ import {
   type ScopeCopyEstimate,
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
-import type { OutboxAlarmPruned, OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswer } from '@substrat-run/kernel';
+import type { OutboxAlarmPruned, OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswer, SettledMailAnswer, StoredMailMode } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import { settledMailAnswer, outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /** A deployment's record of a load's schema (`loadSchemaRecord` in the kernel): what a person accepted, and what the scope held that the dump did not. */
@@ -304,6 +304,9 @@ function attachmentRecordOf(res: Response): AttachmentRecord {
   }
   return attachmentRecord.parse(JSON.parse(raw));
 }
+
+/** The most of a refusal's own sentence an error carries: what a failure row keeps. The body rides beside it whole. */
+const REFUSAL_TEXT_MAX = 2000;
 
 /** How a refusal of an attachment read ends: what the caller holds of the file when it is thrown (#2514). */
 const NOTHING_READ = 'Nothing was read.';
@@ -1085,6 +1088,12 @@ export interface ReconciledInstance {
   contractBindings?: { bound: number; unbound: number };
   /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
   seatedContracts?: string[];
+}
+
+/** What a prune visit answered about the scope's settled mail; nothing from a deployment older than it. */
+function settledMailOf(answer: { settledMail?: unknown }): { settledMail?: SettledMailAnswer } {
+  const parsed = settledMailAnswer.safeParse(answer.settledMail);
+  return parsed.success ? { settledMail: parsed.data } : {};
 }
 
 export class VerticalClient {
@@ -3446,15 +3455,16 @@ export class VerticalClient {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned } | null> {
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned; settledMail?: SettledMailAnswer } | null> {
     try {
-      const answer = await this.postInternal<{ pruned: number; alarmPruned?: unknown }>(
+      const answer = await this.postInternal<{ pruned: number; alarmPruned?: unknown; settledMail?: unknown }>(
         '/internal/prune-drained',
-        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }) },
+        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), ...(storedMail === undefined ? {} : { storedMail }) },
         'prune-drained',
       );
       const reported = answer.alarmPruned === undefined ? undefined : outboxAlarmPruned.safeParse(answer.alarmPruned);
-      return { pruned: answer.pruned, ...(reported?.success ? { alarmPruned: reported.data } : {}) };
+      return { pruned: answer.pruned, ...(reported?.success ? { alarmPruned: reported.data } : {}), ...settledMailOf(answer) };
     } catch (err) {
       if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
       throw err;
@@ -3486,16 +3496,17 @@ export class VerticalClient {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<{ pruned: number; alarm?: OutboxPruneAlarmAnswer | 'unreadable' } | null> {
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarm?: OutboxPruneAlarmAnswer | 'unreadable'; settledMail?: SettledMailAnswer } | null> {
     try {
-      const answer = await this.postInternal<{ pruned: number; alarm?: unknown }>(
+      const answer = await this.postInternal<{ pruned: number; alarm?: unknown; settledMail?: unknown }>(
         '/internal/prune-drained',
-        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), alarmCompare: true },
+        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), ...(storedMail === undefined ? {} : { storedMail }), alarmCompare: true },
         'prune-drained',
       );
-      if (answer.alarm === undefined) return { pruned: answer.pruned };
+      if (answer.alarm === undefined) return { pruned: answer.pruned, ...settledMailOf(answer) };
       const alarm = outboxPruneAlarmAnswer.safeParse(answer.alarm);
-      return { pruned: answer.pruned, alarm: alarm.success ? alarm.data : 'unreadable' };
+      return { pruned: answer.pruned, alarm: alarm.success ? alarm.data : 'unreadable', ...settledMailOf(answer) };
     } catch (err) {
       if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
       throw err;
@@ -3514,18 +3525,19 @@ export class VerticalClient {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<OutboxPruneHandOffAnswer | null> {
+    storedMail?: StoredMailMode,
+  ): Promise<(OutboxPruneHandOffAnswer & { settledMail?: SettledMailAnswer }) | null> {
     try {
-      const answer = await this.postInternal<{ pruned: number; handedOver?: unknown }>(
+      const answer = await this.postInternal<{ pruned: number; handedOver?: unknown; settledMail?: unknown }>(
         '/internal/prune-drained',
-        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), handOff },
+        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), ...(storedMail === undefined ? {} : { storedMail }), handOff },
         'prune-drained',
       );
       // A deployment older than the hand-over strips it and prunes plainly: no `handedOver`, so refused.
-      if (answer.handedOver === undefined) return { pruned: answer.pruned, handedOver: false, reason: 'this deployment cannot take it' };
+      if (answer.handedOver === undefined) return { pruned: answer.pruned, handedOver: false, reason: 'this deployment cannot take it', ...settledMailOf(answer) };
       const parsed = outboxPruneHandOffAnswer.safeParse(answer);
       // Pruned or not, an answer that does not parse is never read as taken.
-      return parsed.success ? parsed.data : { pruned: answer.pruned, handedOver: false, reason: 'its answer does not parse' };
+      return { ...(parsed.success ? parsed.data : { pruned: answer.pruned, handedOver: false as const, reason: 'its answer does not parse' }), ...settledMailOf(answer) };
     } catch (err) {
       if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
       throw err;
@@ -3885,7 +3897,7 @@ export class VerticalClient {
    * `{error}`, but a foreign one (or a runtime error page) answers plain text, which the
    * old `res.json().catch(() => null)` silently dropped, leaving only "503 Service
    * Unavailable" (#424 case 1). Read the body once as text: a JSON `{error}` passes
-   * through bare (the vertical authored a complete message — the existing contract);
+   * through bare, up to `REFUSAL_TEXT_MAX` (the vertical authored a complete message — the existing contract);
    * any other non-empty body rides prefixed with the verb; only an EMPTY body falls
    * back to the status line.
    */
@@ -3900,7 +3912,7 @@ export class VerticalClient {
       // The problem's `detail`; an app answering its own `{ error }` envelope is read too.
       const parsed = JSON.parse(text ?? '') as { detail?: unknown; error?: unknown };
       const said = [parsed?.detail, parsed?.error].find((v): v is string => typeof v === 'string' && v !== '');
-      if (said !== undefined) return new ControlPlaneError(res.status, said, undefined, raw);
+      if (said !== undefined) return new ControlPlaneError(res.status, said.slice(0, REFUSAL_TEXT_MAX), undefined, raw);
     } catch {
       // not JSON — fall through to the raw text
     }
@@ -4675,6 +4687,17 @@ const tornSentence = (state: TransferState, why: TornReason): string => {
     : `the version it runs was built before an app could be copied while it writes. ${REBUILD_FIRST}`;
 };
 
+/** A copy no attempt of which was true at one moment (#2450): 409. `why` says what to do about it. */
+export class CopyNeverStill extends ControlPlaneError {
+  constructor(from: ScopeId, attempts: number, readonly why: string) {
+    super(
+      409,
+      `scope ${from} took writes while each of ${attempts} attempts was copying it, so no copy was true at ` +
+        `one moment and nothing was moved (#2450): ${why}`,
+    );
+  }
+}
+
 /** A torn copy: discard its stage and begin again, or refuse once the attempts are spent. */
 async function restart(
   ends: TransferEnds,
@@ -4690,11 +4713,7 @@ async function restart(
   if (opts.stopped?.()) return { state };
   const attempts = opts.attempts ?? TRANSFER_ATTEMPTS;
   if (state.attempt >= attempts) {
-    throw new ControlPlaneError(
-      409,
-      `scope ${state.from} took writes while each of ${attempts} attempts was copying it, so no copy was true at ` +
-        `one moment and nothing was moved (#2450): ${tornSentence(state, why)}`,
-    );
+    throw new CopyNeverStill(state.from, attempts, tornSentence(state, why));
   }
   // A sampled copy starts again as one, planned afresh: the plan it had read a moment that is gone.
   const sample = state.sample?.rows ?? opts.sample;
@@ -4734,6 +4753,17 @@ export async function abandonCopy(
 const BEGIN_CATCH_UP_MS = 20_000;
 
 /**
+ * A copy refused because the version of the app at one end was built before a copy could carry a value the
+ * scope holds. Nothing was copied, and the scope is as it was where it runs. `why` says it of an install, for
+ * the promote's adoption, which names the install it skipped (`adoptAndRebindOwnedScopes`).
+ */
+export class CopyNotCarried extends ControlPlaneError {
+  constructor(message: string, readonly why: string, options?: { cause?: unknown }) {
+    super(409, message, undefined, options);
+  }
+}
+
+/**
  * `tables` as a deployment answered them, their cells read back, refused if one did not cross whole:
  * a deployment built before a dump's bytes were tagged answers each as an object that says nothing.
  */
@@ -4743,9 +4773,10 @@ function carriedWhole(answered: ScopeDumpTable[]): ScopeDumpTable[] {
   const tables = tablesFromJson(answered);
   const cell = strayCell(tables);
   if (cell) {
-    throw new ControlPlaneError(
-      409,
-      `table "${cell.table}", column "${cell.column}" holds bytes, and the version of the app that runs was built before a copy could carry them: push the app again, built with a current kernel, and serve that version first`,
+    const held = `table "${cell.table}", column "${cell.column}" holds bytes`;
+    throw new CopyNotCarried(
+      `${held}, and the version of the app that runs was built before a copy could carry them: push the app again, built with a current kernel, and serve that version first`,
+      `its ${held}, and the version of the app it runs was built before a copy could carry them`,
     );
   }
   return tables;
@@ -4784,10 +4815,10 @@ async function sendLoad<T>(tables: readonly { rows: unknown }[], send: () => Pro
     return await send();
   } catch (e) {
     if (!(e instanceof ControlPlaneError) || !holdsTags(tables) || !refusesTagsAsRows(e)) throw e;
-    throw new ControlPlaneError(
-      409,
-      'the data holds bytes, an infinite number or an integer a number cannot say, and the version of the app it would be loaded into was built before a load could take them, so nothing was loaded: push the app again, built with a current kernel, first',
-      undefined,
+    const held = 'holds bytes, an infinite number or an integer a number cannot say';
+    throw new CopyNotCarried(
+      `the data ${held}, and the version of the app it would be loaded into was built before a load could take them, so nothing was loaded: push the app again, built with a current kernel, first`,
+      `it ${held}, and the new version of the app was built before a load could take them, so a later release built with a current kernel can move it`,
       { cause: e },
     );
   }
@@ -4902,6 +4933,15 @@ const fillObjects = <T extends ScopeDumpTable>(tables: T[], rows: readonly DumpO
     return t;
   });
 };
+
+/**
+ * What a scope holds in the deployment serving it, for the record of a restore into it. Undefined where it
+ * cannot be read: a scope that answers no query is one a person may be restoring, so it stops nothing.
+ */
+export async function servingObjectsOf(client: Pick<VerticalClient, 'queryScope'>, scopeId: ScopeId): Promise<DumpObjectRow[] | undefined> {
+  const rows = await readDumpObjects(client, scopeId).catch(() => 'cannot-say' as const);
+  return rows === 'cannot-say' ? undefined : rows;
+}
 
 /**
  * A page from an app whose own export predates carried objects (#2820) names no module table's

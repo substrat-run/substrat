@@ -24,7 +24,8 @@ import { claimIssuerNonce } from './wire-nonces.js';
 import type { WireNonceMemo } from '@substrat-run/kernel';
 import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
-import { mergeAccounts } from './account-merge.js';
+import { mergeAccounts, type MergeOutcome } from './account-merge.js';
+import { recordErasures, wholeOrNotDone } from './erasure-mark.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
@@ -62,8 +63,8 @@ import {
 import { hopBankIdTransport } from './bankid-transport-hop.js';
 import type { EmailTransport } from '@substrat-run/adapter-email';
 import { IntentEmailTransport } from './email-intent.js';
-import { activeEmailProvider, emailTransportFor } from './email-provider.js';
-import { pendingPlatformRequests, platformRequestHistory, settlePlatformRequest, type IssuerSettle } from './platform-requests.js';
+import { emailTransportFor, activeEmailProvider } from './email-provider.js';
+import { pendingPlatformRequests, platformRequestHistory, settlePlatformRequest, settledBefore, clearsStoredMail, clearDueRecipients, MAIL_CLEAR_INTERVAL_MS, type IssuerSettle } from './platform-requests.js';
 import {
   DELIVERY_HANDOFF_KEY,
   DELIVERY_MODE_KEY,
@@ -78,7 +79,7 @@ import {
   type IssuerHandoffState,
   type ToldDeliveryMode,
 } from './broker-handoff.js';
-import { brokerName, intentStateOf, type IntentState } from '@substrat-run/kernel';
+import { brokerName, intentStateOf, MAIL_PERSON_DAYS, type IntentState } from '@substrat-run/kernel';
 import { transportFor, senderFor, emailBrandOf, regionMailRefused, RefusingEmailTransport } from './email.js';
 import { regionRefusal } from '@substrat-run/contracts';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
@@ -234,6 +235,8 @@ export interface AuthServerDoEnv {
   SUBSTRAT_VERTICAL?: string;
   /** K-83 Q9: `on` puts Better Auth's limits behind `rate-limits.ts`. Unset, nothing changes. */
   AUTH_RATE_LIMITS?: string;
+  /** `on` clears the mail settled before every settle marked it. Anything else only counts it (`settledBefore`). */
+  CLEAR_STORED_MAIL?: string;
   /** Cloudflare's rate limiting binding for plain traffic (`ratelimits` in wrangler.jsonc). Asked
    *  only with the switch on; absent (a pushed issuer, local), the exact store answers. */
   AUTH_RATE_LIMIT_TRAFFIC?: RateLimitBinding;
@@ -257,6 +260,12 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         log.info('schema upgraded', { upgrade });
       }
       for (const stmt of SCHEMA_STATEMENTS) ctx.storage.sql.exec(stmt);
+      try {
+        recordErasures(ctx.storage.sql);
+      } catch (error) {
+        // People sign in without it. Nothing is claimed to be recorded until a start sets it up.
+        log.error('erasures are not recorded', { error });
+      }
       // Once per install, after the DDL that creates its tables (`user-activity.ts`).
       if (backfillActivity(ctx.storage.sql)) log.info('backfilled sign-in activity');
       const rewritten = rewritePlaceholderAddresses(ctx.storage.sql, Date.now());
@@ -440,7 +449,13 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
             const { sql } = this.ctx.storage;
             // Either may be the one that retires, and its rows go with it.
             const clients = new Map([placeholderId, otherId].map((id) => [id, clientsOf(sql, id)]));
-            const outcome = this.ctx.storage.transactionSync(() => mergeAccounts(sql, placeholderId, otherId, Date.now()));
+            let outcome: MergeOutcome;
+            try {
+              outcome = wholeOrNotDone('merge by the person', () => this.ctx.storage.transactionSync(() => mergeAccounts(sql, placeholderId, otherId, Date.now())));
+            } catch {
+              // The BankID order is spent by now, so trying again starts there.
+              return { refused: 'Your accounts could not be joined, and nothing was changed. Start again with BankID.' };
+            }
             if ('survivor' in outcome) {
               const retired = outcome.survivor === placeholderId ? otherId : placeholderId;
               void ended?.personEnded(retired, clients.get(retired));
@@ -770,12 +785,54 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   /** `null` when the scope is not this issuer's; else whether a row moved (a repeat moves none). */
   async settlePlatformRequest(tenantId: string, scopeId: string, id: string, outcome: IssuerSettle): Promise<boolean | null> {
     if (this.ownsScope(tenantId, scopeId) !== true) return null;
-    return this.ctx.storage.transactionSync(() => {
-      const now = new Date();
+    const now = new Date();
+    const moved = this.ctx.storage.transactionSync(() => {
       if (outcome.status === 'failed') waitAgain(this.ctx.storage.sql, tenantId, id, now);
       return settlePlatformRequest(this.ctx.storage.sql, id, outcome, now);
     });
+    this.lookAtStoredMail(scopeId, now);
+    if (moved && outcome.status !== 'pending') await this.afterMailSettled(now.getTime());
+    return moved;
   }
+
+  /** When this instance last looked for mail whose address is due (`clearDueRecipients`). */
+  private mailClearedAt = 0;
+  /** The time the alarm is known to fire by, as this instance armed it for a settled mail's address. */
+  private mailArmedBy: number | undefined;
+
+  /**
+   * After a settle: the addresses that are due, at most once an hour, since each look reads the whole table. Then
+   * the object's own alarm is made to fire by the day this mail's address is due, so an issuer that settles nothing
+   * more still clears it (`prunePass`). An earlier alarm is kept. Never costs the settle its answer.
+   */
+  private async afterMailSettled(now: number): Promise<void> {
+    try {
+      if (now - this.mailClearedAt >= MAIL_CLEAR_INTERVAL_MS) {
+        this.mailClearedAt = now;
+        this.ctx.storage.transactionSync(() => clearDueRecipients(this.ctx.storage.sql, new Date(now)));
+      }
+      const by = now + MAIL_PERSON_DAYS * 24 * 60 * 60_000;
+      if (this.mailArmedBy !== undefined && this.mailArmedBy <= by) return;
+      await this.armAlarmBy(by);
+      this.mailArmedBy = by;
+    } catch (err) {
+      console.error('auth-server: could not clear the addresses of settled mail; its alarm tries again', err);
+    }
+  }
+
+  /** Counted once a wake; cleared a batch at each settle until none is left. After the settle, which its failure never costs. */
+  private lookAtStoredMail(scopeId: string, now: Date): void {
+    if (!this.storedMail) return;
+    const clear = clearsStoredMail(this.env.CLEAR_STORED_MAIL);
+    try {
+      this.storedMail = this.ctx.storage.transactionSync(() => settledBefore(this.ctx.storage.sql, now, scopeId, clear)) > 0 && clear;
+    } catch (err) {
+      console.error('auth-server: could not look at its settled mail; the next settle tries again', err);
+    }
+  }
+
+  /** Whether the next settle looks at mail settled before a settle marked it. */
+  private storedMail = true;
 
   async claimSocialRelayHeal(): Promise<HealClaim | null> {
     return claimHeal(this.ctx.storage.sql, this.socialRelayInstance(), 'auto', new Date());
@@ -1050,7 +1107,13 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (entry === undefined) return undefined;
     if (!this.env.AUTH_PARTITION) return 'This entry binds no partitions.';
     try {
-      if (this.ctx.storage.transactionSync(() => switchOnPartitions(this.ctx.storage.sql, entry.value))) log.info('partition switch on', { count: Number(entry.value) });
+      const turnedOn = this.ctx.storage.transactionSync(() => {
+        const on = switchOnPartitions(this.ctx.storage.sql, entry.value);
+        // From here on people are deleted in other objects: this one stops claiming a record.
+        recordErasures(this.ctx.storage.sql);
+        return on;
+      });
+      if (turnedOn) log.info('partition switch on', { count: Number(entry.value) });
       return undefined;
     } catch (error) {
       if (error instanceof PartitionSwitchRefused) return error.message;
@@ -1214,13 +1277,14 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
 
   /**
    * #3695: after a handoff, the alarm is what is next: the prune's own time, a handoff retry still
-   * waiting, or a place drop still queued (K-71), whichever is first. A prune time this object has not read is left as it stands.
+   * waiting, a place drop still queued (K-71), or the day a settled mail's address is due (`mailArmedBy`), whichever is
+   * first. A prune time this object has not read is left as it stands.
    */
   private async rearmAlarm(): Promise<void> {
     const due = (await this.handoffStorage().getState())?.due;
     const prune = this.pruneAlarmAt;
     const drops = pendingDrops(this.ctx.storage.sql) > 0 ? Date.now() + PLACE_DROP_RETRY_MS : undefined;
-    const next = [due, typeof prune === 'number' ? prune : undefined, drops].filter((v): v is number => v !== undefined);
+    const next = [due, typeof prune === 'number' ? prune : undefined, drops, this.mailArmedBy].filter((v): v is number => v !== undefined);
     if (next.length) await this.ctx.storage.setAlarm(Math.min(...next));
     else if (prune === null) await this.ctx.storage.deleteAlarm();
   }
@@ -1243,9 +1307,20 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
 
   /** The prune's run: bounded batches, the counts logged, then re-armed for what is next. */
   private async prunePass(now: number): Promise<void> {
+    // The addresses of settled mail that are due, whatever the prune's mode: the alarm then fires again by the next.
+    let mailDue: number | null;
+    try {
+      mailDue = this.ctx.storage.transactionSync(() => clearDueRecipients(this.ctx.storage.sql, new Date(now)));
+      this.mailClearedAt = now;
+    } catch (error) {
+      log.error('settled mail addresses could not be cleared', { error });
+      mailDue = now + PRUNE_DEFAULTS.intervalMs;
+    }
+    this.mailArmedBy = undefined;
     const settings = pruneSettingsOf(this.effectiveCfg());
     if (settings.mode === 'off') {
-      this.pruneAlarmAt = null;
+      if (mailDue !== null) await this.ctx.storage.setAlarm(mailDue);
+      this.pruneAlarmAt = mailDue;
       return;
     }
     let next: number | null;
@@ -1263,6 +1338,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       log.error('expired-row prune failed', { error });
       next = now + PRUNE_DEFAULTS.intervalMs;
     }
+    if (mailDue !== null && (next === null || mailDue < next)) next = mailDue;
     if (next === null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
     this.pruneAlarmAt = next;
