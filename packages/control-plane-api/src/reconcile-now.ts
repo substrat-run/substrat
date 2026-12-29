@@ -14,7 +14,7 @@ import type { VerticalClient } from './vertical-client.js';
 
 /** What one reconcile reads and writes. */
 export interface ReconcileNowDeps {
-  admin: ReconcileGatherAdmin & SwitchCarryAdmin & Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'reassertSystemSwitches' | 'markScopeProvisioned'>;
+  admin: ReconcileGatherAdmin & SwitchCarryAdmin & Pick<HostAdmin, 'listConnectionGrants' | 'getScopeRecord' | 'verticalServing' | 'reassertSystemSwitches' | 'markScopeProvisioned'>;
   actor: PlatformActorId;
   /** The deployment that serves the scope, by the ladder every reconcile climbs. */
   deploymentFor: (scope: Scope) => Promise<ScopeDeployment | undefined>;
@@ -33,7 +33,7 @@ export async function reconcileNow(
   const serving = reached.via === 'serving-script' ? await admin.verticalServing(actor, scope.vertical).catch(() => null) : null;
   const ranAs = versionReachedAt(reached.via, scope, serving);
   const payload = await reconcilePayloadFor(admin, actor, { tenantId: scope.tenantId, id: scope.id, vertical: scope.vertical }, ranAs);
-  const result = await reconcileThenReassert(admin, actor, node, (carry) =>
+  const result = await reconcileThenReassert(admin, actor, node, reached.client, (carry) =>
     reached.client.reconcileInstance({
       ...node,
       entitlements: payload.entitlements,
@@ -49,7 +49,9 @@ export async function reconcileNow(
   );
   // As the provision route and the sweep write it (#1172), so neither does the same reconcile again.
   if (ranAs) {
-    await admin.markScopeProvisioned(actor, node.tenantId, node.scopeId, ranAs, reconcileOutcomeOf(payload.entityGrants, result, payload.entitlements));
+    await admin.markScopeProvisioned(actor, node.tenantId, node.scopeId, ranAs, {
+      ...reconcileOutcomeOf(payload.entityGrants, result, payload.entitlements), routedBy: { ref: scope.servingRef ?? null },
+    });
   }
   return result;
 }

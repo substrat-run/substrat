@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
+import { recordErasures } from '../src/erasure-mark.js';
 import { introspectTables, introspectTable, REDACTED, REDACTED_COLUMNS, type SqlExec } from '../src/introspect.js';
 
 /**
@@ -20,6 +21,10 @@ function sqlExecOf(db: Database.Database): SqlExec {
   return {
     exec(query: string, ...bindings: unknown[]) {
       const stmt = db.prepare(query);
+      if (!stmt.reader) {
+        stmt.run(...(bindings as []));
+        return { columnNames: [], toArray: () => [], raw: () => [].values() };
+      }
       const columnNames = stmt.columns().map((c) => c.name);
       const objects = stmt.all(...(bindings as [])) as Record<string, unknown>[];
       const raw = stmt.raw(true).all(...(bindings as [])) as unknown[][];
@@ -96,7 +101,7 @@ describe('introspectTable', () => {
     expect(key['private_key']).toBe(REDACTED);
     expect(key['public_key']).toBe('pub-pem');
     // The issuer's own signing secret and delivered cfg values (which can include
-    // ADMIN_PASSWORD) live in config.value — redacted wholesale.
+    // ADMIN_PASSWORD) live in config.value.
     expect(rowOf('config', 'auth_secret')['value']).toBe(REDACTED);
     expect(rowOf('config', 'cfg:ADMIN_PASSWORD')['value']).toBe(REDACTED);
     // The upstream provider's secret is the one credential here that is stored as GIVEN — it
@@ -105,6 +110,15 @@ describe('introspectTable', () => {
     const provider = rowOf('identity_provider', 'microsoft');
     expect(provider['client_secret']).toBe(REDACTED);
     expect(provider).toMatchObject({ client_id: 'entra-app-id', tenant_id: 'contoso' });
+  });
+
+  it('shows the two times of `erasure-mark.ts`, and no other config value', () => {
+    recordErasures(sql);
+    db.prepare("DELETE FROM user WHERE id = 'u1'").run();
+    const aTime = expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    expect(introspectTable(sql, 'config', 50, 0).rows).toEqual(
+      expect.arrayContaining([['erasures_recorded_since', aTime], ['last_erased_at', aTime], ['auth_secret', REDACTED], ['cfg:ADMIN_PASSWORD', REDACTED]]),
+    );
   });
 
   it('leaves NULL secret cells null, so emptiness stays visible', () => {

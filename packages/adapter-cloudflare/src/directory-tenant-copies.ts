@@ -128,6 +128,8 @@ export interface CopySettle {
   loadStamp: string | null;
   revision: string | null;
   claimedBy: string | null;
+  /** Only an entry still pending settles; absent from a caller before it. */
+  ifPending?: boolean;
   /** #5537: on a settle to `stranded`, the storage class of the script; absent from a caller before it. */
   strandedClass?: string | null;
 }
@@ -145,6 +147,7 @@ export function settleScopeCopyIn(store: CopyStore, tenantId: string, key: CopyK
          last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
        WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?
          AND ${COPY_SETTLE_GUARD_SQL}
+         ${to.ifPending ? "AND state = 'pending'" : ''}
          ${to.claimedBy === null ? '' : "AND state = 'pending' AND lease_owner = ?"}`,
       to.state, to.loadStamp, to.revision, to.state, strandedClass, tenantId, key.scopeId, key.scriptRef, key.moveId, to.state,
       ...(to.claimedBy === null ? [] : [to.claimedBy]),

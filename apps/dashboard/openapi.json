@@ -29736,6 +29736,9 @@
                           },
                           "overtaken": {
                             "type": "boolean"
+                          },
+                          "intact": {
+                            "type": "boolean"
                           }
                         },
                         "required": [

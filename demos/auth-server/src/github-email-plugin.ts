@@ -5,6 +5,7 @@ import { setSessionCookie } from 'better-auth/cookies';
 import { z } from 'zod';
 import type { EmailAddress, EmailTransport } from '@substrat-run/adapter-email';
 import { githubEmailVerification, type MailStyle } from './email.js';
+import { log } from './log.js';
 import { routeFor, sanitizeSignInPolicy } from './sign-in-policy.js';
 import { reservationStore } from './rate-limits.js';
 
@@ -232,7 +233,12 @@ export const githubEmailPlugin = (opts: { transport: EmailTransport; sender: Ema
             // The database's unique (providerId, accountId) key arbitrates concurrent flows.
             await adapter.linkAccount({ providerId: 'github', accountId: pending.accountId, userId: user.id });
           } catch {
-            if (!pending.userId) await adapter.deleteUser(user.id);
+            if (!pending.userId) {
+              await adapter.deleteUser(user.id).catch((error: unknown) => {
+                // The account just made stays, with no way to sign in: an administrator removes it.
+                log.error('an unfinished sign-up was not taken back', { userId: user.id, error });
+              });
+            }
             throw new APIError('CONFLICT', { message: 'This GitHub account changed. Sign in again.' });
           }
         }
