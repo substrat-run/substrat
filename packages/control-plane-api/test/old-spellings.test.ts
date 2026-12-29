@@ -43,8 +43,11 @@ describe('the wording', () => {
     expect(warning).toContain(peopleOutsideCallsText('todo'));
   });
 
-  it('warns of a delegation that names an app', () => {
-    const warning = oldSpellingWarning({ registry: { delegations: [{ actor: 'todo' }] } })!;
+  it('warns of a delegation that names an app, and neither warns of nor refuses what the warning says to keep', () => {
+    const kept = { registry: { delegations: [{ actor: 'todo', channels: ['mcp'] }] } };
+    expect(oldSpellingWarning(kept)).toBeNull();
+    expect(oldSpellingRefusal(kept)).toBeNull();
+    const warning = oldSpellingWarning({ registry: { delegations: [{ actor: 'todo', channels: ['peer'] }] } })!;
     expect(warning).toContain("'todo' by name");
     // The replacement is the offer; a contract entry in `delegations` without `channels` does not parse.
     expect(warning).toContain('offers: [{ contract, permissions }]');
