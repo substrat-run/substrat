@@ -1,4 +1,4 @@
-import { substratError, type PlatformActorId, type Scope, type ScopeId, type Tenant, type TenantId } from '@substrat-run/contracts';
+import { SubstratError, type PlatformActorId, type Scope, type ScopeId, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { assertReapLeavesNoneManaged } from './managed-tenants.js';
 import type { HostAdmin } from './scope-host.js';
 import { SIGN_IN_RECORDS_MOVE_ID } from './scope-copy-ledger.js';
@@ -143,16 +143,25 @@ export const reapConnectionsLeftRefusal = (tenantId: string, revoked: number): s
 const RECORDS_LEFT_PAGE = 1000;
 
 /**
+ * The team waits, its scopes already reaped, on a script that still holds sign-in records. Its own class so the
+ * caller that retries can hold back instead of asking at its failure back-off.
+ */
+export class SignInRecordsLeft extends SubstratError {
+  constructor(message: string) {
+    super('precondition_failed', message);
+  }
+}
+
+/**
  * A tenant does not end while a script still holds sign-in records of one of its removed scopes
- * (`SIGN_IN_RECORDS_MOVE_ID`): throws `precondition_failed`, naming the scripts, so it stays `deleting` and its
+ * (`SIGN_IN_RECORDS_MOVE_ID`): throws `SignInRecordsLeft`, naming the scripts, so it stays `deleting` and its
  * reap is tried again. Asked once every scope is reaped, before the tenant is.
  */
 export async function assertNoSignInRecordsLeft(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<void> {
   const eligible = await admin.listScopeScriptCopies(actor, { tenantId, state: 'eligible', limit: RECORDS_LEFT_PAGE });
   const scripts = [...new Set(eligible.filter((c) => c.moveId === SIGN_IN_RECORDS_MOVE_ID).map((c) => c.scriptRef))].sort();
   if (scripts.length === 0 && eligible.length < RECORDS_LEFT_PAGE) return;
-  throw substratError(
-    'precondition_failed',
+  throw new SignInRecordsLeft(
     `tenant ${tenantId} was NOT reaped: sign-in records of its removed apps are still in ${scripts.map((r) => `'${r}'`).join(', ')}. ` +
       'Each script is asked again until it hands them over, which one uploaded before the platform could read them does once it is ' +
       'uploaded again; removing the script removes them. Reap the tenant again after that',

@@ -571,8 +571,12 @@ export async function signInRecordsOwedAt(
  */
 export async function drainScopeScriptCopies(
   input: ScopeCopyCleanup, tenantId: TenantId, scopeId: ScopeId,
-  /** A team's reap: a script that cannot delete the scope refuses it, and nothing is recorded stranded. */
-  opts: { refuseUndeletable?: boolean } = {},
+  opts: {
+    /** A team's reap by a person: a script that cannot delete the scope refuses it, and nothing is recorded stranded. */
+    refuseUndeletable?: boolean;
+    /** The scheduled team reap, which wipes a kept copy too: each one wiped is named in the admin log. */
+    recordKeptWiped?: boolean;
+  } = {},
 ): Promise<{ storageStranded: boolean }> {
   const copies = await listAllScopeScriptCopies(input.admin, input.actor, tenantId, scopeId);
   const current = await routeOf(input, tenantId, scopeId);
@@ -589,6 +593,10 @@ export async function drainScopeScriptCopies(
   for (const ref of refs) {
     const client = await input.resolveRef(ref, { tenantId, id: scopeId });
     if (!client) throw new Error(`copy script '${ref}' cannot be reached for reap`);
+    // The routed script holds the app itself, not a copy kept beside it.
+    const kept = opts.recordKeptWiped && ref !== current ? copies.filter((c) => c.scriptRef === ref && c.state === 'kept') : [];
+    // Read for the row before the wipe takes it. A script that cannot say leaves the time blank, not the copy.
+    const mark = kept.length ? await client.keptCopy?.(scopeId).catch(() => null) : null;
     try {
       await client.deleteScope({ tenantId, scopeId });
     } catch (e) {
@@ -598,6 +606,14 @@ export async function drainScopeScriptCopies(
       stranded.add(ref);
     }
     if (!stranded.has(ref) && !(await reapSignInRecords(input, tenantId, scopeId, client, ref, copies))) recordsLeft.add(ref);
+    if (kept.length && !stranded.has(ref)) {
+      await input.admin.recordKeptCopyResolution(input.actor, tenantId, scopeId, {
+        action: 'discard', script: ref, liveScript: null, keptAt: mark?.keptAt ?? '',
+        revisionBefore: mark?.revision ?? kept[0]!.revision, revisionAfter: null,
+      });
+      // Settled here, so a try that fails later in this scope does not name the copy again.
+      for (const copy of kept) await input.admin.settleScopeScriptCopy(input.actor, tenantId, scopeId, ref, copy.moveId, 'done');
+    }
   }
   for (const copy of copies) {
     if (isLiveCopyState(copy.state) && !stranded.has(copy.scriptRef) && !recordsLeft.has(copy.scriptRef)) {
