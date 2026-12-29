@@ -360,6 +360,7 @@ import {
   type SettleIntentRow,
   ADMIN_LOG_INDEX_DDL,
   ADMIN_LOG_INDEXES_SQL,
+  adminActionCondition,
   readAuditedOperations,
   type AuditedOperationRef,
   type AuditedOperationRow,
@@ -11922,10 +11923,10 @@ export class ControlPlaneDO extends DurableObject {
     }
     if (query.action) {
       if (query.action.length === 0) return []; // no action is acceptable — match nothing
-      // ONE bound JSON array, not a `?` per entry (#1776): a DO binds at most 100
-      // parameters, and nothing bounds this list's length (an action may repeat).
-      where.push('action IN (SELECT value FROM json_each(?))');
-      params.push(JSON.stringify(query.action));
+      // The four filters above are the only ones pushed so far: each has an index of its own.
+      const condition = adminActionCondition(query.action, where.length > 0);
+      where.push(condition.sql);
+      params.push(...condition.params);
     }
     if (query.since) {
       where.push('at >= ?');

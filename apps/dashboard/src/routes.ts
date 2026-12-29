@@ -2108,6 +2108,12 @@ export const dashboardRoutes = defineRoutes({
     output: connectionShareView,
     http: { method: 'GET', path: '/integrations/connections/{connectionId}/shares' },
   },
+  'dashboard/reconnect-connection': {
+    summary: "Start the sign-in again for an app connector's connection whose sign-in has ended; it renews that connection, with the same account only",
+    input: z.object({ connectionId: z.string().min(1), returnPath: dashboardReturnPath }),
+    output: z.object({ url: z.string() }),
+    http: { method: 'POST', path: '/integrations/connections/{connectionId}/reconnect' },
+  },
   'dashboard/share-connection': {
     summary: "Let one more app use the team's connection; only the person who connected it may",
     input: z.object({ connectionId: z.string().min(1), scopeId: z.string().min(1) }),

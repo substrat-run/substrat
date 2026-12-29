@@ -1304,6 +1304,7 @@ export type {
   SystemSwitchRecordRow,
 } from './system-switch-record.js';
 export { ADMIN_LOG_INDEX_DDL, ADMIN_LOG_INDEXES_SQL } from './admin-log-ddl.js';
+export { adminActionCondition } from './admin-log-read.js';
 export {
   AUDITED_CHANGE_ACTIONS,
   SETTLE_INTENT_SQL,
