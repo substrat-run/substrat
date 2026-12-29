@@ -164,6 +164,11 @@ export interface ScopeBackupStore {
   verify?(input: { tenantId: string; scopeId: string; capturedAt: string }): Promise<void>;
   /** Every backup held for one scope whose end has not passed, newest first. */
   list(input: { tenantId: string; scopeId: string }): Promise<ScopeBackup[]>;
+  /**
+   * Whether anything is stored for the scope: a copy that has ended and one that never finished
+   * included, until its bytes are deleted. Not what a reader may use, which is `list`.
+   */
+  holds(input: { tenantId: string; scopeId: string }): Promise<boolean>;
   /** One backup, by its capture time. Null when no such copy is held, or its end has passed. */
   get(input: { tenantId: string; scopeId: string; capturedAt: string }): Promise<StoredScopeBackup | null>;
   /**
@@ -202,7 +207,7 @@ export interface NamedScope {
  */
 export async function scopeIdUsedBefore(
   admin: Pick<HostAdmin, 'getScopeRecord'>,
-  store: Pick<ScopeBackupStore, 'list'> | undefined,
+  store: Pick<ScopeBackupStore, 'holds'> | undefined,
   actor: PlatformActorId,
   scope: NamedScope,
 ): Promise<boolean> {
@@ -217,7 +222,7 @@ export async function scopeIdUsedBefore(
       (row.forkedFrom ?? null) !== null
     );
   }
-  return store !== undefined && (await store.list({ tenantId, scopeId })).length > 0;
+  return store !== undefined && (await store.holds({ tenantId, scopeId }));
 }
 
 /** How long the copies of a deleted scope are kept (K-84): the 30 days a promote's safety copy gets (K-79). */

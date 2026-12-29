@@ -370,6 +370,11 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       return out.sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1));
     },
 
+    async holds({ tenantId, scopeId }) {
+      // Every object under the prefix is part of a copy, so the first page answers.
+      return (await r2.list({ prefix: scopePrefix(tenantId, scopeId) })).objects.length > 0;
+    },
+
     async get({ tenantId, scopeId, capturedAt }) {
       const obj = await r2.get(backupKey(tenantId, scopeId, capturedAt));
       if (!obj || hasEnded(obj.customMetadata)) return null;

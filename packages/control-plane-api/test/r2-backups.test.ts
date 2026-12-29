@@ -396,6 +396,19 @@ describe('stored-copy retention (#557)', () => {
       expect(await pruneEndedScopeBackups(bucket, { now: NOW })).toBe(0);
     });
 
+    it('holds a copy no reader is given, until its bytes are deleted', async () => {
+      const { bucket } = fakeBucket(1);
+      const store = createR2BackupStore(bucket, { now: NOW });
+      const scope = { tenantId: 'ten1', scopeId: 'sc1' };
+      expect(await store.holds(scope)).toBe(false);
+      // It never got its manifest, and its end has passed.
+      await ending(store, '2026-07-07T00:00:00.000Z', '2026-08-06T00:00:00.000Z', false);
+      expect(await store.list(scope)).toEqual([]);
+      expect(await store.holds(scope)).toBe(true);
+      expect(await pruneEndedScopeBackups(bucket, { now: NOW })).toBe(1);
+      expect(await store.holds(scope)).toBe(false);
+    });
+
     it('a pass deletes at most its share, the oldest end first, and keeps a marker it cannot read', async () => {
       const { bucket, objects } = fakeBucket();
       const store = createR2BackupStore(bucket, { now: BEFORE_ENDS });

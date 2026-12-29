@@ -1290,7 +1290,7 @@ export interface ProvisionSiblingDeps {
    */
   patchScriptBindings?: PatchScriptBindingsFn;
   /** The held scope copies, read so that a scope id is used once. */
-  scopeBackups?: Pick<ScopeBackupStore, 'list'>;
+  scopeBackups?: Pick<ScopeBackupStore, 'holds'>;
 }
 
 export interface ProvisionSiblingInput {
@@ -2101,7 +2101,7 @@ export interface ManagedTenantDeps {
    */
   hostnameDomain?: string;
   /** The held scope copies, which `provision-tenant` reads so that a scope id is used once. */
-  scopeBackups?: Pick<ScopeBackupStore, 'list'>;
+  scopeBackups?: Pick<ScopeBackupStore, 'holds'>;
 }
 
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
