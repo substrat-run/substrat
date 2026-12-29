@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { deployedEntryOf, lint, maskSource, resolvePackages, declaredEngines, type Violation } from '../src/index.js';
+import { deployedEntryOf, entryWarnings, lint, maskSource, resolvePackages, declaredEngines, type Violation } from '../src/index.js';
 
 // ---------------------------------------------------------------------------
 // Fixtures: a standalone vertical with engines installed in node_modules, which
@@ -1647,6 +1647,26 @@ describe('R10 — the deployed worker mounts invocationLog first (#1746)', () =>
     ['/abs/worker.ts', 'src/worker.ts'],
   ])('deployedEntryOf reads %s as %s', (entry, expected) => {
     expect(deployedEntryOf('/nowhere', { runtimeNeeds: { entry } })).toBe(expected);
+  });
+
+  // #3525: the keys of `substrat.entry` that nothing reads, and connectors its entry does not mount.
+  const CONNECTORS = { 'src/connectors.ts': "// export const x = defineConnectors({})\nexport const connectors: VerticalConnectors = defineConnectors({});\n" };
+  it.each([
+    ['every known key', { entry: { out: 'x', people: { resolve: 'm/r' }, signUp: { role: 'member' }, connectors: true }, connectors: 'src/c.ts' }, {}, []],
+    ['a key one letter short', { entry: { connector: true } }, {}, [/^substrat\.entry\.connector is not a key.*`connectors`\.$/]],
+    ['a key in another case', { entry: { Connectors: true } }, {}, [/^substrat\.entry\.Connectors is not a key.*`connectors`\.$/]],
+    ['a key of signUp and of people', { entry: { signUp: { role: 'm', admit: 'a/b' }, people: { resolves: 'm/r' } } }, {},
+      [/entry\.people\.resolves.*`resolve`/, /entry\.signUp\.admit .*`admits`/]],
+    ['connectors a push reads and the entry does not mount', { entry: { out: 'x' }, connectors: 'src/c.ts' }, {},
+      [/substrat\.connectors names src\/c\.ts, and the generated entry does not mount its connectors.*501.*set substrat\.entry\.connectors to true/]],
+    ['connectors exported and named nowhere', { entry: { out: 'x' } }, CONNECTORS,
+      [/src\/connectors\.ts exports connectors.*set substrat\.connectors to "src\/connectors\.ts" and substrat\.entry\.connectors to true/]],
+    ['connectors only a comment defines', { entry: { out: 'x' } }, { 'src/a.ts': '// export const c = defineConnectors({})\n' }, []],
+    ['connectors beside a routes facet, which can mount none', { entry: { routesFacet: true }, connectors: 'src/c.ts' }, {}, [/routesFacet can mount none\.$/]],
+    ['no generated entry', { connectors: 'src/c.ts' }, CONNECTORS, []],
+  ])('entryWarnings on %s', (_, substrat, files, expected) => {
+    const said = entryWarnings(project(files as Record<string, string>), substrat);
+    expect(said).toEqual(expected.map((re) => expect.stringMatching(re)));
   });
 
   it('does not apply to a package that declares no slug — it is not deployed', () => {

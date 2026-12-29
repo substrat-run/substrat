@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +6,8 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   dataSubjectId,
+  MASKED_BACKUP_REFUSAL,
+  MASKED_DUMP_MARKER,
   platformActorId,
   scopeId,
   tenantId,
@@ -67,11 +69,11 @@ describe('paged scope backups (#2839)', () => {
     columns: ['subject', 'relation', 'object', 'revoked_at', 'expires_at'],
     rows: [['principal:alice', 'role:member', 'scope', null, null]],
   };
-  const deployment = (calls: Calls, seats = false) => ({
+  const deployment = (calls: Calls, seats = false, marked = false) => ({
     exportScopePage: async (_s: ScopeId, cursor: string | null, opts: { capture?: string }) => cursor === null
       ? { tables: [customers], next: 'p1', loadStamp: null, revision: 'r0', ...(opts.capture ? { captured: true } : {}) }
       : {
-        tables: [{ ...OUTBOX, rows: [['e1', subject, 'direct', pageSecret]], rowids: [1] }, ...(seats ? [seat] : [])],
+        tables: [{ ...OUTBOX, rows: [['e1', subject, 'direct', pageSecret]], rowids: [1] }, ...(seats ? [seat] : []), ...(marked ? [MASKED_DUMP_MARKER] : [])],
         next: null,
         loadStamp: null,
         revision: 'r0',
@@ -102,7 +104,7 @@ describe('paged scope backups (#2839)', () => {
     },
   }) as unknown as VerticalClient;
 
-  const world = (opts: { client?: VerticalClient; failOn?: (key: string) => boolean; seats?: boolean } = {}) => {
+  const world = (opts: { client?: VerticalClient; failOn?: (key: string) => boolean; seats?: boolean; marked?: boolean } = {}) => {
     const calls: Calls = { staged: [], discarded: [], restored: [], wiped: [] };
     const { bucket, objects } = fakeBucket(100, opts);
     const store = createR2BackupStore(bucket);
@@ -110,7 +112,7 @@ describe('paged scope backups (#2839)', () => {
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       authenticateTenantService: tenantTokenAuth(TENANT_SECRET, staff),
-      verticals: { 'demo-vert': opts.client ?? deployment(calls, opts.seats) },
+      verticals: { 'demo-vert': opts.client ?? deployment(calls, opts.seats, opts.marked) },
       scopeBackups: store,
     });
     return { app, calls, objects, store, bucket };
@@ -188,7 +190,36 @@ describe('paged scope backups (#2839)', () => {
     expect(calls.restored).toEqual([{ stageId: stage }]);
     // The same audited restore `POST …/restore` writes.
     const log = await host.admin.auditLog(staff, { tenantId: t, limit: 50 });
-    expect(log.some((e) => e.action === 'restoreScope' && e.scopeId === s)).toBe(true);
+    expect(log.find((e) => e.action === 'restoreScope' && e.scopeId === s)?.after).toMatchObject({ loadedFrom: 'held-backup', masked: false });
+  });
+
+  it('stages empty cells as NULL only on a reason, counting them over pages and change batches', async () => {
+    const { app, calls, objects } = world();
+    const s = await install();
+    const { capturedAt } = (await (await app.request(`/tenants/${t}/scopes/${s}/backups`, { method: 'POST', headers: asStaff })).json()) as ScopeBackup;
+    for (const o of objects.values()) {
+      const entry = JSON.parse(o.body) as { kind?: string; tables: ScopeDumpTable[] };
+      const logos = { name: 'logos', ddl: 'CREATE TABLE logos (id TEXT, logo BLOB)', columns: ['id', 'logo'], objects: [], objectKinds: ['index', 'trigger', 'view'] };
+      if (entry.kind === 'page' && entry.tables[0]!.name === 'customers') entry.tables.push({ ...logos, rows: [['a', {}], ['b', 'text']], rowids: [1, 2] } as ScopeDumpTable);
+      if (entry.kind === 'changes') entry.tables.push({ ...logos, rows: [['c', {}]], rowids: [3], deleted: [] } as ScopeDumpTable);
+      if (entry.kind) o.body = JSON.stringify(entry);
+    }
+    const restore = (body: object) =>
+      app.request(`/tenants/${t}/scopes/${s}/backups/${capturedAt}/restore`, { method: 'POST', headers: asStaff, body: JSON.stringify(body) });
+
+    const refused = await restore({});
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toMatch(/column \\"logo\\" \(1\).*acceptEmptyCells/);
+    expect(calls.restored).toEqual([]);
+
+    const accepted = await restore({ acceptEmptyCells: { reason: 'the only copy left' } });
+    expect(accepted.status).toBe(200);
+    const emptyCells = [{ table: 'logos', column: 'logo', cells: 2 }];
+    expect(await accepted.json()).toMatchObject({ emptyCells });
+    const staged = calls.staged.flatMap((x) => x.tables.filter((d) => d.name === 'logos').map((d) => d.rows));
+    expect(staged).toEqual([[['a', null], ['b', 'text']], [['c', null]]]);
+    const [row] = (await host.admin.auditLog(staff, { scopeId: s })).filter((e) => e.action === 'restoreScope');
+    expect(row?.after).toMatchObject({ acceptEmptyCellsAsked: 'the only copy left', emptyCells });
   });
 
   it('serves and restores a backup stored whole before #2839 as the dump it is', async () => {
@@ -206,6 +237,58 @@ describe('paged scope backups (#2839)', () => {
     // Loaded whole, as an uploaded dump is: nothing staged.
     expect(calls.staged).toEqual([]);
     expect(calls.restored).toEqual([[customers]]);
+  });
+
+  it.each(['in parts', 'stored whole'])('refuses a backup of a masked copy, %s, over a live app before anything is staged', async (shape) => {
+    const { app, calls, bucket } = world({ marked: true });
+    const source = await install();
+    let capturedAt = '2026-07-02T00:00:00.000Z';
+    if (shape === 'in parts') {
+      const taken = await app.request(`/tenants/${t}/scopes/${source}/backups`, { method: 'POST', headers: asStaff });
+      ({ capturedAt } = (await taken.json()) as ScopeBackup);
+    } else {
+      const dump = { tenantId: t, scopeId: source, capturedAt, tables: [customers, MASKED_DUMP_MARKER], stores: [] };
+      await bucket.put(`scopes/${t}/${source}/${capturedAt}.json`, JSON.stringify(dump));
+    }
+    calls.staged.length = 0;
+    const live = await install();
+    const restore = (into: ScopeId) => app.request(`/tenants/${t}/scopes/${into}/backups/${capturedAt}/restore`, {
+      method: 'POST', headers: asStaff, body: JSON.stringify({ sourceScopeId: source }),
+    });
+    const refused = await restore(live);
+    expect(refused.status).toBe(422);
+    expect(((await refused.json()) as { detail: string }).detail).toBe(MASKED_BACKUP_REFUSAL);
+    expect([calls.staged, calls.restored]).toEqual([[], []]);
+    // Into a copy it loads.
+    const copy = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: copy, vertical: 'demo-vert', forkedFrom: source });
+    await host.admin.activateScope(staff, t, copy);
+    expect((await restore(copy)).status).toBe(200);
+  });
+
+  it('restores another scope’s backup that holds dead seats, which only the mark would stop', async () => {
+    const { app, bucket } = world();
+    const source = await install();
+    const capturedAt = '2026-07-03T00:00:00.000Z';
+    const dead = { ...seat, rows: [['[masked]', 'role:member', 'scope', null, null]] };
+    await bucket.put(`scopes/${t}/${source}/${capturedAt}.json`, JSON.stringify({ tenantId: t, scopeId: source, capturedAt, tables: [customers, dead], stores: [] }));
+    const res = await app.request(`/tenants/${t}/scopes/${await install()}/backups/${capturedAt}/restore`, {
+      method: 'POST', headers: asStaff, body: JSON.stringify({ sourceScopeId: source }),
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it('puts a live app’s own backup back reading each entry once', async () => {
+    const { app, bucket } = world();
+    const s = await install();
+    const taken = await app.request(`/tenants/${t}/scopes/${s}/backups`, { method: 'POST', headers: asStaff });
+    const { capturedAt } = (await taken.json()) as ScopeBackup;
+    const get = vi.spyOn(bucket, 'get');
+    const restored = await app.request(`/tenants/${t}/scopes/${s}/backups/${capturedAt}/restore`, { method: 'POST', headers: asStaff });
+    expect(restored.status).toBe(200);
+    const entries = get.mock.calls.map(([key]) => key).filter((key) => key.split('/').length === 6);
+    expect(entries).toHaveLength(3);
+    expect(new Set(entries).size).toBe(3);
   });
 
   it.each([

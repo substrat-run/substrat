@@ -1142,7 +1142,7 @@ and every broker runs as it did. The local suite is `packages/adapter-cloudflare
   comes back as values (`BrokerAsk`), since a `DeliveryFailure`'s status and retry-after do not survive
   the RPC hop, and the facet throws it again for the broker's policy.
 - **The fences** are §5's, for a broker: the supervisor refuses an object whose own storage holds rows
-  in any `broker_*` table (`holdsBrokerData`) with `BrokerFacetFenced`, and writes the same marker,
+  in any `broker_*` table, or a counter one left (`holdsBrokerData`), with `BrokerFacetFenced`, and writes the same marker,
   `_substrat_supervisor`, which the broker class as an object refuses to construct on
   (`BrokerSupervisedFenced`). No broker's state moves.
 
@@ -1226,24 +1226,24 @@ supervisor loads it through the scope facet's `SCOPE_LOADER`. Held by
 `packages/control-plane-api/test/platform-entry.workerd.test.ts`: the wrapped bundle's supplied class
 forwards to the registered supervisor, which loads the published broker facet through the loader.
 
-**Beside both scope classes** (step A). An app that declares `scopes: "new-supervised"` will be able
-to declare the broker too; the control plane and the adapter are ready for it, and the CLI still refuses
-the declaration until its own half ships (below). Such an app's brokers may already hold rows, which the forward fence refuses, and moving a broker into a
+**Beside both scope classes** (step A). An app that declares `scopes: "new-supervised"` may declare the
+broker too. Its brokers may already hold rows, which the forward fence refuses, and moving a broker into a
 facet is not built, so each broker object takes one form when it is constructed (`chooseBrokerForm`):
-one whose own storage holds rows in a `broker_*` table and carries no supervisor marker stays the object
-broker, and every other runs through the supervisor. The entry asks for this
+one whose own storage holds rows in a `broker_*` table, or a counter one left, and carries no supervisor marker stays the object
+broker, and every other runs through the supervisor. The generated entry asks for this
 (`registerSupervisedDeliveryBroker(DeliveryBrokerDO, { keepObjectBrokers: true })`), keeping the object
-broker `defineScopeDO` registered first; rendering that call into the generated entry is the CLI's half. Step A changes *which* form a broker takes, never *what* it
+broker `defineScopeDO` registered first. Step A changes *which* form a broker takes, never *what* it
 holds: no row moves, an object holding rows keeps them, and a fresh broker starts in the facet. A broker
 that took a scope's handoff keeps its marks for good (`broker_marks` is never pruned), so it stays an
-object. The one broker that changes form is one whose tables are all empty, which only a broker that
-never took a handoff reaches (relay-only, after its prune window): it wakes as the supervisor, with
-nothing owed, and nothing is delivered again. The choice reads `sqlite_master` once and then at most one
+object. The one broker that changes form is one whose tables are all empty and that never numbered a delivery
+event, which only a broker that never took a handoff reaches (relay-only, after its prune window): it wakes
+as the supervisor, with nothing owed, and nothing is delivered again. The counter of its delivery events
+outlives their rows and is part of the lake's key, so a broker that has one stays an object. The choice reads `sqlite_master` once and then at most one
 row of one table per construction, whatever the broker holds; an object a supervisor served costs only
 the marker's lookup. `scopes: "supervised"` keeps the plain registration, and a broker with every scope an
-object stays refused. The push route refuses a two-class bundle whose adapter-cloudflare does not keep
-the objects (`PLATFORM_BROKER_TWO_FORMS_KEY`); the CLI's half will refuse a pinned model-emit that does
-not render the option. Held in local workerd
+object stays refused. The CLI refuses a pinned model-emit that does not render the option, and the push
+route refuses a two-class bundle whose adapter-cloudflare does not keep the objects
+(`PLATFORM_BROKER_TWO_FORMS_KEY`). Held in local workerd
 (`packages/adapter-cloudflare/broker-facets/two-forms.test.ts`): an object holding rows stays one and
 serves, an empty broker over a tenant's object scopes delivers each intent once, the emptied broker
 wakes as the supervisor, and the read budget.

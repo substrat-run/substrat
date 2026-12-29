@@ -17,8 +17,9 @@ the platform has an app to ask whether a person who signs in at it may build in 
 for the person who runs that flow end to end; nothing in the repository offered the contract before it, only tests.
 
 Like `connector-callbacks` and the `environment-*` fixtures, it installs from npm and is not a workspace member: nothing in
-CI builds, pushes or deploys it. No real login, credential or account is in it. Its worker entry (`src/worker.ts`) is the shape
-`substrat entry` emits, written by hand.
+CI builds, pushes or deploys it. No real login, credential or account is in it. Its worker entry (`src/worker.generated.ts`)
+is rendered by `substrat entry` with the `@substrat-run/model-emit` it pins; CI's `fixture-entries` job re-renders it with those
+pins and refuses a difference, and that is all of this app CI looks at.
 
 ## What it is
 
@@ -38,7 +39,8 @@ CI builds, pushes or deploys it. No real login, credential or account is in it. 
 ## Running it
 
 `pnpm install`, `pnpm run typecheck`, `pnpm run check` (the push's own gate). It was typechecked and `check`ed against the
-`^0.306.0` releases of the kernel and adapters and `^0.294.0` of contracts; CI does not hold it, so run all three before a push.
+`^0.306.0` releases of the kernel and adapters and `^0.294.0` of contracts; CI holds only its worker entry, so run all three before a push. `typecheck` and `check` refuse a
+stale entry and never write one: `pnpm run entry` does, and so does `pnpm run push`.
 It has not been run against a host. It is pushed by hand by whoever runs the flow; the tenant needs the `studio-builder-offer`
 entitlement (D-20), which a platform operator grants before the install. An `admin` adds a login with `builders/allow`, using
 the issuer and subject the scope's own sign-in proves; the studio's sign-in for that scope then asks this app.
