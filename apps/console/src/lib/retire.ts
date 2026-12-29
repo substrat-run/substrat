@@ -35,6 +35,43 @@ export async function retireScope(
   return retireOutcomeOf(await plane.reapScope(scope.tenantId, scope.id, { backup: true, plan, releaseNames: true }), scope.id, 'reaped');
 }
 
+/** What the archive dialog asks a person to confirm: the plan read for it (null while reading), and what moved if the last one was refused. */
+export interface ArchiveAsk {
+  plan: RetirePlan | null;
+  changes: string[];
+}
+
+/**
+ * Archive one scope held to the plan the person was shown (#5537). Answers null when it archived. When the
+ * plane refused because the plan had moved, it answers the plan as it is now and what moved, for the person
+ * to confirm; any other refusal is thrown.
+ */
+export async function archiveAsConfirmed(
+  plane: Pick<Api, 'archiveScope'>,
+  scope: Pick<Scope, 'id' | 'tenantId'>,
+  plan: RetirePlan,
+): Promise<ArchiveAsk | null> {
+  try {
+    await plane.archiveScope(scope.tenantId, scope.id, { plan });
+    return null;
+  } catch (e) {
+    const moved = movedPlanIn((e as { body?: unknown }).body);
+    if (!moved) throw e;
+    return moved;
+  }
+}
+
+/** The plan and the changes a `plan_changed` refusal carries, from the problem body as the transport keeps it (text). */
+function movedPlanIn(body: unknown): ArchiveAsk | null {
+  if (typeof body !== 'string') return null;
+  try {
+    const said = JSON.parse(body) as { reason?: unknown; plan?: RetirePlan; changes?: string[] } | null;
+    return said?.reason === 'plan_changed' && said.plan ? { plan: said.plan, changes: said.changes ?? [] } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What a reap or a fork's delete left, read from its answer (#5537), so the console never shows it as a plain
  * success when it is not one:
