@@ -79,6 +79,17 @@ export interface TenantDueRow extends Omit<TenantDueItem, 'fresh'> {
   /** Held answers in a row for `heldReason`, which a run reads to tell how long it has been refused. Failed retries do not count. */
   heldRuns?: number;
   heldReason?: string;
+  /**
+   * Runs that threw in a row, which a run reads to tell how long it has been failing. Unlike `attempts`, a
+   * `retry` a run answered ends it: that run did its work and is still owed something. So does fresh work.
+   */
+  thrownRuns?: number;
+}
+
+/** A row whose standing answer is over: the counts of held answers and of thrown runs start anew. */
+function countsCleared(row: TenantDueRow): TenantDueRow {
+  const { heldRuns: _held, heldReason: _reason, thrownRuns: _thrown, ...rest } = row;
+  return rest;
 }
 
 /**
@@ -97,7 +108,7 @@ export type TenantDueRun = 'done' | 'retry' | { at: number; held?: string };
 /** A row after a held answer: standing back-off (one attempt, so a non-fresh hand-over keeps its time) and the count of held answers for this reason. */
 function heldRow(current: TenantDueRow, row: TenantDueRow, at: number, reason: string): TenantDueRow {
   const runs = row.heldReason === reason ? (row.heldRuns ?? 0) : 0;
-  return { ...current, attempts: 1, nextAt: Math.max(at, Date.now() + MIN_GAP_MS), heldReason: reason, heldRuns: runs + 1 };
+  return { ...countsCleared(current), attempts: 1, nextAt: Math.max(at, Date.now() + MIN_GAP_MS), heldReason: reason, heldRuns: runs + 1 };
 }
 
 /** What the pass's check found for the items it handed one object. */
@@ -415,8 +426,7 @@ export function defineTenantDueWorkDO<Env>(
           if (nextAt !== row.nextAt || attempts !== row.attempts || this.#inFlight.has(key)) {
             const generation = row.generation + 1;
             // A fresh handoff ends the hold, and the count of held answers with it: the wait it starts is counted anew.
-            const { heldRuns: _runs, heldReason: _reason, ...unheld } = row;
-            await this.ctx.storage.put(key, { ...(fresh ? unheld : row), nextAt, attempts, generation, ...(fresh ? { freshAs: { generation, dueAt: item.dueAt } } : {}) } satisfies TenantDueRow);
+            await this.ctx.storage.put(key, { ...(fresh ? countsCleared(row) : row), nextAt, attempts, generation, ...(fresh ? { freshAs: { generation, dueAt: item.dueAt } } : {}) } satisfies TenantDueRow);
           }
           check.heldDueAt = Math.min(check.heldDueAt ?? nextAt, nextAt);
           if (nextAt < now - overdueAfterMs) check.overdue += 1;
@@ -527,6 +537,7 @@ export function defineTenantDueWorkDO<Env>(
           continue;
         }
         let run: TenantDueRun;
+        let threw = false;
         this.#inFlight.add(key);
         try {
           run = await config.run(this.env, tenantId, row);
@@ -534,6 +545,7 @@ export function defineTenantDueWorkDO<Env>(
           if (config.onError) config.onError(err, this.env, row);
           else console.error('tenant due work: a run failed; it is retried on its back-off', { tenantId, kind: row.kind, unit: row.unit, err });
           run = 'retry';
+          threw = true;
         }
         try {
           await this.ctx.blockConcurrencyWhile(async () => {
@@ -541,18 +553,18 @@ export function defineTenantDueWorkDO<Env>(
             if (!current) return;
             if (run === 'retry' && current.freshAs && current.freshAs.generation > row.generation) {
               // The work changed under the run, so its failure is not the new work's: no back-off.
-              const { heldRuns: _runs, heldReason: _reason, ...unheld } = current;
-              await this.ctx.storage.put(key, { ...unheld, attempts: 0, nextAt: Math.max(current.freshAs.dueAt, Date.now() + MIN_GAP_MS) });
+              await this.ctx.storage.put(key, { ...countsCleared(current), attempts: 0, nextAt: Math.max(current.freshAs.dueAt, Date.now() + MIN_GAP_MS) });
             } else if (run === 'retry') {
               const attempts = row.attempts + 1;
-              await this.ctx.storage.put(key, { ...current, attempts, nextAt: Date.now() + backoffMs(attempts, row.kind) });
+              const { thrownRuns: _thrown, ...rest } = current;
+              const thrown = threw ? { thrownRuns: (row.thrownRuns ?? 0) + 1 } : {};
+              await this.ctx.storage.put(key, { ...rest, ...thrown, attempts, nextAt: Date.now() + backoffMs(attempts, row.kind) });
             } else if (typeof run === 'object' && run.held !== undefined && !(current.freshAs && current.freshAs.generation > row.generation)) {
               // Held, and the hand-over that met the run in flight was not fresh: the refusal stands, as it would have between runs.
               await this.ctx.storage.put(key, heldRow(current, row, run.at, run.held));
             } else if (current.generation !== row.generation) {
               // The new handoff may have arrived after the directory read that produced this result.
-              const { heldRuns: _runs, heldReason: _reason, ...unheld } = current;
-              await this.ctx.storage.put(key, { ...unheld, attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });
+              await this.ctx.storage.put(key, { ...countsCleared(current), attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });
             } else if (run === 'done') {
               await this.ctx.storage.delete(key);
               // The day this alarm began, never later than the day the run read: a run that crosses
@@ -560,8 +572,7 @@ export function defineTenantDueWorkDO<Env>(
               if (row.kind === 'meter') await this.ctx.storage.put(METERED_KEY, utcDay(now));
             } else {
               // A held answer never reaches here: without a fresh hand-over it is taken above, and a fresh one bumped the generation.
-              const { heldRuns: _runs, heldReason: _reason, ...rest } = current;
-              await this.ctx.storage.put(key, { ...rest, attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
+              await this.ctx.storage.put(key, { ...countsCleared(current), attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
             }
           });
         } finally {

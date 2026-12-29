@@ -7161,6 +7161,13 @@ export interface OpsFailureInput {
    * writer keeps one only at the start of this text (`withUpstreamReference`; `referenceInText`).
    */
   detail?: string | null;
+  /**
+   * Write nothing, and count nothing on the issue, when the ledger already holds a row with this one's
+   * operation, stage, code, scope, app and version (`OPS_FAILURE_HELD_SQL`). Judged inside the write, so
+   * callers that meet leave one row between them, which a read and then a write does not. The row's retention
+   * ends it. Only for a row with no tenant: ignored on any other.
+   */
+  once?: boolean;
 }
 
 /** How long a recorded copy move owns its pending entries before a sweep may settle them (#1722). */
