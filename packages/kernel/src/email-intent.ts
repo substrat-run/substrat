@@ -201,7 +201,12 @@ function clearedMail(kind: MailKind, payload: string, at: string, reason: EmailC
   const mail = mailPayloadOf(payload);
   if (mail === 'unreadable' || mail === 'erased') return null;
   const known = MAIL_FIELDS[kind];
-  const also = kind === SEND_EMAIL_KIND && Array.isArray(mail.clearAlso) ? mail.clearAlso : [];
+  // Only the fields a sender may name (`EMAIL_CLEARABLE_FIELDS`): a request written past `requestEmail`
+  // could name `subjectId`, and a row without it keeps its recipient while no erasure can find it.
+  const also: readonly string[] =
+    kind === SEND_EMAIL_KIND && Array.isArray(mail.clearAlso)
+      ? EMAIL_CLEARABLE_FIELDS.filter((f) => (mail.clearAlso as unknown[]).includes(f))
+      : [];
   const stays = new Set<string>([...known.kept, ...(person ? [] : known.person)].filter((f) => !also.includes(f)));
   const mark = isRecord(mail[CLEARED_EMAIL_MARKER]) ? mail[CLEARED_EMAIL_MARKER] : null;
   const gone = Object.keys(mail).filter((k) => k !== CLEARED_EMAIL_MARKER && !stays.has(k));

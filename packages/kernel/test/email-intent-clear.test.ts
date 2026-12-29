@@ -33,6 +33,14 @@ describe('clearedEmailPayload (#3568)', () => {
     expect(sendEmailRequest.safeParse(out).success).toBe(false);
   });
 
+  it('clears only the fields a sender may name, so a row keeps the subjectId an erasure finds it by', () => {
+    // Written past `requestEmail`, whose schema refuses these names: the clear does not trust them either.
+    const forged = { ...asked, subjectId: 'P1', clearAlso: ['subjectId', 'to', 'about'] };
+    const out = JSON.parse(clearedEmailPayload(JSON.stringify(forged), AT)!);
+    expect(out).toMatchObject({ to: 'ada@example.com', subjectId: 'P1' });
+    expect(out).not.toHaveProperty('about');
+  });
+
   it('clears a mail that did not ask, its attachments and text under any other name too', () => {
     const plain = { ...asked, clearOnSettle: undefined, attachments: [{ attachmentId: 'A1' }], subjectId: 'P1', piiClass: 'direct', note: 'capability-123' };
     expect(JSON.parse(clearedEmailPayload(JSON.stringify(plain), AT)!)).toEqual({
