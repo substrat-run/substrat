@@ -54,9 +54,24 @@ describe('scope restore backup provenance (#1880)', () => {
     expect(posts[0]!.body).toMatchObject({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, tables });
     expect(log).not.toHaveBeenCalledWith(expect.stringContaining('backup origin is unknown'));
     expect(posts[0]!.body).not.toHaveProperty('acceptSchemaLoss');
+    expect(posts[0]!.body).not.toHaveProperty('masked');
     // --accept-schema-loss: a person's reason rides the body, for the admin row.
     await restoreScope({ ...opts(file), acceptSchemaLoss: { reason: 'the only copy' } });
     expect(posts[1]!.body).toMatchObject({ acceptSchemaLoss: { reason: 'the only copy' } });
+    expect(posts[1]!.body).not.toHaveProperty('acceptEmptyCells');
+    await restoreScope({ ...opts(file), acceptEmptyCells: { reason: 'the only copy' } });
+    expect(posts[2]!.body).toMatchObject({ acceptEmptyCells: { reason: 'the only copy' } });
+  });
+
+  it('sends a JSON dump’s own word on masking as the file has it', async () => {
+    const file = join(dir, 'said.dump.json');
+    writeFileSync(file, JSON.stringify({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, tables, masked: false }));
+    const posts = capturePost();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await restoreScope(opts(file));
+
+    expect(posts[0]!.body).toMatchObject({ masked: false });
   });
 
   it("says a refused restore once when error and detail agree", async () => {

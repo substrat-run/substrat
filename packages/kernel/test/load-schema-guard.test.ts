@@ -58,6 +58,16 @@ describe('loadSchemaLoss', () => {
     expect(objectsOf('aa_index').objects).toEqual([]);
   });
 
+  it('files a trigger on a view beside the views under a kind no load puts back, so a load names it and a copy goes on', () => {
+    const onView = row('trigger', 'items_via_view', 'items_view', 'CREATE TRIGGER items_via_view INSTEAD OF INSERT ON items_view BEGIN INSERT INTO items (id) VALUES (NEW.id); END');
+    const { objects } = dumpObjectsOf([TABLE, onView, VIEW])('items');
+    expect(objects?.map((o) => [o.type, o.name])).toEqual([['view', 'items_view'], ['view trigger', 'items_via_view']]);
+    const tables = [{ name: 'items', ddl: TABLE.sql, columns: ['id', 'code'], objects: objects!, objectKinds: [...DUMP_OBJECT_KINDS] }];
+    const loss = loadSchemaLoss({ before: [], tables, plan: dumpObjectsPlan(tables) });
+    expect(() => assertNoSchemaLoss(loss, undefined)).toThrow(/it names view trigger items_via_view, which a load cannot put back/);
+    expect(assertNoSchemaLoss(loss, undefined, { copy: true })?.skipped).toEqual(['items_via_view']);
+  });
+
   it('reads the views a module’s migrations leave made, a view dropped again not among them', () => {
     expect(viewsMadeBy([
       'CREATE TABLE a (id TEXT); CREATE VIEW a_all AS SELECT id FROM a; -- CREATE VIEW not_this AS SELECT 1',

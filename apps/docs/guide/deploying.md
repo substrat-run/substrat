@@ -471,6 +471,12 @@ left in the old script is deleted by the platform's scheduled sweep, the same fo
 `substrat scope rebind` onto another lineage. If you want a way back, snapshot or back up the
 scope **before** the move; the old copy is not kept as one.
 
+A move to another script carries the scope's own database. Where the version a scope runs declares a
+Durable Object class of its own besides that, or its manifest cannot be read, the move is refused with
+**409** and the scope stays where it is. `adopt-serving` and `scope rebind` also refuse a scope whose
+parent or child scopes would stay behind. A promote still goes through, and lists the installs it left
+where they were in `installsNotMoved`.
+
 ### A rebind answers one review {#a-rebind-answers-one-review}
 
 `substrat scope rebind <scopeId> --to <vertical>` moves a scope onto another app's serving

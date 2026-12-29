@@ -1803,6 +1803,8 @@ export const INDEX_VALUE_EXPORTS = [
   'refuseDelivery',
   'refuseEntitlement',
   'refuseHeldEntity',
+  // Both adapters judge a scope store's incoming tables with it before a load writes anything.
+  'refuseStrayStoreCells',
   'refuseTrashedTarget',
   // D-80: no live tenant has a deleted manager; both adapters' directories refuse either way round.
   'refuseUnderDeletedManager',
@@ -1941,6 +1943,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3540: the earliest due-by-event schedule, which a scope arms its alarm for.
   'scheduleDueAt',
   'scheduleStateHasKind',
+  // What a restore left a scope without, from two reads of it around the load.
+  'schemaObjectsGone',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'schemaOf',
   // D-83 with D-89: the contract bindings to a scope, a named environment's derived from its install's.
