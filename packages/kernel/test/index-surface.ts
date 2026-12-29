@@ -120,6 +120,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how many scopes one comparison read covers.
   // #2732: the live-connection key, owner included, as both adapters build it.
   'CONNECTIONS_LIVE_INDEX',
+  // The connection grants taken back on one scope, read over either adapter's directory.
+  'CONNECTION_GRANTS_TAKEN_BACK_SQL',
   // #5412: the health line's write-on-change rule, one for both hosts (the SQL and the window).
   'CONNECTION_USE_WINDOW',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
@@ -159,8 +161,6 @@ export const INDEX_VALUE_EXPORTS = [
   'ConnectionSealingKeyUnavailableError',
   // Vertical-defined connectors: the terminal failure a connector in a vertical's worker throws.
   'ConnectorRefusal',
-  // The connection grants taken back on one scope, read over either adapter's directory.
-  'CONNECTION_GRANTS_TAKEN_BACK_SQL',
   // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
   'ConnectorRevokeUnsupported',
   // D-81 (#3626): the credential-bound fetch a connector's fetch is held to, and its refusal.
