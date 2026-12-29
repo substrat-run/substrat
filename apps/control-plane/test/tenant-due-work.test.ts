@@ -13,7 +13,7 @@ import {
   type TenantDueRow,
 } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, ulidFloor } from '@substrat-run/kernel';
 import worker, { TenantDueWorkDO } from '../src/worker.js';
 import { GAUGE_HANDOFF_FRESH_MS } from '../src/constants.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -1260,7 +1260,7 @@ describe('K-69 tenant due work', () => {
         const [row] = await told(one.s);
         expect(row).toMatchObject({ tenantId: null, scopeId: one.s, status: null });
         expect(row!.message).toBe(
-          `scope ${one.s}, move ${await moveOf(one)}, 3 runs in a row: the copy this move left behind could not be wiped or settled; the log has the words`,
+          `scope ${one.s}, move ${await moveOf(one)}: the copy this move left behind could not be wiped or settled, and the tenant's copy clean-up has failed 3 runs in a row; the log has the words`,
         );
         expect(await sourceState(one)).toBe('eligible');
 
@@ -1274,6 +1274,70 @@ describe('K-69 tenant due work', () => {
         await other.h.admin.activateScope(actor, tenantId.parse(other.t), second.s);
         await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [second]);
         expect(await runs(other.t, second.s, ['fail', 'fail'])).toEqual([0, 0]);
+      });
+
+      /**
+       * A move that died before its bind leaves a pending copy. A run that fails on it claims it for a lease, so the
+       * next run finds nothing it may claim and clears the count: 1, 0, 1, 0, never three. Judged by its move's age.
+       * BUDGET: once told, such a run (about one a lease) adds one ledger read, its access row, and nothing else.
+       */
+      it('tells staff of a pending copy it cannot settle by its move\'s age, as the count never reaches three', async () => {
+        const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+        const dead = async (began: number) => {
+          const at = await provision(false);
+          // The process's mint never goes back in time, so an id from the past is its time half and a fresh random half.
+          const moveId = ulidFloor(began).slice(0, 10) + ulid().slice(10);
+          await at.h.admin.recordScopeScriptCopy(actor, tenantId.parse(at.t), scopeId.parse(at.s), 'copy-dead', moveId, { role: 'destination', loadStamp: 'restored', leaseMs: 0 });
+          return { ...at, moveId };
+        };
+        // Its claim run out, as a lease later: what the next run after a failing one meets every other time.
+        const expire = () => runInDurableObject(directory, (_i, state) => {
+          state.storage.sql.exec("UPDATE scope_script_copies SET lease_until = ? WHERE script_ref = 'copy-dead'", new Date(Date.now() - 1).toISOString());
+        });
+        const thrown: number[] = [];
+        const pendingRuns = async (t: string, s: string, n: number, measured = false) => {
+          const counts: number[] = [];
+          const key = `row:copies:${t}`;
+          for (let i = 0; i < n; i++) {
+            // The directory is another object, so its lease is moved between runs, never inside one.
+            if (i % 2 === 0 && !measured) await expire();
+            await runInDurableObject(ownerOf(t), async (_instance, state) => {
+              const owner = new TenantDueWorkDO(state, { ...env, PLATFORM_SECRET: 'test-secret', ...failing } as never);
+              if (i === 0) await owner.ensure(t, [{ kind: 'copies', unit: t, dueAt: Date.now() - 1 }]);
+              const row = await state.storage.get<TenantDueRow>(key);
+              await state.storage.put(key, { ...row, nextAt: Date.now() - 1 });
+              await state.storage.setAlarm(Date.now() + 60_000);
+              await owner.alarm();
+              thrown.push((await state.storage.get<TenantDueRow>(key))?.thrownRuns ?? 0);
+            });
+            if (!measured) counts.push((await told(s)).length);
+          }
+          await runInDurableObject(ownerOf(t), (_instance, state) => state.storage.deleteAll());
+          return counts;
+        };
+        const pendingOf = async ({ h, t, s }: { h: CloudflareScopeHost; t: string; s: string }) =>
+          (await h.admin.listScopeScriptCopies(actor, { tenantId: tenantId.parse(t), scopeId: scopeId.parse(s) })).find((c) => c.scriptRef === 'copy-dead')?.state;
+
+        // A move begun within three leases is still the count's, and the count never gets there.
+        const young = await dead(Date.now() - 60_000);
+        expect(await pendingRuns(young.t, young.s, 4)).toEqual([0, 0, 0, 0]);
+        expect(thrown).toEqual([1, 0, 1, 0]);
+        expect(await pendingOf(young)).toBe('pending');
+
+        thrown.length = 0;
+        const began = Date.now() - 3 * 30 * 60_000 - 60_000;
+        const old = await dead(began);
+        expect(await pendingRuns(old.t, old.s, 10)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+        expect(thrown).toEqual([1, 0, 1, 0, 1, 0, 1, 0, 1, 0]);
+        expect(await pendingOf(old)).toBe('pending');
+        const [row] = await told(old.s);
+        expect(row).toMatchObject({ tenantId: null, scopeId: old.s, status: null });
+        expect(row!.message).toBe(
+          `scope ${old.s}, move ${old.moveId}: the move began at ${new Date(began).toISOString()} and never bound, and the copy it left could not be settled since; the log has the words`,
+        );
+        // A failing run once told: the copy's claim and the run's reads, as before, and the one ledger read's access row.
+        await expire();
+        expect(await writtenBy(() => pendingRuns(old.t, old.s, 1, true))).toEqual({ _substrat_access_log: 9, scope_script_copies: 1 });
       });
 
       /**
