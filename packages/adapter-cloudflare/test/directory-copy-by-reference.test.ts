@@ -27,6 +27,8 @@ interface Directory {
   recordAccess(entry: unknown): Promise<void>;
   markAccessLogDrained(upToId: string, drainedAt: string): Promise<number>;
   pruneAccessLog(limit: number): Promise<number>;
+  recordCostDay(input: unknown): Promise<{ recorded: number }>;
+  recordScopeObject(input: unknown): Promise<void>;
 }
 
 declare global {
@@ -37,6 +39,8 @@ declare global {
 
 const AT = '2026-11-25T00:00:00.000Z';
 const PAGE = { maxBytes: 300 };
+/** What `seeded` leaves in the cost days: four rows for each of five objects, and the script count. */
+const COST_ROWS = 21;
 
 function open(): { dir: Directory; stub: DurableObjectStub } {
   const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`copy-by-ref-${ulid()}`));
@@ -54,13 +58,27 @@ async function addTenant(dir: Directory, n: string): Promise<void> {
 const addAccess = (dir: Directory, n: string) =>
   dir.recordAccess({ id: `acc-${n}`, actor: 'act_test', method: 'listTenants', tenantId: null, scopeId: null, params: null, resultCount: 1, at: AT });
 
-/** Six tenants (each with its admin-log row), six access-log rows and six stored migrations. */
+const objectId = (n: number) => String(n).padStart(64, '0');
+
+/** One day of the cost rollup, read: four rows for each of `objects` in the script `s-cost`, and its script count. */
+const costDay = (dir: Directory, day: string, objects: number, catalogOnly = false) =>
+  dir.recordCostDay({
+    day, attemptedAt: `${day}T23:59:59.000Z`, ...(catalogOnly ? { catalogOnly: true } : {}),
+    usage: {
+      day, workers: [], doInvocations: [], namespaces: [{ id: 'ns', script: 's-cost', class: 'ScopeDO' }],
+      catalogScripts: [{ script: 's-cost' }],
+      doObjects: Array.from({ length: objects }, (_, i) => ({ namespaceId: 'ns', objectId: objectId(i), rowsRead: 10 + i, rowsWritten: 1 + i, storageWriteUnits: 0.5, duration: 2 })),
+    },
+  });
+
+/** Six tenants (each with its admin-log row), six access-log rows, six stored migrations and one read cost day. */
 async function seeded(): Promise<{ dir: Directory; stub: DurableObjectStub }> {
   const opened = open();
   for (let i = 0; i < 6; i++) {
     await addTenant(opened.dir, String(i));
     await addAccess(opened.dir, String(i));
   }
+  await costDay(opened.dir, '2026-11-20', 5);
   // The one append-only table: a version's migrations, written once when it is stored.
   await runInDurableObject(opened.stub, (_i, state) => {
     for (let i = 0; i < 6; i++) {
@@ -118,6 +136,66 @@ it('reads the by-reference tables as they stood at the first page, writes no cop
   expect(await restored.listTenants()).toHaveLength(7);
 });
 
+it('a by-reference copy is byte for byte the dump a snapshot copy gives', async () => {
+  const { dir } = await seeded();
+  const nothing = async () => {};
+  const snapshot = await copy(dir, 'off', nothing);
+  const byReference = await copy(dir, 'on', nothing);
+  const dump = (pages: DirectoryDumpPage[]) => JSON.stringify(mergeDumpPages(pages.map((p) => p.tables)));
+  expect(dump(byReference)).toBe(dump(snapshot));
+  expect(mergeDumpPages(byReference.map((p) => p.tables)).find((t) => t.name === '_substrat_cost_days')!.rows).toHaveLength(COST_ROWS);
+});
+
+const costRows = (stub: DurableObjectStub) =>
+  runInDurableObject(stub, (_i, state) =>
+    state.storage.sql.exec(`SELECT * FROM _substrat_cost_days ORDER BY day, script, object_id, dimension`).toArray());
+
+it('a copy the cost rollup writes under restores into a directory the same rollup brings to the same rows', async () => {
+  const { dir, stub } = await seeded();
+  // A day whose script count alone was taken: its first read replaces its row.
+  await costDay(dir, '2026-11-21', 0, true);
+  const [owner, scopes] = [ulid(), Array.from({ length: 5 }, () => ulid())];
+  const rollup = async (d: Directory) => {
+    // Attributes rows of a day long read, in place, their key among what changes.
+    for (const n of [0, 4]) {
+      await d.recordScopeObject({ objectId: objectId(n), scopeId: scopes[n]!, tenantId: owner, script: 's-cost', vertical: 'v', kind: 'live', versionId: null, previewTag: null, attemptedAt: AT });
+    }
+    await costDay(d, '2026-11-21', 3);
+    await costDay(d, '2026-11-22', 2);
+  };
+  let reads = 0;
+  const pages = [await dir.exportDumpPage(null, { maxBytes: 300, byReference: 'on' })];
+  while (pages.at(-1)!.next !== null) {
+    pages.push(await dir.exportDumpPage(pages.at(-1)!.next, { maxBytes: 300 }));
+    // Once some of the table's pages are read and some are not.
+    if (pages.at(-1)!.tables.at(-1)!.name === '_substrat_cost_days' && ++reads === 2) await rollup(dir);
+  }
+  const merged = mergeDumpPages(pages.map((p) => p.tables));
+  const copied = merged.find((t) => t.name === '_substrat_cost_days')!;
+  const cell = (row: unknown[], column: string) => row[copied.columns.indexOf(column)];
+  // The case it is for: one part of the old day's rows as before the attribution, another as after it.
+  expect(new Set(copied.rows.filter((r) => cell(r, 'day') === '2026-11-20').map((r) => cell(r, 'attribution')))).toEqual(new Set(['unknown', 'scope']));
+  expect(copied.rows.some((r) => cell(r, 'day') === '2026-11-22')).toBe(false);
+
+  const restored = open();
+  await restored.dir.importDump(merged);
+  await rollup(restored.dir);
+  expect(await costRows(restored.stub)).toEqual(await costRows(stub));
+});
+
+/** The columns of a stored cost row that say whom it is attributed to, never what it cost. */
+const COST_DAY_ATTRIBUTION = ['attribution', 'scope_id', 'tenant_id', 'vertical', 'kind', 'version_id', 'preview_tag'];
+
+it('the cost rollup changes in place only whom a stored row is attributed to', () => {
+  const source = Object.values(import.meta.glob('../../kernel/src/cost-rollup.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)[0]!;
+  const sets = [...source.matchAll(/UPDATE\s+_substrat_cost_days\s+SET\s+([\s\S]*?)\s+(?:FROM|WHERE)\b/g)].map((m) => m[1]!);
+  expect(sets).toHaveLength(3);
+  // Every write of a stored row is one of those three: none other names the table.
+  expect(source.match(/UPDATE\s+(OR\s+\w+\s+)?_substrat_cost_days|REPLACE\s+INTO\s+_substrat_cost_days/g)).toHaveLength(3);
+  const columns = sets.flatMap((set) => [...set.matchAll(/(\w+)\s*=/g)].map((m) => m[1]!));
+  expect(columns.filter((c) => !COST_DAY_ATTRIBUTION.includes(c))).toEqual([]);
+});
+
 it('refuses a copy whose append-only table lost a row under its horizon while it was read', async () => {
   const { dir, stub } = await seeded();
   // One row a page, so the table is still unread when the row goes.
@@ -149,6 +227,7 @@ it('stores a copy whose admin log lost a row to a prune while it was read, witho
   expect(pages.flatMap((p) => p.referenceRemaining ?? []).sort((a, b) => a.table.localeCompare(b.table))).toEqual([
     { table: '_substrat_access_log', rows: 6 },
     { table: '_substrat_admin_log', rows: 5 },
+    { table: '_substrat_cost_days', rows: COST_ROWS },
     { table: '_substrat_ops_failures', rows: 0 },
     { table: '_substrat_sweep_runs', rows: 0 },
     { table: 'vertical_version_migrations', rows: 6 },

@@ -5,7 +5,8 @@
  * The copy's first page used to copy every directory table into a snapshot inside the directory
  * (#2868), so that pages read in later turns all read one instant. That wrote one row per directory
  * row every day, whatever had changed: 44 % of the directory's rows written, and twice its bytes
- * while a copy ran. Most of it was these five tables.
+ * while a copy ran. Most of it was five of these tables; once they were read by reference, four of five rows left
+ * were the cost days.
  *
  * A table here is read live instead, up to the largest rowid it held when the copy began (its
  * horizon). That is the same instant the snapshot gives, as long as nothing changes a row under the
@@ -94,6 +95,18 @@ export const DIRECTORY_COPY_BY_REFERENCE: Readonly<Record<string, DirectoryRefer
       'before or after a move carries the earlier or the later time, and a restore of either is a true record: a ' +
       'pulse at some time. A new copy reads every table from its first row again. Rows leave only by that ' +
       'retention, and their error text changes only by subject erasure.',
+  },
+  _substrat_cost_days: {
+    kind: 'log',
+    rewrittenBy: ['cost-rollup.ts'],
+    why:
+      "The platform's cost per day and object. A read day's numbers are never written again. What changes in place, at " +
+      'any age, is whom a row is attributed to, when its object or its script is recorded (the suite holds the ' +
+      'rollup to those columns): the copy may carry a row before or after that, and recording the object again after ' +
+      "a restore attributes what is left. A day's rows are replaced only when the day is first read, over the script count an " +
+      'earlier pass took; the day ledger (`_substrat_cost_day_reads`) is in the snapshot, so such a day is unread in the ' +
+      'copy and is read again after a restore, which replaces its rows whole. Rows leave by a retention or the lake ' +
+      "window prune, both off unless configured.",
   },
 };
 
