@@ -393,7 +393,7 @@ describe('every call a client makes, resolved for a scope', () => {
   };
   /** The methods that send nothing of their own: each is reached through the ones above (`scriptRef` is a getter, #5537). */
   const HELPERS = ['scriptRef', 'seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
-    'attachmentReadUrl', 'previewClientCall', 'issuerRewindCall', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
+    'attachmentReadUrl', 'previewClientCall', 'issuerRewindCall', 'provision', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
     'parseInternal', 'crossVerticalCall', 'postInternal', 'getInternal', 'getInternalWithin', 'getInternalResponse', 'facetMoveAnswer', 'owedErasureFields'];
 
   it('names its tenant and its scope in its envelope, a new method included: one left out of the table is red', async () => {
