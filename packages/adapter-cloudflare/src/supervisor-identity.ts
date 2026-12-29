@@ -340,6 +340,11 @@ function withoutRowCursors(input: unknown): unknown {
  * and the transfer routes that carry a scope in pages. Each held route has a method of its own name
  * (`…Platform`), which does what its plain twin does.
  * Every other method is forwarded as before, so the reads stay as they are until they join a group.
+ *
+ * **A route or method added here once a release carries `SUPERVISOR_VERIFIES_SIGNED_KEY` and
+ * `DOOR_HANDS_SIGNED_KEY` needs a new value of both keys.** An app updates this package and vertical-host
+ * apart: with the old values the upload would read a new supervisor behind an older door as able, and
+ * that supervisor would refuse the added call, which the door hands on without its proof.
  */
 export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   '/internal/export': ['exportDump', 'exportDumpStamped'],
