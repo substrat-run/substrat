@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { capabilityId, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
+import { capabilityId, fromWireFailure, SCOPE_MOVED_HEADER, SCOPE_MOVED_REASON, toWireFailure, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
 import {
   bytesStream,
   mintCapabilitySecret,
@@ -808,6 +808,19 @@ describe("the door's files (#3139)", () => {
       app.request(`/api/attachments/${id}`, { method, headers });
     return { send, attachments, files, app };
   }
+
+  // A read the scope's copy refused at its entry as no longer served names the scope to the router; a removal never does.
+  it('a file read refused as moved answers 409 with the header naming the scope; a removal refused the same way has none', async () => {
+    subject = signedIn();
+    const { send, files } = fileDoor();
+    const moved = () => fromWireFailure(toWireFailure(substratError('conflict', 'moved', { reason: SCOPE_MOVED_REASON })));
+    files.openStream.mockImplementationOnce(async () => { throw moved(); });
+    files.remove.mockImplementationOnce(async () => { throw moved(); });
+    const read = await send('GET');
+    expect([read.status, read.headers.get(SCOPE_MOVED_HEADER)]).toEqual([409, node.scopeId]);
+    const removed = await send('DELETE');
+    expect([removed.status, removed.headers.get(SCOPE_MOVED_HEADER)]).toEqual([409, null]);
+  });
 
   it('serves the file as the person the session names, streamed and hardened', async () => {
     subject = signedIn();

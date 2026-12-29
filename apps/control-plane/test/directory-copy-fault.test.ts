@@ -65,6 +65,7 @@ describe('a fault in the by-reference directory copy', () => {
     for (const problem of [
       '_substrat_sweep_runs lacks 2 row(s): the copy holds 1, and the table still held 3 of its 5 when it had been read',
       '_substrat_sweep_runs was not counted when it had been read to its end',
+      '_substrat_cost_days had rows replaced while this copy was read',
     ]) {
       expect(directoryCopyFaultCauseOf(substratError('conflict', `directory table ${problem}; start again`)), problem).toBe('refused');
     }
