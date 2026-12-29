@@ -148,6 +148,11 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     expect(await call('unsuspend', {})).toMatchObject({ status: 409 });
     [fail, settles] = [{}, ['restarting', 'not-rewound']];
     expect(await call('issuer-rewind', ask)).toMatchObject({ status: 409 });
+    const end = await call('issuer-rewind/end-everything', {});
+    expect(end.status).toBe(409);
+    expect(JSON.stringify(end.body)).toContain(`issuer-rewind/${started[0]}/settle`);
+    expect(asked).not.toContain('end');
+    expect(await rows()).toEqual(['rewindIssuer intent']);
     expect(started).toHaveLength(1);
     expect(await call(`issuer-rewind/${started[0]}/settle`, {})).toMatchObject({ status: 200, body: { outcome: 'not-rewound' } });
     expect(await rows()).toEqual(['rewindIssuer intent', 'rewindIssuer refused']);

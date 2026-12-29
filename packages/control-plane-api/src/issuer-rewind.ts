@@ -100,11 +100,22 @@ export async function openIssuerRewind(asked: Asked): Promise<string | null> {
 
 export type RewindRun = { rewindId: string; undo: IssuerPoint; outcome: 'rewound' | 'not-rewound' | 'ended' | 'unknown' };
 
+/**
+ * Neither another rewind nor the end on an unknown state: an end clears passwords and accounts for good. It
+ * locks nothing in, since an auth server that cannot settle could not end anything either.
+ */
+async function refuseUnsettled(deps: Asked): Promise<void> {
+  const id = (await rewindsOf(deps)).rewinds.find((r) => r.status === 'asked')?.rewindId;
+  if (id) {
+    throw new ControlPlaneError(409, `what became of rewind ${id} is not known yet, so nothing was done: settle it first (POST issuer-rewind/${id}/settle), and ask again ` +
+      'while it says "unknown". If the auth server never answers, promote a version that does, and name this rewind in the promote');
+  }
+}
+
 export async function rewindIssuer(deps: IssuerRewindDeps, ask: { pointId: string; note: string }): Promise<RewindRun> {
   const { issuer, admin, actor } = deps;
-  // One that went back may go back again before its end; one nobody knows about has to be settled.
-  const unsettled = (await rewindsOf(deps)).rewinds.find((r) => r.status === 'asked');
-  if (unsettled) throw new ControlPlaneError(409, `what became of rewind ${unsettled.rewindId} is not known yet: settle it first`);
+  // One that went back may go back again before its end.
+  await refuseUnsettled(deps);
   const point = await issuer.checkIssuerRewind({ ...at(deps), pointId: ask.pointId });
   const undo = await issuer.takeIssuerPoint({ ...at(deps), reason: 'undo' });
   const rewindId = ulid();
@@ -161,6 +172,7 @@ export async function settleIssuerRewind(deps: IssuerRewindDeps, rewindId: strin
 /** End everything the rewind brought back. Repeated after a lost answer, the issuer tells it again, and the row is written. */
 export async function endIssuerRewind(deps: IssuerRewindDeps, keep?: IssuerRewindKeep): Promise<IssuerRewindEnded> {
   const { issuer, admin, actor } = deps;
+  await refuseUnsettled(deps);
   const row = { change: 'end' as const, ...at(deps), operationId: ulid() };
   await admin.recordIssuerRewind(actor, { ...row, phase: 'intent' });
   let report: IssuerRewindEnded;

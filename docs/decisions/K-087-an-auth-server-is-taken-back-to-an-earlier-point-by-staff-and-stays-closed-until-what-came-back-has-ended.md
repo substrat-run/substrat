@@ -56,6 +56,9 @@ mistake. For passwords, accounts and addresses there is no such choice yet.
 **Step 3 is refused if nobody who can sign in would be left to administer.** Staff name an administrator who stays,
 or undo the rewind. If the undo is refused too, the auth server stays closed until staff decide what to do with it.
 
+**Step 3 is refused too while nobody knows what became of a rewind.** What it clears does not come back, so staff
+settle that first: they ask the auth server again until it answers.
+
 **While it is closed it is not deleted in the ordinary way.** That takes a copy first, and a closed auth server gives
 none. Staff end the rewind first, or delete it without a copy, which nothing can undo.
 
