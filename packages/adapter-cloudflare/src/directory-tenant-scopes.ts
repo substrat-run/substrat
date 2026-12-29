@@ -62,6 +62,7 @@ import {
   signInRecordOfIn,
   markSettingsIn,
   markMoveIn,
+  moveMarkStandsIn,
   releaseMarkIn,
   taintSignInHoldsIn,
   undetached,
@@ -644,6 +645,8 @@ export function moveScopeIn(
    */
   clearSignIn?: SignInClear,
 ): boolean {
+  const mark = confirm?.move.mark;
+  if (mark !== undefined && !moveMarkStandsIn(store.sql, tenantId, scopeId, mark, Date.now())) return false;
   const { sql: setSql, args } = scopeMoveSetSql(set, confirm !== null);
   const moved = store.sql.exec(
     `UPDATE scopes SET ${setSql} WHERE scope_id = ? AND tenant_id = ?
@@ -657,6 +660,7 @@ export function moveScopeIn(
   );
   if (moved.rowsWritten === 0) return false;
   touchedScope(store, scopeId);
+  if (mark !== undefined) releaseMarkIn(store.sql, tenantId, scopeId, mark);
   if (confirm?.copies) confirmCopyMoveIn(store, tenantId, scopeId, confirm.move, confirm.at);
   else if (confirm) store.carry({ kind: 'copyMoveConfirmed', tenantId, scopeId, confirm: confirm.move, at: confirm.at });
   if (audit) store.admin(audit);

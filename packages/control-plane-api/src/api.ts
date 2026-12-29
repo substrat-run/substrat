@@ -303,7 +303,7 @@ import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddres
 import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
-import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, JudgedBinding, LoadMarker, LoadSchemaRecord, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, JudgedBinding, LoadMarker, LoadSchemaRecord, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeCopyMoveConfirmation, ScopeHost } from '@substrat-run/kernel';
 import type { DumpObjectRow } from '@substrat-run/contracts';
 import { rebindRaceRefusal, rebindReviewRefusalOf, schemaObjectsGone, setSweepFailing, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
@@ -475,7 +475,7 @@ import { rollupReads } from './rollup-history.js';
 import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
 import { AdminArchiveReadRefused, readAdminArchive } from './directory-lake-admin-archive.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
-import { changePeople, deliveredSignIn, deliverSettings, followBinding, whileNotMoving, type DeliveryDeps, type ScopeMark } from './sign-in-record.js';
+import { changePeople, deliveredSignIn, deliverSettings, followBinding, markMove, MOVE_WAIT_MS, whileNotMoving, type DeliveryDeps, type MoveMark, type ScopeMark } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
@@ -1220,6 +1220,8 @@ export interface ControlPlaneApiOptions {
   /** How long a move waits before its second and its third copy of a scope that was written to while it was
    *  being moved. `MOVE_RETRY_WAITS_MS` unless a test must not wait. */
   moveRetryWaitsMs?: readonly number[];
+  /** How long a move waits for the deliveries to its scope that are under way, before it binds. `MOVE_WAIT_MS` unless a test must not wait. */
+  moveMarkWaitMs?: number;
   /** How long one request that moves many installs waits so in all; past it, the next copy follows at once.
    *  `MOVE_WAITS_CAP_MS` unless a test needs a smaller one. */
   moveWaitsCapMs?: number;
@@ -2206,6 +2208,14 @@ const sourceBusy = (scopeId: ScopeId, attempts: number): InstallLeft => new Inst
   `scope ${scopeId} was written to while it was being moved, after each of ${attempts} copies was read, so nothing ` +
     'was moved or bound and it is served as it was. Move it at a time when fewer people work in it',
   'it was written to while it was being moved, so it is served as it was; promote this version again when fewer people work in it',
+);
+
+/** The platform was delivering to the scope, or moving it, for as long as a move waits for that. */
+const deliveredTo = (scopeId: ScopeId): InstallLeft => new InstallLeft(
+  409,
+  `scope ${scopeId} was being changed by the platform for as long as a move waits (a setting, a person or another move), so ` +
+    'nothing was moved or bound and it is served as it was. Try again in a moment',
+  'the platform was changing it for as long as a move waits, so it is served as it was; promote this version again',
 );
 
 /** The copy a move wrote, or an earlier move left, was written to by its own background work before it was served. */
@@ -4207,6 +4217,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   const { host, authenticate, authenticateBuilder, authenticateTenantService } = options;
   const copyLeaseMs = options.copyLeaseMs ?? SCOPE_COPY_LEASE_MS;
   const moveRetryWaitsMs = options.moveRetryWaitsMs ?? MOVE_RETRY_WAITS_MS;
+  const moveMarkWaitMs = options.moveMarkWaitMs ?? MOVE_WAIT_MS;
   const moveWaitsCapMs = options.moveWaitsCapMs ?? MOVE_WAITS_CAP_MS;
   const acceptedSourceBytesMax = options.acceptedSourceBytesMax ?? ACCEPTED_SOURCE_BYTES_MAX;
   const acceptedSourceRequestBytesMax = options.acceptedSourceRequestBytesMax ?? ACCEPTED_SOURCE_REQUEST_BYTES_MAX;
@@ -9529,6 +9540,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     let binding: Bound | undefined;
     /** The bind that landed. */
     let bound: Bound;
+    /** This move's mark, from the last look at the source to the bind. */
+    let marked: MoveMark | null | undefined;
     try {
       for (let attempt = 1; ; attempt++) {
         const { moveId, restoredStamp, recordedAt } = await beginCopy();
@@ -9598,7 +9611,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           await abandonStage();
           throw e;
         });
-        const flip = {
+        const flip: { acknowledge?: BindAcknowledgement; expectedErasureEpoch: number; confirmMove?: ScopeCopyMoveConfirmation } = {
           acknowledge: routeOpts.acknowledge, expectedErasureEpoch: erasureEpoch,
           ...(moveId ? { confirmMove: sourceStamp
             ? { moveId, source: 'eligible' as const, sourceMarker: { loadStamp: sourceStamp, revision: sourceRevision } }
@@ -9617,28 +9630,43 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return at !== 'unfenced' && (at.loadStamp !== sourceStamp || at.revision !== sourceRevision);
         };
         if (restored === null) await abandonStage();
-        let changedSince = restored === null || await sourceChanged();
+        const { waits } = routeOpts;
+        let changedSince = restored === null;
         if (!changedSince && routeOpts.rollbackPoint) {
-          await routeOpts.rollbackPoint.take();
+          changedSince = await sourceChanged();
+          if (!changedSince) await routeOpts.rollbackPoint.take();
+        }
+        if (!changedSince) {
+          // From here to the bind nothing is delivered to the scope: what was under way is in the source by the look
+          // below, and what comes after waits, and goes to the script the scope runs on then.
+          if (moveId) {
+            const taken = await markMove({ admin: c.var.admin, actor }, tenantId, scopeId, Math.min(moveMarkWaitMs, waits?.leftMs ?? Infinity));
+            if (waits) waits.leftMs -= taken.waited;
+            if (taken.mark === null) throw deliveredTo(scopeId);
+            marked = taken.mark;
+          }
           changedSince = await sourceChanged();
         }
         if (restored === null || changedSince) {
+          await marked?.release();
+          marked = undefined;
           if (attempt >= CARRY_EXPORT_ATTEMPTS) throw sourceBusy(scopeId, attempt);
-          const { waits } = routeOpts;
           const wait = Math.min(moveRetryWaitsMs[attempt - 1] ?? 0, waits?.leftMs ?? Infinity);
           if (waits) waits.leftMs -= wait;
           if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
           continue;
         }
         binding = { moveId, restored };
+        const { until } = marked ?? { until: Infinity };
+        if (marked && flip.confirmMove) flip.confirmMove.mark = marked.mark;
         await (bind
           ? c.var.admin.bindScopeVersion(actor, tenantId, scopeId, bind.versionId, {
             ...flip, servingRef, expectedVersionId: bind.expectedVersionId, expectedServing: bind.expectedServing,
           })
           : c.var.admin.setScopeServingRef(actor, tenantId, scopeId, servingRef, flip)
         ).catch((e: unknown) => {
-          // The directory has one sentence for every condition of a bind, a lease that ran out among them.
-          if (moveId && errorCodeOf(e) === 'precondition_failed' && Date.now() >= recordedAt + copyLeaseMs) throw leaseLapsed(e as Error);
+          // The directory has one sentence for every condition of a bind, a lease or a mark that ran out among them.
+          if (moveId && errorCodeOf(e) === 'precondition_failed' && Date.now() >= Math.min(recordedAt + copyLeaseMs, until)) throw leaseLapsed(e as Error);
           return relayHostRefusal(e);
         });
         bound = binding;
@@ -9646,6 +9674,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         break;
       }
     } catch (error) {
+      // First: a bind that lost its answer and is still under way lands on no mark, so what is read below stands.
+      await marked?.release();
       // Only what is still pending: a bind that landed and lost its answer has settled its move already.
       const settled = await Promise.all([...open].map(async (id) => {
         const [dest] = await Promise.allSettled([settle(servingRef, id, 'retained'), ...(sourceRef ? [settle(sourceRef, id, 'retained')] : [])]);
@@ -10374,27 +10404,39 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     //    destination does not, so binding now would serve the stale export. The carry is run
     //    again from a fresh export, a bounded number of times, and then refused with a typed 409.
     //    What changes after this read is the source wipe's to fence (`keepOrWipeSource`).
+    //    Read with the scope marked as being moved, which the write that moves the route below names: nothing
+    //    is delivered to the scope from this read until then.
+    let marked: MoveMark | null | undefined;
+    const dropUnbound = async (copy: Carried): Promise<void> => {
+      // First: a bind that lost its answer and is still under way lands on no mark, so the route read next stands.
+      await marked?.release();
+      await dropUnboundCopy(c, scope, versionId, copy);
+    };
     for (let attempt = 1; carried; attempt++) {
       const stale: Carried = carried;
       let now: LoadMarker | 'unfenced';
       try {
+        marked = (await markMove({ admin: c.var.admin, actor }, scope.tenantId, scope.id, moveMarkWaitMs)).mark;
+        if (marked === null) throw deliveredTo(scope.id);
         now = await retryTransient(() => stale.source.loadMarker(scope.id));
       } catch (e) {
-        await dropUnboundCopy(c, scope, versionId, stale); // no bind follows
+        await dropUnbound(stale); // no bind follows
         throw e;
       }
       if (now === 'unfenced' || (now.loadStamp === stale.sourceStamp && now.revision === stale.sourceRevision)) break;
+      await marked?.release();
+      marked = undefined;
       let next: Carried | null = null;
       if (attempt < CARRY_EXPORT_ATTEMPTS && opts.recarry) {
         try {
           next = await opts.recarry();
         } catch (e) {
-          await dropUnboundCopy(c, scope, versionId, stale);
+          await dropUnbound(stale);
           throw e;
         }
       }
       if (!next) {
-        await dropUnboundCopy(c, scope, versionId, stale);
+        await dropUnbound(stale);
         throw new CarrySourceChanged(scope.id, stale.from, stale.to, attempt);
       }
       // The fresh carry restored over the stale one's copy in the same script and holds its own
@@ -10410,7 +10452,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const unpins = Boolean(opts.clearServingRef && scope.servingRef);
     const confirmMove = carried
       ? { confirmMove: { moveId: carried.moveId, source: 'retained' as const,
-          sourceMarker: { loadStamp: carried.sourceStamp, revision: carried.sourceRevision } } }
+          sourceMarker: { loadStamp: carried.sourceStamp, revision: carried.sourceRevision },
+          ...(marked ? { mark: marked.mark } : {}) } }
       : {};
     try {
       await c.var.admin
@@ -10424,7 +10467,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         })
         .catch(relayHostRefusal);
     } catch (e) {
-      if (carried) await dropUnboundCopy(c, scope, versionId, carried);
+      if (carried) await dropUnbound(carried);
       throw e;
     }
     if (unpins) {
@@ -10432,7 +10475,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await c.var.admin.setScopeServingRef(actor, scope.tenantId, scope.id, null,
           carried ? { expectedErasureEpoch: carried.erasureEpoch, ...confirmMove } : undefined).catch(relayHostRefusal);
       } catch (e) {
-        if (carried) await dropUnboundCopy(c, scope, versionId, carried);
+        if (carried) await dropUnbound(carried);
         throw e;
       }
     }

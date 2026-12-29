@@ -268,6 +268,13 @@ export function markMoveIn(sql: SqlStorage, tenantId: string, scopeId: string, n
   return { mark: writeMarkIn(sql, tenantId, scopeId, MOVE_MARK, now) };
 }
 
+/** Whether the bind of the move that was given `mark` may be written: the mark is this scope's, and stands at `now`. */
+export function moveMarkStandsIn(sql: SqlStorage, tenantId: string, scopeId: string, mark: string, now: number): boolean {
+  return mark.startsWith(MOVE_MARK) && sql.exec(
+    "SELECT 1 FROM scope_sign_in_detached WHERE token = ? AND scope_id = ? AND tenant_id = ? AND version_id = '' AND taint_until > ?",
+    mark, scopeId, tenantId, iso(now)).toArray().length > 0;
+}
+
 /** What `mark` stood for is over. A token that is no mark, or one this store does not hold, changes nothing. */
 export function releaseMarkIn(sql: SqlStorage, tenantId: string, scopeId: string, mark: string): void {
   sql.exec("DELETE FROM scope_sign_in_detached WHERE token = ? AND scope_id = ? AND tenant_id = ? AND version_id = ''", mark, scopeId, tenantId);

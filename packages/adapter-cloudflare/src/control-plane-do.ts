@@ -713,7 +713,7 @@ import {
   sameSignIn,
   signInElsewhereIn,
   signInFlipUntil,
-  markSettingsIn, markMoveIn, releaseMarkIn, type MoveMarked, type SettingsMarked, signInHoldOfIn,
+  markSettingsIn, markMoveIn, moveMarkStandsIn, releaseMarkIn, type MoveMarked, type SettingsMarked, signInHoldOfIn,
   signInRecordOfIn,
   undetached,
   type RecordedSignIn,
@@ -8996,6 +8996,8 @@ export class ControlPlaneDO extends DurableObject {
     const written = this.writeAndAudit(() => {
       const tenant = (this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { tenant_id: string } | undefined)?.tenant_id;
       judge?.(tenant);
+      const mark = cond.confirmMove?.mark;
+      if (mark !== undefined && !moveMarkStandsIn(this.sql, tenant ?? '', scopeId, mark, Date.now())) return false;
       const moved = this.sql.exec(
         `UPDATE scopes SET ${setSql} WHERE scope_id = ?
          ${cond.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
@@ -9018,6 +9020,7 @@ export class ControlPlaneDO extends DurableObject {
           if (audit) this.recordAdmin(detachedClearAudit(audit, before));
         }
       }
+      if (mark !== undefined) releaseMarkIn(this.sql, tenant!, scopeId, mark);
       if (cond.confirmMove) {
         confirmCopyMoveIn(this.copyStore(), tenant!, scopeId, cond.confirmMove, now);
         if (cond.confirmMove.source === 'eligible') confirmedTenant = tenant;

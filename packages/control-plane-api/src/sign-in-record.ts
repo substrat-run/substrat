@@ -109,6 +109,54 @@ export interface ScopeMark {
  */
 export const UNDER_MARK_MS = 70_000;
 
+/** Ask for a mark until it is given (null: not now), waiting `waitMs` in all. `asked`: when the last one was asked for. */
+async function askUntilGiven<T>(ask: () => Promise<T | null>, waitMs: number): Promise<{ given: T | null; asked: number; waited: number }> {
+  let waited = 0;
+  let step = MOVE_WAIT_FIRST_STEP_MS;
+  for (;;) {
+    const asked = Date.now();
+    const given = await ask();
+    if (given !== null || waited >= waitMs) return { given, asked, waited };
+    const pause = Math.min(step, waitMs - waited);
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    waited += pause;
+    step = Math.min(step * 2, MOVE_WAIT_LAST_STEP_MS);
+  }
+}
+
+/** The mark of a move (`markMove`). */
+export interface MoveMark {
+  readonly mark: string;
+  /** Past this a bind the directory refused may have been refused for the mark alone, which had ended. */
+  readonly until: number;
+  /** Best effort, and safe whatever became of the bind: one still under way then finds no mark, and changes nothing. */
+  readonly release: () => Promise<void>;
+}
+
+/**
+ * Mark the scope as being moved (`HostAdmin.markScopeMove`), for a move's last look at what it copied and the bind
+ * right after it, which names the mark. Deliveries under way are waited for, `waitMs` in all; null when the scope
+ * could not be had in that time, and undefined from a host that marks no moves.
+ */
+export async function markMove(
+  deps: { readonly admin: Pick<HostAdmin, 'markScopeMove' | 'releaseScopeSettings'>; readonly actor: PlatformActorId },
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  waitMs: number,
+): Promise<{ readonly mark: MoveMark | null | undefined; readonly waited: number }> {
+  const { admin, actor } = deps;
+  if (!admin.markScopeMove) return { mark: undefined, waited: 0 };
+  const { given, asked, waited } = await askUntilGiven(async () => {
+    const marked = await admin.markScopeMove!(actor, tenantId, scopeId);
+    return 'mark' in marked ? marked.mark : null;
+  }, waitMs);
+  if (given === null) return { mark: null, waited };
+  return {
+    mark: { mark: given, until: asked + UNDER_MARK_MS, release: async () => { await admin.releaseScopeSettings?.(actor, tenantId, scopeId, given).catch(() => undefined); } },
+    waited,
+  };
+}
+
 /**
  * Run `run` with the scope marked as being delivered to (`HostAdmin.markScopeSettings`): every delivery
  * the control plane makes to an instance, and every change to its people, so none is written into a script
@@ -132,20 +180,9 @@ export async function whileNotMoving<T>(
   const { admin, actor } = deps;
   if (deps.under !== undefined) return run(deps.under);
   if (!admin.markScopeSettings) return run(null);
-  let left = deps.moveWaitMs ?? MOVE_WAIT_MS;
-  let step = MOVE_WAIT_FIRST_STEP_MS;
-  let asked = Date.now();
-  let marked = await admin.markScopeSettings(actor, tenantId, scopeId);
-  while (marked === null) {
-    // The class every caller already reads a refusal of the instance as: a 4xx, so nothing was written there.
-    if (left <= 0) throw new ControlPlaneError(409, SCOPE_MOVING);
-    const pause = Math.min(step, left);
-    await new Promise((resolve) => setTimeout(resolve, pause));
-    left -= pause;
-    step = Math.min(step * 2, MOVE_WAIT_LAST_STEP_MS);
-    asked = Date.now();
-    marked = await admin.markScopeSettings(actor, tenantId, scopeId);
-  }
+  const { given: marked, asked } = await askUntilGiven(() => admin.markScopeSettings!(actor, tenantId, scopeId), deps.moveWaitMs ?? MOVE_WAIT_MS);
+  // The class every caller already reads a refusal of the instance as: a 4xx, so nothing was written there.
+  if (marked === null) throw new ControlPlaneError(409, SCOPE_MOVING);
   const { mark } = marked;
   // Best effort: a mark not released ends on its own.
   const release = () => admin.releaseScopeSettings?.(actor, tenantId, scopeId, mark).catch(() => undefined);

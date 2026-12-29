@@ -3712,6 +3712,21 @@ export interface HostAdmin {
   releaseScopeSettings?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, mark: string): Promise<void>;
 
   /**
+   * The other side of `markScopeSettings`: mark the scope as being moved to another script. Refused while a delivery is
+   * under way (`delivering`) or another move has the scope (`moving`); while it stands, no delivery is marked. It ends
+   * on its own as a delivery's does and nothing renews it, so a move takes it for its last look at what it copied
+   * and the bind right after, never for the copy. The bind names it (`ScopeCopyMoveConfirmation.mark`) and ends it.
+   *
+   * `releaseScopeSettings` ends one no bind ended. That is safe whatever became of the bind: one still under way
+   * finds its mark gone and changes nothing. `not_found` as for `markScopeSettings`.
+   */
+  markScopeMove?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+  ): Promise<{ readonly mark: string } | { readonly refused: 'delivering' | 'moving' }>;
+
+  /**
    * K-67: the sign-in the directory records for a scope (`recordScopeSignIn`), null for none: the
    * issuer the router verifies a person's token against, and so the one a person's store actor was
    * signed under. An erasure reads it to find that actor. Audited as a read of the scope's record.
@@ -7303,6 +7318,12 @@ export interface ScopeCopyMoveConfirmation {
   moveId: string;
   source: 'eligible' | 'retained';
   sourceMarker?: { loadStamp: string | null; revision: string | null };
+  /**
+   * The move's mark (`HostAdmin.markScopeMove`), judged in the write that routes the scope: with one named, the bind
+   * lands only while that mark still stands in the store the row is written to, and ends it. So a bind that comes
+   * after its mark was released, ran out, or was left on the other side of a directory cut-over changes nothing.
+   */
+  mark?: string;
 }
 
 /** Directory inventory of one script's copy of a scope (#1722). */

@@ -538,4 +538,51 @@ describe('a delivery to an app and a move of it, in the directory the host runs 
     expect(await move('markScopeMove')).toEqual({ refused: 'delivering' });
     await host.close();
   });
+
+  it('a bind that names a move’s mark lands only while the mark stands, and ends it', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox });
+    const { admin } = host;
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    await admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Acme' });
+    const provisioned = async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'todo' });
+      return s;
+    };
+    const [s, other] = [await provisioned(), await provisioned()];
+    const moveId = ulid();
+    await admin.recordScopeScriptCopy(staff, t, s, 'script-b', moveId, { role: 'destination', leaseMs: 60_000 });
+    const moving = async (at = s) => {
+      const given = await admin.markScopeMove!(staff, t, at);
+      if (!('mark' in given)) throw new Error(`refused: ${given.refused}`);
+      return given.mark;
+    };
+    const bind = (mark: string) => admin.setScopeServingRef(staff, t, s, 'script-b', { confirmMove: { moveId, source: 'retained', mark } });
+    const refused = async (mark: string) => {
+      await expect(bind(mark)).rejects.toMatchObject({ code: 'precondition_failed' });
+      expect((await admin.getScopeRecord(staff, t, s))!.servingRef ?? null).toBeNull();
+      expect((await admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: s })).map((c) => c.state)).toEqual(['pending']);
+    };
+
+    await refused(await moving(other));
+    const settings = (await admin.markScopeSettings!(staff, t, s))!.mark;
+    await refused(settings);
+    await admin.releaseScopeSettings!(staff, t, s, settings);
+    const released = await moving();
+    await admin.releaseScopeSettings!(staff, t, s, released);
+    await refused(released);
+    const lapsed = await moving();
+    await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_dir, state) =>
+      state.storage.sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE token = ?`, lapsed));
+    await refused(lapsed);
+
+    // A bind refused for another reason leaves the move its mark.
+    const mark = await moving();
+    await expect(admin.setScopeServingRef(staff, t, s, 'script-b', { expectedErasureEpoch: 9, confirmMove: { moveId, source: 'retained', mark } })).rejects.toMatchObject({ code: 'precondition_failed' });
+    expect(await admin.markScopeSettings!(staff, t, s)).toBeNull();
+    await bind(mark);
+    expect(await admin.markScopeSettings!(staff, t, s)).toMatchObject({ servingRef: 'script-b' });
+    await host.close();
+  });
 });

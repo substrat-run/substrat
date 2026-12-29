@@ -1965,6 +1965,30 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await marks(tenantObject(t))).toBe(0);
   });
 
+  it('a cut-over tenant’s bind is judged by the mark in its own object, in the move’s write, and one from before a flip is none', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const moveId = ulid();
+    const bind = (mark: string) => directory.setScopeServingRef(world.scope, 'script-b', undefined, { moveId, source: 'retained', mark });
+    const moving = async () => (await directory.markScopeMove(t, world.scope) as { mark: string }).mark;
+    const served = async () => ((await directory.getScopeRecord(t, world.scope)) as { serving_ref?: string | null }).serving_ref;
+    expect(await directory.recordScopeScriptCopy(t, world.scope, 'script-b', moveId, 'destination')).toBe('recorded');
+    const before = await served();
+    const early = await moving();
+    await flip(directory, t, 'on');
+    await pastSignInWindow(directory, t);
+    expect(await bind(early)).toBe(false);
+    const released = await moving();
+    await directory.releaseScopeMark(t, world.scope, released);
+    expect(await bind(released)).toBe(false);
+    expect(await served()).toBe(before);
+
+    const mark = await moving();
+    expect(await bind(mark)).toBe(true);
+    expect(await served()).toBe('script-b');
+    expect(await directory.markScopeSettings(t, world.scope)).toMatchObject({ servingRef: 'script-b' });
+  });
+
   it('writes nothing for a delivery into a version a cut-over tenant’s scope does not serve, and holds nobody back (#4134)', async () => {
     const { directory, world } = await verified();
     const t = world.t;
