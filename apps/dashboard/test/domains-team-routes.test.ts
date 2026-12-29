@@ -85,6 +85,8 @@ describe('the Domains routes take their team from the path (#2170)', () => {
   let mineRow: Row & { hostname: string };
   let theirsRow: Row & { hostname: string };
   let planeCalls: string[];
+  /** Answer as a plane that knows no `held` on the hostname list. */
+  let olderPlane = false;
   let env: Record<string, unknown>;
 
   const subs = { owner: 'sub-owner', admin: 'sub-admin', member: 'sub-member', viewer: 'sub-viewer' } as const;
@@ -124,6 +126,7 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       CONTROL_PLANE_SVC: {
         fetch: async (url: string | URL | Request, init?: RequestInit) => {
           const u = new URL(String(url));
+          if (olderPlane) u.searchParams.delete('held');
           const path = u.pathname.replace(/^\/api/, '') + u.search;
           const method = init?.method ?? 'GET';
           planeCalls.push(`${method} ${path}`);
@@ -286,6 +289,10 @@ describe('the Domains routes take their team from the path (#2170)', () => {
     const hostname = mineRow.hostname;
     const keptOf = async (t: string) => ((await (await send('GET', `/api/teams/${t}/domains/kept`)).json()) as { entries: unknown[] }).entries;
     expect(await keptOf(tenant)).toEqual([]);
+    // A plane from before `held` answers with every name: a live app's is not listed as kept.
+    olderPlane = true;
+    expect(await keptOf(tenant)).toEqual([]);
+    olderPlane = false;
     // What deleting the app does to its scope.
     await host.admin.archiveScope(staff, tenant, scopeId.parse(mine));
 

@@ -706,7 +706,7 @@ export async function deprovisionApp(
         reason: e instanceof Error ? e.message : String(e),
       }),
     );
-    // Its client's URIs too (#2904): the hostnames are about to be released to anyone.
+    // Its client's URIs too (#2904): the hostnames stop being this app's, and custom domains go to anyone.
     await settleClientRedirects(input.controlPlane, {
       appScopeId: input.appScopeId,
       issuerScopeId: input.mcpIssuerScopeId,

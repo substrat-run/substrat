@@ -60,6 +60,14 @@ describe('/hostnames over a kept name', () => {
     expect((await del('', await as(theirs))).status).toBe(404);
   });
 
+  it('takes no status, so the hold cannot end without naming the holder', async () => {
+    const patch = async (headers: Record<string, string>) => (await api.request(`/hostnames/${name}/status`, {
+      method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ status: 'failed' }),
+    })).status;
+    expect([await patch(staff), await patch(await as(mine))]).toEqual([409, 404]);
+    expect(await names('?held=only', staff)).toEqual([name]);
+  });
+
   it('is released by staff alone, naming the holder they saw', async () => {
     const holder = `?free=true&tenantId=${mine}&scopeId=${app}`;
     expect((await del(holder, await as(mine))).status).toBe(403);

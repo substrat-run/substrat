@@ -24038,6 +24038,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuse(c, 'not_found', `unknown hostname: ${name.toLowerCase()}`);
     }
     const before = await hostnameRow(c, name);
+    // A kept name takes no status: one that is not `active` would end the hold, naming no holder.
+    if (!before && (await hostnameRow(c, name, 'include'))) {
+      return refuse(
+        c,
+        'conflict',
+        `'${name.toLowerCase()}' is kept for an archived app, so its status stays. Staff release it with ` +
+          'DELETE /hostnames/{hostname}?free=true&tenantId=…&scopeId=…',
+      );
+    }
     await c.var.admin.setHostnameStatus(c.get('actor'), name, status, note);
     const row = (await c.var.admin.listHostnames(c.get('actor'), {})).find(
       (h) => h.hostname === name.toLowerCase(),

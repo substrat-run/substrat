@@ -1153,8 +1153,7 @@ scopes without a deployment still resolve, with stable/per-version selection unc
 or column of its own (`hostnameIsHeld`): an `active` row with no custom-hostname id, whose
 first label has no `--`, on a non-fork scope that is `archiving`, `archived` or `reaped`. Each
 adapter judges it inside the unit that acts on the row. `unbindHostname` answers `kept` and
-writes nothing; `listHostnames` leaves held rows out unless asked (`held`), so the per-team
-limits do not count them; a reap, of one scope or of a tenant, leaves them; and `bindHostname`
+writes nothing; `listHostnames` leaves held rows out unless asked (`held`); a reap, of one scope or of a tenant, leaves them; and `bindHostname`
 refuses another tenant as it refuses any taken name, until the tenant is reaped and twelve
 months have passed since the scope was archived. Staff release one with `free`, naming the
 holder. A custom domain set `active` on a deployment with no custom-hostname provisioner has no

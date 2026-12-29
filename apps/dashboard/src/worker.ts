@@ -2325,11 +2325,13 @@ async function listKeptDomainsIn({ c, node }: TeamContext, page: ListPageQuery) 
       [id, await cp.scopeRecord(scopeId.parse(id)).catch(() => null)] as const),
   ));
   return {
-    entries: res.entries.map((h) => ({
-      hostname: h.hostname,
-      app: scopes.get(h.scopeId)?.name ?? h.scopeId,
-      archivedAt: scopes.get(h.scopeId)?.archivedAt ?? null,
-    })),
+    // Only an archived or reaped app's rows: a plane from before `held` answers with every name.
+    entries: res.entries.flatMap((h) => {
+      const app = scopes.get(h.scopeId);
+      return app?.status === 'archived' || app?.status === 'reaped'
+        ? [{ hostname: h.hostname, app: app.name ?? h.scopeId, archivedAt: app.archivedAt ?? null }]
+        : [];
+    }),
     nextCursor: res.nextCursor,
   };
 }

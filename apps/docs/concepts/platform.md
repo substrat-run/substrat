@@ -125,11 +125,10 @@ transition is validated (an illegal one fails closed) and audited:
   abandoned — and the archive records the status it left.
 - **An archived app keeps its platform address.** The name stays in the directory: it serves
   nothing, it is left out of hostname lists unless asked for, and only the same team can bind it
-  again, to this app by un-archiving it or to another app. It does not count against the limits on
-  a team's addresses. Custom domains, preview and environment names, and names removed by hand
-  from a live app are not kept. Platform staff can release a kept name, which is logged. When a
-  whole team has been deleted, another team can bind the name once twelve months have passed
-  since the app was archived.
+  again, to this app by un-archiving it or to another app. Custom domains, preview and environment
+  names, and names removed by hand from a live app are not kept. Platform staff can release a kept
+  name, which is logged. When a whole team has been deleted, another team can bind the name once
+  twelve months have passed since the app was archived.
 - **Reap** is what releases the storage. Only an archived scope can be reaped. Staff reap one by
   hand, which is refused while the scope still holds a hostname (a kept address does not count).
   Reaping a deleted tenant archives and reaps each of its scopes. Those reaps, and the retention

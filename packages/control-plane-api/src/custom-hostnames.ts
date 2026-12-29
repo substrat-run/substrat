@@ -457,7 +457,8 @@ async function hostnameScopeDead(
  * judges them as the pass would, so a row armed for work that is no longer owed (activated, unbound,
  * rebound to a platform name, its app deleted) does nothing. Answers `done`, or when to look again:
  * a domain still in flight is looked at every {@link HOSTNAME_ISSUANCE_POLL_MS}. A throw is the
- * caller's retry. A row whose scope is dead is an orphan, custom or platform alike, and is unbound.
+ * caller's retry. A row whose scope is dead is an orphan, custom or platform alike, and is unbound. An
+ * archived app's kept platform address (`hostnameIsHeld`) is not listed, so never judged here.
  */
 export async function runHostnameIssuance(
   deps: HostnameIssuanceDeps & {
@@ -603,10 +604,9 @@ export async function reconcilePendingHostnames(deps: {
 
   // A live fork is `active`; a preview's reap archives it only after unrouting it (#1704),
   // and its delete removes its rows, so this set never holds a live preview's hostname.
-  // `archived` is restorable (unarchiveScope), and unbinding here is still deliberate:
-  // delete-app already unbinds at delete time, so a bound row on an archived scope is a
-  // relic; a staff rescue that unarchives re-binds hostnames as part of the restore,
-  // while leaving rows bound would parade dead names on the Domains page all retention.
+  // `archived` is restorable (unarchiveScope), and unbinding here is still deliberate: a custom
+  // domain left bound there would parade a dead name on the Domains page all retention. The
+  // platform address an archived app keeps is not listed, and comes back with an unarchive.
   //
   // Read through `listScopesReadable` when the host has it: a row that does not read as a scope
   // is named instead of failing the whole pass. It matched the status filter, so it is dead, and
