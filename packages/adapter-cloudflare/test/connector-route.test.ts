@@ -13,6 +13,7 @@ import {
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INERT_SCOPE_REASON,
   MAX_PENDING_CONNECTOR_DISPATCHES,
+  connectorDeliveryWithoutSubject,
   intentPayloadCarriesSubject,
   ulid,
 } from '@substrat-run/kernel';
@@ -179,6 +180,12 @@ describe('CP-less connector routing (#574 phase 3)', () => {
     expect(intentPayloadCarriesSubject(routed.payload, subject)).toBe(true);
     // A different subject's erasure must not select this row.
     expect(intentPayloadCarriesSubject(routed.payload, ulid())).toBe(false);
+    // And the erasure keeps the delivery, emptied as the outbox row is: the drain still parses it.
+    const emptied = connectorDeliveryWithoutSubject(routed.kind, routed.payload, subject);
+    expect(emptied).not.toContain('anna-ek-was-here');
+    const kept = connectorDispatchPayload.parse(JSON.parse(emptied as string)).event;
+    expect(kept.subjectId).toBe(subject);
+    expect(kept.payload).toBeNull();
   });
 
   it('dispatchConnector fails closed on a CP-less host — routing exists because running cannot', async () => {

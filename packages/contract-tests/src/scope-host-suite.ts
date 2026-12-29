@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { connectorCalls, connectorTestFetch, resetConnectorCalls } from './connector-fixture.js';
 import {
   DUMP_OBJECT_KINDS,
@@ -72,6 +72,8 @@ import {
   platformIntentFailureMessage,
   withheldOpsFailure,
   withheldStaffFailure,
+  CONNECTOR_DELIVERY_REDACTED_NOTE,
+  CONNECTOR_DELIVERY_SETTLED_NOTE,
   REDACTED_DELIVERY_NOTE,
   REDACTED_FAILURE_NOTE,
   REDACTED_INTENT_MARKER,
@@ -3672,6 +3674,18 @@ export function scopeHostContractSuite(
         const journal = async (kind: string): Promise<PlatformRequest[]> =>
           whole(await host.listPlatformRequestHistory(t1, s1, { kind }));
 
+        /** A kind that is not a connector delivery: an intent whose payload is the person's data. */
+        const copyKind = () => `erasure-copy-${ulid()}`;
+
+        // A connector delivery an erasure empties stays pending (it goes on without the event
+        // payload), so each test's are settled after it, or they would hold the scope's pending
+        // slots for the rest of the run.
+        afterEach(async () => {
+          for (const r of whole(await host.listPlatformRequests(t1, s1))) {
+            if (r.kind.startsWith('connector:erasure-')) await host.settlePlatformRequest(t1, s1, r.id, { status: 'done' });
+          }
+        });
+
         it('redacts the routed copy of the event, and leaves the neighbour intact', async () => {
           // A distinct kind per test: this scope's journal is shared with every other
           // suite that enqueues, and `connector:<provider>` IS a family of kinds.
@@ -3704,7 +3718,7 @@ export function scopeHostContractSuite(
         });
 
         it('keeps the envelope — the row is still there, still listed, still dated', async () => {
-          const kind = `connector:erasure-${ulid()}`;
+          const kind = copyKind();
           const erased = dataSubjectId.parse(ulid());
           const id = await routeIntent(kind, erased, 'Anna Ek');
           const before = (await journal(kind)).find((r) => r.id === id)!;
@@ -3729,8 +3743,8 @@ export function scopeHostContractSuite(
           });
         });
 
-        it('never leaves a redacted intent drainable — a pending one settles failed', async () => {
-          const kind = `connector:erasure-${ulid()}`;
+        it('never leaves a redacted intent drainable — a pending one that is not a connector delivery settles failed', async () => {
+          const kind = copyKind();
           const erased = dataSubjectId.parse(ulid());
           const id = await routeIntent(kind, erased, 'Anna Ek');
           expect((whole(await host.listPlatformRequests(t1, s1))).some((r) => r.id === id)).toBe(true);
@@ -3843,7 +3857,7 @@ export function scopeHostContractSuite(
           //
           // What this does NOT claim to stop is the DELIVERY: a handler that already read
           // the payload has it. Only the writeback onto the redacted row is refused.
-          const kind = `connector:erasure-${ulid()}`;
+          const kind = copyKind();
           const erased = dataSubjectId.parse(ulid());
           const id = await routeIntent(kind, erased, 'Anna Ek');
 
@@ -3888,18 +3902,97 @@ export function scopeHostContractSuite(
           await host.settlePlatformRequest(t1, s1, id, { status: 'done' });
         });
 
-        it('is idempotent — a second shred finds the tombstone and changes nothing', async () => {
+        for (const [what, kindOf] of [['a tombstone', copyKind], ['an emptied delivery', () => `connector:erasure-${ulid()}`]] as const) {
+          it(`is idempotent — a second shred finds ${what} and changes nothing`, async () => {
+            const kind = kindOf();
+            const erased = dataSubjectId.parse(ulid());
+            const id = await routeIntent(kind, erased, 'Anna Ek');
+
+            expect((await host.admin.shredSubject(staff, t1, s1, erased)).intentsRedacted).toBe(1);
+            const once = (await journal(kind)).find((r) => r.id === id)!;
+            // What is left names the subject, so it survives the candidate read and is
+            // declined by the predicate — which is the property, not a lucky shape.
+            expect((await host.admin.shredSubject(staff, t1, s1, erased)).intentsRedacted).toBe(0);
+            const twice = (await journal(kind)).find((r) => r.id === id)!;
+            expect(twice).toEqual(once);
+          });
+        }
+
+        // -- a routed connector delivery goes on without the event payload ------------
+        //
+        // The connector is handed the event as any consumer of the emptied outbox row is: the
+        // envelope, without the payload. A delivery still pending stays pending, and its text
+        // goes; a pass that read it before the erasure, settling after, writes back no text.
+
+        it('keeps a pending connector delivery pending, with the event payload gone and the envelope kept', async () => {
           const kind = `connector:erasure-${ulid()}`;
           const erased = dataSubjectId.parse(ulid());
           const id = await routeIntent(kind, erased, 'Anna Ek');
+          await host.settlePlatformRequest(t1, s1, id, {
+            status: 'pending',
+            lastError: 'HTTP 503: Anna Ek is busy',
+            failure: { origin: 'provider', code: null, permission: null },
+          });
+          const before = (await journal(kind)).find((r) => r.id === id)!;
 
-          expect((await host.admin.shredSubject(staff, t1, s1, erased)).intentsRedacted).toBe(1);
-          const once = (await journal(kind)).find((r) => r.id === id)!;
-          // The tombstone names the subject, so it survives the candidate read and is
-          // declined by the predicate — which is the property, not a lucky shape.
-          expect((await host.admin.shredSubject(staff, t1, s1, erased)).intentsRedacted).toBe(0);
-          const twice = (await journal(kind)).find((r) => r.id === id)!;
-          expect(twice).toEqual(once);
+          const receipt = await host.admin.shredSubject(staff, t1, s1, erased);
+
+          const after = (await journal(kind)).find((r) => r.id === id)!;
+          expect(JSON.stringify(after)).not.toContain('Anna Ek');
+          expect(receipt.intentsRedacted).toBe(1);
+          const { payload: _gone, ...envelope } = (before.payload as { event: Record<string, unknown> }).event;
+          expect(after.payload).toEqual({ executorId: 'signer', event: { ...envelope, payload: null } });
+          expect(after).toMatchObject({ status: 'pending', attempts: before.attempts, settledAt: null, result: null, failure: null });
+          expect(after.lastError).toBe(CONNECTOR_DELIVERY_REDACTED_NOTE);
+          expect(whole(await host.listPlatformRequests(t1, s1)).some((r) => r.id === id)).toBe(true);
+        });
+
+        it('a pass that read the delivery before the erasure settles it once, and writes back no text', async () => {
+          // The drain read the row whole, ran the handler, and settles after the erasure landed:
+          // the request is over (so nothing runs it again), and the reply, which can quote the
+          // person, is not journaled. Nothing a settle writes puts the payload back.
+          const kind = `connector:erasure-${ulid()}`;
+          const erased = dataSubjectId.parse(ulid());
+          const id = await routeIntent(kind, erased, 'Anna Ek');
+          await host.admin.shredSubject(staff, t1, s1, erased);
+          const emptied = (await journal(kind)).find((r) => r.id === id)!;
+
+          await host.settlePlatformRequest(t1, s1, id, {
+            status: 'done',
+            result: { eventId: 'delivered-before-the-shred' },
+            lastError: 'HTTP 200 with a warning: Anna Ek has no personal number',
+          });
+
+          const after = (await journal(kind)).find((r) => r.id === id)!;
+          expect(JSON.stringify(after)).not.toContain('Anna Ek');
+          expect(after).toMatchObject({ status: 'done', attempts: 1, lastError: CONNECTOR_DELIVERY_SETTLED_NOTE });
+          expect(after.payload).toEqual(emptied.payload);
+          expect(whole(await host.listPlatformRequests(t1, s1)).some((r) => r.id === id)).toBe(false);
+        });
+
+        it('a connector that cannot go on without the payload ends failed where a person sees it', async () => {
+          const kind = `connector:erasure-${ulid()}`;
+          const erased = dataSubjectId.parse(ulid());
+          const id = await routeIntent(kind, erased, 'Anna Ek');
+          await host.admin.shredSubject(staff, t1, s1, erased);
+
+          await host.settlePlatformRequest(t1, s1, id, {
+            status: 'failed',
+            lastError: 'invalid payload: expected object, received undefined',
+            failure: { origin: 'platform', code: 'validation_failed', permission: null },
+          });
+
+          const after = (await journal(kind)).find((r) => r.id === id)!;
+          expect(after).toMatchObject({ status: 'failed', lastError: CONNECTOR_DELIVERY_SETTLED_NOTE });
+          expect(after.failure).toEqual({ origin: 'platform', code: 'validation_failed', permission: null });
+          expect(after.settledAt).not.toBeNull();
+        });
+
+        it('a settle of a connector delivery nobody erased journals its text as before', async () => {
+          const kind = `connector:erasure-${ulid()}`;
+          const id = await routeIntent(kind, dataSubjectId.parse(ulid()), 'Bo Lund');
+          await host.settlePlatformRequest(t1, s1, id, { status: 'failed', lastError: 'HTTP 409: Bo Lund requires a valid personal number field' });
+          expect((await journal(kind)).find((r) => r.id === id)!.lastError).toBe('HTTP 409: Bo Lund requires a valid personal number field');
         });
 
         // -- the free-text copies (#1632) ---------------------------------------

@@ -10,6 +10,7 @@ import {
   type ConnectorDispatchPayload,
 } from '@substrat-run/contracts';
 import {
+  connectorDeliveryWithoutSubject,
   intentPayloadCarriesSubject,
   platformIntentFailureMessage,
   platformRequestRedactionQuery,
@@ -141,6 +142,33 @@ describe('subject redaction — which intents an erasure selects', () => {
     // what is bound, so a subject id that did need escaping would still be found.
     expect(q.params).toEqual([subject]);
     expect(dispatchFor(subject, 'Anna Ek')).toContain(q.params[0]!);
+  });
+
+  it('empties a routed connector delivery to its envelope, and only a connector kind', () => {
+    const subject = ulid();
+    const routed = dispatchFor(subject, 'Anna Ek');
+    const emptied = connectorDeliveryWithoutSubject('connector:signer', routed, subject);
+    expect(emptied).not.toContain('Anna Ek');
+    const { payload: _gone, ...envelope } = JSON.parse(routed).event;
+    expect(JSON.parse(emptied as string)).toEqual({ executorId: 'signer', event: { ...envelope, payload: null } });
+    // The drain parses what it is handed: the emptied delivery still is one.
+    expect(connectorDispatchPayload.parse(JSON.parse(emptied as string)).event.payload).toBeNull();
+    // A re-run finds it emptied; another kind, another subject or a `none` event is not this rule's.
+    expect(connectorDeliveryWithoutSubject('connector:signer', emptied as string, subject)).toBe('kept');
+    expect(connectorDeliveryWithoutSubject('send-email', routed, subject)).toBeNull();
+    expect(connectorDeliveryWithoutSubject('connector:signer', routed, ulid())).toBeNull();
+    expect(connectorDeliveryWithoutSubject('connector:signer', dispatchFor(subject, 'Anna Ek', 'none'), subject)).toBeNull();
+  });
+
+  it('leaves a connector delivery holding the subject outside its event to the general rule', () => {
+    const subject = ulid();
+    const event = JSON.parse(dispatchFor(subject, 'Anna Ek')).event;
+    const beside = JSON.stringify({ executorId: 'signer', event, also: event });
+    const inEnvelope = JSON.stringify({ executorId: 'signer', event: { ...event, causation: { ...event } } });
+    for (const payload of [beside, inEnvelope]) {
+      expect(connectorDeliveryWithoutSubject('connector:signer', payload, subject)).toBeNull();
+      expect(intentPayloadCarriesSubject(payload, subject)).toBe(true);
+    }
   });
 });
 

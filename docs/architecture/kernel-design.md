@@ -1712,6 +1712,20 @@ compare-and-set on `status = 'pending'`, so a stale pass cannot overwrite the re
 write a provider's reply — which can quote the person — back into `last_error`. Nothing
 legitimate is refused by that, because the drain only ever reads pending rows.
 
+**A routed connector delivery goes on without the event payload.** A `connector:<provider>`
+intent is a copy of an event handed to a connector, not the person's data itself, so it is held
+to the outbox row's change rather than cancelled: the embedded event's `payload` becomes null
+(`connectorDeliveryWithoutSubject`), its envelope stays, and the row keeps its status, attempts
+and place, so the connector is handed the envelope as any consumer of the emptied outbox row is.
+Its `last_error` and a non-NULL `result` are replaced as above and `last_failure` is nulled. A
+delivery holding the subject anywhere beside the event falls to the tombstone. Because the row
+stays pending, the compare-and-set no longer stops a stale pass, so every settle of such a row
+journals a fixed note in place of its text (`SETTLE_LAST_ERROR_SQL`): the pass that read the
+payload before the erasure settles it once, and no reply is written back. A connector that cannot
+go on without the payload ends `failed`, with its attribution, where a person sees it. The
+drain's failure rows about such a delivery are reached as a tombstoned intent's are
+(`redactedIntentIds`). Every other kind keeps the cancel.
+
 **The delivery broker's copies are redacted by the same predicates (#3484, K-74).** A broker keeps
 each message a scope hands it as the row's JSON, held, due, retrying, delivered or dead-lettered
 (#3470: a dead letter is the same row, its delivery `dead`), for up to its retention bound (K-70). Its store is mutable, so by this section's own split it is redacted, not

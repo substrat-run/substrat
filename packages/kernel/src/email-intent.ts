@@ -21,6 +21,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
+import { SETTLE_LAST_ERROR_SQL } from './subject-redaction.js';
 import type { OperationContext } from './scope-host.js';
 import type { SwitchSql } from './system-switch.js';
 
@@ -87,7 +88,8 @@ export interface PlatformRequestSettle {
  * Settling by `id` alone let that stale pass overwrite the redaction and write a provider's
  * reply, which can quote the person, back into `last_error`. A settle that finds the row
  * already terminal does nothing, deliberately silently — throwing would make the drain's
- * blanket catch retry a row that is correctly over. The event follows the same rule: written
+ * blanket catch retry a row that is correctly over. A connector delivery an erasure emptied stays
+ * pending, so its settle journals a note in place of any text (`SETTLE_LAST_ERROR_SQL`). The event follows the same rule: written
  * only by the settle that actually moved the row, so a repeated settle never writes it twice.
  *
  * The event is refused (before anything is written) on a `pending` settle — an outcome event
@@ -111,11 +113,12 @@ export function settlePlatformRequestIn(
   const was = db.all('SELECT status FROM _substrat_platform_requests WHERE id = ?', id)[0]?.status;
   db.run(
     `UPDATE _substrat_platform_requests
-       SET status = ?, result = COALESCE(?, result), last_error = ?, last_failure = ?,
+       SET status = ?, result = COALESCE(?, result), ${SETTLE_LAST_ERROR_SQL}, last_failure = ?,
            attempts = attempts + 1, settled_at = ?
      WHERE id = ? AND status = 'pending'`,
     outcome.status,
     outcome.result === undefined ? null : JSON.stringify(outcome.result),
+    outcome.lastError ?? null,
     outcome.lastError ?? null,
     outcome.failure == null ? null : JSON.stringify(outcome.failure),
     outcome.status === 'pending' ? null : stamp.now,
