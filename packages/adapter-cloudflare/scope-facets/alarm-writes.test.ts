@@ -385,6 +385,24 @@ describe("the supervisor's alarm whose own settle throws", () => {
   });
   afterEach(() => errors.mockRestore());
 
+  it('a run that reads its own time as the alarm standing, all through, leaves the next alarm set for what it wants', async () => {
+    const { stub } = await settledScope();
+    // A wake the run leaves wanted (one due is the run's own work, and the facet here asks for none after it).
+    const wanted = Date.now() + 5_000;
+    await setWant(stub, wanted);
+    let ran = 0;
+    // Every read inside the run answers the time being run, as the runtime may: the settles inside the run only bring the
+    // alarm earlier, so the run's closing settle is what sets the next one.
+    const outcome = await runAlarm(stub, false, () => false, (state) => {
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      ran = Date.now();
+      storage['getAlarm'] = () => Promise.resolve(ran);
+      return () => {};
+    });
+    expect(outcome).toBe('ok');
+    expect(await alarmOf(stub)).toBe(wanted);
+  });
+
   it('fails the run once, keeping what the facet wanted, and the retry leaves the alarm standing for it', async () => {
     const { stub } = await settledScope();
     const want = Date.now() + 10 * 60_000;

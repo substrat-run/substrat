@@ -107,7 +107,7 @@ import {
   type ScopeQueryParams,
   SUBJECT_SCAN_ROWS_DEFAULT,
 } from '@substrat-run/contracts';
-import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import {
   ulid,
   DO_SQL_LIMITS,
@@ -7656,9 +7656,11 @@ function scopeClass(
       }
       // A stuck one is set again, as an unset one is: either way the alarm is then due now, so the visit
       // re-arms what it found lost. A pass's arm only, so a scope with every due switch off never gets here.
-      // A request's due time is set exactly, so it fires at once (the K-69 counts read what it did); one made
-      // while this scope's own alarm runs, interleaved or inside it, is set after the time that run is for.
-      if (current === null || current > at || stuck) await setAlarmAfterRunning(this.ctx.storage, at, { exact: this.#alarmRuns === 0 });
+      // Otherwise through the one rule (`armAlarmNoLaterThan`): a due time is set for now (after a due time this scope set already), so it fires at once
+      // (the K-69 counts read what it did); inside this scope's own run the time being run covers nothing; an alarm
+      // standing well past outside a run is set again for now.
+      if (stuck) await setAlarmAfterRunning(this.ctx.storage, at);
+      else await armAlarmNoLaterThan(this.ctx.storage, at, { current });
       // Noted after the alarm is set, so nothing waits between reading the alarm and setting it.
       if (missing) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
     }
@@ -8419,7 +8421,7 @@ function scopeClass(
      * wait a refused or failed run left (`untilPass`). A commit moves no cadence, so only the pass and
      * the alarm's own re-arm look at them.
      */
-    private async armPurgeAlarm(tenantId: TenantId, scopeId: ScopeId, takesSchedules = false, fromPass = false, cadenceAt?: number): Promise<boolean> {
+    private async armPurgeAlarm(tenantId: TenantId, scopeId: ScopeId, takesSchedules = false, fromPass = false, cadenceAt?: number, passAnswers = false): Promise<boolean> {
       if (!this.dueAlarmApplies() || this.isCopyRead() || this.ownPathHeld()) return false;
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       const schedules = takesSchedules || held?.schedules === true;
@@ -8445,6 +8447,10 @@ function scopeClass(
       if (at === null) return false;
       // K-69: a pass's arm is judged only where the alarm held this work already.
       await this.armAlarmBy(Math.max(at, notBefore ?? 0), fromPass && !handover);
+      // K-69: a pass that lifts what the alarm kept for a pass (`untilPass`) re-arms work due now that the alarm
+      // did not cover: late, and noted as an arm that repaired it is, unless the alarm's own run is making it. Only
+      // where a pass takes the note with its answer (`passAnswers`): a projection's lift has none to read it.
+      if (lifted && passAnswers && at <= Date.now() + OVERDUE_SLACK_MS && this.#alarmRuns === 0) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
       return true;
     }
 
@@ -12225,7 +12231,7 @@ function scopeClass(
       if (mode === 'deferrable' && this.dueByEventSwitched() && !this.isCopyRead() && !this.ownPathHeld()) {
         // The pair is the host's, which has already held it to this scope's record.
         const cadenceAt = byCadence ? cadenceDueAt(doSpineSql(this.sql), timed, Date.now()) : undefined;
-        await this.armPurgeAlarm(tenantId, scopeId, true, true, cadenceAt);
+        await this.armPurgeAlarm(tenantId, scopeId, true, true, cadenceAt, true);
         if (row.established || byCadence) return { ...row, byAlarm: true, ...((await this.takeOverdueSeen()) ? { overdue: true as const } : {}) };
       }
       return mode === 'alarm' && byCadence ? { ...row, byCadence: true } : row;

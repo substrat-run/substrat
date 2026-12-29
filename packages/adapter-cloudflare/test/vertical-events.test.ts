@@ -859,6 +859,81 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     await vi.waitFor(async () => expect(await passesFor(s)).toHaveLength(1), { timeout: 3_000 });
   });
 
+  it('a kick made as the runtime starts its alarm, before the handler, leaves the next alarm set once the pass has run', async () => {
+    // The kick, then the alarm read until it shows none (the runtime has started the run), then a second kick at once:
+    // where that lands before the handler has begun, the second kick's set must not be the time of the run.
+    const scopes: [string, string][] = [];
+    let inGap = 0;
+    for (let k = 0; k < 40; k += 1) {
+      const t = ulid();
+      const s = ulid();
+      scopes.push([t, s]);
+      await runInDurableObject(coalescer(env.KICK_ALARM, t, s), async (instance, state) => {
+        const kick = () => (instance as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['waiting']);
+        await kick();
+        for (let c = 0; c < 3_000 && (await state.storage.getAlarm()) !== null; c += 1) if (c % 20 === 0) await new Promise((r) => setTimeout(r, 0));
+        if ((await state.storage.get<{ lastStartedAt: number }>('state'))?.lastStartedAt === 0) inGap += 1;
+        await kick();
+      });
+    }
+    expect(inGap).toBeGreaterThan(0);
+    const lost: string[] = [];
+    for (const [t, s] of scopes) {
+      await vi.waitFor(async () => expect((await passesFor(s)).length).toBeGreaterThan(0), { timeout: 3_000 });
+      const next = (await runInDurableObject(coalescer(env.KICK_ALARM, t, s), (_i, state) => state.storage.getAlarm())) ?? 0;
+      if (next <= Date.now()) lost.push(s);
+    }
+    expect(lost).toEqual([]);
+  }, 20_000);
+
+  it('a kick that finds an alarm standing well past, never fired, sets it again for now, and the pass runs', async () => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_ALARM, t, s);
+    const set = await runInDurableObject(stub, async (instance, state) => {
+      // The window ends in a second; the alarm the runtime will not fire stands 40 s back, which an arm took as covering it.
+      await state.storage.put('state', { producer: { tenantId: t, scopeId: s }, lastStartedAt: Date.now() - 59_000, dirty: false });
+      const getAlarm = state.storage.getAlarm.bind(state.storage);
+      state.storage.getAlarm = async () => Date.now() - 40_000;
+      try {
+        expect(await (instance as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s))).toBe('deferred');
+      } finally {
+        state.storage.getAlarm = getAlarm;
+      }
+      return (await state.storage.getAlarm()) ?? 0;
+    });
+    expect(set).toBeLessThanOrEqual(Date.now() + 1);
+    // Nothing else kicks: the alarm set again runs the pass at the window's end.
+    await vi.waitFor(async () => expect(await passesFor(s)).toHaveLength(1), { timeout: 3_000 });
+  });
+
+  it('an alarm that runs before its window ends, and reads its own time as the alarm standing, still sets the next one', async () => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_ALARM, t, s);
+    const next = await runInDurableObject(stub, async (instance, state) => {
+      // A kick waits for the window's end, a second away; the run comes early by this object's clock.
+      await state.storage.put('state', { producer: { tenantId: t, scopeId: s }, lastStartedAt: Date.now() - 59_000, dirty: true, wants: ['waiting'] });
+      const scheduledTime = Date.now() - 5;
+      // Inside the handler the runtime may answer the time being run as the alarm standing, once.
+      const getAlarm = state.storage.getAlarm.bind(state.storage);
+      let once = true;
+      state.storage.getAlarm = async (...a: Parameters<typeof getAlarm>) => {
+        if (!once) return getAlarm(...a);
+        once = false;
+        return scheduledTime;
+      };
+      try {
+        await (instance as unknown as { alarm(info: { scheduledTime: number; retryCount: number; isRetry: boolean }): Promise<void> }).alarm({ scheduledTime, retryCount: 0, isRetry: false });
+      } finally {
+        state.storage.getAlarm = getAlarm;
+      }
+      return await state.storage.getAlarm();
+    });
+    expect(next).toBeGreaterThan(Date.now());
+    await vi.waitFor(async () => expect(await passesFor(s)).toHaveLength(1), { timeout: 3_000 });
+  });
+
   it('K-69: a pass is asked for the union of what its kicks named, and only that', async () => {
     const t = ulid();
     const s = ulid();

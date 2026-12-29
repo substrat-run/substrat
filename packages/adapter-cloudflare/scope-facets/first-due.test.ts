@@ -106,7 +106,8 @@ const age = (s: ScopeId, id: string, agoMs: number) =>
   sql(s, `UPDATE _substrat_outbox SET occurred_at = ? WHERE id = ?`, new Date(Date.now() - agoMs).toISOString(), id);
 /** The run a visit's hand-over armed has ended: no wait open on the facet's alarm, and none due at once. */
 const settled = async (s: ScopeId) => {
-  await vi.waitFor(async () => expect((await alarmOf(s)) ?? Infinity).toBeGreaterThan(Date.now() + 60_000), { timeout: 5_000, interval: 50 });
+  // The hourly wake standing: no alarm at all is also what a run in progress shows, so it is not taken for settled.
+  await vi.waitFor(async () => expect(await alarmOf(s)).toBeGreaterThan(Date.now() + 60_000), { timeout: 5_000, interval: 50 });
   await opened(s);
 };
 /** A sweeper of the script's own class under a name of its own, so its net and roster are this test's alone. */

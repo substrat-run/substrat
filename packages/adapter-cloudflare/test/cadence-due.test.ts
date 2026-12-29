@@ -9,6 +9,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid, ulidFloor } from '@substrat-run/kernel';
+import { runAlarm } from '@substrat-run/kernel/alarm';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
 import { OVERDUE_SEEN_KEY, PURGE_ALARM_KEY, SCOPE_SERVED_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, SWEEP_NET_PREFIX, type ScopeSweeperDo, type ScopeSweepOutcome, type SweepNetMark } from '../src/scope-sweeper-do.js';
@@ -130,7 +131,8 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     expect(r).toMatchObject({ fired: 0, byAlarm: 2 });
     // At least the first gate found the alarm unset; the second may meet the alarm the first armed.
     expect(r.overdue).toBeGreaterThan(0);
-    expect(await alarmAt(s)).not.toBeNull();
+    // Set 1 ms after now, it may be running as this reads, which shows none: the next one stands once it has run.
+    await vi.waitFor(async () => expect((await alarmAt(s)) ?? 0).toBeGreaterThan(Date.now()), { timeout: 2_000 });
   });
 
   it('a pass that finds the alarm set a day after a schedule came due re-arms it, and says so (overdue)', async () => {
@@ -145,7 +147,63 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule' AND schedule_op = ?`, new Date(Date.now() - 2 * HOUR).toISOString(), TICK);
     // Not lost but late: the alarm is set, a day after the work it holds.
     expect(await pass(s)).toMatchObject({ fired: 0, overdue: 1 });
-    expect(await alarmAt(s)).toBeLessThan(Date.now() + HOUR);
+    // Set 1 ms after now, it may be running as this reads, which shows none: the one its run leaves stands well before the day.
+    await vi.waitFor(async () => {
+      const next = (await alarmAt(s)) ?? 0;
+      expect(next).toBeGreaterThan(Date.now());
+      expect(next).toBeLessThan(Date.now() + HOUR + 60_000);
+    }, { timeout: 2_000 });
+  });
+
+  it('an arm inside the scope’s alarm run that reads the time being run as the alarm standing still sets the next one; a pass 30 s on sets it again', async () => {
+    const s = await running();
+    const seen = await runInDurableObject(scopeDo(s), async (instance, state) => {
+      const scope = instance as unknown as { armAlarmBy(at: number, byPass: boolean): Promise<void> };
+      const getAlarm = state.storage.getAlarm.bind(state.storage);
+      const answering = async (time: number, body: () => Promise<void>) => {
+        let once = true;
+        state.storage.getAlarm = async (...a: Parameters<typeof getAlarm>) => {
+          if (!once) return getAlarm(...a);
+          once = false;
+          return time;
+        };
+        try {
+          await body();
+        } finally {
+          state.storage.getAlarm = getAlarm;
+        }
+      };
+      await state.storage.deleteAlarm();
+      // Inside the run, which the runtime may answer as the alarm standing, once: the next work is a second away.
+      const scheduledTime = Date.now() - 5;
+      await answering(scheduledTime, () => runAlarm(state.storage, { scheduledTime }, () => scope.armAlarmBy(Date.now() + 1_000, false)));
+      const afterRun = await getAlarm();
+      // A pass 30 s on, outside a run, meeting that time still standing (the runtime has dropped it): work due now.
+      await state.storage.deleteAlarm();
+      await answering(Date.now() - 31_000, () => scope.armAlarmBy(Date.now(), true));
+      return { afterRun, afterPass: await getAlarm() };
+    });
+    expect(seen.afterRun).toBeGreaterThan(Date.now());
+    expect(seen.afterPass).not.toBeNull();
+  });
+
+  it('a lift of what the alarm kept for a pass is noted late where a pass answers, and not at a projection, which no pass reads', async () => {
+    const s = await running();
+    const noted = await runInDurableObject(scopeDo(s), async (instance, state) => {
+      const scope = instance as unknown as {
+        armPurgeAlarm(t: string, s: string, takesSchedules?: boolean, fromPass?: boolean, cadenceAt?: number, passAnswers?: boolean): Promise<boolean>;
+      };
+      const lift = async (passAnswers: boolean) => {
+        const held = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+        await state.storage.put(PURGE_ALARM_KEY, { ...held, tenantId: tenant, scopeId: s, schedules: true, passDefers: true, untilPass: true } satisfies PurgeAlarmState);
+        state.storage.kv.delete(OVERDUE_SEEN_KEY);
+        // A projection's arm and a gate's arm alike: from a pass's word, with the hour due a second back.
+        await scope.armPurgeAlarm(tenant, s, true, true, Date.now() - 1_000, passAnswers);
+        return state.storage.kv.get(OVERDUE_SEEN_KEY) !== undefined;
+      };
+      return { projection: await lift(false), gate: await lift(true) };
+    });
+    expect(noted).toEqual({ projection: false, gate: true });
   });
 
   it('a pass that finds the alarm set in the past and never fired calls it late (overdue) and sets it again; one just due, or one whose run is in progress, is not', async () => {
