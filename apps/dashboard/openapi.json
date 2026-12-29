@@ -10613,6 +10613,34 @@
                         },
                         "lapsed": {
                           "type": "boolean"
+                        },
+                        "waitsFor": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "code": {
+                                  "type": "string",
+                                  "enum": [
+                                    "sign-in-ended",
+                                    "approval-needed",
+                                    "account-action"
+                                  ]
+                                },
+                                "since": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "since"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -10626,7 +10654,8 @@
                         "lastError",
                         "lastErrorAt",
                         "createdAt",
-                        "lapsed"
+                        "lapsed",
+                        "waitsFor"
                       ],
                       "additionalProperties": false
                     },
@@ -13168,6 +13197,34 @@
                         },
                         "lapsed": {
                           "type": "boolean"
+                        },
+                        "waitsFor": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "code": {
+                                  "type": "string",
+                                  "enum": [
+                                    "sign-in-ended",
+                                    "approval-needed",
+                                    "account-action"
+                                  ]
+                                },
+                                "since": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "since"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -13181,7 +13238,8 @@
                         "lastError",
                         "lastErrorAt",
                         "createdAt",
-                        "lapsed"
+                        "lapsed",
+                        "waitsFor"
                       ],
                       "additionalProperties": false
                     },
@@ -13761,6 +13819,34 @@
                                   },
                                   "lapsed": {
                                     "type": "boolean"
+                                  },
+                                  "waitsFor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "sign-in-ended",
+                                              "approval-needed",
+                                              "account-action"
+                                            ]
+                                          },
+                                          "since": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "since"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -13774,7 +13860,8 @@
                                   "lastError",
                                   "lastErrorAt",
                                   "createdAt",
-                                  "lapsed"
+                                  "lapsed",
+                                  "waitsFor"
                                 ],
                                 "additionalProperties": false
                               },
@@ -13907,6 +13994,34 @@
                                 },
                                 "lapsed": {
                                   "type": "boolean"
+                                },
+                                "waitsFor": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "code": {
+                                          "type": "string",
+                                          "enum": [
+                                            "sign-in-ended",
+                                            "approval-needed",
+                                            "account-action"
+                                          ]
+                                        },
+                                        "since": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "code",
+                                        "since"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 }
                               },
                               "required": [
@@ -13920,7 +14035,8 @@
                                 "lastError",
                                 "lastErrorAt",
                                 "createdAt",
-                                "lapsed"
+                                "lapsed",
+                                "waitsFor"
                               ],
                               "additionalProperties": false
                             }
@@ -24801,6 +24917,34 @@
                           "lapsed": {
                             "type": "boolean"
                           },
+                          "waitsFor": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "code": {
+                                    "type": "string",
+                                    "enum": [
+                                      "sign-in-ended",
+                                      "approval-needed",
+                                      "account-action"
+                                    ]
+                                  },
+                                  "since": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "code",
+                                  "since"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "provider": {
                             "type": "string"
                           },
@@ -24820,6 +24964,7 @@
                           "lastErrorAt",
                           "createdAt",
                           "lapsed",
+                          "waitsFor",
                           "provider",
                           "providerName"
                         ],
@@ -27822,6 +27967,34 @@
                                 "lapsed": {
                                   "type": "boolean"
                                 },
+                                "waitsFor": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "code": {
+                                          "type": "string",
+                                          "enum": [
+                                            "sign-in-ended",
+                                            "approval-needed",
+                                            "account-action"
+                                          ]
+                                        },
+                                        "since": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "code",
+                                        "since"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "vertical": {
                                   "type": "string"
                                 },
@@ -27913,6 +28086,7 @@
                                 "lastErrorAt",
                                 "createdAt",
                                 "lapsed",
+                                "waitsFor",
                                 "vertical",
                                 "apps",
                                 "sweepRuns"
@@ -38821,6 +38995,34 @@
                         },
                         "lapsed": {
                           "type": "boolean"
+                        },
+                        "waitsFor": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "code": {
+                                  "type": "string",
+                                  "enum": [
+                                    "sign-in-ended",
+                                    "approval-needed",
+                                    "account-action"
+                                  ]
+                                },
+                                "since": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "since"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -38834,7 +39036,8 @@
                         "lastError",
                         "lastErrorAt",
                         "createdAt",
-                        "lapsed"
+                        "lapsed",
+                        "waitsFor"
                       ],
                       "additionalProperties": false
                     }
@@ -39161,6 +39364,34 @@
                         },
                         "lapsed": {
                           "type": "boolean"
+                        },
+                        "waitsFor": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "code": {
+                                  "type": "string",
+                                  "enum": [
+                                    "sign-in-ended",
+                                    "approval-needed",
+                                    "account-action"
+                                  ]
+                                },
+                                "since": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "since"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -39174,7 +39405,8 @@
                         "lastError",
                         "lastErrorAt",
                         "createdAt",
-                        "lapsed"
+                        "lapsed",
+                        "waitsFor"
                       ],
                       "additionalProperties": false
                     }

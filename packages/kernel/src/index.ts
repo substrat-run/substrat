@@ -206,7 +206,7 @@ export type {
   ConnectorUploadInput,
   ScopedConnectionContext,
 } from './connection-context.js';
-export { ConnectorRefusal, isConnectorRefusal } from './connection-context.js';
+export { ConnectorRefusal, ConnectorWaitsForPerson, connectorPersonWaitOf, isConnectorRefusal } from './connection-context.js';
 export { CREDENTIAL_WATCH_MIN_LENGTH, CredentialBindingRefusal, credentialBoundFetch, type CredentialBindingViolation, type CredentialBoundFetchOptions } from './credential-bound-fetch.js';
 export {
   CLEARED_EMAIL_MARKER,

@@ -52,6 +52,18 @@ export function failingText(f: NonNullable<ConnectionView['failing']>, now = Dat
   return f.reason ? `${since}. Last: ${f.reason}` : `${since}.`;
 }
 
+/** What a person does at the provider for each wait. A new sign-in may also give the app a new credential. */
+const WAIT_STEP: Record<NonNullable<ConnectionView['waitsFor']>['code'], (provider: string) => string> = {
+  'sign-in-ended': (p) => `Sign in to ${p} again, and store the new credential here if it gave you one`,
+  'approval-needed': (p) => `Approve the access at ${p}`,
+  'account-action': (p) => `Sign in at ${p} and do what the account asks for`,
+};
+
+/** A connection that waits for a person: since when, what to do, and how the sync starts again. */
+export function personWaitText(w: NonNullable<ConnectionView['waitsFor']>, provider: string, now = Date.now()): string {
+  return `Waiting for a person since ${relativeTime(w.since, now)}. ${WAIT_STEP[w.code](provider)}, then press Test connection. Until then the sync is tried once a day.`;
+}
+
 /** An expired credential says so even while its sync fails too: reconnecting is what fixes it. */
 export function syncOnly(c: ConnectionView): NonNullable<ConnectionView['failing']> | null {
   return c.status === 'expired' || c.status === 'revoked' ? null : (c.failing ?? null);
@@ -85,7 +97,8 @@ function supplierClause(bad: OverviewConnection[]): string | null {
   const names = [...new Set(bad.map((c) => c.providerName))];
   if (names.length === 0) return null;
   if (names.length > 1) return `${names.length} integrations need attention`;
-  if (bad.some((c) => c.connection.status === 'error')) return `${names[0]} is erroring on its side`;
+  if (bad.every((c) => c.connection.waitsFor)) return `${names[0]} is waiting for a person`;
+  if (bad.some((c) => c.connection.status === 'error' && !c.connection.waitsFor)) return `${names[0]} is erroring on its side`;
   // Reconnecting fixes an expired credential, not a sweep that dies or a refused landing.
   return bad.some((c) => c.connection.status === 'expired') ? `${names[0]} needs reconnecting` : `${names[0]}’s sync is failing`;
 }
@@ -176,8 +189,9 @@ function lowerFirst(s: string): string {
   return s.charAt(0).toLowerCase() + s.slice(1);
 }
 
-/** A connection in error ranks with the failing apps, an expired one with the stale. */
+/** A connection in error ranks with the failing apps; an expired one, or one that waits for a person, with the stale. */
 function connRank(c: OverviewConnection): number {
+  if (c.connection.waitsFor) return VERDICTS.stale.rank;
   return c.connection.status === 'error' || syncOnly(c.connection) ? VERDICTS.failing.rank : VERDICTS.stale.rank;
 }
 
@@ -204,6 +218,7 @@ function supplierError(provider: string, c: ConnectionView): string {
 
 function connectionDetail(c: OverviewConnection): string {
   const conn = c.connection;
+  if (conn.waitsFor) return personWaitText(conn.waitsFor, c.providerName);
   if (conn.status === 'expired') {
     const expired = `${c.providerName}’s credential has expired, so ${usedBy(conn)} cannot reach it until it is reconnected.`;
     return conn.failing ? `${expired} ${failingText(conn.failing)}` : expired;
@@ -248,18 +263,19 @@ export function attentionRows(input: { apps: FleetRow[]; integrations: AccountIn
     ? connectionsOf(input.integrations)
         .filter(troubled)
         .map((c) => {
-          const failing = !!syncOnly(c.connection);
-          const err = failing || c.connection.status === 'error';
+          const waits = !!c.connection.waitsFor;
+          const failing = !waits && !!syncOnly(c.connection);
+          const err = !waits && (failing || c.connection.status === 'error');
           return {
             rank: connRank(c),
             row: {
               key: `conn:${c.connection.id}`,
               status: (err ? 'danger' : 'warning') as AttentionRow['status'],
-              badge: failing ? 'sync failing' : err ? 'error' : 'expired',
+              badge: waits ? 'waits for a person' : failing ? 'sync failing' : err ? 'error' : 'expired',
               what: c.providerName,
               where: `connection · ${usedBy(c.connection)}`,
               text: connectionDetail(c),
-              action: err ? 'Integration →' : 'Reconnect →',
+              action: err || waits ? 'Integration →' : 'Reconnect →',
               href: '/integrations',
             },
           };
@@ -298,8 +314,9 @@ const CONN_STATE: Record<ConnectionView['status'], { state: string; tone: Integr
   revoked: { state: 'Disconnected', tone: 'neutral', rank: 3 },
 };
 
-/** A connection's state on the list: a sync that keeps failing outranks what its record says. */
+/** A connection's state on the list: a wait for a person, or a sync that keeps failing, outranks what its record says. */
 function stateOf(c: ConnectionView) {
+  if (c.waitsFor) return { state: 'Waits for a person', tone: 'warning' as const, rank: 1 };
   return syncOnly(c) ? { state: 'Sync failing', tone: 'danger' as const, rank: 0 } : CONN_STATE[c.status];
 }
 
@@ -311,7 +328,7 @@ export function integrationRows(providers: AccountIntegration[], now = Date.now(
       const s = stateOf(worst);
       const apps = [...new Set(p.connections.flatMap((c) => (c.apps.length ? c.apps.map((a) => a.name) : [c.vertical])))];
       const of = p.connections.length > 1 ? `${p.connections.filter((c) => stateOf(c).state === s.state).length} of ${p.connections.length} connections · ` : '';
-      return { provider: p.provider, name: p.name, used: apps.join(' · '), state: s.state, tone: s.tone, text: of + (syncOnly(worst) ? failingText(worst.failing!, now) : connectionText(p.name, worst, now) + (worst.status === 'expired' && worst.failing ? `. ${failingText(worst.failing, now)}` : '')), rank: s.rank };
+      return { provider: p.provider, name: p.name, used: apps.join(' · '), state: s.state, tone: s.tone, text: of + (worst.waitsFor ? personWaitText(worst.waitsFor, p.name, now) : syncOnly(worst) ? failingText(worst.failing!, now) : connectionText(p.name, worst, now) + (worst.status === 'expired' && worst.failing ? `. ${failingText(worst.failing, now)}` : '')), rank: s.rank };
     })
     .sort((a, b) => a.rank - b.rank)
     .map(({ rank: _rank, ...row }) => row);

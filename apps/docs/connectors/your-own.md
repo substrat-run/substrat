@@ -263,6 +263,37 @@ work from their own copy, so a key both of them write is last-writer-wins: give 
 Throw `ConnectorRefusal` for a failure retrying cannot fix (a revoked password): a dispatch then
 fails for good and a probe answers `refused`. Any other throw is retried.
 
+### When only a person can fix it
+
+Some failures end only when somebody does something at the provider. Throw `ConnectorWaitsForPerson`
+from `sweep` or `sweepConnection` for those, with one of three codes:
+
+| Code | Throw it when |
+|---|---|
+| `sign-in-ended` | the provider takes a new sign-in before it answers again, a second factor included |
+| `approval-needed` | somebody has to approve the access at the provider |
+| `account-action` | something has to be done on the account: terms to accept, a plan, a lock |
+
+```ts
+import { ConnectorWaitsForPerson } from '@substrat-run/kernel';
+
+async sweep(ctx) {
+  const items = await ctx.fetch('https://api.docbox.example/items');
+  if (items.status === 401) throw new ConnectorWaitsForPerson('sign-in-ended');
+  // …
+}
+```
+
+The Integrations page then shows **Waits for a person** on the connection, with what to do and since
+when. From the second such answer in a row the platform sweeps the connection once a day instead of
+at its usual interval. The sweep goes back to its interval as soon as a new credential is stored,
+**Test connection** works, a sync works, or the daily sweep does. The code is all that is kept, so
+put nothing of the provider's answer in it.
+
+**Do not return normally from a sweep that waits for a person.** A sweep that returns says that the
+connection works: the page shows it as connected, and nobody is told that something is needed. Throw
+the same code on every sweep for as long as it lasts.
+
 ## Running it locally
 
 A local dev server has no control plane and no router, so a connector would otherwise run only in
