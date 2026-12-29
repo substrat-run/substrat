@@ -29,6 +29,7 @@ import {
   type MarkupRow,
   permissionKey,
   entityGrantRevoke,
+  isPlatformHost,
   parseHostname,
   withLabel,
   RESERVED_LABEL_SEPARATOR,
@@ -1898,9 +1899,10 @@ export interface ControlPlaneApiOptions {
    */
   platformBaseDomains?: string[];
   /**
-   * The domain a clean-room preview's hostname is minted under, when it is not the shortest of
+   * The domain this deployment's platform hostnames are under, when it is not the shortest of
    * `platformBaseDomains`: TEST's `test.substrat.run`, which its router answers as
-   * `*.global.test.substrat.run`. Absent, the shortest base domain is used, as production does.
+   * `*.global.test.substrat.run`. A preview is minted under it, and a bind of a platform name outside
+   * it is refused. Absent, a mint takes the shortest base domain and no platform name is refused.
    */
   platformHostnameDomain?: string;
   /**
@@ -22837,6 +22839,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // everything else is a custom domain that walks Cloudflare-for-SaaS issuance (§4.7).
   const platformBaseDomains = options.platformBaseDomains ?? [];
   const custom = (hostname: string) => isCustomHostname(hostname, platformBaseDomains);
+  /**
+   * The domain this deployment names things under, when `hostname` is a platform name outside it:
+   * TEST shares production's zone, so a production name reads as a platform mint there, while only
+   * production's router answers it (#4245). A deployment that states no such domain refuses none.
+   */
+  const servedElsewhere = (hostname: string): string | undefined => {
+    if (custom(hostname)) return undefined;
+    const domain = options.platformHostnameDomain;
+    return domain === undefined || isPlatformHost(hostname, [domain]) ? undefined : domain;
+  };
 
   /**
    * Drive a freshly-bound (or re-checked) hostname through issuance (§4.7):
@@ -22936,6 +22948,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (custom(input.hostname)) {
       const bad = validateBindableHostname(input.hostname);
       if (bad) return refuseStatus(c, 422, bad);
+    }
+    const ownDomain = servedElsewhere(input.hostname);
+    if (ownDomain) {
+      return refuseStatus(c, 422, `'${input.hostname}' is a platform name of another environment, and nothing here would answer it. This one's names are <label>.global.${ownDomain}.`);
     }
     await c.var.admin.bindHostname(c.get('actor'), input);
     const bound = (await c.var.admin.listHostnames(c.get('actor'), { scopeId: input.scopeId })).find(
@@ -23203,7 +23219,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `source scope ${source.id} has no platform hostname to derive a preview URL from`,
         );
       }
-      return src.hostname;
+      // A source still on another environment's name: its label, under the domain this one answers.
+      const ownDomain = servedElsewhere(src.hostname);
+      return ownDomain ? `${src.hostname.split('.')[0]}.global.${ownDomain}` : src.hostname;
     }
     if (platformBaseDomains.length === 0) {
       throw new ControlPlaneError(

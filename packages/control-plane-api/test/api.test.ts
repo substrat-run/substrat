@@ -3521,6 +3521,45 @@ describe('control-plane API', () => {
     expect(bad.status).toBe(400);
   });
 
+  it('holds a deployment that shares the zone to its own hostname domain (#4245)', async () => {
+    const vId = ulid();
+    await host.admin.registerVertical(staff, { slug: 'shared-zone', name: 'Z', source: 'cli', ownerTenant: t1 });
+    await host.admin.publishVersion(staff, {
+      id: vId, verticalSlug: 'shared-zone', version: '1.0.0',
+      manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+    });
+    const prod = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: prod, vertical: 'shared-zone' });
+    await host.admin.activateScope(staff, t1, prod);
+    await host.admin.bindScopeVersion(staff, t1, prod, vId);
+    const app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), platformBaseDomains: ['substrat.run'],
+      platformHostnameDomain: 'test.substrat.run',
+      verticals: { 'shared-zone': {
+        ...NO_SERVICE_ACCOUNTS,
+        exportScope: async () => [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [] }],
+        restoreScope: async () => ({ tables: 1 }),
+      } as unknown as VerticalClient },
+    });
+    const post = (path: string, body: unknown) => app.request(path, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+    const bind = (hostname: string) => post('/hostnames', { hostname, tenantId: t1, scopeId: prod, surface: 'app', region: null, canonical: false });
+
+    const refused = await bind('zone-acme.global.substrat.run');
+    expect(refused.status).toBe(422);
+    expect(await refused.text()).toContain('<label>.global.test.substrat.run');
+    expect(await host.admin.listHostnames(staff, { scopeId: prod })).toEqual([]);
+
+    // A name bound before such binds were refused: a fork takes its label, under the domain that is answered here.
+    await host.admin.bindHostname(staff, {
+      hostname: 'zone-old.global.substrat.run', tenantId: t1, scopeId: prod, surface: 'app', region: null, canonical: true,
+    });
+    const fork = await post('/verticals/shared-zone/previews', { tag: 'pr-1', versionId: vId });
+    expect(fork.status, await fork.clone().text()).toBe(201);
+    expect(((await fork.json()) as { hostname: string }).hostname).toBe('zone-old--pr-1.global.test.substrat.run');
+
+    for (const hostname of ['zone-new.global.test.substrat.run', 'zone-custom.example.com']) expect((await bind(hostname)).status).toBe(201);
+  });
+
   // -- the governed pull (preview-and-snapshots.md §6/§8) --------------------
 
   it('exports a scope masked by default; ?full=true is the break-glass', async () => {
