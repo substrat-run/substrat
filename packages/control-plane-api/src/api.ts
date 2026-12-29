@@ -2713,7 +2713,8 @@ const rebindScopeVerticalBody = z.object({
   // predates the `/internal/export` surface (#236) and so cannot be dumped at all.
   // The data is not deleted: it stays on the source script, which remains the
   // backout copy exactly as in a carried rebind. The scope must be re-provisioned
-  // on the target afterwards (`/verticals/:slug/instances` is idempotent, K-31).
+  // on the target afterwards (`/verticals/:slug/instances` is idempotent, K-31), which for
+  // a scope in use needs the target to hold an owner of record for it.
   abandonData: z.boolean().optional(),
   // #1756: within one lineage the rebind is an adopt, refused when it breaks an app in the tenant.
   // #2347: `review`, the rebind review `ackMigrations` answers (`GET …/rebind-review`).
@@ -9194,7 +9195,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // protect — the target provisions its own schema from scratch. The source script's
       // copy is the only copy of the scope's data, and its deployment predates the export a
       // fenced wipe needs, so it is kept (`retained`), never swept, and reap and erasure still
-      // reach it. The scope serves nothing until `/verticals/:slug/instances` re-provisions it.
+      // reach it. The scope serves nothing until `/verticals/:slug/instances` re-provisions it,
+      // which needs the target to hold an owner of record for it (established-install.ts).
       const sourceRef = await routeOf(c, scope);
       const moveId = sourceRef && sourceRef !== serving.ref ? ulid() : null;
       if (moveId && sourceRef) {
@@ -17584,11 +17586,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // it is unavoidable: only the vertical can create a usable scope DO, because the
   // DO class bundles the modules and lives in the vertical's own deployment.
   //
-  // The DIRECTORY row is not written here. The console writes it after this
-  // succeeds, so the ordering is vertical-then-directory: a failure leaves an
-  // orphaned scope nobody can see, rather than a directory row promising a scope
-  // that does not exist. `scopeStatus` has a `provisioning` state for expressing the
-  // in-between properly, and it is still unused — see the PR.
+  // The DIRECTORY row is not written here: the caller writes it first, `provisioning`, and activates
+  // it once this has answered. The request names the app, the scope and the owner, and only the row
+  // says which belong together, so it is read before anything is called.
 
   app.post('/verticals/:slug/instances', async (c) => {
     const slug = c.req.param('slug');
@@ -17599,24 +17599,31 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (registered?.installsBlocked) {
       return refuse(c, 'forbidden', `new installs of app '${slug}' are blocked`);
     }
-    // Static binding first (milestone-one shape), then the dispatch resolver for a
-    // pushed vertical — the provisioning mirror of the router's verticalFor.
-    const vertical =
-      // For no scope: provisioning is the one call made through it, and names its own.
-      options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor'), null));
-    if (!vertical) {
-      return refuseStatus(c, 501, `no deployment is bound for app '${slug}'`);
-    }
     const input = provisionInstanceBody.parse(await c.req.json());
     // K-71: an install's config is checked as a configure is, before anything is minted or bound.
     const staffOnly = c.get('principal').kind === 'staff' ? undefined : staffOnlyConfigKeyOf(Object.keys(input.config ?? {}));
     if (staffOnly) return refuse(c, 'forbidden', `forbidden: '${staffOnly}' is set by staff only`);
-    // A scope already in use is provisioned again only over its owner of record. Before anything is
-    // gathered, minted or bound; a first install, and a retry of one, asks nothing.
-    const before = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
+    // Before anything is gathered, minted or bound.
+    const row = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
+    if (!row) return refuse(c, 'conflict', `no scope ${input.scopeId} is recorded for this tenant: record it before provisioning it`);
+    if (row.vertical !== slug) return refuse(c, 'conflict', `scope ${input.scopeId} is not an install of '${slug}'`);
+    // A first install has no deployment of its own yet, so it goes to the app's: static binding first
+    // (milestone-one shape), then the dispatch resolver. A scope already in use goes to the one it runs
+    // on, which on an earlier version or in a named environment is another script with its own records.
+    const vertical = row.status === 'provisioning'
+      // For no scope: provisioning is the one call made through it, and names its own.
+      ? options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor'), null))
+      : await verticalForScope(c, row);
+    if (!vertical) {
+      return refuseStatus(c, 501, row.status === 'provisioning'
+        ? `no deployment is bound for app '${slug}'`
+        : await diagnoseUnboundScope(c.var.admin, c.get('actor'), row));
+    }
+    // A scope already in use is provisioned again only over its owner of record. A first install, and a
+    // retry of one, asks nothing.
     try {
       const refused = await retryTransient(() =>
-        establishedInstallRefusal(vertical, { tenantId: input.tenantId, scopeId: input.scopeId, status: before?.status }),
+        establishedInstallRefusal(vertical, { tenantId: input.tenantId, scopeId: input.scopeId, status: row.status }),
       );
       if (refused) return refuse(c, 'conflict', refused);
     } catch (e) {

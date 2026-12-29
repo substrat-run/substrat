@@ -1309,8 +1309,12 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
 
   it('a re-drain over the sibling it already activated runs no install without an owner of record', async () => {
     let calls = 0;
+    let unreadable = false;
     const vertical = {
-      ownerSeat: async () => ({ state: 'unknown', owner: null, firstSignIn: null, claimLink: null }),
+      ownerSeat: async () => {
+        if (unreadable) throw new ControlPlaneError(503, 'the app did not answer');
+        return { state: 'unknown', owner: null, firstSignIn: null, claimLink: null };
+      },
       provisionInstance: async (input: { scopeId: string; owner: string }) => {
         calls += 1;
         return { tenantId: t, scopeId: input.scopeId, owner: input.owner };
@@ -1325,6 +1329,9 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
       status: 'failed',
       error: expect.stringMatching(/Do not run it again/),
     });
+    // Only a seat that could not be read is retried; an app that answers it holds none settles the request.
+    unreadable = true;
+    expect(await handler(drained, { ...req, result: first.result })).toMatchObject({ status: 'pending' });
     expect(calls).toBe(1);
   });
 
