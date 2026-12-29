@@ -25,6 +25,15 @@ export const brokerErasure = z.object({ tenantId: z.string().min(1), scopeId: z.
 export type BrokerErasureRef = z.infer<typeof brokerErasure>;
 const counters = z.array(z.object({ name: z.string().min(1), seq: count }));
 
+/** One day's count of a broker (kernel's `BrokerCountDay`): ids, a channel and an outcome. */
+const countDay = z
+  .object({
+    day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), tenantId: z.string().min(1), scopeId: z.string().min(1),
+    channel: z.string().min(1), receiver: z.string(), outcome: z.string().min(1), n: count, shipped: count,
+  })
+  .strict();
+export type BrokerCountRef = z.infer<typeof countDay>;
+
 /** What the deployment's door is asked. No part of it but `to` and the limit comes from a person. */
 export const brokerMoveCall = z.discriminatedUnion('do', [
   z.object({ do: z.literal('state') }).strict(),
@@ -34,7 +43,8 @@ export const brokerMoveCall = z.discriminatedUnion('do', [
   z.object({ do: z.literal('put-back') }).strict(),
   z.object({ do: z.literal('undo'), bookmark: z.string().min(1) }).strict(),
   z.object({ do: z.literal('cancel'), erasures: z.array(brokerErasure) }).strict(),
-  z.object({ do: z.literal('open'), erasures: z.array(brokerErasure), counters }).strict(),
+  // `counts` only to a broker whose `shut` answered with them: an older one refuses a word it does not know.
+  z.object({ do: z.literal('open'), erasures: z.array(brokerErasure), counters, counts: z.array(countDay).optional() }).strict(),
 ]);
 export type BrokerMoveCall = z.infer<typeof brokerMoveCall>;
 export const brokerMoveRequest = z.object({ tenantId, environment: environmentName.optional(), call: brokerMoveCall }).strict();
@@ -57,7 +67,7 @@ export const brokerMoveState = z.object({
 });
 export type BrokerMoveStanding = z.infer<typeof brokerMoveState>;
 export const brokerScopesAnswer = z.array(z.object({ tenantId, scopeId }));
-export const brokerShutAnswer = z.object({ bookmark: z.string().min(1), undo: z.string().min(1), counters, erased: z.array(brokerErasure), taken: z.array(z.string().min(1)) });
+export const brokerShutAnswer = z.object({ bookmark: z.string().min(1), undo: z.string().min(1), counters, erased: z.array(brokerErasure), taken: z.array(z.string().min(1)), counts: z.array(countDay).optional() });
 export type BrokerShutAnswer = z.infer<typeof brokerShutAnswer>;
 
 /** A move, as staff ask for it. A limit is whole or absent: one number of the two would leave the other without any. */
@@ -76,6 +86,9 @@ export type BrokerMoveStep = z.infer<typeof brokerMoveStep>;
 /** How many ids a row keeps of the messages taken since the switch; `taken` is the number the facet still held, as a settled one is dropped in time. */
 export const BROKER_TAKEN_KEPT = 1_000;
 
+/** How many of the daily counts since the switch a row keeps, the newest days first. */
+export const BROKER_COUNTS_KEPT = 1_000;
+
 /** What `shut` read, as the admin log keeps it. No list of people: how many, and those the directory does not know, of which none is expected. */
 export const brokerShutRow = z
   .object({
@@ -86,6 +99,10 @@ export const brokerShutRow = z
     missing: z.array(brokerErasure),
     taken: count,
     takenIds: z.array(z.string().min(1)).max(BROKER_TAKEN_KEPT),
+    /** Absent where the broker is of a version that does not say. */
+    counts: z.array(countDay).max(BROKER_COUNTS_KEPT).optional(),
+    /** How many more there were. */
+    countsLeft: count.optional(),
   })
   .strict();
 export type BrokerShutRow = z.infer<typeof brokerShutRow>;

@@ -7,7 +7,7 @@
  * or be read from them before every erasure has run again. The same holds for a mark of a move so old that it
  * may have come back with a recovery nobody announced.
  */
-import { BrokerStore, type BrokerErasureTarget } from '@substrat-run/kernel';
+import { BrokerStore, type BrokerCountDay, type BrokerErasureTarget } from '@substrat-run/kernel';
 import { BROKER_PAGE_BYTES, brokerSqlOver, type BrokerCursor, type BrokerFacts, type BrokerPage, type BrokerSource } from './broker-move.js';
 import { tableExists } from './table-exists.js';
 
@@ -19,6 +19,8 @@ export interface BrokerFacetLeaves {
   readonly erased: readonly BrokerErasureTarget[];
   /** The ids of the messages it took since the switch and still holds. Nobody puts them back. */
   readonly taken: readonly string[];
+  /** Its daily counts from the day of the switch on. */
+  readonly counts: readonly BrokerCountDay[];
 }
 
 /** What call 1 answers with, for the platform's own record. */
@@ -46,7 +48,16 @@ export async function facetLeaves(facet: BrokerSource, switchedAt: number): Prom
   }
   const taken: string[] = [];
   for await (const r of rowsOf(facet, 'broker_messages')) if (Number(r.received_at) >= switchedAt) taken.push(String(r.id));
-  return { counters, erased, taken };
+  const since = new Date(switchedAt).toISOString().slice(0, 10);
+  const counts: BrokerCountDay[] = [];
+  for await (const r of rowsOf(facet, 'broker_count_days')) {
+    if (String(r.day) < since) continue;
+    counts.push({
+      day: String(r.day), tenantId: String(r.tenant_id), scopeId: String(r.scope_id), channel: String(r.channel) as BrokerCountDay['channel'],
+      receiver: String(r.receiver), outcome: String(r.outcome) as BrokerCountDay['outcome'], n: Number(r.n), shipped: Number(r.shipped_n),
+    });
+  }
+  return { counters, erased, taken, counts };
 }
 
 export interface BrokerScopeRef {
@@ -80,14 +91,17 @@ export interface BrokerReopening {
   readonly erasures: readonly BrokerErasureTarget[];
   /** The facet's numbering as call 1 read it. Empty where no call 1 was made. */
   readonly counters: BrokerFacts['counters'];
+  /** The facet's daily counts, as call 1 read them. */
+  readonly counts?: readonly BrokerCountDay[];
 }
 
-/** Every erasure over the object's rows, and its numbering no lower than the facet's. Again and again does no harm. */
+/** Every erasure over the object's rows, and its numbering and daily counts no lower than the facet's. Again and again does no harm. */
 export function readyRows(storage: DurableObjectStorage, given: BrokerReopening): void {
   // Without a receiver the store runs the schema's steps and owes nobody anything.
   const store = new BrokerStore(brokerSqlOver(storage), { subscriptions: [] });
   storage.transactionSync(() => {
     for (const target of given.erasures) store.eraseSubject(target);
+    store.carryCounts(given.counts ?? [], Date.now());
     for (const { name, seq } of given.counters) {
       const at = storage.sql.exec<{ seq: number }>('SELECT seq FROM sqlite_sequence WHERE name = ?', name).toArray()[0]?.seq;
       if (at === undefined) storage.sql.exec('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)', name, seq);

@@ -33,6 +33,7 @@ import {
   addBrokerCounts,
   nextBrokerCountShipAt,
   pruneBrokerCounts,
+  carryBrokerCounts,
   readBrokerCounts,
   shipBrokerCounts,
   type BrokerCountDay,
@@ -1404,6 +1405,11 @@ export class BrokerStore {
   /** #3474: the exact counts on or after `since` (a UTC day). */
   counts(since?: string): BrokerCountDay[] {
     return readBrokerCounts(this.sql, since);
+  }
+
+  /** #3466: the counts of the facet this broker was put back from. */
+  carryCounts(rows: readonly BrokerCountDay[], now: number): void {
+    carryBrokerCounts(this.sql, rows, now);
   }
 
   /** #3474: ship one batch of the counts the lake does not have yet; a throwing sink marks nothing. */
