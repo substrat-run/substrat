@@ -1937,9 +1937,12 @@ describe('a coordinator that reserves nothing, in front of a ScopeDO class that 
 // The permission suite runs against the DO's default tuple checker (scope tuples
 // in the ScopeDO, tenant tuples + roles in the ControlPlaneDO).
 permissionContractSuite('adapter-cloudflare', async () => {
+  // No lake bound, as on a host whose worker binds no lake stream: the shared K-24 test asserts the file
+  // store's confirmation alone. The lake's half is access-log-two-confirmations.test.ts's.
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,
+    directoryLake: false,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
   });
   return { host, cleanup: async () => host.close() };

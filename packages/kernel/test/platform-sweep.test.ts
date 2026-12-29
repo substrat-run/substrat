@@ -2459,6 +2459,33 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
     expect(report.accessLog).toMatchObject({ shipped: 0, marked: 0, pruned: 1, ref: null });
     expect(rows).toHaveLength(0);
   });
+
+  // K-24 with K-70: on a host with a directory lake, drained rows wait for the lake too. The pass keeps
+  // them, says why and since when, and past a week its errors carry it to staff.
+  it.each([
+    ['a day', 1, false],
+    ['eight days', 8, true],
+  ] as const)('reports drained rows the lake has not confirmed, held for %s', async (_name, days, alerts) => {
+    const rows = [{ id: genId(), drained: true }];
+    const { host, calls } = drainHost(rows);
+    const oldestUnconfirmedAt = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+    const admin = host.admin as unknown as Record<string, unknown>;
+    admin['pruneAccessLog'] = async () => { calls.push('prune'); return 0; };
+    admin['accessLogPruneHold'] = async () => { calls.push('hold'); return { reason: 'not-backfilled', oldestUnconfirmedAt }; };
+    const report = await runPlatformSweep(host, {
+      actor: ACTOR,
+      fetch: FETCH,
+      sweepers: {},
+      accessLogSink: { ship: async () => ({ ref: 'unused' }) },
+    });
+
+    expect(calls).toEqual(['read', 'prune', 'hold']);
+    expect(rows).toHaveLength(1);
+    expect(report.accessLog).toEqual({ shipped: 0, marked: 0, pruned: 0, ref: null, held: { reason: 'not-backfilled', oldestUnconfirmedAt } });
+    expect(report.errors.filter((e) => e.kind === 'access-log')).toEqual(
+      alerts ? [{ kind: 'access-log', id: 'access-log-held', error: expect.stringContaining('not-backfilled') }] : [],
+    );
+  });
 });
 
 /**

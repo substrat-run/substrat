@@ -1061,6 +1061,24 @@ idempotent by key, and the stamp is idempotent by its `IS NULL` guard. Step 4 pr
 independently of what this pass shipped, so a tick that died between stamp and prune
 self-heals rather than stranding rows.
 
+**Where the directory has a lake (K-70), a row waits for both copies.** A host whose worker
+binds the directory's lake stream (`directoryLake` on `CloudflareScopeHost`, read from the
+binding and never from what is captured) prunes a drained row only once the lake holds it
+too: the access log is captured, its backfill has finished, and the row is older than every
+row still queued for the lake. The lake's own window prune keeps an undrained row the same
+way. A capture that is off, not finished or stuck keeps every row, and the pass says so:
+`accessLog.held` in its report and its log line names the reason and the oldest row kept,
+and past a week the pass's errors carry it to the staff digest. The way out is to restore
+the capture (`DIRECTORY_LAKE_CAPTURE`), let its backfill finish, or repair the lake stream;
+the following passes then prune what both copies hold. A host with no lake keeps the file
+store's confirmation alone, unless its directory still captures for a lake or holds rows
+queued for one: that is a lost binding, so it keeps every row as `lake-not-bound`. Capture
+is switched on only by the pass's lake phase, which runs only where the stream is bound, so
+a host that never had a lake never meets this. The way out is the binding: restored, the next
+passes ship the queue and prune again. To retire a lake, keep it bound with
+`DIRECTORY_LAKE_CAPTURE=off` until the phase has removed the capture and drained the queue,
+then unbind it.
+
 The egress is itself audited: `drainAccessLog` in the admin log records how many rows left
 and where they landed, and `pruneAccessLog` records how many were then deleted — both with
 the applied payload in `after`, per `adminLogEntry`'s contract. *Which* rows a pruned range

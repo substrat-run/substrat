@@ -1,5 +1,5 @@
 import { R2_ANALYTICS_DAYS, drainedEvent, schedulePulseDue, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
-import { sweepDirectoryLake, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
+import { sweepDirectoryLake, type AccessLogPruneHold, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
 import type {
   AccessLogEntry,
   Connection,
@@ -293,6 +293,12 @@ const ACCESS_LOG_BATCH = 500;
  * outruns that inflow several times over and still bounds the pass.
  */
 const ACCESS_LOG_BATCHES_PER_PASS = 8;
+
+/**
+ * How long drained access-log rows may wait for the lake's confirmation before the pass's errors carry it to
+ * staff (`AccessLogSweepReport.held`). Until then the report and the worker's log line say it.
+ */
+const ACCESS_LOG_HOLD_ALERT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** How many events one pass drains PER SCOPE by default. */
 const EVENT_DRAIN_BATCH = 200;
@@ -1782,6 +1788,14 @@ export interface AccessLogSweepReport {
   pruned: number;
   /** Where the batch landed, as the sink reported it. Null when nothing shipped. */
   ref: string | null;
+  /**
+   * When this pass pruned nothing: why drained rows stay, and the oldest of them
+   * (`HostAdmin.accessLogPruneHold`). The rule is not weakened for it: on a host with a directory lake, a
+   * capture that is off, not backfilled or stuck keeps every row, and so does a host configured without one
+   * whose directory still captures for one (`lake-not-bound`); this is where that shows. Absent when nothing
+   * is held.
+   */
+  held?: AccessLogPruneHold;
 }
 
 /** One scope's share of `PlatformSweepReport.platformRequestUnsettleable` (#1637). */
@@ -2944,6 +2958,16 @@ async function runPlatformSweepPass(
     report.accessLog = { shipped: 0, marked: 0, pruned: 0, ref: null };
     try {
       await sweepAccessLog(host, options, options.accessLogSink, report.accessLog);
+      // The held rows are the directory's to keep, and the rule stays; past a week the directory has been
+      // growing for long enough that the pass's errors (the staff digest) carry it.
+      const held = report.accessLog.held;
+      if (held && Date.now() - Date.parse(held.oldestUnconfirmedAt) > ACCESS_LOG_HOLD_ALERT_MS) {
+        report.errors.push({
+          kind: 'access-log',
+          id: 'access-log-held',
+          error: `drained access-log rows are kept until the lake confirms them (${held.reason}); the oldest is from ${held.oldestUnconfirmedAt}`,
+        });
+      }
     } catch (err) {
       // One bad pass never sinks the sweep, and never prunes: a throw anywhere in
       // ship→stamp→prune leaves the rows exactly where they were.
@@ -3933,7 +3957,11 @@ async function sweepAccessLog(
       );
     }
     out.pruned += await host.admin.pruneAccessLog(options.actor, batch);
-    if (pending.length < batch) return;
+    if (pending.length < batch) break;
+  }
+  if (out.pruned === 0 && host.admin.accessLogPruneHold) {
+    const held = await host.admin.accessLogPruneHold(options.actor);
+    if (held) out.held = held;
   }
 }
 

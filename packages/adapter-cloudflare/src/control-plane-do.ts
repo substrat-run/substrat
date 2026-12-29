@@ -98,6 +98,9 @@ import {
   readDirectoryLakeBackfill,
   readDirectoryLakeCensus,
   readDirectoryLakeCapture,
+  accessLogLakeConfirmation,
+  accessLogPruneHoldOf,
+  type AccessLogPruneHold,
   readDirectoryOutbox,
   ADMIN_ARCHIVE_KEYS_DDL,
   adminArchiveKeyRecords,
@@ -11573,16 +11576,28 @@ export class ControlPlaneDO extends DurableObject {
     return result;
   }
 
-  /** ONLY drained rows. Age alone is not a licence to delete evidence (K-24). */
-  pruneAccessLog(limit: number, audit?: AdminEntryInput): number {
+  /**
+   * ONLY drained rows (K-24): age alone is not a licence to delete evidence. Where the host has a directory
+   * lake (`lake`, read from its configuration and never from what is captured), only rows both copies hold:
+   * drained to the file store AND confirmed by the lake (`accessLogLakeConfirmation`: captured, backfilled,
+   * and older than every row still queued for it). A capture that is off, not backfilled or stuck keeps every
+   * row, and says so (`accessLogPruneHold`); so does a lake pass that failed (owner decision 2026-12-27).
+   * Without a lake, a directory that still captures for one (a binding lost by mistake) keeps every row too.
+   */
+  pruneAccessLog(limit: number, audit?: AdminEntryInput, { lake = true }: { lake?: boolean } = {}): number {
     let pruned = 0;
     this.writeAndAudit(() => {
     assertRowLimit('limit', limit);
+    const confirmed = accessLogLakeConfirmation(doRedactionSql(this.sql), lake);
+    if (!confirmed.prune) return false;
+    const cut = confirmed.cut;
     const doomed = (
       this.sql
         .exec(
-          'SELECT id FROM _substrat_access_log WHERE drained_at IS NOT NULL ORDER BY id LIMIT ?',
-          limit,
+          cut === null
+            ? 'SELECT id FROM _substrat_access_log WHERE drained_at IS NOT NULL ORDER BY id LIMIT ?'
+            : 'SELECT id FROM _substrat_access_log WHERE drained_at IS NOT NULL AND at < ? ORDER BY id LIMIT ?',
+          ...(cut === null ? [limit] : [cut, limit]),
         )
         .toArray() as unknown as { id: string }[]
     ).map((r) => r.id);
@@ -11593,6 +11608,11 @@ export class ControlPlaneDO extends DurableObject {
     return pruned > 0;
     }, audit ? () => ({ ...audit, after: { pruned } }) : undefined);
     return pruned;
+  }
+
+  /** Why drained access-log rows stay, and the oldest of them; null when none is held. A read. */
+  accessLogPruneHold(lake = true): AccessLogPruneHold | null {
+    return accessLogPruneHoldOf(doRedactionSql(this.sql), lake);
   }
 
   // -- the SecretBox canary (#3464) ------------------------------------------

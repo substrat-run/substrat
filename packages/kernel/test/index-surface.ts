@@ -698,6 +698,9 @@ export const INDEX_VALUE_EXPORTS = [
   // K-70: the directory outbox's statements, run by both adapters; so are advanceDirectoryLakeBackfill,
   // ensureDirectoryLakeTriggers, readDirectoryLakeBackfill, readDirectoryLakeCapture, readDirectoryOutbox
   // and setDirectoryLakeCapture.
+  // The lake's half of an access-log row's two confirmations, read by the directory's file-store prune.
+  'accessLogLakeConfirmation',
+  'accessLogPruneHoldOf',
   'ackDirectoryOutbox',
   // A kernel-written file event's subject (file-event-subject.ts); both adapters classify through it.
   'actingPersonOf',

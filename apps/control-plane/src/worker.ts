@@ -5237,9 +5237,15 @@ async function passLakeOwned(env: Env, net: PassLakeNet, rec: Scope): Promise<bo
 
 const passSummaryOf = (env: Env) => (env[PASS_ACCESS_SUMMARY] ? { accessSummary: env[PASS_ACCESS_SUMMARY] } : {});
 
+/**
+ * K-24 with K-70: the directory has a lake when the worker binds its stream, so an access-log row waits for
+ * the lake's confirmation as well as the file store's. Read from the binding, never from what is captured.
+ */
+const directoryLakeOf = (env: Env) => ({ directoryLake: env.DIRECTORY_LAKE_STREAM !== undefined });
+
 /** A host over the directory alone, with no reach into a vertical: what the delegations read scopes through. */
 function directoryHostFor(env: Env): CloudflareScopeHost {
-  return new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, ...passSummaryOf(env) });
+  return new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, ...passSummaryOf(env), ...directoryLakeOf(env) });
 }
 
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
@@ -5249,6 +5255,7 @@ function hostFor(env: Env): CloudflareScopeHost {
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,
     ...passSummaryOf(env),
+    ...directoryLakeOf(env),
     // #4315 (§5.8): abort the open uploads first, as the connection, where uploads are on.
     ...(env.SOURCE_ITEM_UPLOAD === 'on' ? { beforeConnectionsEnd: (ending: ConnectionsEnding, h: ScopeHost) => endSourceUploadsBefore(env, h, ending) } : {}),
     // Per-tenant relational (#301) and blob (#473) stores, on the same platform
@@ -8983,7 +8990,8 @@ export default {
         pr.failed > 0 ||
         pr.pending > 0 ||
         (rc !== null && rc.behind > 0) ||
-        (al !== null && (al.shipped > 0 || al.pruned > 0)) ||
+        // K-24 with K-70: drained rows held for the lake are said on every pass while they last.
+        (al !== null && (al.shipped > 0 || al.pruned > 0 || al.held !== undefined)) ||
         skipped !== undefined ||
         notHeld !== undefined ||
         intentsNotHeld !== undefined ||
