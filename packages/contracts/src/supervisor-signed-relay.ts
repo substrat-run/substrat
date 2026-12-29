@@ -85,6 +85,8 @@ export const SUPERVISOR_VERIFIES_SIGNED_KEY = 'substrat.supervisor-verifies-sign
 /**
  * The `Symbol.for` key vertical-host's `mountPlatformSurface` sets: its door hands the supervisor the
  * proofs those two switches ask for. Its own key, since an app updates the two packages apart, and a
- * supervisor that verifies behind a door that hands nothing on refuses every such call.
+ * supervisor that verifies behind a door that hands nothing on refuses every such call. Both keys stand
+ * for the calls held when they were written: a call held later needs a new value of both
+ * (`PLATFORM_SIGNED_SCOPE_CALLS`).
  */
 export const DOOR_HANDS_SIGNED_KEY = 'substrat.door-hands-signed';

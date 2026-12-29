@@ -7,7 +7,8 @@
  * cannot take the switch (an older one served again, say) works without it. Off by default.
  *
  * What an upload cannot see is whether the router signs: with its `WIRE_SIGN` off a switched supervisor
- * refuses every relay, so whoever sets the relay's setting answers for that.
+ * refuses every relay, so whoever sets the relay's setting answers for that. Nor does it see what changes
+ * after it: scope-facets.md §7 lists what an app is taken out and uploaded again before.
  */
 import {
   DOOR_HANDS_SIGNED_KEY,

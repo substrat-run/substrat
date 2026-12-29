@@ -261,12 +261,12 @@ function ofAdminWindow(value: string | undefined): SwitchInForce {
   }
 }
 
-/** A signed path asked for that no upload is given now, whatever the setting names, is `held`. */
+/** A signed path asked for that no upload is given now, whatever the setting names, is `held`. A script uploaded before keeps what it was given. */
 function ofSignedPath(env: SwitchesEnv, path: SupervisorSignedPath): SwitchInForce {
   const { setting } = SUPERVISOR_SIGNED_PATHS[path];
   const row = ofSelection(setting, supervisorSignedApps(env[setting]));
   const held = supervisorSignedHeld(path, supervisorSignedEnvironmentOf(env));
-  return row.state === 'selected' && held !== null ? { ...row, state: 'held', held } : row;
+  return row.state === 'selected' && held !== null ? { ...row, state: 'held', held: `for each new upload: ${held}` } : row;
 }
 
 /**

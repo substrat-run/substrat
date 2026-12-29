@@ -92,7 +92,7 @@ describe('the signed calls a scope supervisor verifies (#3466)', () => {
     const rows = switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'acme/secret-app', SUPERVISOR_SIGNED_PEER_APPS: 'all', SUPERVISOR_SIGNED_PLATFORM_APPS: 'on' });
     expect(rows.filter((s) => s.setting.startsWith('SUPERVISOR_SIGNED_'))).toEqual([
       { setting: 'SUPERVISOR_SIGNED_RELAY_APPS', state: 'selected', apps: 1 },
-      { setting: 'SUPERVISOR_SIGNED_PEER_APPS', state: 'held', apps: 'all', held: expect.stringContaining('does not admit the peer call') },
+      { setting: 'SUPERVISOR_SIGNED_PEER_APPS', state: 'held', apps: 'all', held: expect.stringMatching(/^for each new upload: .*does not admit the peer call/) },
       { setting: 'SUPERVISOR_SIGNED_PLATFORM_APPS', state: 'unrecognised' },
     ]);
     const states = (env: Parameters<typeof switchesInForce>[0]) =>
