@@ -178,7 +178,8 @@ describe('a broker copied between its object and its facet (step B, slice 1)', (
     await on(async (h, state, t) => {
       await fill(h, state, t);
       const step = Number(h.sql('SELECT version FROM broker_schema')[0]!.version);
-      const cases: { why: RegExp; make: () => unknown; undo: () => unknown; carried?: BrokerCarried[]; peerCalls?: true; older?: true }[] = [
+      const cases: { why: RegExp; make: () => unknown; undo: () => unknown; carried?: BrokerCarried[]; peerCalls?: true; older?: true; unsaid?: true }[] = [
+        { why: /did not say whether the broker delivers/, make: () => {}, undo: () => {}, unsaid: true },
         { why: /has no receiver 'peer' for them/, make: () => {}, undo: () => {}, older: true, peerCalls: true },
         {
           why: /1 open deliveries are for the receiver 'peer', which the target does not have/,
@@ -213,7 +214,7 @@ describe('a broker copied between its object and its facet (step B, slice 1)', (
       for (const [i, c] of cases.entries()) {
         await c.make();
         const target = h.facetFor(`a${i}`, c.carried);
-        await expect(copyBroker(h.object(), c.older ? withoutPeer(target) : target, `a${i}`, { peerCalls: c.peerCalls === true })).rejects.toThrow(c.why);
+        await expect(copyBroker(h.object(), c.older ? withoutPeer(target) : target, `a${i}`, c.unsaid ? ({} as typeof ASKED) : { peerCalls: c.peerCalls === true })).rejects.toThrow(c.why);
         expect((await target.facts()).tables.every((x) => x.rows === 0)).toBe(true);
         h.drop();
         await c.undo();

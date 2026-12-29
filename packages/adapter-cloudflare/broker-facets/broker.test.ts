@@ -42,6 +42,7 @@ interface BrokerStub {
   probe(): Promise<{ envKeys: string[]; ambientEnvKeys: string[]; fetchError: string | null; instance: string }>;
   misuse(tenantId: string, scopeId: string, other: string): Promise<{ what: string; error: string | null }[]>;
   advance(ms: number): Promise<void>;
+  failures(): Promise<{ messageId: string; error: string; status: number | null }[]>;
   misuseCarried(other: string): Promise<{ what: string; error: string | null }[]>;
   relayProbe(tenantId: string, scopeId: string, other: string): Promise<{ what: string; value?: unknown; error: string | null }[]>;
 }
@@ -317,12 +318,21 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     expect(waits).toMatchObject({ messageId: held.id, receiver: 'peer', attempts: 0 });
     expect(await scopeOf(s).settledWith(held.id)).toBeNull();
 
+    // Tried and still pending: the scope keeps what the called app said, and the facet a status and a fixed text.
+    const pending = { status: 'pending', lastError: 'what the called app said' };
+    peerAnswers.push({ settle: pending });
+    const tried = await call();
+    await broker.handOff([tried], { mode: 'live', peer: true });
+    const failures = await until(() => broker.failures(), (f) => f.some((x) => x.messageId === tried.id));
+    expect(failures.find((f) => f.messageId === tried.id)).toEqual({ messageId: tried.id, status: 503, error: expect.stringMatching(/^the queued peer call was not delivered;/) });
+    expect(await scopeOf(s).settledWith(tried.id)).toMatchObject({ outcome: pending });
+
     // Not the broker's any more: the drain is asked for that very call.
     peerAnswers.push({ owned: false });
     const back = await call();
     await broker.handOff([back], { mode: 'live', peer: true });
     expect(await until(() => live(t, broker, 'peer'), (c) => c.delivered === 2)).toMatchObject({ delivered: 2 });
-    expect(mine().slice(2)).toEqual([{ ...ask, peerIntent: back.id }, expect.objectContaining({ platformRequests: true, peerCall: back.id })]);
+    expect(mine().slice(3)).toEqual([{ ...ask, peerIntent: back.id }, expect.objectContaining({ platformRequests: true, peerCall: back.id })]);
     expect(await scopeOf(s).settledWith(back.id)).toBeNull();
     expect(await live(t)).toEqual({});
   });

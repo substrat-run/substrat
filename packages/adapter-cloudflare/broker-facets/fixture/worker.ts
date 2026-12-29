@@ -60,7 +60,7 @@ const supervisorOptions = {
   }),
   app: FIXTURE_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['probe', 'misuse', 'advance', 'misuseCarried', 'relayProbe'],
+  forward: ['probe', 'misuse', 'advance', 'failures', 'misuseCarried', 'relayProbe'],
 };
 /** For the move's suite, which opens the facet itself. A function: an entry module exports no constant. */
 export const fixtureSupervisorOptions = () => supervisorOptions;

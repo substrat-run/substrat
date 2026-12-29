@@ -43,6 +43,11 @@ export class BrokerFacet extends Base {
     };
   }
 
+  /** What the facet's own rows say of a delivery that did not go. */
+  async failures() {
+    return this.ctx.storage.sql.exec('SELECT message_id AS messageId, last_error AS error, last_status AS status FROM broker_deliveries WHERE last_error IS NOT NULL').toArray();
+  }
+
   /** Move the broker's clock ahead. */
   async advance(ms: number): Promise<void> {
     skewMs += ms;

@@ -126,8 +126,8 @@ export interface BrokerPlatformHandle {
   /**
    * D-90 (§5): deliver one queued peer call now. The supervisor runs the whole of it, as the object form's
    * broker does (`platformPeerReceiver`): it reads the call from its scope, has the control plane deliver
-   * it, and settles the answer in the scope. The facet names the call and never its outcome. `not-owned`
-   * is the way back: the call is the drain's.
+   * it, and settles the answer in the scope. The facet names the call and never its outcome, and of a
+   * failure it gets the status, the wait and one fixed text. `not-owned` is the way back: the call is the drain's.
    */
   peerCall(message: BrokerIntentRef & { id: string }): Promise<BrokerAsk<'delivered' | 'not-owned'>>;
   /** A6: ask the control plane to ship one scope's events to the lake now (`askControlPlaneToShip`). */

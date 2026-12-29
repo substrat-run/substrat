@@ -244,8 +244,7 @@ interface BrokerPins {
 }
 
 /** A delivery failure as plain values, since its detail does not survive the RPC hop (`BrokerAsk`). */
-function askFailed(err: unknown): BrokerAsk<never> {
-  const message = err instanceof Error ? err.message : String(err);
+function askFailed(err: unknown, message = err instanceof Error ? err.message : String(err)): BrokerAsk<never> {
   if (!(err instanceof DeliveryFailure)) return { ok: false, message };
   return {
     ok: false,
@@ -256,6 +255,9 @@ function askFailed(err: unknown): BrokerAsk<never> {
     ...(err.waitMs !== undefined ? { waitMs: err.waitMs } : {}),
   };
 }
+
+/** All a facet is told of a peer call that was not delivered. */
+const PEER_CALL_NOT_DELIVERED = "the queued peer call was not delivered; its intent in the scope says where it stands";
 
 /**
  * What this script binds for a broker to be observed by, and whether it relays, and so what its facet is
@@ -408,7 +410,8 @@ class BrokerPlatform extends RpcTarget implements BrokerPlatformHandle {
       await platformPeerReceiver(this.#env, { fallback }).deliver(call);
       return { ok: true, value };
     } catch (err) {
-      return askFailed(err);
+      // When to ask again crosses, and never the reason: it can carry what the called app answered.
+      return askFailed(err, PEER_CALL_NOT_DELIVERED);
     }
   }
 

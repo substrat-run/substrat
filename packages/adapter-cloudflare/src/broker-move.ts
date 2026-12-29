@@ -348,6 +348,8 @@ export function brokerMoveRefusals(
   if (from.facts.schemaVersion !== to.facts.schemaVersion) {
     out.push(`the source's schema is at step ${from.facts.schemaVersion} and the target's at ${to.facts.schemaVersion}`);
   }
+  // Not said is not no: it may come from a caller the compiler never saw.
+  if (typeof asked.peerCalls !== 'boolean') out.push('whoever asked did not say whether the broker delivers this app\'s queued peer calls');
   const has = new Map(to.view.receivers.map((r) => [r.name, r]));
   for (const { receiver, deliveries } of from.facts.open) {
     if (!has.has(receiver)) out.push(`${deliveries} open deliveries are for the receiver '${receiver}', which the target does not have`);
