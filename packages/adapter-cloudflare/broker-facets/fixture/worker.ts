@@ -2,8 +2,8 @@
  * The fixture script: platform code only. Its broker class is the supervisor, and the broker's code
  * (`facet.ts`, bundled by the suite's config) arrives as a var holding text, never imported here.
  *
- * `FakeScopeDO` stands in for the app's scopes: it answers the three reads a broker's receivers
- * make, and settles its intents when the suite's control plane says the drain ran. `ScratchDO` is a
+ * `FakeScopeDO` stands in for the app's scopes: it answers the reads a broker's receivers
+ * make, records what a queued peer call was settled with, and settles its intents when the suite's control plane says the drain ran. `ScratchDO` is a
  * plain object whose storage the fence tests fill by hand.
  *
  * `ObservedBrokerDO` is the same supervisor with the three observability bindings an upload may add
@@ -20,12 +20,13 @@
  * else in this script registers a broker, so the isolate's slot is this class's alone.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { PLATFORM_DELIVERY_BROKER_KEY, RELAY_IMPORTS_BINDING, SUPERVISOR_RELAY_BINDING } from '@substrat-run/contracts';
+import { PEER_INVOKE_KIND, PLATFORM_DELIVERY_BROKER_KEY, RELAY_IMPORTS_BINDING, SUPERVISOR_RELAY_BINDING } from '@substrat-run/contracts';
 import {
   BROKER_DELIVERY_LAKE_BINDING,
   BROKER_LAKE_BINDING,
   BROKER_TELEMETRY_BINDING,
   type IntentState,
+  type PlatformRequestRawRow,
 } from '@substrat-run/kernel';
 import { registerPlatformDeliveryBroker } from '../../src/delivery-broker-platform.js';
 import {
@@ -59,7 +60,7 @@ const supervisorOptions = {
   }),
   app: FIXTURE_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['probe', 'misuse', 'advance', 'misuseCarried', 'relayProbe'],
+  forward: ['probe', 'misuse', 'advance', 'failures', 'misuseCarried', 'relayProbe'],
 };
 /** For the move's suite, which opens the facet itself. A function: an entry module exports no constant. */
 export const fixtureSupervisorOptions = () => supervisorOptions;
@@ -199,6 +200,21 @@ export class FakeScopeDO extends DurableObject {
   async eventLakeState(_id: string): Promise<'absent'> {
     await this.#count();
     return 'absent';
+  }
+  /** A queued peer call still pending here (`ScopeDO.pendingPlatformRequestById`). */
+  async pendingPlatformRequestById(id: string): Promise<PlatformRequestRawRow | null> {
+    await this.#count();
+    if ((await this.intentDeliveryState(id)) !== 'pending' || (await this.ctx.storage.get(`settled:${id}`))) return null;
+    return {
+      id, kind: PEER_INVOKE_KIND, payload: '{"vertical":"billing","operation":"doc/write"}', requested_by: '"system"', impersonation: null, status: 'pending',
+      attempts: 0, last_error: null, last_failure: null, result: null, requested_at: new Date().toISOString(), settled_at: null,
+    };
+  }
+  async settlePlatformRequestWithEvent(tenantId: string, scopeId: string, id: string, outcome: unknown): Promise<void> {
+    await this.ctx.storage.put(`settled:${id}`, { tenantId, scopeId, outcome });
+  }
+  async settledWith(id: string): Promise<unknown> {
+    return (await this.ctx.storage.get(`settled:${id}`)) ?? null;
   }
   /** An intent committed and pending in this scope. */
   async commit(id: string): Promise<void> {

@@ -108,11 +108,24 @@ export interface EntitlementRename {
   otherTenants?: number;
 }
 
+/**
+ * #3721: the scopes whose stored roles and seats refuse this version's roles, with the refusal: the
+ * caller's own by id, any other tenant's as a count.
+ */
+export interface RoleRefusals {
+  affected: { tenantId: string; scopeId: string; refusal: string }[];
+  otherTenants?: number;
+}
+
 /** What promoting a version would break, read before promoting. `entitlementRename` is absent when no tenant is stranded. */
 export interface PromotionImpact extends ExportBreaks {
   entitlementRename?: EntitlementRename;
   /** Why the renamed entitlement's tenants could not be read. The promote asks for the acknowledgement then too. */
   entitlementRenameUnavailable?: string;
+  /** Only when asked for, and absent when no scope refuses. The promote is refused while there is one; no acknowledgement passes it. */
+  roleRefusals?: RoleRefusals;
+  /** Why the roles could not be judged, for some of the scopes or all. May stand beside `roleRefusals`. */
+  roleRefusalsUnavailable?: string;
 }
 
 /** The migrations a version adds over a base, and what else the promote judges of the two. */
@@ -232,7 +245,8 @@ export interface PromoteResult {
   /**
    * The installs of a private app this promote did NOT move onto the new version, each with why: the
    * script an install runs on serves a copy marked as carried away, which holds none of its data, so
-   * there was nothing to move. The version is served and every other install moved; the install stays
+   * there was nothing to move; or the app at one end was built before a copy could carry a value the
+   * install holds. The version is served and every other install moved; the install stays
    * on the version it had. `overtaken`: a later promote or a bind reached the install first, and it
    * was left to that change instead. `intact`: its move stopped for a reason of its own (it was written
    * to all the while, or took too long), so it is served as it was, with its data in place.
@@ -283,6 +297,10 @@ export interface RestoreBody {
   stores?: StoreDump[];
   /** A person's word to load a dump that does not say which indexes, triggers and views it had; the admin row records the reason. */
   acceptSchemaLoss?: { reason: string };
+  /** Platform staff's word to load the cells the dump has no value for as NULL; the admin row records the reason and the columns. */
+  acceptEmptyCells?: { reason: string };
+  /** A dump file's own word on whether it is masked, sent as the file has it. */
+  masked?: unknown;
 }
 
 export interface ScopeRecord {
@@ -431,6 +449,8 @@ export interface BoundScopeVersion {
   verticalVersionId: string | null;
   vertical: string | null;
   servingRef?: string | null;
+  /** Where the bind moved a preview's or a fork's data to another script: what its version keeps beside that data, which stayed. */
+  leftBehind?: string;
 }
 
 export interface ListingRecord {

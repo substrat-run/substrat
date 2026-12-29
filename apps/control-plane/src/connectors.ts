@@ -120,6 +120,7 @@ import {
   ICS_CONNECTION_GRANTS,
   ICS_PROVIDER,
   ICS_SCRIPT_ROLES,
+  ICS_SCRIPT_SWEEP,
   icsBindingHealth,
   icsCredentialHosts,
   icsCredentialSummary,
@@ -206,6 +207,7 @@ import {
   placedBind,
   placedDispatch,
   placedProbeServe,
+  placedSweepServe,
   placedProbes,
   placedReconcile,
   placedSend,
@@ -1111,21 +1113,22 @@ const SHOPIFY: ConnectorRegistration = {
 const icsSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: ICS_PROVIDER,
   guard: guardFor(env, ICS_PROVIDER),
-  // The probes, where `REMOTE_CONNECTORS` places them on the connector's script; the sweep never is.
-  serve: placedProbeServe(env, icsScriptSpec(env), (request, io) => runIcsCall(request, io)),
+  // The probes and the sweep, where `REMOTE_CONNECTORS` places them on the connector's script; every other call, and
+  // each of these where it is not placed, is served here, as it always was.
+  serve: placedSweepServe(env, icsScriptSpec(env), placedProbeServe(env, icsScriptSpec(env), (request, io) => runIcsCall(request, io))),
   syncWrite: 'swap',
 });
 
 /**
  * The iCal connector's script placement (D-73): the roles its own script serves are the connector's
- * (`ICS_SCRIPT_ROLES`, the two probes), `REMOTE_CONNECTORS` only selects them, and the sweep, which is
- * handed a scope door and the connection's state, stays in this process whatever is switched on. Nothing
- * is deployed: with no provider named, every probe is served here as it always was. The script's egress
- * admits the one host the address names, read off the call.
+ * (`ICS_SCRIPT_ROLES`: the two probes and a scope's sweep), `REMOTE_CONNECTORS` only selects them. A sweep
+ * placed there lands through the door the router signs for the call (§5.1), in chunks the connector declares
+ * (`ICS_SCRIPT_SWEEP`). Nothing is deployed: with no provider named, every call is served here as it always
+ * was. The script's egress admits the one host the address names, read off the call.
  */
 export const icsScriptSpec = (env: ConnectorEnv): ConnectorScriptSpec => ({
   provider: ICS_PROVIDER,
-  script: { roles: ICS_SCRIPT_ROLES },
+  script: { roles: ICS_SCRIPT_ROLES, sweep: ICS_SCRIPT_SWEEP },
   serve: (request, io) => runIcsCall(request, io),
   config: () => ({}),
   hosts: (request) => {

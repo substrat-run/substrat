@@ -85,10 +85,13 @@ describe('the supervised broker opt-in (#3466)', () => {
   });
 
   it('refuses the opt-in early, given alone or malformed, and reads it beside supervised scopes', () => {
-    expect(supervisedBrokerDeclarationRefusal({ broker: 'supervised' })).toMatch(/substrat\.entry\.scopes is not[^]*Remedy: declare substrat\.entry\.scopes: "supervised"/);
+    expect(supervisedBrokerDeclarationRefusal({ broker: 'supervised' })).toMatch(/substrat\.entry\.scopes is neither "supervised" nor "new-supervised"[^]*Remedy: declare substrat\.entry\.scopes beside it/);
     expect(supervisedBrokerDeclarationRefusal({ broker: 'yes' as 'supervised', scopes: 'supervised' })).toMatch(/"supervised" or absent/);
     expect(supervisedBrokerDeclarationRefusal({ scopes: 'supervised' })).toBeNull();
-    expect(() => servesBrokerSupervised(project({ broker: 'supervised' }))).toThrow(/substrat serve refused: substrat\.entry\.broker is "supervised", and substrat\.entry\.scopes is not/);
+    // Step A: beside both scope classes too, and still refused where every scope is an object.
+    expect(supervisedBrokerDeclarationRefusal({ broker: 'supervised', scopes: 'supervised' })).toBeNull();
+    expect(supervisedBrokerDeclarationRefusal({ broker: 'supervised', scopes: 'new-supervised' })).toBeNull();
+    expect(() => servesBrokerSupervised(project({ broker: 'supervised' }))).toThrow(/substrat serve refused: substrat\.entry\.broker is "supervised", and substrat\.entry\.scopes is neither/);
     expect(servesBrokerSupervised(project(BOTH))).toBe(true);
     expect(servesBrokerSupervised(project(SCOPES))).toBe(false);
     expect(servesBrokerSupervised(project())).toBe(false);
@@ -97,7 +100,7 @@ describe('the supervised broker opt-in (#3466)', () => {
   // Each refusal is the first error `serve` meets: the entry check, wrangler and workerd all come after
   // it, and none of them could start in a bare temporary project without failing on something else.
   it.each([
-    ['the opt-in alone', () => ({ dir: project({ broker: 'supervised' }) }), /substrat serve refused: substrat\.entry\.broker is "supervised", and substrat\.entry\.scopes is not/],
+    ['the opt-in alone', () => ({ dir: project({ broker: 'supervised' }) }), /substrat serve refused: substrat\.entry\.broker is "supervised", and substrat\.entry\.scopes is neither/],
     ['an authored broker binding', () => ({ dir: project(BOTH, { durable_objects: { bindings: [{ name: 'SUBSTRAT_DELIVERY_BROKER', class_name: 'Mine' }] } }) }), /Rename the binding/],
     ['an authored local-serve marker, with no opt-in at all', () => ({ dir: project(undefined, { vars: { SUBSTRAT_LOCAL_SERVE: LOCAL_SERVE_MARKER } }) }), /mark of a local run/],
     ['--record-peers with no peer to record', () => ({ dir: project(), recordPeers: true }), /--record-peers records the calls between served apps/],

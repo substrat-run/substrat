@@ -4,8 +4,8 @@
  * Deployed into the vertical dispatch namespace as `substrat-connector-ics`, so the router dispatches it
  * with an outbound policy and every request for a feed leaves through the egress worker. It declares no
  * binding at all (`wrangler.jsonc`): no storage, no secret, no service. What it needs, the address
- * included, arrives in the call, and nothing outlives the call. It serves the two probes (`remote.ts`);
- * the sweep runs in the control plane's process.
+ * included, arrives in the call, and nothing outlives the call. It serves the two probes and a scope's sweep
+ * (`remote.ts`), the sweep through the door the call carries.
  *
  * The signed door (§3.5, `wire-door.ts`) stands in front of every call. With no router key list in the
  * script's configuration it lets everything through as before; every answer says the script's wire state
