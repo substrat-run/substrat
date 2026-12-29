@@ -187,15 +187,6 @@ describe('the platform email relay transport (#303)', () => {
    * browser's redirect chain and the person watching saw a page that never finished. Two more
    * services are behind this hop, which is two more things that can be slow.
    */
-  it('a refusal the caller hands in stops the send before any call is made (#4648)', async () => {
-    const { calls, fetchImpl } = fakeFetch({ ok: true, status: 200, body: { sent: true } });
-    const refuse = () => {
-      throw new Error('this region does not offer outgoing mail');
-    };
-    await expect(new PlatformRelayEmailTransport({ ...opts(fetchImpl), refuse }).send(relayInvite())).rejects.toThrow(/does not offer/);
-    expect(calls).toHaveLength(0);
-  });
-
   describe('who it sends as (#2098)', () => {
     const body = (calls: { init: { body: string } }[]) => JSON.parse(calls[0]!.init.body) as Record<string, unknown>;
 

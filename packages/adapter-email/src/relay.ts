@@ -59,12 +59,6 @@ export interface PlatformRelayOptions {
    * the platform side as that connection.
    */
   sender?: 'platform' | 'from';
-  /**
-   * Called before anything else in `send`; throws to refuse it. A region that offers no outgoing mail
-   * has the app say so here, rather than the POST failing with nowhere to go. This package takes no
-   * dependency on the platform's contracts, so the refusal is the caller's: `() => regionGuard(env, 'mail')`.
-   */
-  refuse?: () => void;
 }
 
 /**
@@ -121,7 +115,6 @@ export class PlatformRelayEmailTransport implements EmailTransport {
   constructor(private readonly opts: PlatformRelayOptions) {}
 
   async send(message: EmailMessage): Promise<SendResult> {
-    this.opts.refuse?.();
     const m = prepareMessage(message);
     // The relay is single-recipient (transactional reset/verification/invite mail always is);
     // fail loud rather than silently drop the rest of a list.
