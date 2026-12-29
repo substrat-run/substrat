@@ -131,6 +131,7 @@ import {
   sweeperOffence,
   type ScheduleRef,
 } from './schedule-sweeper.js';
+import { scheduleInputOffences } from './schedule-input.js';
 
 /**
  * Where this push runs: the generated deploy workflow runs THIS SAME CLI inside GitHub
@@ -739,6 +740,9 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
     ...sourceWriteDeclarationOffences(mod.permissions.modules.flatMap((m) => m.manifest.sourceWrites ?? []), mod.permissions.modules),
   ];
   if (sourceOffences.length > 0) throw new Error(`${basename(resolve(dir))}: ${sourceOffences.join('; ')}.`);
+  // A schedule whose operation refuses the input the schedule hands it fails on every run.
+  const scheduleOffences = scheduleInputOffences(mod.permissions.modules);
+  if (scheduleOffences.length > 0) throw new Error(`${basename(resolve(dir))}: ${scheduleOffences.join('; ')}.`);
   // #2430: a key a module declares `holder: 'system'` in a role a person can hold, an entity grant
   // shape or an owner grant (a module's, or this package's `substrat.ownerGrants`, which an install
   // grants its owner), refused before anything uploads, in `lint:permissions`' own words. The
