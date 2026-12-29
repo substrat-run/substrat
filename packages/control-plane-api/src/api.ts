@@ -296,7 +296,7 @@ import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost, JudgedBinding } from '@substrat-run/kernel';
-import { rebindReviewRefusalOf, uploadedFileAccept } from '@substrat-run/kernel';
+import { rebindReviewRefusalOf, setSweepFailing, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
@@ -7430,7 +7430,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!probe) {
       return refuseStatus(c, 501, `no probe registered for provider '${row.provider}'`);
     }
-    return c.json(connectionProbe.parse(await probe(c.var.host, row)));
+    const answer = connectionProbe.parse(await probe(c.var.host, row));
+    // Someone who has fixed the fault must not wait out the scheduled sweep's back-off.
+    if (answer.ok) await setSweepFailing(c.var.host, row, null).catch(() => undefined);
+    return c.json(answer);
   });
 
   /** The addresses a mail connection may send as (#2343) — the send test's picker, whole and uncut. */

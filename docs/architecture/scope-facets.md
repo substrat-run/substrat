@@ -1078,6 +1078,27 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   scope served as an object runs the call as `serveCall` would. Shown in local workerd
   (`scope-facets/signed-platform.test.ts`). The control plane's other calls (the queries, history,
   migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.
+
+  **Who gets a switch.** Each of the three is bound on a pushed script by the uploader alone, for the
+  apps a control plane setting names (`all`, or registry app ids; off by default):
+  `SUPERVISOR_SIGNED_RELAY_APPS`, `SUPERVISOR_SIGNED_PEER_APPS` and `SUPERVISOR_SIGNED_PLATFORM_APPS`, at
+  the app's next upload or serve. A named app gets a path only where its release can take it whole
+  (`supervisorSignedRefusal`): a scope facet, a supervisor and a door that carry the switch, each
+  read from the bundle by its key (`SUPERVISOR_VERIFIES_SIGNED_KEY`, `DOOR_HANDS_SIGNED_KEY`), and the
+  key lists and audience in the same upload. The relay also needs the platform's broker, and a release that runs
+  the supervisor alone, since a scope still served as an object takes no signed relay. The control plane's
+  calls also need the release to keep nonces. The control plane's own settings can hold a path for every app
+  (`supervisorSignedHeld`): the relay while `ENVIRONMENT_BROKER_RELAY` is on, since a supervisor refuses a relay
+  naming an environment for good, and the control plane's calls while its `WIRE_SIGN` is not on. Otherwise
+  the variable is not bound, the reason is logged, and the release uploads as before. All of it is read at the
+  upload, and nothing takes a bound variable off until the next one. So an app is taken out of the setting and
+  uploaded again before any of these: `ENVIRONMENT_BROKER_RELAY` goes on, either signer's `WIRE_SIGN` goes off,
+  or the script's key lists are withdrawn, which the fleet walk does without an upload and without touching these
+  variables. Two things are checked by hand before the relay's setting names an app, since no upload sees them:
+  that the router signs, and, where `ENVIRONMENT_BROKER_RELAY` was on, that no message for a named environment is
+  still queued, because the router's own switch of that name may still carry it and the supervisor would refuse
+  it for good. The peer path is refused for every app, whatever its release carries, until
+  the supervisor admits the peer call the control plane makes itself.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not

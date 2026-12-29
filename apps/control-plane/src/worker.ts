@@ -139,6 +139,7 @@ import {
   reapTenantThroughScopes,
   type OwnedReap,
   runConnectorSweep,
+  setSweepFailing,
   drainScopeEvents,
   type ConnectorSweepOptions,
   type OpsFailureInput,
@@ -293,6 +294,11 @@ import {
   executorFirstDueApps,
   sweepNetApps,
   scopeFacetMoveApps,
+  SUPERVISOR_SIGNED_PATH_NAMES,
+  SUPERVISOR_SIGNED_PATHS,
+  supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
+  type SupervisorSignedApps,
   facetEgressApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
@@ -591,6 +597,7 @@ import {
   connectFlowsFor,
   connectorSweepersFor,
   connectorSweepEveryMinutesFor,
+  connectorSweepNeverWaitedOutFor,
   connectionBindersFor,
   paymentCheckoutsFor,
   stripeBillingCardDoors,
@@ -1224,6 +1231,19 @@ export async function armUpsertedConnections(env: Env, upserted: { tenantId: Ten
     console.log('connector-upsert-arm', { tenantId: upserted.tenantId, provider: upserted.provider, ...check });
   } catch (err) {
     console.error('connector upsert arm failed; the walk arms it', err);
+  }
+}
+
+/**
+ * A person stored a connection's credential, so what its failing sweeps were being waited out for may
+ * be gone: the wait ends, and the next pass or alarm sweeps it. Never throws.
+ */
+async function endSweepWaits(env: Env, upserted: { tenantId: TenantId; vertical: string; provider: string }): Promise<void> {
+  try {
+    const host = hostFor(env);
+    for (const c of await host.admin.listConnections(SWEEP_ACTOR, upserted)) await setSweepFailing(host, c, null);
+  } catch (err) {
+    console.error('connector sweep wait not ended at a credential write; it ends on its own', err);
   }
 }
 
@@ -2674,6 +2694,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   FACET_EGRESS_APPS?: string;
   /**
+   * Track B (#3466): `all`, or exact registry app IDs, comma-separated, whose scope supervisors verify a
+   * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
+   * release cannot take the path is refused, with the reason in the log, and so is every app where this
+   * worker's own settings rule the path out (`supervisorSignedHeld`). Takes effect at the app's next
+   * upload or serve. The peer one selects no app yet, whatever it
+   * names (`SUPERVISOR_SIGNED_PEER_HELD`).
+   */
+  SUPERVISOR_SIGNED_RELAY_APPS?: string;
+  SUPERVISOR_SIGNED_PEER_APPS?: string;
+  SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -2971,6 +3002,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...scopeFacetMoveUploadOptions(env),
     // §8 (D-91): no app unless named; no wrangler config sets it.
     ...facetEgressUploadOptions(env),
+    // #3466: no app unless named.
+    ...supervisorSignedUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
@@ -3150,6 +3183,25 @@ function facetEgressUploadOptions(env: Pick<Env, 'FACET_EGRESS_APPS'>): { facetE
     console.warn(`No pushed app's scope facets reach the egress gate. FACET_EGRESS_APPS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { facetEgressApps: selection.apps } : {};
+}
+
+const supervisorSignedRefusalLogged = new Set<string>();
+
+/** #3466: the apps whose supervisors verify a signed call themselves, per path; a refused setting names none, once logged. */
+function supervisorSignedUploadOptions(
+  env: Pick<Env, 'SUPERVISOR_SIGNED_RELAY_APPS' | 'SUPERVISOR_SIGNED_PEER_APPS' | 'SUPERVISOR_SIGNED_PLATFORM_APPS' | 'ENVIRONMENT_BROKER_RELAY' | 'WIRE_SIGN'>,
+): Pick<Parameters<typeof createWfpUploader>[0], 'supervisorSigned'> {
+  const apps: SupervisorSignedApps = {};
+  for (const path of SUPERVISOR_SIGNED_PATH_NAMES) {
+    const { setting } = SUPERVISOR_SIGNED_PATHS[path];
+    const selection = supervisorSignedApps(env[setting]);
+    if (selection.state === 'selected') apps[path] = selection.apps;
+    if (selection.state === 'refused' && !supervisorSignedRefusalLogged.has(setting)) {
+      supervisorSignedRefusalLogged.add(setting);
+      console.warn(`No pushed app's scope supervisor verifies its signed calls. ${setting}: ${selection.reason}`);
+    }
+  }
+  return Object.keys(apps).length > 0 ? { supervisorSigned: { apps, environment: supervisorSignedEnvironmentOf(env) } } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;
@@ -4163,6 +4215,7 @@ function connectionUpsertOptionsFor(
           kickConnectionDrains(env, t, vertical).catch(() => undefined),
           reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
           armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+          endSweepWaits(env, { tenantId: t, vertical, provider }),
         ]),
       ),
   };
@@ -8462,6 +8515,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
         kickConnectionDrains(env, t, vertical),
         reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
         armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+        endSweepWaits(env, { tenantId: t, vertical, provider }),
       ]);
     },
     // #3365: a re-driven delivery is the scope's drain's to run now.
@@ -8575,6 +8629,7 @@ function connectorSweepOptionsFor(
       return outside ? outsideConnectorSweeper(outside, c) : undefined;
     },
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
+    sweepNeverWaitedOut: connectorSweepNeverWaitedOutFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running
     // version declares, before it is swept — so a company approved through a connect link lands
     // without anyone running `substrat connection bind`.
