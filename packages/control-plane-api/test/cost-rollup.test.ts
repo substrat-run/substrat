@@ -194,6 +194,24 @@ describe('the cost rollup reader', () => {
     expect(none.calls.some((c) => c.startsWith('scripts@'))).toBe(false);
   });
 
+  it("reads the other environment's list once per reader, and its failure changes no day's own scripts or names", async () => {
+    const cf = cloudflare();
+    const reader = createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cf.fetch, now: NOW, dispatchNamespace: 'ns-d' });
+    const first = await reader('2026-11-20');
+    const second = await reader('2026-11-19');
+    // One page of ours and one of the other, however many days the reader serves.
+    expect(cf.calls.filter((c) => c.startsWith('scripts@'))).toHaveLength(2);
+    expect(second.otherEnvironmentScripts).toEqual(first.otherEnvironmentScripts);
+    // The other list failing: the day is the same as one read without it, field for field.
+    let asked = 0;
+    const down = cloudflare({ dispatch: () => (asked++ % 2 === 0 ? Response.json({ result: SCRIPT_NAMES.map((id) => ({ id })), result_info: {} }) : new Response('no', { status: 500 })) });
+    const failing = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: down.fetch, now: NOW, dispatchNamespace: 'ns-d' })('2026-11-20');
+    const { otherEnvironmentScripts, ...rest } = failing;
+    expect(otherEnvironmentScripts).toBeUndefined();
+    const { otherEnvironmentScripts: _kept, ...firstRest } = first;
+    expect(rest).toEqual(firstRest);
+  });
+
   it('reads a day older than Cloudflare keeps container usage and R2 for without them, rather than having the day refused (#3316)', async () => {
     const cf = cloudflare();
     const day = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cf.fetch, now: NOW })('2026-10-01');
