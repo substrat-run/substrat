@@ -543,6 +543,8 @@ export interface AccountIntegration {
   multiAccount?: boolean;
   /** See {@link AppIntegration.sendsMail}. */
   sendsMail?: boolean;
+  /** See {@link AppIntegration.takesPayments}. */
+  takesPayments?: boolean;
   connections: Array<
     ConnectionView & {
       vertical: string;
