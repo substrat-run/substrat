@@ -167,7 +167,11 @@ describe('subject redaction — which intents an erasure selects', () => {
     const besideEvent = JSON.stringify({ executorId: 'signer', event, note: 'Anna Ek' });
     const inEnvelope = JSON.stringify({ executorId: 'signer', event: { ...event, note: 'Anna Ek' } });
     const nested = JSON.stringify({ executorId: 'signer', event: { ...event, entity: { ...event.entity, about: { ...event } } } });
-    for (const payload of [besideEvent, inEnvelope, nested]) {
+    // A key inside an envelope field, which the parse strips: the stored row is not what it reads, full or kept.
+    const labelled = { ...event, entity: { ...event.entity, label: 'Anna Ek' } };
+    const named = { ...event, actor: { system: 'x', name: 'Anna Ek' } };
+    const inside = [labelled, named].flatMap((e) => [e, { ...e, payload: null }].map((ev) => JSON.stringify({ executorId: 'signer', event: ev })));
+    for (const payload of [besideEvent, inEnvelope, nested, ...inside]) {
       expect(connectorDeliveryWithoutSubject('connector:signer', payload, subject)).toBeNull();
       expect(intentPayloadCarriesSubject(payload, subject)).toBe(true);
     }

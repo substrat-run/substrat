@@ -323,6 +323,15 @@ const CONNECTOR_DELIVERY_NOTES: ReadonlySet<string> = new Set([
   CONNECTOR_DELIVERY_SETTLED_NOTE,
 ]);
 
+/** A JSON value's text with every object's keys sorted, so two values compare without key order. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v !== null && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : v,
+  );
+}
+
 /**
  * A routed connector delivery of an event this erasure empties, in exactly the platform's own shape
  * (`connector:<provider>`, `{ executorId, event }` and nothing else, the event holding only the
@@ -355,7 +364,11 @@ export function connectorDeliveryWithoutSubject(
   if (envelope['subjectId'] !== subjectId || typeof envelope['piiClass'] !== 'string' || envelope['piiClass'] === 'none') return null;
   const { payload, ...rest } = envelope;
   const emptied = { executorId, event: { ...rest, payload: null } };
-  if (!connectorDispatchPayload.safeParse(emptied).success) return null;
+  const read = connectorDispatchPayload.safeParse(emptied);
+  // The parse strips a key it does not know at any depth (a label beside an entity's id, a name beside
+  // an actor's): what it reads back must be what is stored, key order aside, or it is not the
+  // platform's own shape.
+  if (!read.success || canonical(read.data) !== canonical(emptied)) return null;
   // Inside the envelope's own fields, holding the subject: not this.
   if (Object.values(rest).some((v) => carriesSubject(v, subjectId))) return null;
   if (payload === undefined || payload === null) return 'kept';
