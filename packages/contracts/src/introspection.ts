@@ -802,7 +802,7 @@ export type DirectoryDumpPage = z.infer<typeof directoryDumpPage>;
 
 /**
  * What a copy that read tables by reference holds of them (#3389). `expected` is the rows the table held at
- * the copy's instant (its horizon), `read` the rows the copy carries, `left` how many of the `expected` rows had
+ * the copy's instant (its horizon), `read` the rows the copy carries, `left` at least how many of the `expected` rows had
  * left the table (retention, a drain or a prune) when it had been read to its end. `left` is absent on a copy
  * stored before it was counted.
  */

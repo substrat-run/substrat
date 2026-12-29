@@ -4481,7 +4481,7 @@ describe('control-plane API', () => {
       expect((await read()).note).toContain('was not checked');
       await put('2026-12-26T02:00:00.000Z', { whole: true, problems: [], tables: [{ ...sweep, left: 2 }] });
       const counted = await read();
-      expect(counted.note).toContain('2 row(s) had left them meanwhile');
+      expect(counted.note).toContain('at least 2 row(s) had left them meanwhile');
       expect(counted.note).not.toMatch(/not checked|every row it should/);
       await store.delete({ capturedAt: '2026-12-26T01:00:00.000Z' });
       await store.delete({ capturedAt: '2026-12-26T02:00:00.000Z' });
