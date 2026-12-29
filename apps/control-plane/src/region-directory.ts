@@ -1,4 +1,4 @@
-import { regionCredential } from './region-credentials.js';
+import { CredentialStoreUnavailable, regionCredential } from './region-credentials.js';
 import { pollRegionStatus } from './region-health.js';
 import { regionRunsOf, regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
 import { EncryptJWT } from 'jose';
@@ -13,6 +13,23 @@ interface Destination {
   baseDomain: string;
   platformSecretRef: string;
 }
+
+/**
+ * Why a publication failed, as the log says it: a class from this list and nothing else. No address, no text from the
+ * host or the storage provider, and no error message, any of which could carry one.
+ */
+export type PublicationFailure =
+  | 'no usable credential'
+  | 'credential store unavailable'
+  | 'not built' // the directory could not be read together, so nothing was sent
+  | 'inconsistent'
+  | 'too large'
+  | 'unreachable'
+  | 'timed out'
+  | `refused with status ${number}`
+  | 'not recorded'; // the region accepted it; what it serves could not be written down
+
+class InconsistentDirectory extends Error {}
 
 type Directory = Pick<HostAdmin, 'listHostnames' | 'listScopes'> & RegionReads & {
   readRegionRoute(hostname: string, tenantId: TenantId): Promise<Omit<FleetDirectory['entries'][number], 'hostname'> | undefined>;
@@ -87,7 +104,7 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
       // A promote or rebind between two aliases must not install two releases
       // against the same SQLite database. Leave the last complete snapshot in place.
       const prior = releases.get(scopeId);
-      if (byHost.has(hostname) || (prior && prior !== release)) throw new Error('Inconsistent region directory');
+      if (byHost.has(hostname) || (prior && prior !== release)) throw new InconsistentDirectory();
       releases.set(scopeId, release);
       seen.set(scopeId, { published: release, held });
       const entry = { hostname, target, release };
@@ -144,11 +161,26 @@ export async function publishRegionDirectories(
   db: D1Database, admin: Directory, actor: PlatformActorId, bindings: object, send: typeof fetch = fetch,
 ): Promise<void> {
   const regions = await db.prepare(`SELECT id, base_domain AS baseDomain, platform_secret_ref AS platformSecretRef
-    FROM fleet_regions`).all<Destination>();
+    FROM fleet_regions ORDER BY id`).all<Destination>();
   for (const { id, baseDomain, platformSecretRef } of regions.results) {
+    // Read when asked, not with the list: the pass may have spent a while on the regions before this one, or on building
+    // this one, and staff can have paused it meanwhile.
+    const paused = () => db.prepare("SELECT 1 FROM fleet_regions WHERE id = ? AND status = 'paused'").bind(id).first();
+    // The class of whatever fails next: each step sets it before it starts.
+    let failure: PublicationFailure = 'not built';
     try {
+      // Staff paused it: it is asked nothing and sent nothing. Its credential is still read, because a scheduled read is
+      // what moves a stored credential to a new master key.
+      if (await paused()) {
+        await regionCredential(db, bindings, id, 'platform', platformSecretRef)
+          .catch(() => console.warn('Region credential could not be read while paused', id));
+        continue;
+      }
+      failure = 'no usable credential';
       const secret = await regionCredential(db, bindings, id, 'platform', platformSecretRef);
       if (!secret) continue; // Registration can precede provisioning.
+      const key = await fleetDirectoryKey(id, secret);
+      failure = 'not built';
       // What the region's build runs, asked before the pass is judged by it. A region that answers without a build is an old one and runs
       // nothing. One that does not answer keeps what it last said, which ages out of use (`regionRunsOf`).
       const status = await pollRegionStatus({ id, baseDomain, platformSecretRef }, { [platformSecretRef]: secret }, send);
@@ -161,20 +193,35 @@ export async function publishRegionDirectories(
       const body = await new EncryptJWT({ directory })
         .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
         .setAudience(id).setIssuedAt().setExpirationTime('90s')
-        .encrypt(await fleetDirectoryKey(id, secret));
-      if (body.length > FLEET_DIRECTORY_MAX_BYTES) throw new Error('Region directory too large');
+        .encrypt(key);
+      if (body.length > FLEET_DIRECTORY_MAX_BYTES) {
+        failure = 'too large';
+        throw new Error();
+      }
+      // A pause made while this directory was built keeps it here: the region's 45 minutes count from the last one sent.
+      failure = 'not built';
+      if (await paused()) continue;
+      failure = 'unreachable';
       const response = await send(`https://control.${baseDomain}${FLEET_DIRECTORY_PATH}`, {
         method: 'PUT', redirect: 'error', body, signal: AbortSignal.timeout(10_000),
+      }).catch((error: unknown) => {
+        failure = (error as { name?: unknown } | null)?.name === 'TimeoutError' ? 'timed out' : 'unreachable';
+        throw error;
       });
-      if (response.status !== 204) throw new Error('Region refused the directory');
+      if (response.status !== 204) {
+        failure = `refused with status ${response.status}`;
+        throw new Error();
+      }
+      failure = 'not recorded';
       await record();
       // The region has the directory by now: a failure to note it is its own line and does not read as a failed publication.
       await db.prepare(`INSERT INTO fleet_region_status (region_id, accepted_pass_at) VALUES (?, ?)
         ON CONFLICT (region_id) DO UPDATE SET accepted_pass_at = excluded.accepted_pass_at`).bind(id, new Date().toISOString()).run()
         .catch(() => console.error('Region directory accepted, but the time of it could not be recorded', id));
-    } catch {
-      // One unavailable region must not suppress the next. Never log the payload or key.
-      console.error('Region directory publication failed', id);
+    } catch (error) {
+      // One unavailable region must not suppress the next. Never log the payload, the key or the error itself.
+      console.error('Region directory publication failed', id, error instanceof InconsistentDirectory ? 'inconsistent'
+        : error instanceof CredentialStoreUnavailable ? 'credential store unavailable' : failure);
     }
   }
 }
