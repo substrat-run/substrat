@@ -5,6 +5,7 @@ import {
   type ScopeTablePage,
 } from '@substrat-run/contracts';
 import { isWireNonceTable } from '@substrat-run/kernel';
+import { LAST_ERASED_AT, RECORDED_SINCE } from './erasure-mark.js';
 
 /**
  * Read-only introspection of one issuer DO's SQLite (kernel-design §5.4's admin-query
@@ -30,7 +31,7 @@ export const REDACTED = '[redacted]';
 /**
  * Secret-bearing columns, by table. Everything else (ids, emails, timestamps, flags)
  * passes through — an operator debugging "why can't this user sign in" needs the row,
- * not the credential inside it. `config.value` is redacted WHOLESALE: it holds the
+ * not the credential inside it. `config.value` is redacted but for `READABLE_CONFIG`: it holds the
  * issuer's generated signing secret and delivered `cfg:` entries (which can include
  * ADMIN_PASSWORD), and the Env tab already shows declared config honestly.
  */
@@ -65,6 +66,9 @@ export const REDACTED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   // material of one would be a worse bug than the one it exists to diagnose, so the rule is
   // held at the WRITE rather than here, where a redaction could only hide it from one reader.
 };
+
+/** The `config` rows whose value is shown: two times this issuer wrote itself, which no setting can name. */
+const READABLE_CONFIG: ReadonlySet<unknown> = new Set([RECORDED_SINCE, LAST_ERASED_AT]);
 
 /** The narrow slice of `SqlStorage` introspection needs (structurally satisfied by the DO's). */
 export interface SqlExec {
@@ -121,11 +125,13 @@ export function introspectTable(
   const columns = cursor.columnNames;
   const secret = new Set(REDACTED_COLUMNS[table] ?? []);
   const redacted = columns.map((c) => secret.has(c));
-  const rows = Array.from(cursor.raw(), (row) =>
-    (row as unknown[]).map((cell, i) => {
+  const configKey = table === 'config' ? columns.indexOf('key') : -1;
+  const rows = Array.from(cursor.raw(), (row) => {
+    const readable = READABLE_CONFIG.has(row[configKey]);
+    return row.map((cell, i) => {
       const value = cellToJson(cell);
-      return redacted[i] && value != null ? REDACTED : value;
-    }),
-  );
+      return redacted[i] && !readable && value != null ? REDACTED : value;
+    });
+  });
   return { table, columns, rows, rowCount: rowCountOf(sql, table), limit: l, offset: o };
 }

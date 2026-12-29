@@ -4990,6 +4990,31 @@ export function scopeHostContractSuite(
         expect((await host.admin.auditLog(staff, ownRestores)).length).toBe(restoresInCopy + 1);
       });
 
+      // #5537: a restore takes the directory's status history back, and the changes after it must not
+      // arrive at a revision that was read before it.
+      it('a status revision read before a restore does not come again after it (#5537)', async () => {
+        const t = tenantId.parse(ulid());
+        const sc = scopeId.parse(ulid());
+        await host.admin.createTenant(staff, { id: t, slug: `rev-${t.toLowerCase()}`, name: 'Revisions' });
+        await host.provisionScope(staff, { tenantId: t, scopeId: sc, jurisdiction: 'eu' });
+        await host.admin.activateScope(staff, t, sc);
+        const bounce = async () => {
+          await host.admin.suspendScope(staff, t, sc);
+          await host.admin.unsuspendScope(staff, t, sc);
+        };
+        const read = async () => (await host.admin.scopeLifecycleRevisions(staff, t, [sc]))[sc];
+        const backup = await host.admin.exportDirectory(staff);
+        // One more admin-log row than the restored history will have, so row numbers come round too.
+        const other = tenantId.parse(ulid());
+        await host.admin.createTenant(staff, { id: other, slug: `rev-${other.toLowerCase()}`, name: 'Other' });
+        await bounce();
+        const confirmed = await read();
+
+        await host.admin.restoreDirectory(staff, backup);
+        await bounce();
+        expect(await read()).not.toBe(confirmed);
+      });
+
       // #4828 (1), the owner's decision: a restore never brings back a connection revoked after the
       // copy was taken. The tombstone the revoke left in the directory is carried across the replace,
       // and the revoke applied again to the copy's live row: the secret, the connector state (where
@@ -7611,6 +7636,20 @@ export function scopeHostContractSuite(
           .every((copy) => copy.scriptRef === ref && [first, next].includes(copy.moveId))).toBe(true);
       }
       expect(beforeClaim.map((copy) => copy.moveId).sort()).toEqual([first, next].sort());
+    });
+
+    it('a settle asked for only while pending settles a pending entry, and leaves a settled one as it is (#1722)', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      const ref = `version-${ulid().toLowerCase()}`;
+      const move = ulid();
+      const settle = (to: 'eligible' | 'retained', ifPending: boolean) =>
+        host.admin.settleScopeScriptCopy(staff, t1, s, ref, move, to, undefined, { ifPending });
+      const state = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s })).map((c) => c.state);
+      await host.admin.recordScopeScriptCopy(staff, t1, s, ref, move);
+      expect([await settle('eligible', true), await state()]).toEqual([true, ['eligible']]);
+      expect([await settle('retained', true), await state()]).toEqual([false, ['eligible']]);
+      expect([await settle('retained', false), await state()]).toEqual([true, ['retained']]);
     });
 
     it('a settle to stranded keeps the class, writes an entry under the fixed move id where none is, and nothing settles it again (#5537)', async () => {
@@ -10368,6 +10407,24 @@ export function scopeHostContractSuite(
 
       const entries = await host.admin.auditLog(staff, { scopeId: sc });
       expect(entries.map((e) => e.action)).toContain('activateScope');
+    });
+
+    it('counts each status change of a scope, so one that moved and moved back reads differently (#5537)', async () => {
+      const t = tenantId.parse(ulid());
+      const sc = scopeId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: sc, jurisdiction: 'eu' });
+      const read = async () => (await host.admin.scopeLifecycleRevisions(staff, t, [sc]))[sc] ?? '';
+
+      const provisioned = await read();
+      await host.admin.activateScope(staff, t, sc);
+      const active = await read();
+      await host.admin.suspendScope(staff, t, sc);
+      await host.admin.unsuspendScope(staff, t, sc);
+      expect(new Set([provisioned, active, await read()]).size).toBe(3);
+
+      // Another tenant's scope, and one that does not exist, are absent.
+      expect(await host.admin.scopeLifecycleRevisions(staff, t1, [sc, scopeId.parse(ulid())])).toEqual({});
     });
 
     // -- the hostname map (K-26) ---------------------------------------------

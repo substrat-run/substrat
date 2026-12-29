@@ -520,7 +520,7 @@ export function promotedToast(
   slug: string,
   channel: string,
   skipped: readonly SkippedSafetyCopy[] = [],
-  /** Installs it did not move onto the new version, for the same reason: they stay on the version they had. */
+  /** Installs it did not move onto the new version: they stay on the version they had. */
   notMoved: readonly NotMovedInstall[] = [],
   held?: HeldInstalls,
 ): { status: 'success' | 'warning'; title: string; detail: string } {
