@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FetchLike } from '@substrat-run/kernel';
-import { prepareShopifyCandidate, probeShopifySecret, ShopifyKeyRefusal } from '../src/index.js';
+import { prepareShopifyCandidate, probeShopifySecret, runShopifyCall, ShopifyKeyRefusal } from '../src/index.js';
 import { ShopifyMock, type ShopifyMockOptions } from '../src/mock.js';
 import { NOW } from './fixture.js';
 
@@ -78,5 +78,39 @@ describe('shopify — a shop that quotes the credential it was sent', () => {
       expect(words).toMatch(/failed|refused/);
       expect(words).not.toMatch(/made-up|partly/);
     }
+  });
+});
+
+describe('shopify — the prepare call (#3377)', () => {
+  const candidate = { shop: 'https://ACME.myshopify.com/admin', clientId: 'client-id', clientSecret: 'made-up-client-secret' };
+  const shop = () => new ShopifyMock({ now: () => NOW, clientId: candidate.clientId, clientSecret: candidate.clientSecret }).fetch;
+  const call = (body: Record<string, unknown>, fetch: FetchLike) => runShopifyCall({ role: 'prepare', provider: 'shopify', ...body }, { fetch, options: { sleep: async () => {} } });
+
+  it("answers the credential under the shop's own name", async () => {
+    await expect(call({ candidate }, shop())).resolves.toEqual({ ok: true, result: { secret: { ...candidate, shop: 'acme.myshopify.com' } }, state: [], uses: [] });
+  });
+
+  // A shop that quotes the secret back, refusing the app and failing.
+  const quoting = (status: number) =>
+    (async () => Response.json({ error: 'no', error_description: `no app for ${candidate.clientSecret}` }, { status })) as unknown as FetchLike;
+  it.each<[string, Record<string, string>, Record<string, string> | undefined, FetchLike, number]>([
+    ['an incomplete credential', { shop: 'acme', clientSecret: candidate.clientSecret }, undefined, shop(), 422],
+    ['an app the shop refuses', candidate, undefined, quoting(401), 422],
+    ['an address that is no shop', { ...candidate, shop: 'shop.acme.se' }, undefined, shop(), 422],
+    ["another shop's app", candidate, { shop: 'other.myshopify.com', clientId: 'held-id', clientSecret: 'made-up-held-secret' }, shop(), 422],
+    ['a shop that does not answer', candidate, undefined, quoting(500), 503],
+  ])('refuses %s as its result, in the words and with the status of the preparation itself, and no credential', async (_, given, previous, fetch, status) => {
+    const thrown = await prepareShopifyCandidate({ fetch, sleep: async () => {} })(given, previous).then(() => null, (e: Error & { status: number }) => ({ status: e.status, error: e.message }));
+    const answer = await call({ candidate: given, ...(previous ? { previous } : {}) }, fetch);
+    expect(answer).toEqual({ ok: true, result: { refusal: thrown }, state: [], uses: [] });
+    expect(thrown!.status).toBe(status);
+    expect(JSON.stringify(answer)).not.toContain('made-up');
+  });
+
+  it('refuses a call that does not read as one by its field, never its value', async () => {
+    const bad = await call({ candidate: { ...candidate, clientSecret: ['made-up-client-secret'] } }, shop()).then(() => '', String);
+    expect(bad).toMatch(/not a connector call: candidate\.clientSecret/);
+    expect(bad).not.toContain('made-up');
+    await expect(call({ provider: 'woocommerce', candidate }, shop())).rejects.toThrow('this connector serves shopify, not woocommerce');
   });
 });
