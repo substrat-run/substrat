@@ -4952,7 +4952,8 @@ function scopeClass(
       if (!due) return {};
       try {
         const settledMail = await this.queue.enqueue(() =>
-          // Each step in a transaction of its own (`clearSettledMail`): a visit cut off part way keeps what it finished.
+          // Each step in a transaction of its own (`clearSettledMail`): a step that throws keeps the ones before it. A reset keeps
+          // none of the turn, whose writes land together; its limit of characters read is what keeps a visit small enough to finish.
           clearSettledMail(this.switchSql(), { now: new Date().toISOString(), stored: storedMail }, (step) => this.revision.transactionSync(step)),
         );
         // Answered to a pass that asked; an older one gets the answer it knows.

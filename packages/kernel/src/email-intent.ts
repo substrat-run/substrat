@@ -476,8 +476,10 @@ export type SettledMailAnswer = z.infer<typeof settledMailAnswer>;
 /**
  * A scope's settled mail, one bounded turn of it. The caller says when it is, what to do with stored mail, and
  * may lower the limits; whoever calls it (the control plane's daily visit, today) decides nothing else. `each`
- * runs one step in a transaction of the caller's: what is due, then each stored mail on its own, so a visit cut
- * off part way keeps every mail it finished and the next one starts after them.
+ * runs one step in a transaction of the caller's: what is due, then each stored mail on its own, so a step that
+ * throws keeps every mail before it and the next visit starts after them. A Durable Object reset or out of CPU
+ * keeps none of the visit, since the writes of one turn land together: what makes a visit small enough to finish
+ * is its limit of what it reads (`limits.chars`, {@link STORED_MAIL_CHARS_PER_VISIT}).
  *
  * What is due comes first and has a limit of its own, so stored mail never holds it up. `stored` unset does
  * only that. No row is visited twice for the same step, so none can hold up the ones behind it.
