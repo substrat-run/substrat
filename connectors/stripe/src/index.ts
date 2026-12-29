@@ -1104,7 +1104,8 @@ async function probeWith(conn: StripeCredential, options: StripeCallOptions): Pr
  * before the key is stored, on every way a key reaches a connection. It pins the key to the account
  * and mode Stripe names for it, stored with the key as `account`, whatever the paste carried.
  *
- * On a replacement (`previous` is the live connection's credential) it refuses, before anything is
+ * On a replacement (`previous` is the account the live connection's credential was pinned to, and never
+ * its key) it refuses, before anything is
  * stored, a key for another account or the same account's other mode: nothing the connection keeps
  * is true of that one. Since #3211 the platform keys a Stripe connection on the account its probe
  * names, so `previous` is the same account's credential and this holds trivially — except for a
@@ -1117,7 +1118,7 @@ async function probeWith(conn: StripeCredential, options: StripeCallOptions): Pr
  */
 export function prepareStripeCandidate(
   options: StripeConnectorOptions,
-): (candidate: Record<string, string>, previous: Record<string, string> | undefined) => Promise<{ secret: Record<string, string> }> {
+): (candidate: Record<string, string>, previous: { account?: string } | undefined) => Promise<{ secret: Record<string, string> }> {
   return async (candidate, previous) => {
     const parsed = stripeSecret.safeParse(candidate);
     if (!parsed.success) throw new StripeKeyRefusal(`invalid Stripe credential: ${parsed.error.issues.map((i) => i.message).join(', ')}`, 422);
@@ -1132,7 +1133,7 @@ export function prepareStripeCandidate(
     }
     const account = stripeAccountRef(id, api.live());
     if (previous !== undefined) {
-      const pinned = stripeSecret.safeParse(previous).data?.account;
+      const pinned = stripeSecret.shape.account.safeParse(previous.account).data;
       const [pinnedId, pinnedMode] = pinned?.split(':') ?? [];
       const [, mode] = account.split(':');
       const asNew = 'connect it as a new connection: disconnect Stripe, then connect again with this key';

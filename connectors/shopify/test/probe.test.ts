@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { prepareShopifyCandidate, probeShopifySecret, ShopifyKeyRefusal } from '../src/index.js';
+import type { FetchLike } from '@substrat-run/kernel';
+import { prepareShopifyCandidate, probeShopifySecret, runShopifyCall, ShopifyKeyRefusal } from '../src/index.js';
 import { ShopifyMock, type ShopifyMockOptions } from '../src/mock.js';
 import { NOW } from './fixture.js';
 
@@ -54,5 +55,62 @@ describe('shopify candidate preparation', () => {
     const other = prepare(typed, { shop: 'other.myshopify.com' });
     await expect(other).rejects.toBeInstanceOf(ShopifyKeyRefusal);
     await expect(other).rejects.toThrow(/this connection is for other\.myshopify\.com/);
+  });
+});
+
+describe('shopify — a shop that quotes the credential it was sent', () => {
+  const secret = { shop: 'acme.myshopify.com', clientId: 'client-id', clientSecret: 'made-up+client-secret' };
+  const token = 'made-up-access-token';
+  const minted = () => Response.json({ access_token: token, scope: 'read_products,read_orders' });
+  const refused = (over: { status: number; body: unknown }) => async () => Response.json(over.body, { status: over.status });
+
+  it.each([
+    ['refusing the mint', refused({ status: 401, body: { error: `bad_${secret.clientSecret}`, error_description: `no app for ${secret.clientSecret} (${encodeURIComponent(secret.clientSecret)}) shpss_partly0001` } }), null],
+    ['failing the query', minted, refused({ status: 500, body: { errors: `no session for ${token} of ${secret.clientSecret}` } })],
+    ['naming it in a query error', minted, refused({ status: 200, body: { errors: [{ message: `no session for ${token}`, extensions: { code: `BAD_${token}` } }] } })],
+    // The words are cut at 300 characters: masked first, or the cut leaves the start of the secret.
+    ['with the secret across the cut', minted, refused({ status: 500, body: { errors: `${'x'.repeat(290)} ${secret.clientSecret}` } })],
+  ])('has it masked in every word repeated, %s', async (_, mint, query) => {
+    const fetch = (async (url: string) => (String(url).endsWith('/oauth/access_token') ? mint() : query!())) as unknown as FetchLike;
+    const refusal = await prepareShopifyCandidate({ fetch, sleep: async () => {} })(secret, undefined).then(() => '', (e: Error) => e.message);
+    const probed = (await probeShopifySecret(secret, { fetch, now: () => NOW, sleep: async () => {} })).error;
+    for (const words of [refusal, probed]) {
+      expect(words).toMatch(/failed|refused/);
+      expect(words).not.toMatch(/made-up|partly/);
+    }
+  });
+});
+
+describe('shopify — the prepare call (#3377)', () => {
+  const candidate = { shop: 'https://ACME.myshopify.com/admin', clientId: 'client-id', clientSecret: 'made-up-client-secret' };
+  const shop = () => new ShopifyMock({ now: () => NOW, clientId: candidate.clientId, clientSecret: candidate.clientSecret }).fetch;
+  const call = (body: Record<string, unknown>, fetch: FetchLike) => runShopifyCall({ role: 'prepare', provider: 'shopify', ...body }, { fetch, options: { sleep: async () => {} } });
+
+  it("answers the credential under the shop's own name", async () => {
+    await expect(call({ candidate }, shop())).resolves.toEqual({ ok: true, result: { secret: { ...candidate, shop: 'acme.myshopify.com' } }, state: [], uses: [] });
+  });
+
+  // A shop that quotes the secret back, refusing the app and failing.
+  const quoting = (status: number) =>
+    (async () => Response.json({ error: 'no', error_description: `no app for ${candidate.clientSecret}` }, { status })) as unknown as FetchLike;
+  it.each<[string, Record<string, string>, Record<string, string> | undefined, FetchLike, number]>([
+    ['an incomplete credential', { shop: 'acme', clientSecret: candidate.clientSecret }, undefined, shop(), 422],
+    ['an app the shop refuses', candidate, undefined, quoting(401), 422],
+    ['an address that is no shop', { ...candidate, shop: 'shop.acme.se' }, undefined, shop(), 422],
+    ["another shop's app", candidate, { shop: 'other.myshopify.com', clientId: 'held-id', clientSecret: 'made-up-held-secret' }, shop(), 422],
+    ['a shop that does not answer', candidate, undefined, quoting(500), 503],
+  ])('refuses %s as its result, in the words and with the status of the preparation itself, and no credential', async (_, given, previous, fetch, status) => {
+    const thrown = await prepareShopifyCandidate({ fetch, sleep: async () => {} })(given, previous).then(() => null, (e: Error & { status: number }) => ({ status: e.status, error: e.message }));
+    const answer = await call({ candidate: given, ...(previous ? { previous } : {}) }, fetch);
+    expect(answer).toEqual({ ok: true, result: { refusal: thrown }, state: [], uses: [] });
+    expect(thrown!.status).toBe(status);
+    expect(JSON.stringify(answer)).not.toContain('made-up');
+  });
+
+  it('refuses a call that does not read as one by its field, never its value', async () => {
+    const bad = await call({ candidate: { ...candidate, clientSecret: ['made-up-client-secret'] } }, shop()).then(() => '', String);
+    expect(bad).toMatch(/not a connector call: candidate\.clientSecret/);
+    expect(bad).not.toContain('made-up');
+    await expect(call({ provider: 'woocommerce', candidate }, shop())).rejects.toThrow('this connector serves shopify, not woocommerce');
   });
 });
