@@ -37,7 +37,7 @@ const sweepWorld = (feed: FetchLike, landing: (body: Record<string, unknown>) =>
     if (url !== CONNECTOR_LANDING_INVOKE_URL) return feed(url, init as never);
     const body = JSON.parse(init!.body!) as Record<string, unknown>;
     landed.push(body);
-    return Response.json(landing(body));
+    return new Response(JSON.stringify(landing(body)), { status: 200, headers: { "content-type": "application/json" } });
   }) as unknown as FetchLike;
   return { landed, sweep: (body: unknown = { ...SWEEP, door: DOOR }) => serveIcsCall(CONNECTOR_CALL_PATH, 'POST', body, fetch) };
 };
