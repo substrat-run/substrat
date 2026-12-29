@@ -631,13 +631,34 @@ describe('a move whose source changes after its copy was read', () => {
       expect((await signIn.held(from, t, sid)).marks.left).not.toBeNull();
     });
 
-    it.each(['preview', 'child'] as const)("an environment's first serve that cannot take those of its %s along uploads nothing", async (moving) => {
+    const cannotAnswer = (from: string) => void signIn.without.set(from, () => new Response('not found', { status: 404 }));
+    const bindsNone = () => {
+      const real = host.admin.versionManifest.bind(host.admin);
+      return vi.spyOn(host.admin, 'versionManifest').mockImplementation(async (...args) => {
+        const manifest = JSON.parse((await real(...args))!) as { version: string };
+        return JSON.stringify(manifest.version === '1.1.0' ? { ...manifest, doClasses: ['ScopeDO'], bindings: [SCOPE_STORE_BINDING] } : manifest);
+      });
+    };
+    const noScript = () => {
+      const real = host.admin.getVersion.bind(host.admin);
+      return vi.spyOn(host.admin, 'getVersion').mockImplementation(async (...args) => {
+        const version = await real(...args);
+        return version?.version === '1.0.0' ? { ...version, deploymentRef: null } : version;
+      });
+    };
+    it.each([
+      ['whose preview is on a script that cannot hand them over', 'preview', cannotAnswer, 'Push the app again'],
+      ["whose preview's child is on such a script", 'child', cannotAnswer, 'Push the app again'],
+      ['of a version that keeps none', 'preview', bindsNone, 'keeps no sign-in records'],
+      ['whose preview has no script on record', 'preview', noScript, 'no record of the script it runs on'],
+    ] as const)("an environment's first serve %s uploads nothing", async (_what, moving, arrange, why) => {
       const { sid, go } = await environment(moving);
       const from = await routed(sid);
-      signIn.without.set(from, () => new Response('not found', { status: 404 }));
+      const spied = arrange(from);
       vi.mocked(fetch).mockClear();
       const res = await go();
-      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('Push the app again')]);
+      spied?.mockRestore();
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(why)]);
       expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'PUT')).toEqual([]);
       expect(await routed(sid)).toBe(from);
     });

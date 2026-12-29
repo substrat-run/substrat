@@ -148,13 +148,13 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
   };
   const TWO = [['a move onto a serving script', adopt], ["a bind onto a version's own script", carry]] as const;
   /** Runs `act` once, after the last look and before the bind lands. */
-  const beforeBind = (sid: ScopeId, act: () => void) => {
+  const beforeBind = (sid: ScopeId, act: () => unknown) => {
     const real = host.admin.bindScopeVersion.bind(host.admin);
     let done = false;
     return vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (...args) => {
       if (args[2] === sid && !done) {
         done = true;
-        act();
+        await act();
       }
       return real(...args);
     });
@@ -284,6 +284,41 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect((await go()).status).toBe(200);
       expect(await routed(sid)).toBe(to);
       expect(await rowsFor(sid)).toEqual([expect.objectContaining({ stage: 'sign-in-unread' })]);
+    });
+
+    it('is refused to a second mover while a first has written its own there, and the first keeps them', async () => {
+      const { sid, from, to, go } = await make();
+      let second: Awaited<ReturnType<typeof go>> | undefined;
+      beforeBind(sid, async () => { second = await go(); });
+      const first = await go();
+      expect([first.status, second?.status, second?.body.detail]).toEqual([200, 409, expect.stringMatching(/another move of it to that script is under way/)]);
+      await sweep(sid);
+      expect(await routed(sid)).toBe(to);
+      expect((await signIn.held(to, t, sid)).people).toEqual(['member', 'owner']);
+      expect((await signIn.held(from, t, sid)).people).toEqual([]);
+      expect(await rowsFor(sid)).toEqual([]);
+    });
+
+    it('asked for twice at once is made once, with them', async () => {
+      const { sid, to, go } = await make();
+      const both = await Promise.all([go(), go()]);
+      expect(both.map((r) => r.status).sort()).toEqual([200, expect.any(Number)]);
+      expect(both.filter((r) => r.status === 200), JSON.stringify(both.map((r) => r.body))).toHaveLength(1);
+      await sweep(sid);
+      expect([await routed(sid), storeOf(to, sid).ids, (await signIn.held(to, t, sid)).people]).toEqual([to, ['first'], ['member', 'owner']]);
+    });
+
+    it('whose records are not where the scope runs afterwards keeps the old copy, and tells staff', async () => {
+      const { sid, from, to, go } = await make();
+      beforeBind(sid, () => {
+        for (const table of ['identity', 'owner_of_record', 'scope_config', 'site', 'substrat_scope_carry']) signIn.run(to, t, `DELETE FROM ${table}`);
+      });
+      expect((await go()).status).toBe(200);
+      await sweep(sid);
+      expect(storeOf(from, sid).ids).toEqual(['first']);
+      expect((await signIn.held(from, t, sid)).people).toEqual(['member', 'owner']);
+      expect((await ledger(sid)).find(([ref]) => ref === from)).toEqual([from, 'source', 'kept']);
+      expect(await rowsFor(sid)).toEqual([expect.objectContaining({ operation: 'scope.carry', stage: 'sign-in-missing', tenantId: null })]);
     });
 
     it('writes none that could land after its lease', async () => {
@@ -458,6 +493,33 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect((await ledger(sid)).find(([ref]) => ref === from)![2]).toBe('done');
     });
 
+    it('may be swept before the move that left it has read it again: nobody is told, and a session ended meanwhile is ended', async () => {
+      const { sid, from, to, go } = await adopt();
+      beforeBind(sid, () => signIn.run(from, t, "INSERT INTO ended_session VALUES ('sid', 's3', 'i', '2026-01-02', '2026-01-02')"));
+      const real = host.admin.reassertSystemSwitches.bind(host.admin);
+      vi.spyOn(host.admin, 'reassertSystemSwitches').mockImplementation(async (...args) => {
+        await sweep(sid);
+        return real(...args);
+      });
+      expect((await go()).status).toBe(200);
+      expect((await signIn.held(from, t, sid)).people).toEqual([]);
+      expect(await rowsFor(sid)).toEqual([]);
+      expect(signIn.run(to, t, 'SELECT value FROM ended_session')).toEqual([{ value: 's3' }]);
+    });
+
+    it('discarded while its sign-in records cannot be read stays named, and staff are told', async () => {
+      const { sid, from, go } = await adopt();
+      beforeBind(sid, () => signIn.set(from, t, sid, 'GREETING', 'too late'));
+      expect((await go()).status).toBe(200);
+      await sweep(sid);
+      signIn.run(from, t, 'CREATE TABLE notes (id TEXT)');
+      signIn.run(from, t, "INSERT INTO notes VALUES ('x')");
+      const res = await post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { script: from, action: 'discard', acknowledge: { discard: true } });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect((await ledger(sid)).find(([ref]) => ref === from)![2]).toBe('kept');
+      expect((await rowsFor(sid)).map((r) => r.stage)).toContain('sign-in-copy-left');
+    });
+
     it('stays for a later sweep while its script cannot answer', async () => {
       const { sid, from, go } = await adopt();
       expect((await go()).status).toBe(200);
@@ -481,10 +543,24 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       await vi.waitFor(() => expect(host.admin.bindScopeVersion).toHaveBeenCalled());
       vi.restoreAllMocks();
       expect((await signIn.held(to, t, sid)).people).toEqual(['member', 'owner']);
+      expect((await go()).body.detail).toMatch(/another move of it to that script is under way/);
       await sweep(sid, new Date(Date.now() + SCOPE_COPY_LEASE_MS + 60_000));
       expect(await signIn.held(to, t, sid)).toEqual({ people: [], settings: {}, marks: { arrived: null, left: null } });
       expect((await signIn.held(from, t, sid)).people).toEqual(['member', 'owner']);
       expect(await routed(sid)).toBe(from);
+      expect((await go()).status).toBe(200);
+    });
+
+    it('whose mover is gone stays named while nobody can tell whether its sign-in records are still there', async () => {
+      const { sid, to, go } = await adopt();
+      vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(() => new Promise(() => {}));
+      void go();
+      await vi.waitFor(() => expect(host.admin.bindScopeVersion).toHaveBeenCalled());
+      vi.restoreAllMocks();
+      signIn.run(to, t, 'CREATE TABLE notes (id TEXT)');
+      signIn.run(to, t, "INSERT INTO notes VALUES ('x')");
+      await sweep(sid, new Date(Date.now() + SCOPE_COPY_LEASE_MS + 60_000));
+      expect([storeOf(to, sid).ids, (await ledger(sid)).find(([ref]) => ref === to)![2]]).toEqual([[], 'retained']);
     });
   });
 });

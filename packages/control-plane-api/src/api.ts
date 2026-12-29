@@ -456,7 +456,8 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
-import { SIGN_IN_RECORDS_CHANGED, dropLeftRecords, leftRecordsOf, openSignInMove, signInRecordsIn, signInRecordsToMove, type LeftRecordsInput, type SignInMove } from './sign-in-move.js';
+import { SIGN_IN_RECORDS_CHANGED, dropLeftRecords, leftRecordsOf, openSignInMove, signInMissing, signInRecordsIn, signInRecordsToMove, type LeftRecordsInput, type SignInMove } from './sign-in-move.js';
+import { SignInRecordsRefused } from './sign-in-records.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -8561,12 +8562,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (refusal) throw refusal;
   };
 
+  /** Two refusals of a scope that has sign-in records, asked by an environment's serve before its upload as well. */
+  const noScriptOnRecord = (scopeId: string) =>
+    new InstallNotMovable(scopeId, 'the platform has no record of the script it runs on, so it cannot move its sign-in records');
+  const keepsNoSignIn = (scopeId: string, target: { version: string; verticalSlug: string } | undefined) =>
+    new InstallNotMovable(scopeId, `the version it would run${target ? `, ${target.version} of '${target.verticalSlug}',` : ''} keeps no sign-in records, so nobody could sign in there`);
+
   /**
    * The part of a move that takes the scope's sign-in records along, or undefined for an app that keeps none.
    * Everything that would refuse it is asked here, before anything is copied.
    */
   const signInMoveOf = async (
-    c: ReqCtx, scope: Scope, to: { versionId: string | undefined; from: string | null; ref: string; source: VerticalClient; dest: VerticalClient },
+    c: ReqCtx, scope: Scope,
+    to: { versionId: string | undefined; from: string | null; ref: string; source: VerticalClient; dest: VerticalClient; replaces?: string },
   ): Promise<SignInMove | undefined> => {
     const { admin } = c.var;
     const actor = c.get('actor');
@@ -8574,14 +8582,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (state instanceof InstallNotMovable) throw state;
     if (!state.signIn) return undefined;
     if (to.from === null && to.source.scriptRef === to.ref) return undefined; // one script, and one store
-    if (to.from === null) throw new InstallNotMovable(scope.id, 'the platform has no record of the script it runs on, so it cannot move its sign-in records');
+    if (to.from === null) throw noScriptOnRecord(scope.id);
     const target = to.versionId ? await admin.getVersion(actor, to.versionId) : undefined;
-    if (!target || !bindsSignInStore(await admin.versionManifest(actor, target.verticalSlug, target.id))) {
-      throw new InstallNotMovable(scope.id, `the version it would run${target ? `, ${target.version} of '${target.verticalSlug}',` : ''} keeps no sign-in records, so nobody could sign in there`);
-    }
+    if (!target || !bindsSignInStore(await admin.versionManifest(actor, target.verticalSlug, target.id))) throw keepsNoSignIn(scope.id, target);
     return openSignInMove({
       admin, actor, tenantId: scope.tenantId, scopeId: scope.id, from: to.from, to: to.ref, source: to.source, dest: to.dest,
-      otherApp: target.verticalSlug !== state.verticalSlug, retry: retryTransient,
+      otherApp: target.verticalSlug !== state.verticalSlug, retry: retryTransient, ...(to.replaces ? { replaces: to.replaces } : {}),
     });
   };
 
@@ -10094,7 +10100,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     c: ReqCtx,
     scope: Scope,
     versionId: string,
-    opts: { dropServingRef?: boolean } = {},
+    /** `replaces`: the move of this request that this carry is made in place of. */
+    opts: { dropServingRef?: boolean; replaces?: string } = {},
   ): Promise<Carried | null> => {
     const move = await carryBegin(c, scope, versionId, opts);
     if (!move) return null;
@@ -10110,7 +10117,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     c: ReqCtx,
     scope: Scope,
     versionId: string,
-    opts: { dropServingRef?: boolean } = {},
+    opts: { dropServingRef?: boolean; replaces?: string } = {},
   ): Promise<{ source: VerticalClient; dest: VerticalClient; from: string; to: string; signIn?: SignInMove } | null> => {
     const resolveVersion = options.resolveVerticalVersion;
     if (!scope.vertical) return null;
@@ -10150,7 +10157,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `so the version was not bound (#1710)`,
       );
     }
-    const signIn = isPrimaryScope(scope) ? await signInMoveOf(c, scope, { versionId, from, ref: to, source, dest }) : undefined;
+    const signIn = isPrimaryScope(scope) ? await signInMoveOf(c, scope, { versionId, from, ref: to, source, dest, replaces: opts.replaces }) : undefined;
     return { source, dest, from, to, ...(signIn ? { signIn } : {}) };
   };
 
@@ -10179,7 +10186,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     c: ReqCtx,
     scope: Scope,
     versionId: string,
-    opts: { dropServingRef?: boolean } = {},
+    opts: { dropServingRef?: boolean; replaces?: string } = {},
   ): Promise<CarryMove | null> => {
     const ends = await carryEnds(c, scope, versionId, opts);
     if (!ends) return null;
@@ -10458,8 +10465,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       snapshot?: boolean;
       clearServingRef?: boolean;
       /** The same carry again, from a fresh export (#1722 r12): what step 0 runs when the source
-       *  changed after this one's export. Without it, a changed source refuses the bind. */
-      recarry?: () => Promise<Carried | null>;
+       *  changed after this one's export, told which move it replaces. Without it, a changed source refuses the bind. */
+      recarry?: (replaces?: string) => Promise<Carried | null>;
     } = {},
   ): Promise<void> => {
     const actor = c.get('actor');
@@ -10501,7 +10508,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       let next: Carried | null = null;
       if (attempt < CARRY_EXPORT_ATTEMPTS && opts.recarry) {
         try {
-          next = await opts.recarry();
+          next = await opts.recarry(stale.moveId);
         } catch (e) {
           await dropUnbound(stale);
           throw e;
@@ -10705,6 +10712,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // So is one whose sign-in records changed since the last look: both stores of it go, or neither.
     const records: LeftRecordsInput = {
       admin: c.var.admin, actor: c.get('actor'), holder: carried.source, primary: isPrimaryScope(scope), resolveRef: async () => carried.dest,
+      route: carried.signIn ? await currentRoute(c, scope, versionId, carried) : null,
       copy: { tenantId: scope.tenantId, scopeId: scope.id, scriptRef: carried.from, moveId: carried.moveId },
     };
     const left = carried.signIn ? await leftRecordsOf(records) : { state: 'none' as const };
@@ -10737,6 +10745,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return;
     }
     await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'kept', expect);
+    if (left.state === 'changed' && left.missing) {
+      const error = new ControlPlaneError(409, signInMissing(scope.id, carried.from, carried.moveId));
+      recordFailure({
+        actor: c.get('actor'), operation: 'scope.carry', stage: 'sign-in-missing', tenantId: null, scopeId: scope.id, status: 409,
+        reference: carried.moveId, message: error.message,
+      }, error);
+      return;
+    }
     recordCarryCleanup(
       c,
       scope,
@@ -15828,7 +15844,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError && e.status === 422) return { skipped: e.message };
       throw e;
     }
-    const recarry = () => carryOntoVersion(c, scope, versionId, { dropServingRef: true });
+    const recarry = (replaces?: string) => carryOntoVersion(c, scope, versionId, { dropServingRef: true, replaces });
     const carried = await recarry();
     await bindAfterCarry(c, scope, versionId, carried, { clearServingRef: true, recarry });
     return { repaired: { from: carried?.from ?? scope.servingRef!, to: bound.deploymentRef, tables: carried?.tables ?? 0 } };
@@ -17838,7 +17854,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
     if (body.action === 'discard') {
       // The scope's sign-in records in this script are of the same copy, and go with it: as they stand now.
-      const records = await signInRecordsIn(holder, tenantId, scopeId);
+      // A store that refuses to say what it holds does not stop this: they are named as still there.
+      const records = await signInRecordsIn(holder, tenantId, scopeId).catch((e: unknown) => {
+        if (e instanceof SignInRecordsRefused) return e;
+        throw e;
+      });
       const out = await holder.discardKeptCopy({ scopeId, revision: revisionBefore, carriedTo: route!, at, ...markCopy, ...stampFence });
       if ('refused' in out) {
         return refuse(c, 'precondition_failed', `the kept copy of scope ${scopeId} ${out.refused === 'changed' ? 'changed since it was read' : 'is no longer kept'}; nothing was discarded`);
@@ -17846,6 +17866,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const revisionAfter = await revisionOf(holder);
       await record('discard', revisionAfter);
       try {
+        if (records instanceof SignInRecordsRefused) throw records;
         if (records && !records.empty) await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'digest', digest: records.digest } });
         await settleLedger();
       } catch (e) {
@@ -18024,7 +18045,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await bindAfterCarry(c, scope, versionId, carried, {
         ...opts,
         clearServingRef: repairPreviewPin,
-        recarry: () => carryOntoVersion(c, scope, versionId, { dropServingRef: repairPreviewPin }),
+        recarry: (replaces) => carryOntoVersion(c, scope, versionId, { dropServingRef: repairPreviewPin, replaces }),
       });
     };
     const answer = async () => ({
@@ -20687,10 +20708,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (state instanceof InstallNotMovable) {
         throw new ControlPlaneError(409, `${state.message}. This app cannot serve an environment from a new script yet. The environments it serves already go on as they are`);
       }
-      // Asked of the source now, since the move's own check comes after the upload.
-      const from = state.signIn ? await routeOf(c, moving) : null;
-      const holder = from ? (childSources.get(moving.id) ?? (await verticalForScope(c, moving))) : undefined;
-      if (from && holder) await signInRecordsToMove({ admin, actor, tenantId, scopeId: moving.id, from, source: holder, retry: retryTransient });
+      if (!state.signIn) continue;
+      // Asked now, since the move's own checks come after the upload.
+      const from = await routeOf(c, moving);
+      if (from === null) throw noScriptOnRecord(moving.id);
+      if (!bindsSignInStore(manifestJson)) throw keepsNoSignIn(moving.id, version);
+      const holder = childSources.get(moving.id) ?? (await verticalForScope(c, moving));
+      if (holder) await signInRecordsToMove({ admin, actor, tenantId, scopeId: moving.id, from, source: holder, retry: retryTransient });
     }
     // K-74: the preview and its followers run this version from the upload: judged before anything is deleted, uploaded or moved.
     // What runs under the environment's scopes is what ITS script serves now (`prior`), not the vertical's serving pointer.
@@ -25445,7 +25469,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await bindAfterCarry(c, scope, opts.versionId, carried, {
           clearServingRef: true,
           ...(opts.acknowledge ? { environmentAcknowledge: opts.acknowledge } : {}),
-          recarry: () => carryOntoVersion(c, scope, opts.versionId, { dropServingRef: true }),
+          recarry: (replaces) => carryOntoVersion(c, scope, opts.versionId, { dropServingRef: true, replaces }),
         });
       } catch (e) {
         // A job's bind that failed is that copy's end, as its load's is (`finishRefusal`). A fault
