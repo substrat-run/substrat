@@ -12,6 +12,7 @@ export { googleCalendarIdOf, icsFeedUrl, IcsFeedUrlError, icsServiceOf, withoutA
 export { icsContentLine, IcsParseError, icsText, parseIcs, type IcsComponent, type IcsProperty } from './ics.js';
 export { IcsZones, icsDurationMs, icsWhen, type CalendarTime, type IcsWhen } from './time.js';
 export { runIcsCall, icsCallOptionsOf, type IcsCallDeps, type IcsScopeDoor } from './call.js';
+export { ICS_SCRIPT_ROLES, serveIcsCall, type IcsScriptAnswer } from './remote.js';
 
 /**
  * The iCal connector (#3562) — one calendar, read from its **secret iCal address**, landed in a
