@@ -61,7 +61,7 @@ const WAIT_STEP: Record<NonNullable<ConnectionView['waitsFor']>['code'], (provid
 
 /** A connection that waits for a person: since when, what to do, and how the sync starts again. */
 export function personWaitText(w: NonNullable<ConnectionView['waitsFor']>, provider: string, now = Date.now()): string {
-  return `Waiting for a person since ${relativeTime(w.since, now)}. ${WAIT_STEP[w.code](provider)}, then press Test connection. Until then the sync is tried once a day.`;
+  return `Waiting for a person since ${relativeTime(w.since, now)}. ${WAIT_STEP[w.code](provider)}, then press Test connection. Until it works again, the sync may be tried less often.`;
 }
 
 /** An expired credential says so even while its sync fails too: reconnecting is what fixes it. */

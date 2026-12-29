@@ -4993,6 +4993,8 @@ const CONNECTOR_PAYMENT_FAILURE_MAX_MS = 3_600_000;
 /**
  * How long a connection that waits for a person is left before the platform looks again by itself. What a
  * person does here ends the wait at once; this is for what they do at the provider and nobody tells us.
+ * A provider with an `exclusive` binder is looked at hourly instead ({@link CONNECTOR_PAYMENT_FAILURE_MAX_MS}). An app's own
+ * connector never has one, so its guide can say once a day.
  */
 const CONNECTOR_PERSON_WAIT_MS = 24 * 3_600_000;
 
@@ -5557,6 +5559,8 @@ async function sweepConnections(
     // Every binding polled says it waits for a person: not a failure to file, so nothing is. Said once on a
     // `skipped` row, as a standing condition is, and on the connection's line, which its own page reads.
     // One that waits beside others that do not is recorded as any failed binding.
+    // What landed before the answer does not matter here, as it does for a failure: it is kept, the cursor did not
+    // move, and sweeping again sooner would only meet the same wait.
     const waitingScopes = new Set(pollFailed.filter((f) => f.waitsForPerson).map((f) => f.scopeId));
     const person = waits && landingFailed.length === 0 && waitingScopes.size > 0 && answer!.found === waitingScopes.size + unsupported.length
       && pollFailed.every((f) => f.waitsForPerson) ? pollFailed[0]!.waitsForPerson : undefined;
