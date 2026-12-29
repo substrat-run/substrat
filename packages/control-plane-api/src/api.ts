@@ -9251,15 +9251,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await abandonStage();
         throw changed();
       }
+      // One store can be both ends: a version with no script of its own is served by the script the move goes to.
+      // The export then stamped the destination itself, so what it answered is what the load expects. A stamp
+      // never leaves its store, so a destination that holds the source's is the source.
+      const read = destMarker === 'unfenced' ? destMarker : await retryTransient(() => dest.loadMarker(scopeId));
+      const expected = read !== 'unfenced' && sourceStamp && read.loadStamp === sourceStamp
+        ? { loadStamp: sourceStamp, revision: sourceRevision }
+        : destMarker;
       const restored = await restoreCarryingSwitches(c.var.admin, actor, dest, tenantId, scopeId, dump, {
         scopeId, exact: true, loadStamp: restoredStamp,
-        ...(destMarker === 'unfenced' ? {} : { expect: destMarker }),
+        ...(expected === 'unfenced' ? {} : { expect: expected }),
         ...(moveId ? { fence: copyRestoreFence(moveId, recordedAt, copyLeaseMs, erasureEpoch), textFrom: source } : {}),
       }).catch(async (e: unknown) => {
-        if (destMarker === 'unfenced' || !(e instanceof ControlPlaneError) || e.status !== 412) throw e;
+        if (expected === 'unfenced' || !(e instanceof ControlPlaneError) || e.status !== 412) throw e;
         // A 412 is the store's word for several refusals; this one is that it no longer holds what was read.
-        const held = await dest.loadMarker(scopeId).catch(() => destMarker);
-        if (held === 'unfenced' || (held.loadStamp === destMarker.loadStamp && held.revision === destMarker.revision)) throw e;
+        const held = await dest.loadMarker(scopeId).catch(() => expected);
+        if (held === 'unfenced' || (held.loadStamp === expected.loadStamp && held.revision === expected.revision)) throw e;
         await abandonStage();
         throw changed();
       });

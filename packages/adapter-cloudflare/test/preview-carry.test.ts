@@ -3786,7 +3786,9 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
 
   describe('a move onto a serving script is refused when the store it writes to has changed since it was read', () => {
     /** An app of its own on the real namespaces: v1's script, and the serving script its installs are moved onto. */
-    const movable = async (name: string, ...bodies: string[]) => {
+    const movable = async (name: string, ...bodies: string[]) => movableFrom(name, 'v1', ...bodies);
+    /** `at` 'v3': the version the installs run has no script of its own, so the serving script holds them already. */
+    const movableFrom = async (name: string, at: 'v1' | 'v3', ...bodies: string[]) => {
       const app = `${name}-vert`;
       const stable = stableDeploymentRefFor(app);
       hostOf.set(stable, hostFor('v3'));
@@ -3802,7 +3804,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         };
         await dir.admin.publishVersion(staff, await heldVersion({
           id, verticalSlug: app, version: label, manifestDigest: `m-${label}`, permissionDigest: 'p', migrationDigest: 'g',
-          deploymentRef: ref, manifestJson: JSON.stringify(manifest),
+          deploymentRef: at === 'v3' && label === '1.0.0' ? null : ref, manifestJson: JSON.stringify(manifest),
         }));
         hostOf.set(ref, hostFor('v1'));
         refs.set(id, ref);
@@ -3810,22 +3812,29 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const [from, to] = [...refs.keys()] as [string, string];
       const plane = createControlPlaneApi({
         ...apiOptions,
-        resolveVerticalVersion: async (s, id) => (s === app && refs.has(id) ? clientFor(refs.get(id)!) : undefined),
+        resolveVerticalVersion: async (s, id) => (s === app && refs.has(id) && !(at === 'v3' && id === from) ? clientFor(refs.get(id)!) : undefined),
+        ...(at === 'v3' ? { resolveVertical: async (s: string) => (s === app ? clientFor(stable) : undefined) } : {}),
       });
-      const promoted = await plane.request(`/verticals/${app}/channels/prod/promote`, { method: 'POST', headers: auth, body: JSON.stringify({ versionId: to }) });
+      const promote = () => plane.request(`/verticals/${app}/channels/prod/promote`, { method: 'POST', headers: auth, body: JSON.stringify({ versionId: to }) });
+      const promoted = await promote();
       expect(promoted.status, await promoted.clone().text()).toBe(200);
-      const sid = scopeId.parse(ulid());
-      await dir.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: app });
-      await dir.admin.activateScope(staff, t, sid);
-      await dir.admin.bindScopeVersion(staff, t, sid, from);
-      await dir.admin.setScopeServingRef(staff, t, sid, null);
-      await hostFor('v1').restoreScopeLocal(sid, notes(...bodies));
+      const install = async (...rows: string[]) => {
+        const id = scopeId.parse(ulid());
+        await dir.provisionScope(staff, { tenantId: t, scopeId: id, vertical: app });
+        await dir.admin.activateScope(staff, t, id);
+        await dir.admin.bindScopeVersion(staff, t, id, from);
+        await dir.admin.setScopeServingRef(staff, t, id, null);
+        await hostFor(at).restoreScopeLocal(id, notes(...rows));
+        return id;
+      };
+      const sid = await install(...bodies);
       return {
         sid, from, to, stable,
         adopt: () => plane.request(`/tenants/${t}/scopes/${sid}/adopt-serving`, { method: 'POST', headers: auth, body: '{}' }),
-        bodies: async () => bodiesIn(await hostFor('v3').exportScopeLocal(sid)),
-        record: async () => {
-          const r = await dir.admin.getScopeRecord(staff, t, sid);
+        promote, install,
+        bodies: async (id = sid) => bodiesIn(await hostFor('v3').exportScopeLocal(id)),
+        record: async (id = sid) => {
+          const r = await dir.admin.getScopeRecord(staff, t, id);
           return { servingRef: r?.servingRef ?? null, versionId: r?.verticalVersionId };
         },
       };
@@ -3888,6 +3897,40 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect((await w.adopt()).status).toBe(200);
       expect(await w.bodies()).toEqual(old);
       expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
+    });
+
+    describe.each([['whole', false], ['a page at a time', true]] as const)('one store at both ends, read %s', (_how, pages) => {
+      const old = pages ? pagesOf('first') : ['first'];
+      const kind = pages ? 'paged' : 'whole';
+
+      it('the first move is made, and a promote moves every such install', async () => {
+        const w = await movableFrom(`one-store-${kind}`, 'v3', ...old);
+        const others = [await w.install('second'), await w.install('third')];
+        paged = pages;
+        const moved = await w.adopt();
+        expect(moved.status, await moved.clone().text()).toBe(200);
+        expect(await w.bodies()).toEqual(old);
+        const promoted = await w.promote();
+        expect(promoted.status, await promoted.clone().text()).toBe(200);
+        expect(await Promise.all(others.map((id) => w.bodies(id)))).toEqual([['second'], ['third']]);
+        for (const id of [w.sid, ...others]) expect(await w.record(id)).toEqual({ servingRef: w.stable, versionId: w.to });
+      });
+
+      it('a write between the read and the load refuses the move, and the write stands', async () => {
+        const w = await movableFrom(`one-store-written-${kind}`, 'v3', ...old);
+        paged = pages;
+        hooks.restore = async (_ref, sid) => {
+          if (sid !== w.sid) return;
+          delete hooks.restore;
+          await runInDurableObject(env.PC_V3_SCOPE.get(env.PC_V3_SCOPE.idFromName(sid)), (o) => {
+            (o as unknown as { sql: SqlStorage }).sql.exec("INSERT INTO pv_notes (id, body) VALUES ('later', 'late')");
+          });
+        };
+        expect((await w.adopt()).status).toBe(412);
+        expect([...(await w.bodies())].sort()).toEqual([...old, 'late'].sort());
+        expect(await stagedIn(hostFor('v3'), w.sid)).toEqual([]);
+        expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
+      });
     });
   });
 });
