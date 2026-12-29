@@ -212,6 +212,8 @@ export type ScopePurgeAnswer =
        */
       retriesTaken?: true;
       freshnessTaken?: true;
+      /** K-69: schedules due that another caller's run held (`ScheduleRunReport.claimHeld`). Absent when none. */
+      claimHeld?: number;
     }
   | { held: string };
 
@@ -1163,7 +1165,7 @@ export async function runScopeDueWork(
   options: { versionId: string | null; kickPlatformDrain: () => void; cadence?: boolean; retries?: boolean; freshness?: boolean },
 ): Promise<ScopePurgeAnswer> {
   if (host.lifecycleHeld && (await host.lifecycleHeld(s))) return { held: 'the scope\'s lifecycle holds its work' };
-  const answer: { ran: number; failed: number; skipped: number; drained?: true; retriesTaken?: true; freshnessTaken?: true } = {
+  const answer: { ran: number; failed: number; skipped: number; drained?: true; retriesTaken?: true; freshnessTaken?: true; claimHeld?: number } = {
     ran: 0,
     failed: 0,
     skipped: 0,
@@ -1201,6 +1203,7 @@ export async function runScopeDueWork(
       answer.ran += r.fired;
       answer.failed += r.failed;
       answer.skipped += r.skipped;
+      if (r.claimHeld) answer.claimHeld = (answer.claimHeld ?? 0) + r.claimHeld;
       if (r.switchedOff) heldBy = `the schedules of ${reg.moduleId} are switched off or held on this scope`;
       if (r.lifecycleHeld) heldBy = 'the scope\'s lifecycle holds its work';
       purgeRequests += r.purgeRequests ?? 0;

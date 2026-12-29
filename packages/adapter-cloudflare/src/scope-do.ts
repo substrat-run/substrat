@@ -8863,7 +8863,13 @@ function scopeClass(
           floor = open || answer.progressed === true ? after : after + PURGE_ALARM_MIN_GAP_MS;
           // K-69: a cadence still due after a run that ran nothing was refused at the door. Asking again
           // every minute would wake the scope far oftener than its schedules do, so it waits a cadence.
-          if (answer.ran === 0 && answer.failed === 0 && (nextEvent === null || nextEvent > after)) floor = Math.max(floor, cadence);
+          // Not where another caller's run held the claim: that run may end without recording one, and the
+          // scope then asks again after the floor's minute, not a cadence on. Nor where nothing is due any
+          // more (`next` later than now): another caller ran it meanwhile, and its next due time is the
+          // alarm's. This must be live in an app's release before `VERTICAL_SWEEP_NET` names the app: a
+          // release without it waits a cadence there.
+          const claimHeld = (answer.claimHeld ?? 0) > 0;
+          if (answer.ran === 0 && answer.failed === 0 && !claimHeld && next <= after && (nextEvent === null || nextEvent > after)) floor = Math.max(floor, cadence);
         }
         await this.ctx.storage.put(PURGE_ALARM_KEY, keep(floor, floor === cadence));
         await this.armAlarmBy(Math.max(next, floor));

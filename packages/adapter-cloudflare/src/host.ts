@@ -9867,6 +9867,8 @@ export class CloudflareScopeHost implements ScopeHost {
       if (claim === null || (held !== null && held.lastRunAt !== last)) {
         if (held !== null) await this.releaseScheduleRun(stub, schedule.operation, held.token);
         report.skipped += 1;
+        // K-69: another caller's run holds it, which may end without recording one (`claimHeld`).
+        if (claim === null) report.claimHeld = (report.claimHeld ?? 0) + 1;
         // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
