@@ -24,7 +24,7 @@
  * at its first NUL character and would call two different texts equal.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { BrokerStore, type BrokerSql } from '@substrat-run/kernel';
+import { BrokerStore, PEER_RECEIVER, type BrokerSql } from '@substrat-run/kernel';
 import { SUPERVISOR_MARKER_TABLE } from './scope-facets.js';
 import { BROKER_ATTEMPT_KEY } from './broker-facet-seam.js';
 import { BROKER_FAILED_PASSES_KEY } from './delivery-broker-do.js';
@@ -329,10 +329,14 @@ const receiverKey = (r: BrokerReceiverView) => JSON.stringify([r.eventTypes, r.e
  * has is a refusal when a delivery is open for it: such a delivery would never go and never die, and the
  * copy would still compare equal. One it owes nothing is named in the report (`missingReceivers`), since a
  * new message is then owed what the target has.
+ *
+ * With `peerCalls` that is not enough for the peer receiver: the app's next queued peer call would go
+ * another way after the move, with nothing here saying so. A target without it refuses, owed or not.
  */
 export function brokerMoveRefusals(
   from: { facts: BrokerFacts; view: BrokerMoveView },
   to: { facts: BrokerFacts; view: BrokerMoveView },
+  asked: Pick<BrokerMoveAsked, 'peerCalls'>,
 ): string[] {
   const out = from.facts.unknown.map((what) => `the source holds something the move does not carry: ${what}`);
   if (from.facts.schemaVersion !== to.facts.schemaVersion) {
@@ -341,6 +345,9 @@ export function brokerMoveRefusals(
   const has = new Map(to.view.receivers.map((r) => [r.name, r]));
   for (const { receiver, deliveries } of from.facts.open) {
     if (!has.has(receiver)) out.push(`${deliveries} open deliveries are for the receiver '${receiver}', which the target does not have`);
+  }
+  if (asked.peerCalls && !has.has(PEER_RECEIVER)) {
+    out.push(`the broker delivers this app's queued peer calls, and the target has no receiver '${PEER_RECEIVER}' for them`);
   }
   for (const r of from.view.receivers) {
     const there = has.get(r.name);
@@ -378,6 +385,14 @@ export function brokerMoveDifferences(
   return out;
 }
 
+/** What whoever starts a move has to say, since no broker can: it is the control plane's to know. */
+export interface BrokerMoveAsked {
+  /** Whether the platform has this app's queued peer calls on the broker (`DELIVERY_BROKER_PEER`). */
+  readonly peerCalls: boolean;
+  /** Default `BROKER_PAGE_BYTES`. */
+  readonly pageBytes?: number;
+}
+
 export interface BrokerCopyReport {
   readonly rows: number;
   readonly bytes: number;
@@ -392,9 +407,10 @@ export interface BrokerCopyReport {
  * another attempt begun. The caller has stopped the source: a row that changes while this runs makes the
  * compare differ, which is the answer wanted.
  */
-export async function copyBroker(from: BrokerSource, to: BrokerTarget, attempt: string, pageBytes: number = BROKER_PAGE_BYTES): Promise<BrokerCopyReport> {
+export async function copyBroker(from: BrokerSource, to: BrokerTarget, attempt: string, asked: BrokerMoveAsked): Promise<BrokerCopyReport> {
+  const pageBytes = asked.pageBytes ?? BROKER_PAGE_BYTES;
   const before = { facts: await from.facts(), view: await from.view() };
-  const reasons = brokerMoveRefusals(before, await to.begin(attempt));
+  const reasons = brokerMoveRefusals(before, await to.begin(attempt), asked);
   if (reasons.length > 0) throw new BrokerMoveRefused(reasons);
   let pages = 0;
   for (let at: BrokerCursor | null = null, first = true; first || at !== null; first = false) {
