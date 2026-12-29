@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { connectorSweepAttemptsStatement, connectorSweepStreaksStatement, ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
 import { tenantDirectoryStub } from '../src/directory-objects.js';
+import { seed } from './directory-split-fixture.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -85,5 +86,54 @@ describe('the sweep-streak read', () => {
     });
     expect([...seen.asked].sort()).toEqual([...tenants].sort());
     expect(seen.most).toBe(8);
+  });
+
+  it('lists a moved tenant’s connection that was skipped and then attempted again', async () => {
+    const directory = env.BACKFILL_CONTROL_PLANE.get(env.BACKFILL_CONTROL_PLANE.idFromName(`sweep-streaks-moved-${ulid()}`));
+    const w = await runInDurableObject(directory, (_i, state) => {
+      const seeded = seed(state.storage.sql);
+      state.storage.sql.exec(`DELETE FROM directory_mirror_outbox`);
+      return seeded;
+    });
+    for (let i = 0; i < 50 && (await directory.settleDirectoryBackfill())?.length !== 0; i++) await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 50; i++) {
+      await directory.settleDirectoryVerify();
+      const status = await directory.directoryVerifyStatus();
+      if (status.enabled && status.phase === 'done') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await directory.settleDirectoryMirror();
+    expect(await directory.cutOverTenantDirectory(w.t, 'on', 'staff:test')).toMatchObject({ row: { state: 'on' } });
+
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    const [since, skippedAt, attemptedAt] = [hoursAgo(30), hoursAgo(2), hoursAgo(1)];
+    const record = (n: number, kind: string, outcome: string, at: string, tenant: string | null, error: string | null) =>
+      directory.recordSweepRun({
+        id: `${w.connection}-${n}`, kind, unit: w.connection, outcome, tenant_id: tenant, scope_id: null, vertical: null, version: null,
+        operation: 'sweep.connector:scrive', connection_id: w.connection, error, elapsed_ms: null, request_id: null, event_type: null,
+        observed_at: null, platform_requests: null, at,
+      } as never);
+    const listed = () =>
+      directory.listConnectorSweepStreaks({ connections: [{ id: w.connection, tenantId: w.t }], succeededSince: hoursAgo(24) });
+
+    await record(1, 'connector', 'failed', since, w.t, 'refused');
+    await record(2, 'connector', 'skipped', skippedAt, w.t, null);
+    // The directory's copy of the outcome rows is dropped, so only the tenant's object can answer for them.
+    await directory.settleDirectoryCutover();
+    await runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_applying (id) VALUES (1)`);
+      state.storage.sql.exec(`DELETE FROM _substrat_sweep_runs WHERE unit = ?`, w.connection);
+      state.storage.sql.exec(`DELETE FROM directory_mirror_cutover_applying`);
+    });
+    expect(await listed()).toEqual([]);
+
+    // The sweep that died: its attempt row carries no tenant, so it stays in the directory while the
+    // outcome rows are in the tenant's object. The directory hands it over with the question.
+    await record(3, 'connector-attempt', 'started', attemptedAt, null, 'the pass ended');
+    expect(await listed()).toMatchObject([{ unit: w.connection, failures: 2, since, last_attempt_at: attemptedAt, reason: 'refused' }]);
+    // Nothing of the outcome rows came back here, so the run above was read from the object.
+    const here = await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`SELECT kind FROM _substrat_sweep_runs WHERE unit = ?`, w.connection).toArray().map((r) => r['kind']));
+    expect(here).toEqual(['connector-attempt']);
   });
 });
