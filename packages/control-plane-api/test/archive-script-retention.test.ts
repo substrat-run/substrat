@@ -16,6 +16,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type ArchiveScriptHolds,
 } from '../src/index.js';
+import { brokerSafeDeleter, brokerScriptHoldKey } from '../src/broker-script-hold.js';
 
 const DAY = 86_400_000;
 
@@ -75,6 +76,52 @@ it('keeps the last N promotions, a version counted once, and every version an un
   ];
   const admin = { listStoredChannelHistory: async () => history } as unknown as HostAdmin;
   expect([...(await recentlyPromotedVersions(admin, platformActorId.parse(ulid()), 'ledger', 2))].sort()).toEqual(['a', 'c', 'd', 'e', 'f', 'g', 'h']);
+});
+
+/** #3466: the deleter every pass is given takes a hold on the script, two calls more a version. */
+it('takes the versions its budget pays for, and leaves the script whose broker is held', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-archive-budget-'));
+  const host = new SqliteScopeHost({ dir });
+  try {
+    const staff = platformActorId.parse(ulid());
+    const owner = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: owner, slug: 'acme', name: 'Acme' });
+    await host.admin.registerVertical(staff, { slug: 'ledger', name: 'Ledger', source: 'cli', ownerTenant: owner });
+    const refs: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const id = ulid();
+      refs.push(deploymentRefFor('ledger', id));
+      await host.admin.publishVersion(staff, { id, verticalSlug: 'ledger', version: `1.0.${i}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: refs[i]! });
+      await host.admin.admitVersion(staff, id);
+    }
+    let calls = 0;
+    const counted = new Proxy(host.admin, {
+      get: (admin, key) => {
+        const value = Reflect.get(admin, key) as unknown;
+        return typeof value === 'function' ? (...args: unknown[]) => (calls++, (value as (...a: unknown[]) => unknown).apply(admin, args)) : value;
+      },
+    });
+    const deleteScript = brokerSafeDeleter(counted, staff, async () => (calls++, { deleted: true }));
+    const run = (subrequests: number) => {
+      calls = 0;
+      return pruneArchiveScripts({ admin: counted, actor: staff, deleteScript, now: Date.now() + 30 * DAY }, { mode: 'delete', rotation: 0, subrequests });
+    };
+    // Its reads and the first ones are 11; each version is five more.
+    expect(await run(15)).toMatchObject({ skipped: ['ledger'], deleted: [] });
+    const first = await run(21);
+    expect([first.skipped, first.failed, first.deleted.length]).toEqual([[], [], 2]);
+    expect(first.subrequests).toBe(calls);
+    expect(calls).toBeLessThanOrEqual(21);
+
+    const [left] = refs.filter((ref) => !first.deleted.includes(ref));
+    await host.admin.holdStoreDriver(staff, { driver: brokerScriptHoldKey(left!), holder: 'move', mode: 'exclusive', ttlMs: 60_000 });
+    const kept = await run(150);
+    expect(kept.failed).toEqual([{ ref: left, error: expect.stringMatching(/is being moved, or is shut/) }]);
+    expect(kept.deleted).not.toContain(left);
+  } finally {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe('the retention and the refusals it leads to, over the pure host', () => {

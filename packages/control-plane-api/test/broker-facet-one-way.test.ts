@@ -18,6 +18,7 @@ import {
   type AppEnvironmentView,
 } from '@substrat-run/contracts';
 import { DEV_ACTOR_HEADER, stableDeploymentRefFor, UNSAFE_devPlatformActorAuth, type VerticalBundle, type VerticalClient } from '../src/index.js';
+import { brokerScriptHoldKey } from '../src/broker-script-hold.js';
 import { heldManifest } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
@@ -45,6 +46,14 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
   const uploads: string[] = [];
   const deletes: string[] = [];
   const sent = new Map<string, VerticalBundle['modules']>();
+  /** What the next upload meets, once. */
+  let onUpload: (() => Promise<void>) | undefined;
+  const take = (ref: string, holder: string) => host.admin.holdStoreDriver(staff, { driver: brokerScriptHoldKey(ref), holder, mode: 'exclusive', ttlMs: 60_000 });
+  const hold = async (ref: string) => {
+    const holder = ulid();
+    expect(await take(ref, holder)).toBe(true);
+    return { release: () => host.admin.releaseStoreDriverHold(staff, { driver: brokerScriptHoldKey(ref), holder }) };
+  };
   const deployment = {
     exportScope: async () => [],
     exportScopeStamped: async () => ({ tables: [], loadStamp: null, revision: null }),
@@ -67,6 +76,9 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       deployVertical: async (ref: string, bundle: VerticalBundle) => {
+        const asked = onUpload;
+        onUpload = undefined;
+        await asked?.();
         uploads.push(ref);
         sent.set(ref, bundle.modules);
       },
@@ -223,6 +235,79 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
     expect((await promote(slug, brokerAgain, appOff)).status).toBe(200);
   });
 
+  /** #3466: a script whose broker is being moved, or is shut, as another request holds it. */
+  describe('while its broker is being moved or is shut', () => {
+    it('a promote is refused before the channel moves, and one that runs keeps a move out until it ends', async () => {
+      const { tenant, slug } = await tenantFor('held');
+      const [scopesOnly, broker, next] = [await push(tenant, false), await push(tenant, true), await push(tenant, true)];
+      const ref = stableDeploymentRefFor(slug);
+      const channel = async () => (await host.admin.listChannels(staff, slug)).find((ch) => ch.channel === 'prod')?.versionId;
+      // Held or not, a script that never ran the facet takes a version without it: its broker cannot move.
+      const early = await hold(ref);
+      expect((await promote(slug, scopesOnly)).status).toBe(200);
+      await early.release();
+      expect((await promote(slug, broker)).status).toBe(200);
+
+      const move = await hold(ref);
+      for (const versionId of [next, broker]) {
+        const before = uploads.length;
+        const back = await promote(slug, versionId);
+        expect([back.status, ((await back.json()) as { detail: string }).detail]).toEqual([409, expect.stringMatching(/^the promote of .* is being moved, or is shut until the platform's staff open it/)]);
+        expect([uploads.length, await channel()]).toEqual([before, broker]);
+      }
+      await move.release();
+
+      // Asked for from inside the upload: the promote and the upload each hold the script.
+      let during: boolean | undefined;
+      onUpload = async () => void (during = await take(ref, ulid()));
+      expect((await promote(slug, next)).status).toBe(200);
+      expect(during).toBe(false);
+      await (await hold(ref)).release();
+    });
+
+    it('an upload nobody heard the end of keeps its hold, and no other upload is kept out by it', async () => {
+      const { tenant, slug } = await tenantFor('unheard');
+      const [broker, next] = [await push(tenant, true), await push(tenant, true)];
+      expect((await promote(slug, broker)).status).toBe(200);
+      onUpload = async () => Promise.reject(new Error('the connection was lost'));
+      expect((await promote(slug, next)).status).toBe(502);
+      expect(await take(stableDeploymentRefFor(slug), ulid())).toBe(false);
+      expect((await promote(slug, broker)).status).toBe(200);
+    });
+
+    it('its app and its environment are refused their deletion whole', async () => {
+      const { tenant, id: t, slug } = await tenantFor('held-gone');
+      const broker = await push(tenant, true);
+      expect((await promote(slug, broker)).status).toBe(200);
+      const base = `/verticals/${encodeURIComponent(slug)}`;
+      const stage = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: stage, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'staging') });
+      await host.admin.activateScope(staff, t, stage);
+      await host.admin.bindScopeVersion(staff, t, stage, broker);
+      await app.request(`${base}/environments`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'staging' }) });
+      const serve = await app.request(`${base}/environments/staging/serve`, { method: 'POST', headers: json, body: JSON.stringify({ versionId: broker }) });
+      expect(serve.status, await serve.clone().text()).toBe(200);
+      const environments = async () => (await (await app.request(`${base}/environments`, { headers: auth })).json()) as AppEnvironmentView[];
+      const ref = (await environments()).find((e) => e.name === 'staging')!.serving!.ref;
+      const drop = (path: string) => app.request(path, { method: 'DELETE', headers: auth });
+
+      const env = await hold(ref);
+      expect((await drop(`${base}/environments/staging?deleteData=true`)).status).toBe(409);
+      expect((await host.admin.getScopeRecord(staff, t, stage))?.status).toBe('active');
+      await env.release();
+      const gone = await drop(`${base}/environments/staging?deleteData=true`);
+      expect([gone.status, deletes.includes(ref)], await gone.clone().text()).toEqual([200, true]);
+      // Its own hold ended with it.
+      await (await hold(ref)).release();
+
+      const held = await hold(stableDeploymentRefFor(slug));
+      expect((await drop(base)).status).toBe(409);
+      expect(await host.admin.listVersions(staff, slug)).toHaveLength(1);
+      await held.release();
+      expect((await drop(base)).status).toBe(200);
+    });
+  });
+
   // Last: it lists the app, so a later push of the same name elsewhere would be a fork.
   it('refuses an environment serve before it deletes the script of a major the environment left', async () => {
     const { tenant, id: t, slug } = await tenantFor('env-left');
@@ -255,6 +340,12 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
     expect(back.status, await back.clone().text()).toBe(422);
     expect(deletes).not.toContain(ref5);
     expect((await named()).earlierMajors).toEqual([expect.objectContaining({ ref: ref5 })]);
+    // Nor does one refused because the broker on the script it would upload to is being moved.
+    const held = await hold((await named()).serving!.ref);
+    const before = uploads.length;
+    expect((await serve(v62)).status).toBe(409);
+    expect([deletes.includes(ref5), uploads.length]).toEqual([false, before]);
+    await held.release();
     // The next serve that is not refused deletes it.
     expect((await serve(v62)).status).toBe(200);
     expect(deletes).toContain(ref5);

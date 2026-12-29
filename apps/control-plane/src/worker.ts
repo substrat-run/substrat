@@ -279,6 +279,7 @@ import {
   type StoreDriverApprovals,
   createWfpBindingsPatcher,
   createWfpModulesFetcher,
+  brokerSafeDeleter,
   createWfpScriptDeleter,
   restorePassBoxApplication,
   loaderMigrationExtractor,
@@ -3471,7 +3472,7 @@ async function rebuildStoreScripts(env: Env, admin: HostAdmin): Promise<void> {
 /** One scheduled pass of the archive-script retention, in the mode ARCHIVE_SCRIPT_RETENTION names. */
 async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = env.ARCHIVE_SCRIPT_RETENTION === 'report' || env.ARCHIVE_SCRIPT_RETENTION === 'delete' ? env.ARCHIVE_SCRIPT_RETENTION : null;
-  const deleteScript = deleteVerticalScriptFor(env);
+  const deleteScript = deleteVerticalScriptFor(env, admin);
   if (!mode || !deleteScript) return;
   const now = Date.now();
   const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
@@ -3484,7 +3485,7 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
 /** One scheduled pass of the store-script retention (D-70, option 1), in the mode STORE_SCRIPT_RETENTION names. */
 async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = storeScriptRetentionMode(env.STORE_SCRIPT_RETENTION);
-  const deleteScript = deleteVerticalScriptFor(env);
+  const deleteScript = deleteVerticalScriptFor(env, admin);
   if (!mode || !deleteScript) return;
   const now = Date.now();
   const pass = await pruneStoreScripts({
@@ -3608,14 +3609,15 @@ function restorePassApplicationFor(env: Env): ((script: string) => Promise<'crea
 /**
  * Deletes one script from the namespace, past a guard: a named environment's own (D-83, #3530), an
  * archive script the retention let go (`archiveScriptDeleteRefusal`), or a push's upload no version names.
+ * Refused while the script's delivery broker is being moved or is shut (`broker-script-hold.ts`).
  */
-function deleteVerticalScriptFor(env: Env) {
+function deleteVerticalScriptFor(env: Env, admin: HostAdmin) {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
-  return createWfpScriptDeleter({
+  return brokerSafeDeleter(admin, SWEEP_ACTOR, createWfpScriptDeleter({
     accountId: env.CF_ACCOUNT_ID,
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
-  });
+  }));
 }
 
 /**
@@ -8449,7 +8451,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     outsideConnectorReleases: outsideConnectorReleasesFor(env),
     humanStaffActor: humanStaffActorFor(env),
     fetchVerticalModules: fetchVerticalModulesFor(env),
-    deleteVerticalScript: deleteVerticalScriptFor(env),
+    deleteVerticalScript: deleteVerticalScriptFor(env, apiHost.admin),
     ...(env.CF_API_TOKEN && env.CF_ACCOUNT_ID && env.DISPATCH_NAMESPACE
       ? { listNamespaceScripts: () => listAllDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: env.DISPATCH_NAMESPACE!, fetch: globalFetch }) }
       : {}),

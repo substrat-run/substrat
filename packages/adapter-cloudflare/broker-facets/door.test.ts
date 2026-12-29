@@ -191,7 +191,7 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     await until(state, (s) => s.shut === null);
     expect((await brokerOf(t).marks(t, about.scopeId)).intent).toBe(about.id);
     expect(await inside(t, (s) => facetText(s, t))).not.toContain(SECRET);
-    await call({ do: 'ask', to: 'object', ...ASKED, lastMoment: Date.now() + 90_000 });
+    await call({ do: 'ask', to: 'object', peerCalls: false, limit: { rows: 1_000, bytes: 1_000_000 }, lastMoment: Date.now() + 90_000 });
     expect(await until(state, (s) => s.form === 'object')).toMatchObject({ last: { to: 'object', result: 'moved' } });
   });
 

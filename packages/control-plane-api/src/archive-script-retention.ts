@@ -253,7 +253,8 @@ export async function pruneArchiveScripts(
       return (...args: unknown[]) => { pass.subrequests++; return (value as (...a: unknown[]) => unknown).apply(target, args); };
     },
   });
-  const deleteScript: DeleteVerticalScriptFn = (ref) => { pass.subrequests++; return deps.deleteScript(ref); };
+  // The delete, and the hold its deleter takes and drops around it (`brokerSafeDeleter`).
+  const deleteScript: DeleteVerticalScriptFn = (ref) => { pass.subrequests += 3; return deps.deleteScript(ref); };
   const budget = opts.subrequests ?? ARCHIVE_SCRIPT_PASS_SUBREQUESTS;
   const appsPerPass = opts.appsPerPass ?? ARCHIVE_SCRIPT_APPS_PER_PASS;
   const deletesPerPass = opts.deletesPerPass ?? ARCHIVE_SCRIPT_DELETES_PER_PASS;
@@ -280,14 +281,16 @@ export async function pruneArchiveScripts(
       (!v.bundlePrunedAt || deps.now - Date.parse(v.bundlePrunedAt) < retryMs));
     if (!versions.length) continue;
     const scopes = await admin.listScopes(actor, { vertical: vertical.slug });
-    const room = Math.min(deletesPerPass - pass.deleted.length - pass.failed.length, versions.length);
     // One read of the holds is the environments, the promotions and one ledger page per live scope; a
-    // delete pass reads them twice (the second with the app and its scopes again) and spends up to three
-    // calls a version (mark, delete, undo).
+    // delete pass reads them twice (the second with the app and its scopes again) and spends up to five
+    // calls a version (mark, delete between the deleter's own hold and its release, undo). It takes the
+    // versions what is left pays for, and an app that leaves none is a later pass's.
     const live = scopes.filter((s) => s.status !== 'reaped').length;
     const read = live + 3;
-    const cost = opts.mode === 'delete' ? read + (read + 2) + 3 * room : read;
-    if (pass.subrequests + cost > budget) {
+    const reads = opts.mode === 'delete' ? read + (read + 2) : read;
+    const paid = opts.mode === 'delete' ? Math.floor((budget - pass.subrequests - reads) / 5) : versions.length;
+    const room = Math.min(deletesPerPass - pass.deleted.length - pass.failed.length, versions.length, paid);
+    if (pass.subrequests + reads > budget || room < 1) {
       pass.skipped.push(vertical.slug);
       continue;
     }
