@@ -600,7 +600,7 @@ describe('declared connection landings (#2316)', () => {
 
     expect(report.connectionLandings).toEqual({ granted: 1, bound: 1, failed: 0 });
     expect(lastRun(plan)).toMatchObject({ outcome: 'ok' });
-    expect(report.errors).toEqual([{ kind: 'scope-row', id: unreadable, error: expect.stringMatching(/\(vertical\)/) }]);
+    expect(report.errors).toEqual([{ kind: 'scope-row', id: unreadable, error: expect.stringMatching(/\(vertical\)/), own: true }]);
   });
 
   it('writes nothing on a pass that finds everything in place, and keeps the sync cursor', async () => {

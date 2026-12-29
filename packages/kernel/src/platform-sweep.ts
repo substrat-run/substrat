@@ -1,9 +1,10 @@
-import { R2_ANALYTICS_DAYS, SOURCE_CREDENTIAL_GENERATION_KEY, drainedEvent, schedulePulseDue, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
+import { R2_ANALYTICS_DAYS, SOURCE_CREDENTIAL_GENERATION_KEY, drainedEvent, errorCodeOf, schedulePulseDue, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
 import { sweepDirectoryLake, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
 import type {
   AccessLogEntry,
   Connection,
   ConnectionId,
+  ErrorCode,
   MigrationProgress,
   MigrationStraggler,
   PlatformActorId,
@@ -91,6 +92,23 @@ import { runningImportsOf } from './export-break.js';
 import { ORPHAN_SWEEP_DRY_RUN_WINDOW_MS, type OrphanSweepReport } from './attachment-sweep.js';
 import { LandingPass, binderOf, type ConnectionLandingOptionsInput } from './connection-landings.js';
 import { SecretBoxUnconfiguredError } from './secret-box.js';
+
+/** What an entry of `PlatformSweepReport.errors` says beside its text. */
+type FailureFacts = Pick<PlatformSweepReport['errors'][number], 'status' | 'code' | 'own'>;
+
+/** What a thrown failure says of itself beside its text. */
+function factsOf(err: unknown): FailureFacts {
+  const status = (err as { status?: unknown } | null | undefined)?.status;
+  // A code that is not the platform's is said to be there, and not repeated.
+  const code = errorCodeOf(err) ?? (typeof (err as { code?: unknown } | null | undefined)?.code === 'string' ? 'unknown' : undefined);
+  return {
+    ...(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
+    ...(code ? { code } : {}),
+  };
+}
+
+/** A failed unit's reason: its text, and its status and code beside it. */
+const thrown = (err: unknown) => ({ error: message(err), ...factsOf(err) });
 
 // #2314: the one record of deleted keys when the admin log could not take it.
 declare const console: { error(message: string): void };
@@ -1044,7 +1062,15 @@ export interface PlatformSweepReport {
       // Named once per pass by its id and the fields that failed (`scopeReaderFor`).
       | 'scope-row';
     id: string;
+    /** The reason, for the pass's log. It can quote what an app or a provider answered. */
     error: string;
+    /** The status and the code the failure carried, where it carried one. `unknown`: a code that is not the platform's. */
+    status?: number;
+    code?: ErrorCode | 'unknown';
+    /** The app, module or operation past the `:` of `id`, where the directory or a declaration says it. The failure mail repeats it. */
+    name?: string;
+    /** Set where `error` is written here in full, of ids and counts: the only text the failure mail repeats. */
+    own?: true;
   }[];
 }
 
@@ -1234,6 +1260,8 @@ export interface ScopeStorageReadOutcome {
   /** Reads the deployment cannot make, counted per read. */
   unsupported: number;
   error?: string;
+  /** On a failure: the status and the code it carried. */
+  failure?: FailureFacts;
 }
 
 /**
@@ -1504,9 +1532,28 @@ export interface MeterSnapshotSweepReport {
  */
 export type OrphanAttachmentOutcome =
   | { swept: OrphanSweepReport }
-  | { refused: string }
+  | { refused: string; reason?: OrphanRefusalReason }
   | { unsupported: string }
   | { unlicensed: string };
+
+/**
+ * Why a scope's orphan-attachment visit was refused, as one of a fixed list. The words beside it can name
+ * a script or be the deployment's own, so a log line takes only this. `copy-moving` ends when the move
+ * settles; `copy-held` is a copy no move settles (kept, retained, stranded), so it stands until staff act.
+ */
+export type OrphanRefusalReason =
+  | 'scope-not-on-record'
+  | 'scope-not-active'
+  | 'scope-is-a-copy'
+  | 'no-app'
+  | 'tenant-not-active'
+  | 'copy-moving'
+  | 'copy-held'
+  | 'no-deployment'
+  | 'no-version'
+  | 'deployment-unreachable'
+  | 'deployment-conflict'
+  | 'deployment-not-found';
 
 /**
  * How the orphan-attachment phase runs (#2314).
@@ -1800,6 +1847,8 @@ export interface CrossVerticalEdge {
   duplicates: number;
   /** The sentence a person reads. Set on every state but `delivered` and `idle`. */
   reason?: string;
+  /** On a `failed` edge: the status and the code the failure carried, or that `reason` is written here. */
+  failure?: FailureFacts;
   /** Types the consumer imports that the producer does not export (reported, not paused). */
   unexported?: WantedEvent[];
   /** The producer had more than one batch waiting. The next pass takes the rest. */
@@ -1898,6 +1947,7 @@ function tallyPlatformDrain(report: PlatformSweepReport, s: Scope, r: PlatformRe
       kind: 'platform-request',
       id: s.id,
       error: 'the second drain of this pass reached no deployment; what the schedules enqueued waits for the next pass',
+      own: true,
     });
     return;
   }
@@ -2067,6 +2117,7 @@ function scopeReaderFor(admin: HostAdmin, actor: PlatformActorId, report: Pick<P
           kind: 'scope-row',
           id: row.scopeId,
           error: `the directory row of tenant ${row.tenantId} does not read as a scope (${row.fields.join(', ')}); stepped over this pass`,
+          own: true,
         });
       } else {
         capped = true;
@@ -2074,6 +2125,7 @@ function scopeReaderFor(admin: HostAdmin, actor: PlatformActorId, report: Pick<P
           kind: 'scope-row',
           id: '*',
           error: `more than ${UNREADABLE_SCOPE_ROWS_NAMED} directory rows do not read as a scope; only the first ${UNREADABLE_SCOPE_ROWS_NAMED} are named this pass`,
+          own: true,
         });
       }
     }
@@ -2227,7 +2279,7 @@ async function runPlatformSweepPass(
       } catch (err) {
         // A throw is transport/gating trouble (DO unreachable, K-3 mismatch),
         // not a migration verdict — recorded and stepped over like every unit.
-        report.errors.push({ kind: 'migrate', id: s.id, error: message(err) });
+        report.errors.push({ kind: 'migrate', id: s.id, ...thrown(err) });
       }
     });
 
@@ -2245,7 +2297,7 @@ async function runPlatformSweepPass(
       try {
         options.onMigrationsFlagged(flagged);
       } catch (err) {
-        report.errors.push({ kind: 'migrate', id: 'onMigrationsFlagged', error: message(err) });
+        report.errors.push({ kind: 'migrate', id: 'onMigrationsFlagged', ...thrown(err) });
       }
     }
   }
@@ -2272,7 +2324,7 @@ async function runPlatformSweepPass(
         report.drainTotals.retrying += r.retrying;
         report.drainTotals.deadLettered += r.deadLettered;
       } catch (err) {
-        report.errors.push({ kind: 'drain', id: s.id, error: message(err) });
+        report.errors.push({ kind: 'drain', id: s.id, ...thrown(err) });
       }
     });
   }
@@ -2327,7 +2379,7 @@ async function runPlatformSweepPass(
           (report.platformRequestNotHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id });
           return;
         }
-        report.errors.push({ kind: 'platform-request', id: s.id, error: message(err) });
+        report.errors.push({ kind: 'platform-request', id: s.id, ...thrown(err) });
       }
     });
   }
@@ -2421,10 +2473,10 @@ async function runPlatformSweepPass(
       let refused = 0;
       try {
         if (window.length > 0) refused = await owner.handOver(window.map((s) => ({ tenantId: s.tenantId, scopeId: s.id })));
-        if (refused > 0) report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: `${refused} of ${window.length} installs could not be handed over` });
+        if (refused > 0) report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: `${refused} of ${window.length} installs could not be handed over`, own: true });
       } catch (err) {
         refused = window.length;
-        report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: message(err) });
+        report.errors.push({ kind: 'provision-reconcile', id: 'handoff', ...thrown(err) });
       }
       provisionReconcile.handedOver = window.length - refused;
       provisionReconcile.failed = refused;
@@ -2454,7 +2506,7 @@ async function runPlatformSweepPass(
         // the whole difference between a backstop and a one-shot. One scope's failure
         // is its own: the rest of the window carries on.
         provisionReconcile.failed += 1;
-        report.errors.push({ kind: 'provision-reconcile', id: s.id, error: message(err) });
+        report.errors.push({ kind: 'provision-reconcile', id: s.id, ...thrown(err) });
       }
     });
     report.provisionReconcile = provisionReconcile;
@@ -2501,7 +2553,8 @@ async function runPlatformSweepPass(
             platformRequests += r.platformRequests ?? 0;
             purgeRequests += r.purgeRequests ?? 0;
             for (const e of r.errors) {
-              report.errors.push({ kind: 'schedule', id: `${s.id}:${e.operation}`, error: e.error });
+              // A failed purge adds its entity's id after a space.
+              report.errors.push({ kind: 'schedule', id: `${s.id}:${e.operation}`, name: e.operation.split(' ')[0]!, error: e.error });
             }
             // #1232: the durable per-schedule record. A schedule that was not due has no row (a row
             // written costs 1000 times a row read, and said only "not yet"); a `skipped` run that was
@@ -2543,7 +2596,7 @@ async function runPlatformSweepPass(
           } catch (err) {
             // A throw here is transport/gating trouble (DO unreachable, K-3
             // mismatch), not a schedule verdict — recorded and stepped over.
-            report.errors.push({ kind: 'schedule', id: `${s.id}:${reg.moduleId}`, error: message(err) });
+            report.errors.push({ kind: 'schedule', id: `${s.id}:${reg.moduleId}`, name: reg.moduleId, ...thrown(err) });
           }
         }
         // The one signal that this pass reached a scope whose schedules were all not due: a dashboard
@@ -2591,7 +2644,7 @@ async function runPlatformSweepPass(
             (report.platformRequestNotHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id });
             return;
           }
-          report.errors.push({ kind: 'platform-request', id: s.id, error: message(err) });
+          report.errors.push({ kind: 'platform-request', id: s.id, ...thrown(err) });
         }
       });
       report.schedules = schedules;
@@ -2636,7 +2689,7 @@ async function runPlatformSweepPass(
             });
           }
         } catch (err) {
-          report.errors.push({ kind: 'freshness', id: s.id, error: message(err) });
+          report.errors.push({ kind: 'freshness', id: s.id, ...thrown(err) });
         }
       });
     }
@@ -2693,7 +2746,7 @@ async function runPlatformSweepPass(
           await reap(s.tenantId, s.id);
           report.snapshotsReaped += 1;
         } catch (err) {
-          report.errors.push({ kind: 'gc', id: s.id, error: message(err) });
+          report.errors.push({ kind: 'gc', id: s.id, ...thrown(err) });
         }
       });
     }
@@ -2729,7 +2782,7 @@ async function runPlatformSweepPass(
           await reap(s.tenantId, s.id);
           report.archivedScopesReaped += 1;
         } catch (err) {
-          report.errors.push({ kind: 'reap', id: s.id, error: message(err) });
+          report.errors.push({ kind: 'reap', id: s.id, ...thrown(err) });
         }
       });
     }
@@ -2771,7 +2824,7 @@ async function runPlatformSweepPass(
           await reapTenant(t.id);
           report.tenantsReaped += 1;
         } catch (err) {
-          report.errors.push({ kind: 'reap-tenant', id: t.id, error: message(err) });
+          report.errors.push({ kind: 'reap-tenant', id: t.id, ...thrown(err) });
         }
       });
     }
@@ -2785,7 +2838,7 @@ async function runPlatformSweepPass(
       } catch (err) {
         // Nothing is reaped in its place: a reap is irreversible, and the owner may be mid-run.
         // The next pass hands the same reaps over again.
-        report.errors.push({ kind: 'reap-owner', id: '*', error: message(err) });
+        report.errors.push({ kind: 'reap-owner', id: '*', ...thrown(err) });
       }
     }
   }
@@ -2895,7 +2948,7 @@ async function runPlatformSweepPass(
         // One scope's failure never sinks the sweep, and never stamps: a throw
         // anywhere in read→ship→mark leaves its events exactly where they were,
         // to be taken again next tick.
-        report.errors.push({ kind: 'event-drain', id: s.id, error: message(err) });
+        report.errors.push({ kind: 'event-drain', id: s.id, ...thrown(err) });
       }
     });
   }
@@ -2913,7 +2966,7 @@ async function runPlatformSweepPass(
         isMailFailurePass(Date.now()) ? options.storedMail : undefined,
       );
     } catch (err) {
-      report.errors.push({ kind: 'telemetry', id: 'telemetry', error: message(err) });
+      report.errors.push({ kind: 'telemetry', id: 'telemetry', ...thrown(err) });
     }
   }
 
@@ -2924,7 +2977,7 @@ async function runPlatformSweepPass(
     try {
       report.findings = await host.admin.pruneFindings(options.actor, options.telemetryBatch ?? TELEMETRY_PRUNE_BATCH);
     } catch (err) {
-      report.errors.push({ kind: 'findings', id: 'findings', error: message(err) });
+      report.errors.push({ kind: 'findings', id: 'findings', ...thrown(err) });
     }
   }
 
@@ -2996,7 +3049,7 @@ async function runPlatformSweepPass(
     } catch (err) {
       // One bad pass never sinks the sweep, and never prunes: a throw anywhere in
       // ship→stamp→prune leaves the rows exactly where they were.
-      report.errors.push({ kind: 'access-log', id: 'access-log', error: message(err) });
+      report.errors.push({ kind: 'access-log', id: 'access-log', ...thrown(err) });
     }
   }
 
@@ -3007,7 +3060,7 @@ async function runPlatformSweepPass(
     try {
       await sweepDirectoryLake(host.admin, options.actor, options.directoryLake, report.directoryLake);
     } catch (err) {
-      report.errors.push({ kind: 'directory-lake', id: 'directory-lake', error: message(err) });
+      report.errors.push({ kind: 'directory-lake', id: 'directory-lake', ...thrown(err) });
     }
   }
 
@@ -3080,7 +3133,10 @@ async function sweepCrossVertical(
       report.errors.push({
         kind: 'vertical-events',
         id: `${edge.consumer.scopeId}:${edge.producer.vertical}`,
+        // A producer with a scope is an installed app; without one the name is only what the consumer asked for.
+        ...(edge.producer.scopeId === null ? {} : { name: edge.producer.vertical }),
         error: edge.reason ?? 'failed',
+        ...edge.failure,
       });
     }
     // Idle writes no row: one green row per edge per tick would bury the ones that matter.
@@ -3139,7 +3195,7 @@ async function sweepCrossVertical(
       },
     });
   } catch (err) {
-    report.errors.push({ kind: 'vertical-events', id: 'candidates', error: message(err) });
+    report.errors.push({ kind: 'vertical-events', id: 'candidates', ...thrown(err) });
     return out;
   }
   // A kick pass calls only the consumers the registry KNOWS import from this producer. A scope
@@ -3156,7 +3212,7 @@ async function sweepCrossVertical(
     if (failedThisPass.has(consumer.id)) return;
     // The consumer side, failing before any producer is named: an edge to `*`, so it lands in
     // the sweep-run rows under `<scope>:*` beside the per-producer edges, not only in `errors`.
-    const consumerFailed = (reason: string): void =>
+    const consumerFailed = (reason: string, failure: FailureFacts): void =>
       record({
         tenantId: consumer.tenantId,
         consumer: { scopeId: consumer.id, vertical: consumer.vertical ?? '' },
@@ -3167,12 +3223,13 @@ async function sweepCrossVertical(
         withheld: 0,
         duplicates: 0,
         reason,
+        failure,
       });
     let state: ImportState;
     try {
       state = await reach.importState(consumer.tenantId, consumer.id);
     } catch (err) {
-      consumerFailed(`could not read the consumer's imports: ${message(err)}`);
+      consumerFailed(`could not read the consumer's imports: ${message(err)}`, factsOf(err));
       return;
     }
     // A scope the narrowing KNOWS imports (`hint.known`) whose deployment answers that it imports
@@ -3184,6 +3241,7 @@ async function sweepCrossVertical(
       consumerFailed(
         "the version registry says this scope's code imports events, but its deployment answers that it " +
           'imports nothing — it is not running the version the registry names; redeploy or reconcile it',
+        { own: true },
       );
       return;
     }
@@ -3423,7 +3481,7 @@ async function sweepEdge(
       ...(batch.more ? { more: true } : {}),
     });
   } catch (err) {
-    return edge({ ...at, state: 'failed', reason: message(err) });
+    return edge({ ...at, state: 'failed', reason: message(err), failure: factsOf(err) });
   }
 }
 
@@ -4176,7 +4234,7 @@ async function sweepStorageGauge(
           attempts.push(r.attempt);
           out[r.outcome] += 1;
           out.unsupported += r.unsupported;
-          if (r.error !== undefined) report.errors.push({ kind: 'storage', id: s.id, error: r.error });
+          if (r.error !== undefined) report.errors.push({ kind: 'storage', id: s.id, error: r.error, ...r.failure });
         });
         if (attempts.length > 0) out.recorded = (await admin.recordScopeStorage!(options.actor, attempts)).recorded;
       }
@@ -4187,7 +4245,7 @@ async function sweepStorageGauge(
   } catch (err) {
     // A directory read or write failed: this pass's attempts are lost, never half-kept, and
     // the next pass finds the same scopes due.
-    report.errors.push({ kind: 'storage', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'storage', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4220,18 +4278,18 @@ export async function readScopeStorage(
     // slow scope holds its slot for one deadline, not two.
     const beside: Pick<ScopeStorageReadingInput, 'stores' | 'attachments'> = {};
     const timeoutMs = gauge.storeReadTimeoutMs ?? STORE_READ_TIMEOUT_MS;
-    /** One read beside the database: its failure message, or nothing. */
+    /** One read beside the database: its failure, or nothing. */
     const readBeside = async <T>(
       read: ((scope: Scope) => Promise<T | null>) | undefined,
       label: string,
       keep: (value: T) => void,
-    ): Promise<string | undefined> => {
+    ): Promise<{ error: string; facts: FailureFacts } | undefined> => {
       if (!read) return undefined;
       try {
         const value = await withinDeadline(read.call(gauge, s), timeoutMs, `${label} of ${s.id}`);
         if (value !== null) keep(value);
       } catch (err) {
-        if (!isUnsupported(err)) return message(err);
+        if (!isUnsupported(err)) return { error: message(err), facts: factsOf(err) };
         unsupported += 1;
       }
       return undefined;
@@ -4247,16 +4305,16 @@ export async function readScopeStorage(
           beside.attachments = attachments;
         }),
       ])
-    ).filter((failure): failure is string => failure !== undefined);
+    ).filter((failure) => failure !== undefined);
     if (failures.length > 0) {
-      const error = failures.join('; ');
-      return { attempt: { ...attempt, bytes, ...beside, error }, outcome: 'failed', unsupported, error };
+      const error = failures.map((f) => f.error).join('; ');
+      return { attempt: { ...attempt, bytes, ...beside, error }, outcome: 'failed', unsupported, error, failure: failures[0]!.facts };
     }
     return { attempt: { ...attempt, bytes, ...beside }, outcome: 'read', unsupported };
   } catch (err) {
     const error = message(err);
     if (isUnsupported(err)) return { attempt: { ...attempt, bytes: null, error }, outcome: 'failed', unsupported: unsupported + 1 };
-    return { attempt: { ...attempt, bytes: null, error }, outcome: 'failed', unsupported, error };
+    return { attempt: { ...attempt, bytes: null, error }, outcome: 'failed', unsupported, error, failure: factsOf(err) };
   }
 }
 
@@ -4388,7 +4446,7 @@ async function sweepRequestRollup(
           const { run, repeated } = extendRun(previous, error, attemptedAt);
           out.streak = run;
           if (repeated) out.repeated += 1;
-          else report.errors.push({ kind: 'request-rollup', id: day, error });
+          else report.errors.push({ kind: 'request-rollup', id: day, ...thrown(err) });
           // The failure is the day's attempt, so the day waits `retryMs` rather than taking a slot
           // on every pass. If even this write fails, the day is simply due again next pass.
           await admin
@@ -4412,6 +4470,7 @@ async function sweepRequestRollup(
           kind: 'request-rollup',
           id: 'saturated',
           error: `${saturated.length} day(s) hold more groups than one read answers and are kept unread: ${saturated.join(', ')}`,
+          own: true,
         });
       }
     }
@@ -4421,7 +4480,7 @@ async function sweepRequestRollup(
   } catch (err) {
     // A directory read or the prune failed: whatever days were recorded stay recorded, and the
     // next pass finds the rest due.
-    report.errors.push({ kind: 'request-rollup', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'request-rollup', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4459,7 +4518,7 @@ async function sweepScopeObjects(
       }
     }
   } catch (err) {
-    report.errors.push({ kind: 'scope-objects', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'scope-objects', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4505,7 +4564,7 @@ async function sweepCostRollup(
           previous = NO_ATTEMPT;
           if (rollup.onRecorded) {
             await rollup.onRecorded(day).catch((err: unknown) => {
-              report.errors.push({ kind: 'cost-rollup', id: `${day}:after`, error: message(err) });
+              report.errors.push({ kind: 'cost-rollup', id: `${day}:after`, ...thrown(err) });
             });
           }
         } catch (err) {
@@ -4515,7 +4574,7 @@ async function sweepCostRollup(
           const { run, repeated } = extendRun(previous, error, attemptedAt);
           out.streak = run;
           if (repeated) out.repeated += 1;
-          else report.errors.push({ kind: 'cost-rollup', id: day, error });
+          else report.errors.push({ kind: 'cost-rollup', id: day, ...thrown(err) });
           // This day, and the two newest due, which the directory's present state still speaks for.
           // Never an earlier one: a day this pass has read would lose its analytics. Each is stamped
           // with the failure's instant, so the failed day, first in day order, stays the last attempt.
@@ -4547,7 +4606,7 @@ async function sweepCostRollup(
       out.pruned = await admin.pruneCostDays(actor, rollup.pruneBatch ?? COST_ROLLUP_PRUNE_BATCH, months);
     }
   } catch (err) {
-    report.errors.push({ kind: 'cost-rollup', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'cost-rollup', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4637,7 +4696,7 @@ async function sweepMeterSnapshot(
         const { run, repeated } = extendRun(previousAttempt(takes), error, at);
         out.streak = run;
         if (repeated) out.repeated = 1;
-        else report.errors.push({ kind: 'meter-snapshot', id: day, error });
+        else report.errors.push({ kind: 'meter-snapshot', id: day, ...thrown(err) });
         // The attempt's own instant, so its record lands on its day even when the deadline ran past
         // midnight. If even this write fails, the next pass simply tries again.
         await admin
@@ -4651,7 +4710,7 @@ async function sweepMeterSnapshot(
   } catch (err) {
     // A directory read or the prune failed: a snapshot already taken stays taken, and the next pass
     // tries the day again if it was not.
-    report.errors.push({ kind: 'meter-snapshot', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'meter-snapshot', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4702,14 +4761,14 @@ async function sweepStaleScopes(
         const { run, repeated } = extendRun(previousAttempt(takes), error, at);
         out.streak = run;
         if (repeated) out.repeated = 1;
-        else report.errors.push({ kind: 'stale-scopes', id: day, error });
+        else report.errors.push({ kind: 'stale-scopes', id: day, ...thrown(err) });
         await admin
           .recordStaleScopes!(actor, { at, error, failingSince: run.since, failingCount: run.failures })
           .catch(() => undefined);
       }
     }
   } catch (err) {
-    report.errors.push({ kind: 'stale-scopes', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'stale-scopes', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4773,7 +4832,7 @@ export function emptyOrphanAttachmentReport(mode: 'dry-run' | 'delete'): OrphanA
  * licence, the dry run at once when the scope's own licence is missing (#2350), and the admin-log row
  * when the pass found or deleted anything. Counted into `out`; a failure throws. The pass makes it for
  * each scope in its window, and a tenant's alarm for each scope the pass handed it (K-69, #3540), so
- * both hold every rule the same way.
+ * both hold every rule the same way. Answers what the visit came to: the last outcome, when it asked twice.
  */
 export async function visitOrphanAttachmentScope(
   host: ScopeHost,
@@ -4781,7 +4840,7 @@ export async function visitOrphanAttachmentScope(
   phase: Pick<OrphanAttachmentSweepOptions, 'mode' | 'sweepScopeFn' | 'dryRunWindowMs' | 'now'>,
   s: Pick<Scope, 'id' | 'tenantId'>,
   out: OrphanAttachmentSweepReport,
-): Promise<void> {
+): Promise<OrphanAttachmentOutcome> {
   const nowMs = Date.parse(phase.now?.() ?? new Date().toISOString());
   const since = new Date(nowMs - (phase.dryRunWindowMs ?? ORPHAN_SWEEP_DRY_RUN_WINDOW_MS)).toISOString();
   let dryRun = true;
@@ -4795,8 +4854,14 @@ export async function visitOrphanAttachmentScope(
     out.awaitingDryRun += 1;
     outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun: true });
   }
-  if ('refused' in outcome || 'unlicensed' in outcome) return pushCapped(out.refused, s.id);
-  if ('unsupported' in outcome) return pushCapped(out.unsupported, s.id);
+  if ('refused' in outcome || 'unlicensed' in outcome) {
+    pushCapped(out.refused, s.id);
+    return outcome;
+  }
+  if ('unsupported' in outcome) {
+    pushCapped(out.unsupported, s.id);
+    return outcome;
+  }
   const r = outcome.swept;
   // The deployment's word on what it did, never the mode asked for: a deployment that ignored
   // the flag is reported as what it was.
@@ -4833,6 +4898,7 @@ export async function visitOrphanAttachmentScope(
       );
     }
   }
+  return outcome;
 }
 
 /** The orphan-attachment phase (#2314): one window of scopes, each swept where it is served, or handed to its owner. */
@@ -4853,15 +4919,17 @@ async function sweepOrphanAttachmentWindow(
     // K-69: the window's scopes go to their tenants' alarms, which make the visit below.
     let failed: ReadonlySet<string>;
     let cause = '';
+    let facts: FailureFacts = { own: true };
     try {
       failed = new Set((await phase.owner.handOver(window)).failedTenants);
     } catch (err) {
       failed = new Set(window.map((s) => s.tenantId));
       cause = ` (${message(err)})`;
+      facts = factsOf(err);
     }
     out.handedOver = 0;
     for (const s of window) {
-      if (failed.has(s.tenantId)) report.errors.push({ kind: 'attachment-sweep', id: s.id, error: `its tenant's alarm could not be armed${cause}; a later window draws it again` });
+      if (failed.has(s.tenantId)) report.errors.push({ kind: 'attachment-sweep', id: s.id, error: `its tenant's alarm could not be armed${cause}; a later window draws it again`, ...facts });
       else out.handedOver += 1;
     }
     return out;
@@ -4870,7 +4938,7 @@ async function sweepOrphanAttachmentWindow(
     try {
       await visitOrphanAttachmentScope(host, options.actor, phase, s, out);
     } catch (err) {
-      report.errors.push({ kind: 'attachment-sweep', id: s.id, error: message(err) });
+      report.errors.push({ kind: 'attachment-sweep', id: s.id, ...thrown(err) });
     }
   });
   return out;
@@ -5069,7 +5137,7 @@ async function sweepConnections(
       found = statusOf(options.actor, tenantId).then(
         (status) => (status !== null && status !== 'active' ? status : null),
         (err: unknown) => {
-          report.errors.push({ kind: 'sweep', id: tenantId, error: `tenant status unreadable: ${message(err)}` });
+          report.errors.push({ kind: 'sweep', id: tenantId, error: `tenant status unreadable: ${message(err)}`, ...factsOf(err) });
           return 'unreadable';
         },
       );
@@ -5142,7 +5210,7 @@ async function sweepConnections(
       try {
         reach = await host.admin.connectionReach(options.actor, c.tenantId, c.ownerScopeId);
       } catch (err) {
-        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read whether the scope owning the connection may make effects: ${message(err)}` });
+        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read whether the scope owning the connection may make effects: ${message(err)}`, ...factsOf(err) });
         report.connectionsSkipped += 1;
         return;
       }
@@ -5188,7 +5256,7 @@ async function sweepConnections(
         }
       } catch (err) {
         // Without the record, a sweep that kills its pass would be run again on every one.
-        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read the connection's sweep attempts: ${message(err)}` });
+        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read the connection's sweep attempts: ${message(err)}`, ...factsOf(err) });
         report.connectionsSkipped += 1;
         return;
       }
@@ -5200,7 +5268,7 @@ async function sweepConnections(
           options.onNextAttempt?.(c.id, retryAt);
           report.connectionsBackingOff += 1;
           report.connectionsSkipped += 1;
-          report.errors.push({ kind: 'sweep', id: c.id, error: `${said}; next attempt after ${new Date(retryAt).toISOString()}` });
+          report.errors.push({ kind: 'sweep', id: c.id, error: `${said}; next attempt after ${new Date(retryAt).toISOString()}`, own: true });
           return;
         }
         // Filed once per retry, so the failure digest names a connection whose sweeps keep dying.
@@ -5351,7 +5419,7 @@ async function sweepConnections(
         }
       }
     } catch (err) {
-      report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read which of the connection's scopes are active: ${message(err)}` });
+      report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read which of the connection's scopes are active: ${message(err)}`, ...factsOf(err) });
     }
     const everyMinutes = options.sweepEveryMinutes?.[c.provider];
     // The last sweep that polled, from the marker's close where it says (an OK row may be held back for
@@ -5385,7 +5453,7 @@ async function sweepConnections(
       } catch (err) {
         // Without the ledger's clock, do not risk spending the provider's daily allowance.
         if (landingFailed.length > 0) fail(landingSaid, landingFailures);
-        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read connector cadence: ${message(err)}` });
+        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read connector cadence: ${message(err)}`, ...factsOf(err) });
         report.connectionsSkipped += 1;
         return;
       }
@@ -5403,7 +5471,7 @@ async function sweepConnections(
         );
       } catch (err) {
         if (landingFailed.length > 0) await fail(landingSaid, landingFailures);
-        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot note the sweep's attempt, so it waits for the next pass: ${message(err)}` });
+        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot note the sweep's attempt, so it waits for the next pass: ${message(err)}`, ...factsOf(err) });
         report.connectionsSkipped += 1;
         return;
       }

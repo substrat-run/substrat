@@ -6038,6 +6038,12 @@ export function scopeHostContractSuite(
         expect(page1.length).toBe(1);
         expect(page2.length).toBe(1);
         expect(page2[0]!.id).not.toBe(page1[0]!.id);
+
+        // One row by its id, as the console's `/failures/row/<id>` reads it: nothing sorts between an id and
+        // that id with a character after it, so the page ending there begins with the row.
+        for (const { id } of recent) {
+          expect((await host.admin.listOpsFailures(staff, { limit: 1, cursor: `${id}0` })).map((f) => f.id)).toEqual([id]);
+        }
       });
 
       it('stamps and filters by version — the signals dimension that joins a failure to its push (#1231)', async () => {

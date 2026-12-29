@@ -163,6 +163,7 @@ import {
   type SecretBox,
   type SweepRunInput,
   type HostAdmin,
+  type OrphanAttachmentOutcome,
   type OrphanAttachmentSweepOptions,
   type RequestRollupSweepOptions,
   type RequestRollupSweepReport,
@@ -4266,6 +4267,23 @@ export function orphanAttachmentSweepFor(
   };
 }
 
+/** What an orphan-attachment visit came to, for its log line: counts and fixed words only. */
+export function orphanVisitLineOf(outcome: OrphanAttachmentOutcome) {
+  if ('unsupported' in outcome) return { outcome: 'unsupported' };
+  if ('unlicensed' in outcome) return { outcome: 'refused', reason: 'unlicensed' };
+  if ('refused' in outcome) return { outcome: 'refused', reason: outcome.reason ?? 'unknown' };
+  const r = outcome.swept;
+  return {
+    // What the deployment did, not what the mode asked for.
+    outcome: r.dryRun ? 'dry-run' : 'delete',
+    orphans: r.orphans,
+    deleted: r.deleted,
+    ...(r.bucket === 'none' ? { noStore: true } : {}),
+    ...(r.fencedUntil !== undefined ? { fenced: true } : {}),
+    ...(r.consumeFailed ? { consumeFailed: true } : {}),
+  };
+}
+
 function parseNonNegativeInteger(raw: string | undefined): number | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
   const n = Number(raw);
@@ -6281,20 +6299,22 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       // under the mode set now, so a sweep turned off since the hand-over visits nothing.
       const phase = orphanAttachmentSweepFor(env, admin, resolveVerticalRefFor(env));
       if (!phase) return 'done';
-      const record = await admin.getScopeRecord(SWEEP_ACTOR, t, scopeId.parse(row.unit));
-      if (!record || record.status !== 'active' || !isPrimaryScope(record)) return 'done';
-      const out = emptyOrphanAttachmentReport(phase.mode);
+      const s = scopeId.parse(row.unit);
+      // Which run this is. A hand-over that meets a run in flight keeps the row's `dueAt` and moves its
+      // `generation`, so two lines alike in both are one run made again (its object was reset under it).
+      const run = { tenantId: t, scopeId: s, handedAt: new Date(row.dueAt).toISOString(), generation: row.generation };
+      let outcome: OrphanAttachmentOutcome;
       try {
-        await visitOrphanAttachmentScope(host, SWEEP_ACTOR, phase, record, out);
+        // A scope gone, inactive or a copy by now is the visit's own refusal, before any deployment is asked.
+        outcome = await visitOrphanAttachmentScope(host, SWEEP_ACTOR, phase, { id: s, tenantId: t }, emptyOrphanAttachmentReport(phase.mode));
       } catch (err) {
         // The pass's `attachment-sweep` error line; a later window draws the scope again.
-        console.error('orphan-attachment visit failed', { tenantId: t, scopeId: record.id, error: err instanceof Error ? err.message : String(err) });
+        console.error('orphan-attachment visit failed', { ...run, error: err instanceof Error ? err.message : String(err) });
         return 'done';
       }
-      // What the pass's digest said of a scope that found, deleted or could not judge anything.
-      if (out.orphans > 0 || out.deleted > 0 || out.refused.count > 0 || out.unsupported.count > 0) {
-        console.log('orphan-attachment visit', { tenantId: t, scopeId: record.id, ...out });
-      }
+      // One line for every visit that came to an answer, one that found nothing included: it writes no
+      // admin-log row, so this is its only sign. Never the answer's words, which can name a script.
+      console.log('orphan-attachment visit', { ...run, mode: phase.mode, ...orphanVisitLineOf(outcome) });
       return 'done';
     }
     if (row.kind === 'hostname-heal') {
