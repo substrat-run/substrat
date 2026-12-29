@@ -698,6 +698,8 @@ export interface DeliveryBrokerTestState {
   rejections: number;
   /** Passes still to throw from inside (the broker's clock throws on its next read), so `runPass` fails as a whole. */
   passThrows?: number;
+  /** While set, the ids of each batch the broker took, in order: a batch handed off twice is here twice. */
+  accepted?: string[][];
 }
 export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
   ((globalThis as Record<symbol, DeliveryBrokerTestState>)[DELIVERY_BROKER_TEST] ??= {
@@ -744,7 +746,9 @@ export class TestDeliveryBrokerDO extends TestDeliveryBrokerBase {
       state.refused.push([...messages]);
       throw new Error('broker unreachable');
     }
-    return super.handOff(messages);
+    const answer = await super.handOff(messages);
+    state.accepted?.push(messages.map((m) => m.id));
+    return answer;
   }
   override async eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure> {
     const state = deliveryBrokerTest();
@@ -903,7 +907,19 @@ export class RealRelayReceiverBrokerDO extends RealRelayReceiverBrokerBase {
 }
 /** The app slug the broker scopes hand off under. */
 export const DELIVERY_BROKER_APP = 'broker-vertical';
-const BrokerScopeBase = defineScopeDO([orderedSenderMod], contractTestBareOps);
+/** A plain write as an app makes one: a row in an indexed table of its own, and one event. */
+const noteOps: typeof contractTestBareOps = {
+  'note/init': ((ctx) => {
+    ctx.sql.exec('CREATE TABLE note (id TEXT PRIMARY KEY, list TEXT NOT NULL)');
+    ctx.sql.exec('CREATE INDEX note_list ON note (list)');
+  }) as (typeof contractTestBareOps)[string],
+  'note/add': ((ctx, input: { id: string }) => {
+    ctx.sql.exec('INSERT INTO note (id, list) VALUES (?, ?)', [input.id, 'l1']);
+    ctx.emit({ type: 'note.added', schemaVersion: 1, entity: { entityType: 'note', entityId: input.id }, piiClass: 'none', payload: { id: input.id } });
+  }) as (typeof contractTestBareOps)[string],
+  'note/list': ((ctx) => ctx.sql.query('SELECT id FROM note ORDER BY id LIMIT 20')) as (typeof contractTestBareOps)[string],
+};
+const BrokerScopeBase = defineScopeDO([orderedSenderMod], { ...contractTestBareOps, ...noteOps });
 /** Scopes with the broker bound, as an app's script binds `SUBSTRAT_DELIVERY_BROKER`. */
 export class BrokerScopeDO extends BrokerScopeBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace; HOLDING_DELIVERY_BROKER: DurableObjectNamespace }) {

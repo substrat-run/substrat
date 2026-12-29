@@ -891,6 +891,7 @@ import {
   handoffAfterFailure,
   handoffDue,
   handoffPending,
+  handoffUnchanged,
   mergeHandoff,
   sameMarks,
   type DeliveryModeState,
@@ -9080,6 +9081,9 @@ function scopeClass(
             retry = handoffPending(stored, marks, Date.now(), kept);
             await this.keepHandoff(retry);
             await this.armAlarmBy(retry.due!);
+          } else {
+            // The round before was acknowledged and another follows: its marks, before the next broker call.
+            await this.keepHandoff({ ...retry, marks });
           }
           inFlight = { sent, startedAt: Date.now() };
           const answer = await broker.handOff(sent, options);
@@ -9088,8 +9092,8 @@ function scopeClass(
           inFlight = null;
           // An answer that acknowledges nothing new: stop, and leave the retry armed.
           if (sameMarks(next, marks)) throw new Error('the broker acknowledged none of the handoff');
+          // Stored by what follows, with no wait between: the next round, the drained state or the round limit.
           marks = next;
-          await this.keepHandoff({ ...retry, marks });
         }
         if (drained) {
           await this.keepHandoff({ ...kept, marks });
@@ -9221,7 +9225,10 @@ function scopeClass(
      */
     private async keepHandoff(next: HandoffState): Promise<void> {
       const fresh = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
-      await this.ctx.storage.put(DELIVERY_HANDOFF_KEY, mergeHandoff(fresh, next));
+      const merged = mergeHandoff(fresh, next);
+      // Every operation reaches this, a read too: a state that has not changed is not written again.
+      if (handoffUnchanged(fresh, merged)) return;
+      await this.ctx.storage.put(DELIVERY_HANDOFF_KEY, merged);
     }
 
     /** K-74: the handoff's half of the alarm. Never throws. */
