@@ -9225,6 +9225,12 @@
                               ],
                               "additionalProperties": false
                             }
+                          },
+                          "objectKinds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
                           }
                         },
                         "required": [
@@ -9320,6 +9326,12 @@
                                       "ddl"
                                     ],
                                     "additionalProperties": false
+                                  }
+                                },
+                                "objectKinds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
                                   }
                                 }
                               },
@@ -33969,6 +33981,12 @@
                               "ddl"
                             ]
                           }
+                        },
+                        "objectKinds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         }
                       },
                       "required": [
@@ -34061,6 +34079,12 @@
                                     "ddl"
                                   ]
                                 }
+                              },
+                              "objectKinds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
                               }
                             },
                             "required": [
@@ -34114,6 +34138,12 @@
                     },
                     "safetyCopyId": {
                       "type": "string"
+                    },
+                    "notPutBack": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
