@@ -7159,6 +7159,7 @@ export function scopeHostContractSuite(
       it('answers what was taken back on one scope, less what was given there again', async () => {
         const takenBack = async (s: ScopeId) => (await host.admin.listConnectionGrants(staff, gt, { takenBackOn: s })).map((g) => g.permission);
         const grant = { connectionId: gconn, permission: READ, node: { tenantId: gt, scopeId: gs } };
+        await host.admin.grantToConnection(staff, { ...grant, grantedBy: staff });
         expect(await takenBack(gs)).toEqual([]);
         await host.admin.revokeFromConnection(staff, { ...grant, revokedBy: staff });
         expect(await takenBack(gs)).toEqual([READ]);

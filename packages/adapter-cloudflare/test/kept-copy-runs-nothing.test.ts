@@ -175,6 +175,24 @@ describe('a kept copy runs no schedules', () => {
     expect([await from.lifecycleHeld(other), await added(FROM, other, 'alarm')]).toEqual([true, 0]);
   });
 
+  it('to scope code from before that word, the empty value says the scope is not served here, and nothing fails', async () => {
+    const s = await carried();
+    // As that code can leave a store: its release takes the mark off and knows nothing of the word. It reads the word in
+    // one place, unchanged in this code: the roster gate of the scope's own alarm, where the script has that switch on.
+    await runInDurableObject(stub(TO, s), (_i, state) => state.storage.kv.put(SCOPE_SERVED_KEY, ''));
+    const missing = () => runInDurableObject(stub(TO, s), (instance) => (instance as unknown as { servedNoteMissing(): boolean }).servedNoteMissing());
+    expect([await missing(), await added(TO, s, 'alarm')]).toEqual([false, 1]); // the switch is off: not read
+    firstDueScript().firstDue = 'alarm';
+    try {
+      expect([await missing(), await added(TO, s, 'alarm'), await added(TO, s, 'pass')]).toEqual([true, 0, 1]);
+      // The next reconcile that reaches it writes the tenant there, as that code's does.
+      expect(await to.noteServedLocal(tenant, s)).toEqual({ noted: true });
+      expect([await missing(), await added(TO, s, 'alarm')]).toEqual([false, 1]);
+    } finally {
+      firstDueScript().firstDue = null;
+    }
+  });
+
   it('discarded, and the scope carried back into it, it runs them again', async () => {
     const s = await carried();
     const marker = await from.loadMarkerLocal(s);
