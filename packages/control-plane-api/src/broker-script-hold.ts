@@ -14,6 +14,10 @@ import type { DeleteVerticalScriptFn } from './deploy.js';
  */
 export const brokerScriptHoldKey = (ref: string): string => `broker-move:${ref}`;
 
+/** Who may change whether a shut broker's hold stands, one call at a time: never held with nothing being decided. */
+export const brokerShutLockKey = (ref: string): string => `broker-shut:${ref}`;
+export const BROKER_SHUT_LOCK_MS = 60_000;
+
 /** An upload's or a deletion's: what a move waits at most for one that died. */
 export const BROKER_SCRIPT_HOLD_MS = 15 * 60_000;
 /** A move's. Longer than its last moment by more than two clocks may differ. */
@@ -29,12 +33,16 @@ export const brokerMoveHolder = (call: string): string => `move:${call}`;
 
 type HoldAdmin = Pick<HostAdmin, 'holdStoreDriver' | 'releaseStoreDriverHold'>;
 
-const heldRefusal = (what: string, ref: string) =>
-  new ControlPlaneError(
-    409,
-    `${what} refused: the delivery broker on '${ref}' is being moved, or is shut until the platform's staff open it. ` +
-      'Nothing was sent to it. Try again in a few minutes; if it is still refused then, ask the platform',
-  );
+/** A script's broker is being moved or is shut: nothing was sent to the script. */
+export class BrokerScriptHeld extends ControlPlaneError {
+  constructor(what: string, ref: string) {
+    super(
+      409,
+      `${what} refused: the delivery broker on '${ref}' is being moved, or is shut until the platform's staff open it. ` +
+        'Nothing was sent to it. Try again in a few minutes; if it is still refused then, ask the platform',
+    );
+  }
+}
 
 /** The shared holds of one request: taken as it learns which scripts it will write, dropped as it ends. */
 export interface BrokerScriptHolds {
@@ -53,7 +61,7 @@ export function brokerScriptHolds(admin: HoldAdmin, actor: PlatformActorId): Bro
       for (const ref of refs) {
         const driver = brokerScriptHoldKey(ref);
         if (held.has(driver)) continue;
-        if (!(await admin.holdStoreDriver(actor, { driver, holder, mode: 'shared', ttlMs: BROKER_SCRIPT_HOLD_MS }))) throw heldRefusal(what, ref);
+        if (!(await admin.holdStoreDriver(actor, { driver, holder, mode: 'shared', ttlMs: BROKER_SCRIPT_HOLD_MS }))) throw new BrokerScriptHeld(what, ref);
         held.add(driver);
       }
     },

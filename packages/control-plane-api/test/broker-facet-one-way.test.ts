@@ -1,5 +1,5 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -287,6 +287,16 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
       await app.request(`${base}/environments`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'staging' }) });
       const serve = await app.request(`${base}/environments/staging/serve`, { method: 'POST', headers: json, body: JSON.stringify({ versionId: broker }) });
       expect(serve.status, await serve.clone().text()).toBe(200);
+      // Held until the serve is recorded, not only while it uploads.
+      const record = host.admin.setEnvironmentServing.bind(host.admin);
+      let during: boolean | undefined;
+      const recording = vi.spyOn(host.admin, 'setEnvironmentServing').mockImplementation(async (...asked) => {
+        during = await take(asked[2].ref, ulid());
+        return record(...asked);
+      });
+      expect((await app.request(`${base}/environments/staging/serve`, { method: 'POST', headers: json, body: JSON.stringify({ versionId: broker }) })).status).toBe(200);
+      recording.mockRestore();
+      expect(during).toBe(false);
       const environments = async () => (await (await app.request(`${base}/environments`, { headers: auth })).json()) as AppEnvironmentView[];
       const ref = (await environments()).find((e) => e.name === 'staging')!.serving!.ref;
       const drop = (path: string) => app.request(path, { method: 'DELETE', headers: auth });

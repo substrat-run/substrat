@@ -20,7 +20,7 @@ import {
 } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { BROKER_MOVE_HOLD_MS, BROKER_MOVE_LAST_MOMENT_MS, BROKER_SCRIPT_HOLD_MS, BROKER_SHUT_HOLD_MS, brokerMoveHolder, brokerScriptHoldKey, brokerShutHolder } from '../src/broker-script-hold.js';
+import { BROKER_MOVE_HOLD_MS, BROKER_MOVE_LAST_MOMENT_MS, BROKER_SCRIPT_HOLD_MS, BROKER_SHUT_HOLD_MS, brokerMoveHolder, brokerScriptHoldKey, brokerShutHolder, brokerShutLockKey } from '../src/broker-script-hold.js';
 
 /**
  * Track B, step B (broker RFC §6.2, #3466): staff's calls on where a delivery broker lives, over the pure host and
@@ -440,6 +440,18 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
         expect(await ok(w, '/put-back')).toMatchObject({ form: 'facet', shut: null, held: 'no' });
         expect(w.broker.done()).toEqual(['shut', 'put-back', 'shut', 'cancel']);
         expect(w.broker.calls.at(-1)).toMatchObject({ erasures: [{ subjectId: gone }] });
+        expect((await steps(w)).slice(-4)).toEqual(['shut asked', 'shut done', 'cancel asked', 'cancel done']);
+      });
+
+      it('says in the log that nobody knows whether it was shut again, and a read finishes it', async () => {
+        const w = await world();
+        w.broker.asFacet();
+        await ok(w, '/shut');
+        w.broker.onRecovery = () => (void w.broker.asFacet(), void (w.broker.lose.shut = 'before'));
+        await post(w, '/put-back');
+        expect(await steps(w)).toContain('shut unanswered');
+        expect(await read(w)).toMatchObject({ form: 'facet', shut: null, held: 'no' });
+        expect(w.broker.done()).toEqual(['shut', 'put-back', 'shut', 'cancel']);
       });
 
       it.each<[string, (b: FakeBroker) => void]>([
@@ -551,6 +563,61 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       w.broker.meanwhile = async (call) => void (call.do === 'open' && during.push(await free(w)));
       await ok(w, '/open');
       expect([during, await free(w)]).toEqual([[false], true]);
+    });
+
+    it('is taken again by the first read after it ran out, where nobody else has the script', async () => {
+      const w = await world();
+      await putBack(w);
+      later(30 * DAY + 1);
+      const upload = { driver: brokerScriptHoldKey(w.ref), holder: ulid() };
+      await host.admin.holdStoreDriver(staff, { ...upload, mode: 'shared', ttlMs: 60_000 });
+      expect(await read(w)).toMatchObject({ held: 'no', notes: expect.arrayContaining([expect.stringMatching(/Another call has the script/)]) });
+      await host.admin.releaseStoreDriverHold(staff, upload);
+      expect(await read(w)).toMatchObject({ held: 'shut' });
+      expect(await free(w)).toBe(false);
+      // One nobody asked to shut has none to take.
+      const stopped = await world();
+      stopped.broker.state = { ...stopped.broker.state, shut: { why: 'a move into the facet stopped at its switch', since: Date.now(), next: 'open again' } };
+      expect([(await read(stopped)).held, await free(stopped)]).toEqual(['no', true]);
+    });
+
+    it.each(['before the read renews it', 'as the read lets go of it'])('is not dropped by a read that began before the shut: %s', async (when) => {
+      const w = await world();
+      w.broker.asFacet();
+      const [hold, release] = [host.admin.holdStoreDriver.bind(host.admin), host.admin.releaseStoreDriverHold.bind(host.admin)];
+      let shut: Promise<Response> | undefined;
+      let refusedOnce = () => {};
+      const waits = new Promise<void>((resolve) => (refusedOnce = resolve));
+      const spies = [
+        vi.spyOn(host.admin, 'holdStoreDriver').mockImplementation(async (actor, input) => {
+          if (input.renew && !shut && when.startsWith('before')) await (shut = post(w, '/shut'));
+          const got = await hold(actor, input);
+          if (!got && input.driver === brokerShutLockKey(w.ref)) refusedOnce();
+          return got;
+        }),
+        vi.spyOn(host.admin, 'releaseStoreDriverHold').mockImplementation(async (actor, input) => {
+          // The read has judged: a shut begun now has to wait for it.
+          if (input.holder === brokerShutHolder(brokerName(w.t, w.slug)) && !shut && when.startsWith('as')) {
+            shut = post(w, '/shut');
+            await Promise.race([shut, waits]);
+          }
+          return release(actor, input);
+        }),
+      ];
+      try {
+        if (when.startsWith('as')) {
+          w.broker.lose.shut = 'before';
+          await post(w, '/shut');
+          shut = undefined;
+          later(BROKER_SCRIPT_HOLD_MS + 1);
+        }
+        await read(w);
+        expect((await shut)?.status).toBe(200);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+      expect(w.broker.state.shut).not.toBeNull();
+      expect(await free(w)).toBe(false);
     });
 
     it('stays where a shut got no answer and the broker is open, until it cannot arrive any more', async () => {

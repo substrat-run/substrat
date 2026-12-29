@@ -1284,7 +1284,7 @@ nothing, and it writes and deletes nothing. Staff's calls, each under `POST …/
 
 | Step | What it does |
 |---|---|
-| `shut` | shuts the facet, then reads its numbering, its erased people and the messages it took since the switch |
+| `shut` | shuts the facet, then reads its numbering, its erased people and the messages it took since the switch and still holds |
 | `put-back` | recovers the object to the bookmark of the switch; it comes back shut |
 | `open` | runs every erasure the directory knows of, done or owed, and those only the facet knew; then deletes the facet, and the object answers |
 | `cancel` | the facet answers again, as before `shut`. Refused once the broker is an object: `open` opens that |
@@ -1298,11 +1298,13 @@ row: it answers only if it has everything the row says, and after every erasure 
 was asked for, the facet's rows are the newest there are, so `cancel` needs no row, and a `shut` that failed
 halfway is ended with it. An instance that has left the app since is still asked about, where the directory
 says it was on this script; any other the broker names is refused, by its id. The script is held
-for as long as the broker is shut, thirty days from the last read of its state, and staff see an issue that
-says since when. An object also opens shut, with no call made, on the mark of a move that stopped at its
+for as long as the broker is shut, thirty days from the last read of its state (a read after that takes the
+hold again), and staff see an issue that says since when. A `shut` taking the hold and a read letting go of it
+wait for each other (`brokerShutLockKey`). An object also opens shut, with no call made, on the mark of a move that stopped at its
 switch; `open` opens that one too. **Not shown on a deployed object**: what a recovery of the object does to
 the facet's own rows, so nothing should rely on `undo`. Messages the facet took since the switch are listed
-and not put back. Held by `packages/adapter-cloudflare/broker-facets/door.test.ts` and
+and not put back, and the daily counts are those of the switch: what the facet counted since and had not sent
+to the lake is not carried over. Held by `packages/adapter-cloudflare/broker-facets/door.test.ts` and
 `packages/control-plane-api/test/broker-move-door.test.ts`.
 
 **A one-way step.** Once a version that serves its broker through the supervisor runs on a script, its

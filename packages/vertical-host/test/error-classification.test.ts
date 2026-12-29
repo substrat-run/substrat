@@ -220,6 +220,9 @@ describe('classifyError announces a status it read from a sentence', () => {
   it('answers 503 for a delivery broker being moved, or shut, whose throw kept only its text', () => {
     for (const text of [BROKER_MOVING, BROKER_SHUT]) {
       expect(problemFor(new Error(`Error: BrokerMoving: ${text}`))).toMatchObject({ status: 503, body: { code: 'unavailable', detail: text } });
+      // What a throw declared is its answer, whatever its sentence says.
+      expect(classifyError(substratError('permission_denied', text))).toEqual({ status: 403, message: text });
+      expect(classifyError(new HTTPException(422, { message: text }))).toEqual({ status: 422, message: text });
     }
     expect(announcements()).toEqual([]);
   });

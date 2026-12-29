@@ -138,7 +138,8 @@ pnpm add @substrat-run/adapter-cloudflare
   Registered with `keepObjectBrokers`, a broker object that already holds rows stays an object and every
   other runs through the supervisor (`chooseBrokerForm`). Staff can have one such broker moved into a
   facet and back, with a limit on what it may copy, and one moved into a facet put back to its rows from
-  before; both are off by default (`BROKER_MOVES`). It is shown
+  before. `BROKER_MOVES`, off by default, gates a move and shutting a broker to put it back; one that is
+  shut can be put back, opened or cancelled without it. It is shown
   in local workerd; an upload carries both facets only where the control plane's `SCOPE_FACETS`
   switch is on (TEST), and production's refuses a push that declares either.
 - **An app's routes in an isolate of their own** — `loadRoutesFacet` loads an app's routes per
