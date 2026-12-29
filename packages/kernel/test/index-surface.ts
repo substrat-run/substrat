@@ -808,6 +808,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertRedrainWindow',
   'assertRowLimit',
   'assertRowOffset',
+  // One read of each connection's run of failed sweeps, for both adapters: the statement, its row, its bound.
+  'assertSweepStreakBound',
   // #3434: a target's attachment gate, one rule both adapters register and remove by.
   'assertSameAttachmentGate',
   'assertScriptNamesFree',
@@ -970,6 +972,10 @@ export const INDEX_VALUE_EXPORTS = [
   'connectionUsableBy',
   'connectionsLiveIndexHasOwner',
   'connectorCallRecord',
+  'CONNECTOR_SWEEP_STREAK_MAX',
+  'connectorSweepAttemptsStatement',
+  'connectorSweepStreakOf',
+  'connectorSweepStreaksStatement',
   'connectorUploadBody',
   // #3105: the entitlement refusal and its server-side line.
   'consoleEntitlementDenialSink',

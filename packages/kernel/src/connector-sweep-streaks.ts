@@ -1,0 +1,151 @@
+/**
+ * The sweep record's runs of failed connector sweeps, one row per connection, read in one statement
+ * (`HostAdmin.listConnectorSweepStreaks`). Both scope hosts execute the text below, so which sweeps
+ * count as failed is said once.
+ *
+ * A connection's run is what failed since its newest OK: each `failed` row, and each sweep the pass
+ * died in (#3324). That is an attempt row written for one (it carries the reason), or, among the
+ * attempt rows an older control plane noted before every sweep, one no outcome followed before the
+ * next one.
+ */
+import { substratError } from '@substrat-run/contracts';
+
+/**
+ * The most connections one read judges. A longer list is refused; a caller with more cuts to this
+ * many and says that it did.
+ */
+export const CONNECTOR_SWEEP_STREAK_MAX = 500;
+
+export function assertSweepStreakBound(connections: number): void {
+  if (connections <= CONNECTOR_SWEEP_STREAK_MAX) return;
+  throw substratError('validation_failed', `at most ${CONNECTOR_SWEEP_STREAK_MAX} connections per read, got ${connections}`);
+}
+
+/** One connection's run of failed sweeps since its newest success. */
+export interface ConnectorSweepStreak {
+  /** The connection's id, the sweep record's unit. */
+  unit: string;
+  /** Failed sweeps in the run; at least one. */
+  failures: number;
+  /** The oldest of them on record. */
+  since: string;
+  lastAttemptAt: string;
+  /** Its newest OK on record, or null when the record holds none. */
+  lastSuccessAt: string | null;
+  /** The error of the newest sweep that recorded an outcome, null when every one of them died first. */
+  reason: string | null;
+}
+
+export interface ConnectorSweepStreakQuery {
+  connections: readonly { id: string; tenantId: string }[];
+  /** A connection with an OK at or after this is not read any further, and is not answered for. */
+  succeededSince: string;
+}
+
+/** A row of {@link connectorSweepStreaksStatement}. */
+export interface ConnectorSweepStreakRow {
+  unit: string;
+  failures: number;
+  since: string;
+  last_attempt_at: string;
+  last_success_at: string | null;
+  reason: string | null;
+}
+
+/** An attempt row kept somewhere other than the table the statement reads. */
+export interface ConnectorSweepAttemptRow {
+  id: string;
+  unit: string;
+  error: string | null;
+  at: string;
+}
+
+/**
+ * The attempt rows of `units`. A tenant whose ledger has moved to its own object has its outcome
+ * rows there and its attempt rows, which carry no tenant, still in the directory: the directory
+ * reads them with this and hands them to {@link connectorSweepStreaksStatement}.
+ */
+export function connectorSweepAttemptsStatement(units: readonly string[]): { sql: string; params: string[] } {
+  return {
+    sql: `SELECT a.id, a.unit, a.error, a.at FROM json_each(?) w JOIN _substrat_sweep_runs a
+    ON a.kind = 'connector-attempt' AND a.unit = w.value`,
+    params: [JSON.stringify(units)],
+  };
+}
+
+/**
+ * `CROSS JOIN` holds the planner to going connection by connection through the unit index.
+ *
+ * Answers for a connection that has a failed sweep since its newest OK and is still being attempted:
+ * one whose newest outcome is a skip (paused, held at the allowance, nothing to poll) counts only
+ * once a sweep has started since. Per connection it reads one index probe when it succeeded since
+ * `succeededSince`, and otherwise the sweep rows the record still holds for it.
+ */
+export function connectorSweepStreaksStatement(
+  units: readonly string[],
+  succeededSince: string,
+  carried: readonly ConnectorSweepAttemptRow[] = [],
+): { sql: string; params: string[] } {
+  const newestOk = `SELECT o.id FROM _substrat_sweep_runs o
+      WHERE o.kind = 'connector' AND o.unit = w.value AND o.outcome = 'ok' ORDER BY o.id DESC LIMIT 1`;
+  return {
+    sql: `WITH wanted AS MATERIALIZED (
+    SELECT w.value AS unit, ok.at AS ok_at, ok.id AS ok_id
+    FROM json_each(?) w LEFT JOIN _substrat_sweep_runs ok ON ok.id = (${newestOk})
+    WHERE ok.at IS NULL OR ok.at < ?
+  ),
+  attempt AS (
+    SELECT a.unit, a.error, a.at, a.id FROM wanted w CROSS JOIN _substrat_sweep_runs a
+      ON a.kind = 'connector-attempt' AND a.unit = w.unit
+    UNION ALL
+    SELECT json_extract(c.value, '$.unit'), json_extract(c.value, '$.error'), json_extract(c.value, '$.at'), json_extract(c.value, '$.id')
+    FROM json_each(?) c
+  ),
+  candidate AS (
+    SELECT r.unit, r.kind, r.outcome, r.error, r.at, r.id FROM wanted w CROSS JOIN _substrat_sweep_runs r
+      ON r.kind = 'connector' AND r.unit = w.unit
+    UNION ALL
+    SELECT unit, 'connector-attempt', 'started', error, at, id FROM attempt
+  ),
+  after_ok AS (
+    SELECT c.unit, c.kind, c.outcome, c.error, c.at, c.id, w.ok_at,
+      LAG(c.kind) OVER (PARTITION BY c.unit ORDER BY c.at DESC, c.id DESC) AS newer_kind
+    FROM candidate c JOIN wanted w ON w.unit = c.unit
+    WHERE w.ok_at IS NULL OR c.at > w.ok_at OR (c.at = w.ok_at AND c.id > w.ok_id)
+  ),
+  failure AS (
+    SELECT * FROM after_ok WHERE CASE kind
+      WHEN 'connector' THEN outcome = 'failed'
+      ELSE error IS NOT NULL OR newer_kind IS NULL OR newer_kind = 'connector-attempt'
+    END
+  ),
+  ranked AS (
+    SELECT unit, kind, error, at, ok_at,
+      ROW_NUMBER() OVER (PARTITION BY unit ORDER BY kind = 'connector' DESC, at DESC, id DESC) AS outcome_rank
+    FROM failure
+  )
+  SELECT f.unit AS unit, COUNT(*) AS failures, MIN(f.at) AS since, MAX(f.at) AS last_attempt_at,
+    MAX(f.ok_at) AS last_success_at,
+    MAX(CASE WHEN f.outcome_rank = 1 AND f.kind = 'connector' THEN f.error END) AS reason
+  FROM ranked f
+  LEFT JOIN _substrat_sweep_runs newest ON newest.id = (
+    SELECT n.id FROM _substrat_sweep_runs n WHERE n.kind = 'connector' AND n.unit = f.unit ORDER BY n.id DESC LIMIT 1
+  )
+  WHERE newest.id IS NULL OR newest.outcome IN ('ok', 'failed') OR EXISTS (
+    SELECT 1 FROM attempt t WHERE t.unit = f.unit AND (t.at > newest.at OR (t.at = newest.at AND t.id > newest.id))
+  )
+  GROUP BY f.unit`,
+    params: [JSON.stringify(units), succeededSince, JSON.stringify(carried)],
+  };
+}
+
+export function connectorSweepStreakOf(r: ConnectorSweepStreakRow): ConnectorSweepStreak {
+  return {
+    unit: r.unit,
+    failures: r.failures,
+    since: r.since,
+    lastAttemptAt: r.last_attempt_at,
+    lastSuccessAt: r.last_success_at,
+    reason: r.reason,
+  };
+}

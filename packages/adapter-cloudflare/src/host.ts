@@ -410,6 +410,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
+import { assertSweepStreakBound, connectorSweepStreakOf, type ConnectorSweepStreakQuery, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import type { AcceptSchemaLoss, LoadSchemaRecord } from '@substrat-run/kernel';
 import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, judgedBindingsOf, unjudgedAmong, type JudgedBinding, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
@@ -1885,6 +1886,7 @@ export interface ControlPlaneStub {
   recordSweepRun(row: SweepRunRow): Promise<void>;
   recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }>;
   listSweepRuns(query: SweepRunQuery): Promise<SweepRunEntry[]>;
+  listConnectorSweepStreaks(query: ConnectorSweepStreakQuery): Promise<ConnectorSweepStreakRow[]>;
   listIssues(query: IssueQuery): Promise<unknown[]>;
   /** #1632: the telemetry retentions, run by the scheduled pass — `telemetryRetentionStatements`. */
   pruneTelemetry(limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport>;
@@ -15154,6 +15156,12 @@ export class CloudflareScopeHost implements ScopeHost {
           rows.length,
         );
         return rows.map((r) => sweepRunEntry.parse(r));
+      },
+      listConnectorSweepStreaks: async (actor, query) => {
+        assertSweepStreakBound(query.connections.length);
+        const rows = await this.cp.listConnectorSweepStreaks(query);
+        await this.recordAccess(actor, 'listConnectorSweepStreaks', { tenantId: null, scopeId: null }, { connections: query.connections.length }, rows.length);
+        return rows.map(connectorSweepStreakOf);
       },
       // Checked here as well as in the directory, so the refusal keeps its code across the hop.
       pruneTelemetry: async (_actor, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport> =>

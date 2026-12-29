@@ -1454,6 +1454,7 @@ import {
 } from '@substrat-run/kernel';
 import { canonicalInstant, type ConnectionNamedBy } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
+import { assertSweepStreakBound, connectorSweepStreakOf, connectorSweepStreaksStatement, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import {
   advanceMarks,
   handoffQueries,
@@ -18780,6 +18781,13 @@ export class SqliteScopeHost implements ScopeHost {
             at: r.at,
           }),
         );
+      },
+      listConnectorSweepStreaks: async (actor, query) => {
+        assertSweepStreakBound(query.connections.length);
+        const read = connectorSweepStreaksStatement(query.connections.map((c) => c.id), query.succeededSince);
+        const rows = this.directory.prepare(read.sql).all(...read.params) as ConnectorSweepStreakRow[];
+        this.recordAccess(actor, 'listConnectorSweepStreaks', { tenantId: null, scopeId: null }, { connections: query.connections.length }, rows.length);
+        return rows.map(connectorSweepStreakOf);
       },
       pruneTelemetry: async (_actor, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport> => {
         // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.

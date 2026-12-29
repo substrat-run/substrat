@@ -1635,7 +1635,7 @@ export const ACCESS_LOG_METHODS = [
   'listRequestDays', 'listRequestMeterDays', 'listRequestRollupDays', 'listRoles',
   'listScopeObjectsDue', 'listScopeStorage', 'listScopeStorageAttempts', 'listScopeTables',
   'listScopes', 'listScopesReadable', 'listShreddedSubjects', 'listStaleScopeTakes',
-  'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
+  'listStaleScopes', 'listSweepRuns', 'listConnectorSweepStreaks', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
   'openAdminArchive', 'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'passReceiptPrior', 'peerBinding', 'peerBindings', 'peerGrantsStatus',

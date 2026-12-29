@@ -90,6 +90,15 @@ export function deriveExpiryWarning(
 }
 
 /**
+ * A connection's syncs that keep failing, as `GET /failing-syncs` judges them (`FAILING_SYNC_AFTER_HOURS`
+ * with no success): when they began, how many have failed, and the last success on record. No reason text.
+ */
+export const connectionSyncFailing = z
+  .object({ since: instant, attempts: z.number().int().positive(), lastSuccessAt: instant.nullable() })
+  .strict();
+export type ConnectionSyncFailing = z.infer<typeof connectionSyncFailing>;
+
+/**
  * One row of the fleet read. An explicit allow-list of `Connection` fields —
  * never the row spread — so a field added upstream (or an adapter that starts
  * returning more than the contract) does not ride out to a console by default.
@@ -117,6 +126,8 @@ export const connectionHealthEntry = z
     expiresAt: instant.nullable(),
     expiryWarning: connectionExpiryWarning.nullable(),
     createdAt: instant,
+    /** Present where the connection's syncs keep failing; its `health` is then `erroring`. */
+    syncFailing: connectionSyncFailing.optional(),
   })
   .strict();
 export type ConnectionHealthEntry = z.infer<typeof connectionHealthEntry>;
@@ -139,6 +150,16 @@ export function toConnectionHealthEntry(c: Connection, now: string | Date): Conn
     expiryWarning: deriveExpiryWarning(c.expiresAt, now),
     createdAt: c.createdAt,
   };
+}
+
+/**
+ * A health row for a connection the failing-sync rule lists. The outcome of its last provider call
+ * says nothing about whether what it fetched is arriving, so the row reads `erroring` whatever that
+ * call said.
+ */
+export function withSyncFailing(entry: ConnectionHealthEntry, failing: ConnectionSyncFailing): ConnectionHealthEntry {
+  const { since, attempts, lastSuccessAt } = failing;
+  return { ...entry, health: 'erroring', syncFailing: { since, attempts, lastSuccessAt } };
 }
 
 /**
@@ -175,6 +196,11 @@ export interface ConnectionHealthPage {
    * health is still derived at the read's time.
    */
   asOf: string | null;
+  /**
+   * Present when there were more connections than one answer judges for failing syncs: a row past
+   * that many carries no `syncFailing` whether or not its syncs are failing.
+   */
+  syncFailingTruncated?: true;
   /** Present only where the rows come from the lake, each as its tenant object last sent it. */
   consistency?: 'eventual';
 }

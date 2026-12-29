@@ -414,6 +414,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listStaleScopeTakes: FILTER,
   listStaleScopes: FILTER,
   listSweepRuns: FILTER,
+  listConnectorSweepStreaks: FILTER,
   listSystemSwitches: FILTER,
   listTenantBuildUsage: FILTER,
   listTenantModelUsageMeter: FILTER,
