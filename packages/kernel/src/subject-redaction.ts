@@ -37,7 +37,7 @@
  * from this table, and a privacy guarantee that holds on one adapter is not a guarantee.
  */
 
-import { CONNECTOR_DISPATCH_KIND_PREFIX, SWEEP_RUNS_KIND, upstreamReferenceMarker, withoutUpstreamReference } from '@substrat-run/contracts';
+import { CONNECTOR_DISPATCH_KIND_PREFIX, connectorDispatchPayload, domainEvent, SWEEP_RUNS_KIND, upstreamReferenceMarker, withoutUpstreamReference } from '@substrat-run/contracts';
 import { moduleRowsErased, type ModuleErasureCounts } from './module-erasure.js';
 import { PROCESS_LEDGER_PREFIX } from './process.js';
 
@@ -114,6 +114,9 @@ export interface PlatformRequestRedactionCandidate {
   id: string;
   kind: string;
   payload: string;
+  /** The text beside the payload, which a routed connector delivery's rule reads to stay idempotent. */
+  last_error: string | null;
+  result: string | null;
 }
 
 /**
@@ -204,7 +207,7 @@ export function platformRequestRedactionQuery(subjectId: string): {
   params: string[];
 } {
   return {
-    sql: 'SELECT id, kind, payload FROM _substrat_platform_requests WHERE instr(payload, ?) > 0',
+    sql: 'SELECT id, kind, payload, last_error, result FROM _substrat_platform_requests WHERE instr(payload, ?) > 0',
     params: [subjectNeedle(subjectId)],
   };
 }
@@ -254,7 +257,7 @@ export function platformRequestRedactionParams(
 // -- a routed connector delivery ------------------------------------------------------
 
 /**
- * The note a redaction leaves on a routed connector delivery that had text about it.
+ * The note a redaction leaves on a routed connector delivery still pending that had text about it.
  *
  * The delivery is not cancelled: it goes on without the event payload (below), so this note is
  * all that stands where a provider's or a handler's sentence about the earlier attempts stood.
@@ -262,12 +265,22 @@ export function platformRequestRedactionParams(
 export const CONNECTOR_DELIVERY_REDACTED_NOTE =
   'redacted by subject erasure (#37) — this delivery goes on without the event payload; what was said about it before is gone';
 
+/** The same, on a connector delivery that had already settled: it does not go on. */
+export const CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE =
+  'redacted by subject erasure (#37) — what was said about this delivery is gone; that it ran, and how it ended, is not';
+
 /**
  * What a settle journals as `last_error` on a connector delivery whose event payload is gone. A pass
  * that read the delivery before the erasure can settle it after, with a reply about what it was
  * handed; any later pass works from the envelope alone. The two cannot be told apart from the row,
- * so neither text is kept. The status and the attribution (`last_failure`) are, so a delivery that
- * cannot go on without the payload still ends `failed` where a person sees it.
+ * so neither text is kept, and neither is a result (`SETTLE_RESULT_SQL`). The status and the
+ * attribution (`last_failure`) are. A connector that cannot go on without the payload throws a
+ * parse error, which has no status, so the drain retries it to its attempt ceiling and then settles
+ * it `failed`, under this note.
+ *
+ * Not reached from here: the drain files a failure row in the directory before it settles, with the
+ * raw error on staff's row. A pass that read the payload before the erasure and fails after it
+ * leaves that row's text as it wrote it; the erasure's directory half ran before it.
  */
 export const CONNECTOR_DELIVERY_SETTLED_NOTE =
   'not kept: the event payload of this delivery was emptied by a subject erasure (#37), so no text about it is journaled';
@@ -292,8 +305,27 @@ export const SETTLE_LAST_ERROR_SQL = `last_error = CASE WHEN ? IS NOT NULL AND $
        THEN '${CONNECTOR_DELIVERY_SETTLED_NOTE.replace(/'/g, "''")}' ELSE ? END`;
 
 /**
- * A routed connector delivery (`connector:<provider>`, `{ executorId, event }`) of an event this
- * erasure empties: the same payload with the embedded event's own `payload` null, the outbox row's
+ * A settle's `result` assignment, for the same reason: on an emptied connector delivery the row keeps
+ * what it holds (nothing, or the erasure's tombstone) and a settle's result is not written. One
+ * param: the settle's result.
+ */
+export const SETTLE_RESULT_SQL = `result = CASE WHEN ${EMPTIED_CONNECTOR_DELIVERY_SQL} THEN result ELSE COALESCE(?, result) END`;
+
+/** The envelope's own fields: a routed delivery's event holding any other key is not the platform's shape. */
+const ENVELOPE_KEYS: ReadonlySet<string> = new Set(Object.keys(domainEvent.shape));
+
+/** The notes this file and a settle leave on a connector delivery: text that is not the person's. */
+const CONNECTOR_DELIVERY_NOTES: ReadonlySet<string> = new Set([
+  CONNECTOR_DELIVERY_REDACTED_NOTE,
+  CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE,
+  CONNECTOR_DELIVERY_SETTLED_NOTE,
+]);
+
+/**
+ * A routed connector delivery of an event this erasure empties, in exactly the platform's own shape
+ * (`connector:<provider>`, `{ executorId, event }` and nothing else, the event holding only the
+ * envelope's own fields and parsing as one): any other shape, which module code can enqueue under the
+ * same kind, may hold text this rule would keep, and is tombstoned instead. Such a delivery is the same payload with the embedded event's own `payload` null, the outbox row's
  * change and the broker's (`brokerBodyWithoutSubject`). Null rather than absent, because the drain
  * parses the delivery (`connectorDispatchPayload`) and an envelope must carry the key. The delivery stays as it is otherwise (pending, its attempts, its place), so
  * the connector is still handed the event, as any consumer of the emptied outbox row is. `'kept'`
@@ -313,25 +345,30 @@ export function connectorDeliveryWithoutSubject(
     return null;
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const { event, ...beside } = parsed as Record<string, unknown>;
+  const { event, executorId, ...beside } = parsed as Record<string, unknown>;
+  if (Object.keys(beside).length > 0 || typeof executorId !== 'string') return null;
   if (event === null || typeof event !== 'object' || Array.isArray(event)) return null;
   const envelope = event as Record<string, unknown>;
+  if (Object.keys(envelope).some((key) => !ENVELOPE_KEYS.has(key))) return null;
   if (envelope['subjectId'] !== subjectId || typeof envelope['piiClass'] !== 'string' || envelope['piiClass'] === 'none') return null;
   const { payload, ...rest } = envelope;
-  // Anything beside the event, or inside the envelope's own fields, holding the subject: not this.
-  if (carriesSubject(beside, subjectId) || Object.values(rest).some((v) => carriesSubject(v, subjectId))) return null;
+  const emptied = { executorId, event: { ...rest, payload: null } };
+  if (!connectorDispatchPayload.safeParse(emptied).success) return null;
+  // Inside the envelope's own fields, holding the subject: not this.
+  if (Object.values(rest).some((v) => carriesSubject(v, subjectId))) return null;
   if (payload === undefined || payload === null) return 'kept';
-  return JSON.stringify({ ...beside, event: { ...rest, payload: null } });
+  return JSON.stringify(emptied);
 }
 
 /**
  * The write for a routed connector delivery: its payload without the event payload, and the text
  * beside it (a provider's or handler's error, a result) replaced, whatever its status. Status,
- * attempts and `settled_at` are not touched. Params, in order: payload, note, result tombstone, id.
+ * attempts and `settled_at` are not touched. Params, in order: payload, pending note, settled note,
+ * result tombstone, id.
  */
 export const CONNECTOR_DELIVERY_REDACTION_SQL = `UPDATE _substrat_platform_requests
      SET payload = ?,
-         last_error = CASE WHEN last_error IS NULL THEN NULL ELSE ? END,
+         last_error = CASE WHEN last_error IS NULL THEN NULL WHEN status = 'pending' THEN ? ELSE ? END,
          last_failure = NULL,
          result = CASE WHEN result IS NULL THEN NULL ELSE ? END
    WHERE id = ?`;
@@ -349,9 +386,20 @@ export function redactSubjectIntentsIn(sql: RedactionSql, subjectId: string, at:
   let redacted = 0;
   for (const row of candidates) {
     const emptied = connectorDeliveryWithoutSubject(row.kind, row.payload, subjectId);
-    if (emptied === 'kept') continue;
     if (emptied !== null) {
-      sql(CONNECTOR_DELIVERY_REDACTION_SQL, [emptied, CONNECTOR_DELIVERY_REDACTED_NOTE, redactedIntentPayload(subjectId, at), row.id]);
+      // Already without the payload (a re-run, or an event that never had one): only text still left
+      // beside it is written, once.
+      const textLeft =
+        (row.last_error !== null && !CONNECTOR_DELIVERY_NOTES.has(row.last_error)) ||
+        (row.result !== null && !isRedactedPayloadText(row.result, subjectId));
+      if (emptied === 'kept' && !textLeft) continue;
+      sql(CONNECTOR_DELIVERY_REDACTION_SQL, [
+        emptied === 'kept' ? row.payload : emptied,
+        CONNECTOR_DELIVERY_REDACTED_NOTE,
+        CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE,
+        redactedIntentPayload(subjectId, at),
+        row.id,
+      ]);
       redacted += 1;
       continue;
     }

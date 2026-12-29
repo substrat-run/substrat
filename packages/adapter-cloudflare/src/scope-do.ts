@@ -130,6 +130,7 @@ import {
   readPendingPlatformRequestPage,
   redactSubjectIntentsIn,
   SETTLE_LAST_ERROR_SQL,
+  SETTLE_RESULT_SQL,
   redactSubjectJobRuns,
   eraseSubjectFromModules,
   readSubjectPage,
@@ -14134,7 +14135,7 @@ function scopeClass(
       this.revision.transactionSync(() => {
         this.sql.exec(
           `UPDATE _substrat_platform_requests
-             SET status = ?, result = COALESCE(?, result), ${SETTLE_LAST_ERROR_SQL}, last_failure = ?,
+             SET status = ?, ${SETTLE_RESULT_SQL}, ${SETTLE_LAST_ERROR_SQL}, last_failure = ?,
                  attempts = attempts + 1, settled_at = ?
            WHERE id = ? AND status = 'pending'`,
           status,

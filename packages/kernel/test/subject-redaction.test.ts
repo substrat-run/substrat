@@ -160,12 +160,14 @@ describe('subject redaction — which intents an erasure selects', () => {
     expect(connectorDeliveryWithoutSubject('connector:signer', dispatchFor(subject, 'Anna Ek', 'none'), subject)).toBeNull();
   });
 
-  it('leaves a connector delivery holding the subject outside its event to the general rule', () => {
+  it('leaves any shape but the platform\'s own to the general rule', () => {
+    // Module code can enqueue under a `connector:` kind, and a key this rule does not know may hold text.
     const subject = ulid();
     const event = JSON.parse(dispatchFor(subject, 'Anna Ek')).event;
-    const beside = JSON.stringify({ executorId: 'signer', event, also: event });
-    const inEnvelope = JSON.stringify({ executorId: 'signer', event: { ...event, causation: { ...event } } });
-    for (const payload of [beside, inEnvelope]) {
+    const besideEvent = JSON.stringify({ executorId: 'signer', event, note: 'Anna Ek' });
+    const inEnvelope = JSON.stringify({ executorId: 'signer', event: { ...event, note: 'Anna Ek' } });
+    const nested = JSON.stringify({ executorId: 'signer', event: { ...event, entity: { ...event.entity, about: { ...event } } } });
+    for (const payload of [besideEvent, inEnvelope, nested]) {
       expect(connectorDeliveryWithoutSubject('connector:signer', payload, subject)).toBeNull();
       expect(intentPayloadCarriesSubject(payload, subject)).toBe(true);
     }

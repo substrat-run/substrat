@@ -1713,18 +1713,24 @@ write a provider's reply — which can quote the person — back into `last_erro
 legitimate is refused by that, because the drain only ever reads pending rows.
 
 **A routed connector delivery goes on without the event payload.** A `connector:<provider>`
-intent is a copy of an event handed to a connector, not the person's data itself, so it is held
-to the outbox row's change rather than cancelled: the embedded event's `payload` becomes null
-(`connectorDeliveryWithoutSubject`), its envelope stays, and the row keeps its status, attempts
-and place, so the connector is handed the envelope as any consumer of the emptied outbox row is.
-Its `last_error` and a non-NULL `result` are replaced as above and `last_failure` is nulled. A
-delivery holding the subject anywhere beside the event falls to the tombstone. Because the row
-stays pending, the compare-and-set no longer stops a stale pass, so every settle of such a row
-journals a fixed note in place of its text (`SETTLE_LAST_ERROR_SQL`): the pass that read the
-payload before the erasure settles it once, and no reply is written back. A connector that cannot
-go on without the payload ends `failed`, with its attribution, where a person sees it. The
-drain's failure rows about such a delivery are reached as a tombstoned intent's are
-(`redactedIntentIds`). Every other kind keeps the cancel.
+intent in exactly the platform's own shape (`{ executorId, event }`, the event holding only the
+envelope's fields) is a copy of an event handed to a connector, not the person's data itself, so it
+is held to the outbox row's change rather than cancelled: the embedded event's `payload` becomes
+null (`connectorDeliveryWithoutSubject`), its envelope stays, and the row keeps its status, attempts
+and place, so the connector is handed the envelope as any consumer of the emptied outbox row is. Its
+`last_error` and a non-NULL `result` are replaced and `last_failure` is nulled, on a row that has
+none of the payload too (an event without one, or an earlier erasure). Any other shape under a
+`connector:` kind, which module code can enqueue, falls to the tombstone, and so does every other
+kind. The route writes the payload out as null when the outbox row is already erased, because the
+drain's parse needs the key. Because the row stays pending, the compare-and-set no longer stops a
+stale pass, so a settle of such a row journals a fixed note in place of its text and keeps the
+row's `result` (`SETTLE_LAST_ERROR_SQL`, `SETTLE_RESULT_SQL`): the pass that read the payload before
+the erasure settles it once, and no reply is written back. A connector that cannot go on without
+the payload throws a parse error, which has no status, so the drain retries it to its attempt
+ceiling and then settles it `failed`, with its attribution. The drain's failure rows about such a
+delivery are reached at erasure time as a tombstoned intent's are (`redactedIntentIds`). Not
+reached: the failure row the drain files in the directory, with the raw error on staff's row,
+before it settles a pass that read the payload before the erasure and failed after it.
 
 **The delivery broker's copies are redacted by the same predicates (#3484, K-74).** A broker keeps
 each message a scope hands it as the row's JSON, held, due, retrying, delivered or dead-lettered

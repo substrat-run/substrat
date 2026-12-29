@@ -5,7 +5,7 @@ import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
-import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
+import { connectorRoutePayload, EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import {
   delegatedReadParams,
   operationSeriesCount,
@@ -310,7 +310,6 @@ import {
   type SubjectReadRequest,
   type ScopeId,
   connectorDispatchKind,
-  type ConnectorDispatchPayload,
   type PlatformRequestEntry,
   type PlatformRequestPage,
   type PlatformRequestFilter,
@@ -5123,7 +5122,7 @@ export class CloudflareScopeHost implements ScopeHost {
               event.id,
               deliveryId,
               connectorDispatchKind(executor.provider),
-              JSON.stringify({ executorId: id, event } satisfies ConnectorDispatchPayload),
+              connectorRoutePayload(id, event),
               CONNECTOR_DISPATCH_REQUESTED_BY,
               invocationId,
             );

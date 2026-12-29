@@ -21,7 +21,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
-import { SETTLE_LAST_ERROR_SQL } from './subject-redaction.js';
+import { SETTLE_LAST_ERROR_SQL, SETTLE_RESULT_SQL } from './subject-redaction.js';
 import type { OperationContext } from './scope-host.js';
 import type { SwitchSql } from './system-switch.js';
 
@@ -113,7 +113,7 @@ export function settlePlatformRequestIn(
   const was = db.all('SELECT status FROM _substrat_platform_requests WHERE id = ?', id)[0]?.status;
   db.run(
     `UPDATE _substrat_platform_requests
-       SET status = ?, result = COALESCE(?, result), ${SETTLE_LAST_ERROR_SQL}, last_failure = ?,
+       SET status = ?, ${SETTLE_RESULT_SQL}, ${SETTLE_LAST_ERROR_SQL}, last_failure = ?,
            attempts = attempts + 1, settled_at = ?
      WHERE id = ? AND status = 'pending'`,
     outcome.status,

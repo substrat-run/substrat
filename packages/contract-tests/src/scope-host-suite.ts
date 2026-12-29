@@ -74,6 +74,7 @@ import {
   withheldStaffFailure,
   CONNECTOR_DELIVERY_REDACTED_NOTE,
   CONNECTOR_DELIVERY_SETTLED_NOTE,
+  CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE,
   REDACTED_DELIVERY_NOTE,
   REDACTED_FAILURE_NOTE,
   REDACTED_INTENT_MARKER,
@@ -3777,7 +3778,7 @@ export function scopeHostContractSuite(
           await host.admin.shredSubject(staff, t1, s1, erased);
 
           const after = (await journal(kind)).find((r) => r.id === id)!;
-          expect(after.lastError).not.toContain('Anna Ek');
+          expect(after.lastError).toBe(CONNECTOR_DELIVERY_SETTLED_REDACTED_NOTE);
           // Already settled, so the redaction does not re-date it or reopen it.
           expect(after.status).toBe('failed');
         });
@@ -3965,12 +3966,12 @@ export function scopeHostContractSuite(
 
           const after = (await journal(kind)).find((r) => r.id === id)!;
           expect(JSON.stringify(after)).not.toContain('Anna Ek');
-          expect(after).toMatchObject({ status: 'done', attempts: 1, lastError: CONNECTOR_DELIVERY_SETTLED_NOTE });
+          expect(after).toMatchObject({ status: 'done', attempts: 1, lastError: CONNECTOR_DELIVERY_SETTLED_NOTE, result: null });
           expect(after.payload).toEqual(emptied.payload);
           expect(whole(await host.listPlatformRequests(t1, s1)).some((r) => r.id === id)).toBe(false);
         });
 
-        it('a connector that cannot go on without the payload ends failed where a person sees it', async () => {
+        it('a failed settle of an emptied delivery keeps its status and attribution, and no text', async () => {
           const kind = `connector:erasure-${ulid()}`;
           const erased = dataSubjectId.parse(ulid());
           const id = await routeIntent(kind, erased, 'Anna Ek');
@@ -3986,6 +3987,74 @@ export function scopeHostContractSuite(
           expect(after).toMatchObject({ status: 'failed', lastError: CONNECTOR_DELIVERY_SETTLED_NOTE });
           expect(after.failure).toEqual({ origin: 'platform', code: 'validation_failed', permission: null });
           expect(after.settledAt).not.toBeNull();
+        });
+
+        it('cleans the text beside a delivery whose event never had a payload, once', async () => {
+          // A settle from before this release wrote text onto such a row; this one writes none. The
+          // row is planted through a restore, as an older host left it.
+          const kind = `connector:erasure-${ulid()}`;
+          const erased = dataSubjectId.parse(ulid());
+          const scope = await host.getScope(alice, t1, s1);
+          const id = (await scope.invoke<string>('platform/request', {
+            kind,
+            payload: { executorId: 'signer', event: { ...envelopeFor(erased, 'x'), payload: null } },
+          })) as PlatformRequestId;
+          await host.settlePlatformRequest(t1, s1, id, { status: 'pending', result: { signer: 'Anna Ek' }, lastError: 'HTTP 503: Anna Ek is busy' });
+          // This release's settle kept no text on it.
+          expect(JSON.stringify((await journal(kind)).find((r) => r.id === id))).not.toContain('Anna Ek');
+
+          const s = scopeId.parse(ulid());
+          await host.provisionScope(staff, { tenantId: t1, scopeId: s, jurisdiction: 'eu', vertical: 'connector-vertical' });
+          await host.admin.activateScope(staff, t1, s);
+          const backup = await host.admin.exportScope(staff, t1, s1);
+          const requests = backup.tables.find((t) => t.name === '_substrat_platform_requests')!;
+          const col = (c: string) => requests.columns.indexOf(c);
+          await host.restoreScope(staff, t1, s, {
+            ...backup,
+            scopeId: s,
+            tables: backup.tables.map((t) =>
+              t === requests
+                ? {
+                    ...t,
+                    rows: t.rows.map((r) => {
+                      if (r[col('id')] !== id) return r;
+                      const old = [...r];
+                      old[col('last_error')] = 'HTTP 503: Anna Ek is busy';
+                      old[col('result')] = JSON.stringify({ signer: 'Anna Ek' });
+                      return old;
+                    }),
+                  }
+                : t,
+            ),
+          });
+          const restored = async () =>
+            whole(await host.listPlatformRequestHistory(t1, s, { kind })).find((r) => r.id === id)!;
+          expect(JSON.stringify(await restored())).toContain('Anna Ek');
+
+          expect((await host.admin.shredSubject(staff, t1, s, erased)).intentsRedacted).toBe(1);
+          const once = await restored();
+          expect(JSON.stringify(once)).not.toContain('Anna Ek');
+          expect(once).toMatchObject({ status: 'pending', lastError: CONNECTOR_DELIVERY_REDACTED_NOTE });
+          expect((await host.admin.shredSubject(staff, t1, s, erased)).intentsRedacted).toBe(0);
+          expect(await restored()).toEqual(once);
+          await host.settlePlatformRequest(t1, s, id, { status: 'done' });
+        });
+
+        it('tombstones and cancels a connector-kind intent in any shape but the platform\'s own', async () => {
+          const kind = `connector:erasure-${ulid()}`;
+          const erased = dataSubjectId.parse(ulid());
+          const scope = await host.getScope(alice, t1, s1);
+          const id = (await scope.invoke<string>('platform/request', {
+            kind,
+            payload: { executorId: 'signer', event: envelopeFor(erased, 'x'), note: 'Anna Ek' },
+          })) as PlatformRequestId;
+
+          await host.admin.shredSubject(staff, t1, s1, erased);
+
+          const after = (await journal(kind)).find((r) => r.id === id)!;
+          expect(JSON.stringify(after)).not.toContain('Anna Ek');
+          expect(after.status).toBe('failed');
+          expect(after.payload).toEqual({ [REDACTED_INTENT_MARKER]: expect.objectContaining({ subjectId: erased }) });
         });
 
         it('a settle of a connector delivery nobody erased journals its text as before', async () => {
