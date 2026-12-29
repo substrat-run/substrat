@@ -320,6 +320,8 @@ describe('r2 access-log sink (K-24)', () => {
  */
 describe('stored-copy retention (#557)', () => {
   const NOW = () => new Date('2026-08-08T00:00:00.000Z');
+  /** A store's clock before every end these cases file, where what is listed is not the question. */
+  const BEFORE_ENDS = () => new Date('2026-07-31T00:00:00.000Z');
 
   it('drops scope copies older than the window and keeps the rest', async () => {
     const { bucket, objects } = fakeBucket(2); // page size 2: the walk must paginate
@@ -369,7 +371,7 @@ describe('stored-copy retention (#557)', () => {
 
     it('goes at its own end, whole, and no copy without one is ever reached', async () => {
       const { bucket, objects } = fakeBucket(1); // page size 1: every walk must paginate
-      const store = createR2BackupStore(bucket);
+      const store = createR2BackupStore(bucket, { now: NOW });
       const kept = '2026-01-01T00:00:00.000Z'; // a person's backup or a reap's, older than anything here
       await ending(store, kept, undefined);
       const ended = await ending(store, '2026-07-08T00:00:00.000Z', '2026-08-07T00:00:00.000Z');
@@ -378,9 +380,13 @@ describe('stored-copy retention (#557)', () => {
       expect(ended).toMatchObject({ expiresAt: '2026-08-07T00:00:00.000Z' });
       expect((await store.list({ tenantId: 'ten1', scopeId: 'sc1' })).map((b) => [b.capturedAt, b.expiresAt])).toEqual([
         ['2026-07-10T00:00:00.000Z', '2026-08-09T00:00:00.000Z'],
-        ['2026-07-08T00:00:00.000Z', '2026-08-07T00:00:00.000Z'],
         [kept, undefined],
       ]);
+      // Past its end, the copy is not read either, though its bytes are there until the pass.
+      const at = { tenantId: 'ten1', scopeId: 'sc1', capturedAt: ended!.capturedAt };
+      expect(await store.get(at)).toBeNull();
+      await expect(store.verify!(at)).rejects.toThrow('it has ended');
+      expect(objects.has(`scopes/ten1/sc1/${at.capturedAt}.json`)).toBe(true);
 
       // Two ended: the finished copy and the one that never got its manifest.
       expect(await pruneEndedScopeBackups(bucket, { now: NOW })).toBe(2);
@@ -392,7 +398,7 @@ describe('stored-copy retention (#557)', () => {
 
     it('a pass deletes at most its share, the oldest end first, and keeps a marker it cannot read', async () => {
       const { bucket, objects } = fakeBucket();
-      const store = createR2BackupStore(bucket);
+      const store = createR2BackupStore(bucket, { now: BEFORE_ENDS });
       await bucket.put('scope-backup-expiry/soon/ten1/sc1/x', '');
       for (const day of ['03', '01', '02']) await ending(store, `2026-07-${day}T00:00:00.000Z`, `2026-08-${day}T00:00:00.000Z`);
       expect(await pruneEndedScopeBackups(bucket, { now: NOW, limit: 2 })).toBe(2);
@@ -410,7 +416,7 @@ describe('stored-copy retention (#557)', () => {
 
   it('ends every copy of one scope: finished, cut off, or a legacy whole dump, and keeps a sooner end (K-84)', async () => {
     const { bucket, objects } = fakeBucket(1); // page size 1: the walk must paginate
-    const store = createR2BackupStore(bucket);
+    const store = createR2BackupStore(bucket, { now: BEFORE_ENDS });
     const [sooner, end, later] = ['2026-08-01T00:00:00.000Z', '2026-08-07T00:00:00.000Z', '2026-08-20T00:00:00.000Z'];
     const scope = { tenantId: 'ten1', scopeId: 'sc1' };
     const begin = (capturedAt: string, scopeId: string, expiresAt?: string) => {
@@ -447,7 +453,7 @@ describe('stored-copy retention (#557)', () => {
   it('an end whose marker could not be written is filed by the retry at the date the listing already names (K-84)', async () => {
     let down = true;
     const { bucket, objects } = fakeBucket(100, { failOn: (key) => down && key.startsWith('scope-backup-expiry/') });
-    const store = createR2BackupStore(bucket);
+    const store = createR2BackupStore(bucket, { now: BEFORE_ENDS });
     const at = { tenantId: 'ten1', scopeId: 'sc1' };
     await putDump(store, null, dumpAt('2026-07-01T00:00:00.000Z', at.tenantId, at.scopeId));
     await expect(store.endAll({ ...at, expiresAt: '2026-08-01T00:00:00.000Z' })).rejects.toThrow();

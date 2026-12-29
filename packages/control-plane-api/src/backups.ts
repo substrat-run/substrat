@@ -162,9 +162,9 @@ export interface ScopeBackupStore {
    * Absent on a store that cannot: a copy of it is never stood in for a retirement's own.
    */
   verify?(input: { tenantId: string; scopeId: string; capturedAt: string }): Promise<void>;
-  /** Every backup held for one scope, newest first. */
+  /** Every backup held for one scope whose end has not passed, newest first. */
   list(input: { tenantId: string; scopeId: string }): Promise<ScopeBackup[]>;
-  /** One backup, by its capture time. Null when no such copy is held. */
+  /** One backup, by its capture time. Null when no such copy is held, or its end has passed. */
   get(input: { tenantId: string; scopeId: string; capturedAt: string }): Promise<StoredScopeBackup | null>;
   /**
    * Give every copy held for one scope an end (K-84): the scope is being deleted, and no copy of it is

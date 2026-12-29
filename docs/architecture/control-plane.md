@@ -436,7 +436,8 @@ response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
 deletes the copies whose end has passed, read from those keys alone, so it reaches no backup a person
-took of a living app, whatever window is set or not set.
+took of a living app, whatever window is set or not set. A copy is not listed, read or restored from the moment its
+end passes; the sweep deletes its bytes after that.
 **A deleted scope's copies are the other (K-84).** Every path that ends a scope (a scope or tenant reap, a fork's or
 preview's delete, the sweeps) files the same kind of end for each copy it has, 30 days on: the reap's own,
 a person's, and one cut off half-way. That comes after the wipe and before the directory row changes, so a refused
