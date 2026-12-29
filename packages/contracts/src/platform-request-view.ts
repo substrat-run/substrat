@@ -139,7 +139,7 @@ function viewedCell(cell: unknown, fields: readonly string[]): unknown {
 
 const JOURNAL_TABLE = '_substrat_platform_requests';
 /** An issuer keeps the same journal under its own name (`demos/auth-server`), told by its columns. */
-const isJournal = (table: string, columns: readonly string[]): boolean =>
+export const isJournal = (table: string, columns: readonly string[]): boolean =>
   table.toLowerCase() === JOURNAL_TABLE ||
   (table.toLowerCase() === 'platform_request' && ['kind', 'payload', 'status', 'requested_at'].every((c) => columns.includes(c)));
 /** A load's or a copy's working tables: they hold other tables' rows under names that do not say which. */

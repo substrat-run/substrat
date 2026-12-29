@@ -60,6 +60,13 @@ import {
   substratError,
   TOKEN_EXCHANGE_GRANT_TYPE,
   ISSUER_DELIVERY_MODE_PATH,
+  ISSUER_REWIND_PATH,
+  issuerPointTake,
+  issuerRewindAddress,
+  issuerRewindEnd,
+  issuerRewindCheck,
+  issuerRewindSettle,
+  issuerRewindStart,
   ISSUER_MAIL_BROKER_AFTER_HEADER,
   ISSUER_MAIL_BROKER_START,
   environmentName,
@@ -75,7 +82,7 @@ import {
   problemResponse,
   refuseStatus,
 } from '@substrat-run/vertical-host';
-import type { AuthServerStub, PreviewClientOutcome } from './do-contract.js';
+import { ISSUER_CLOSED, type AuthServerStub, type IssuerRewindOutcome, type PreviewClientOutcome } from './do-contract.js';
 import { indexHtml, serveAsset } from './assets.js';
 import { TEMPLATED_PATHS, templatedPage } from './page-template.js';
 import { PAGE_PATH_HEADER, type PageTemplateAnswer } from './page-template-data.js';
@@ -806,6 +813,52 @@ app.post('/internal/platform-requests/settle', async (c) => {
   return moved === null ? notThisIssuer(c, body.scopeId) : c.json({ ok: true });
 });
 
+/**
+ * Going back to an earlier point (`src/rewind-door.ts`; the protocol is contracts' `issuer-rewind.ts`).
+ * The control plane asks, for its staff alone; the issuer judges, and no answer here overrides it.
+ * Only its own refusal is a 4xx, which says that nothing was changed. A call that broke off, as the
+ * restart breaks one off, may have changed everything: 503, and the control plane asks again.
+ */
+async function answerRewind<T>(c: Context<{ Bindings: Env }>, outcome: Promise<IssuerRewindOutcome<T>>) {
+  const out = await outcome.catch((error: unknown) => {
+    log.error('a rewind call broke off', { error });
+    throw new HTTPException(503, { message: 'the issuer did not finish its answer: ask what became of it' });
+  });
+  if (!out.ok) throw new HTTPException(out.status, { message: out.error });
+  return c.json(out.value as object);
+}
+
+app.get(ISSUER_REWIND_PATH, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const at = issuerRewindAddress.parse({ tenantId: c.req.query('tenantId'), scopeId: c.req.query('scopeId') });
+  return answerRewind(c, stubFor(c.env, at.scopeId).rewindState(at));
+});
+app.post(`${ISSUER_REWIND_PATH}/check`, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const body = issuerRewindCheck.parse(await c.req.json());
+  return answerRewind(c, stubFor(c.env, body.scopeId).rewindCheck(body));
+});
+app.post(`${ISSUER_REWIND_PATH}/point`, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const body = issuerPointTake.parse(await c.req.json());
+  return answerRewind(c, stubFor(c.env, body.scopeId).rewindPoint(body));
+});
+app.post(`${ISSUER_REWIND_PATH}/start`, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const body = issuerRewindStart.parse(await c.req.json());
+  return answerRewind(c, stubFor(c.env, body.scopeId).rewindStart(body));
+});
+app.post(`${ISSUER_REWIND_PATH}/settle`, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const body = issuerRewindSettle.parse(await c.req.json());
+  return answerRewind(c, stubFor(c.env, body.scopeId).rewindSettle(body));
+});
+app.post(`${ISSUER_REWIND_PATH}/end-everything`, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const body = issuerRewindEnd.parse(await c.req.json());
+  return answerRewind(c, stubFor(c.env, body.scopeId).rewindEnd(body));
+});
+
 app.all('/internal/*', (c) =>
   refuseStatus(c, 501, `auth-server does not implement ${c.req.method} ${new URL(c.req.url).pathname}`),
 );
@@ -856,7 +909,7 @@ for (const path of TEMPLATED_PATHS) app.get(path, hostedPage);
 app.all('*', (c) => serveAsset(new URL(c.req.url)));
 
 app.onError((err, c) => {
-  const status = err instanceof HTTPException ? err.status : 400;
+  const status = err instanceof HTTPException ? err.status : err instanceof Error && err.message.includes(ISSUER_CLOSED) ? 503 : 400;
   return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
 });
 

@@ -10,6 +10,8 @@ import {
   platformRequestId,
   platformActorId,
   principalId,
+  SCOPE_MOVED_HEADER,
+  SCOPE_MOVED_REASON,
   scopeId,
   tenantId,
   type PeerCaller,
@@ -283,6 +285,20 @@ describe('peerInvokeHandler (#1706)', () => {
     for (const status of [401, 403, 503]) {
       expect(await handler({ client: answering(status) })(ctx, request())).toMatchObject({ status: 'pending' });
     }
+  });
+
+  it("a copy of the target that is no longer the one served leaves the call pending, so a later pass reaches where it is served", async () => {
+    const answering = (headers: Headers) =>
+      ({
+        verticalInvoke: async () => {
+          throw new ControlPlaneError(409, 'no longer the one served', undefined, { body: JSON.stringify({ code: 'conflict', reason: SCOPE_MOVED_REASON }), headers });
+        },
+      }) as unknown as VerticalClient;
+    const request = () => intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } });
+    const moved = new Headers({ [SCOPE_MOVED_HEADER]: scopeId.parse(ulid()) });
+    expect(await handler({ client: answering(moved) })(ctx, request())).toMatchObject({ status: 'pending' });
+    // The same 409 without the store's word is the target's own refusal, and settles.
+    expect(await handler({ client: answering(new Headers()) })(ctx, request())).toMatchObject({ status: 'failed' });
   });
 
   /** D-90: the caller's scope is told how the call ended, by an event its settle writes. */

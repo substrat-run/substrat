@@ -51,6 +51,7 @@ import {
   type TenantDueEvidenceEntry,
   type TenantDueIndexDo,
 } from '@substrat-run/adapter-cloudflare';
+import { firstPassOfHour } from './scheduled-pass.js';
 
 /** Who sweeps: the pass, every connection's object, or one pilot connection's object. */
 export type ConnectorSweepOwner = 'pass' | 'connection' | { connectionId: ConnectionId };
@@ -97,8 +98,7 @@ export function walksConnectionsThisPass(
   scheduledTime: number | undefined,
   indexRead?: Pick<ConnectorIndexCheck, 'readFailed'>,
 ): boolean {
-  if (mode !== 'index' || indexRead?.readFailed || typeof scheduledTime !== 'number' || !Number.isFinite(scheduledTime)) return true;
-  return new Date(scheduledTime).getUTCMinutes() < 15;
+  return mode !== 'index' || Boolean(indexRead?.readFailed) || firstPassOfHour(scheduledTime);
 }
 
 /** What the pass's check found across one pass: the `connector-wake-check` log line. */

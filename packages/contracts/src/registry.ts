@@ -708,6 +708,13 @@ export const promotionAcknowledgement = z.object({
    */
   roleStateUnjudged: z.boolean().optional(),
   /**
+   * K-87: staff only. An auth server that was taken back to an earlier point stays closed until staff
+   * have ended what came back, and an older version of it may not know that. So a promote of its app is
+   * refused while any install has such a rewind open, unless every one is named here by its id. Recorded
+   * with the promote's other acknowledgements. A confined caller sending it is refused.
+   */
+  openRewinds: z.array(z.string().min(1).max(64)).min(1).max(100).optional(),
+  /**
    * #3721: the release renames the entitlement key its installs grant, and some tenant it moves holds
    * only the old one, so their operations answer `not_found` until the new key is granted. The
    * promote's refusal names the grants that clear it; this moves the installs anyway, for a builder
@@ -847,8 +854,9 @@ export function prePromoteCopySkipsIn(body: unknown): PromoteCopySkip[] | null {
  * of the scope in its own deployment.
  *
  * `leftOut` names the app's own indexes and triggers a restore of a backup does not put back (`dumpObjectsPlan`),
- * and is `not known` where the app was built before a copy carried them. A copy carries the app's views and a
- * restore puts them back, so they are never in it. A copy a restore would refuse for one of them is not kept.
+ * and is `not known` where the copy names none: an app built before a copy carried them, which did not let the
+ * platform read them either. The app's views are carried too; where such an app names its indexes and triggers
+ * alone, the list ends with `any views the app has`. A copy a restore would refuse for one of them is not kept.
  */
 export const promoteSafetyCopy = z.discriminatedUnion('kind', [
   z.object({

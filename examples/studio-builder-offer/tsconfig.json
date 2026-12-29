@@ -14,5 +14,5 @@
   },
   "include": ["spec", "src"],
   // The generated entry and the routes written against it compile under tsconfig.worker.json.
-  "exclude": ["src/worker.ts", "src/host.ts"]
+  "exclude": ["src/worker.generated.ts", "src/host.ts"]
 }

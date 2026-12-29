@@ -28,6 +28,7 @@ describe('delivery policy (K-74, A4)', () => {
       pauseMs: 30_000,
       maxPauseMs: 600_000,
       slowDownMs: 5_000,
+      minSlowDownMs: 1_000,
       maxSlowDownMs: 3_600_000,
       deadLetterRetentionMs: 14 * DAY,
       deliveredRetentionMs: DAY,

@@ -12,9 +12,10 @@ workspace gate reads it. The worker entry `src/worker.generated.ts` is rendered 
 
 ## Why `scopes: "supervised"` and not `"new-supervised"`
 
-The broker's declaration is refused beside anything else (`supervisedBrokerDeclarationRefusal`): its
-supervisor reaches the app's scopes through their supervisor. A brand-new slug has no scope to move,
-so the plain spelling is the safe one here. Do **not** push this over a slug that already has scopes:
+The broker may be declared beside either spelling, and only beside one of them
+(`supervisedBrokerDeclarationRefusal`): its supervisor reaches the app's scopes through their
+supervisor. `"new-supervised"` is for an app that already has scopes, or broker objects holding rows,
+which stay objects. A brand-new slug has neither, so the plain spelling is enough here. Do **not** push this over a slug that already has scopes:
 the scope fence refuses a supervisor over an existing scope, and a broker object holding rows is
 refused likewise (`holdsBrokerData`, scope-facets.md §8).
 

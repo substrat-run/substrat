@@ -7,6 +7,8 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { Hono } from 'hono';
 import { compactVerify, createLocalJWKSet, type JSONWebKeySet } from 'jose';
 import {
+  PROBLEM_CONTENT_TYPE,
+  problemForStatus,
   ISSUER_MAIL_BROKER_BINDING,
   type IssuerDeliveryModeState,
   SEND_EMAIL_KIND,
@@ -26,6 +28,9 @@ import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { mergeAccounts, type MergeOutcome } from './account-merge.js';
 import { recordErasures, wholeOrNotDone } from './erasure-mark.js';
+import { ASK_AGAIN_MS, RewindDoor, type KeeperRpc } from './rewind-door.js';
+import { KEEPER_OPS, keeperName, keeperOps, type KeeperOp } from './rewind-keeper.js';
+import { RewindRefused, type PointInTime } from './rewind.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
@@ -64,7 +69,7 @@ import { hopBankIdTransport } from './bankid-transport-hop.js';
 import type { EmailTransport } from '@substrat-run/adapter-email';
 import { IntentEmailTransport } from './email-intent.js';
 import { emailTransportFor } from './email-provider.js';
-import { pendingPlatformRequests, platformRequestHistory, settlePlatformRequest, type IssuerSettle } from './platform-requests.js';
+import { pendingPlatformRequests, platformRequestHistory, settlePlatformRequest, settledBefore, clearsStoredMail, clearDueRecipients, MAIL_CLEAR_INTERVAL_MS, type IssuerSettle } from './platform-requests.js';
 import {
   DELIVERY_HANDOFF_KEY,
   DELIVERY_MODE_KEY,
@@ -79,7 +84,7 @@ import {
   type IssuerHandoffState,
   type ToldDeliveryMode,
 } from './broker-handoff.js';
-import { brokerName, intentStateOf, type IntentState } from '@substrat-run/kernel';
+import { brokerName, intentStateOf, MAIL_PERSON_DAYS, type IntentState } from '@substrat-run/kernel';
 import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
@@ -137,8 +142,20 @@ import {
   removeStudioClient,
   studioClientTarget,
 } from './managed-clients.js';
-import type { ConfigEntry, InstanceMeta, IssuerState, PreviewClientOutcome, SessionSubject } from './do-contract.js';
+import { ISSUER_CLOSED } from './do-contract.js';
+import type { ConfigEntry, InstanceMeta, IssuerRewindOutcome, IssuerState, PreviewClientOutcome, SessionSubject } from './do-contract.js';
 import type {
+  IssuerPoint,
+  IssuerPointTake,
+  IssuerRewindAddress,
+  IssuerRewindEnd,
+  IssuerRewindCheck,
+  IssuerRewindEnded,
+  IssuerRewindSettle,
+  IssuerRewindSettled,
+  IssuerRewindStart,
+  IssuerRewindStarted,
+  IssuerRewindState,
   EnsuredMachineClient,
   EnsuredManagedClient,
   MachineClientEnsure,
@@ -232,6 +249,8 @@ export interface AuthServerDoEnv {
   SUBSTRAT_VERTICAL?: string;
   /** K-83 Q9: `on` puts Better Auth's limits behind `rate-limits.ts`. Unset, nothing changes. */
   AUTH_RATE_LIMITS?: string;
+  /** `on` clears the mail settled before every settle marked it. Anything else only counts it (`settledBefore`). */
+  CLEAR_STORED_MAIL?: string;
   /** Cloudflare's rate limiting binding for plain traffic (`ratelimits` in wrangler.jsonc). Asked
    *  only with the switch on; absent (a pushed issuer, local), the exact store answers. */
   AUTH_RATE_LIMIT_TRAFFIC?: RateLimitBinding;
@@ -248,6 +267,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // never reached, so it records the version from its own env (`src/log.ts`).
     noteVersion(env);
     ctx.blockConcurrencyWhile(async () => {
+      const started = await this.rewind.starting();
       // BEFORE the DDL: `CREATE TABLE IF NOT EXISTS` cannot fix a table whose shape changed,
       // and `oauthProvider` reuses two of the old plugin's table names with new columns.
       const upgrade = upgradeLegacySchema(ctx.storage.sql);
@@ -255,6 +275,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         log.info('schema upgraded', { upgrade });
       }
       for (const stmt of SCHEMA_STATEMENTS) ctx.storage.sql.exec(stmt);
+      started();
       try {
         recordErasures(ctx.storage.sql);
       } catch (error) {
@@ -777,12 +798,54 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   /** `null` when the scope is not this issuer's; else whether a row moved (a repeat moves none). */
   async settlePlatformRequest(tenantId: string, scopeId: string, id: string, outcome: IssuerSettle): Promise<boolean | null> {
     if (this.ownsScope(tenantId, scopeId) !== true) return null;
-    return this.ctx.storage.transactionSync(() => {
-      const now = new Date();
+    const now = new Date();
+    const moved = this.ctx.storage.transactionSync(() => {
       if (outcome.status === 'failed') waitAgain(this.ctx.storage.sql, tenantId, id, now);
       return settlePlatformRequest(this.ctx.storage.sql, id, outcome, now);
     });
+    this.lookAtStoredMail(scopeId, now);
+    if (moved && outcome.status !== 'pending') await this.afterMailSettled(now.getTime());
+    return moved;
   }
+
+  /** When this instance last looked for mail whose address is due (`clearDueRecipients`). */
+  private mailClearedAt = 0;
+  /** The time the alarm is known to fire by, as this instance armed it for a settled mail's address. */
+  private mailArmedBy: number | undefined;
+
+  /**
+   * After a settle: the addresses that are due, at most once an hour, since each look reads the whole table. Then
+   * the object's own alarm is made to fire by the day this mail's address is due, so an issuer that settles nothing
+   * more still clears it (`prunePass`). An earlier alarm is kept. Never costs the settle its answer.
+   */
+  private async afterMailSettled(now: number): Promise<void> {
+    try {
+      if (now - this.mailClearedAt >= MAIL_CLEAR_INTERVAL_MS) {
+        this.mailClearedAt = now;
+        this.ctx.storage.transactionSync(() => clearDueRecipients(this.ctx.storage.sql, new Date(now)));
+      }
+      const by = now + MAIL_PERSON_DAYS * 24 * 60 * 60_000;
+      if (this.mailArmedBy !== undefined && this.mailArmedBy <= by) return;
+      await this.armAlarmBy(by);
+      this.mailArmedBy = by;
+    } catch (err) {
+      console.error('auth-server: could not clear the addresses of settled mail; its alarm tries again', err);
+    }
+  }
+
+  /** Counted once a wake; cleared a batch at each settle until none is left. After the settle, which its failure never costs. */
+  private lookAtStoredMail(scopeId: string, now: Date): void {
+    if (!this.storedMail) return;
+    const clear = clearsStoredMail(this.env.CLEAR_STORED_MAIL);
+    try {
+      this.storedMail = this.ctx.storage.transactionSync(() => settledBefore(this.ctx.storage.sql, now, scopeId, clear)) > 0 && clear;
+    } catch (err) {
+      console.error('auth-server: could not look at its settled mail; the next settle tries again', err);
+    }
+  }
+
+  /** Whether the next settle looks at mail settled before a settle marked it. */
+  private storedMail = true;
 
   async claimSocialRelayHeal(): Promise<HealClaim | null> {
     return claimHeal(this.ctx.storage.sql, this.socialRelayInstance(), 'auto', new Date());
@@ -1191,6 +1254,74 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   /** Set by `destroyStorage`: this instance has no tables any more, so its alarm does nothing. */
   #wiped = false;
 
+  /** Going back to an earlier point (`rewind.ts`): whether this issuer is open, and the staff doors. */
+  private readonly rewind = new RewindDoor({
+    storage: this.ctx.storage,
+    pit: () => this.pointInTime(),
+    keeper: () => this.keeper(),
+    hosted: () => this.instanceMeta() !== undefined,
+    verifiedOnly: () => databaseConnectionSettings(this.ctx.storage.sql, this.effectiveCfg()).requireEmailVerification,
+    restart: () => this.restartSoon(),
+    now: Date.now,
+  });
+
+  private pointInTime(): PointInTime {
+    const storage = this.ctx.storage;
+    return { current: () => storage.getCurrentBookmark(), restore: (bookmark) => storage.onNextSessionRestoreBookmark(bookmark) };
+  }
+
+  /** The object beside this one that a rewind does not touch (`rewind-keeper.ts`). */
+  private keeper(): KeeperRpc | undefined {
+    const ns = this.env.AUTH_PARTITION;
+    return ns && (ns.get(ns.idFromName(keeperName(this.ctx.id.toString()))) as KeeperRpc);
+  }
+
+  /** After the answer under way: an abort at once would take it along. */
+  private restartSoon(): void {
+    setTimeout(() => this.ctx.abort('the issuer restarts to go back to an earlier point'), 100);
+  }
+
+  /** One staff door: this issuer's own scope only, and a refusal as a value. */
+  private async rewindCall<T>(at: { tenantId: string; scopeId: string }, fn: (door: RewindDoor) => Promise<T>): Promise<IssuerRewindOutcome<T>> {
+    if (this.ownsScope(at.tenantId, at.scopeId) !== true) return { ok: false, status: 403, error: `scope ${at.scopeId} is not the instance this issuer recorded` };
+    try {
+      return { ok: true, value: await fn(this.rewind) };
+    } catch (error) {
+      if (error instanceof RewindRefused) return { ok: false, status: error.status, error: error.message };
+      throw error;
+    }
+  }
+
+  async rewindState(at: IssuerRewindAddress): Promise<IssuerRewindOutcome<IssuerRewindState>> {
+    return this.rewindCall(at, (door) => door.state());
+  }
+
+  async rewindCheck(input: IssuerRewindCheck): Promise<IssuerRewindOutcome<IssuerPoint>> {
+    return this.rewindCall(input, (door) => door.check(input.pointId));
+  }
+
+  async rewindPoint(input: IssuerPointTake): Promise<IssuerRewindOutcome<IssuerPoint>> {
+    return this.rewindCall(input, (door) => door.recordPoint(input.reason));
+  }
+
+  async rewindStart(input: IssuerRewindStart): Promise<IssuerRewindOutcome<IssuerRewindStarted>> {
+    return this.rewindCall(input, (door) => door.start(input));
+  }
+
+  async rewindSettle(input: IssuerRewindSettle): Promise<IssuerRewindOutcome<IssuerRewindSettled>> {
+    return this.rewindCall(input, (door) => door.settle(input.rewindId));
+  }
+
+  async rewindEnd(input: IssuerRewindEnd): Promise<IssuerRewindOutcome<IssuerRewindEnded>> {
+    return this.rewindCall(input, async (door) => {
+      const ended = await door.end(input.keep);
+      // The alarm did nothing while this was closed, and may have been restored to any time.
+      this.pruneAlarmAt = Date.now() + PRUNE_DEFAULTS.intervalMs;
+      await this.rearmAlarm();
+      return ended;
+    });
+  }
+
   /** When this object's alarm is set for, as last read or set here: `undefined` until read. */
   private pruneAlarmAt: number | null | undefined;
 
@@ -1227,13 +1358,14 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
 
   /**
    * #3695: after a handoff, the alarm is what is next: the prune's own time, a handoff retry still
-   * waiting, or a place drop still queued (K-71), whichever is first. A prune time this object has not read is left as it stands.
+   * waiting, a place drop still queued (K-71), or the day a settled mail's address is due (`mailArmedBy`), whichever is
+   * first. A prune time this object has not read is left as it stands.
    */
   private async rearmAlarm(): Promise<void> {
     const due = (await this.handoffStorage().getState())?.due;
     const prune = this.pruneAlarmAt;
     const drops = pendingDrops(this.ctx.storage.sql) > 0 ? Date.now() + PLACE_DROP_RETRY_MS : undefined;
-    const next = [due, typeof prune === 'number' ? prune : undefined, drops].filter((v): v is number => v !== undefined);
+    const next = [due, typeof prune === 'number' ? prune : undefined, drops, this.mailArmedBy].filter((v): v is number => v !== undefined);
     if (next.length) await this.ctx.storage.setAlarm(Math.min(...next));
     else if (prune === null) await this.ctx.storage.deleteAlarm();
   }
@@ -1245,6 +1377,10 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    */
   override async alarm(): Promise<void> {
     if (this.#wiped) return;
+    // A rewound issuer's mail and drops are cancelled, not sent (`rewindEnd` sets the alarm again).
+    const gate = await this.rewind.gate();
+    if (gate === 'rewound') return;
+    if (gate !== 'open') return this.ctx.storage.setAlarm(Date.now() + ASK_AGAIN_MS);
     const now = Date.now();
     // Not rethrown: the runtime would retry at once and again. `rearmAlarm` retries what is left.
     await this.drainPlaceDrops().catch((error: unknown) => log.error('place drop retry failed', { error }));
@@ -1256,9 +1392,20 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
 
   /** The prune's run: bounded batches, the counts logged, then re-armed for what is next. */
   private async prunePass(now: number): Promise<void> {
+    // The addresses of settled mail that are due, whatever the prune's mode: the alarm then fires again by the next.
+    let mailDue: number | null;
+    try {
+      mailDue = this.ctx.storage.transactionSync(() => clearDueRecipients(this.ctx.storage.sql, new Date(now)));
+      this.mailClearedAt = now;
+    } catch (error) {
+      log.error('settled mail addresses could not be cleared', { error });
+      mailDue = now + PRUNE_DEFAULTS.intervalMs;
+    }
+    this.mailArmedBy = undefined;
     const settings = pruneSettingsOf(this.effectiveCfg());
     if (settings.mode === 'off') {
-      this.pruneAlarmAt = null;
+      if (mailDue !== null) await this.ctx.storage.setAlarm(mailDue);
+      this.pruneAlarmAt = mailDue;
       return;
     }
     let next: number | null;
@@ -1276,6 +1423,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       log.error('expired-row prune failed', { error });
       next = now + PRUNE_DEFAULTS.intervalMs;
     }
+    if (mailDue !== null && (next === null || mailDue < next)) next = mailDue;
     if (next === null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
     this.pruneAlarmAt = next;
@@ -1326,8 +1474,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    */
   async destroyStorage(): Promise<void> {
     // A partitioned issuer's people go first, in every partition: if one fails, this object still
-    // knows where they are, and the reap is run again.
-    const on = this.partitions();
+    // knows where they are, and the reap is run again. Wiped already, only the keeper is left.
+    const on = this.#wiped ? undefined : this.partitions();
     if (on) {
       const issuer = this.ctx.id.toString();
       await Promise.all(
@@ -1338,6 +1486,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     }
     this.#wiped = true;
     await wipe(this.ctx.storage);
+    // Always, since rewound storage may not know that there is a keeper; and last, so an issuer that is
+    // closed stays closed when its own wipe fails. The platform asks again until all of it went.
+    await this.keeper()?.destroyStorage();
   }
 
   /**
@@ -1434,6 +1585,19 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * token, jwks, userinfo), and Better Auth's own admin API.
    */
   override async fetch(request: Request): Promise<Response> {
+    if ((await this.rewind.gate()) !== 'open') {
+      return new Response(JSON.stringify(problemForStatus(503, ISSUER_CLOSED)), {
+        status: 503, headers: { 'content-type': PROBLEM_CONTENT_TYPE, 'retry-after': '60', 'cache-control': 'no-store' },
+      });
+    }
+    try {
+      return await this.answer(request);
+    } finally {
+      this.ctx.waitUntil(this.rewind.daily().catch((error: unknown) => log.error('the point of the day was not recorded', { error })));
+    }
+  }
+
+  private async answer(request: Request): Promise<Response> {
     this.watchLimits(Date.now());
     // One mail transport for the whole request, so it can say afterwards whether it wrote.
     const transport = this.transport();
@@ -1674,6 +1838,39 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 }
 
+/**
+ * The doors that answer nothing while this issuer is closed (`rewind-door.ts`). A public method in neither
+ * this list nor {@link OPEN_WHILE_CLOSED} does not compile.
+ */
+const CLOSED_WITH_ISSUER = [
+  'issuerState', 'provisionInstance', 'reconcileInstance', 'setInstanceConfig',
+  'introspectTables', 'introspectTable', 'exportDump',
+  'listPlatformRequests', 'listPlatformRequestHistory', 'settlePlatformRequest', 'deliveryModeState', 'intentDeliveryState',
+  'claimSocialRelayHeal', 'recordSocialRelayHeal',
+  'checkPreviewClient', 'mintPreviewClient', 'retirePreviewClients',
+  'ensureMachineClient', 'pauseMachineClient', 'removeMachineClient',
+  'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient',
+  'ensureStudioClient', 'removeStudioClient',
+] as const satisfies readonly (keyof AuthServerDO)[];
+/** `fetch` and `alarm` ask for themselves; `claimWireNonce` is asked before any signed call, the rewind's own too. */
+const OPEN_WHILE_CLOSED = [
+  'fetch', 'alarm', 'claimWireNonce', 'destroyStorage',
+  'rewindState', 'rewindCheck', 'rewindPoint', 'rewindStart', 'rewindSettle', 'rewindEnd',
+] as const satisfies readonly (keyof AuthServerDO)[];
+
+type InNeither = Exclude<keyof AuthServerDO, keyof DurableObject | (typeof CLOSED_WITH_ISSUER | typeof OPEN_WHILE_CLOSED)[number]>;
+true satisfies [InNeither] extends [never] ? true : InNeither;
+
+type Door = (...args: unknown[]) => Promise<unknown>;
+const doors = AuthServerDO.prototype as unknown as Record<string, Door> & { rewind: RewindDoor };
+for (const name of CLOSED_WITH_ISSUER) {
+  const door = doors[name]!;
+  doors[name] = async function (this: typeof doors, ...args) {
+    await this.rewind.refuseWhileClosed();
+    return door.apply(this, args);
+  };
+}
+
 // The callable-surface + session types live in `do-contract.ts` (no `cloudflare:workers`
 // import there, so the HTTP layer and node tests can share them); re-exported for
 // worker-build importers.
@@ -1841,6 +2038,12 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
 
   async lockAcquire(personId: string): Promise<string> {
     return this.#locks.acquire(personId);
+  }
+
+  /** One call to the keeper of an issuer's rewinds, in the one object of this class that is one (`rewind-keeper.ts`). */
+  async keeperCall(op: KeeperOp, args: readonly unknown[]): Promise<unknown> {
+    if (!KEEPER_OPS.has(op)) throw new Error(`a keeper answers no '${String(op)}'`);
+    return (keeperOps(this.ctx.storage)[op] as (...a: readonly unknown[]) => unknown)(...args);
   }
 
   /**

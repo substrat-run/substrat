@@ -73,18 +73,18 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const manifest = (version: string) => ({
+  const manifest = (version: string, own: readonly string[]) => ({
     version,
     entry: 'worker.js',
     compatibilityDate: '2025-01-01',
-    doClasses: ['ScopeDO'],
-    bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+    doClasses: ['ScopeDO', ...own],
+    bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }, ...own.map((cls) => ({ type: 'durable_object_namespace', name: 'OWN', class_name: cls }))],
     digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
     registry: { permissions: [], roles: [], entityGrants: [] },
   });
-  const push = async (name: string, version: string): Promise<{ id: string; verticalSlug: string }> => {
+  const push = async (name: string, version: string, own: readonly string[] = []): Promise<{ id: string; verticalSlug: string }> => {
     const fd = new FormData();
-    fd.set('manifest', JSON.stringify(await heldManifest(manifest(version))));
+    fd.set('manifest', JSON.stringify(await heldManifest(manifest(version, own))));
     fd.set('tenant', 'gone');
     fd.set('worker.js', new Blob([ENTRY], { type: 'application/javascript+module' }), 'worker.js');
     const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
@@ -113,6 +113,20 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     const v2 = await push('again', '0.1.0');
     const res = await promote(slug, v2.id);
     expect(res.status, await res.clone().text()).toBe(200);
+  });
+
+  it('keeps the scripts of an app older than what the ledger covers, where they hold more than its scopes\' stores', async () => {
+    const directory = (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
+    for (const [name, own, kept] of [['old-own', ['OwnDO'], true], ['old-plain', [], false]] as const) {
+      const v = await push(name, '0.1.0', own);
+      const ref = stableDeploymentRefFor(v.verticalSlug);
+      expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
+      directory.prepare('UPDATE verticals SET created_at = ? WHERE slug = ?').run('2026-10-01T00:00:00.000Z', v.verticalSlug);
+      expect(await (await del(v.verticalSlug)).json()).toMatchObject({
+        scripts: kept ? { deleted: [], kept: [{ ref, reason: expect.stringMatching(/older than the record of moves/) }] } : { deleted: [ref], kept: [] },
+      });
+      expect(namespace.has(ref)).toBe(kept);
+    }
   });
 
   it('keeps a script another registered app records', async () => {

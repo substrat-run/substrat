@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { assertAllowed, INERT_SCOPE_REASON, runPlatformSweep, ulid, undeclaredOperations, webCryptoSecretBox, type FetchLike, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
 import {
+  connectionPersonWaitOf,
   connectionId,
   moduleManifest,
   permissionKey,
@@ -349,22 +350,57 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(await sync(host, row, b)).toEqual({ outcome: 'failed', pending: false, errors: ['box answered 503'] });
   });
 
+  const pass = () =>
+    runPlatformSweep(host, {
+      actor: staff,
+      fetch: FETCH,
+      sweepers: {},
+      sweeperFor: (c) => verticalConnectorSweeper(deps(), c),
+      drainRetries: false,
+      recordSweepRun: (entry) => host.admin.recordSweepRun(entry),
+      recordSweepAttempt: (entry) => host.admin.recordSweepRun(entry),
+      connectionLandings: { read: (slug, id) => host.versionConnectionLandings(slug, id), binders: {}, binderFor: () => verticalConnectorBinder(deps()) },
+    });
+
+  it.each([true, false])("waits out an app's own failing sweep where the app says it began nothing in the scope, and only there (says so: %s)", async (says) => {
+    await bind(a);
+    answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'sign in again', uses: [], ...(says ? { nothingLanded: true } : {}) } });
+    await pass();
+    await pass();
+    calls = [];
+
+    expect((await pass()).connectionsBackingOff).toBe(says ? 1 : 0);
+    expect(calls).toHaveLength(says ? 0 : 1);
+  });
+
+  it.each([false, true])("tells what an app's own connector waits for a person to do, files nothing, and calls it again once the connection works (whole connection: %s)", async (whole) => {
+    declaration = declare(whole ? { sweepsConnection: true } : {});
+    onServing = new Set([a]);
+    await bind(a);
+    answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'PLANTED provider words', uses: [{ ok: false, error: 'box answered 401', status: 401 }], waitsForPerson: 'sign-in-ended' } });
+    await pass();
+    await pass();
+    expect(calls).toHaveLength(2);
+    expect((await pass()).connectionsBackingOff).toBe(1);
+    expect(calls).toHaveLength(2);
+
+    const [told] = await host.admin.listConnections(staff, { tenantId: t });
+    expect(connectionPersonWaitOf(told!)).toEqual({ code: 'sign-in-ended', since: expect.any(String) });
+    const runs = await host.admin.listSweepRuns(staff, { kind: 'connector', unit: row.id });
+    expect(runs.map((r) => [r.outcome, r.error])).toEqual([['skipped', told!.lastError]]);
+    expect(await host.admin.listOpsFailures(staff, {})).toEqual([]);
+
+    await host.admin.recordConnectionUse(row.id, { ok: true });
+    await pass();
+    expect(calls).toHaveLength(3);
+  });
+
   it('holds only the scheduled pass back after failures: a poll asked for and a webhook still call the connector', async () => {
     onServing = new Set([a]); // a webhook carries only the scopes that run the serving version
     // A whole-connection sweep, whose failure proves nothing was landed: the platform lands what it answers.
     declaration = { ...declare({ sweepsConnection: true }), webhook: { scheme: connectorWebhookScheme.options[0]!, secretField: 'token' } } as VerticalConnectorDeclaration;
     await bind(a);
     answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'box answered 503', uses: [] } });
-    const pass = () =>
-      runPlatformSweep(host, {
-        actor: staff,
-        fetch: FETCH,
-        sweepers: {},
-        sweeperFor: (c) => verticalConnectorSweeper(deps(), c),
-        drainRetries: false,
-        recordSweepAttempt: (entry) => host.admin.recordSweepRun(staff, entry),
-        connectionLandings: { read: (slug, id) => host.versionConnectionLandings(slug, id), binders: {}, binderFor: () => verticalConnectorBinder(deps()) },
-      });
     await pass();
     await pass();
     calls = [];

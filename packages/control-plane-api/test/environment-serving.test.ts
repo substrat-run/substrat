@@ -171,6 +171,15 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect((await serve(v2.id)).status).toBe(409);
     expect(puts.length).toBe(pushed);
     await host.admin.releaseEnvironmentServe(staff, input, held);
+    // Nor while its preview is back at an earlier point and staff have not ended that (K-87).
+    const at = { id: 'p1', takenAt: new Date().toISOString() };
+    const back = { change: 'rewind' as const, tenantId: t, scopeId: stage, operationId: ulid(), point: at, undo: at, note: '' };
+    await host.admin.recordIssuerRewind(staff, { ...back, phase: 'intent' });
+    const closed = await serve(v2.id);
+    expect(closed.status).toBe(409);
+    expect(await closed.text()).toContain('nothing was moved');
+    expect(puts.length).toBe(pushed);
+    await host.admin.recordIssuerRewind(staff, { ...back, phase: 'refused', error: 'it did not go back' });
 
     // The first serve: a fresh script with its full class set, and the data moved onto it once.
     const first = await serve(v2.id);
@@ -348,7 +357,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(bound.map((r) => r.after)).toEqual([expect.objectContaining({ versionId: v2.id, acknowledged: { migrationChange: true, review } })]);
   });
 
-  it('serves a listed app\'s newer major from a fresh script, keeps the one it left until its rollback point is gone, then deletes it (D-83 with K-65)', async () => {
+  it('serves a listed app\'s newer major from a fresh script, keeps the one it left while a living scope was moved from it, and deletes one nothing names (D-83 with K-65)', async () => {
     let deleteFails = false;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
       if (init?.method === 'PUT' && init.body instanceof FormData) {
@@ -398,11 +407,30 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect((await call(`${base}/environments/major?deleteData=true`, { method: 'DELETE' })).status).toBe(409);
     expect(storeOf(ref6).get(env)).toEqual(rows('a'));
 
-    // Once the rollback point is gone and the move's copy on it is swept, the next serve deletes it.
+    // The rollback point goes, and the move's copy on it is swept.
     expect((await call(`/tenants/${t}/scopes/${snapshot.id}`, { method: 'DELETE' })).status).toBe(200);
     for (const copy of await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: env })) {
       if (copy.scriptRef === ref5 && copy.state !== 'done') await host.admin.settleScopeScriptCopy(staff, t, env, ref5, copy.moveId, 'done');
     }
+    // Not while the scope that was moved from it lives, whatever the ledger says of its copy there.
+    await serve(v62.id);
+    expect(await host.admin.getScopeRecord(staff, t, env)).toMatchObject({ servingRef: ref6, verticalVersionId: v62.id });
+    expect(deletes.filter((d) => d.startsWith(ref5))).toEqual([]);
+    expect((await named()).earlierMajors).toEqual([expect.objectContaining({ ref: ref5 })]);
+    // A script the ledger names for no living scope goes. No flow drops an entry, so the test does.
+    const directory = (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
+    directory.prepare('DELETE FROM scope_script_copies WHERE scope_id = ? AND script_ref = ?').run(env, ref5);
+    // One that is another app's by now is in no list of this app's scopes: the scripts are asked for by name.
+    const away = (scriptRef: string) => {
+      const at = { tenantId: t, scopeId: scopeId.parse(ulid()) };
+      return { copies: [{ ...at, scriptRef, state: 'done' as const }], scopes: [{ id: at.scopeId, tenantId: t, status: 'active' as const, servingRef: 'elsewhere', vertical: 'other' }], environmentRefs: [] };
+    };
+    const holds = vi.spyOn(host.admin, 'scriptHolds').mockImplementation(async (_actor, input) => away(input.refs.find((r) => r === ref5) ?? 'none'));
+    await serve(v62.id);
+    expect((await named()).earlierMajors).toEqual([expect.objectContaining({ ref: ref5 })]);
+    expect((await call(`${base}/environments/major?deleteData=true`, { method: 'DELETE' })).status).toBe(409);
+    expect(await host.admin.getScopeRecord(staff, t, env)).toMatchObject({ status: 'active' });
+    holds.mockRestore();
     // A delete the namespace fails never fails the serve (the review on #4036): served, and the script kept for the next one.
     deleteFails = true;
     await serve(v62.id);
@@ -413,6 +441,14 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(deletes.filter((d) => d.startsWith(ref5))).toEqual([`${ref5}?force=true`]);
     expect((await named()).earlierMajors).toEqual([]);
     expect(deletes).not.toContain(`${ref6}?force=true`);
+
+    // Asked again after the reap: a scope moved off the script meanwhile keeps it, and the name still goes.
+    vi.spyOn(host.admin, 'scriptHolds').mockResolvedValueOnce({ copies: [], scopes: [], environmentRefs: [] })
+      .mockImplementationOnce(async (_actor, input) => away(input.refs.find((r) => r === ref6) ?? 'none'));
+    const gone = await call(`${base}/environments/major?deleteData=true`, { method: 'DELETE' });
+    expect([gone.status, await gone.json()]).toEqual([200, expect.objectContaining({ removed: true, scriptKept: expect.stringContaining('was moved from it') })]);
+    expect(deletes).not.toContain(`${ref6}?force=true`);
+    vi.restoreAllMocks();
   });
 
   it('refuses a serve for a name that is no environment, before anything is uploaded', async () => {
