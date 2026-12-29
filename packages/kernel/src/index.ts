@@ -926,6 +926,7 @@ export {
   assertFindingRuleExpiry,
   createFindingRule,
   findingOfOpsFailure,
+  OPS_FAILURE_HELD_SQL,
   findingOfSweepRun,
   pruneFindings,
   listFindingRules,
