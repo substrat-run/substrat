@@ -250,6 +250,25 @@ describe('a moved scope is reconciled at its new script', () => {
     expect((await dir.admin.getScopeRecord(staff, at.t, at.s))?.provisionedVersionId).toBe(versionId);
   });
 
+  it('copies the scope again when a key is taken back after its copy was loaded, and that copy lacks the key', async () => {
+    const at = await install();
+    let copies = 0;
+    steps.after = async (path, ref, s) => {
+      if (s !== at.s || ref !== live || !path.startsWith('/internal/restore')) return;
+      copies += 1;
+      if (copies > 1) return;
+      expect(await holds(TO, at.s, at.connection)).toMatchObject({ scopeWide: [KEY] });
+      await dir.admin.revokeFromConnection(staff, { connectionId: at.connection, permission: KEY, node: at.node, revokedBy: staff });
+    };
+    try {
+      // Read before the route changes, so it is the copy that lacks it and not the reconcile after the move that took it off.
+      await moveWith(at.node, async () => expect(await holds(TO, at.s, at.connection)).toMatchObject({ scopeWide: [], onEntity: ['doc:d1'] }));
+    } finally {
+      delete steps.after;
+    }
+    expect(copies).toBeGreaterThan(1);
+  });
+
   it('takes off a withdrawn connection\'s sealing key and every grant it had', async () => {
     const at = await install();
     await moveWith(at.node, () => dir.admin.revokeConnection(staff, at.connection));
