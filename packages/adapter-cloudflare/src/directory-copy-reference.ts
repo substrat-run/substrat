@@ -25,6 +25,10 @@
  *   `append-only`: `directory-copy-by-reference.test.ts` holds the registry to the tables the lake ships
  *   and to the retention windows, so a prune added later cannot leave a table here claiming otherwise.
  *
+ * A `log` table whose writer deletes rows and writes them again is held to more: the new rows may take the same
+ * rowids in another order, which the count cannot see. Such a writer marks the open copy in its own transaction
+ * (`markReferenceReplaced`), and a copy that had not read the table to its end is refused. Only the cost days have one.
+ *
  * Every row a by-reference read carries was in the table at the copy's instant; a row inserted
  * later sits above the horizon and is not read. A deploy that alters or rebuilds one of these
  * tables between two pages changes its DDL, and the copy is refused rather than read across it.
@@ -104,8 +108,9 @@ export const DIRECTORY_COPY_BY_REFERENCE: Readonly<Record<string, DirectoryRefer
       'any age, is whom a row is attributed to, when its object or its script is recorded (the suite holds the ' +
       'rollup to those columns): the copy may carry a row before or after that, and recording the object again after ' +
       "a restore attributes what is left. A day's rows are replaced only when the day is first read, over the script count an " +
-      'earlier pass took; the day ledger (`_substrat_cost_day_reads`) is in the snapshot, so such a day is unread in the ' +
-      'copy and is read again after a restore, which replaces its rows whole. Rows leave by a retention or the lake ' +
+      'earlier pass took. A copy still reading the table then is refused (`markReferenceReplaced`): the new rows may take ' +
+      'the old ones\' rowids in another order. One that had read it holds the count, and the day unread, as the ledger ' +
+      '(`_substrat_cost_day_reads`) in its snapshot says, so the day is read again after a restore. Rows leave by a retention or the lake ' +
       "window prune, both off unless configured.",
   },
 };

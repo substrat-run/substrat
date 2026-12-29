@@ -1674,6 +1674,8 @@ mutate the directory, so a copy is of a settled directory rather than one mid-sw
   (logs). The admin log is a **log**, not append-only, because the K-70 window prune can take its rows.
   The cost days (`_substrat_cost_days`) are read so too, as a log: a read day's numbers are never written
   again, and what changes in place is whom a row is attributed to, which the rollup brings up to date after a restore.
+  A day whose scripts were counted before it could be read has its rows replaced when it is: a copy that has not
+  read the table to its end by then is refused, since the new rows may take the old ones' row ids in another order.
   With `DIRECTORY_BACKUP_BY_REFERENCE=on` those are not copied; their pages read the live table
   up to the rowid it held at the first page. An append-only table that loses a row under that
   horizon while the copy is read refuses the copy, and a deploy that alters one of the tables

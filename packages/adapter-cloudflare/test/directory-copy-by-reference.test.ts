@@ -41,6 +41,8 @@ const AT = '2026-11-25T00:00:00.000Z';
 const PAGE = { maxBytes: 300 };
 /** What `seeded` leaves in the cost days: four rows for each of five objects, and the script count. */
 const COST_ROWS = 21;
+/** The scripts of a day that was only counted, in the catalogue's order, which is not the order of their keys. */
+const COUNTED = ['zeta', 'alpha', 'mid'];
 
 function open(): { dir: Directory; stub: DurableObjectStub } {
   const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`copy-by-ref-${ulid()}`));
@@ -60,13 +62,13 @@ const addAccess = (dir: Directory, n: string) =>
 
 const objectId = (n: number) => String(n).padStart(64, '0');
 
-/** One day of the cost rollup, read: four rows for each of `objects` in the script `s-cost`, and its script count. */
-const costDay = (dir: Directory, day: string, objects: number, catalogOnly = false) =>
+/** One day of the cost rollup, read: four rows for each of `objects` in the script `s-cost`, and the count of `scripts`. */
+const costDay = (dir: Directory, day: string, objects: number, catalogOnly = false, scripts = ['s-cost']) =>
   dir.recordCostDay({
     day, attemptedAt: `${day}T23:59:59.000Z`, ...(catalogOnly ? { catalogOnly: true } : {}),
     usage: {
       day, workers: [], doInvocations: [], namespaces: [{ id: 'ns', script: 's-cost', class: 'ScopeDO' }],
-      catalogScripts: [{ script: 's-cost' }],
+      catalogScripts: scripts.map((script) => ({ script })),
       doObjects: Array.from({ length: objects }, (_, i) => ({ namespaceId: 'ns', objectId: objectId(i), rowsRead: 10 + i, rowsWritten: 1 + i, storageWriteUnits: 0.5, duration: 2 })),
     },
   });
@@ -138,12 +140,13 @@ it('reads the by-reference tables as they stood at the first page, writes no cop
 
 it('a by-reference copy is byte for byte the dump a snapshot copy gives', async () => {
   const { dir } = await seeded();
+  await costDay(dir, '2026-11-21', 0, true, COUNTED);
   const nothing = async () => {};
   const snapshot = await copy(dir, 'off', nothing);
   const byReference = await copy(dir, 'on', nothing);
   const dump = (pages: DirectoryDumpPage[]) => JSON.stringify(mergeDumpPages(pages.map((p) => p.tables)));
   expect(dump(byReference)).toBe(dump(snapshot));
-  expect(mergeDumpPages(byReference.map((p) => p.tables)).find((t) => t.name === '_substrat_cost_days')!.rows).toHaveLength(COST_ROWS);
+  expect(mergeDumpPages(byReference.map((p) => p.tables)).find((t) => t.name === '_substrat_cost_days')!.rows).toHaveLength(COST_ROWS + COUNTED.length);
 });
 
 const costRows = (stub: DurableObjectStub) =>
@@ -152,24 +155,33 @@ const costRows = (stub: DurableObjectStub) =>
 
 it('a copy the cost rollup writes under restores into a directory the same rollup brings to the same rows', async () => {
   const { dir, stub } = await seeded();
-  // A day whose script count alone was taken: its first read replaces its row.
-  await costDay(dir, '2026-11-21', 0, true);
+  // A day whose script count alone was taken: its first read replaces its rows.
+  await costDay(dir, '2026-11-21', 0, true, COUNTED);
   const [owner, scopes] = [ulid(), Array.from({ length: 5 }, () => ulid())];
+  const readCounted = (d: Directory) => costDay(d, '2026-11-21', 3, false, COUNTED);
   const rollup = async (d: Directory) => {
     // Attributes rows of a day long read, in place, their key among what changes.
     for (const n of [0, 4]) {
       await d.recordScopeObject({ objectId: objectId(n), scopeId: scopes[n]!, tenantId: owner, script: 's-cost', vertical: 'v', kind: 'live', versionId: null, previewTag: null, attemptedAt: AT });
     }
-    await costDay(d, '2026-11-21', 3);
     await costDay(d, '2026-11-22', 2);
+    // A failed read of the counted day leaves its rows as they are.
+    await d.recordCostDay({ day: '2026-11-21', attemptedAt: AT, error: 'out of reach' });
   };
   let reads = 0;
+  let replaced = false;
   const pages = [await dir.exportDumpPage(null, { maxBytes: 300, byReference: 'on' })];
   while (pages.at(-1)!.next !== null) {
     pages.push(await dir.exportDumpPage(pages.at(-1)!.next, { maxBytes: 300 }));
     // Once some of the table's pages are read and some are not.
     if (pages.at(-1)!.tables.at(-1)!.name === '_substrat_cost_days' && ++reads === 2) await rollup(dir);
+    // The table is read to its end: replacing the counted day's rows now changes nothing the copy still reads.
+    if (!replaced && reads > 0 && pages.at(-1)!.tables.at(-1)!.name !== '_substrat_cost_days') {
+      replaced = true;
+      await readCounted(dir);
+    }
   }
+  expect(replaced).toBe(true);
   const merged = mergeDumpPages(pages.map((p) => p.tables));
   const copied = merged.find((t) => t.name === '_substrat_cost_days')!;
   const cell = (row: unknown[], column: string) => row[copied.columns.indexOf(column)];
@@ -180,7 +192,33 @@ it('a copy the cost rollup writes under restores into a directory the same rollu
   const restored = open();
   await restored.dir.importDump(merged);
   await rollup(restored.dir);
+  await readCounted(restored.dir);
   expect(await costRows(restored.stub)).toEqual(await costRows(stub));
+});
+
+it.each([
+  // The day's rows come back in key order on the row ids of the old ones: `alpha` where `zeta` was. A page before and
+  // a page after would carry `zeta` twice and `alpha` never, with as many rows as the table holds.
+  ['inside the newest day', 'zeta'],
+  ['before the table is reached', null],
+] as const)('refuses a copy whose counted cost day is read %s', async (_name, script) => {
+  const { dir, stub } = await seeded();
+  await costDay(dir, '2026-11-21', 0, true, COUNTED);
+  const last = () => runInDurableObject(stub, (_i, state) =>
+    state.storage.sql.exec(`SELECT rowid AS id, script FROM _substrat_cost_days ORDER BY rowid LIMIT 3 OFFSET ${COST_ROWS}`).toArray());
+  const before = await last();
+  let page = await dir.exportDumpPage(null, { maxBytes: 1, byReference: 'on' });
+  const at = () => page.tables.at(-1);
+  while (script && !(at()?.name === '_substrat_cost_days' && at()!.rows.some((r) => r.some((c) => String(c).includes(script))))) {
+    page = await dir.exportDumpPage(page.next, { maxBytes: 1 });
+  }
+  await costDay(dir, '2026-11-21', 0, false, COUNTED);
+  const after = await last();
+  expect(after.map((r) => r.id)).toEqual(before.map((r) => r.id));
+  expect(after.map((r) => r.script)).not.toEqual(before.map((r) => r.script));
+  await runInDurableObject(stub, async (instance) => {
+    await expect((instance as unknown as Directory).exportDumpPage(page.next, { maxBytes: 1 })).rejects.toThrow(/_substrat_cost_days had rows replaced while this copy was read/);
+  });
 });
 
 /** The columns of a stored cost row that say whom it is attributed to, never what it cost. */
@@ -191,6 +229,8 @@ it('the cost rollup changes in place only whom a stored row is attributed to', (
   const sets = [...source.matchAll(/UPDATE\s+_substrat_cost_days\s+SET\s+([\s\S]*?)\s+(?:FROM|WHERE)\b/g)].map((m) => m[1]!);
   expect(sets).toHaveLength(3);
   // Every write of a stored row is one of those three: none other names the table.
+  // And one place replaces rows, which marks an open copy (`recordCostDay`).
+  expect(source.match(/DELETE\s+FROM\s+_substrat_cost_days/g)).toHaveLength(1);
   expect(source.match(/UPDATE\s+(OR\s+\w+\s+)?_substrat_cost_days|REPLACE\s+INTO\s+_substrat_cost_days/g)).toHaveLength(3);
   const columns = sets.flatMap((set) => [...set.matchAll(/(\w+)\s*=/g)].map((m) => m[1]!));
   expect(columns.filter((c) => !COST_DAY_ATTRIBUTION.includes(c))).toEqual([]);
@@ -310,9 +350,9 @@ it('the scan sees an update or a delete of the admin log, and a write of an appe
  * BUDGET: the rows the copy's first page writes in the directory, per table, `rowsWritten` of each cursor (index
  * entries included). A by-reference table writes none of its rows into the snapshot: the failure names the table.
  */
-it('the first page of a by-reference copy writes the snapshot of the other tables only, and nothing for these', async () => {
-  const { stub } = await seeded();
-  const per = await runInDurableObject(stub, async (instance, state) => {
+/** The rows `run` writes, per table: `rowsWritten` of each cursor, index entries included. */
+const rowsWritten = (stub: DurableObjectStub, run: (dir: Directory) => Promise<unknown>): Promise<Record<string, number>> =>
+  runInDurableObject(stub, async (instance, state) => {
     const sql = state.storage.sql;
     const exec = sql.exec.bind(sql);
     const opened: { q: string; c: { rowsWritten: number } }[] = [];
@@ -322,7 +362,7 @@ it('the first page of a by-reference copy writes the snapshot of the other table
       return c;
     }) as typeof sql.exec;
     try {
-      await (instance as unknown as Directory).exportDumpPage(null, { byReference: 'on', maxBytes: 1 });
+      await run(instance as unknown as Directory);
     } finally {
       sql.exec = exec;
     }
@@ -335,6 +375,10 @@ it('the first page of a by-reference copy writes the snapshot of the other table
     }
     return out;
   });
+
+it('the first page of a by-reference copy writes the snapshot of the other tables only, and nothing for these', async () => {
+  const { stub } = await seeded();
+  const per = await rowsWritten(stub, (dir) => dir.exportDumpPage(null, { byReference: 'on', maxBytes: 1 }));
   const said = JSON.stringify(per);
   for (const table of Object.keys(DIRECTORY_COPY_BY_REFERENCE)) {
     expect(per[table], `${table} wrote rows on the first page of a by-reference copy: ${said}`).toBeUndefined();
@@ -343,6 +387,33 @@ it('the first page of a by-reference copy writes the snapshot of the other table
   // One row a table, none a row: 97 tables today, so the budget moves with the schema and never with the data.
   expect(per['_directory_copy_tables'], said).toBeLessThanOrEqual(120);
   expect(per['_directory_copy_rows_*'] ?? 0, said).toBeLessThanOrEqual(12);
+});
+
+it('a whole by-reference copy writes as many rows with ten times the cost rows', async () => {
+  const whole = async (objects: number) => {
+    const { dir, stub } = await seeded();
+    await costDay(dir, '2026-11-21', objects);
+    const pages: DirectoryDumpPage[] = [];
+    const written = await rowsWritten(stub, async (d) => {
+      pages.push(await d.exportDumpPage(null, { byReference: 'on', maxBytes: 8_000 }));
+      while (pages.at(-1)!.next !== null) pages.push(await d.exportDumpPage(pages.at(-1)!.next, { maxBytes: 8_000 }));
+    });
+    const rows = pages.flatMap((p) => p.tables).filter((t) => t.name === '_substrat_cost_days').reduce((n, t) => n + t.rows.length, 0);
+    return { written, rows };
+  };
+  const [n, tenN] = [await whole(6), await whole(60)];
+  expect([n.rows, tenN.rows]).toEqual([COST_ROWS + 25, COST_ROWS + 241]);
+  expect(tenN.written).toEqual(n.written);
+});
+
+it('replacing a counted day marks an open copy with one row, once, and writes nothing where none is open', async () => {
+  const { dir, stub } = await seeded();
+  const count = (d: Directory) => costDay(d, '2026-11-21', 0, true, COUNTED);
+  await count(dir);
+  const mark = async () => (await rowsWritten(stub, count))['_directory_copy_tables'];
+  expect(await mark()).toBeUndefined();
+  await dir.exportDumpPage(null, { maxBytes: 1, byReference: 'on' });
+  expect([await mark(), await mark()]).toEqual([1, undefined]);
 });
 
 /**
