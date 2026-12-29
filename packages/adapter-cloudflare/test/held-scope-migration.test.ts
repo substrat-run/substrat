@@ -109,6 +109,16 @@ describe('a held scope runs no pending migration', () => {
     await vi.waitFor(async () => expect([await migrated(s), await boxes(s)]).toEqual([true, 0]), { timeout: 10_000, interval: 50 });
   }, 30_000);
 
+  // The refusal a held scope's pending migration gives is its own, never the one a moved copy gives.
+  it('a held scope with a migration pending keeps its own refusal, not the moved one', async () => {
+    const s = await world();
+    await deliver(s, 'suspended');
+    await restart(s);
+    // This door throws the bare error, so its words are what it carries.
+    const refused = await direct(s).attachmentTextRecheckPage(null).then(() => undefined, (e: unknown) => (e as Error).message);
+    expect(refused).toBe('Substrat.conflict: scope not active (status: suspended); its data waits to be migrated to this version until the scope is active again');
+  });
+
   it('with nothing pending a held scope answers, and its alarm runs as it did', async () => {
     const s = await world({ behind: false });
     await deliver(s, 'suspended');

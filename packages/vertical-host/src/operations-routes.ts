@@ -60,7 +60,7 @@ import { RouteAnswer, type RouteImpl, type RouteStatus } from '@substrat-run/con
 export { answered } from '@substrat-run/contracts';
 import type { ScopeStub } from '@substrat-run/kernel';
 import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestIdOf, type InvocationRecord } from './invocation-log.js';
-import { classifyError } from './errors.js';
+import { classifyError, scopeMovedProblem } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
 import { defOf, transparentInner } from './zod-structural.js';
 import { mountReads, type MountReadsOptions } from './reads-route.js';
@@ -685,7 +685,7 @@ export function mountOperations(
     const guarded = op.concurrency !== undefined;
     const unsafe = method !== 'GET';
 
-    const invoke = async (c: Context, record: InvocationRecord | undefined) => {
+    const invoke = async (c: Context, record: InvocationRecord | undefined, reached: { scopeId?: string }) => {
       // #1824: no operation route takes a delegated token. Only the MCP endpoint holds one to
       // its scope, so here it is refused before anything resolves it, whatever the vertical's
       // verifier would have said — an older one, or one that admits it at this path.
@@ -693,6 +693,7 @@ export function mountOperations(
         throw new HTTPException(401, { message: 'a delegated token is accepted only at the MCP endpoint' });
       }
       const stub = await resolveStub(c);
+      reached.scopeId = stub.scopeId;
       // #1746: who the call runs as, from the door that minted the stub. Set here rather
       // than after the invoke so a refused call still says who was refused.
       if (record && stub.subjectKind !== undefined) record.principalKind = stub.subjectKind;
@@ -905,13 +906,18 @@ export function mountOperations(
         ((c as { get?: (k: string) => unknown }).get?.(INVOCATION_RECORD_KEY) as InvocationRecord | undefined) ??
         invocationStampOf(c.req.raw)?.record;
       if (record) record.operation = name;
+      const reached: { scopeId?: string } = {};
       try {
-        return await invoke(c, record);
+        return await invoke(c, record, reached);
       } catch (err) {
         // Before the vertical's own mapping gets a look, so the code is the kernel's
         // reading of the failure whatever envelope the vertical answers with.
         const code = errorCodeOf(err);
         if (record && code !== undefined) record.problemCode = code;
+        // The copy of the scope it reached is no longer the one served, and nothing ran: the platform's
+        // answer, with the word the router reads, never the vertical's envelope, which would drop it.
+        const moved = reached.scopeId === undefined ? null : scopeMovedProblem(c, err, reached.scopeId);
+        if (moved) return moved;
         // #1331: the walk ran on the result, but `respond` or the serialisation then threw
         // (a `BigInt` in the body, say), so no response carried those fields — a failed call
         // never reports any.

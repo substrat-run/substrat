@@ -25,7 +25,7 @@
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { classifyError, messageOf, problemOf, refuse, refuseStatus, withRequestIdMember, type ErrorClassification } from './errors.js';
+import { classifyError, messageOf, problemOf, refuse, refuseStatus, scopeMovedProblem, withRequestIdMember, type ErrorClassification } from './errors.js';
 import { externalInput, externalJson } from './wire.js';
 import { invocationStampOf, requestIdOf, writePlatformCallLine } from './invocation-log.js';
 import {
@@ -3554,9 +3554,17 @@ export function mountPlatformSurface<Env extends object>(
   // any other caller. Platform-secret gated with the rest of the surface.
   app.post('/internal/connector-invoke', async (c) => {
     const body = connectorInvokeBody.parse(await c.req.json());
-    const result = await deps
-      .hostFor(c.env)
-      .connectorInvokeLocal(body.connectionId, body.tenantId, body.scopeId, body.operation, externalInput(body.input));
+    let result: unknown;
+    try {
+      result = await deps
+        .hostFor(c.env)
+        .connectorInvokeLocal(body.connectionId, body.tenantId, body.scopeId, body.operation, externalInput(body.input));
+    } catch (e) {
+      // The scope's copy is no longer the one served, and nothing ran: said with the word the router reads.
+      const moved = scopeMovedProblem(c, e, body.scopeId);
+      if (moved) return moved;
+      throw e;
+    }
     // Enveloped: an operation may legitimately return undefined, which bare JSON can't say.
     // #2073: through the egress every transport shares (`wire.ts`).
     return externalJson(c, { result: result ?? null });
@@ -4162,6 +4170,9 @@ export function mountPlatformSurface<Env extends object>(
       const answered = problemOf(decideStatus(e), e);
       status = answered.status;
       problemCode = answered.body.code ?? null;
+      // The target's copy is no longer the one served, and nothing ran: said with the word the router reads.
+      const moved = scopeMovedProblem(c, e, body.scopeId);
+      if (moved) return moved;
       throw e;
     } finally {
       if (invocationId !== undefined) {

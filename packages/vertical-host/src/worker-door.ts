@@ -167,7 +167,7 @@ import { identityRefreshStore } from '@substrat-run/vertical-auth/session-refres
 import { presentedMcpBearer, presentedPersonToken } from '@substrat-run/vertical-auth/provider';
 import { hardenFileResponse, serveAttachment } from './attachment-serve.js';
 import { mountDownloadLinkRedeem } from './download-link.js';
-import { problemResponse } from './errors.js';
+import { problemResponse, scopeMovedProblem } from './errors.js';
 import { mcpChannelOf, mcpScopeOptions, type McpChannel } from './mcp.js';
 import { carriesAct } from './mcp-guard.js';
 import type { McpAppRoute } from './mcp-apps.js';
@@ -1339,8 +1339,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     return store.invoke(call.operation, call.input, minted.proof);
   };
   /** The caller's files, once they have arrived as `scope` has them arrive (#3139). */
-  const attachmentsOf = async (c: Context<{ Bindings: E }>): Promise<ScopeAttachments> => {
+  const attachmentsOf = async (c: Context<{ Bindings: E }>, reached: { scopeId?: string } = {}): Promise<ScopeAttachments> => {
     const { node, subject, principal, scope } = await signedIn(c);
+    reached.scopeId = node.scopeId;
     await arrive(c.env, node, principal, subject, scope);
     const host = deps.hostFor(c.env);
     if (!host.attachments) throw substratError('unavailable', 'this scope host serves no files (ScopeHost.attachments)');
@@ -1871,10 +1872,12 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       if (deps.attachments) {
         app.get(DOOR_ATTACHMENT_PATH, async (c) => {
           hardenFileResponse(c);
+          const reached: { scopeId?: string } = {};
           try {
-            return await serveAttachment(c, await attachmentsOf(c), c.req.param('attachmentId'));
+            return await serveAttachment(c, await attachmentsOf(c, reached), c.req.param('attachmentId'));
           } catch (err) {
-            return problemResponse(c, err);
+            // A read the scope's copy refused at its entry, as no longer the one served: nothing ran, so the router may send it again.
+            return (reached.scopeId !== undefined ? scopeMovedProblem(c, err, reached.scopeId) : null) ?? problemResponse(c, err);
           }
         });
         // A download link needs no session: the file is read as the person who minted it.
