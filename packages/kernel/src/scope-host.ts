@@ -1929,7 +1929,7 @@ export interface ScheduleRunReport {
   overdue?: number;
   /**
    * K-69: schedules this call found due and left because another caller's run of them held the scope's
-   * claim. Each is also in `skipped`. A caller that waits on its own clock asks again soon rather than a
+   * claim, or had run them by the time this call took it. Each is also in `skipped`. A caller that waits on its own clock asks again soon rather than a
    * cadence on, since the holder may end without recording a run. Reported only by a host whose scopes
    * run their schedules from their own alarm (the Durable Object host); absent when none, from a host
    * that predates it, and from the SQLite host, which skips such a run the same way without counting it.

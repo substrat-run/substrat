@@ -1257,7 +1257,7 @@ export async function runScopeDueWork(
     }
   }
   if (needsPlatformDrain) options.kickPlatformDrain();
-  return heldBy !== null && answer.ran === 0 && answer.failed === 0 ? { held: heldBy } : { ...answer, ...(progressed ? { progressed } : {}) };
+  return heldBy && !(answer.ran || answer.failed || answer.claimHeld) ? { held: heldBy } : { ...answer, ...(progressed ? { progressed } : {}) };
 }
 
 /** The router's existing per-scope drain call, also used after an unattended pass and a scope's due alarm. */

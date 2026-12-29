@@ -386,6 +386,23 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     await vi.waitFor(async () => expect(await ticks(s)).toBe(2), { timeout: 10_000 });
   });
 
+  it('a due schedule the host answers for without running it waits its cadence, not a minute', async () => {
+    const s = await running();
+    await lastRan(s, HOUR + 1_000);
+    const own = slot[KEY];
+    // A host that runs none of them and gives no reason (one without the cadence switch): not held, not failed.
+    slot[KEY] = (e: typeof env) =>
+      Object.assign(cadenceDueHost(e.CADENCE_DUE_SCOPE), { runDueSchedules: async () => ({ fired: 0, skipped: 2, failed: 0, errors: [], runs: [] }) });
+    const t = Date.now();
+    try {
+      await fire(s);
+    } finally {
+      slot[KEY] = own;
+    }
+    expect(await ticks(s)).toBe(1);
+    expect((await alarmAt(s))!).toBeGreaterThanOrEqual(t + HOUR);
+  });
+
   describe('a run another caller holds the claim of', () => {
     const OPS = [TICK, 'freshness:sched.ticked'];
     type Claims = {
@@ -404,15 +421,18 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
       });
       await runInDurableObject(scopeDo(s), (i) => (i as unknown as { alarm(x: unknown): Promise<void> }).alarm({ isRetry: false, retryCount: 0, scheduledTime: Date.now() }));
     };
+    const switchOff = (s: ScopeId) => sql(s, `INSERT INTO _substrat_tuples (subject, relation, object) VALUES (?, 'switch:off', ?)`, `system:${DUE}`, `scope:${s}`);
     const take = async (s: ScopeId) => {
       const tokens: string[] = [];
       for (const o of OPS) tokens.push((await claims(s).claimScheduleRun(o, 15 * MINUTE))!.token);
       return tokens;
     };
 
-    it('is asked for again after the floor’s minute, not a cadence on, when its holder ends without recording it', async () => {
+    // `off`: another module's schedules are switched off on the scope, which its sweeper reports as held: the claim still says why nothing ran.
+    it.each([false, true])('is asked for again after the floor’s minute, not a cadence on, when its holder ends without recording it (another module off: %s)', async (off) => {
       const s = await running();
       await lastRan(s, HOUR + 1_000);
+      if (off) await switchOff(s);
       const tokens = await take(s);
       const n0 = await ticks(s);
       const t = Date.now();
@@ -429,9 +449,10 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
       expect(await ticks(s)).toBe(n0 + 1);
     });
 
-    it('is next asked for at its due time when another caller ran it between the alarm’s look and its claim', async () => {
+    it.each([false, true])('is next asked for at its due time when another caller ran it between the alarm’s look and its claim (another module off: %s)', async (off) => {
       const s = await running();
       await lastRan(s, HOUR + 1_000);
+      if (off) await switchOff(s);
       const ran = Date.now() - 5_000;
       // The other caller's run is recorded just before the alarm takes the claim: the claim is given, the last run
       // has moved. On the class, where a call through the stub finds it, for this scope alone, and put back.
