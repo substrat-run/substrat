@@ -170,13 +170,11 @@ import {
   STRIPE_PROBE_TIMEOUT_MS,
   STRIPE_SWEEP_TIMEOUT_MS,
   StripeCheckoutRefusal,
-  StripeKeyRefusal,
   chargeStripeOverage,
   createStripeCardSetup,
   createStripeCheckout,
   handleStripeCallback,
   openStripeCardPortal,
-  prepareStripeCandidate,
   refreshStripeCard,
   runStripeCall,
   stripeConnectionActivity,
@@ -533,11 +531,6 @@ function bindingsFor(env: ConnectorEnv, provider: string): (secret: Readonly<Rec
     if (!registration) throw new Error(`no connector is registered for ${provider}`);
     return registration.credentialHosts(env, secret);
   };
-}
-
-/** A `fetch` for a credential no connection holds yet (a candidate being prepared), held to its binding. */
-function candidateFetch(env: ConnectorEnv, provider: string, secret: Readonly<Record<string, string>>, fetch: FetchLike = globalFetch): FetchLike {
-  return guardFor(env, provider)(fetch, { provider, connectionId: null, secret });
 }
 
 /** The same fields, each bound nowhere: for a deployment that configures no base to send them to. */
@@ -1148,8 +1141,8 @@ const ICS: ConnectorRegistration = {
  * re-reads every open session, so an account where the key may not register an endpoint is
  * complete, just slower. Outcomes land through the binding's operation as `paymentChange`.
  *
- * Over the one call contract (D-73, #3377): its probes and its bind are calls into `runStripeCall` in
- * this process, through `keyedInspection`, which opens the stored connection by the account it is
+ * Over the one call contract (D-73, #3377): its preparation of a key (`inProcessPrepare`), its probes and
+ * its bind are calls into `runStripeCall` in this process, the last two through `keyedInspection`, which opens the stored connection by the account it is
  * keyed on. A bind is refused before anything is opened while the connection does not hold the key in
  * the scope; the connector answers that a Stripe binding carries no options, and the platform keeps
  * the binding at the connector's key, in its shape (`keyedBindings`, as WooCommerce's and Shopify's).
@@ -1201,14 +1194,14 @@ const STRIPE: ConnectorRegistration = {
       probeCandidate: inspection.probeCandidate,
       // Pins the key to its account and mode. A key for another one than a connection made before
       // #3211 holds (no account ref) is refused here, before the store, with nothing stored.
-      prepareCandidate: async (candidate, previous) => {
-        try {
-          return await prepareStripeCandidate({ ...stripeOptions(env), fetch: candidateFetch(env, 'stripe', candidate) })(candidate, previous);
-        } catch (err) {
-          if (err instanceof StripeKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
-          throw err;
-        }
-      },
+      // Of what is stored, the call carries the account alone: the stored key never enters it.
+      prepareCandidate: inProcessPrepare({
+        provider: 'stripe',
+        guard: guardFor(env, 'stripe'),
+        previousFields: ['account'],
+        config: (): Record<string, string> => (env.STRIPE_API_BASE ? { apiBase: env.STRIPE_API_BASE } : {}),
+        serve: runStripeCall,
+      }),
     };
   },
   // Each checkout row the pass reads is one `reconcile` call of the contract (#3377), made over the

@@ -524,6 +524,30 @@ describe('connector registry', () => {
     await expect(prepare({ secretKey: 'pk_test_51Mock000000000000' }, undefined)).rejects.toMatchObject({ name: 'ConnectionRelayError', status: 422 });
   });
 
+  it("judges a replacement Stripe key by the stored account alone: the stored key never enters the step (#3377)", async () => {
+    const { prepareCandidate } = connectionInspectorsFor({ STRIPE_API_BASE: 'https://stripe.test' })['stripe']!;
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => (asked.push(String(input)), Response.json({ id: 'acct_1Same', object: 'account' })));
+    try {
+      const secretKey = 'rk_live_51MadeUpNew00000';
+      const stored = (account?: string) => ({ secretKey: 'rk_live_51MadeUpOld00000', ...(account ? { account } : {}) });
+      // Served only because the platform left the stored key out: the connector refuses a call that carries it.
+      await expect(prepareCandidate!({ secretKey }, stored('acct_1Same:live'))).resolves.toEqual({ secret: { secretKey, account: 'acct_1Same:live' } });
+      const refusals: [string | undefined, RegExp][] = [
+        ['acct_1Other:live', /^this key belongs to another Stripe account \(acct_1Same\) than the one this connection is for \(acct_1Other\)/],
+        [undefined, /^this connection's current key was stored without the Stripe account it belongs to/],
+      ];
+      for (const [account, words] of refusals) {
+        const refused = await prepareCandidate!({ secretKey }, stored(account)).then(() => undefined, (e: Error) => e);
+        expect(refused).toMatchObject({ name: 'ConnectionRelayError', status: 422, message: expect.stringMatching(words) });
+        expect(String(refused)).not.toContain('MadeUp');
+      }
+      expect([...new Set(asked)]).toEqual(['https://stripe.test/v1/account']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("refuses an owner's own Microsoft 365 pair it will not store as a 422, without quoting it (#3281)", async () => {
     // Refused before any sign-in, so this needs no network.
     const prepare = connectionInspectorsFor(ENV)['microsoft365']!.prepareCandidate!;
