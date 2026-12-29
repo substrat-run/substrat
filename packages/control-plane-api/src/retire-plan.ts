@@ -14,8 +14,8 @@ import { unreapedChildrenOf } from './child-scopes.js';
  * touches anything, and the person confirms the new plan.
  *
  * The state is what the record carries (status, when it was archived and from what, whether it is a
- * fork) and `revision`, how many status changes the host has counted for it (#5537): a suspend and
- * an unsuspend leave the record as it was, and move the revision.
+ * fork) and `revision`, a number the host moves at every status change (#5537): a suspend and an
+ * unsuspend leave the record as it was, and move the revision.
  */
 export interface RetirePlan {
   plan: string;

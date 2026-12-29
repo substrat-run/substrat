@@ -4591,9 +4591,9 @@ export interface HostAdmin {
   ): Promise<Scope | undefined>;
 
   /**
-   * #5537: how many status changes the directory has counted for each named scope of `tenantId`, so
-   * one that left a status and came back reads differently. Compare a scope's number with an earlier
-   * one from the same host for equality, nothing else. A scope with none counted, unknown, or another
+   * #5537: a status revision for each named scope of `tenantId`. It moves with every status change, so
+   * one that left a status and came back reads differently. Compare a scope's number with an earlier one
+   * from the same host for equality, nothing else. A scope with none recorded, unknown, or another
    * tenant's is absent.
    */
   scopeLifecycleRevisions(

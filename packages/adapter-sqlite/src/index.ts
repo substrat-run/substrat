@@ -16505,11 +16505,13 @@ export class SqliteScopeHost implements ScopeHost {
           ),
         );
       },
-      // #5537: the admin log holds one row per status change, written in its transaction and never swept.
+      // #5537: the rowid of the scope's newest status-change row, written in the change's transaction. A later
+      // change has a higher one, also after the window prune has deleted older rows, which a count would not
+      // survive. No access-log row of its own: the plan read that asks this records one already.
       scopeLifecycleRevisions: async (_actor, tenantId, scopeIds): Promise<Partial<Record<ScopeId, number>>> => {
         const rows = this.directory
           .prepare(
-            `SELECT scope_id, COUNT(*) AS revision FROM _substrat_admin_log
+            `SELECT scope_id, MAX(rowid) AS revision FROM _substrat_admin_log
               WHERE scope_id IN (SELECT value FROM json_each(?)) AND tenant_id = ?
                 AND action IN (SELECT value FROM json_each(?))
               GROUP BY scope_id`,
