@@ -22,10 +22,10 @@ import { relayWriteOutcomeEvent } from './relay-intents.js';
 export const SEND_EMAIL_KIND = 'send-email';
 
 /**
- * What a settle always clears from a send-email intent that asked for it (#3568): the message.
+ * What a settle clears from every send-email intent (#3568): the message and what was attached to it.
  * `to`, `from`, `subjectId` and the flags stay, so the row still says who was written to, by whom.
  */
-export const EMAIL_CLEARED_FIELDS = ['subject', 'html', 'text'] as const;
+export const EMAIL_CLEARED_FIELDS = ['subject', 'html', 'text', 'attachments'] as const;
 
 /** The fields a sender may name in `clearAlso`, beyond the message itself. */
 export const EMAIL_CLEARABLE_FIELDS = ['fromName', 'attachments', 'about'] as const;
@@ -72,14 +72,13 @@ export const sendEmailRequest = z
      */
     piiClass: z.literal('direct').optional(),
     /**
-     * Clear what this mail says once its intent settles — sent, refused or dead-lettered (#3568).
+     * This mail carries a capability: a confirmation link, a password reset, a sign-in link (#3568).
      *
-     * For a mail that carries a capability: a confirmation link, a password reset, a sign-in link.
-     * Without it the message stays in the scope's intent journal for as long as the row is kept,
-     * and travels with every dump, fork and restore of the scope. With it, the kernel replaces the
-     * `subject`, `html` and `text` (and each field `clearAlso` names) in the transaction that
-     * records the outcome, on every adapter. What stays is the outcome and its envelope: who
-     * asked, to whom, when, and how it ended.
+     * The message of EVERY mail is cleared in the transaction that records its outcome (sent, refused
+     * or dead-lettered), on every adapter, with this or without it. What this adds: `clearAlso` may
+     * name more to clear in the same step; the message is withheld wherever a pending mail is shown;
+     * and a mail without `expiresAt` does not wait for a spent daily quota, so the link or code does
+     * not lie in the waiting request for two days.
      *
      * While the intent is pending the message is there, because the platform reads it to send. A
      * dump, a fork or a backup taken in that window holds it; a copy settles the intent as not

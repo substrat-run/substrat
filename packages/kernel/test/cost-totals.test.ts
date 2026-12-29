@@ -50,6 +50,28 @@ describe('sumCostDayRows (#3316)', () => {
     ]);
   });
 
+  it('keeps a script name only on a residual unknown or test group, so every other total sums across scripts', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(COST_ROLLUP_DDL);
+    const insert = db.prepare(
+      `INSERT INTO _substrat_cost_days (day, script, scope_id, object_class, object_id, dimension, attribution, tenant_id, vertical, kind, quantity)
+       VALUES ('2026-11-19', ?, '', '', ?, 'worker_cpu_us', ?, ?, NULL, 'live', ?)`,
+    );
+    insert.run('script-a', '', 'unknown', null, '1');
+    insert.run('script-b', '', 'unknown', null, '2');
+    insert.run('script-c', '', 'test', null, '4');
+    insert.run('p1', '', 'platform', null, '8');
+    insert.run('p2', '', 'platform', null, '16');
+    const sql: RedactionSql = (q, p) => db.prepare(q).all(...(p as (string | number | null)[]));
+    const { totals } = sumCostDayRows(sql, { since: '2026-11-19', until: '2026-11-19' });
+    expect(totals.map((t) => [t.attribution, t.script ?? '-', t.quantity])).toEqual([
+      ['platform', '-', '24'],
+      ['test', 'script-c', '4'],
+      ['unknown', 'script-a', '1'],
+      ['unknown', 'script-b', '2'],
+    ]);
+  });
+
   it("narrows to one tenant's rows", () => {
     const { totals, scopes } = sumCostDayRows(directory(), { tenantId: tenantId.parse(T2), since: '2026-11-19', until: '2026-11-21' });
     expect(totals.map((t) => [t.tenantId, t.quantity])).toEqual([[T2, '7']]);

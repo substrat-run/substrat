@@ -121,7 +121,7 @@ describe('a classified file event, read whole and read after its erasure', () =>
     await upload(s, doc('sealed'), 'sealed-name.txt');
     const lake: DrainedEvent[] = [];
     const sink = { ship: async (_scope: unknown, batch: DrainedEvent[]) => (lake.push(...batch), { ref: 'lake' }) };
-    const drain = (via: SqliteScopeHost) => drainScopeEvents(via, { actor: staff, sealEventPayloads: true }, sink, { tenantId: t, scopeId: s, budget: 200 });
+    const drain = (via: SqliteScopeHost) => drainScopeEvents(via, { actor: staff }, sink, { tenantId: t, scopeId: s, budget: 200 });
     const waiting = async () => (await host.admin.readUndrainedEvents(staff, t, s, 200)).length;
     const held = await waiting();
     expect(held).toBeGreaterThan(0);

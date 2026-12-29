@@ -19,6 +19,7 @@ export type {
   Clock,
   GuardPredicate,
   HostAdmin,
+  ArchiveScopeOptions,
   ScopeSeatResult,
   ConnectionNamedBy,
   ConnectionOfTenant,
@@ -122,6 +123,9 @@ export {
   assertRowLimit,
   assertRowOffset,
   type TelemetryPruneReport,
+  type MailFailureTextReport,
+  MAIL_FAILURE_WITHHELD,
+  clearMailFailureText,
 } from './retention.js';
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
@@ -204,6 +208,14 @@ export { ConnectorRefusal, isConnectorRefusal } from './connection-context.js';
 export { CREDENTIAL_WATCH_MIN_LENGTH, CredentialBindingRefusal, credentialBoundFetch, type CredentialBindingViolation, type CredentialBoundFetchOptions } from './credential-bound-fetch.js';
 export {
   CLEARED_EMAIL_MARKER,
+  SETTLED_MAIL_INDEX_DDL,
+  clearSettledMail,
+  MAIL_PERSON_DAYS,
+  settledMailWithoutPerson,
+  settledMailAnswer,
+  storedMailMode,
+  type SettledMailAnswer,
+  type StoredMailMode,
   clearSettledEmailIn,
   clearSettledIntentIn,
   clearedEmailPayload,
@@ -313,6 +325,7 @@ export {
   executorOutcomeOf,
   parseValidationRecords,
   EMITTED_REPORT_CAP,
+  SHIPPED_ACCESS_IDS_MAX,
 } from './scope-host.js';
 export {
   noteTransitionInto,
@@ -845,6 +858,9 @@ export {
   CANCELLED_JOB_NOTE,
   DELIVERY_ERROR_REDACTION_SQL,
   intentPayloadCarriesSubject,
+  SETTLE_RESULT_SQL,
+  redactSubjectIntentsIn,
+  SETTLE_LAST_ERROR_SQL,
   PLATFORM_REQUEST_REDACTION_SQL,
   platformRequestRedactionParams,
   platformRequestRedactionQuery,
@@ -1462,6 +1478,10 @@ export {
   collectPeers,
   contractBindingTargetsIn,
   contractBindingsToIn,
+  judgedBindingsOf,
+  unjudgedAmong,
+  unjudgedBindingCallers,
+  unjudgedBindingRefusal,
   contractListOf,
   contractsColumnAfter,
   contractsColumnOf,
@@ -1553,7 +1573,7 @@ export type { HomeClaimFacts } from './home-scope.js';
 export { homeScopeAmong, isHomeScopeCandidate } from './home-scope-candidate.js';
 export type { ChildDoorActor } from './scope-types.js';
 export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingCallerMay, peerBindingFor, peerBindingGoneMessage, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerSeatCap, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, JudgedBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerSeatCap, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,

@@ -1,3 +1,4 @@
+import { storedMailMode } from './email-intent.js';
 import { ENTITY_STATE_MOVE_TYPES, MEMBERSHIP_ROLES_CHANGED, PAGE_CURSOR_RESTART, SubstratError, instant, substratError, z } from '@substrat-run/contracts';
 import { BROKER_TIMING } from './delivery-policy.js';
 import { emittedHere } from './scope-copy.js';
@@ -120,6 +121,11 @@ export const pruneDrainedEventsInput = z.object({
    * a scope that is asked to take the hand-over refuses it.
    */
   retentionDays: z.number().int().min(1).optional(),
+  /**
+   * What a due visit does with mail settled before every settle cleared it (`clearSettledMail`). Absent, neither
+   * counted nor cleared. A word this code does not know reads as absent, so it never fails the prune.
+   */
+  storedMail: storedMailMode.optional().catch(undefined),
 });
 export type PruneDrainedEventsInput = z.input<typeof pruneDrainedEventsInput>;
 

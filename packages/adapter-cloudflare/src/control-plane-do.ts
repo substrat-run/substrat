@@ -175,6 +175,8 @@ import {
   assertRowLimit,
   type TelemetryPruneReport,
   OPS_FAILURE_HELD_SQL,
+  type StoredMailMode,
+  clearMailFailureText,
   OPS_FAILURE_RETENTION_DAYS,
   SWEEP_RUN_RETENTION_DAYS,
   SWEEP_RUNS_INTENT_INDEX,
@@ -185,6 +187,7 @@ import {
   PEER_BINDINGS_DDL,
   contractBindingTargetsIn,
   scopeContractBindingsIn,
+  type JudgedBinding,
   environmentScopesBoundFromIn,
   environmentScopesOfAppsIn,
   namedEnvironmentScopeIn,
@@ -399,7 +402,7 @@ import {
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { SCRIPT_HOLDS_INDEX_DDL, retentionWindowDays, scopeRetentionDays, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
-import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning, STANDING_ALARM_STALE_MS } from '@substrat-run/kernel/alarm';
 import { canonicalInstant, payerSql, provisionedParent, SERVING_PAYERS_DUE_OF_SQL, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -659,6 +662,7 @@ import {
 } from './directory-tenant-row.js';
 import {
   archiveScopeFamilyIn,
+  unjudgedArchiveIn,
   childScopeIdsIn,
   claimScopeReapIn,
   claimSubjectErasureIn,
@@ -849,6 +853,7 @@ import type {
 } from '@substrat-run/contracts';
 import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, isAutoAdmissionNote, publishedAdmission, type VersionAdmissionBasis, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
+import { shippedAccessIds } from './shipped-access-ids.js';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -1477,6 +1482,13 @@ export interface DirectoryInventory {
   /** Tenants by lifecycle status (`active`, `deleting`, …): a status with none is absent. */
   tenantsByStatus: Record<string, number>;
 }
+
+/**
+ * The admin row of a receipt that was not kept because the scope owes a switch re-assert (#2045). It names no
+ * version, as the scope's own row does, so no reader takes it for a receipt, and says which was withheld.
+ */
+const withheldReceiptEntry = (audit: AdminEntryInput | undefined, versionId: string | null): AdminEntryInput | undefined =>
+  audit && { ...audit, after: { versionId: null, withheldVersionId: versionId, withheldFor: 'switch-owed' } };
 
 /** The shape the coordinator hands `recordAdmin`; before/after are arbitrary JSON. */
 export interface AdminEntryInput {
@@ -2422,6 +2434,20 @@ export const BACKFILL_OPERATION = 'directory.version-migrations-backfill';
  */
 export const BACKFILL_FAILURES_KEY = 'versionMigrationsBackfillFailures';
 
+/**
+ * What `ControlPlaneDO.armedWork()` reads for staff: the stored alarm and, per kind of work the alarm arms for, whether
+ * work waits, how many, its due time where the directory keeps one, and whether that time is past. For
+ * `version-migrations-backfill` the count is the failed runs in a row, when there are any.
+ */
+export interface DirectoryArmedWork {
+  /** The alarm stored (ms since the epoch), null when none; it may lie in the past. */
+  alarmAt: number | null;
+  readAt: number;
+  /** When the instance that answered started. Close to `readAt`: its start may have just re-armed the alarm, so the read is no evidence either way. */
+  startedAt: number;
+  kinds: Record<string, { waiting: boolean; count: number | 'not counted'; dueAt: number | 'no due time kept'; pastDue: boolean | 'no due time kept' }>;
+}
+
 /** Where the admin-record catch-ups' stamp is kept (`ControlPlaneDO.catchUpStampAfter`). */
 export const CATCH_UP_STAMP_KEY = 'adminRecordCatchUpStamp';
 /** How many admin rows a start may catch up after the stamp before it moves the stamp. */
@@ -2556,6 +2582,7 @@ export const REPLIED_METHODS = [
   'unlinkIdentityAndAudit',
   'markAccessLogDrainedAndAudit',
   'pruneAccessLogAndAudit',
+  'deleteShippedAccessLog',
   // K-70: the directory outbox's writes, each with its admin row in the same transaction.
   'setDirectoryLakeCapture',
   'ackDirectoryOutbox',
@@ -2904,8 +2931,7 @@ export class ControlPlaneDO extends DurableObject {
       transaction: (fn) => ctx.storage.transactionSync(fn),
       quiet: () => this.routeCallDepth === 0,
       armRetry: async (at) => {
-        const current = await ctx.storage.getAlarm();
-        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
+        await armAlarmNoLaterThan(ctx.storage, at);
       },
     });
     this.directoryBackfill = directoryBackfillFor(env, this.directoryMirror, this.directoryBackfillLimits());
@@ -2919,8 +2945,7 @@ export class ControlPlaneDO extends DurableObject {
       recordAdmin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput),
       applyCarried: (write) => this.applyCarried(write),
       armRetry: async (at) => {
-        const current = await ctx.storage.getAlarm();
-        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
+        await armAlarmNoLaterThan(ctx.storage, at);
       },
       // #4122: the alarm pass's rotation resumes where it stood after a restart.
       rotation: {
@@ -2933,14 +2958,12 @@ export class ControlPlaneDO extends DurableObject {
       await this.armVersionMigrationsBackfill();
       // K-68 step 3c: the backfill's passes ride the alarm (directory-mirror-backfill.ts).
       if (this.directoryMirror?.backfillWanted() || this.directoryCutover?.wanted()) {
-        const current = await ctx.storage.getAlarm();
         const at = Date.now() + 1_000;
-        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
+        await armAlarmNoLaterThan(ctx.storage, at);
       } else if (this.directoryCutover?.readsWants()) {
         // K-68 3e: the registry decides, and may hold a want nothing local knows of; one pass reads them.
-        const current = await ctx.storage.getAlarm();
         const at = Date.now() + CUTOVER_RETRY_MS;
-        if (current === null || current > at) await setAlarmAfterRunning(ctx.storage, at);
+        await armAlarmNoLaterThan(ctx.storage, at);
       }
     });
   }
@@ -3555,8 +3578,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   private async armAlarmBy(at: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await setAlarmAfterRunning(this.ctx.storage, at);
+    await armAlarmNoLaterThan(this.ctx.storage, at);
   }
 
   /** The object a restore names: a tenant's. The registry holds every tenant's keys, and its recovery is a rewind. */
@@ -3733,8 +3755,7 @@ export class ControlPlaneDO extends DurableObject {
   /** A retry no later than `ROUTE_PUBLISH_RETRY_MS` from now. An earlier alarm is kept. */
   private async armRouteReadModelRetry(): Promise<void> {
     const at = Date.now() + ROUTE_PUBLISH_RETRY_MS;
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await setAlarmAfterRunning(this.ctx.storage, at);
+    await armAlarmNoLaterThan(this.ctx.storage, at);
   }
 
   /** The current flush, for a caller (and a test) that must see it land. */
@@ -3805,7 +3826,9 @@ export class ControlPlaneDO extends DurableObject {
     if (!versionsAwaitSplit(this.kernelSql) && !versionsAwaitDigest(this.kernelSql)) return;
     // An alarm already set is kept: it is the backfill's own next run, and a backoff retry
     // pulled forward to 1 s by any ordinary request would make the backoff meaningless.
-    if ((await this.ctx.storage.getAlarm()) !== null) return;
+    // Unless it stands well past, never fired: then it is set again, as every alarm here is (`armAlarmNoLaterThan`).
+    const current = await this.ctx.storage.getAlarm();
+    if (current !== null && current >= Date.now() - STANDING_ALARM_STALE_MS) return;
     await setAlarmAfterRunning(this.ctx.storage, Date.now() + BACKFILL_PAUSE_MS);
   }
 
@@ -6550,6 +6573,8 @@ export class ControlPlaneDO extends DurableObject {
     scopeId: string,
     from: string[],
     action: string,
+    /** #4401: `ArchiveScopeOptions.judgedBindings`, or null to judge none. */
+    judged: JudgedBinding[] | null = null,
   ): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> {
     const at = new Date().toISOString();
     const armArchived = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> => {
@@ -6561,9 +6586,18 @@ export class ControlPlaneDO extends DurableObject {
       return this.armingReconciles<FamilyArchiveOutcome>(outcome, [...this.contractTargetsOf(tenantId, archived), ...this.environmentsBoundFrom(tenantId, archived)]);
     };
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, ...ownedOnWire(this.besideScope(tenantId)) })).then(armArchived);
+      return this.scopeStep(tenantId, async () => {
+        const beside = this.besideScope(tenantId);
+        // #4401: the bindings are judged by the store that holds them. Here, that is before the object is asked,
+        // and in this exclusive step, which `setPeerBinding` takes too.
+        const unjudged = judged && !beside.peers ? unjudgedArchiveIn(this.sql, tenantId, scopeId, from, judged) : null;
+        if (unjudged) return unjudged;
+        return this.scopeFirst<FamilyArchiveOutcome>(tenantId, {
+          kind: 'archiveFamily', scopeId, from, action, at, ...ownedOnWire(beside), ...(judged && beside.peers ? { judged } : {}),
+        });
+      }).then(armArchived);
     }
-    return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at)));
+    return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at, judged ?? undefined)));
   }
 
   /**
@@ -7292,7 +7326,10 @@ export class ControlPlaneDO extends DurableObject {
   ): PeerBindingSet | Promise<PeerBindingSet> {
     const judge = () =>
       judgePeerBindingIn(this.sql, peerTenantIn(this.sql, tenantId), callerScopeId, vertical, targetScopeId, contracts, keepHeld, people ?? undefined, expectHeld);
-    if (this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS)) {
+    // #4401: an archive judges the bindings and writes the scope in one exclusive step, so a bind takes the
+    // step wherever the scopes are the tenant object's, whichever store holds the bindings.
+    const boundInObject = this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS) ?? false;
+    if (boundInObject || this.scopesCutOver(tenantId)) {
       return this.scopeStep(tenantId, async () => {
         // K-68 step 3f: judged on what the tenant's object holds, where its peer reads are its object's.
         const { answer, write, rearm } = this.peersCutOver(tenantId)
@@ -7301,7 +7338,8 @@ export class ControlPlaneDO extends DurableObject {
             ...(people !== null ? { people } : {}), ...(expectHeld ? { expectHeld } : {}),
           })
           : judge();
-        if (write) await this.tenantRowFirst(tenantId, { kind: 'peer', write });
+        if (write && boundInObject) await this.tenantRowFirst(tenantId, { kind: 'peer', write });
+        else if (write) writePeerBindingIn({ sql: this.sql }, tenantId, write);
         return rearm ? this.armingReconciles(answer, [...rearm, ...this.environmentsOfTargets(tenantId, rearm)]) : answer;
       });
     }
@@ -9411,6 +9449,46 @@ export class ControlPlaneDO extends DurableObject {
     touchScopeCopyIn(this.copyStore(), tenantId, key);
   }
 
+  /**
+   * A plain read for staff: the alarm this directory has stored, and what it is waiting to run for. It sets, moves and
+   * deletes no alarm, runs no pass and writes nothing. The directory keeps a due time for a kind only where one is
+   * stored; every other kind says `no due time kept`, which is not zero, and a count a kind does not keep says `not counted`.
+   */
+  /** When this instance was constructed: its constructor arms the alarm where work waits, so a read soon after it is no evidence of a lost one. */
+  private readonly startedAt = Date.now();
+
+  async armedWork(): Promise<DirectoryArmedWork> {
+    const readAt = Date.now();
+    const noTime = 'no due time kept' as const;
+    const kind = (waiting: boolean, count: number | 'not counted', dueAt: number | typeof noTime = noTime): DirectoryArmedWork['kinds'][string] => ({
+      waiting,
+      count,
+      dueAt,
+      pastDue: dueAt === noTime ? noTime : dueAt < readAt,
+    });
+    const outbox = this.routePublisher
+      ? Number((this.sql.exec('SELECT COUNT(DISTINCT key) AS n FROM route_read_model_outbox').one() as { n: number }).n)
+      : 0;
+    const failures = (await this.ctx.storage.get<number>(BACKFILL_FAILURES_KEY)) ?? 0;
+    return {
+      alarmAt: await this.ctx.storage.getAlarm(),
+      readAt,
+      startedAt: this.startedAt,
+      kinds: {
+        'route-read-model': kind(outbox > 0 || this.routeRetryAfter > 0, this.routePublisher ? outbox : 'not counted', this.routeRetryAfter > 0 ? this.routeRetryAfter : noTime),
+        'mirror-backfill': kind(this.directoryMirror?.backfillWanted() ?? false, 'not counted'),
+        cutover: kind(this.directoryCutover?.wanted() ?? false, 'not counted'),
+        // The mirror's own send retry: rows queued to other objects, due when its back-off ends.
+        'mirror-outbox': kind(
+          this.directoryMirror ? this.directoryMirror.queuedCount() > 0 || this.directoryMirror.retryAt() !== null : false,
+          this.directoryMirror ? this.directoryMirror.queuedCount() : 'not counted',
+          this.directoryMirror?.retryAt() ?? noTime,
+        ),
+        'version-migrations-backfill': kind(versionsAwaitSplit(this.kernelSql) || versionsAwaitDigest(this.kernelSql) || failures > 0, failures > 0 ? failures : 'not counted'),
+      },
+    };
+  }
+
   nextScopeCopyDue(tenantId: string, now: string, scopeId?: string): string | null | Promise<string | null> {
     if (this.copiesCutOver(tenantId)) return this.copyRead(tenantId, { kind: 'nextDue', now, scopeId: scopeId ?? null });
     return nextScopeCopyDueIn(this.sql, tenantId, now, scopeId);
@@ -9490,15 +9568,19 @@ export class ControlPlaneDO extends DurableObject {
     if (cut !== null) {
       // K-68 step 3e: the owed mark is read here, in the same exclusive step as the object's write.
       return this.armingReconcile(this.scopeStep(cut, () => {
-        const kept = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
+        const withheld = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId);
+        const kept = withheld ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
           kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
           entitlements: entitlements ?? null,
-          audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
+          audit: (withheld ? withheldReceiptEntry(audit, versionId) : audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined), scopeId, { receipt });
     }
-    if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
+    if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) {
+      audit = withheldReceiptEntry(audit, versionId);
+      versionId = null;
+    }
     this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements), audit);
     return this.armingReconcile(undefined, scopeId, { receipt });
   }
@@ -11576,6 +11658,25 @@ export class ControlPlaneDO extends DurableObject {
     return result;
   }
 
+  /**
+   * The stamp and the prune of one confirmed shipment as one delete (K-24), of exactly the rows the sink
+   * holds, by id: a row is removed only once its own shipment is confirmed. A row an earlier release stamped is `pruneAccessLog`'s. Both admin entries are
+   * required, and written in their usual shapes in the delete's transaction, or neither.
+   */
+  deleteShippedAccessLog(ids: readonly string[], drainedAt: string, drainAudit: AdminEntryInput, pruneAudit: AdminEntryInput): number {
+    const upToId = shippedAccessIds(ids);
+    let left = 0;
+    this.writeAndAudit(() => {
+      for (const id of ids) {
+        left += this.sql.exec('DELETE FROM _substrat_access_log WHERE id = ? AND drained_at IS NULL', id).rowsWritten > 0 ? 1 : 0;
+      }
+      // The egress first, as the stamp wrote it; the prune's entry is the unit's own, after it.
+      if (left > 0) this.recordAdmin({ ...drainAudit, after: { drained: left, upToId, drainedAt } });
+      return left > 0;
+    }, () => ({ ...pruneAudit, after: { pruned: left } }));
+    return left;
+  }
+
   /** ONLY drained rows. Age alone is not a licence to delete evidence (K-24). */
   pruneAccessLog(limit: number, audit?: AdminEntryInput): number {
     let pruned = 0;
@@ -12367,12 +12468,16 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The fingerprint-grouped failure classes (#1233), most recently seen first. */
   /** #1632: the telemetry retentions, on the scheduled pass's clock — `telemetryRetentionStatements`. */
-  pruneTelemetry(limit: number): TelemetryPruneReport | Promise<TelemetryPruneReport> {
+  pruneTelemetry(limit: number, mailText?: StoredMailMode): TelemetryPruneReport | Promise<TelemetryPruneReport> {
     // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.
     assertRowLimit('limit', limit);
     const pruned: TelemetryPruneReport = { opsFailures: 0, issues: 0, sweepRuns: 0 };
     for (const { table, sql, params } of telemetryRetentionStatements(Date.now(), limit, (t) => (t === '_substrat_issues' ? undefined : this.hereOnly(t)))) {
       pruned[table] = this.sql.exec(sql, ...params).toArray().length;
+    }
+    if (mailText) {
+      pruned.mailFailures = this.ctx.storage.transactionSync(() =>
+        clearMailFailureText(switchSqlOver(this.sql), { now: new Date().toISOString(), mode: mailText, limit }));
     }
     // A cut-over tenant's rows are pruned by its object, which prunes on write; one with no write since is
     // found here by its copy's expired rows, so a tenant with nothing to prune is not asked.
@@ -12717,6 +12822,8 @@ type InstallIntentRegister = (tenantId: string, scopeId: string) => Promise<void
 const ROUTE_KICK_EXEMPT = new Set([
   'constructor', 'readRoute', 'kickRouteReadModel', 'settleRouteReadModel', 'publishRouteReadModel',
   'reconcileRouteReadModel', 'routeReadModelStatus', 'ownRouteFlush', 'routeQuiet',
+  // The staff read of the alarm and what it waits on: it must not start the flushes whose backlog it reads.
+  'armedWork',
   // The copy RPCs wait for the owner after their writes commit. The synchronous write helpers
   // take the guard, so this tenant's acknowledgment cannot hold up routes or mirror writes.
   'setScopeServingRef', 'bindScopeVersion', 'bindScopeVersionJudged', 'moveScopeRow',

@@ -160,8 +160,13 @@ export const PULSE_ROW_REFRESH_MS = windowOf('schedule-pulse');
 export const SKIP_REPEAT_REFRESH_MS = windowOf('schedule-skip');
 export const FAILURE_REPEAT_REFRESH_MS = windowOf('schedule-failure');
 
-/** Whether `row` writes nothing under the shared rule, judged against the unit's newest row. */
-export function sweepRepeatHeld(store: TouchStore, row: SweepRunRow): boolean {
+/** Whether `row` writes nothing under the shared rule, judged against the newest of the unit's rows its rule compares with. */
+export function sweepRepeatHeld(
+  store: TouchStore,
+  row: SweepRunRow,
+  /** The row the rule compares with, where the caller has already read it (a pulse's newest pulse). */
+  read?: { outcome: string; error: string | null; version: string | null; at: string } | null,
+): boolean {
   const entry = {
     kind: row.kind,
     outcome: row.outcome,
@@ -172,9 +177,12 @@ export function sweepRepeatHeld(store: TouchStore, row: SweepRunRow): boolean {
     at: row.at,
   };
   if (!SWEEP_REPEAT.ruleOf(entry)) return false;
-  const newest = store.sql
-    .exec(`SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ? ORDER BY id DESC LIMIT 1`, row.kind, row.unit)
-    .toArray()[0] as { outcome: string; error: string | null; version: string | null; at: string } | undefined;
+  const newest =
+    read !== undefined
+      ? (read ?? undefined)
+      : (store.sql
+          .exec(`SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ?${SWEEP_REPEAT.newestWhere(entry)} ORDER BY id DESC LIMIT 1`, row.kind, row.unit)
+          .toArray()[0] as { outcome: string; error: string | null; version: string | null; at: string } | undefined);
   return SWEEP_REPEAT.held(entry, newest);
 }
 
@@ -182,7 +190,8 @@ export function sweepRepeatHeld(store: TouchStore, row: SweepRunRow): boolean {
  * A scope's liveness pulse (`schedulePulseDue`) is one `skipped` schedule entry with no error, sent in the
  * first three minutes of every ten, and what reads it is the time of the scope's newest row: the dashboard
  * calls a sweeper silent after thirty minutes (`SWEEPER_SILENT_AFTER_MS`). The shared repeat rule
- * (`sweepRepeatHeld`) writes nothing for a pulse inside `PULSE_ROW_REFRESH_MS` of the unit's newest row.
+ * (`sweepRepeatHeld`) writes nothing for a pulse inside `PULSE_ROW_REFRESH_MS` of the unit's newest pulse
+ * (a failure of the same schedule between them does not break the hold, `SWEEP_REPEAT.newestWhere`).
  * Past it, while the app, version and operation are the same and no later row of the scope's has come in,
  * the pulse is the row's own time moved on and not a new row. What this leaves of the pulse's history: the
  * table keeps ONE row per scope, app and version with the time of its latest pulse (nothing reads several
@@ -200,15 +209,19 @@ const isPulse = (row: SweepRunRow): boolean => row.kind === 'schedule' && row.ou
  * Only when the row was written: a replayed drain the unique index ignored is not a second occurrence.
  */
 export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: OnlyHere = everyRow): void {
+  // A pulse's newest pulse, read once: it is the row the shared rule compares a pulse with (`compares: 'pulse'`)
+  // and the row a pulse past its window moves on.
+  const newest = isPulse(row)
+    ? (store.sql
+        .exec(
+          `SELECT id, at, tenant_id, vertical, version, operation FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit = ? AND outcome = 'skipped' AND error IS NULL ORDER BY id DESC LIMIT 1`,
+          row.unit,
+        )
+        .toArray()[0] as { id: string; at: string; tenant_id: string | null; vertical: string | null; version: string | null; operation: string | null } | undefined)
+    : undefined;
   // Held first, by the shared rule: a pulse inside its window writes nothing.
-  if (sweepRepeatHeld(store, row)) return;
+  if (sweepRepeatHeld(store, row, isPulse(row) ? (newest ? { outcome: 'skipped', error: null, version: newest.version, at: newest.at } : null) : undefined)) return;
   if (isPulse(row)) {
-    const newest = store.sql
-      .exec(
-        `SELECT id, at, tenant_id, vertical, version, operation FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit = ? AND outcome = 'skipped' AND error IS NULL ORDER BY id DESC LIMIT 1`,
-        row.unit,
-      )
-      .toArray()[0] as { id: string; at: string; tenant_id: string | null; vertical: string | null; version: string | null; operation: string | null } | undefined;
     const age = newest ? Date.parse(row.at) - Date.parse(newest.at) : Infinity;
     // The scope's pulse again, for the same app and version: the row it already has says so with a newer time,
     // while no later row of the scope's has come in between.

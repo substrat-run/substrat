@@ -22,7 +22,7 @@ afterEach(() => {
 const caught = async (run: () => Promise<unknown>): Promise<unknown> => run().then(() => expect.unreachable('it did not fail'), (e: unknown) => e);
 
 describe('stripe connector — a failed call answers its facts (#3377)', () => {
-  it('answers a refused bind rather than throwing it, whatever rethrow says', async () => {
+  it('answers a refused bind rather than throwing it', async () => {
     const mock = new StripeMock();
     const call = {
       role: 'bind',
@@ -31,7 +31,7 @@ describe('stripe connector — a failed call answers its facts (#3377)', () => {
       scopeId: ulid(),
       options: { window: 30 },
     };
-    expect(await runStripeCall(call, { fetch: mock.fetch, rethrow: true })).toEqual({
+    expect(await runStripeCall(call, { fetch: mock.fetch })).toEqual({
       ok: false,
       refused: true,
       error: 'a Stripe binding takes no options; it was given window',

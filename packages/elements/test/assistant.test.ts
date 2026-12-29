@@ -317,4 +317,70 @@ describe('<sub-assistant>', () => {
     await ask(el, model);
     expect([...el.shadowRoot!.querySelectorAll('[role="heading"]')].map((h) => h.getAttribute('aria-level'))).toEqual(['4', '4']);
   });
+
+  it('follows an answer only while the reader is at its end, and Jump to latest takes them back', async () => {
+    let more: (text: string) => void = () => undefined;
+    const model = new AssistantModel({
+      source: {
+        async *send() {
+          for (;;) yield answer(await new Promise<string>((resolve) => (more = resolve)));
+        },
+      },
+    });
+    const el = await mount(model);
+    // jsdom lays nothing out: a transcript 200 px tall over content that grows, its scroll kept in range as a browser's is.
+    const transcript = find(el, '[part="transcript"]')!;
+    let height = 200;
+    let top = 0;
+    Object.defineProperties(transcript, {
+      clientHeight: { get: () => 200 },
+      scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (to: number) => (top = Math.max(0, Math.min(to, height - 200))) },
+    });
+    const grow = async (to: number) => {
+      height = to;
+      more('more ');
+      await tick();
+      await el.updateComplete;
+    };
+    const jump = () => find<HTMLButtonElement>(el, '[part="jump"]');
+
+    await ask(el, model);
+    await grow(600);
+    expect(top).toBe(400);
+    expect(jump()).toBeNull();
+
+    // A token drawn between the reader's scroll and its event does not pull them back down.
+    top = 100;
+    await grow(800);
+    expect(top).toBe(100);
+    transcript.dispatchEvent(new Event('scroll'));
+    await grow(1000);
+    expect(top).toBe(100);
+
+    jump()!.click();
+    await el.updateComplete;
+    expect(top).toBe(800);
+    expect(jump()).toBeNull();
+    await grow(1200);
+    expect(top).toBe(1000);
+
+    // The scroll alone offers the way back, and scrolling to the end takes up the follow again.
+    top = 100;
+    transcript.dispatchEvent(new Event('scroll'));
+    await el.updateComplete;
+    expect(jump()).not.toBeNull();
+    top = 1000;
+    transcript.dispatchEvent(new Event('scroll'));
+    await grow(1400);
+    expect(top).toBe(1200);
+    expect(jump()).toBeNull();
+
+    // Near the end is the end: a reader who stops just short of it is still followed.
+    top = 1190;
+    transcript.dispatchEvent(new Event('scroll'));
+    await grow(1600);
+    expect(top).toBe(1400);
+    expect(jump()).toBeNull();
+  });
 });

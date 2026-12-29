@@ -119,7 +119,7 @@ import {
 import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
 import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
-import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 /** Listed methods the doors never serve: the doors themselves, and the hold on them, which is this object's own. */
 const NOT_SERVED_HERE: ReadonlySet<string> = new Set(['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']);
@@ -1081,8 +1081,7 @@ export function defineScopeSupervisorDO(
       const current = await this.ctx.storage.getAlarm();
       const before = this.#alarmBefore(current);
       let wrote: number | null = null;
-      if (current === null || current > at) {
-        await setAlarmAfterRunning(this.ctx.storage, at);
+      if ((await armAlarmNoLaterThan(this.ctx.storage, at, { current })).set === at) {
         this.#prearmed = { at, found: before };
         wrote = at;
       }
@@ -1148,10 +1147,10 @@ export function defineScopeSupervisorDO(
             return;
           }
         }
-        // The facet's wake as its scope would set it (`exact`): a request's due one fires at once; one set while this
+        // The facet's wake as its scope would set it: a request's due one fires at once; one set while this
         // object's alarm runs, interleaved or inside it, is set after the time that run is for.
-        if (target !== null && (current === null || target < current)) await setAlarmAfterRunning(this.ctx.storage, target, { exact: true });
-        else if (target !== null && this.#prearmed !== null && current === this.#prearmed.at) {
+        const armed = target === null ? false : (await armAlarmNoLaterThan(this.ctx.storage, target, { current })).set !== null;
+        if (target !== null && !armed && this.#prearmed !== null && current === this.#prearmed.at) {
           // A wake the pre-arm already covers is one the alarm stands for, as it would without the pre-arm.
           const found = this.#prearmed.found;
           if (found === null || target < found) this.#prearmed.found = target;
@@ -1162,8 +1161,11 @@ export function defineScopeSupervisorDO(
       this.#prearmed = null;
       if (target === null) {
         if (current !== null) await this.ctx.storage.deleteAlarm();
+      } else if (target <= Date.now()) {
+        // Due: set for now, so a standing time no later than 1 ms after now is what is wanted.
+        await armAlarmNoLaterThan(this.ctx.storage, target, { current });
       } else if (current !== target) {
-        await setAlarmAfterRunning(this.ctx.storage, target, { exact: true });
+        await setAlarmAfterRunning(this.ctx.storage, target);
       }
     }
 

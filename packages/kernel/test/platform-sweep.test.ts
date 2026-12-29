@@ -15,6 +15,7 @@ import {
 import { UNDRAINED_SCAN_FACTOR } from '../src/outbox-event.js';
 import { outboxPruneDue, outboxPruneHour } from '../src/outbox-prune.js';
 import { isPrimaryScope, runningVersionOf } from '../src/scope-identity.js';
+import { SHIPPED_ACCESS_IDS_MAX } from '../src/scope-host.js';
 import { exportBreakRefusal, exportBreaksOf, isExportBreakRefusal, isExportBreakUnjudged } from '../src/export-break.js';
 import {
   PROVISION_RECONCILE_BATCH,
@@ -2333,13 +2334,14 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
     expect(report.errors).toEqual([{ kind: 'reap-tenant', id: a.id, error: 'directory offline' }]);
   });
   // -- the access-log drain (K-24, control-plane.md §4.4) ---------------------
-  // What matters here is the ORDER: ship, confirm, stamp, prune. Anything that
-  // stamps before a confirmed shipment turns one failed upload into permanently
-  // deleted evidence, so these hold the driver to that sequence.
+  // What matters here is the ORDER: ship, confirm, delete what shipped, prune what an earlier
+  // release stamped. Anything that deletes before a confirmed shipment turns one failed upload
+  // into permanently deleted evidence, so these hold the driver to that sequence.
 
-  /** A host whose access log is a list, with the three admin calls the drain uses. */
-  function drainHost(rows: { id: string; drained: boolean }[]) {
+  /** A host whose access log is a list, with the admin calls the drain uses. */
+  function drainHost(rows: { id: string; drained: boolean }[], deleteFails = 0) {
     const calls: string[] = [];
+    let failing = deleteFails;
     const admin = {
       listScopes: async () => [],
       listConnections: async () => [],
@@ -2353,6 +2355,16 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
         const hit = rows.filter((r) => !r.drained && r.id <= upToId);
         for (const r of hit) r.drained = true;
         return hit.length;
+      },
+      deleteShippedAccessLog: async (_a: unknown, ids: readonly string[]) => {
+        calls.push('delete');
+        // The pass dies between the confirmed shipment and the delete.
+        if (failing-- > 0) throw new Error('directory gone');
+        // What both adapters refuse, before anything is deleted.
+        if (ids.length > SHIPPED_ACCESS_IDS_MAX) throw new Error(`ids must be 1 to ${SHIPPED_ACCESS_IDS_MAX} access-log ids`);
+        const doomed = rows.filter((r) => !r.drained && ids.includes(r.id));
+        for (const d of doomed) rows.splice(rows.indexOf(d), 1);
+        return doomed.length;
       },
       pruneAccessLog: async (_a: unknown, limit: number) => {
         calls.push('prune');
@@ -2373,7 +2385,7 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
     expect(calls).toEqual([]); // nothing read, and above all nothing pruned
   });
 
-  it('ships, stamps, then prunes — in that order', async () => {
+  it('ships, then deletes what shipped, then prunes — in that order', async () => {
     const rows = [
       { id: genId(), drained: false },
       { id: genId(), drained: false },
@@ -2386,7 +2398,7 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
       sweepers: {},
       accessLogSink: {
         ship: async (entries) => {
-          // The stamp must not have happened yet — the sink is what makes it legal.
+          // The delete must not have happened yet — the sink is what makes it legal.
           expect(calls).toEqual(['read']);
           shipped.push(entries);
           return { ref: 'access-log/batch.ndjson' };
@@ -2394,13 +2406,13 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
       },
     });
 
-    expect(calls).toEqual(['read', 'stamp', 'prune']);
+    expect(calls).toEqual(['read', 'delete', 'prune']);
     expect(shipped[0]).toHaveLength(2);
     expect(report.accessLog).toEqual({ shipped: 2, marked: 2, pruned: 2, ref: 'access-log/batch.ndjson' });
     expect(rows).toHaveLength(0);
   });
 
-  it('stamps and prunes NOTHING when the sink fails', async () => {
+  it('deletes and prunes NOTHING when the sink fails', async () => {
     const rows = [{ id: genId(), drained: false }];
     const { host, calls } = drainHost(rows);
     const report = await runPlatformSweep(host, {
@@ -2438,9 +2450,92 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
       accessLogSink: { ship: async () => ({ ref: 'access-log/batch.ndjson' }) },
     });
 
-    expect(calls).toEqual(['read', 'stamp', 'prune', 'read', 'stamp', 'prune', 'read', 'stamp', 'prune']);
+    expect(calls).toEqual(['read', 'delete', 'prune', 'read', 'delete', 'prune', 'read', 'delete', 'prune']);
     expect(report.accessLog).toEqual({ shipped: 6, marked: 6, pruned: 6, ref: 'access-log/batch.ndjson' });
     expect(rows).toHaveLength(1);
+  });
+
+  it('a batch set above what one delete takes deletes its shipment in slices', async () => {
+    // A self-host may set the batch higher; one delete call takes at most SHIPPED_ACCESS_IDS_MAX ids, so
+    // a single call would be refused every pass and the same rows would ship for ever.
+    const rows = Array.from({ length: SHIPPED_ACCESS_IDS_MAX + 1 }, () => ({ id: genId(), drained: false }));
+    const { host, calls } = drainHost(rows);
+    const report = await runPlatformSweep(host, {
+      actor: ACTOR,
+      fetch: FETCH,
+      sweepers: {},
+      accessLogBatch: SHIPPED_ACCESS_IDS_MAX + 2,
+      accessLogSink: { ship: async () => ({ ref: 'access-log/batch.ndjson' }) },
+    });
+
+    expect(report.errors).toEqual([]);
+    expect(calls).toEqual(['read', 'delete', 'delete', 'prune']);
+    expect(report.accessLog).toEqual({ shipped: SHIPPED_ACCESS_IDS_MAX + 1, marked: SHIPPED_ACCESS_IDS_MAX + 1, pruned: SHIPPED_ACCESS_IDS_MAX + 1, ref: 'access-log/batch.ndjson' });
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a pass that dies between the confirmed shipment and the delete leaves the rows, and the next ships them again', async () => {
+    const rows = [
+      { id: genId(), drained: false },
+      { id: genId(), drained: false },
+    ];
+    const ids = rows.map((r) => r.id);
+    const { host, calls } = drainHost(rows, 1);
+    const shipped: string[][] = [];
+    const options = {
+      actor: ACTOR,
+      fetch: FETCH,
+      sweepers: {},
+      accessLogSink: {
+        ship: async (entries: readonly { id: string }[]) => {
+          shipped.push(entries.map((e) => e.id));
+          return { ref: 'access-log/batch.ndjson' };
+        },
+      },
+    };
+    const first = await runPlatformSweep(host, options);
+    // Shipped and confirmed, then the delete failed: every row is still there, undrained.
+    expect(calls).toEqual(['read', 'delete']);
+    expect(rows.every((r) => !r.drained)).toBe(true);
+    expect(rows).toHaveLength(2);
+    expect(first.accessLog).toEqual({ shipped: 2, marked: 0, pruned: 0, ref: 'access-log/batch.ndjson' });
+    expect(first.errors).toEqual([{ kind: 'access-log', id: 'access-log', error: 'directory gone' }]);
+
+    const second = await runPlatformSweep(host, options);
+    // The same batch again, as a pass that died before the stamp ships it again today.
+    expect(shipped).toEqual([ids, ids]);
+    expect(second.accessLog).toEqual({ shipped: 2, marked: 2, pruned: 2, ref: 'access-log/batch.ndjson' });
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a row not in the shipment is not deleted, and ships with the next pass', async () => {
+    // A row is removed only once its own shipment is confirmed, whatever its id: this one lands during
+    // the shipment with an id below the batch's last.
+    const [early, a, b] = [genId(), genId(), genId()];
+    const rows = [
+      { id: a, drained: false },
+      { id: b, drained: false },
+    ];
+    const { host } = drainHost(rows);
+    const shipped: string[][] = [];
+    const options = {
+      actor: ACTOR,
+      fetch: FETCH,
+      sweepers: {},
+      accessLogSink: {
+        ship: async (entries: readonly { id: string }[]) => {
+          shipped.push(entries.map((e) => e.id));
+          if (shipped.length === 1) rows.unshift({ id: early, drained: false });
+          return { ref: 'access-log/batch.ndjson' };
+        },
+      },
+    };
+    await runPlatformSweep(host, options);
+    expect(early < b).toBe(true);
+    expect(rows).toEqual([{ id: early, drained: false }]);
+    await runPlatformSweep(host, options);
+    expect(shipped).toEqual([[a, b], [early]]);
+    expect(rows).toEqual([]);
   });
 
   it('prunes rows a previous pass stamped, even when nothing new ships', async () => {

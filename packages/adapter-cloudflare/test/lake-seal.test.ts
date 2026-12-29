@@ -1,6 +1,6 @@
 /**
  * #3464 on the Durable Object: the lake's seal on a host with no wrapping key, a host holding another
- * one, and rows from before the switch. Three hosts over one control plane and one scope namespace,
+ * one, and rows from before the lake was sealed. Three hosts over one control plane and one scope namespace,
  * as a control plane deployed without its key and then with it would be.
  */
 import { env } from 'cloudflare:test';

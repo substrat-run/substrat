@@ -70,15 +70,21 @@ describe('directory object summary into the registry (K-68)', () => {
     await runInDurableObject(tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global'), async (instance, state) => {
       const sql = state.storage.sql;
       withSummary(instance, sql, 0);
-      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      // The runs are this test's, one after another: the alarm each crossing arms for now is taken away, so the
+      // object's own run cannot interleave with them and publish what it read before a later step.
+      const cross = async () => {
+        instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+        await state.storage.deleteAlarm();
+      };
+      await cross();
       await instance.alarm();
       expect(readDirectorySummaryState(sql)!.lastError).toMatch(/holds no row for its tenant/);
 
       sql.exec(`INSERT INTO tenants (tenant_id, slug, name, created_at) VALUES (?, ?, 'Gone Co', ?)`, tenantId, slug, new Date().toISOString());
-      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      await cross();
       await instance.alarm();
       sql.exec(`DELETE FROM tenants WHERE tenant_id = ?`, tenantId);
-      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      await cross();
       await instance.alarm();
       expect(await listed(slug)).toEqual([]);
       expect(await listed(slug, 'deleted')).toEqual([expect.objectContaining({ tenantId, name: 'Gone Co', status: 'deleted' })]);

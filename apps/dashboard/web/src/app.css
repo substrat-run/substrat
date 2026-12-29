@@ -24,6 +24,16 @@ a:hover {
   color: var(--text-link-hover);
 }
 
+/* The ⌘K field's text. Safari on a phone zooms the page into a field whose text is under 16px. */
+:root {
+  --palette-field-size: 15px;
+}
+@media (pointer: coarse) {
+  :root {
+    --palette-field-size: 16px;
+  }
+}
+
 @keyframes sub-pulse {
   0%,
   100% {

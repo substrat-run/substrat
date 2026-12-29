@@ -365,10 +365,16 @@ export {
 } from './reconcile-warmup.js';
 export {
   tenantDueEvidenceRange,
+  tenantDueObjectsOf,
   TENANT_DUE_EVIDENCE_MAX_DAYS,
+  TENANT_DUE_OBJECTS_MAX,
   type TenantDueEvidenceQuery,
   type TenantDueEvidenceReader,
   type TenantDueEvidenceReading,
+  type DirectoryArmedWorkReader,
+  type DirectoryArmedWorkReading,
+  type TenantDueObjectReading,
+  type TenantDueObjectsReader,
 } from './tenant-due-evidence.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
 export { oncePerIntent, type ClaimIntent, type IntentClaim } from './once-per-intent.js';

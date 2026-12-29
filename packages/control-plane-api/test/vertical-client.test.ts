@@ -725,6 +725,9 @@ describe('VerticalClient.pruneDrainedEventsReporting (#3540 c)', () => {
     [200, JSON.stringify({ pruned: 2 }), { pruned: 2 }],
     [200, JSON.stringify({ pruned: 2, alarmPruned: reported }), { pruned: 2, alarmPruned: reported }],
     [200, JSON.stringify({ pruned: 2, alarmPruned: { count: 'many' } }), { pruned: 2 }],
+    // Settled mail, the same way: figures that parse, and nothing from an answer that does not.
+    [200, JSON.stringify({ pruned: 2, settledMail: { due: 1, dueMore: false } }), { pruned: 2, settledMail: { due: 1, dueMore: false } }],
+    [200, JSON.stringify({ pruned: 2, settledMail: { due: 'ada@example.com' } }), { pruned: 2 }],
     [404, '{}', null],
     [501, '{}', null],
   ])('answers %i as %s', async (status, body, expected) => {
