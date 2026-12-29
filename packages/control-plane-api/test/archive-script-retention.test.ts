@@ -58,9 +58,9 @@ describe('archiveScriptDeleteRefusal', () => {
     expect(archiveScriptDeleteRefusal({ slug, version, holds, now, ...change })).toContain(reason);
   });
 
-  it('holds a script from before every move was recorded, which no ledger row speaks for, unless it is deleted already', () => {
+  it('holds a script older than what the ledger covers, unless it is deleted already', () => {
     const at = (createdAt: string) => ({ slug, version: { ...version, createdAt }, holds, now });
-    expect(archiveScriptDeleteRefusal(at('2026-10-31T23:59:59.999Z'))).toMatch(/before every move between scripts was recorded/);
+    expect(archiveScriptDeleteRefusal(at('2026-10-31T23:59:59.999Z'))).toMatch(/older than the record of moves/);
     expect(archiveScriptDeleteRefusal(at('2026-11-01T00:00:00.000Z'))).toBeNull();
     expect(archiveScriptDeleteRefusal({ ...at('2026-10-01T00:00:00.000Z'), gone: true })).toBeNull();
   });
@@ -220,7 +220,7 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
       expect((await prune(later() + 40 * DAY)).deleted).toEqual([kept.ref]);
     });
 
-    it('is passed over with no ledger row at all, where the script is from before every move was recorded', async () => {
+    it('is passed over with no ledger row at all, where the script is older than what the ledger covers', async () => {
       const [old, next] = [await pushed(), await pushed()];
       const directory = (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
       directory.prepare('UPDATE vertical_versions SET created_at = ? WHERE id = ?').run('2026-10-01T00:00:00.000Z', old.id);

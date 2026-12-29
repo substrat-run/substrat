@@ -115,7 +115,7 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     expect(res.status, await res.clone().text()).toBe(200);
   });
 
-  it('keeps the scripts of an app from before every move was recorded, where they hold more than its scopes\' stores', async () => {
+  it('keeps the scripts of an app older than what the ledger covers, where they hold more than its scopes\' stores', async () => {
     const directory = (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
     for (const [name, own, kept] of [['old-own', ['OwnDO'], true], ['old-plain', [], false]] as const) {
       const v = await push(name, '0.1.0', own);
@@ -123,7 +123,7 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
       expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
       directory.prepare('UPDATE verticals SET created_at = ? WHERE slug = ?').run('2026-10-01T00:00:00.000Z', v.verticalSlug);
       expect(await (await del(v.verticalSlug)).json()).toMatchObject({
-        scripts: kept ? { deleted: [], kept: [{ ref, reason: expect.stringMatching(/before every move/) }] } : { deleted: [ref], kept: [] },
+        scripts: kept ? { deleted: [], kept: [{ ref, reason: expect.stringMatching(/older than the record of moves/) }] } : { deleted: [ref], kept: [] },
       });
       expect(namespace.has(ref)).toBe(kept);
     }

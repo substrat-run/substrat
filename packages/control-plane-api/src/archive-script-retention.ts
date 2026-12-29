@@ -70,7 +70,7 @@ export interface ArchiveScriptHolds {
  * - **No copy is left on it, and no living scope was moved from it.** No copy-ledger entry names it in any
  *   state but `done`, nor in any state for a scope not reaped ({@link movedFromRefusal}). A scope that has
  *   since moved to another app is not in these holds; the pass asks for those by script name before a delete.
- *   A script from before every move was recorded stays ({@link unrecordedMovesRefusal}).
+ *   A script older than what the ledger covers stays ({@link unrecordedMovesRefusal}).
  * - **No unreadable history row names it** ({@link ArchiveScriptHolds.unreadablyPromoted}).
  * - **It is past its grace**: pushed more than {@link ARCHIVE_SCRIPT_GRACE_DAYS} days ago.
  * - **It is not a recent rollback point**: its version is not among the last

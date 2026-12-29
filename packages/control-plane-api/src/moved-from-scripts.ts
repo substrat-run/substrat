@@ -8,23 +8,22 @@ export const MOVED_FROM_NAMES_PER_READ = 20;
 const MOVED_FROM_ROWS_PER_READ = 5000;
 
 /**
- * From here on every move between scripts is in the copy ledger, whose rows are never deleted: the ledger was
- * released on 2026-10-09, and this leaves a control plane three weeks to have taken it. Of a script that is
- * older, no ledger row says nothing: a scope may have been moved from it unrecorded.
+ * A script from before this is older than what the copy ledger covers. The ledger, whose rows are never
+ * deleted, was released on 2026-10-09, and this leaves a control plane three weeks to have taken it.
  */
 export const MOVES_RECORDED_SINCE = '2026-11-01T00:00:00.000Z';
 
-/** Why a script pushed at `createdAt` stays whatever the ledger says, or null once every move is recorded. */
+/** Why a script of `createdAt` stays where it is older than what the ledger covers, or null. */
 export function unrecordedMovesRefusal(createdAt: string): string | null {
   // A date that does not read is older than any.
   return Date.parse(createdAt) >= Date.parse(MOVES_RECORDED_SINCE) ? null
-    : 'it is from before every move between scripts was recorded, so nobody can say whether a scope was moved from it';
+    : 'it is older than the record of moves, so staff must look before it is deleted';
 }
 
 /**
- * A script a scope was moved from may still hold something the move did not carry, so it stays for as
- * long as that scope lives, whatever the copy ledger says of the scope's own data there: a `done` entry
- * says that copy was wiped, and nothing about the rest of the script's storage.
+ * A script stays for as long as a scope moved from it lives, whatever the ledger says of the scope's copy
+ * there. An entry of a move TO the script holds it too, also one that was rolled back, since the scope's data
+ * may have been loaded there.
  */
 export function movedFromRefusal(
   ref: string,

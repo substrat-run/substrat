@@ -91,7 +91,7 @@ export interface DeletedAppScriptHolds {
  * - **No `done` entry names it for a scope that is not reaped**, or for one the directory no longer lists.
  *
  * Every rule about a scope moved away reads the copy ledger, so {@link deletedAppBefore} keeps the scripts of an
- * app registered before every move was in it, unless their versions define no class but the scope's own store.
+ * app older than what the ledger covers, unless their versions define no class but the scope's own store.
  */
 export function deletedAppScriptDeleteRefusal(input: DeletedAppScriptHolds & { readonly ref: string }): string | null {
   const { slug, ref } = input;
@@ -122,8 +122,8 @@ export interface DeletedAppBefore {
 /** Read what {@link deleteDeletedAppScripts} needs of the app, before its rows are deleted. A failed read fails the app's delete. */
 export async function deletedAppBefore(admin: HostAdmin, actor: PlatformActorId, vertical: Vertical): Promise<DeletedAppBefore> {
   const environments = vertical.ownerTenant ? await admin.listEnvironments(actor, vertical.ownerTenant, vertical.slug) : [];
-  // An app from before every move was recorded: a scope that is another app's now may have left something on its
-  // scripts. Nothing can be left where every version they serve defines no class but the scope's own store.
+  // An app older than what the ledger covers keeps its scripts, unless every version they serve defines no
+  // class but the scope's own store.
   let unrecordedMoves = unrecordedMovesRefusal(vertical.createdAt);
   if (unrecordedMoves && vertical.servingVersionId) {
     let stateless = true;
