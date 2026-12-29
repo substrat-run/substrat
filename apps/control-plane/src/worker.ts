@@ -10774,13 +10774,14 @@ export default {
     // sweep's latency, never replaces it.
     app.post(CONNECTOR_WEBHOOK_ROUTE, async (c) => {
       if (c.env.CONNECTOR_WEBHOOKS !== 'on') return refuse('not_found', 'not found');
-      if (!WEBHOOK_ADMISSION.admitSource(webhookSourceKey(c.req.raw), Date.now())) return refuseStatus(429, 'too many requests');
+      const place = WEBHOOK_ADMISSION.enterSource(webhookSourceKey(c.req.raw), c.req.param('connectionId'), Date.now());
+      if (!place) return refuseStatus(429, 'too many requests');
       try {
         const deps = verticalConnectorDepsFor(c.env, hostFor(c.env), SWEEP_ACTOR);
         // The body is read by the ingress, after the connection's own limit and the directory: an id it
         // refuses costs no read.
         const body = () => readConnectorWebhookBody(c.req.raw);
-        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION });
+        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION, place });
         console.log(`[connector-webhook] ${ingress.log}`);
         if (ingress.run) {
           c.executionCtx.waitUntil(

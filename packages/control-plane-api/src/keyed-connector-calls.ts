@@ -10,6 +10,7 @@ import {
   type Connection,
   type ConnectionId,
   type ConnectionProbe,
+  type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
   type DomainEvent,
@@ -96,6 +97,13 @@ export interface KeyedCallIo {
    * failed answer is rethrown here as a {@link ConnectorCallFailed}, which the drain reads as the throw.
    */
   rethrow?: boolean;
+  /**
+   * Record one use against the connection the call is for, for a connector that answers its probe from
+   * its own script: the use the script reports is recorded here, since that call's own `fetch` is not
+   * this one. Handed to a stored connection's probe only; a connector served in this process never
+   * calls it, as its `fetch` already records.
+   */
+  recordUse?: (use: ConnectionUseOutcomeWire) => Promise<void>;
 }
 
 /**
@@ -610,7 +618,11 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
       const open = await openRow(host, row);
       const response = await spec.serve(
         { role: 'probe', provider: spec.provider, connection: callConnection(spec.provider, open, row.externalAccountRef), state: [] },
-        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, egressOfConnection(open, deps.fetch), open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }), rethrow: true },
+        {
+          fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, egressOfConnection(open, deps.fetch), open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
+          rethrow: true,
+          recordUse: (use) => host.admin.recordConnectionUse(open.id, use, { tenantId: tenantIdSchema.parse(open.tenantId) }),
+        },
       );
       for (const { key, value } of written(response)) await host.admin.putConnectorState(open.id, key, value, { tenantId: tenantIdSchema.parse(open.tenantId) });
       return probeOf(response);
