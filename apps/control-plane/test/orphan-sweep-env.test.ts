@@ -34,6 +34,12 @@ describe('ORPHAN_ATTACHMENT_SWEEP (#2314)', () => {
     expect(orphanAttachmentSweepFor({ ORPHAN_ATTACHMENT_SWEEP: 'delete' }, admin, undefined)).toBeUndefined();
   });
 
+  it("judges the pass by the time its cron was due, and by the wall clock without one", () => {
+    const due = Date.parse('2026-12-29T10:15:00.000Z');
+    expect(orphanAttachmentSweepFor({ ORPHAN_ATTACHMENT_SWEEP: 'dry-run' }, admin, resolveRef, due)?.now?.()).toBe('2026-12-29T10:15:00.000Z');
+    expect(orphanAttachmentSweepFor({ ORPHAN_ATTACHMENT_SWEEP: 'dry-run' }, admin, resolveRef)).not.toHaveProperty('now');
+  });
+
   it('carries the mode and the batch, and reaches a scope through the directory first', async () => {
     const phase = orphanAttachmentSweepFor({ ORPHAN_ATTACHMENT_SWEEP: 'dry-run', ORPHAN_ATTACHMENT_SWEEP_BATCH: '5' }, admin, resolveRef);
     expect(phase).toMatchObject({ mode: 'dry-run', batch: 5 });

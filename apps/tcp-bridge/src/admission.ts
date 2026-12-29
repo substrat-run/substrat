@@ -41,7 +41,7 @@ export function pathKey(key: string): readonly [string, string, string] {
 
 const MINUTE = 60_000;
 
-/** The limit key for an address: IPv4 as it is (an IPv4-mapped IPv6 address folded into it), IPv6 by /64. */
+/** The limit key for an address: IPv4 as it is (an IPv4-mapped IPv6 address folded into it), IPv6 by /64. Its twin is `addressKey` in `apps/control-plane/src/relay-caller.ts`: change both. */
 export function addressKey(address: string): string {
   const a = address.replace(/^\[|\]$/g, '').replace(/%.*$/, '').toLowerCase();
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(a);

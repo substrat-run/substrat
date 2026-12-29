@@ -13,6 +13,7 @@ import { handleConnectorScriptCall, type Env } from '../src/worker.js';
 const TENANT = '01JZ0000000000000000TENANT';
 const OTHER_TENANT = '01JZ00000000000000000THER0';
 const SCOPE = '01JZ0000000000000000SC0PE0';
+const OTHER_SCOPE = '01JZ0000000000000000SC0PE1';
 const CONNECTION = '01JZ00000000000000C0NNECT0';
 const OTHER_CONNECTION = '01JZ00000000000000C0NNECT1';
 const SCRIPT = 'substrat-connector-scrive';
@@ -33,6 +34,14 @@ const reconcile = (over: Record<string, unknown> = {}) => ({
   connection: { id: CONNECTION, tenantId: TENANT, vertical: 'acme-crm', provider: 'scrive', externalAccountRef: null, expiresAt: null, secret: { token: 't' } },
   scopeId: SCOPE,
   record: RECORD,
+  state: [],
+  ...over,
+});
+const sweep = (over: Record<string, unknown> = {}) => ({
+  role: 'sweep',
+  provider: 'scrive',
+  connection: reconcile().connection,
+  binding: { scopeId: SCOPE, operation: 'protocol/record-signature', permission: 'protocol:record', options: {}, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' },
   state: [],
   ...over,
 });
@@ -100,7 +109,7 @@ describe('a reconcile to a connector script (§5.1)', () => {
     const ns = dispatch();
     const probe = { role: 'probe', provider: 'scrive', connection: reconcile().connection, state: [] };
     const out = await handleConnectorScriptCall(env({ DISPATCH: ns }), scriptTarget({ door: { id: mintConnectorCallNonce(), seconds: 60 } }), probe);
-    expect(out).toEqual({ status: 400, body: { error: expect.stringMatching(/for a reconcile only/) } });
+    expect(out).toEqual({ status: 400, body: { error: expect.stringMatching(/for a reconcile or a sweep only/) } });
     expect(ns.seen()).toHaveLength(0);
   });
 
@@ -120,6 +129,52 @@ describe('a reconcile to a connector script (§5.1)', () => {
     const answer = await handleConnectorLanding(env({ CONNECTOR_LANDINGS: cp }), caller(), tokenOf(sent.door), landing);
     expect(answer).toEqual({ outcome: 'landed', result: { recorded: true } });
     expect(cp.seen()).toEqual([[{ script: SCRIPT, tenantId: TENANT, scopeId: SCOPE, connectionId: CONNECTION, record: RECORD, door: ask.id }, landing, undefined]]);
+  });
+});
+
+describe("a scope's sweep to a connector script lands through a door too (§5.1)", () => {
+  it.each([
+    ['without the door the platform opened', scriptTarget(), sweep(), 400, /sweep to a connector script carries the door/],
+    ['carrying a door of its own', scriptTarget({ door: { id: mintConnectorCallNonce(), seconds: 60 } }), sweep({ door: { id: mintConnectorCallNonce(), envelope: 'e', signature: 's' } }), 400, /no door of its own/],
+    ['from a router that cannot sign', scriptTarget({ door: { id: mintConnectorCallNonce(), seconds: 60 } }), sweep(), 503, /cannot sign a landing door/],
+  ])('is refused, and nothing is sent, %s', async (name, t, r, status, error) => {
+    const ns = dispatch();
+    const out = await handleConnectorScriptCall((name.includes('cannot sign') ? { DISPATCH: ns } : env({ DISPATCH: ns })) as Env, t, r);
+    expect(out).toEqual({ status, body: { error: expect.stringMatching(error) } });
+    expect(ns.seen()).toHaveLength(0);
+  });
+
+  it("signs a door for the sweep's one scope, connection and call, and a landing through it is that scope's and no other", async () => {
+    const ns = dispatch();
+    const cp = landings();
+    const ask = { id: mintConnectorCallNonce(), seconds: 60 };
+    expect((await handleConnectorScriptCall(env({ DISPATCH: ns }), scriptTarget({ door: ask }), sweep())).status).toBe(200);
+    const [seen] = ns.seen();
+    // The dispatch is made for the one connection, so the egress worker hands the platform that one as the caller.
+    expect(seen!.outbound).toMatchObject({ OUTBOUND_POLICY: { slug: SCRIPT, tenant: TENANT, scope: '', connection: CONNECTION } });
+    expect(new URL(seen!.request!.url).pathname).toBe(CONNECTOR_CALL_PATH);
+    const sent = (await seen!.request!.json()) as { door: ConnectorLandingDoor };
+    // Its record is the scope itself: a door signed for this scope does not verify for another record.
+    const landing = invoke(sent.door, { record: SCOPE });
+    expect(await handleConnectorLanding(env({ CONNECTOR_LANDINGS: cp }), caller(), tokenOf(sent.door), landing)).toEqual({ outcome: 'landed', result: { recorded: true } });
+    expect(cp.seen()).toEqual([[{ script: SCRIPT, tenantId: TENANT, scopeId: SCOPE, connectionId: CONNECTION, record: SCOPE, door: ask.id }, landing, undefined]]);
+    for (const refused of [
+      [caller({ connectionId: OTHER_CONNECTION }), invoke(sent.door, { record: SCOPE })],
+      [caller(), invoke(sent.door, { record: OTHER_SCOPE })],
+      [caller({ tenantId: OTHER_TENANT }), invoke(sent.door, { record: SCOPE })],
+    ] as const) {
+      expect(await handleConnectorLanding(env({ CONNECTOR_LANDINGS: cp }), refused[0], tokenOf(sent.door), refused[1])).toEqual({ outcome: 'refused', reason: 'token' });
+    }
+    expect(cp.seen()).toHaveLength(1);
+  });
+
+  it('opens no door for any role but a reconcile and a sweep, named one by one', async () => {
+    const ns = dispatch();
+    const door = { id: mintConnectorCallNonce(), seconds: 60 };
+    for (const request of [{ role: 'probe', provider: 'scrive', connection: reconcile().connection, state: [] }, { role: 'sweep-connection', provider: 'scrive', connection: reconcile().connection, state: [] }]) {
+      expect(await handleConnectorScriptCall(env({ DISPATCH: ns }), scriptTarget({ door }), request)).toMatchObject({ status: 400 });
+    }
+    expect(ns.seen()).toHaveLength(0);
   });
 });
 

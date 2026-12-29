@@ -1,5 +1,5 @@
 import { FACET_SCOPES_NEED_CLASS_REASON, isPrePromoteCopyRefusal, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, promoteReviewReasonIn, type PromoteCopySkip, type PromoteNoCopy, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
-import { notMovedSentence } from '../../../src/not-moved.js';
+import { notMovedSentence, type NotMovedInstall } from '../../../src/not-moved.js';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
 
@@ -520,15 +520,15 @@ export function promotedToast(
   slug: string,
   channel: string,
   skipped: readonly SkippedSafetyCopy[] = [],
-  /** Installs it did not move onto the new version, for the same reason: they stay on the version they had. */
-  notMoved: readonly SkippedSafetyCopy[] = [],
+  /** Installs it did not move onto the new version: they stay on the version they had. */
+  notMoved: readonly NotMovedInstall[] = [],
   held?: HeldInstalls,
 ): { status: 'success' | 'warning'; title: string; detail: string } {
   const left = held ? heldSentence(held) : null;
   const served = [`${slug} now serves ${channel} from this version.`, ...(left ? [left] : [])].join(' ');
   if (skipped.length === 0 && notMoved.length === 0) return { status: 'success', title: `Promoted to ${channel}`, detail: served };
   const count = (n: number): string => (n === 1 ? '1 install' : `${n} installs`);
-  const unmoved = new Set(notMoved.map((s) => s.scopeId));
+  const unmoved = new Set(notMoved.filter((s) => !s.overtaken).map((s) => s.scopeId));
   const lines = [
     ...skipped.map((s) =>
       `Install ${s.scopeId} was not copied before the release: ${s.reason}. ` +

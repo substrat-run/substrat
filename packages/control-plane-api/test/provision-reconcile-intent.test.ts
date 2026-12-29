@@ -107,7 +107,7 @@ describe('the provision-reconcile intent handler (K-69)', () => {
   it('reconciles an install that slept through several promotes against the version it runs, and writes that receipt', async () => {
     const { calls, handler } = world();
     await expect(handler()(ctx, ask())).resolves.toEqual({ status: 'done', result: { outcome: 'reconciled', versionId: 'v4' } });
-    expect(calls).toEqual(['read', 'reconcile v4', 'mark v4 {"retirementsFinished":true}']);
+    expect(calls).toEqual(['read', 'reconcile v4', 'mark v4 {"retirementsFinished":true,"routedBy":{"ref":"acme-live"}}']);
   });
 
   it('runs nothing for an install already reconciled, a copy, a 501 (no receipt), or with the switch off', async () => {
@@ -203,7 +203,7 @@ describe('the provision-reconcile intent handler (K-69)', () => {
     }
     const last = await drainOnce(handler(), { ...intent, attempts: 2 });
     expect(last.report).toMatchObject({ done: 1 });
-    expect(calls).toEqual(['read', 'reconcile v4', 'read', 'reconcile v4', 'read', 'reconcile v4', 'mark v4 {"retirementsFinished":true}']);
+    expect(calls).toEqual(['read', 'reconcile v4', 'read', 'reconcile v4', 'read', 'reconcile v4', 'mark v4 {"retirementsFinished":true,"routedBy":{"ref":"acme-live"}}']);
   });
 
   it("carries the app's own words as one capped line, labelled as theirs, into the journal, the row and the log", async () => {

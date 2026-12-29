@@ -458,7 +458,7 @@ export interface ConnectionView {
   failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null;
   /**
    * #4806: the provider ended the grant a consent round made for an app's own connector. The connection, the
-   * bindings and what was fetched stay; a new round for the same account, started in the app, renews it in place.
+   * bindings and what was fetched stay; a new round for the same account renews it in place: from this page for the team's, in the app for the app's own.
    */
   lapsed?: boolean;
 }

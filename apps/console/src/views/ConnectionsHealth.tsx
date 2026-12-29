@@ -357,7 +357,7 @@ export function ConnectionsHealth({ api, tenants }: ConnectionsHealthProps) {
 
       <Card
         padding={0}
-        footer={`Health comes from each connection's last recorded outcome. Grant expiry reads "not reported" when the connector records none, which no shipped connector does yet. Row click shows the full error. Cursor-paginated.`}
+        footer={`Health comes from each connection's last recorded outcome, and a connection whose syncs have had no success for a day reads as erroring. Grant expiry reads "not reported" when the connector records none, which no shipped connector does yet. Row click shows the full error. Cursor-paginated.${page?.syncFailingTruncated ? ' There are more connections than are judged for failing syncs at once, so a row without that line may be failing too.' : ''}`}
       >
         <Table
           label="Connections"
@@ -411,7 +411,19 @@ export function ConnectionsHealth({ api, tenants }: ConnectionsHealthProps) {
                 </span>
               ),
             },
-            { header: 'Status', render: (e) => <Badge status={HEALTH_BADGE[e.health]}>{HEALTH_LABEL[e.health]}</Badge> },
+            {
+              header: 'Status',
+              render: (e) => (
+                <span style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
+                  <Badge status={HEALTH_BADGE[e.health]}>{HEALTH_LABEL[e.health]}</Badge>
+                  {e.syncFailing && (
+                    <span style={{ fontSize: 11.5, color: 'var(--status-danger-fg)' }} title={e.syncFailing.since}>
+                      The newest syncs failed, since {stamp(e.syncFailing.since)}
+                    </span>
+                  )}
+                </span>
+              ),
+            },
             {
               header: 'Last success',
               mono: true,

@@ -30,6 +30,7 @@ describe('a scope’s copy ledger, read by staff', () => {
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateBuilder: (req) => (req.headers.get('x-test-builder') ? { actor: staff, tenantId: t, tenantSlug: 'acme' } : null),
       authenticateTenantService: tenantTokenAuth(SECRET, platformActorId.parse('01JZ00000000000000000000SV')),
       tenantTokenSecret: SECRET,
     });
@@ -67,5 +68,8 @@ describe('a scope’s copy ledger, read by staff', () => {
     });
     const { token } = (await minted.json()) as { token: string };
     expect((await read(s, { [SERVICE_TOKEN_HEADER]: token })).status).toBe(403);
+    // Nor is the fleet's list of kept copies, to it or to a builder.
+    const kept = async (h: Record<string, string>) => (await app.request('/scope-copies/kept', { headers: h })).status;
+    expect([await kept(headers), await kept({ [SERVICE_TOKEN_HEADER]: token }), await kept({ 'x-test-builder': '1' })]).toEqual([200, 403, 403]);
   });
 });
