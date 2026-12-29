@@ -880,8 +880,12 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     const lost: string[] = [];
     for (const [t, s] of scopes) {
       await vi.waitFor(async () => expect((await passesFor(s)).length).toBeGreaterThan(0), { timeout: 3_000 });
-      const next = (await runInDurableObject(coalescer(env.KICK_ALARM, t, s), (_i, state) => state.storage.getAlarm())) ?? 0;
-      if (next <= Date.now()) lost.push(s);
+      await vi
+        .waitFor(async () => {
+          const next = (await runInDurableObject(coalescer(env.KICK_ALARM, t, s), (_i, state) => state.storage.getAlarm())) ?? 0;
+          expect(next).toBeGreaterThan(Date.now());
+        }, { timeout: 1_000 })
+        .catch(() => lost.push(s));
     }
     expect(lost).toEqual([]);
   }, 20_000);

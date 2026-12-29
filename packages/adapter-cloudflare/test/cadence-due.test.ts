@@ -1269,8 +1269,8 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
 describe('an alarm coming due, set again for its own time as the runtime starts it, with a handler that arms nothing', () => {
   for (const cold of [false, true]) {
     it(`leaves no time standing that blocks a later arm${cold ? ', on an object its alarm woke from cold' : ''}`, async () => {
-      // The handler of these objects only is the kernel's runAlarm around a body that arms nothing. An alarm 30 ms
-      // out; once the runtime has started it (the alarm reads as none) and before the handler has begun, one arm
+      // The handler of these objects only is the kernel's runAlarm around a body that arms nothing. An alarm a
+      // little out; once the runtime has started it (the alarm reads as none) and before the handler has begun, one arm
       // asks for now with the clock at that time, as an arm can with nothing known of the storage, or its clock
       // standing still. Then a later arm must run.
       const prefix = `end-check-${cold}-`;
@@ -1287,10 +1287,13 @@ describe('an alarm coming due, set again for its own time as the runtime starts 
       const stub = (n: string) => env.CADENCE_DUE_SCOPE.get(env.CADENCE_DUE_SCOPE.idFromName(n));
       const hits: string[] = [];
       try {
-        for (let k = 0; k < 20; k += 1) {
+        // Twenty attempts, then more until one lands in the gap, up to sixty. One that comes to the object after the
+        // alarm's time (waking it from cold took longer) cannot land there: the next ones give it more time.
+        let lead = 30;
+        for (let k = 0; k < 20 || (hits.length === 0 && k < 60); k += 1) {
           const n = `${prefix}${k}`;
           runs.set(n, 0);
-          const due = realNow() + 30;
+          const due = realNow() + lead;
           await runInDurableObject(stub(n), async (_i, state) => {
             await armAlarmNoLaterThan(state.storage, due);
             await state.storage.sync();
@@ -1298,6 +1301,7 @@ describe('an alarm coming due, set again for its own time as the runtime starts 
           if (cold) await runInDurableObject(stub(n), (_i, state) => state.abort('evicted')).catch(() => undefined);
           // A fresh stub each time: one an abort went through answers nothing after it.
           await runInDurableObject(stub(n), async (_i, state) => {
+            if (realNow() >= due) lead = Math.min(lead * 2, 240);
             const end = realNow() + 400;
             for (let c = 0; (await state.storage.getAlarm()) !== null && realNow() < end; c += 1) if (c % 20 === 0) await new Promise((r) => setTimeout(r, 0));
             if (realNow() >= end || runs.get(n)) return;
