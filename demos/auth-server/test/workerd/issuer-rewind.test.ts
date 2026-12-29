@@ -408,6 +408,28 @@ it('restarts and asks its storage when the restore answers with an error, whethe
   expect(await status(remove())).not.toBe(503);
 });
 
+it('says of an undo that did not come that it did not, while it stays closed by the rewind before', async () => {
+  const i = await issuer(false);
+  const { calls, restart } = await provider(i);
+  const first = await goBack(i, await point(i, 'staff'));
+  await restart();
+  expect(await state(i)).toBe('rewound');
+  const { restore } = calls;
+  calls.restore = async () => { throw new Error('no answer'); };
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const never = ulid();
+  expect(await objectOf(i).rewindStart({ ...at(i), rewindId: never, pointId: first.undoId, undoId: await point(i, 'undo') })).toMatchObject({ ok: false, status: 503 });
+  await restart();
+  expect(await settled(i, never)).toBe('not-rewound');
+  expect(await settled(i, first.rewindId)).toBe('rewound');
+
+  calls.restore = restore;
+  const undone = await goBack(i, first.undoId);
+  await restart();
+  expect(await settled(i, undone.rewindId)).toBe('rewound');
+  expect(await end(i)).toMatchObject({ rewindIds: [first.rewindId, undone.rewindId] });
+});
+
 it('says that it did not go back only where its storage shows it, and closes where the note was lost', async () => {
   const i = await issuer(false);
   const { calls, restart } = await provider(i);

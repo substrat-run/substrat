@@ -246,18 +246,21 @@ export class RewindDoor {
     if (entry.state === 'not-rewound') return { outcome: 'not-rewound' };
     if (entry.state === 'ended') return { outcome: 'ended' };
     const state = await this.gate();
-    if (state === 'rewound') return { outcome: 'rewound' };
-    if (state !== 'open') throw new RewindRefused(503, 'this issuer could not ask its keeper; try again');
-    // Open, and the keeper still waits: the end's last call was lost, or the restore never came.
-    const ended = this.deps.storage.kv.get<IssuerRewindEnded>(ENDED);
-    if (ended?.rewindIds.includes(rewindId)) {
-      await this.#ask('ended', ended.rewindIds);
-      return { outcome: 'ended' };
-    }
+    // First, since a restart may still be to come.
+    if (state !== 'open' && state !== 'rewound') throw new RewindRefused(503, 'this issuer could not ask its keeper; try again');
     const { kv } = this.deps.storage;
+    // Before the note is believed: that may be an earlier rewind's. Storage that went back does not hold the
+    // id, since every point is from before its own start.
     if (kv.get<string[]>(ASKED)?.includes(rewindId)) {
       await this.#ask('notRewound', rewindId);
       return { outcome: 'not-rewound' };
+    }
+    if (state === 'rewound') return { outcome: 'rewound' };
+    // Open, and the keeper still waits: the end's last call was lost, or the restore never came.
+    const ended = kv.get<IssuerRewindEnded>(ENDED);
+    if (ended?.rewindIds.includes(rewindId)) {
+      await this.#ask('ended', ended.rewindIds);
+      return { outcome: 'ended' };
     }
     // Other storage than the one that was asked, and no note in it. "It did not go back" is never a guess: close.
     log.error('this issuer went back to an earlier point, and the point carried no note', { point: entry.pointId });
