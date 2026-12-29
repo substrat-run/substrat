@@ -65,6 +65,11 @@ describe("the iCal connector's script door", () => {
     seen.push(await call({ ...PROBE, connection: { ...CONNECTION, id: 7 } }, server.raw));
     seen.push(await call({ ...CANDIDATE, provider: 'shopify' }, server.raw));
     seen.push(await call({ role: 'sweep', provider: 'ics', connection: CONNECTION }, server.raw));
+    // Where the address is the role, a config key or a secret key: the 400 texts leave it out too.
+    seen.push(await call({ ...CANDIDATE, role: ADDRESS }, server.raw));
+    seen.push(await call({ ...CANDIDATE, config: { [ADDRESS]: 'x' } }, server.raw));
+    seen.push(await call({ ...CANDIDATE, secret: { url: ADDRESS, [ADDRESS]: 'x' } }, server.raw));
+    seen.push(await call({ ...CANDIDATE, provider: ADDRESS }, server.raw));
     // A reset address, and a server that fails with the address in its words.
     seen.push(await call({ ...CANDIDATE, secret: { url: ADDRESS.replace(TOKEN, 'private-ffffffffffffffffffffffffffffffff') } }, server.raw));
     server.fail(new Error(`getaddrinfo ENOTFOUND ${ADDRESS}`));
@@ -74,7 +79,7 @@ describe("the iCal connector's script door", () => {
     const before = server.calls.length;
     seen.push(await call({ ...PROBE, credentialBinding: { url: { hosts: ['elsewhere.example'], methods: ['GET'] } } }, server.raw));
     expect(server.calls.length).toBe(before);
-    // A redirect to another host, which the address must not follow.
+    // A redirect to another host. The guard looks for the whole address, so the hop is not its to refuse.
     const redirecting: FetchLike = async (url) => ({
       ok: false,
       status: 302,

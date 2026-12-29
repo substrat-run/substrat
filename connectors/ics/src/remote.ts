@@ -63,19 +63,19 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
   if (path === DESCRIBE_PATH) return method === 'GET' ? { status: 200, body: description() } : { status: 405, body: { error: 'what a connector script declares is a GET' } };
   if (path !== CONNECTOR_PROBE_PATH) return { status: 404, body: { error: `this connector script serves ${CONNECTOR_PROBE_PATH} only` } };
   if (method !== 'POST') return { status: 405, body: { error: 'a connector call is a POST' } };
+  const address = secretUrlOf(body);
   const role = body !== null && typeof body === 'object' ? (body as { role?: unknown }).role : undefined;
   if (typeof role !== 'string' || !SERVED.includes(role)) {
-    return { status: 400, body: { error: `${typeof role === 'string' ? role : 'that role'} is not served by this connector script; it serves ${SERVED.join(', ')}` } };
+    return { status: 400, body: { error: withoutAddress(`${typeof role === 'string' ? role : 'that role'} is not served by this connector script; it serves ${SERVED.join(', ')}`, address).slice(0, ERROR_MAX) } };
   }
   const parsed = connectorScriptCallRequest.safeParse(body);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     // Where, never the values: a call carries the address.
-    return { status: 400, body: { error: `not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.code ?? ''}`.trim() } };
+    return { status: 400, body: { error: withoutAddress(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.code ?? ''}`.trim(), address).slice(0, ERROR_MAX) } };
   }
   const req = parsed.data;
-  if (req.provider !== ICS_PROVIDER) return { status: 400, body: { error: `this connector serves ${ICS_PROVIDER}, not ${req.provider}` } };
-  const address = secretUrlOf(body);
+  if (req.provider !== ICS_PROVIDER) return { status: 400, body: { error: withoutAddress(`this connector serves ${ICS_PROVIDER}, not ${req.provider}`, address) } };
   const uses: ConnectionUseOutcomeWire[] = [];
   const outbound = scriptCredentialFetch(fetch, req.role === 'probe-candidate' ? { id: null, secret: req.secret } : { id: req.role === 'probe' ? req.connection.id : null, secret: 'connection' in req ? req.connection.secret : {} }, (body as { credentialBinding?: CredentialBoundFetchOptions['bindings'] } | null)?.credentialBinding, address);
   // Every request the provider is sent is a use, whether it was answered, refused by the binding or failed.
