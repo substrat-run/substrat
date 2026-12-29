@@ -2885,7 +2885,8 @@ export const connectionRelayResult = z.object({
    * The full address to point the provider's webhook at (#4806), when the request asked for it; null for a
    * connection that takes no webhook now. Absent from a control plane that predates it, or when it could not
    * be read: the credential is stored all the same. Ask when a person needs it rather than keep it, and
-   * never log it: whoever holds it can use up this connection's room for calls that do not verify.
+   * never log it: whoever holds it gets past the first check, and has room of their own for calls to this
+   * connection that do not verify.
    */
   webhookAddress: z.string().url().nullable().optional(),
 });

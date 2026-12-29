@@ -210,6 +210,7 @@ describe("the door over a team connection's share list (D-99)", () => {
     expect(changes).toEqual([]);
     const read = await address('admin', signedIn);
     expect(read.status, await read.clone().text()).toBe(200);
+    expect(read.headers.get('cache-control')).toBe('no-store');
     expect(await read.json()).toEqual({ address: `https://cp.example/connectors/webhooks/${signedIn}.mark` });
     expect(changes).toEqual([`address of ${signedIn}`]);
   });
