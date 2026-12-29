@@ -14,8 +14,11 @@ export interface CredentialHost {
 }
 
 /**
- * The secret iCal address is sent only to its own host, by `GET`. A redirect elsewhere that carried
- * it is refused by the bound `fetch`. An address this connector would not call is bound nowhere.
+ * The secret iCal address is sent to its own host, by `GET`. A redirect to another host is followed in
+ * process: the guard looks for the whole pasted address, and the new host is sent the same path, so it
+ * does not refuse the hop. Only the egress of the connector's script stops it, to the one host it admits,
+ * so a calendar that moves hosts is read in process and not on the script. An address this connector
+ * would not call is bound nowhere.
  *
  * **No path.** A binding is not secret: the control plane shows it on the opened connection, writes
  * its hosts into a log line, and words a refusal (recorded as a failed use) from it. Every provider

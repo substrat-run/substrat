@@ -18,3 +18,17 @@ declare const URL: new (input: string) => {
   hash: string;
   href: string;
 };
+
+// The script's door (`script.ts`) is a fetch handler.
+declare const console: { warn(message: string): void };
+
+declare class Request {
+  readonly method: string;
+  readonly url: string;
+  readonly headers: { get(name: string): string | null };
+  text(): Promise<string>;
+}
+
+declare class Response {
+  constructor(body?: string | null, init?: { status?: number; headers?: Record<string, string> });
+}
