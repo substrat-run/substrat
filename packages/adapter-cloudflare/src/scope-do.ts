@@ -1,3 +1,4 @@
+import { scopeMovedRefusal } from './scope-moved.js';
 import type { EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, RoleDefinition } from '@substrat-run/contracts';
 import { REWIND_REFUSED } from './rewind-refusal.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
@@ -556,6 +557,7 @@ import {
   SCOPE_TRANSITION_LEASE_MS,
   type ScopeTransitionClaim,
   type ServedCall,
+  CLASS_MOVE_PREFIX,
   classMoveTarget,
   copyAndSeal,
   facetMoveBackoffMs,
@@ -4083,6 +4085,7 @@ function scopeClass(
      * the app's own tables asks for the migration again itself, and is refused there.
      */
     async migrate(): Promise<number | null> {
+      this.refuseMovedCopy();
       const applied = await this.ensureMigrations('skip');
       await this.armDueFacetMove();
       if (!applied || this.schemaVersionReported) return null;
@@ -6993,6 +6996,7 @@ function scopeClass(
       // #3161: the RPC is a boundary of its own, so the ceiling is parsed here too, before anything.
       const delegated = parseScopeDelegation(delegation);
       let ceiling = delegationCeilingOf(delegated);
+      this.refuseMovedCopy();
       await this.ensureMigrations();
       const handler = this.operations.get(operation);
       // `not_found`, not a bare throw (#113): every vertical hand-matched this message
@@ -10403,6 +10407,7 @@ function scopeClass(
       scopeId: ScopeId,
       connectionId?: string,
     ): Promise<AttachmentRecord[]> {
+      this.refuseMovedCopy();
       await this.ensureMigrations();
       const gate = this.attachmentGate(entity.entityType);
       try {
@@ -10441,6 +10446,8 @@ function scopeClass(
       connectionId?: string,
       forEventId?: string,
     ): Promise<AttachmentRecord | null> {
+      // A read is refused as moved at its entry; a removal keeps the answer it had.
+      if (mode === 'read') this.refuseMovedCopy();
       await this.ensureMigrations();
       const record = this.attachmentRow(attachmentId);
       if (!record) return null;
@@ -13015,6 +13022,21 @@ function scopeClass(
      * done (`holdWhileOwed` holds every other entry the same way): a pass that throws refuses the
      * caller, and the next call tries again.
      */
+    /**
+     * A copy whose data was carried to another script (`carried_away`, a script's name as its `to`) serves no call: one still routed here is told
+     * so, with a reason the router reads, when the host opens a door onto it (`migrate`, the host's first call) and
+     * at the entry of an invoke, a file list or a file read, before any
+     * migration, write or module code of it runs, which is what lets the router send it again. Only that marker says
+     * it, and only at those entries: a fresh store, a migration refused for another reason and a refusal after
+     * anything ran keep the answer they had, and so does a store sealed by a move of its class into a facet
+     * (`scope-class:` as its `to`): the scope stays in this script, so there is nowhere new to send it.
+     */
+    private refuseMovedCopy(): void {
+      if (!this.carriedAwayCopy) return;
+      const away = this.metaValue(CARRIED_AWAY_KEY);
+      if (away !== null && !(JSON.parse(away) as CarriedAway).to.startsWith(CLASS_MOVE_PREFIX)) throw scopeMovedRefusal();
+    }
+
     private ensureMigrations(whenHeld: 'refuse' | 'skip' | 'migrate' = 'refuse'): Promise<boolean> {
       const migrated = whenHeld === 'migrate' ? this.migrateOnce() : this.migrateUnlessHeld(whenHeld);
       if (!this.owedErasures) return migrated;

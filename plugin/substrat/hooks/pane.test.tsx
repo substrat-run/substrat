@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine as TestEngine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { changesIn, promoteRefusalIn, refusalFor, reviewUploadIn, slugIn, substratCalls, waitingPromoteIn } from './approvals-parse'
+import { changesIn, promoteArgs, promoteRefusalIn, promoteWords, refusalFor, segments, reviewUploadIn, slugIn, substratCalls, waitingPromoteIn } from './approvals-parse'
 import {
   appsIn,
   branchesIn,
@@ -38,6 +38,7 @@ const PANE = {
 
 /** What a refused `substrat push --promote prod` prints, as `promote.ts` writes it. */
 const REFUSED = [
+  'authenticating with browser session at https://cp.example',
   '✓ pushed acme. version 01JX9ZV3Q8 (1.4.0) is admitted; deploymentRef=acme-01jx9zv3q8',
   '  no data loss',
   'promote failed (409): promotion changes the permission surface (a1 → b2) — acknowledge it explicitly to promote; promotion changes migrations (c3 → d4) — acknowledge it explicitly to promote',
@@ -53,7 +54,15 @@ const REFUSED = [
   `to acknowledge exactly what is shown above, re-run with the --ack-* flags it needs and --review 01JX9ZV0AA:${'e'.repeat(64)}`,
 ].join('\n')
 
+const KNOWN = { kind: 'known', target: { cp: 'https://cp.example' } } as const
+
 const DELTA = '# Concept delta — acme\n\nAgainst `origin/main` (the merge-base with HEAD). Digest `0a1b2c3d4e5f`.\n\n+ entity Invoice gains `voidedAt`\n'
+
+/** What `substrat login --list --json` prints: one stored environment, the active one. */
+const LOGIN: CliAnswer = {
+  exitCode: 0,
+  stdout: JSON.stringify([{ controlPlaneUrl: 'https://cp.example', defaultTenant: null, active: true, kind: 'browser' }]),
+}
 
 /** The engine beneath the plugin: every CLI run is recorded and answered by `cli`, every other
  *  git call by `git` (the person's name, by default). */
@@ -62,9 +71,10 @@ function engine(
   on: On,
   cli: (argv: readonly string[]) => CliAnswer | Promise<CliAnswer>,
   files: Record<string, string> = {},
-  opts: { git?: (argv: readonly string[]) => CliAnswer; skillOwnsSubstrat?: boolean } = {},
+  opts: { git?: (argv: readonly string[]) => CliAnswer; skillOwnsSubstrat?: boolean; login?: CliAnswer } = {},
 ) {
   const runs: string[][] = []
+  const logins: string[][] = []
   const prompts: string[] = []
   const opened: string[] = []
   on('fs.read', (_, e) => {
@@ -88,6 +98,11 @@ function engine(
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: '/work/acme' }))
   on('process.run', async (_, e) => {
+    // The stored login the pane's own runs default to: a local read, kept out of `runs`.
+    if (e.argv.includes('login') && e.argv.includes('--list')) {
+      logins.push([...e.argv])
+      return { value: { stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...(opts.login ?? LOGIN) } }
+    }
     runs.push([...e.argv])
     const r = e.argv[0] === 'git' ? (opts.git?.(e.argv) ?? { exitCode: 0, stdout: 'Ada Lovelace\n' }) : await cli(e.argv)
     return { value: { stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...r } }
@@ -96,7 +111,7 @@ function engine(
     prompts.push(e.text)
     return { text: e.text }
   })
-  return { runs, prompts, opened }
+  return { runs, prompts, opened, logins }
 }
 
 /** The last `promote` the pane ran that was not a review: the person's acknowledgement. */
@@ -212,7 +227,7 @@ describe('the promote checkpoint', () => {
     // The pane reads everything again after a promote; the acknowledgement is the last promote run.
     expect(ackRun(runs)).toEqual([
       'npx', 'substrat', 'promote', 'acme', '--version', '01JX9ZV3Q8',
-      '--ack-permissions', '--ack-migrations', '--review', `01JX9ZV0AA:${'e'.repeat(64)}`,
+      '--ack-permissions', '--ack-migrations', '--review', `01JX9ZV0AA:${'e'.repeat(64)}`, '--cp', 'https://cp.example',
     ])
     expect(prompts.at(-1)).toContain('promoted acme 01JX9ZV3Q8')
     await ui.unmount()
@@ -249,7 +264,8 @@ const WAITING = JSON.stringify({
 
 describe('a promote waiting in prod, pushed outside the session', () => {
   test('reads the review the CLI answers, and nothing when nothing waits', () => {
-    expect(waitingPromoteIn(WAITING)).toEqual({
+    expect(waitingPromoteIn(WAITING, KNOWN)).toEqual({
+      target: KNOWN,
       slug: 'acme',
       versionId: '01JX9ZV3Q8',
       acks: ['--ack-migrations'],
@@ -257,16 +273,16 @@ describe('a promote waiting in prod, pushed outside the session', () => {
       text: 'prod serves 01JX9ZV0AA (1.3.0); promoting 01JX9ZV3Q8 (1.4.0).',
     })
     const served = JSON.parse(WAITING) as Record<string, unknown>
-    expect(waitingPromoteIn(JSON.stringify({ ...served, serving: { versionId: '01JX9ZV3Q8' } }))).toBeUndefined()
-    expect(waitingPromoteIn(JSON.stringify({ ...served, serving: null }))).toBeUndefined()
-    expect(waitingPromoteIn(JSON.stringify({ ...served, needs: ['--force'] }))).toBeUndefined()
-    expect(waitingPromoteIn('error: not signed in')).toBeUndefined()
+    expect(waitingPromoteIn(JSON.stringify({ ...served, serving: { versionId: '01JX9ZV3Q8' } }), KNOWN)).toBeUndefined()
+    expect(waitingPromoteIn(JSON.stringify({ ...served, serving: null }), KNOWN)).toBeUndefined()
+    expect(waitingPromoteIn(JSON.stringify({ ...served, needs: ['--force'] }), KNOWN)).toBeUndefined()
+    expect(waitingPromoteIn('error: not signed in', KNOWN)).toBeUndefined()
   })
 
   test('a review from a CLI that does not judge as the promote does never reads as nothing to acknowledge', async ($, on) => {
     const { classes: _, ...older } = JSON.parse(WAITING) as Record<string, unknown>
     const stdout = JSON.stringify({ ...older, needs: [] })
-    expect(waitingPromoteIn(stdout)).toMatchObject({ acks: [], mayMissChanges: true })
+    expect(waitingPromoteIn(stdout, KNOWN)).toMatchObject({ acks: [], mayMissChanges: true })
     engine(on, argv => (argv.includes('--review-only') ? { exitCode: 0, stdout } : { exitCode: 1 }))
     await $.session.start({ cwd: '/work/acme', surface: 'desktop', isInteractive: true })
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -284,13 +300,13 @@ describe('a promote waiting in prod, pushed outside the session', () => {
 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     await ui.press({ key: 'refresh' })
-    expect(runs.some(r => r.slice(-3).join(' ') === 'promote --review-only --json')).toBe(true)
+    expect(runs.some(r => r.includes('--review-only') && r.includes('--cp'))).toBe(true)
     expect(await ui.find({ type: 'Text', text: /Promote acme 01JX9ZV3Q8/ })).toBeDefined()
 
     await ui.press({ key: 'promote-ack' })
     const last = ackRun(runs)!
     expect(last.slice(last.indexOf('promote'))).toEqual([
-      'promote', 'acme', '--version', '01JX9ZV3Q8', '--ack-migrations', '--review', `01JX9ZV0AA:${'e'.repeat(64)}`,
+      'promote', 'acme', '--version', '01JX9ZV3Q8', '--ack-migrations', '--review', `01JX9ZV0AA:${'e'.repeat(64)}`, '--cp', 'https://cp.example',
     ])
     expect(prompts.at(-1)).toContain('acknowledged --ack-migrations and promoted acme 01JX9ZV3Q8')
     await ui.unmount()
@@ -299,7 +315,7 @@ describe('a promote waiting in prod, pushed outside the session', () => {
 
 describe('a promote refused for a renamed entitlement (#3721)', () => {
   // As the control plane says it: no diffs and no token, because nothing else was judged yet.
-  const pushed = '✓ pushed acme. version 01JX9ZV3Q8 (1.4.0) is admitted; deploymentRef=acme-01jx9zv3q8\npromote failed '
+  const pushed = 'authenticating with browser session at https://cp.example\n✓ pushed acme. version 01JX9ZV3Q8 (1.4.0) is admitted; deploymentRef=acme-01jx9zv3q8\npromote failed '
   const REFUSALS = {
     'a workspace holds only the old key':
       '(409): promotion refused: this version renames the entitlement its installs grant (acme → acme-pro), and 1 workspace(s) it would move hold only the old key. ' +
@@ -317,14 +333,14 @@ describe('a promote refused for a renamed entitlement (#3721)', () => {
     on('tool.call', () => ({ isError: true, result: pushed + refusal, text: pushed + refusal }))
     await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
     await $.tool.call({ tool: 'Bash', command: 'npx substrat push --promote prod' })
-    expect(runs).toContainEqual(['npx', 'substrat', 'promote', 'acme', '--version', '01JX9ZV3Q8', '--review-only', '--json'])
+    expect(runs).toContainEqual(['npx', 'substrat', 'promote', 'acme', '--version', '01JX9ZV3Q8', '--review-only', '--json', '--cp', 'https://cp.example'])
     expect(opened).toContain('substrat')
 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     await ui.press({ key: 'promote-ack' })
     expect(ackRun(runs)).toEqual([
       'npx', 'substrat', 'promote', 'acme', '--version', '01JX9ZV3Q8',
-      '--ack-permissions', '--ack-entitlement-change', '--review', `01JX9ZV0AA:${'e'.repeat(64)}`,
+      '--ack-permissions', '--ack-entitlement-change', '--review', `01JX9ZV0AA:${'e'.repeat(64)}`, '--cp', 'https://cp.example',
     ])
     await ui.unmount()
   })
@@ -338,7 +354,7 @@ describe('a promote waiting in prod, checked at session start (#3194)', () => {
     const clock = mock.clock(on)
     await $.session.start({ cwd: '/work/acme', surface: 'desktop', isInteractive: true })
     await clock.settle()
-    expect(runs).toEqual([['npx', '--yes', '@substrat-run/cli@latest', 'promote', '--review-only', '--json']])
+    expect(runs).toEqual([['npx', '--yes', '@substrat-run/cli@latest', 'promote', '--review-only', '--json', '--cp', 'https://cp.example']])
 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     expect(await ui.find({ type: 'Text', text: /Promote acme 01JX9ZV3Q8/ })).toBeDefined()
@@ -370,7 +386,7 @@ describe('a promote waiting in prod, checked at session start (#3194)', () => {
 describe('a refusal that ends by pointing here (#3194)', () => {
   test('still parses, and the pointer is not in what the pane shows', () => {
     const printed = `${REFUSED}\n\nwaiting for a person, not broken: approve it in the Substrat approvals pane (/substrat-approvals in Claude), or read it with \`substrat promote acme --review-only\``
-    const r = promoteRefusalIn({ launcher: ['npx', 'substrat'], args: ['push', '--promote', 'prod'] }, printed)
+    const r = promoteRefusalIn({ launcher: ['npx', 'substrat'], args: ['push', '--promote', 'prod'], sole: true }, printed)
     expect(r).toMatchObject({ slug: 'acme', versionId: '01JX9ZV3Q8', acks: ['--ack-permissions', '--ack-migrations'], review: `01JX9ZV0AA:${'e'.repeat(64)}` })
     expect(r?.text).not.toContain('waiting for a person')
     expect(r?.text.endsWith(`--review 01JX9ZV0AA:${'e'.repeat(64)}`)).toBe(true)
@@ -389,7 +405,7 @@ describe('a code review started from the pane', () => {
     await ui.press({ key: 'start-review' })
 
     const last = runs.at(-1)!
-    expect(last.slice(last.indexOf('review'))).toEqual(['review', 'upload', '--base', 'origin/main', '--json'])
+    expect(last.slice(last.indexOf('review'))).toEqual(['review', 'upload', '--base', 'origin/main', '--json', '--cp', 'https://cp.example'])
     expect(await ui.find({ type: 'Text', text: /Review r-0001: received/ })).toBeDefined()
     expect(prompts.at(-1)).toContain('review r-0001 is received')
     await ui.unmount()
@@ -445,7 +461,7 @@ describe('the open changes', () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     await ui.press({ key: 'tab-changes' })
     await ui.press({ key: 'refresh' })
-    expect(runs.some(r => r.slice(-2).join(' ') === 'changes --json')).toBe(true)
+    expect(runs.some(r => r.includes('changes') && r.includes('--json'))).toBe(true)
     expect(await ui.find({ type: 'Text', text: /Open pull requests in acme-org\/acme/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /#12 Void invoices/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /checks fail: test · preview https:\/\/acme--pr-12\.global\.substrat\.run/ })).toBeDefined()
@@ -474,7 +490,7 @@ describe('the open changes', () => {
     release()
     await Promise.all([first, second])
     await new Promise(resolve => setTimeout(resolve, 20))
-    expect(runs.filter(r => r.slice(-2).join(' ') === 'changes --json')).toHaveLength(1)
+    expect(runs.filter(r => r.includes('changes') && r.includes('--json'))).toHaveLength(1)
     expect(await ui.find({ type: 'Text', text: /checks pass/ })).toBeDefined()
     await ui.unmount()
   })
@@ -635,7 +651,7 @@ describe('/substrat', () => {
     await $.session.start({ cwd: '/work/acme', surface: 'desktop', isInteractive: true })
     await slash($, 'substrat')
     await clock.settle()
-    const statusRuns = () => runs.filter(r => r.slice(-2).join(' ') === 'status --json').length
+    const statusRuns = () => runs.filter(r => r.includes('status') && r.includes('--json')).length
     expect(statusRuns()).toBe(1)
     await clock.advance(60_000)
     expect(statusRuns()).toBe(2)
@@ -813,7 +829,7 @@ const HOSTNAMES = JSON.stringify({
 
 /** The plane, plus `substrat dashboard` answering from `dash` by the path it was given. */
 const LIVE_PLANE = (dash: (path: string) => CliAnswer) => (argv: readonly string[]): CliAnswer =>
-  argv.includes('dashboard') ? dash(argv.at(-1)!) : PLANE()(argv)
+  argv.includes('dashboard') ? dash(argv[argv.indexOf('dashboard') + 1]!) : PLANE()(argv)
 const DASH = (path: string): CliAnswer =>
   path === 'apps'
     ? { exitCode: 0, stdout: APPS }
@@ -826,7 +842,7 @@ const DASH = (path: string): CliAnswer =>
           : path.endsWith('/hostnames')
             ? { exitCode: 0, stdout: HOSTNAMES }
             : { exitCode: 1, stderr: 'dashboard read failed (404)' }
-const dashboardPaths = (runs: readonly string[][]) => runs.filter(r => r.includes('dashboard')).map(r => r.at(-1))
+const dashboardPaths = (runs: readonly string[][]) => runs.filter(r => r.includes('dashboard')).map(r => r[r.indexOf('dashboard') + 1])
 
 describe('the live app', () => {
   test('the dashboard answers are read as the pane shows them, a secret never by value', () => {
@@ -895,6 +911,241 @@ describe('the live app', () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     await ui.press({ key: 'refresh' })
     expect(await ui.find({ type: 'Text', text: /Sign in with `substrat login`/ })).toBeDefined()
+    await ui.unmount()
+  })
+})
+
+describe('an approval goes to the control plane that asked for it', () => {
+  /** What the refused call printed, less the CLI's own line saying where it acted. */
+  const UNSAID = REFUSED.split('\n').slice(1).join('\n')
+  const refusal = (command: string, printed = UNSAID) => promoteRefusalIn(substratCalls(command)[0]!, printed)
+  const CP = ['--cp', 'https://cp.example']
+  const VERTICAL = { '/work/acme/package.json': JSON.stringify({ name: '@acme/app', substrat: { slug: 'acme' } }) }
+  const lineOf = (command: string, printed?: string) => {
+    const r = refusal(command, printed)
+    return r ? promoteArgs(r) : undefined
+  }
+
+  // Every spelling that names the control plane, in front of the CLI or after it.
+  for (const command of [
+    'npx substrat push --promote prod --cp https://cp.example',
+    'npx substrat push --promote prod --cp=https://cp.example',
+    'npx substrat push --cp https://cp.example/ --promote prod',
+    'SUBSTRAT_CP_URL=https://cp.example npx substrat push --promote prod',
+    'env SUBSTRAT_CP_URL=https://cp.example npx substrat push --promote prod',
+    'export SUBSTRAT_CP_URL=https://cp.example; npx substrat push --promote prod',
+    'cd demos/acme && SUBSTRAT_CP_URL=https://cp.example npx substrat push --promote prod',
+  ]) {
+    test(`carries the control plane of: ${command}`, () => {
+      expect(lineOf(command)).toEqual([
+        'promote', 'acme', '--version', '01JX9ZV3Q8', '--ack-permissions', '--ack-migrations',
+        '--review', `01JX9ZV0AA:${'e'.repeat(64)}`, ...CP,
+      ])
+    })
+  }
+
+  test('carries the workspace the call chose, from the option or the environment', () => {
+    for (const command of [
+      'npx substrat push --promote prod --cp https://cp.example --tenant t1',
+      'SUBSTRAT_CP_URL=https://cp.example SUBSTRAT_TENANT=t1 npx substrat push --promote prod',
+    ]) expect(lineOf(command)!.slice(-4)).toEqual([...CP, '--tenant', 't1'])
+  })
+
+  test('the CLI\'s own line names where it acted when the call did not', () => {
+    expect(lineOf('npx substrat push --promote prod', REFUSED)!.slice(-2)).toEqual(['--cp', 'https://cp.example'])
+    const said = REFUSED.replace('browser session at', 'browser session (workspace t9) at')
+    expect(lineOf('npx substrat push --promote prod', said)!.slice(-4)).toEqual([...CP, '--tenant', 't9'])
+  })
+
+  test('a call that names no control plane, and prints none, has no target to run on', () => {
+    expect(refusal('npx substrat push --promote prod')!.target.kind).toBe('unknown')
+  })
+
+  test('a call and the CLI that disagree about where it acted have no target', () => {
+    const r = refusal('npx substrat push --promote prod --cp https://other.example', REFUSED)!
+    expect(r.target.kind).toBe('unknown')
+    expect(promoteArgs(r)).not.toContain('--cp')
+  })
+
+  // A credential, or what chooses the stored login, is named and never repeated.
+  for (const command of [
+    'npx substrat push --promote prod --cp https://cp.example --token SECRET-VALUE',
+    'npx substrat push --promote prod --cp https://cp.example --token=SECRET-VALUE',
+    'SUBSTRAT_SERVICE_TOKEN=SECRET-VALUE npx substrat push --promote prod --cp https://cp.example',
+    'export SUBSTRAT_SERVICE_TOKEN=SECRET-VALUE; npx substrat push --promote prod --cp https://cp.example',
+    'HOME=/other npx substrat push --promote prod --cp https://cp.example',
+  ]) {
+    test(`offers no line for: ${command.replace('SECRET-VALUE', '…')}`, () => {
+      const r = refusal(command)!
+      expect(r.target.kind).toBe('unknown')
+      expect(JSON.stringify(r)).not.toContain('SECRET-VALUE')
+      expect(promoteArgs(r)).not.toContain('--cp')
+    })
+  }
+
+  test('a service token the CLI printed is never a target either', () => {
+    const r = refusal('npx substrat push --promote prod --cp https://cp.example', REFUSED.replace('browser session', 'service token'))!
+    expect(r.target.kind).toBe('unknown')
+  })
+
+  // What a script, a branch or a comment can make a naive reading take for the call's own place.
+  const A = 'https://a.example'
+  const B = 'https://b.example'
+  const ann = (url: string, workspace?: string) => `authenticating with browser session${workspace ? ` (workspace ${workspace})` : ''} at ${url}\n`
+  const REF = UNSAID.replace(/^authenticating.*\n/, '')
+  const noButton = (command: string, printed: string, secret?: string) => {
+    const calls = substratCalls(command)
+    for (const call of calls) {
+      const r = promoteRefusalIn(call, printed)
+      if (!r) continue
+      expect(r.target.kind).toBe('unknown')
+      expect(promoteArgs(r)).not.toContain('--cp')
+      if (secret) expect(JSON.stringify([r, promoteWords(r)])).not.toContain(secret)
+    }
+    expect(calls.some((c) => promoteRefusalIn(c, printed))).toBe(true)
+  }
+
+  for (const [why, command, printed] of [
+    ['a script announced first, the promote acted elsewhere', 'npm run seed; substrat promote acme --version 01JX9ZV3Q8', ann(A) + 'ok\n' + ann(B) + REF],
+    ['two lines, the same plane and two workspaces', 'substrat promote acme --version 01JX9ZV3Q8 --cp ' + A, ann(A, 'w1') + ann(A, 'w2') + REF],
+    ['an assignment that was never exported, output cut', `SUBSTRAT_CP_URL=${A}; substrat promote acme --version 01JX9ZV3Q8 2>&1 | tail -40`, REF],
+    ['an export in a branch that may not run', `[ -n "$CI" ] && export SUBSTRAT_CP_URL=${A}; substrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF],
+    ['an earlier call, an assignment not exported', `SUBSTRAT_CP_URL=${A}; substrat push; substrat promote acme --version 01JX9ZV3Q8`, ann('https://default.example') + REF],
+    ['an export inside a heredoc', `cat > n.md <<EOF\nexport SUBSTRAT_CP_URL=${A}\nEOF\nsubstrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF],
+    ['a variable as the address', 'substrat promote acme --version 01JX9ZV3Q8 --cp "$CP" | tail -40', REF],
+    ['a command substitution as the address', 'substrat promote acme --version 01JX9ZV3Q8 --cp $(cat cp.txt) | tail -40', REF],
+    ['a brace list as the address', 'substrat promote acme --version 01JX9ZV3Q8 --cp https://{a,b}.example | tail -40', REF],
+    ['an address in a comment', `substrat promote acme --version 01JX9ZV3Q8 2>&1 | tail -40 # --cp ${A}`, REF],
+    ['a comment after an earlier call', `substrat push && substrat promote acme --version 01JX9ZV3Q8 # not --cp ${A}`, REF],
+    ['a call sent to the background', `substrat push --cp ${A} & substrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF],
+    ['another call after it', `substrat promote acme --version 01JX9ZV3Q8 --cp ${A}; substrat status --cp ${B}`, ann(A) + REF],
+  ] as const) test(`no button: ${why}`, () => noButton(command, printed))
+
+  for (const [why, command, printed, secret] of [
+    ['a credential in a launcher option', `npx --_authToken=SECRET-VALUE @substrat-run/cli promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, 'SECRET-VALUE'],
+    ['a password in a launcher option\'s address', `npx --registry=https://u:${'SECRET-VALUE'}@r.example @substrat-run/cli promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, 'SECRET-VALUE'],
+    ['an export that a || never ran before the call', `export SUBSTRAT_CP_URL=${A} || substrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF, undefined],
+    ['an export that a single & sent away', `export SUBSTRAT_CP_URL=${A} & substrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF, undefined],
+    ['an export piped into the call', `export SUBSTRAT_CP_URL=${A} | substrat promote acme --version 01JX9ZV3Q8 | tail -40`, REF, undefined],
+    ['a substitution with a pipe inside', `export SUBSTRAT_CP_URL=${A}; substrat promote acme --version $(cat v | head -1) --cp ${B} 2>&1 | tail -40`, REF, undefined],
+    ['a substitution in backticks', `substrat promote acme --version \`cat v\` --cp ${B}`, ann(B) + REF, undefined],
+    ['a folder written with ~', `cd ~/p && substrat promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, undefined],
+    ['a folder written with a variable', `cd $D && substrat promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, undefined],
+  ] as const) test(`no button: ${why}`, () => noButton(command, printed, secret))
+
+  test('a launcher option that names a folder or a package is kept, and still gives a button', () => {
+    for (const command of [`pnpm --dir=p exec substrat promote acme --version 01JX9ZV3Q8 --cp ${B}`, `npx --yes @substrat-run/cli@latest promote acme --version 01JX9ZV3Q8 --cp ${B}`]) {
+      expect(promoteRefusalIn(substratCalls(command)[0]!, ann(B) + REF)!.target.kind).toBe('known')
+    }
+    expect(substratCalls(`pnpm --dir=p exec substrat promote x --cp ${B}`)[0]!.launcher).toEqual(['pnpm', '--dir=p', 'exec', 'substrat'])
+  })
+
+  test('no button, and nothing kept, for an assignment in front of the CLI or a password in the address', () => {
+    noButton(`NPM_TOKEN=SECRET-VALUE substrat promote acme --version 01JX9ZV3Q8 --cp ${B}`, ann(B) + REF, 'SECRET-VALUE')
+    // Built in two parts, so no scanner reads the fixture as a credential in a URL.
+    noButton(`substrat promote acme --version 01JX9ZV3Q8 --cp https://u:${'SECRET-VALUE'}@b.example | tail -40`, REF, 'SECRET-VALUE')
+    noButton('substrat promote acme --version 01JX9ZV3Q8 --cp "https://b.example/?k=SECRET-VALUE" | tail -40', REF, 'SECRET-VALUE')
+    expect(substratCalls('NODE_ENV=x NPM_TOKEN=SECRET-VALUE npx substrat push')[0]!.launcher).toEqual(['npx', 'substrat'])
+  })
+
+  test('a button only for the call that is the whole command, and a line broken over lines is one', () => {
+    for (const command of [
+      `substrat promote acme \\\n  --version 01JX9ZV3Q8 \\\n  --cp ${B}`,
+      `cd demos/acme && export SUBSTRAT_CP_URL=${B} && substrat promote acme --version 01JX9ZV3Q8 2>&1 | tail -40`,
+    ]) {
+      const r = promoteRefusalIn(substratCalls(command)[0]!, ann(B) + REF)!
+      expect(r.target).toEqual({ kind: 'known', target: { cp: B } })
+    }
+    // A continued line is no word: the slug is the slug.
+    expect(substratCalls('substrat promote \\\n x --version v1')[0]!.args).toEqual(['promote', 'x', '--version', 'v1'])
+    expect(segments('substrat promote x # --ack-migrations')).toEqual([['substrat', 'promote', 'x']])
+    expect(segments('a 2>&1 | b &> log')).toEqual([['a', '2>&1'], ['b', '&>', 'log']])
+  })
+
+  test('the pane\'s reads follow the last call only in its own folder and until a login changes the plane', async ($, on) => {
+    const { runs, logins } = engine(on, argv => (argv.includes('--review-only') ? { exitCode: 0, stdout: WAITING } : { exitCode: 0, stdout: '{}' }), VERTICAL, {
+      login: { exitCode: 0, stdout: JSON.stringify([{ controlPlaneUrl: 'https://stored.example', defaultTenant: null, active: true, kind: 'browser' }]) },
+    })
+    // Only a command that changes something prints where it acted.
+    on('tool.call', (_, e) => ({ result: {}, text: /push/.test((e as { command?: string }).command ?? '') ? ann(A) + 'ok' : 'ok' }))
+    await $.session.start({ cwd: '/work/acme', surface: 'desktop', isInteractive: true })
+    const reads = () => runs.filter(r => r.includes('status')).at(-1)!.slice(-2)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+    await $.tool.call({ tool: 'Bash', command: `substrat push --cp ${A}` })
+    await ui.press({ key: 'refresh' })
+    expect(reads()).toEqual(['--cp', A])
+
+    // The login moved the plane: what the call said is no longer the answer.
+    await $.tool.call({ tool: 'Bash', command: 'substrat login --use b' })
+    await ui.press({ key: 'refresh' })
+    expect(reads()).toEqual(['--cp', 'https://stored.example'])
+
+    // Another folder, or a call that named nothing, is not this project's plane.
+    await $.tool.call({ tool: 'Bash', command: `cd ../other && substrat push --cp ${A}` })
+    await ui.press({ key: 'refresh' })
+    expect(reads()).toEqual(['--cp', 'https://stored.example'])
+    await $.tool.call({ tool: 'Bash', command: `substrat push --cp ${A}` })
+    await $.tool.call({ tool: 'Bash', command: 'substrat status' })
+    await ui.press({ key: 'refresh' })
+    expect(reads()).toEqual(['--cp', 'https://stored.example'])
+    expect(logins.length).toBeGreaterThan(0)
+    // The footer says which plane the lists are from.
+    expect(await ui.find({ type: 'Text', text: /from https:\/\/stored\.example/ })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('the pane shows where it runs before the button, and runs there', async ($, on) => {
+    const { runs } = engine(on, () => ({ exitCode: 0, stdout: 'ok' }))
+    on('tool.call', () => ({ isError: true, result: REFUSED, text: REFUSED }))
+    await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'npx substrat push --promote prod' })
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await ui.find({ type: 'Text', text: /Runs against: https:\/\/cp\.example/ })).toBeDefined()
+    await ui.press({ key: 'promote-ack' })
+    expect(ackRun(runs)!.slice(-2)).toEqual(CP)
+    await ui.unmount()
+  })
+
+  test('without a certain target there is no button, the secret is nowhere, and the line to run by hand is shown', async ($, on) => {
+    const { runs } = engine(on, () => ({ exitCode: 0, stdout: 'ok' }))
+    on('tool.call', () => ({ isError: true, result: UNSAID, text: UNSAID }))
+    await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'SUBSTRAT_SERVICE_TOKEN=SECRET-VALUE npx substrat push --promote prod --cp https://cp.example' })
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await ui.find({ type: 'Text', text: /offers no button/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /promote acme --version 01JX9ZV3Q8/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', key: 'promote-ack' })).toBeUndefined()
+    await ui.press({ key: 'promote-ack' }).catch(() => undefined)
+    expect(ackRun(runs)).toBeUndefined()
+    expect(JSON.stringify(runs)).not.toContain('SECRET-VALUE')
+    await ui.unmount()
+  })
+
+  test('the pane\'s own reads go where the last call went, else where the stored login points', async ($, on) => {
+    const { runs, logins } = engine(on, argv => (argv.includes('--review-only') ? { exitCode: 0, stdout: WAITING } : { exitCode: 0, stdout: '{}' }), VERTICAL, {
+      login: { exitCode: 0, stdout: JSON.stringify([{ controlPlaneUrl: 'https://stored.example/', defaultTenant: 'tt', active: true, kind: 'browser' }]) },
+    })
+    await $.session.start({ cwd: '/work/acme', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'refresh' })
+    expect(logins.length).toBeGreaterThan(0)
+    const reads = runs.filter(r => r.includes('status') || r.includes('changes') || r.includes('--review-only'))
+    expect(reads.length).toBeGreaterThan(0)
+    for (const r of reads) expect(r.slice(-4)).toEqual(['--cp', 'https://stored.example', '--tenant', 'tt'])
+    await ui.unmount()
+  })
+
+  test('with no login to say, a waiting promote has no button and a review upload is refused', async ($, on) => {
+    const { runs } = engine(on, argv => (argv.includes('--review-only') ? { exitCode: 0, stdout: WAITING } : { exitCode: 1 }), VERTICAL, {
+      login: { exitCode: 1, stderr: 'no login' },
+    })
+    await $.session.start({ cwd: '/work/acme', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'refresh' })
+    expect(await ui.find({ type: 'Text', text: /offers no button/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', key: 'promote-ack' })).toBeUndefined()
+    expect(runs.some(r => r.includes('upload'))).toBe(false)
     await ui.unmount()
   })
 })

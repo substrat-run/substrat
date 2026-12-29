@@ -4392,6 +4392,16 @@ describe('control-plane API', () => {
       expect(notWhole.note).not.toMatch(/switch off/);
       await put('2026-12-26T00:00:00.000Z', { whole: true, problems: [], tables: [{ table: 'tenants', kind: 'append-only', expected: 1, read: 1 }] });
       expect(await read()).toMatchObject({ verdict: 'whole', lastByReference: { capturedAt: '2026-12-26T00:00:00.000Z', whole: true, bookmark: false } });
+      // The note claims only what was checked: a log table with no count was not, one with a count was.
+      const sweep = { table: '_substrat_sweep_runs', kind: 'log' as const, expected: 9, read: 8 };
+      await put('2026-12-26T01:00:00.000Z', { whole: true, problems: [], tables: [sweep] });
+      expect((await read()).note).toContain('was not checked');
+      await put('2026-12-26T02:00:00.000Z', { whole: true, problems: [], tables: [{ ...sweep, left: 2 }] });
+      const counted = await read();
+      expect(counted.note).toContain('2 row(s) had left them meanwhile');
+      expect(counted.note).not.toMatch(/not checked|every row it should/);
+      await store.delete({ capturedAt: '2026-12-26T01:00:00.000Z' });
+      await store.delete({ capturedAt: '2026-12-26T02:00:00.000Z' });
       // The copy's own count of each table, and how it was read.
       expect((await read()).newestSizes).toEqual({
         capturedAt: '2026-12-26T00:00:00.000Z',

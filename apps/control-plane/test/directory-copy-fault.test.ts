@@ -61,6 +61,13 @@ describe('a fault in the by-reference directory copy', () => {
   it('a missing referred part is a refused copy of its own cause, and a verify mismatch lists its tables in ONE row', async () => {
     const lost = substratError('conflict', 'directory table _substrat_admin_log lost 3 row(s) while this copy was read; start again');
     expect(directoryCopyFaultCauseOf(lost)).toBe('refused');
+    // The copy driver's words for a log table that is short, and for one nobody counted.
+    for (const problem of [
+      '_substrat_sweep_runs lacks 2 row(s): the copy holds 1, and the table still held 3 of its 5 when it had been read',
+      '_substrat_sweep_runs was not counted when it had been read to its end',
+    ]) {
+      expect(directoryCopyFaultCauseOf(substratError('conflict', `directory table ${problem}; start again`)), problem).toBe('refused');
+    }
     expect(directoryCopyFaultCauseOf(substratError('conflict', 'this directory copy is gone'))).toBe('read-failed');
     expect(directoryCopyFaultCauseOf(new Error('boom'))).toBe('read-failed');
 

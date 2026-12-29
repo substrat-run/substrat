@@ -17,7 +17,10 @@
  *   and the next pass takes a new one. No writer may UPDATE, REPLACE or upsert one; the adapter's
  *   suite scans every source for it (`directory-copy-by-reference.test.ts`).
  * - `log`: rows are added, and leave or change only in ways a restore does not need undone. Each
- *   entry says which, and where a row that left still is. A table that any prune can name is a `log`, never
+ *   entry says which, and where a row that left still is. When the table has been read to its end, the rows
+ *   it still holds under the horizon are counted (`referenceRemaining`), and a copy that carries fewer is refused,
+ *   however many rows a prune took meanwhile. It is a count: a gap no larger than the number of rows that left
+ *   after they were read is not seen. A table that any prune can name is a `log`, never
  *   `append-only`: `directory-copy-by-reference.test.ts` holds the registry to the tables the lake ships
  *   and to the retention windows, so a prune added later cannot leave a table here claiming otherwise.
  *
