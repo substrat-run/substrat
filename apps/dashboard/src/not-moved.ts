@@ -1,6 +1,6 @@
 /**
- * What a promote says of an install it did not move onto the new version because the copy its
- * script serves was carried away. One sentence for the toast after a promote that landed
+ * What a promote says of an install it did not move onto the new version; the plane's `reason` says why,
+ * and what is so for that reason alone. One sentence for the toast after a promote that landed
  * (`promotedToast`) and for the failed one that names the same installs (the 409 the worker
  * forwards), so a person reads the same words either way. No imports: the worker and the page
  * both take it.
@@ -13,8 +13,7 @@ export interface NotMovedInstall {
 export function notMovedSentence(s: NotMovedInstall): string {
   return (
     `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The installs that could move did. ` +
-    'It keeps running on the version it had, and shows that emptied copy until it is fixed. ' +
-    'Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.'
+    'It keeps running on the version it had. Platform staff see it on an ops row.'
   );
 }
 

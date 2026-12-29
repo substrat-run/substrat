@@ -916,7 +916,7 @@ describe('the toast after a promote (K-79)', () => {
     expect(moved.title).toBe('Promoted to prod, 1 install not moved');
     expect(moved.detail).toContain(
       'Install s3 was not moved onto the new version: the copy its script serves holds only a mark; its data is not lost. The installs that could move did. ' +
-        'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.',
+        'It keeps running on the version it had. Platform staff see it on an ops row.',
     );
   });
 });

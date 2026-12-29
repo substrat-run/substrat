@@ -343,7 +343,7 @@ export function pushResultBody(
 
 /** One install a promote did not move onto the new version, in the words a live promote and a refused one share. */
 function notMovedLine(skip: { scopeId: string; reason: string }): string {
-  return `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live, and the installs that could move did. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is`;
+  return `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live, and the installs that could move did. It keeps running on the version it had. Platform staff see it on an ops row (promote.serve, adopt-skipped)`;
 }
 
 /**

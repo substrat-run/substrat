@@ -394,7 +394,7 @@ import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js'
 import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
-import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { COPY_MAX_BYTES, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -8941,8 +8941,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const refused: ExportBreak[] = [];
     let refusal: string | undefined;
     // An install whose script answers from a copy marked as carried away holds none of its data
-    // there, so it cannot be moved. It is named, with why, and the rest still move: the version is
-    // already served, and a promote that answered 502 now would hide that and stop the others.
+    // there, so it cannot be moved; nor can one whose data the app at one end was built too early to
+    // carry. It is named, with why, and the rest still move: the version is already served, and a
+    // promote that answered 502 now would hide that and stop the others.
     const notMoved: { scopeId: string; reason: string }[] = [];
     for (const s of owned) {
       try {
@@ -8968,9 +8969,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
       } catch (e) {
         if (e instanceof ExportBreakRefused) refused.push(...e.breaks);
-        else if (e instanceof CarriedAwaySource) {
-          // Only the move's own refusal (the adoption reaches `moveOntoServing` alone): any other failure still ends the promote.
-          notMoved.push({ scopeId: s.id, reason: `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went` });
+        else if (e instanceof CarriedAwaySource || e instanceof CopyNotCarried) {
+          // Only the move's own refusals (the adoption reaches `moveOntoServing` alone): any other failure still ends the promote.
+          const reason = e instanceof CopyNotCarried
+            ? `${e.why}. Nothing was changed, and its data is whole where it runs`
+            : `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went. ` +
+              'It shows that emptied copy until this is fixed, and a later promote moves it once its script serves where its data is';
+          notMoved.push({ scopeId: s.id, reason });
           recordFailure({
             actor: c.get('actor'),
             operation: 'promote.serve',
@@ -8980,7 +8985,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             vertical: slug,
             version: versionId,
             status: e.status,
-            message: e.message,
+            // Not its own message, which says to serve another version first: that does not reach an install on a script of its own.
+            message: e instanceof CopyNotCarried ? `scope ${s.id} was not moved: ${reason}` : e.message,
           }, e);
         } else if (isBindExportBreakRefusal(e) || (e instanceof ControlPlaneError && e.message.startsWith(BIND_EXPORT_BREAK_REFUSAL))) {
           refusal ??= e.message; // the host's own refusal (the answer moved under us): counts only

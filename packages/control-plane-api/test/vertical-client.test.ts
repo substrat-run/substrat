@@ -2076,6 +2076,7 @@ describe('bytes in a dump cross to a deployment and back, and one too old for th
       status: 409,
       body: undefined,
       message: expect.stringMatching(/^table "files", column "body" holds bytes, and the version of the app that runs was built before a copy could carry them: push the app again/),
+      why: 'its table "files", column "body" holds bytes, and the version of the app it runs was built before a copy could carry them',
     });
     await expect(read1(files('{}'))).resolves.toBeDefined();
   });
@@ -2097,7 +2098,7 @@ describe('bytes in a dump cross to a deployment and back, and one too old for th
     await load(now.client, bytes);
     expect(now.asked.map((a) => (a.body as { tables: unknown }).tables)).toMatchObject([[{ rows: { tagged: [['a'], [{ $bytes: 'AP8H' }]] } }]]);
     for (const deployment of olds) {
-      await expect(load(answering(deployment).client, bytes)).rejects.toMatchObject({ status: 409, body: undefined, message: expect.stringContaining('nothing was loaded: push the app again') });
+      await expect(load(answering(deployment).client, bytes)).rejects.toMatchObject({ status: 409, body: undefined, why: expect.stringContaining('the new version of the app was built before a load could take them'), message: expect.stringContaining('nothing was loaded: push the app again') });
       await expect(load(answering(deployment).client, 'text')).resolves.toBeDefined();
     }
     // Any other refusal is its own, whatever the load held.

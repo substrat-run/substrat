@@ -236,7 +236,8 @@ export interface PromoteResult {
   /**
    * The installs of a private app this promote did NOT move onto the new version, each with why: the
    * script an install runs on serves a copy marked as carried away, which holds none of its data, so
-   * there was nothing to move. The version is served and every other install moved; the install stays
+   * there was nothing to move; or the app at one end was built before a copy could carry a value the
+   * install holds. The version is served and every other install moved; the install stays
    * on the version it had.
    */
   installsNotMoved?: { scopeId: string; reason: string }[];
