@@ -295,7 +295,7 @@ import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddres
 import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
-import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost, JudgedBinding } from '@substrat-run/kernel';
 import { uploadedFileAccept } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
@@ -401,6 +401,7 @@ import type { TenantStudioEnd } from './tenant-studio-end.js';
 import { dependentsOf, erasePersonAtScope, heldNeverTried, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
 import {
   BINDABLE_INSTALL_STATUSES,
+  bindingsIntoFamily,
   boundUseBreakRefusal,
   boundUseBreaksOf,
   boundUseMoveRefusal,
@@ -12258,9 +12259,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
       }
       // App-contracts §6, the retire guard: an install another live install's contract binding names
-      // is not archived from under it. The binding is the caller's to move first.
+      // is not archived from under it. The binding is the caller's to move first. `judgedBindings` is read
+      // before the guard judges, so a bind made from here on is refused by the archive itself (#4401).
+      let judgedBindings: JudgedBinding[] | undefined;
       if (action === 'archive') {
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+        judgedBindings = rec ? await bindingsIntoFamily({ admin: c.var.admin, actor: c.get('actor') }, rec) : undefined;
         const refusal = installBoundRefusal(rec ? await boundToThis(c, rec) : []);
         if (refusal) return refuse(c, 'conflict', refusal);
       }
@@ -12341,7 +12345,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const machineBefore = machineSettled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const machine = machineBefore?.vertical ? await mayHoldMachineClient(appMachineClientDeps(c), machineBefore) : false;
       const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
-      if (!finishing) await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy, unverified);
+      if (!finishing) {
+        if (action === 'archive') await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { judgedBindings });
+        else await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy, unverified);
+      }
       if (machine) {
         try {
           await pauseAppMachineClient({ ...appMachineClientDeps(c), admin: c.var.admin }, tenantId, scopeId, machineSettled === 'suspended');

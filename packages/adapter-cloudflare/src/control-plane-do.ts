@@ -184,6 +184,7 @@ import {
   PEER_BINDINGS_DDL,
   contractBindingTargetsIn,
   scopeContractBindingsIn,
+  type JudgedBinding,
   environmentScopesBoundFromIn,
   environmentScopesOfAppsIn,
   namedEnvironmentScopeIn,
@@ -658,6 +659,7 @@ import {
 } from './directory-tenant-row.js';
 import {
   archiveScopeFamilyIn,
+  unjudgedArchiveIn,
   childScopeIdsIn,
   claimScopeReapIn,
   claimSubjectErasureIn,
@@ -6543,6 +6545,8 @@ export class ControlPlaneDO extends DurableObject {
     scopeId: string,
     from: string[],
     action: string,
+    /** #4401: `ArchiveScopeOptions.judgedBindings`, or null to judge none. */
+    judged: JudgedBinding[] | null = null,
   ): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> {
     const at = new Date().toISOString();
     const armArchived = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> => {
@@ -6554,9 +6558,18 @@ export class ControlPlaneDO extends DurableObject {
       return this.armingReconciles<FamilyArchiveOutcome>(outcome, [...this.contractTargetsOf(tenantId, archived), ...this.environmentsBoundFrom(tenantId, archived)]);
     };
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, ...ownedOnWire(this.besideScope(tenantId)) })).then(armArchived);
+      return this.scopeStep(tenantId, async () => {
+        const beside = this.besideScope(tenantId);
+        // #4401: the bindings are judged by the store that holds them. Here, that is before the object is asked,
+        // and in this exclusive step, which `setPeerBinding` takes too.
+        const unjudged = judged && !beside.peers ? unjudgedArchiveIn(this.sql, tenantId, scopeId, from, judged) : null;
+        if (unjudged) return unjudged;
+        return this.scopeFirst<FamilyArchiveOutcome>(tenantId, {
+          kind: 'archiveFamily', scopeId, from, action, at, ...ownedOnWire(beside), ...(judged && beside.peers ? { judged } : {}),
+        });
+      }).then(armArchived);
     }
-    return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at)));
+    return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at, judged ?? undefined)));
   }
 
   /**
@@ -7285,7 +7298,10 @@ export class ControlPlaneDO extends DurableObject {
   ): PeerBindingSet | Promise<PeerBindingSet> {
     const judge = () =>
       judgePeerBindingIn(this.sql, peerTenantIn(this.sql, tenantId), callerScopeId, vertical, targetScopeId, contracts, keepHeld, people ?? undefined, expectHeld);
-    if (this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS)) {
+    // #4401: an archive judges the bindings and writes the scope in one exclusive step, so a bind takes the
+    // step wherever the scopes are the tenant object's, whichever store holds the bindings.
+    const boundInObject = this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS) ?? false;
+    if (boundInObject || this.scopesCutOver(tenantId)) {
       return this.scopeStep(tenantId, async () => {
         // K-68 step 3f: judged on what the tenant's object holds, where its peer reads are its object's.
         const { answer, write, rearm } = this.peersCutOver(tenantId)
@@ -7294,7 +7310,8 @@ export class ControlPlaneDO extends DurableObject {
             ...(people !== null ? { people } : {}), ...(expectHeld ? { expectHeld } : {}),
           })
           : judge();
-        if (write) await this.tenantRowFirst(tenantId, { kind: 'peer', write });
+        if (write && boundInObject) await this.tenantRowFirst(tenantId, { kind: 'peer', write });
+        else if (write) writePeerBindingIn({ sql: this.sql }, tenantId, write);
         return rearm ? this.armingReconciles(answer, [...rearm, ...this.environmentsOfTargets(tenantId, rearm)]) : answer;
       });
     }
