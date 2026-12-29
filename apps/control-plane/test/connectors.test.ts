@@ -447,6 +447,25 @@ describe('connector registry', () => {
       expect(logged).toHaveBeenCalledWith('stripe-checkout: failed', expect.objectContaining({ error: expect.stringMatching(/internal detail/) }));
     },
   );
+  it.each([
+    ['door', {}],
+    ['call', { CONNECTOR_CHECKOUT_CALL: 'stripe' }],
+  ])('writes which way a Stripe checkout went (%s), by ids alone (#3377)', async (way, set) => {
+    const id = connectionId.parse('01JZ0000000000000000000061');
+    const t = tenantId.parse('01JZ0000000000000000000062');
+    const scope = scopeId.parse('01JZ0000000000000000000063');
+    const row = { id, tenantId: t, vertical: 'shop', provider: 'stripe', externalAccountRef: null, ownerScopeId: null } as never;
+    const request = { tenantId: t, scopeId: scope, provider: 'stripe', reference: 'order-1', currency: 'SEK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '10' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart', customerEmail: 'buyer@example.com' } as never;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      // Unbound, so it is refused before anything is opened: the line is the ask's, not the answer's.
+      const host = { admin: { getConnectorState: async () => undefined } } as unknown as ScopeHost;
+      await expect(paymentCheckoutsFor({ ...ENV, ...set })['stripe']!(host, row, scope, request)).rejects.toMatchObject({ status: 409 });
+      expect(log.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([{ substrat: 'stripe-checkout', way, connectionId: id, scopeId: scope }]);
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   it("refuses a team's card setup and portal through an unbound billing install before opening the connection (D-88)", async () => {
     const id = connectionId.parse('01JZ0000000000000000000034');

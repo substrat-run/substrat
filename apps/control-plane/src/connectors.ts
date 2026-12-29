@@ -1222,11 +1222,14 @@ const STRIPE: ConnectorRegistration = {
     return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', calls), pass, o.inactiveScopes);
   },
   checkout: (env) => async (h, row, scopeId, request) => {
+    // One line per ask: which way it goes (`CONNECTOR_CHECKOUT_CALL`). Ids alone: never what is charged, to whom, or a page's address.
+    const byCall = checksOutByCall(env, 'stripe');
+    console.log(JSON.stringify({ substrat: 'stripe-checkout', way: byCall ? 'call' : 'door', connectionId: row.id, scopeId }));
     try {
       // The connection the relay chose, opened by the account it is keyed on and refused if it is not this one.
       const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, of: ofRow(row), timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
       const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
-      if (checksOutByCall(env, 'stripe')) {
+      if (byCall) {
         // Read before the credential is opened, as the door path does: an unbound scope reaches nothing.
         if (!(await STRIPE_BINDINGS.read(h.admin, door.connectionId, scopeId, ofRow(row)))) {
           throw new ConnectionRelayError(`connection ${door.connectionId} is not bound to this scope, so a payment would have nowhere to land; bind it first`, 409);
