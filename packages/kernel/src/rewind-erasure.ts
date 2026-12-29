@@ -3,7 +3,9 @@
  * to a bookmark and runs no erasure again. Until a rewind
  * runs the recorded erasures again (as a restore does), it is refused when an erasure reached the scope at,
  * after, or shortly before the bookmark's recorded time (`REWIND_ERASURE_MARGIN_MS`: clocks differ, and an
- * erasure may have been running then), and whenever one is owed there. `force` does not reach past it. A
+ * erasure may have been running then), and whenever one is owed there, unless all it still waits for is the
+ * mark in the sign-in records (`owedForTheMarkAlone`; they are no part of a scope's storage, so a rewind
+ * brings none back). `force` does not reach past it. A
  * bookmark whose time is not known (a raw one, which only `force` admits) is refused if the scope has ever
  * had an erasure. Where the erasures cannot be read, the rewind is refused: let through blind, it is the
  * one outcome this exists to stop.
@@ -17,6 +19,7 @@
  */
 import { errorCodeOf, substratError, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { HostAdmin } from './scope-host.js';
+import { owedForTheMarkAlone } from './owed-erasure.js';
 
 /** How long before a bookmark's recorded time an erasure still refuses a rewind to it. */
 export const REWIND_ERASURE_MARGIN_MS = 10 * 60_000;
@@ -94,7 +97,7 @@ export async function rewindErasureRefusal(input: {
     });
     if (reached) return refused();
     const owed = await admin.owedErasures(actor, tenantId);
-    if (owed.erasures.some((r) => r.scopeId === scopeId) || owed.dependents.some((r) => r.scopeId === scopeId)) {
+    if (owed.erasures.some((r) => r.scopeId === scopeId && !owedForTheMarkAlone(r.reason)) || owed.dependents.some((r) => r.scopeId === scopeId)) {
       return refused();
     }
     // The scope's tombstones. Every erasure the log keeps here is before `since` (any since was refused above),
