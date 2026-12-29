@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { fleetRegionSubmission, type FleetRegionHealth, type FleetRegistry, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
+import { FLEET_DIRECTORY_TTL_MS, fleetRegionSubmission, type FleetRegionHealth, type FleetRegistry, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Input, Select, Table } from '../components';
 import type { Api } from '../lib/api';
 
@@ -97,6 +97,9 @@ export function Regions({ api, scopes, tenants, onToast }: {
   const [form, setForm] = useState<Record<string, string>>({});
   const [scopeId, setScopeId] = useState('');
   const [regionId, setRegionId] = useState('');
+  // The region a pause was refused for, what the refusal said, and the count typed back.
+  const [refused, setRefused] = useState<{ id: string; message: string; count: string }>();
+  const [resumeError, setResumeError] = useState('');
   useEffect(() => {
     let current = true;
     api.listRegions().then(value => {
@@ -126,6 +129,15 @@ export function Regions({ api, scopes, tenants, onToast }: {
     }
   };
 
+  const pause = (id: string, count?: number) => {
+    setResumeError('');
+    void save(() => api.pauseRegion(id, count), `Paused ${id}`, () => setRefused(undefined),
+      message => setRefused(message ? { id, message, count: '' } : undefined));
+  };
+  const resume = (id: string) => {
+    setRefused(undefined);
+    void save(() => api.resumeRegion(id), `Resumed ${id}`, () => {}, setResumeError);
+  };
   const input = fleetRegionSubmission.safeParse({
     ...form, credentials: { ...credentials, fleetPrefix: credentials.fleetPrefix || undefined },
     nodes: (form.nodes ?? '').split(',').map(s => s.trim()).filter(Boolean),
@@ -145,10 +157,23 @@ export function Regions({ api, scopes, tenants, onToast }: {
           { header: 'Bucket', render: r => <>{r.bucket} ({r.bucketRegion})<br />{r.endpoint}</> },
           { header: 'Fleet prefix / Ed25519 public key', render: r => <DeploymentDetails deployment={r.deployment} encrypted={r.encrypted} /> },
           { header: 'Credentials', render: r => r.encrypted ? 'Encrypted' : <code>{r.bucketKeyRef}<br />{r.platformSecretRef}</code> },
-          { header: 'Router health', render: r => <RegionHealth key={r.id} api={api} id={r.id} /> },
+          { header: 'Router health', render: r => r.status === 'paused' ? 'Not checked while paused' : <RegionHealth key={r.id} api={api} id={r.id} /> },
           { header: 'Build', render: r => <RegionBuild report={r.report} /> },
-          { header: 'Registration', render: r => <Badge status="neutral">{r.status}</Badge> },
+          { header: 'Registration', render: r => <>
+            <Badge status={r.status === 'paused' ? 'warning' : 'neutral'}>{r.status}</Badge><br />
+            {r.status === 'paused'
+              ? <Button variant="secondary" size="sm" disabled={busy} onClick={() => resume(r.id)}>Resume</Button>
+              : <Button variant="secondary" size="sm" disabled={busy} onClick={() => pause(r.id)}>Pause</Button>}
+          </> },
         ]} />
+        <p>Pause stops everything the scheduled pass sends to a region, so suspensions, hostname changes and releases stop reaching it at once. Its router keeps the last directory it accepted for up to {FLEET_DIRECTORY_TTL_MS / 60_000} minutes, then stops serving the apps placed there, and configuration changes for them fail.</p>
+        {resumeError && <p role="alert" style={{ color: 'var(--status-danger-fg)' }}>{resumeError}</p>}
+        {refused && <form onSubmit={event => { event.preventDefault(); pause(refused.id, Number(refused.count)); }}>
+          <p role="alert" style={{ color: 'var(--status-danger-fg)' }}>{refused.id}: {refused.message}</p>
+          <Input label="Live scopes placed there" disabled={busy} value={refused.count}
+            onChange={e => setRefused({ ...refused, count: e.target.value })} />
+          <Button type="submit" variant="danger" disabled={busy || !/^\d+$/.test(refused.count)}>Pause {refused.id}</Button>
+        </form>}
       </Card>
       <Card title="Deploy a regional build" description="Replace the router and app releases for the whole region. A successful upload updates the fleet pointer. Nodes adopt it on their next poll.">
         <form onSubmit={async event => {
@@ -224,7 +249,8 @@ export function Regions({ api, scopes, tenants, onToast }: {
           <Select label="Installation" disabled={busy} value={scopeId} options={['', ...available.map(s => ({
             value: s.id, label: [tenants.get(s.tenantId)?.slug ?? s.tenantId, s.vertical, s.slug].join(' / '),
           }))]} onChange={e => { setPlacementError(''); setScopeId(e.target.value); setRegionId(''); }} />
-          <Select label="Region" value={target} disabled={busy || !!pinned} options={['', ...registry.regions.map(r => r.id)]}
+          <Select label="Region" value={target} disabled={busy || !!pinned}
+            options={['', ...registry.regions.filter(r => r.status !== 'paused' || r.id === pinned).map(r => r.id)]}
             onChange={e => { setPlacementError(''); setRegionId(e.target.value); }} />
         </div>
         {placementError && <p role="alert" style={{ color: 'var(--status-danger-fg)' }}>{placementError}</p>}

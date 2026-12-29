@@ -34,6 +34,16 @@ export type FleetRegionSubmission = z.infer<typeof fleetRegionSubmission>;
 export const fleetAppPlacement = z.object({ regionId: label, tenantId, scopeId, vertical: verticalSlug }).strict();
 export type FleetAppPlacement = z.infer<typeof fleetAppPlacement>;
 
+/** `POST /api/regions/:id/pause`: the live scopes placed in the region, named back by the staff member pausing it. */
+export const fleetRegionPause = z.object({ acknowledgeScopes: z.number().int().nonnegative().optional() }).strict();
+
+/** One pause or resume of a region, for `HostAdmin.recordRegionPause`: `pauseRegion` or `resumeRegion` in the admin log. */
+export const fleetRegionPauseAudit = z.discriminatedUnion('paused', [
+  z.object({ regionId: label, paused: z.literal(true), placedScopes: z.number().int().nonnegative() }).strict(),
+  z.object({ regionId: label, paused: z.literal(false) }).strict(),
+]);
+export type FleetRegionPauseAudit = z.infer<typeof fleetRegionPauseAudit>;
+
 export interface FleetRegistry {
   regions: (FleetRegionRegistration & {
     status: string; bucketKeyRef: string; platformSecretRef: string; encrypted?: boolean;

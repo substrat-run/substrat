@@ -4,9 +4,10 @@ import { pollRegion } from './region-health.js';
 import { deployRegion } from './region-deploy.js';
 import { Hono } from 'hono';
 import {
-  fleetAppPlacement, fleetRegionSubmission, regionUnsupportedSentence,
-  type FleetRegistry, type PlatformActorId, type Scope, type ScopeId, type TenantId,
+  FLEET_DIRECTORY_TTL_MS, fleetAppPlacement, fleetRegionPause, fleetRegionSubmission, regionUnsupportedSentence,
+  type FleetRegionPauseAudit, type FleetRegistry, type PlatformActorId, type Scope, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
+import { isPrimaryScope } from '@substrat-run/kernel';
 import { refuse, refuseStatus } from './problem.js';
 import { regionNodeDifference, regionRunsOf, regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
 
@@ -62,10 +63,32 @@ interface StaffRegistry {
   /** The release a region would be sent for this installation now, or undefined when its names route to none. */
   releaseOf: (actor: PlatformActorId, tenant: TenantId, id: ScopeId) => Promise<string | undefined>;
   manifestOf: RegionReads['manifestOf'];
+  /** The active scopes of one tenant's installation of an app, previews and forks included. */
+  activeScopes: (actor: PlatformActorId, tenant: TenantId, vertical: string) => Promise<Scope[]>;
+  /** The admin-log row of a pause or resume. A throw leaves the region as it was. */
+  recordPause: (actor: PlatformActorId, entry: FleetRegionPauseAudit) => Promise<void>;
+}
+
+/**
+ * The scopes a region is there to serve: the active primary scopes of every installation placed in it, less those pinned to a
+ * jurisdiction, which are never published to a region.
+ */
+async function liveScopesIn(
+  db: D1Database, regionId: string, actor: PlatformActorId, activeScopes: StaffRegistry['activeScopes'],
+): Promise<number> {
+  const placed = await db.prepare(`SELECT tenant_id AS tenantId, vertical_slug AS vertical
+    FROM fleet_app_placements JOIN fleet_tenant_regions USING (tenant_id) WHERE region_id = ?`)
+    .bind(regionId).all<{ tenantId: TenantId; vertical: string }>();
+  let count = 0;
+  for (const { tenantId, vertical } of placed.results) {
+    count += (await activeScopes(actor, tenantId, vertical))
+      .filter(scope => isPrimaryScope(scope) && (scope.jurisdiction == null || scope.jurisdiction === 'global')).length;
+  }
+  return count;
 }
 
 // Only a rostered person may see infrastructure metadata or record placement.
-export function fleetRegionRoutes({ db, staff, scope, bindings, releaseOf, manifestOf }: StaffRegistry) {
+export function fleetRegionRoutes({ db, staff, scope, bindings, releaseOf, manifestOf, activeScopes, recordPause }: StaffRegistry) {
   const routes = new Hono<{ Variables: { actor: PlatformActorId; db: D1Database } }>();
   routes.use('*', async (c, next) => {
     if (!db) return refuseStatus(501, 'No fleet registry bound.');
@@ -131,6 +154,41 @@ export function fleetRegionRoutes({ db, staff, scope, bindings, releaseOf, manif
     return response;
   });
 
+  // D-77. A paused region is asked nothing and sent nothing (`publishRegionDirectories`), so its router keeps the
+  // directory it last accepted until that is FLEET_DIRECTORY_TTL_MS old and then stops resolving the names in it.
+  routes.post('/:id/pause', async c => {
+    const input = fleetRegionPause.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return refuse('validation_failed', 'Expected a JSON object, with acknowledgeScopes when live scopes are placed there.');
+    const { db, actor } = c.var;
+    const region = await db.prepare('SELECT id, status FROM fleet_regions WHERE id = ?')
+      .bind(c.req.param('id')).first<{ id: string; status: string }>();
+    if (!region) return refuse('not_found', 'Unknown fleet region.');
+    if (region.status !== 'paused') {
+      const placedScopes = await liveScopesIn(db, region.id, actor, activeScopes);
+      if (placedScopes > 0 && input.data.acknowledgeScopes !== placedScopes) {
+        return refuse('conflict', `Live scopes placed in this region: ${placedScopes}. Suspensions, hostname changes and releases ` +
+          `stop reaching a paused region at once, and within ${FLEET_DIRECTORY_TTL_MS / 60_000} minutes it stops serving those scopes. ` +
+          'To pause anyway, name that number (acknowledgeScopes).');
+      }
+      // The row first: a region is never paused without one.
+      await recordPause(actor, { regionId: region.id, paused: true, placedScopes });
+      await db.prepare("UPDATE fleet_regions SET status = 'paused' WHERE id = ?").bind(region.id).run();
+    }
+    return c.json(await registry(db, bindings));
+  });
+
+  routes.post('/:id/resume', async c => {
+    const { db, actor } = c.var;
+    const region = await db.prepare('SELECT id, status FROM fleet_regions WHERE id = ?')
+      .bind(c.req.param('id')).first<{ id: string; status: string }>();
+    if (!region) return refuse('not_found', 'Unknown fleet region.');
+    if (region.status === 'paused') {
+      await recordPause(actor, { regionId: region.id, paused: false });
+      await db.prepare("UPDATE fleet_regions SET status = 'registered' WHERE id = ?").bind(region.id).run();
+    }
+    return c.json(await registry(db, bindings));
+  });
+
   routes.post('/placements', async c => {
     const input = fleetAppPlacement.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return refuse('validation_failed', 'Expected a region, tenant, scope and app.');
@@ -143,6 +201,10 @@ export function fleetRegionRoutes({ db, staff, scope, bindings, releaseOf, manif
     if (record.jurisdiction != null && record.jurisdiction !== 'global') {
       return refuse('conflict', 'Region placement cannot guarantee this installation’s jurisdiction.');
     }
+    // Nothing is sent to a paused region, so nothing new is placed in one.
+    if (await db.prepare("SELECT 1 FROM fleet_regions WHERE id = ? AND status = 'paused'").bind(regionId).first()) {
+      return refuse('conflict', 'This region is paused. Resume it before placing an app there.');
+    }
     // An app whose release uses what regions do not support yet is not placed: it would run half there.
     const release = await releaseOf(actor, tenantId, scopeId);
     // An installation no name routes yet has no release to judge; the directory judges each one it publishes.
@@ -152,9 +214,10 @@ export function fleetRegionRoutes({ db, staff, scope, bindings, releaseOf, manif
     // as the app insert, even when two operators race to place different apps.
     const [, placed] = await db.batch([
       db.prepare(`INSERT INTO fleet_tenant_regions (tenant_id, region_id, added_by)
-        SELECT ?, id, ? FROM fleet_regions WHERE id = ? ON CONFLICT (tenant_id) DO NOTHING`).bind(tenantId, actor, regionId),
+        SELECT ?, id, ? FROM fleet_regions WHERE id = ? AND status != 'paused' ON CONFLICT (tenant_id) DO NOTHING`).bind(tenantId, actor, regionId),
       db.prepare(`INSERT INTO fleet_app_placements (tenant_id, vertical_slug, added_by)
         SELECT tenant_id, ?, ? FROM fleet_tenant_regions WHERE tenant_id = ? AND region_id = ?
+          AND EXISTS (SELECT 1 FROM fleet_regions WHERE id = region_id AND status != 'paused')
         ON CONFLICT (tenant_id, vertical_slug) DO NOTHING`).bind(vertical, actor, tenantId, regionId),
     ]);
     if (!placed!.meta.changes) return refuse('conflict', 'Check the registered region and existing tenant and app placements.');

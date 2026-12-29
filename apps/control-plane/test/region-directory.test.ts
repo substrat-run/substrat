@@ -498,3 +498,49 @@ it('names why a publication failed as a class, and nothing the other side or the
   log.mockRestore();
   await db.prepare('DELETE FROM fleet_region_releases').run();
 });
+
+it('asks a paused region nothing and sends it nothing, without an error, and sends again on the pass after it is resumed', async () => {
+  const { db, secrets, actor } = fixture;
+  const admin = {
+    manifestOf: async () => null, listHostnames: async () => [], listScopes: async () => [], readRegionRoute: async () => undefined,
+  } as never;
+  const asked: string[] = [];
+  const send = (async (url: string | URL | Request) => {
+    asked.push(new URL(String(url)).hostname.split('.')[1]!);
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const sealed = () => db.prepare("SELECT key_version, wrapped_key, ciphertext FROM fleet_region_credentials WHERE region_id = 'west'")
+    .first<{ key_version: number; wrapped_key: string; ciphertext: string }>();
+  const before = (await sealed())!;
+  const next = { version: 2, key: base64url.encode(crypto.getRandomValues(new Uint8Array(32))), previous: JSON.parse(secrets[masterBinding]!) };
+  const rotated = { ...secrets, [masterBinding]: JSON.stringify(next) };
+  const logs = (['error', 'warn'] as const).map(name => vi.spyOn(console, name).mockImplementation(() => {}));
+  try {
+    await db.prepare("UPDATE fleet_regions SET status = 'paused' WHERE id = 'west'").run();
+    await publishRegionDirectories(db, admin, actor, rotated, send);
+    expect(asked).toEqual(['east', 'east']); // its health poll and its directory; nothing for west
+    expect(logs.flatMap(log => log.mock.calls)).toEqual([]);
+    // A master key is still rotated past a paused region.
+    expect((await sealed())!.key_version).toBe(2);
+    await db.prepare("UPDATE fleet_regions SET status = 'registered' WHERE id = 'west'").run();
+    asked.length = 0;
+    await publishRegionDirectories(db, admin, actor, rotated, send);
+    expect(asked.filter(region => region === 'west')).toEqual(['west', 'west']);
+    // Both paused while the pass is building east's directory, after it asked east's health: east's is not sent, and
+    // west, whose turn has not come, is asked nothing.
+    const pausing = { ...(admin as object), listHostnames: async (_a: string, filter: { tenantId: string }) => {
+      if (filter.tenantId === fixture.east) await db.prepare("UPDATE fleet_regions SET status = 'paused'").run();
+      return [];
+    } } as never;
+    asked.length = 0;
+    await publishRegionDirectories(db, pausing, actor, rotated, send);
+    expect(asked).toEqual(['east']);
+  } finally {
+    logs.forEach(log => log.mockRestore());
+    await db.batch([
+      db.prepare("UPDATE fleet_regions SET status = 'registered'"),
+      db.prepare("UPDATE fleet_region_credentials SET key_version = ?, wrapped_key = ?, ciphertext = ? WHERE region_id = 'west'")
+        .bind(before.key_version, before.wrapped_key, before.ciphertext),
+    ]);
+  }
+});

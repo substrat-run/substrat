@@ -9634,6 +9634,8 @@ export default {
         return undefined;
       },
       manifestOf: regionManifestOf(env),
+      activeScopes: (actor, tenantId, vertical) => hostFor(env).admin.listScopes(actor, { tenantId, vertical, status: ['active'] }),
+      recordPause: (actor, entry) => hostFor(env).admin.recordRegionPause(actor, entry),
     }));
 
     // The members surface (console → Members): the staff roster (staff_actor) —

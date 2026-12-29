@@ -160,11 +160,22 @@ export async function publishRegionDirectories(
   db: D1Database, admin: Directory, actor: PlatformActorId, bindings: object, send: typeof fetch = fetch,
 ): Promise<void> {
   const regions = await db.prepare(`SELECT id, base_domain AS baseDomain, platform_secret_ref AS platformSecretRef
-    FROM fleet_regions`).all<Destination>();
+    FROM fleet_regions ORDER BY id`).all<Destination>();
   for (const { id, baseDomain, platformSecretRef } of regions.results) {
+    // Read when asked, not with the list: the pass may have spent a while on the regions before this one, or on building
+    // this one, and staff can have paused it meanwhile.
+    const paused = () => db.prepare("SELECT 1 FROM fleet_regions WHERE id = ? AND status = 'paused'").bind(id).first();
     // The class of whatever fails next: each step sets it before it starts.
-    let failure: PublicationFailure = 'no usable credential';
+    let failure: PublicationFailure = 'not built';
     try {
+      // Staff paused it: it is asked nothing and sent nothing. Its credential is still read, because a scheduled read is
+      // what moves a stored credential to a new master key.
+      if (await paused()) {
+        await regionCredential(db, bindings, id, 'platform', platformSecretRef)
+          .catch(() => console.warn('Region credential could not be read while paused', id));
+        continue;
+      }
+      failure = 'no usable credential';
       const secret = await regionCredential(db, bindings, id, 'platform', platformSecretRef);
       if (!secret) continue; // Registration can precede provisioning.
       const key = await fleetDirectoryKey(id, secret);
@@ -186,6 +197,10 @@ export async function publishRegionDirectories(
         failure = 'too large';
         throw new Error();
       }
+      // A pause made while this directory was built keeps it here: the region's 45 minutes count from the last one sent.
+      failure = 'not built';
+      if (await paused()) continue;
+      failure = 'unreachable';
       const response = await send(`https://control.${baseDomain}${FLEET_DIRECTORY_PATH}`, {
         method: 'PUT', redirect: 'error', body, signal: AbortSignal.timeout(10_000),
       }).catch((error: unknown) => {
