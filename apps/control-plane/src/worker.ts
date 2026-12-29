@@ -775,12 +775,14 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
       // asks again on its back-off.
       const backlog = wants?.has(LAKE_BACKLOG_KICK) === true;
-      const full = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events'), backlog }, storage).catch((err) => {
+      const byBroker = brokerAskedFor(wants, 'events');
+      const full = await drainScopeLake(env, t, s, { byBroker, backlog }, storage).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         return false;
       });
-      // A full batch continues the lake alone: the next pass ships events and runs no intent.
-      if (full) more.push('events', ...(backlog ? [LAKE_BACKLOG_KICK] : []));
+      // A full batch continues the lake alone: the next pass ships events and runs no intent. The rest of
+      // a broker's ask is still the broker's, as for its intents above: a retired scope would hold it otherwise.
+      if (full) more.push('events', ...(byBroker ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
     return { more, ...(intentsLeft ? {} : { later: false as const }), ...(keep.length > 0 ? { keep } : {}) };
   },
