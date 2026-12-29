@@ -9,6 +9,7 @@ import {
   checkMigrationDataLoss,
   dataLossCheckRequired,
   formatDataLossCheck,
+  lostObjectWarnings,
   MIGRATION_TIMEOUT_MS,
   replayInChild,
   type ReplayInputs,
@@ -206,6 +207,25 @@ describe.runIf(ready)("the push's data-loss check, through the vertical's own ke
     expect(line(check)).toContain('(1 of 7 authored migration(s) were not replayed after notes@0004 failed)');
   });
 
+  it('warns of an index a rebuild loses, without refusing the push, and the list survives the platform schema', async () => {
+    const indexed = { ...INIT, sql: `${INIT.sql} CREATE UNIQUE INDEX notes_body ON notes (body);` };
+    const rebuild: Migration = {
+      version: '0002',
+      sql: 'CREATE TABLE n (id TEXT PRIMARY KEY, body TEXT); INSERT INTO n SELECT * FROM notes; DROP TABLE notes; ALTER TABLE n RENAME TO notes;',
+    };
+    const { result, warn } = await run(inputs([indexed, rebuild]), { require: true });
+    const check = await result;
+    expect(check).toEqual({
+      status: 'passed',
+      authored: 2,
+      lostObjects: [{ key: 'notes@0002', type: 'index', unique: true, name: 'notes_body', table: 'notes' }],
+    });
+    expect(warn).toEqual([expect.stringMatching(/^⚠ notes@0002 loses the unique index notes_body on notes, .*DROP INDEX IF EXISTS notes_body.*scopes may hold duplicates/)]);
+    expect(lostObjectWarnings(sourceDataLossCheck.parse(check))).toEqual(warn);
+    // A list this platform cannot read costs the warning, never the release.
+    expect(sourceDataLossCheck.parse({ status: 'passed', authored: 2, lostObjects: [{ type: 'view' }] })).toEqual({ status: 'passed', authored: 2 });
+  });
+
   it("reads an older kernel's answer, which stops at the first failure and names no skipped one", async () => {
     const dir = mkdtempSync(join(tmpdir(), 'substrat-old-kernel-'));
     const old = join(dir, 'kernel.mjs');
@@ -213,6 +233,20 @@ describe.runIf(ready)("the push's data-loss check, through the vertical's own ke
     const { result, warn } = await run({ ...inputs([INIT]), kernelUrl: pathToFileURL(old).href });
     await expect(result).resolves.toMatchObject({ status: 'incomplete', authored: 3, notReplayed: 2, skipped: [] });
     expect(warn.at(-1)).toContain('(2 of 3 authored migration(s) were not replayed after notes@0002 failed)');
+  });
+
+  it.each([
+    ['holds a kind of object it does not know', "[{ key: 'notes@0002', type: 'view', unique: false, name: 'v', table: 'notes' }, LOST]", 1],
+    ['is no list', "'none'", 0],
+  ])("a later kernel's lost objects cost only what cannot be read, never a refusal, when the answer %s", async (_, lostObjects, kept) => {
+    const lost = { key: 'notes@0002', type: 'index', unique: false, name: 'notes_body', table: 'notes' };
+    const kernel = async (answer: string) => {
+      const later = join(mkdtempSync(join(tmpdir(), 'substrat-later-kernel-')), 'kernel.mjs');
+      writeFileSync(later, `const LOST = ${JSON.stringify(lost)};\nexport const replayMigrations = () => ({ authored: 2, declared: [], ${answer}, lostObjects: ${lostObjects} });\n`);
+      return (await run({ ...inputs([INIT]), kernelUrl: pathToFileURL(later).href }, { require: true })).result;
+    };
+    await expect(kernel("passed: 1, refused: { key: 'notes@0002', reason: 'data_loss', message: 'it would lose notes' }")).rejects.toThrow(/it would lose notes/);
+    expect(await kernel('passed: 2')).toEqual({ status: 'passed', authored: 2, ...(kept ? { lostObjects: [lost] } : {}) });
   });
 
   it('INCOMPLETE refuses under --require-data-loss-check', async () => {

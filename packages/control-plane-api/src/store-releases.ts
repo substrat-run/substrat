@@ -30,6 +30,7 @@ import {
   type ScopeDumpTable,
   type ScopeStoreNeed,
   type StoreDriverRegistration,
+  jsonTables,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import {
@@ -562,8 +563,8 @@ export const canaryObjectName = (binding: string): string => scopeStoreCanaryObj
  * A dump as one string to compare: `objects` is optional (#2820), and an absent list and an
  * empty one are the same table, so a driver that writes one and a fixture that omits it agree.
  */
-const dumpText = (tables: readonly object[]) =>
-  JSON.stringify(tables.map((t) => ({ ...t, objects: (t as { objects?: unknown[] }).objects ?? [] })));
+const dumpText = (tables: readonly ScopeDumpTable[]) =>
+  JSON.stringify(jsonTables(tables).map((t) => ({ ...t, objects: t.objects ?? [] })));
 
 /**
  * Every reserved operation, on a fresh object of the platform's own (D-63): its tenant and scope

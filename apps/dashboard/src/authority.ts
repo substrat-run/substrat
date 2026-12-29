@@ -105,7 +105,7 @@ export interface ConnectionChoice {
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
 import type { ProjectRepositoryStatus, RepositoryAssociationRequest, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt, SourceBindingFolders, SourceBindingMode, SourceBindingModeView } from '@substrat-run/contracts';
-import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
+import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, jsonDump, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
 import {
@@ -2340,7 +2340,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     tables: ScopeDumpTable[],
     stores: ScopeStoreDump[],
     opts?: { sourceScopeId?: ScopeId },
-  ): Promise<{ restored: string; tables: number }> {
+  ): Promise<{ restored: string; tables: number; schemaRecord?: { reason?: string; lacking?: string[] } }> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/restore`, {
       tenantId: this.tenantId,
       scopeId,
@@ -2352,8 +2352,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
       // wall-clock fact about the export, not a stamp on a row inside a transaction.
       capturedAt: new Date().toISOString(),
       // boundary-lint-end R6
-      tables,
-      stores,
+      ...jsonDump({ tables, stores }),
     });
   }
 

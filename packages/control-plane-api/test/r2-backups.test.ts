@@ -55,6 +55,14 @@ describe('r2 scope-backup store (#493)', () => {
     expect(held?.header.unreadableIndexes).toEqual([left]);
   });
 
+  it('writes nothing of a copy holding a value that was lost before it got here', async () => {
+    const { bucket, objects } = fakeBucket();
+    const dump = dumpAt('2026-08-06T10:00:00.000Z');
+    const lost = { ...dump, tables: [{ ...dump.tables[0]!, rows: [['c1', {}]] }] };
+    await expect(putDump(createR2BackupStore(bucket), null, lost)).rejects.toThrow('table "customers", column "email" was read as a value no database column can hold');
+    expect([...objects.keys()]).toEqual([]);
+  });
+
   it('stores a backup as entries under a manifest written last, and reads each entry back (#2839)', async () => {
     const { bucket, objects } = fakeBucket();
     const store = createR2BackupStore(bucket);

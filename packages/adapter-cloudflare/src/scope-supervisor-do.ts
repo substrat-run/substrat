@@ -119,6 +119,7 @@ import {
 import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
 import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 /** Listed methods the doors never serve: the doors themselves, and the hold on them, which is this object's own. */
 const NOT_SERVED_HERE: ReadonlySet<string> = new Set(['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']);
@@ -182,8 +183,8 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_SCOPE_WORK?: AnalyticsEngineDatasetLike;
   SUBSTRAT_SCRIPT_KIND?: string;
   /**
-   * #4361 row 9: `on` turns signals for reads on (`ScopeDoEnv.SUBSTRAT_READ_SIGNALS`), bound in TEST
-   * only. The supervisor holds the signal sockets and the facet, told by each call, runs the reads.
+   * #4361 row 9: `on` turns signals for reads on (`ScopeDoEnv.SUBSTRAT_READ_SIGNALS`), bound on
+   * an app's script by default. The supervisor holds the signal sockets and the facet, told by each call, runs the reads.
    */
   SUBSTRAT_READ_SIGNALS?: string;
   /**
@@ -1081,7 +1082,7 @@ export function defineScopeSupervisorDO(
       const before = this.#alarmBefore(current);
       let wrote: number | null = null;
       if (current === null || current > at) {
-        await this.ctx.storage.setAlarm(at);
+        await setAlarmAfterRunning(this.ctx.storage, at);
         this.#prearmed = { at, found: before };
         wrote = at;
       }
@@ -1142,12 +1143,14 @@ export function defineScopeSupervisorDO(
         if (current === null && this.#inflight > 0) {
           const at = Date.now() + prearmMs;
           if (target === null || at < target) {
-            await this.ctx.storage.setAlarm(at);
+            await setAlarmAfterRunning(this.ctx.storage, at);
             this.#prearmed = { at, found: target };
             return;
           }
         }
-        if (target !== null && (current === null || target < current)) await this.ctx.storage.setAlarm(target);
+        // The facet's wake as its scope would set it (`exact`): a request's due one fires at once; one set while this
+        // object's alarm runs, interleaved or inside it, is set after the time that run is for.
+        if (target !== null && (current === null || target < current)) await setAlarmAfterRunning(this.ctx.storage, target, { exact: true });
         else if (target !== null && this.#prearmed !== null && current === this.#prearmed.at) {
           // A wake the pre-arm already covers is one the alarm stands for, as it would without the pre-arm.
           const found = this.#prearmed.found;
@@ -1160,7 +1163,7 @@ export function defineScopeSupervisorDO(
       if (target === null) {
         if (current !== null) await this.ctx.storage.deleteAlarm();
       } else if (current !== target) {
-        await this.ctx.storage.setAlarm(target);
+        await setAlarmAfterRunning(this.ctx.storage, target, { exact: true });
       }
     }
 
@@ -1339,7 +1342,12 @@ export function defineScopeSupervisorDO(
       }
     }
 
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
     async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm(info));
+    }
+
+    async #alarm(info?: AlarmInvocationInfo): Promise<void> {
       if (this.#fenced !== null) return;
       this.#inflight += 1;
       // Whatever stood, pre-arm or not, has fired: the run settles the alarm anew.
@@ -1745,7 +1753,7 @@ export function defineScopeSupervisorDO(
 
     // -- signals for reads (#4361 row 9, RFC live-client §9) ----------------------------------
 
-    /** Whether signals for reads are on: `SUBSTRAT_READ_SIGNALS=on`, bound in TEST only. */
+    /** Whether signals for reads are on: `SUBSTRAT_READ_SIGNALS=on`, bound on an app's script by default. */
     #readsOn(): boolean {
       return this.env.SUBSTRAT_READ_SIGNALS === READ_SIGNALS_ON;
     }

@@ -881,16 +881,17 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 
   /** #4364: each run of a handed-over backlog renews the hold the pass asks about, as it starts and as it ends. */
-  override async alarm(): Promise<void> {
+  override async alarm(info?: AlarmInvocationInfo): Promise<void> {
     const renew = async () => {
       if (await this.ctx.storage.get(LAKE_BACKLOG_AT_KEY)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     };
     const asked = (await this.ctx.storage.get<{ wants?: string[] | null }>('state'))?.wants?.includes(LAKE_BACKLOG_KICK) === true;
-    if (!asked) return super.alarm?.();
+    // The runtime's `info` is handed on: the coalescer's next alarm is later than the time this one runs for.
+    if (!asked) return super.alarm?.(info);
     await renew();
     this.#inRun = true;
     try {
-      await super.alarm?.();
+      await super.alarm?.(info);
     } finally {
       this.#inRun = false;
       await renew();
@@ -2601,10 +2602,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_STORE_CALL_PERSON?: string;
   /**
-   * #4361 row 6 (RFC live-client §14): `all`, or exact registry app IDs, comma-separated, whose pushed
-   * scripts get `SUBSTRAT_READ_SIGNALS=on`, so their scopes open the signal socket of `GET /api/reads`.
-   * Unset ⇒ none: the socket answers `501` and pages poll. Takes effect at the app's next upload or
-   * serve. Only TEST's wrangler config sets it.
+   * K-78 (RFC live-client §14): which pushed apps' scripts get `SUBSTRAT_READ_SIGNALS=on`, so their scopes
+   * open the signal socket of `GET /api/reads`. Unset ⇒ every app. `off` ⇒ none: the socket answers `501`
+   * and pages poll. `all`, or exact registry app IDs, comma-separated. Takes effect at the app's next
+   * upload or serve. No wrangler config sets it.
    */
   VERTICAL_READ_SIGNALS?: string;
   /**
@@ -2922,7 +2923,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.
     ...storeCallPersonUploadOptions(env),
-    // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
+    // K-78: every app unless set; `off` is the stop button.
     ...readSignalsUploadOptions(env),
     // K-69: no app unless named; no wrangler config sets either.
     ...alarmNetUploadOptions(env),
@@ -3050,14 +3051,14 @@ function storeCallPersonUploadOptions(env: Env): { storeCallPersonApps?: Readonl
 
 let readSignalsRefusalLogged = false;
 
-/** #4361 row 6: the apps whose scripts get `SUBSTRAT_READ_SIGNALS`; a refused setting names none, once logged. */
-function readSignalsUploadOptions(env: Env): { readSignalsApps?: ReadonlySet<string> | 'all' } {
+/** K-78: the apps whose scripts get `SUBSTRAT_READ_SIGNALS`: every app unless set; `off` and a refused setting name none, a refusal once logged. */
+function readSignalsUploadOptions(env: Env): { readSignalsApps: ReadonlySet<string> | 'all' } {
   const selection = readSignalsApps(env.VERTICAL_READ_SIGNALS);
   if (selection.state === 'refused' && !readSignalsRefusalLogged) {
     readSignalsRefusalLogged = true;
     console.warn(`No pushed app runs read signals. VERTICAL_READ_SIGNALS: ${selection.reason}`);
   }
-  return selection.state === 'selected' ? { readSignalsApps: selection.apps } : {};
+  return { readSignalsApps: selection.state === 'selected' ? selection.apps : new Set() };
 }
 
 let executorFirstDueRefusalLogged = false;

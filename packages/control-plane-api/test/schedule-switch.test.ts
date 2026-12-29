@@ -814,7 +814,7 @@ describe('the record is carried into the deployment and its in-unit move audited
     }
     bodies.length = 0;
     expect((await app().request(`/tenants/${t}/scopes/${s}/provision`, { method: 'POST', headers: asStaff })).status).toBe(200);
-    const dump = { tenantId: t, scopeId: s, capturedAt: new Date().toISOString(), tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], rows: [] }] };
+    const dump = { tenantId: t, scopeId: s, capturedAt: new Date().toISOString(), tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], objects: [], rows: [] }] };
     expect((await app().request(`/tenants/${t}/scopes/${s}/restore`, { method: 'POST', headers: asStaff, body: JSON.stringify(dump) })).status).toBe(200);
     expect(bodies).toEqual([
       { verb: 'reconcile', scopeId: s, switchedOff: [TICK, TENANT_ONLY], tenantHeld: [TENANT_ONLY] },
@@ -863,7 +863,7 @@ describe('the record is carried into the deployment and its in-unit move audited
 
   it('the staff restore route carries the record into the deployment restore, and audits its move', async () => {
     const off = await wipedScope(true);
-    const dump = { tenantId: t, scopeId: off, capturedAt: new Date().toISOString(), tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], rows: [] }] };
+    const dump = { tenantId: t, scopeId: off, capturedAt: new Date().toISOString(), tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], objects: [], rows: [] }] };
     const res = await app().request(`/tenants/${t}/scopes/${off}/restore`, { method: 'POST', headers: asStaff, body: JSON.stringify(dump) });
     expect(res.status).toBe(200);
     expect(bodies).toEqual([{ verb: 'restore', scopeId: off, switchedOff: [TICK] }]);

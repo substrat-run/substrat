@@ -266,11 +266,15 @@ describe('a masked dump', () => {
     expect((await masked('salt-a', [row]))[9]).toBe('not json at all');
   });
 
-  it("carries no module index or trigger, which masked values would break (#2820)", async () => {
-    const [table] = dumpOf([ROW]);
-    const objects = [{ type: 'index', name: 'one_email', ddl: 'CREATE UNIQUE INDEX one_email ON customers (email)' }];
-    const out = await maskDump([{ ...table!, objects }], await createPseudonymizer('salt-a'));
-    expect(out[0]).not.toHaveProperty('objects');
+  it("carries none of the module's indexes, triggers and views, and says nothing about them (#2820)", async () => {
+    const [table] = dumpOf([ROW, ['c2', ...ROW.slice(1)]]);
+    const guard = { type: 'trigger', name: 'no_delete', ddl: "CREATE TRIGGER no_delete BEFORE DELETE ON customers BEGIN SELECT RAISE(ABORT, 'kept'); END" };
+    const [out] = await maskDump(
+      [{ ...table!, objects: [{ type: 'index', name: 'ix', ddl: 'CREATE UNIQUE INDEX ix ON customers (note)' }, guard], objectKinds: ['index', 'trigger', 'view'] }],
+      await createPseudonymizer('salt-a'),
+    );
+    expect(out).not.toHaveProperty('objects');
+    expect(out).not.toHaveProperty('objectKinds');
   });
 
   it('never mutates the input', async () => {

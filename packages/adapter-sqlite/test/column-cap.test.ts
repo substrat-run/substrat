@@ -214,7 +214,7 @@ describe('the column cap of a Durable Object, on node (#1811)', () => {
         ...dump,
         tables: [
           ...dump.tables.filter((x) => x.name !== 'wide_t'),
-          { name: 'wide_t', ddl: `CREATE TABLE wide_t (${names.join(', ')})`, columns: names, rows: [] },
+          { name: 'wide_t', ddl: `CREATE TABLE wide_t (${names.join(', ')})`, columns: names, objects: [], rows: [] },
         ],
       };
       await expect(host.restoreScope(staff, t, s, wide)).resolves.toBeUndefined();

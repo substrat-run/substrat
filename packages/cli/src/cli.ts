@@ -94,7 +94,7 @@ import { planeFor } from './plane.js';
 import { assertCleanReviewTree, reviewUploadForm } from './review-archive.js';
 import { formatReview, type ReviewRecordView } from './review-report.js';
 import { failureMessage } from './problem.js';
-import { dataLossCheckRequired, formatDataLossCheck } from './data-loss-check.js';
+import { dataLossCheckRequired, formatDataLossCheck, lostObjectWarnings } from './data-loss-check.js';
 import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { formatSeats, readSeats, unseat } from './seats.js';
@@ -469,10 +469,14 @@ Usage:
                                               take one scope off a connection: the connection,
                                               its other bindings and what landed all stay
   substrat connection bindings <id>          read the connection's configured landing targets
-  substrat scope restore <scopeId> --file <backup>
+  substrat scope restore <scopeId> --file <backup> [--accept-schema-loss <reason>]
                                               load a backup into an existing hosted scope,
                                               REPLACING its data (a pull's .sqlite, a local
-                                              adapter-sqlite scope file, or a .dump.json)
+                                              adapter-sqlite scope file, or a .dump.json);
+                                              --accept-schema-loss (platform staff only)
+                                              loads one the platform refuses for its
+                                              indexes, triggers or views, and the admin
+                                              log records the reason
   substrat scope adopt-serving <scopeId>      migrate a legacy scope onto its app's
                                               stable serving script so promotes stop
                                               stranding its data (idempotent). The old
@@ -1145,6 +1149,7 @@ async function reportPushed(
   }
   pushLog(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id}${at.label ? ` (${at.label})` : ''} is ${v.admission}; deploymentRef=${v.deploymentRef}`);
   pushLog(`  ${formatDataLossCheck(v.dataLoss)}`);
+  for (const warning of lostObjectWarnings(v.dataLoss)) console.error(`  ${warning}`);
   // Advisory, same spirit as the permission-surface gate: a bound surface the new
   // version stopped declaring keeps serving, but probably not what its users expect.
   for (const w of v.warnings ?? []) console.warn(`⚠ ${w}`);
@@ -1787,7 +1792,7 @@ async function cmdScope(): Promise<void> {
   const scope = argv[2];
   const usage =
     'usage: substrat scope pull <scopeId> [--full] [--out <dir>] [--tenant <id-or-slug>]\n' +
-    '       substrat scope restore <scopeId> --file <backup.sqlite|.dump.json> [--tenant <id-or-slug>]\n' +
+    '       substrat scope restore <scopeId> --file <backup.sqlite|.dump.json> [--accept-schema-loss <reason>] [--tenant <id-or-slug>]\n' +
     '       substrat scope status <scopeId> [--tenant <id-or-slug>]\n' +
     '       substrat scope seats <scopeId> [--role <key>] [--json] [--tenant <id-or-slug>]\n' +
     '       substrat scope unseat <scopeId> --principal <id> --role <key> [--system-held] [--tenant <id-or-slug>]\n' +
@@ -1927,7 +1932,12 @@ async function cmdScope(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
-    await restoreScope({ controlPlaneUrl, header, tenantId, scopeId: scope, file });
+    const reason = flag('accept-schema-loss');
+    if (reason !== undefined && reason.trim() === '') {
+      console.error('--accept-schema-loss takes the reason the admin log records');
+      process.exit(1);
+    }
+    await restoreScope({ controlPlaneUrl, header, tenantId, scopeId: scope, file, ...(reason === undefined ? {} : { acceptSchemaLoss: { reason } }) });
     return;
   }
   await pullScope({
@@ -2244,6 +2254,7 @@ async function cmdPreview(): Promise<void> {
         controlPlaneUrl, authHeader: header,
       });
       console.log(`  ${formatDataLossCheck(out.dataLoss)}`);
+      for (const warning of lostObjectWarnings(out.dataLoss)) console.error(`  ${warning}`);
       return out;
     };
     const pushed = pushedId ? { id: pushedId, verticalSlug: undefined as string | undefined } : await pushForPreview(linted!);
