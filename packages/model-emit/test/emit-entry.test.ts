@@ -242,6 +242,14 @@ describe('renderEntry', () => {
     );
   });
 
+  it('names the setting each install limits its sign-ups with, and refuses one with no envSpec (#2773)', () => {
+    expect(renderEntry({ ...BASE, envSpec: true, signUp: { role: 'member', rateSetting: 'SIGN_UPS_PER_MINUTE' } })).toContain(
+      "  // Each install limits its newcomers per minute with its SIGN_UPS_PER_MINUTE setting: no value is no limit, 0 admits nobody (#2773).\n  signUp: { role: 'member', rateSetting: 'SIGN_UPS_PER_MINUTE' },\n});",
+    );
+    expect(() => renderEntry({ ...BASE, signUp: { role: 'member', rateSetting: 'N' } })).toThrow(/exports none/);
+    expect(() => renderEntry({ ...BASE, envSpec: true, signUp: { role: 'member', rateSetting: 'n-1' } })).toThrow(/not a setting key/);
+  });
+
   it('serves the scopes through the supervisor when declared, and changes nothing else (#3466)', () => {
     const object = renderEntry(BASE);
     const out = renderEntry({ ...BASE, supervisor: { app: 'todo' } });
