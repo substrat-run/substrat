@@ -688,7 +688,7 @@ import type {
   ScopeBackupWriter,
   ScopeDumpHeader,
 } from './backups.js';
-import { CopyReadBackOverBudget, CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
+import { CopyReadBackOverBudget, CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups, SCOPE_ID_USED_REASON, scopeIdUsedBefore, scopeIdUsedRefusal } from './backups.js';
 import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
@@ -7850,6 +7850,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const paused = await paymentRefusal(c, confinedTenant(c.get('principal')));
       if (paused) return paused;
     }
+    // Without the slug: an install is finished in place, and its next attempt may derive another one.
+    const named = { tenantId: input.tenantId, scopeId: input.scopeId, vertical: input.vertical ?? null };
+    if (await scopeIdUsedBefore(c.var.admin, options.scopeBackups, c.get('actor'), named)) {
+      return refuse(c, 'conflict', scopeIdUsedRefusal(input.scopeId), { reason: SCOPE_ID_USED_REASON });
+    }
     await c.var.host.provisionScope(c.get('actor'), input as Parameters<ScopeHost['provisionScope']>[1]);
     const record = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
     return c.json(record, 201);
@@ -7996,7 +8001,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // platform-intent drain's `provision-sibling` handler (platform-intents.md B2).
     try {
       const result = await provisionSiblingScope(
-        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope) },
+        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
         {
           tenantId,
           parentScopeId: input.parentScopeId,
@@ -8006,6 +8011,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           owner: input.owner,
         },
       );
+      if (!result.ok && result.reason) return refuse(c, 'conflict', result.error, { reason: result.reason });
       // #2993 (K-64): the host's refusal of a sibling beside a typed app's home scope, a coded conflict.
       if (!result.ok && result.refusal) return refuse(c, 'conflict', result.error, { reason: SIBLING_OF_HOME_REASON });
       if (!result.ok) return refuseStatus(c, result.status, result.error);
