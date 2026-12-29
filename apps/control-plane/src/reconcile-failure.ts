@@ -52,7 +52,7 @@ export function failureInOurWords(err: unknown): string {
 /** Why a reconcile failed. `vertical-host`'s own refusal for want of an owner is told apart, since another remedy ends it. */
 export function reconcileFailureReason(err: unknown): string {
   return err instanceof ControlPlaneError && err.status === 409 && err.message.startsWith('no owner of record for scope ')
-    ? 'the app holds no owner of record for this install (409): re-run the full install'
+    ? 'the app holds no owner of record for this install (409): finish the install if it never completed; if the scope is in use, do not run it again, but restore its sign-in records'
     : failureInOurWords(err);
 }
 

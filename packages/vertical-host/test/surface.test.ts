@@ -1941,7 +1941,7 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
       for (const extra of [{ ownerless: 'seat' }, {}, { environment: true }]) {
         const res = await reconcile(host, { resolveOwner: async () => null }, extra);
         expect(res.status).toBe(409);
-        expect(((await res.json()) as { error: string }).error).toMatch(/re-run the full install/);
+        expect(((await res.json()) as { error: string }).error).toMatch(/no owner of record for scope .*do not run the install again/);
       }
       expect(seen).toEqual([]);
       expect(host.calls).not.toContain('provisionScopeLocal');
