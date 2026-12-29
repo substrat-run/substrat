@@ -214,8 +214,8 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(unrecorded).toBeUndefined();
 
     // The next wake records the move, settles the owed one and closes the live read held here.
-    await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
-    await runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now() + 3_600_000));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     await eventually(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
     expect(await runInDurableObject(stub, (_i, state) => state.storage.get(SCOPE_CLASS_KEY))).toMatchObject({ class: 'supervised' });
     await eventually(() => expect(closes).toEqual([1012]));
@@ -543,11 +543,11 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     await runInDurableObject(stub, (_i, state) =>
       Promise.all([
         state.storage.put(FACET_MOVE_KEY, { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0, copy } satisfies FacetMoveRegistration),
-        state.storage.setAlarm(Date.now()),
+        state.storage.setAlarm(Date.now() + 3_600_000),
       ]),
     );
-    // Set for now, the alarm runs by itself; run it here in case it has not yet.
-    await runDurableObjectAlarm(stub);
+    // Armed ahead, so it does not run by itself: this runs it, once.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     await eventually(async () => expect((await routed.facetMoveStateLocal(s)).registration?.attempts).toBe(1));
     const { registration, class: served } = await routed.facetMoveStateLocal(s);
     expect(served).toBe('object');
