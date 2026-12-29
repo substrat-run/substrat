@@ -523,12 +523,14 @@ export function defineScopeSweeperDO<Env>(
 
     /**
      * Arm the loop if it is not armed. Idempotent: an already-set alarm is left
-     * exactly where it is, so this is safe to call on every request.
+     * exactly where it is, unless it stands well past, so this is safe to call on every request.
      */
     async ensureArmed(): Promise<{ armed: boolean; alarmAt: number }> {
       await this.#wakeIfVersionChanged();
       const existing = await this.ctx.storage.getAlarm();
-      if (existing !== null) return { armed: false, alarmAt: existing };
+      // One standing more than 30 s past will not fire: armed again, as no alarm. The kernel's `noAlarmStanding`
+      // (`STANDING_ALARM_STALE_MS`), written out: this module is bundled into every vertical's upload without the kernel.
+      if (existing !== null && existing >= Date.now() - 30_000) return { armed: false, alarmAt: existing };
       const alarmAt = Date.now() + config.intervalMs;
       await this.ctx.storage.setAlarm(alarmAt);
       return { armed: true, alarmAt };

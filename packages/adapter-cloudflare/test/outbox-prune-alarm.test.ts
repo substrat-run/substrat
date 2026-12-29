@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pinHour, unpinHour } from './pin-hour.js';
 import { permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { outboxPruneHour, outboxPruneHourStart, OUTBOX_RETENTION_DAYS, ulid, type OutboxPruneAlarmAnswer, type OutboxSubscriber } from '@substrat-run/kernel';
-import { OUTBOX_PRUNE_ALARM_KEY, outboxPruneAlarmStateOf, type OutboxPruneAlarmState } from '../src/outbox-prune-alarm.js';
+import { OUTBOX_PRUNE_ALARM_KEY, outboxPruneAlarmStateOf, outboxPruneWakeWanted, type OutboxPruneAlarmState } from '../src/outbox-prune-alarm.js';
 import { purgeDueHost } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
@@ -145,6 +145,13 @@ describe("a scope's alarm prune judges beside the pass's and deletes nothing (#3
 
     await stub(fresh).pruneDrainedEvents(retention(), 500, [MAIL], true);
     expect(await pruneState(fresh)).toBeUndefined();
+  });
+
+  it('asks a wake of its own where none will fire: none set, one more than a day away, or one standing well past', () => {
+    const now = Date.now();
+    expect([null, now + DAY + 1, now - 30_001].map((current) => outboxPruneWakeWanted(current, now))).toEqual([true, true, true]);
+    // Due within the day, or just past (a run the runtime may still be retrying): that wake runs the prune.
+    expect([now + DAY - 1, now, now - 30_000].map((current) => outboxPruneWakeWanted(current, now))).toEqual([false, false, false]);
   });
 
   it("shares the scope's one alarm slot: no wake of its own while another is due within the day", async () => {

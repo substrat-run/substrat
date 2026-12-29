@@ -9,7 +9,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid, ulidFloor } from '@substrat-run/kernel';
-import { runAlarm } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, runAlarm } from '@substrat-run/kernel/alarm';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
 import { OVERDUE_SEEN_KEY, PURGE_ALARM_KEY, SCOPE_SERVED_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, SWEEP_NET_PREFIX, type ScopeSweeperDo, type ScopeSweepOutcome, type SweepNetMark } from '../src/scope-sweeper-do.js';
@@ -131,7 +131,7 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     expect(r).toMatchObject({ fired: 0, byAlarm: 2 });
     // At least the first gate found the alarm unset; the second may meet the alarm the first armed.
     expect(r.overdue).toBeGreaterThan(0);
-    // Set 1 ms after now, it may be running as this reads, which shows none: the next one stands once it has run.
+    // Set for now, it may be running as this reads, which shows none: the next one stands once it has run.
     await vi.waitFor(async () => expect((await alarmAt(s)) ?? 0).toBeGreaterThan(Date.now()), { timeout: 2_000 });
   });
 
@@ -147,7 +147,7 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule' AND schedule_op = ?`, new Date(Date.now() - 2 * HOUR).toISOString(), TICK);
     // Not lost but late: the alarm is set, a day after the work it holds.
     expect(await pass(s)).toMatchObject({ fired: 0, overdue: 1 });
-    // Set 1 ms after now, it may be running as this reads, which shows none: the one its run leaves stands well before the day.
+    // Set for now, it may be running as this reads, which shows none: the one its run leaves stands well before the day.
     await vi.waitFor(async () => {
       const next = (await alarmAt(s)) ?? 0;
       expect(next).toBeGreaterThan(Date.now());
@@ -1264,4 +1264,64 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     expect(deliveredTimes(lost)).toBe(1);
     expect((await runInDurableObject(scopeDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)))?.firstAttempts).toBeUndefined();
   });
+});
+
+describe('an alarm coming due, set again for its own time as the runtime starts it, with a handler that arms nothing', () => {
+  for (const cold of [false, true]) {
+    it(`leaves no time standing that blocks a later arm${cold ? ', on an object its alarm woke from cold' : ''}`, async () => {
+      // The handler of these objects only is the kernel's runAlarm around a body that arms nothing. An alarm 30 ms
+      // out; once the runtime has started it (the alarm reads as none) and before the handler has begun, one arm
+      // asks for now with the clock at that time, as an arm can with nothing known of the storage, or its clock
+      // standing still. Then a later arm must run.
+      const prefix = `end-check-${cold}-`;
+      const runs = new Map<string, number>();
+      const realNow = Date.now.bind(Date);
+      const proto = Object.getPrototypeOf(await runInDurableObject(scopeDo(scopeId.parse(ulid())), (i) => i)) as { alarm(info?: unknown): Promise<void> };
+      const own = proto.alarm;
+      proto.alarm = async function (this: { ctx: DurableObjectState }, info?: { scheduledTime: number }) {
+        const name = this.ctx.id.name ?? '';
+        if (!name.startsWith(prefix)) return own.call(this, info);
+        runs.set(name, (runs.get(name) ?? 0) + 1);
+        await runAlarm(this.ctx.storage, info, () => new Promise((r) => setTimeout(r, 10)));
+      };
+      const stub = (n: string) => env.CADENCE_DUE_SCOPE.get(env.CADENCE_DUE_SCOPE.idFromName(n));
+      const hits: string[] = [];
+      try {
+        for (let k = 0; k < 20; k += 1) {
+          const n = `${prefix}${k}`;
+          runs.set(n, 0);
+          const due = realNow() + 30;
+          await runInDurableObject(stub(n), async (_i, state) => {
+            await armAlarmNoLaterThan(state.storage, due);
+            await state.storage.sync();
+          });
+          if (cold) await runInDurableObject(stub(n), (_i, state) => state.abort('evicted')).catch(() => undefined);
+          // A fresh stub each time: one an abort went through answers nothing after it.
+          await runInDurableObject(stub(n), async (_i, state) => {
+            const end = realNow() + 400;
+            for (let c = 0; (await state.storage.getAlarm()) !== null && realNow() < end; c += 1) if (c % 20 === 0) await new Promise((r) => setTimeout(r, 0));
+            if (realNow() >= end || runs.get(n)) return;
+            Date.now = () => due;
+            try {
+              await armAlarmNoLaterThan(state.storage, Date.now());
+            } finally {
+              Date.now = realNow;
+            }
+            if ((await state.storage.getAlarm()) === due) hits.push(n);
+          });
+        }
+        expect(hits.length).toBeGreaterThan(0);
+        await new Promise((r) => setTimeout(r, 200));
+        const blocked: string[] = [];
+        for (const n of hits) {
+          const before = runs.get(n)!;
+          await runInDurableObject(stub(n), (_i, state) => armAlarmNoLaterThan(state.storage, Date.now()));
+          await vi.waitFor(() => expect(runs.get(n)).toBeGreaterThan(before), { timeout: 1_000 }).catch(() => blocked.push(n));
+        }
+        expect(blocked).toEqual([]);
+      } finally {
+        proto.alarm = own;
+      }
+    }, 20_000);
+  }
 });

@@ -39,7 +39,7 @@ import { directoryObjectSchema, tableOfStatement } from './directory-placement.j
 import { listScopesIn, type ScopeListFilter } from './directory-tenant-scopes.js';
 import type { ScopeRow } from './control-plane-do.js';
 import { tableExists } from './table-exists.js';
-import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 // ── switches and addressing ─────────────────────────────────────────────────────────────────────
 
@@ -568,8 +568,7 @@ export class AppInstallIndexDO extends DurableObject {
   private async armIntentAlarm(): Promise<void> {
     const next = nextIntentAlarmIn(this.sql, Date.now());
     if (next === null) return;
-    const set = await this.ctx.storage.getAlarm();
-    if (set === null || set > next) await setAlarmAfterRunning(this.ctx.storage, next);
+    await armAlarmNoLaterThan(this.ctx.storage, next);
   }
 
   /**

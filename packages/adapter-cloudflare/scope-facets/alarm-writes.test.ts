@@ -385,19 +385,26 @@ describe("the supervisor's alarm whose own settle throws", () => {
   });
   afterEach(() => errors.mockRestore());
 
-  it('a run that reads its own time as the alarm standing, all through, leaves the next alarm set for what it wants', async () => {
+  it('a run that reads its own time as the alarm standing, until it sets one, leaves the next alarm set for what it wants', async () => {
     const { stub } = await settledScope();
     // A wake the run leaves wanted (one due is the run's own work, and the facet here asks for none after it).
     const wanted = Date.now() + 5_000;
     await setWant(stub, wanted);
     let ran = 0;
-    // Every read inside the run answers the time being run, as the runtime may: the settles inside the run only bring the
-    // alarm earlier, so the run's closing settle is what sets the next one.
+    // Every read inside the run answers the time being run, as the runtime may, until the run sets an alarm, which a read
+    // then shows: the settles inside the run only bring the alarm earlier, so the run's closing settle sets the next one.
     const outcome = await runAlarm(stub, false, () => false, (state) => {
       const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const realGet = storage['getAlarm']!;
+      const realSet = storage['setAlarm']!.bind(state.storage);
+      let set = false;
       ran = Date.now();
-      storage['getAlarm'] = () => Promise.resolve(ran);
-      return () => {};
+      storage['getAlarm'] = (...a: unknown[]) => (set ? realGet(...a) : Promise.resolve(ran));
+      storage['setAlarm'] = (...a: unknown[]) => {
+        set = true;
+        return realSet(...a);
+      };
+      return () => void delete storage['setAlarm'];
     });
     expect(outcome).toBe('ok');
     expect(await alarmOf(stub)).toBe(wanted);

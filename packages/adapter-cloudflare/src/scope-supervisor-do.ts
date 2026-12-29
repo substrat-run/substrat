@@ -811,8 +811,6 @@ export function defineScopeSupervisorDO(
   class ScopeSupervisor extends DurableObject<ScopeSupervisorEnv> {
     /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
     #inflight = 0;
-    /** This object's own alarm runs in progress: a settle inside one only brings the alarm earlier. */
-    #alarmRuns = 0;
     /**
      * #3466: signed peer calls the facet answered as moved (`systemDoorMoved`: the scope restarted
      * after the door's gate read it, and nothing ran), by a digest of their proof, until the proof
@@ -1151,14 +1149,7 @@ export function defineScopeSupervisorDO(
         }
         // The facet's wake as its scope would set it: a request's due one fires at once; one set while this
         // object's alarm runs, interleaved or inside it, is set after the time that run is for.
-        // Inside this object's own alarm run a settle only brings the alarm earlier: the run's closing settle
-        // (`full`, always run, the run retried should it throw) sets what is wanted after it.
-        const armed =
-          target === null
-            ? false
-            : this.#alarmRuns > 0 && !full
-              ? (current === null || target < current) && (await setAlarmAfterRunning(this.ctx.storage, target), true)
-              : (await armAlarmNoLaterThan(this.ctx.storage, target, { current })).set !== null;
+        const armed = target === null ? false : (await armAlarmNoLaterThan(this.ctx.storage, target, { current })).set !== null;
         if (target !== null && !armed && this.#prearmed !== null && current === this.#prearmed.at) {
           // A wake the pre-arm already covers is one the alarm stands for, as it would without the pre-arm.
           const found = this.#prearmed.found;
@@ -1171,7 +1162,7 @@ export function defineScopeSupervisorDO(
       if (target === null) {
         if (current !== null) await this.ctx.storage.deleteAlarm();
       } else if (target <= Date.now()) {
-        // Due: set for now or just after, so a standing time no later than 1 ms after now is what is wanted.
+        // Due: set for now, so a standing time no later than 1 ms after now is what is wanted.
         await armAlarmNoLaterThan(this.ctx.storage, target, { current });
       } else if (current !== target) {
         await setAlarmAfterRunning(this.ctx.storage, target);
@@ -1361,7 +1352,6 @@ export function defineScopeSupervisorDO(
     async #alarm(info?: AlarmInvocationInfo): Promise<void> {
       if (this.#fenced !== null) return;
       this.#inflight += 1;
-      this.#alarmRuns += 1;
       // Whatever stood, pre-arm or not, has fired: the run settles the alarm anew.
       this.#prearmed = null;
       let reply: SupervisedReply | undefined;
@@ -1411,8 +1401,6 @@ export function defineScopeSupervisorDO(
           // Its own failure fails the run, as before; behind an unsettled alarm it is logged, so the settle's error is the one thrown.
           if (unsettled === null) throw err;
           console.error('substrat: scope supervisor could not finish its alarm after an unsettled alarm', err);
-        } finally {
-          this.#alarmRuns -= 1;
         }
         if (unsettled !== null) throw unsettled.err;
       }

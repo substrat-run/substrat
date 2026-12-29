@@ -15,37 +15,14 @@ describe('alarmAfterRunning: a next alarm is always set later than the one runni
     expect(alarmAfterRunning(T + 30_000, T, T)).toBe(T + 30_000);
   });
 
-  it('outside a handler, floors to now, and past a due time this storage set already', () => {
+  it('outside a handler, floors to now', () => {
     expect(alarmAfterRunning(T - 5, undefined, T)).toBe(T);
     expect(alarmAfterRunning(T + 5, undefined, T)).toBe(T + 5);
-    // A due time set before, in this instant or the clock standing still: 1 ms after it; a later time is kept.
-    expect(alarmAfterRunning(T - 5, undefined, T, T)).toBe(T + 1);
-    expect(alarmAfterRunning(T, undefined, T, T + 1)).toBe(T + 2);
-    expect(alarmAfterRunning(T + 60_000, undefined, T, T)).toBe(T + 60_000);
-    // One set in an instant before is no reason to move this one.
-    expect(alarmAfterRunning(T - 5, undefined, T, T - 1)).toBe(T);
-  });
-
-  it('a second set of a due time in the same instant goes after the first, however often, and a new instant is set as asked', async () => {
-    const set: number[] = [];
-    const storage = { setAlarm: (t: number) => void set.push(t) };
-    vi.useFakeTimers({ now: T });
-    try {
-      // The clock standing still: three sets of a due time in one instant.
-      for (let i = 0; i < 3; i += 1) await setAlarmAfterRunning(storage, T - 1);
-      // A second later, the first set of that instant is as asked; an hour out is kept.
-      vi.setSystemTime(T + 1_000);
-      await setAlarmAfterRunning(storage, T);
-      await setAlarmAfterRunning(storage, T + 3_600_000);
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(set).toEqual([T, T + 1, T + 2, T + 1_000, T + 3_600_000]);
   });
 
   it('a set knows whether a handler of its storage runs, and a time already due goes to now', async () => {
     const set: number[] = [];
-    const storage = { setAlarm: (t: number) => void set.push(t) };
+    const storage = { getAlarm: () => set.at(-1) ?? null, setAlarm: (t: number) => void set.push(t) };
     const due = Date.now() + 60_000;
     // Fired a minute early by this clock, and the handler re-arms the time it finds its work due at.
     await runAlarm(storage, { scheduledTime: due }, () => setAlarmAfterRunning(storage, due));
@@ -57,7 +34,7 @@ describe('alarmAfterRunning: a next alarm is always set later than the one runni
 
   it('a handler that throws leaves no running time behind', async () => {
     const set: number[] = [];
-    const storage = { setAlarm: (t: number) => void set.push(t) };
+    const storage = { getAlarm: () => set.at(-1) ?? null, setAlarm: (t: number) => void set.push(t) };
     const due = Date.now() + 60_000;
     await expect(runAlarm(storage, { scheduledTime: due }, async () => { throw new Error('the handler failed'); })).rejects.toThrow('the handler failed');
     // The next set is a request's: now, not after the failed run's time.
@@ -68,23 +45,55 @@ describe('alarmAfterRunning: a next alarm is always set later than the one runni
   });
 });
 
-describe('armAlarmNoLaterThan: an alarm standing for the time asked, or set', () => {
+/** A storage holding one alarm, and every time set on it. */
+const store = (alarm: number | null) => {
+  const set: number[] = [];
+  const storage = {
+    alarm,
+    getAlarm: () => storage.alarm,
+    setAlarm: (t: number) => {
+      storage.alarm = t;
+      set.push(t);
+    },
+  };
+  return { storage, set };
+};
+
+describe('runAlarm: a run that succeeds leaves no alarm standing at or before its own time', () => {
   beforeEach(() => void vi.useFakeTimers({ now: T }));
   afterEach(() => void vi.useRealTimers());
 
-  /** A storage holding one alarm, and every time set on it. */
-  const store = (alarm: number | null) => {
-    const set: number[] = [];
-    const storage = {
-      alarm,
-      getAlarm: () => storage.alarm,
-      setAlarm: (t: number) => {
-        storage.alarm = t;
-        set.push(t);
-      },
-    };
-    return { storage, set };
-  };
+  it('sets one standing at or before the time it ran for again, for after it, and leaves a later one or none', async () => {
+    // Set again while the runtime had started this run (its own time), or one older still: either would never fire.
+    for (const standing of [T, T - 10_000]) {
+      const s = store(standing);
+      await runAlarm(s.storage, { scheduledTime: T }, async () => undefined);
+      expect(s.set).toEqual([T + 1]);
+    }
+    // Ran late by the clock: now, which is after the time it ran for.
+    const late = store(T - 5_000);
+    await runAlarm(late.storage, { scheduledTime: T - 5_000 }, async () => undefined);
+    expect(late.set).toEqual([T]);
+    for (const standing of [T + 1, T + 60_000, null]) {
+      const s = store(standing);
+      await runAlarm(s.storage, { scheduledTime: T }, async () => undefined);
+      expect(s.set).toEqual([]);
+    }
+  });
+
+  it('a run that throws sets nothing at its end, so the runtime retries it, and a run given no time judges nothing', async () => {
+    const threw = store(T);
+    await expect(runAlarm(threw.storage, { scheduledTime: T }, async () => { throw new Error('the handler failed'); })).rejects.toThrow('the handler failed');
+    expect(threw.set).toEqual([]);
+    const untimed = store(T - 1);
+    await runAlarm(untimed.storage, undefined, async () => undefined);
+    expect(untimed.set).toEqual([]);
+  });
+});
+
+describe('armAlarmNoLaterThan: an alarm standing for the time asked, or set', () => {
+  beforeEach(() => void vi.useFakeTimers({ now: T }));
+  afterEach(() => void vi.useRealTimers());
 
   it('inside a run, the running time does not cover, a later one no later than asked does, and a set of this run is kept', async () => {
     const now = Date.now();

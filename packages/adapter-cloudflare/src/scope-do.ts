@@ -107,7 +107,7 @@ import {
   type ScopeQueryParams,
   SUBJECT_SCAN_ROWS_DEFAULT,
 } from '@substrat-run/contracts';
-import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, noAlarmStanding, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import {
   ulid,
   DO_SQL_LIMITS,
@@ -8896,11 +8896,12 @@ function scopeClass(
       try {
         const prior = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
         const now = Date.now();
-        // A look stored in the past with no alarm behind it was asked for and never ran (a wake that threw
-        // before it armed the next). The commit arms the alarm for it and writes nothing: the look is the
-        // wake's own, and while the alarm runs (it holds that very look) or is set, it is no stuck one.
+        // A look stored in the past with no alarm behind it that will fire (none, or one standing well past) was
+        // asked for and never ran (a wake that threw before it armed the next). The commit arms the alarm for it and
+        // writes nothing: the look is the wake's own, and while the alarm runs (it holds that very look) or is set, it
+        // is no stuck one.
         const stored = wakeDueAt(prior);
-        if (runtime !== 'facet' && stored !== null && stored <= now && this.#alarmRuns === 0 && (await this.ctx.storage.getAlarm()) === null) {
+        if (runtime !== 'facet' && stored !== null && stored <= now && this.#alarmRuns === 0 && noAlarmStanding(await this.ctx.storage.getAlarm(), now)) {
           await this.armAlarmBy(now);
         }
         const next = wakeAfterCommit(prior, { tenantId, scopeId }, this.commitWork(), now);
