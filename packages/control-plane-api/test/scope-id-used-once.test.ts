@@ -25,6 +25,8 @@ describe('a scope id is used once', () => {
     const vertical = {
       exportScope: async () => [],
       deleteScope: async () => undefined,
+      // A retried create meets the scope its first answer activated, with its owner seated.
+      ownerSeat: async () => ({ state: 'unclaimed', owner: null, firstSignIn: null, claimLink: null }),
       provisionInstance: async (input: { scopeId: string }) => {
         called.push(input.scopeId);
         return {};
