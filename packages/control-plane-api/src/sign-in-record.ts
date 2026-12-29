@@ -68,6 +68,63 @@ export interface SignInRecordDeps {
 /** The 409's detail while another delivery holds the scope. */
 export const SIGN_IN_BUSY = 'a sign-in change for this scope is in progress, try again';
 
+/** The 409's detail while the scope is being moved to another script. */
+export const SCOPE_MOVING = 'this app is being moved, try again in a moment';
+
+/** How long a delivery waits for a move of its scope to end before it is refused (`moveWaitMs` in `DeliveryDeps`). */
+export const MOVE_WAIT_MS = 5_000;
+const MOVE_WAIT_FIRST_STEP_MS = 100;
+const MOVE_WAIT_LAST_STEP_MS = 1_000;
+
+export interface DeliveryDeps extends SignInRecordDeps {
+  /** `MOVE_WAIT_MS` unless given. */
+  readonly moveWaitMs?: number;
+}
+
+/** What the scope was bound to as its mark was given: where a delivery under it goes. */
+export interface ScopeMark {
+  readonly versionId: string | null;
+  readonly servingRef: string | null;
+}
+
+/**
+ * Run `run` with the scope marked as being delivered to (`HostAdmin.markScopeSettings`): every delivery
+ * the control plane makes to an instance, and every change to its people, so none is written into a script
+ * the scope is leaving. Deliveries share the mark and never wait for each other. While the scope is being
+ * moved this waits, `moveWaitMs` in all, and then refuses with a 409 (`SCOPE_MOVING`), having done nothing.
+ *
+ * `run` finds the instance, and reads what the platform itself delivers, only now: both may have changed
+ * while this waited. It is handed what the scope was bound to as the mark was given (null from a host that
+ * moves no scope). A caller that is already under a mark passes that on and takes no second one, which
+ * could wait for a move that waits for the first.
+ */
+export async function whileNotMoving<T>(
+  deps: DeliveryDeps,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  run: (mark: ScopeMark | null) => Promise<T>,
+): Promise<T> {
+  const { admin, actor } = deps;
+  if (!admin.markScopeSettings) return run(null);
+  let left = deps.moveWaitMs ?? MOVE_WAIT_MS;
+  let step = MOVE_WAIT_FIRST_STEP_MS;
+  let marked = await admin.markScopeSettings(actor, tenantId, scopeId);
+  while (marked === null) {
+    if (left <= 0) throw substratError('conflict', SCOPE_MOVING);
+    const pause = Math.min(step, left);
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    left -= pause;
+    step = Math.min(step * 2, MOVE_WAIT_LAST_STEP_MS);
+    marked = await admin.markScopeSettings(actor, tenantId, scopeId);
+  }
+  try {
+    return await run({ versionId: marked.versionId, servingRef: marked.servingRef });
+  } finally {
+    // Best effort: a mark not released ends on its own.
+    await admin.releaseScopeSettings?.(actor, tenantId, scopeId, marked.mark).catch(() => undefined);
+  }
+}
+
 /** How long a held sign-in delivery may take before it is aborted: inside the directory's 60 s hold. */
 export const SIGN_IN_DELIVERY_DEADLINE_MS = 45_000;
 

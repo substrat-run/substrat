@@ -3676,7 +3676,7 @@ export interface HostAdmin {
 
   /**
    * Mark a delivery to the scope's instance (its settings, or a change to its people) as under way, until
-   * `releaseScopeSettings`; it ends on its own after a minute. Any number at once: a mark holds back no
+   * `releaseScopeSettings`; it ends on its own soon after the longest call made under one. Any number at once: a mark holds back no
    * other delivery. Null while the scope is being moved to another script, so nothing is written into the
    * one it leaves. `not_found` for a scope the tenant does not hold, or one reaped.
    *

@@ -414,9 +414,9 @@ describe('#3395: the routing read model', () => {
       const [first] = marks();
       const second = given(settings());
       expect(marks()).toHaveLength(2);
-      // Its end is the directory's: a minute from when it was given here.
+      // Its end is the directory's: 90 seconds from when it was given here.
       const until = Date.parse(String(sql.exec(`SELECT taint_until FROM scope_sign_in_detached WHERE token = ?`, second).one()['taint_until']));
-      expect(Math.abs(until - Date.now() - 60_000)).toBeLessThan(5_000);
+      expect(Math.abs(until - Date.now() - 90_000)).toBeLessThan(5_000);
 
       // A move waits for the last of them, and then nothing else is given.
       expect(move()).toEqual({ refused: 'delivering' });
@@ -469,10 +469,15 @@ describe('#3395: the routing read model', () => {
       expect(recorded()).toBe('a');
       expect(await dir.bindScopeVersion(w.scope, `${w.vertical}-v2`, w.vertical)).toBe(true);
       expect(recorded()).toBe('a');
-      // A sign-in hold left behind makes the deliveries after it record none; a mark does not.
       sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
       expect(deliver('b')).toBe(true);
       expect(recorded()).toBe('b');
+      // A sign-in hold left behind opens its window for the next sign-in, whatever was marked in between.
+      dir.beginScopeSignIn(w.tenant, w.scope, { issuer: 'https://issuer.example.com', clientId: 'b' }, audit());
+      sql.exec(`UPDATE scope_sign_in_holds SET until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      expect((kind === 'settings' ? dir.markScopeSettings(w.tenant, w.scope) : dir.markScopeMove(w.tenant, w.scope)).mark).toMatch(new RegExp(`^${kind}:`));
+      expect(deliver('b')).toBe(true);
+      expect(recorded()).toBeNull();
     });
   });
 

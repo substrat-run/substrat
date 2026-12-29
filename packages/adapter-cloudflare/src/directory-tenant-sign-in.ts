@@ -46,8 +46,8 @@ export const DETACHED_SIGN_IN_HOLD = 'detached:';
  */
 export const SETTINGS_MARK = 'settings:';
 export const MOVE_MARK = 'move:';
-/** How long a mark stands when it is not released: past a delivery's own 45 s deadline. */
-export const SCOPE_MARK_MS = 60_000;
+/** How long a mark stands when it is not released: past the longest call made under one (`AUDITED_CALL_DEADLINE_MS`, 60 s). */
+export const SCOPE_MARK_MS = 90_000;
 
 /** A settings mark, with the version and the script the scope was bound to as it was given; or why none was. */
 export type SettingsMarked = { mark: string; versionId: string | null; servingRef: string | null } | { refused: 'moving' | 'not_found' };
