@@ -15,8 +15,10 @@
  *
  * - **Asked**, the old form goes on answering until the move's own alarm runs. The runtime runs one alarm at
  *   a time, so a delivery pass inside ends first.
- * - **From there nobody answers**: every call, a read and an erasure included, throws {@link BrokerMoving},
- *   which a scope, a relay and staff all take as "ask again". The calls inside end before a row is read.
+ * - **From there nobody answers**: every call, a read and an erasure included, throws {@link BrokerMoving}.
+ *   A scope keeps its messages and hands them off again. Staff and an erasure get `unavailable`
+ *   (`brokerErrorOf`): the platform holds an erasure as owed before it tries, and tries again; where nothing
+ *   keeps it, whoever asked has to. The calls inside end before a row is read.
  * - **The copy** is `copyBroker`'s, one attempt by its id. A stop in the middle leaves the source whole: the
  *   next wake throws the half copy away and begins another attempt, until the deadline, then gives up.
  * - **The switch** starts once the two ends compared equal and the target's own writes are confirmed
@@ -32,7 +34,7 @@
  * a while after the move ended. Whether a facet's deletion is durable before the object's own record of it is not
  * documented, and a copy left there would hold messages no erasure reaches.
  */
-import { ulid } from '@substrat-run/kernel';
+import { BROKER_MOVING, ulid } from '@substrat-run/kernel';
 import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { BROKER_FACET, brokerRpcMethods } from './broker-facet-seam.js';
 import {
@@ -57,7 +59,7 @@ export type BrokerForm = 'object' | 'facet';
 export class BrokerMoving extends Error {
   override readonly name = 'BrokerMoving';
   constructor() {
-    super('BrokerMoving: this delivery broker is being moved; ask again');
+    super(`BrokerMoving: ${BROKER_MOVING}`);
   }
 }
 

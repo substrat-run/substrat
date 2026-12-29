@@ -12,7 +12,7 @@ import {
   SCOPE_GATE_REASONS,
   type ErrorCode,
 } from '@substrat-run/contracts';
-import { PermissionDenied } from '@substrat-run/kernel';
+import { BROKER_MOVING, PermissionDenied } from '@substrat-run/kernel';
 import { Hono } from 'hono';
 import { classifyError, problemFor, problemOf } from '../src/errors.js';
 
@@ -214,6 +214,12 @@ describe('classifyError announces a status it read from a sentence', () => {
     // the classifier needs no `PermissionDenied` check of its own.
     const cloned = Object.assign(new Error(fresh('nope')), { name: 'PermissionDenied' });
     expect(classifyError(cloned)?.status).toBe(403);
+    expect(announcements()).toEqual([]);
+  });
+
+  it('answers 503 for a delivery broker being moved, whose throw kept only its text', () => {
+    const crossed = new Error(`Error: BrokerMoving: ${BROKER_MOVING}`);
+    expect(problemFor(crossed)).toMatchObject({ status: 503, body: { code: 'unavailable', detail: BROKER_MOVING } });
     expect(announcements()).toEqual([]);
   });
 

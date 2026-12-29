@@ -26,7 +26,7 @@
  * holds what it accepted, bounded by `BROKER_HELD_RETENTION_MS`. Which receivers a message is owed is
  * the mode its handoff named (A5, `broker-modes.ts`). Its tables are `broker-schema.ts`.
  */
-import { PRODUCTION_ENVIRONMENT, type SenderDelivery } from '@substrat-run/contracts';
+import { PRODUCTION_ENVIRONMENT, substratError, type SenderDelivery } from '@substrat-run/contracts';
 import { clearedIntentPayload } from './email-intent.js';
 import { migrateBrokerStore } from './broker-schema.js';
 import {
@@ -144,6 +144,16 @@ export interface DeliveryBroker {
 export interface DeliveryReceiver {
   deliver(message: BrokerMessage): Promise<void>;
 }
+
+/** What a broker answers every call with while it moves between its two forms (#3466). Nothing was taken. */
+export const BROKER_MOVING = 'this delivery broker is being moved; ask again';
+
+/**
+ * What a call to a broker threw, as its caller passes it on: `unavailable` where the broker is being
+ * moved. Read from the text, since a throw keeps nothing else from one object to another.
+ */
+export const brokerErrorOf = (err: unknown): unknown =>
+  err instanceof Error && err.message.includes(BROKER_MOVING) ? substratError('unavailable', BROKER_MOVING) : err;
 
 /** How many rows of each kind one handoff carries. A larger backlog follows in the next one. */
 export const HANDOFF_BATCH = 50;

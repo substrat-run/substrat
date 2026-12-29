@@ -30,6 +30,7 @@ import {
   type ErrorCode,
   type Problem,
 } from '@substrat-run/contracts';
+import { brokerErrorOf } from '@substrat-run/kernel';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { requestIdOf, INVOCATION_RECORD_KEY, invocationStampOf, type InvocationRecord } from './invocation-log.js';
 
@@ -197,9 +198,11 @@ export function classifyError(thrown: unknown): ErrorClassification | undefined 
  * refusal here is that same state, met by a request that raced the directory, so it gets the
  * same answer, and a caller cannot tell the race from the routing. The control plane keeps the
  * refusal as thrown (`conflict` naming the status), for the operator.
+ *
+ * A delivery broker being moved answers `unavailable`, which the text it threw across objects says (#3466).
  */
 function atTheEdge(err: unknown): unknown {
-  return isScopeGateRefusal(err) ? substratError('not_found', NO_APPLICATION_DETAIL) : err;
+  return isScopeGateRefusal(err) ? substratError('not_found', NO_APPLICATION_DETAIL) : brokerErrorOf(err);
 }
 
 /** The gate's neutral answer, classified: what no mapper may widen. */

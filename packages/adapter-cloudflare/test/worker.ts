@@ -64,7 +64,8 @@ import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
 import { SWEEP_NET_INTERVAL_MS, defineScopeSweeperDO, type ScopeSweeperDoConfig } from '../src/scope-sweeper-do.js';
-import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
+import { BrokerMoving } from '../src/broker-mover.js';
+import { defineDeliveryBrokerDO, type DeliveryBrokerDeadLetterRpc, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
 import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
 import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
@@ -694,6 +695,8 @@ export interface DeliveryBrokerTestState {
   refused: BrokerMessage[][];
   /** #3484: subject erasures still to refuse. */
   erasureRefusals: number;
+  /** While set, the broker answers a read and an erasure as one being moved between its forms does (#3466). */
+  moving?: boolean;
   /** #3484: deliveries still to refuse permanently, so each is dead-lettered at once. */
   rejections: number;
   /** Passes still to throw from inside (the broker's clock throws on its next read), so `runPass` fails as a whole. */
@@ -752,11 +755,16 @@ export class TestDeliveryBrokerDO extends TestDeliveryBrokerBase {
   }
   override async eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure> {
     const state = deliveryBrokerTest();
+    if (state.moving) throw new BrokerMoving();
     if (state.erasureRefusals > 0) {
       state.erasureRefusals--;
       throw new Error('broker unreachable');
     }
     return super.eraseSubject(target);
+  }
+  override async deadLetters(...args: Parameters<DeliveryBrokerDeadLetterRpc['deadLetters']>): ReturnType<DeliveryBrokerDeadLetterRpc['deadLetters']> {
+    if (deliveryBrokerTest().moving) throw new BrokerMoving();
+    return super.deadLetters(...args);
   }
   /** A handoff straight to this broker, past the refusals: one the scope read earlier, arriving late. */
   async lateHandOff(messages: BrokerMessage[]): Promise<HandOffAnswer> {
