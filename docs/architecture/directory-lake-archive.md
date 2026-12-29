@@ -298,8 +298,11 @@ refused too and is never read as `none`.
 **Outside this guard: the two storage-sample prunes** (a tenant's alarm, `STORAGE_PRUNE_ON_WAKE`, and the pass's
 own prune past retention). They delete samples of storage use, not an audit record, and they are not window
 prunes: they delete past retention as before, and only where a lake is bound do they also wait for the lake to hold
-the samples. Where no lake is bound, the alarm's prune refuses (`not-capturing`) and deletes nothing, and the pass's prune
-deletes what is past retention. Neither is routed through this declaration.
+the samples. What each does depends on the data set's capture record, not on whether a lake is bound: a data set
+with none is `not-capturing`, so the alarm's prune refuses and deletes nothing and the pass's prune deletes what is past
+retention; a data set that does capture keeps its record when the binding is removed, and then both wait for the
+verdict (`not-backfilled`, `not-archived`, `queued-before-window`), the pass keeping a table whose verdict refuses.
+Neither is routed through this declaration.
 
 It is a **declaration, not a fact.** The code cannot read the bucket's lifecycle rules (the R2 binding exposes none),
 so a rule set by hand on the bucket is invisible to it. Before a window prune is switched on, a person reads the
