@@ -105,6 +105,8 @@ export interface IcsRowFailure {
   error: string;
   firstFailedAt: string;
   failedAt: string;
+  /** The pass that last tried it, where the platform repeats a pass in calls (`passId`): once a pass. */
+  pass?: string;
 }
 
 /** Where one scope's sweep stands. */
@@ -152,6 +154,14 @@ export interface IcsConnectorOptions {
    * a platform that lands through a door lives by that door's time. Unset, a pass is bounded by count alone.
    */
   landingBytesPerPass?: number;
+  /**
+   * Set where a platform repeats one pass in calls (the connector's script): the pass's id. An event the app refused at
+   * this fingerprint in this pass is not tried again in it, so its attempts are spent one a pass as they are in
+   * process, and a call's budget counts what was tried, not only what landed.
+   */
+  passId?: string;
+  /** The most failing events one pass keeps in its record, where the record must fit a call's answer. Unset, all. */
+  maxFailing?: number;
   /** Answer {@link IcsSyncResult.version}. Set by the connector's script, never by the configuration. */
   reportVersion?: boolean;
   /** {@link ICS_MAX_FEED_BYTES} by default. */
@@ -345,16 +355,22 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
   let more = false;
   let stop: unknown;
   let bytes = 0;
+  let tried = 0;
   const byteBudget = options.landingBytesPerPass ?? Infinity;
-  /** Whether one more change fits the pass: by count, and by bytes once something has landed. */
+  /** What counts against the budget: what landed, or, where a pass is repeated in calls, everything tried. */
+  const spent = (): number => (options.passId === undefined ? upserts + removed : tried);
+  /** Whether one more change fits the pass: by count, and by bytes once something has been tried. */
   const fits = (change: IcsEventChange): boolean => {
-    if (upserts + removed >= budget) return false;
-    if (upserts + removed > 0 && bytes + JSON.stringify(change).length > byteBudget) return false;
+    if (spent() >= budget) return false;
+    if (spent() > 0 && bytes + JSON.stringify(change).length > byteBudget) return false;
     return true;
   };
+  /** The app refused this change at this fingerprint earlier in this same pass. */
+  const refusedThisPass = (id: string, fp: string): boolean => options.passId !== undefined && failing.get(id)?.fingerprint === fp && failing.get(id)?.pass === options.passId;
 
   /** Land one change. False when the app refused this record; a failure that is not the record's own throws. */
   const land = async (change: IcsEventChange, fp: string): Promise<boolean> => {
+    tried++;
     try {
       await ctx.land(change);
       failing.delete(change.eventId);
@@ -371,6 +387,7 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
         error: said,
         firstFailedAt: held?.fingerprint === fp ? held.firstFailedAt : at,
         failedAt: at,
+        ...(options.passId === undefined ? {} : { pass: options.passId }),
       });
       return false;
     }
@@ -382,6 +399,7 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
       if (seen.get(event.eventId) === fp) continue;
       const held = failing.get(event.eventId);
       if (held?.fingerprint === fp && held.attempts >= ICS_ROW_ATTEMPTS) continue;
+      if (refusedThisPass(event.eventId, fp)) continue;
       if (!fits(event)) {
         more = true;
         break;
@@ -395,6 +413,7 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
     const inFeed = new Set(events.map((e) => e.eventId));
     for (const eventId of more ? [] : seen.ids()) {
       if (inFeed.has(eventId)) continue;
+      if (refusedThisPass(eventId, 'removed')) continue;
       const change: IcsEventChange = { change: 'removed', connectionId: key.connectionId, calendarId: key.calendarId, eventId, observedAt: now() };
       if (!fits(change)) {
         more = true;
@@ -424,7 +443,7 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
     unreadable: unreadable.length,
     landed: { upserts, removed },
     unreadZones: [...zones.unread].sort(),
-    failing: [...failing.values()].sort((a, b) => (a.eventId < b.eventId ? -1 : 1)),
+    failing: keptFailing([...failing.values()], options.maxFailing),
   };
   await ctx.state.put(ICS_SYNC_STATE, synced);
   if (stop !== undefined) {
@@ -442,6 +461,12 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
     unreadZones: synced.unreadZones,
     ...(options.reportVersion ? { version: await feedVersion(fetched.etag, fetched.text) } : {}),
   };
+}
+
+/** The failing events a record keeps: all, or the `max` with the most attempts (the rest are tried afresh), in id order. */
+function keptFailing(all: IcsRowFailure[], max: number | undefined): IcsRowFailure[] {
+  const kept = max === undefined || all.length <= max ? all : [...all].sort((a, b) => b.attempts - a.attempts || (a.eventId < b.eventId ? -1 : 1)).slice(0, max);
+  return kept.sort((a, b) => (a.eventId < b.eventId ? -1 : 1));
 }
 
 /** What a sweep call answers for one scope: {@link IcsSyncResult}, or why it did not finish. */

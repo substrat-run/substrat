@@ -1,6 +1,7 @@
 import {
   CONNECTOR_CALL_PATH,
   CONNECTOR_PROBE_PATH,
+  CONNECTOR_LANDING_INVOKE_MAX_BYTES,
   ConnectorLandingFailed,
   connectorLandingDoor,
   connectorLandingDoorClient,
@@ -127,10 +128,15 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
       const landing = connectorLandingDoorClient(fetch as never, { door, record: req.binding.scopeId }, mintConnectorCallNonce);
       const answer = await runIcsCall(body, {
         fetch: recording,
-        options: { reportVersion: true, ...('config' in req && req.config !== undefined ? icsCallOptionsOf(req.config) : {}) },
+        options: { reportVersion: true, maxFailing: ICS_REMOTE_MAX_FAILING, ...('config' in req && req.config !== undefined ? icsCallOptionsOf(req.config) : {}) },
         scope: async () => {
           const scope = await landing.scope();
-          return { invoke: async (operation, input) => scope.invoke(operation, input).catch((e: unknown) => Promise.reject(refusalOf(e))) };
+          return {
+            invoke: async (operation, input) => {
+              if (new TextEncoder().encode(JSON.stringify(input ?? null)).length > ICS_LANDING_BODY_MAX) throw tooLarge();
+              return scope.invoke(operation, input).catch((e: unknown) => Promise.reject(refusalOf(e)));
+            },
+          };
         },
         state: kept.state,
       });
@@ -176,6 +182,16 @@ function scriptCredentialFetch(
     onViolation: (v) =>
       console.warn(JSON.stringify({ connector: 'credential-binding', provider: v.provider, connectionId: of.id, field: v.field, host: v.host, method: v.method, hop: v.hop, outcome: 'refused', admits: v.binding.hosts })),
   });
+}
+
+/** The failing events one call's answer keeps, so the carried state and the answer stay inside the call contract. */
+const ICS_REMOTE_MAX_FAILING = 300;
+/** What the landing door admits of one invoke's body, less what it wraps around the input. */
+const ICS_LANDING_BODY_MAX = CONNECTOR_LANDING_INVOKE_MAX_BYTES - 1024;
+
+/** An event the door cannot carry is that event's own refusal: counted as an attempt, and the pass goes on. */
+function tooLarge(): Error {
+  return Object.assign(new Error(`the event is larger than the landing door admits (${Math.floor(CONNECTOR_LANDING_INVOKE_MAX_BYTES / 1024)} KiB)`), { status: 400, code: 'validation_failed' });
 }
 
 /**

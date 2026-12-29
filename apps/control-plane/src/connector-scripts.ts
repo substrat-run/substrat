@@ -667,6 +667,8 @@ export function placedSweepServe<Io extends { state?: ConnectionContext['state']
     let last: { more: boolean; outcome: Record<string, unknown> } | undefined;
     let version: unknown;
     const totals = { upserts: 0, removed: 0 };
+    // One id for the pass, sent in every chunk: an event the app refused in this pass is not tried again in it.
+    const passId = mintConnectorCallNonce();
     for (let chunk = 0; chunk < maxChunks; chunk++) {
       const carried: { key: string; value: unknown }[] = [];
       for (const key of placement.state.keys) {
@@ -675,7 +677,9 @@ export function placedSweepServe<Io extends { state?: ConnectionContext['state']
       }
       for (const prefix of placement.state.prefixes) carried.push(...(await state.list(prefix)));
       // A state the contract would refuse to carry is a scope this sweep cannot place: it stays in process, whole.
-      if (carried.length > CONNECTOR_CALL_STATE_MAX_KEYS || JSON.stringify(carried).length > CONNECTOR_CALL_STATE_MAX_BYTES) {
+      // The contract counts bytes, and the answer carries the state back with the chunk's writes added, so the
+      // call is placed only while the state is well inside it.
+      if (carried.length > CONNECTOR_CALL_STATE_MAX_KEYS || new TextEncoder().encode(JSON.stringify(carried)).length > CONNECTOR_CALL_STATE_MAX_BYTES / 2) {
         if (chunk === 0) return local(request, io);
         return { ok: true, result: sweptResult(landed, true, last?.outcome ?? {}, totals), state: [], uses: [] };
       }
@@ -683,18 +687,20 @@ export function placedSweepServe<Io extends { state?: ConnectionContext['state']
       try {
         response = await scriptReconcile(env, spec as ConnectorScriptSpec, {
           state: connectionState,
-          request: { ...request, state: carried, config: { ...spec.config(), landingsPerPass: String(placement.chunk), ...(placement.chunkBytes === undefined ? {} : { landingBytesPerPass: String(placement.chunkBytes) }) }, credentialBinding: bindingsOf(request.connection.secret) } as Extract<ConnectorScriptCallRequest, { role: 'sweep' }>,
+          request: { ...request, state: carried, config: { ...spec.config(), landingsPerPass: String(placement.chunk), passId, ...(placement.chunkBytes === undefined ? {} : { landingBytesPerPass: String(placement.chunkBytes) }) }, credentialBinding: bindingsOf(request.connection.secret) } as Extract<ConnectorScriptCallRequest, { role: 'sweep' }>,
           landings: { operations: [request.binding.operation], uploads: 0 },
           seconds: CONNECTOR_LANDING_DOOR_MAX_SECONDS,
         });
       } catch (e) {
         // Nothing of this call is kept: its writes were never answered. What earlier chunks landed stands.
         if (chunk === 0) throw e;
+        sweepChunkFailed(spec.provider, request, chunk, e);
         return { ok: true, result: sweptResult(landed, true, last?.outcome ?? {}, totals), state: [], uses: [] };
       }
       for (const use of response.uses) await io.recordUse?.(use);
       if (!response.ok) {
         if (chunk === 0) return { ...response, uses: [] };
+        sweepChunkFailed(spec.provider, request, chunk, response.error);
         return { ok: true, result: sweptResult(landed, true, last?.outcome ?? {}, totals), state: [], uses: [] };
       }
       for (const write of response.state) await state.put(write.key, write.value);
@@ -714,6 +720,13 @@ export function placedSweepServe<Io extends { state?: ConnectionContext['state']
     }
     return { ok: true, result: sweptResult(landed, last?.more === true, last?.outcome ?? {}, totals), state: [], uses: [] };
   };
+}
+
+/** One line for a later chunk that failed: which, and the status or that it was unreachable; nothing the provider said. */
+function sweepChunkFailed(provider: string, request: { connection: { id: string | null } }, chunk: number, why: unknown): void {
+  const text = why instanceof Error ? why.message : typeof why === 'string' ? why : '';
+  const status = /\bHTTP (\d{3})\b/.exec(text)?.[1] ?? 'unreachable';
+  console.warn(JSON.stringify({ connector: 'sweep-chunk', provider, connectionId: request.connection.id, chunk, outcome: 'failed', status }));
 }
 
 /** The pass's answer: the last chunk's outcome, with what every chunk landed summed, and the feed's version left out. */

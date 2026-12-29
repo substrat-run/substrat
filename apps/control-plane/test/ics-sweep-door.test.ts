@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { ICS_SCRIPT_ROLES, ICS_SCRIPT_SWEEP, serveIcsCall } from '@substrat-run/connector-ics';
 import {
@@ -294,6 +294,75 @@ describe("the iCal sweep on the connector's script, landing through a door (§5.
     // The next pass reads no cursor but the fingerprints it holds, so nothing lands twice here.
     expect(outcomeOf(await serve())).toMatchObject({ landed: 0 });
     expect(w.landed).toHaveLength(3);
+  });
+
+  it('spends an event\'s attempts one a pass, as in process, however many calls the pass makes', async () => {
+    const { w, serve } = world(2);
+    w.feed = feedOf('a', 'b', 'c', 'd', 'e', 'f', 'g');
+    w.refuse = (uid) => (uid === 'a' ? 'no room' : null);
+    await serve();
+    expect(w.tried['a']).toBe(1);
+    expect(w.landed.map((l) => l.uid)).toEqual(['b', 'c', 'd', 'e', 'f', 'g']);
+    await serve();
+    expect(w.tried['a']).toBe(2);
+    await serve();
+    expect(w.tried['a']).toBe(3);
+    expect(w.scopeState.rows.get('sync')).toMatchObject({ failing: [{ attempts: 3 }] });
+    await serve();
+    expect(w.tried['a']).toBe(3);
+  });
+
+  it('counts what a call tries, not only what lands, so an app refusing everything is not asked for the whole calendar in one call', async () => {
+    const { w, serve } = world(5);
+    const uids = Array.from({ length: 60 }, (_, i) => `e${String(i).padStart(2, '0')}`);
+    w.feed = feedOf(...uids);
+    w.refuse = () => 'no room';
+    await serve();
+    // At most the chunks a pass may make, each of the declared size.
+    expect(w.callsMade).toBeLessThanOrEqual(10);
+    expect(Object.keys(w.tried).length).toBeLessThanOrEqual(50);
+    for (let pass = 0; pass < 3; pass++) await serve();
+    // Later passes get to the events the first never reached, and none is tried past its attempts.
+    expect(Object.keys(w.tried)).toHaveLength(60);
+    expect(Math.max(...Object.values(w.tried))).toBe(3);
+  });
+
+  it('holds an event the landing door cannot carry as that event\'s own refusal, and lands the one after it', async () => {
+    const { w, serve } = world(5);
+    const event = (uid: string, extra: string[] = []) => ['BEGIN:VEVENT', `UID:${uid}@example.com`, 'DTSTART:20261201T090000Z', `SUMMARY:${uid}`, ...extra, 'END:VEVENT'];
+    w.feed = ['BEGIN:VCALENDAR', 'VERSION:2.0', ...event('a'), ...event('b', [`DESCRIPTION:${'x'.repeat(300 * 1024)}`]), ...event('c'), 'END:VCALENDAR', ''].join('\r\n');
+    const answer = outcomeOf(await serve());
+    expect(answer).toMatchObject({ outcome: { ok: true } });
+    expect(w.landed.map((l) => l.uid)).toEqual(['a', 'c']);
+    expect(w.tried['b']).toBeUndefined();
+    expect(w.scopeState.rows.get('sync')).toMatchObject({ failing: [{ attempts: 1, error: expect.stringContaining('larger than the landing door admits') }] });
+  });
+
+  it('judges the carried state by its bytes: a state the contract would refuse stays in process, though it is fewer characters', async () => {
+    const { w, serve } = world(5);
+    // 150 000 characters, 300 000 bytes in UTF-8.
+    w.scopeState.rows.set('seen:0', { ids: { x: 'é'.repeat(150_000) } });
+    expect(await serve()).toMatchObject({ result: { served: 'here' } });
+    expect(w.local).toBe(1);
+    expect(w.callsMade).toBe(0);
+  });
+
+  it('writes one line when a later call of the pass fails, naming no text the provider sent', async () => {
+    const { w, serve, scriptEnv } = world(1);
+    const real = scriptEnv.CONNECTOR_CALLS!.callScript;
+    scriptEnv.CONNECTOR_CALLS!.callScript = async (target, raw) => {
+      if (w.callsMade >= 1) throw new Error('script answered HTTP 502: secret-looking provider text');
+      return real(target, raw);
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(outcomeOf(await serve())).toMatchObject({ landed: 1, more: true });
+      const lines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('sweep-chunk'));
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0]!)).toEqual({ connector: 'sweep-chunk', provider: 'ics', connectionId: conn, chunk: 1, outcome: 'failed', status: '502' });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("never lands a sweep's door in another scope or for another connection", async () => {
