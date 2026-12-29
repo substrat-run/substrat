@@ -345,6 +345,7 @@ import {
   reconcileEnvironmentScope,
   reconcilePayloadFor,
   reconcileOutcomeOf,
+  releaseReconciledCopy,
   reconcileThenReassert,
   reconcilePendingHostnames,
   runHostnameIssuance,
@@ -6809,7 +6810,7 @@ async function reconcileOneScope(
     // #2071: the version just asserted reached, so the shapes are that version's reviewed ones.
     expected,
   );
-  return reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, client, payload);
+  return reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, client, payload, { scope: rec, reached });
 }
 
 /**
@@ -6820,10 +6821,12 @@ async function reconcileOneScope(
  * Exported so the sweep's own path is tested, not only the helper it goes through.
  */
 export async function reconcileReachedScope(
-  admin: Parameters<typeof reconcileThenReassert>[0],
+  admin: Parameters<typeof reconcileThenReassert>[0] & Parameters<typeof releaseReconciledCopy>[0]['admin'],
   node: { tenantId: TenantId; scopeId: ScopeId },
   client: Pick<VerticalClient, 'reconcileInstance'> & Parameters<typeof reconcileThenReassert>[3],
   payload: Awaited<ReturnType<typeof reconcilePayloadFor>>,
+  /** How the deployment was chosen, by which a mark it answers on the scope's live store is settled. */
+  chosen?: { scope: Parameters<typeof releaseReconciledCopy>[1]; reached: Parameters<typeof releaseReconciledCopy>[2] },
 ): Promise<'unsupported' | ReconcileOutcome> {
   const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, client, (carry) =>
     reconcileOrUnsupported(() =>
@@ -6842,6 +6845,7 @@ export async function reconcileReachedScope(
       }),
     ),
   );
+  if (chosen) await releaseReconciledCopy({ admin, actor: SWEEP_ACTOR }, chosen.scope, chosen.reached, outcome);
   // #2185: with whether it finished the version's retirements, for the receipt the sweep writes.
   return outcome === 'unsupported' ? 'unsupported' : reconcileOutcomeOf(payload.entityGrants, outcome, payload.entitlements);
 }

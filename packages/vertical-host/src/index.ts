@@ -558,9 +558,10 @@ export interface VerticalScopeHost {
    * K-69: the platform's word that this deployment serves one scope for `tenantId`, held by the scope
    * itself, so its own alarm can tell without a sweeper's roster. Called where the scope is noted on
    * that roster (provision, seat, reconcile), and never after a load. Optional: a host built before it
-   * has none, and its scopes keep asking the sweeper.
+   * has none, and its scopes keep asking the sweeper. `keptCopy`: the scope's store here is marked a kept
+   * copy (#1722), which a reconcile answers, so the platform can settle the mark against the route.
    */
-  noteServedLocal?(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }>;
+  noteServedLocal?(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean; keptCopy?: true }>;
   /** #2005: remove a mistaken copy marker, given the directory's classification, which must be
    *  primary. */
   clearCopyMarkLocal(scopeId: ScopeId, lineage: ScopeLineage, expect?: LoadMarker): Promise<{ cleared: boolean }>;
@@ -4476,7 +4477,7 @@ export function mountPlatformSurface<Env extends object>(
         });
         await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
         // K-69: and the same word held by the scope, which its own alarm's roster gate reads.
-        await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
+        const noted = await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
         return c.json({
           tenantId: body.tenantId,
           scopeId: body.scopeId,
@@ -4485,6 +4486,7 @@ export function mountPlatformSurface<Env extends object>(
           ...skippedConnectionGrantsAnswer(seated?.skippedConnectionGrants),
           ...contractBindingsAnswer(seated?.contractBindings),
           ...(seated?.sealingKeys === undefined ? {} : { sealingKeys: seated.sealingKeys }),
+          ...(noted?.keptCopy ? { keptCopy: true } : {}),
         });
       }
       if (!deps.resolveOwner) throw new HTTPException(501, { message: 'this app keeps no owner-of-record to reconcile from' });
@@ -4552,7 +4554,7 @@ export function mountPlatformSurface<Env extends object>(
     });
     await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
     // K-69: and the same word held by the scope, which its own alarm's roster gate reads.
-    await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
+    const noted = await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
     return c.json({
       tenantId: body.tenantId,
       scopeId: body.scopeId,
@@ -4565,6 +4567,7 @@ export function mountPlatformSurface<Env extends object>(
       // #2430: and any delivered connection grant it did not seat, naming a reserved key.
       ...skippedConnectionGrantsAnswer(reconciled?.skippedConnectionGrants),
       ...contractBindingsAnswer(reconciled?.contractBindings),
+      ...(noted?.keptCopy ? { keptCopy: true } : {}),
     });
   });
 

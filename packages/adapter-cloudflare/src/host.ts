@@ -2085,7 +2085,7 @@ interface ScopeStubRpc {
   closeWorldBuild(at: string): Promise<boolean>;
   /** Mark the scope a copy (#2005); whether this call stamped it. */
   markCopy(): Promise<boolean>;
-  noteServed(tenantId: TenantId, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean }>;
+  noteServed(tenantId: TenantId, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean; keptCopy?: true }>;
   /** What a background pass holds the scope's work by (#1713, #1722); scope code from before #1722's half answers the lifecycle alone. */
   lifecycle(background: true): Promise<StoredScopeLifecycle | null | Required<BackgroundHold>>;
   /** #2016: how `tenantId` reads against the scope's record, and its lifecycle — one door's read. */
@@ -6469,9 +6469,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * The vertical's surface calls it where it notes the scope on its sweeper's roster: provision, seat
    * and reconcile. Made where the scope is served, through the object's door: a move's hold waits it
    * out, so it never writes into a source whose work state the move has already taken. Where a facet
-   * serves the scope, the facet refuses it and its supervisor keeps asking the sweeper.
+   * serves the scope, the facet refuses it and its supervisor keeps asking the sweeper. `keptCopy`: the
+   * scope's store here is marked a kept copy (#1722), which the platform settles against the route.
    */
-  async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }> {
+  async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean; keptCopy?: true }> {
     // K-74: with the executors this fetch-path host names, so the scope notes the digest its alarm is compared with.
     return this.scopeStub(scopeId).noteServed(tenantId, this.executorSubscribers());
   }

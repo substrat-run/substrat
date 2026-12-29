@@ -1,7 +1,8 @@
-import { errorCodeOf, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { errorCodeOf, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
+import type { ScopeDeployment } from './scope-deployment.js';
 import type { VerticalClient } from './vertical-client.js';
 
 export interface ScopeCopyCleanup {
@@ -46,7 +47,7 @@ export async function assertNoUnreachableScopeCopies(
 /** Stable keyset walk for a scope. Reap holds a claim; erasure checks the final
  * row count atomically, so a move recorded during this walk forces a retry. */
 export async function listAllScopeScriptCopies(
-  admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
+  admin: Pick<HostAdmin, 'listScopeScriptCopies'>, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
 ): Promise<ScopeScriptCopy[]> {
   const copies: ScopeScriptCopy[] = [];
   let after: { scriptRef: string; moveId: string } | undefined;
@@ -67,7 +68,7 @@ async function routeOf(input: ScopeCopyCleanup, tenantId: TenantId, scopeId: Sco
 
 /** `routeOf` for a scope record already read; `versionOf` lets a caller share its version reads. */
 export async function routeOfScope(
-  input: Pick<ScopeCopyCleanup, 'admin' | 'actor'>,
+  input: { admin: Pick<HostAdmin, 'getVersion'>; actor: PlatformActorId },
   scope: { servingRef?: string | null; vertical?: string | null; verticalVersionId?: string | null },
   versionOf: (id: string, vertical: string) => Promise<{ deploymentRef: string | null } | undefined> =
     (id, vertical) => input.admin.getVersion(input.actor, id, vertical),
@@ -82,6 +83,109 @@ export async function hasCarriedAwayTombstone(holder: VerticalClient, scopeId: S
   const meta = await holder.readTombstoneTable(scopeId, { table: '_substrat_meta', limit: 100, offset: 0 });
   const key = meta.columns.indexOf('key');
   return key >= 0 && meta.rows.some((r) => r[key] === CARRIED_AWAY_KEY);
+}
+
+/** How often a release is tried: a live store takes writes, and each one refuses the release that read before it. */
+const RELEASE_TRIES = 3;
+
+/** What `releaseLiveCopy` needs of the directory, and of the deployment holding the store. */
+export type LiveCopyAdmin = Pick<HostAdmin,
+  'getScopeRecord' | 'getVersion' | 'listScopeScriptCopies' | 'settleScopeScriptCopy' | 'recordKeptCopyResolution' | 'recordOpsFailure'>;
+export type LiveCopyHolder = Pick<VerticalClient, 'keptCopy' | 'loadMarker' | 'releaseKeptCopy'>;
+
+/**
+ * Take a kept copy's mark off the store a scope is served from (#1722). A wipe that is refused marks the store it
+ * was sent to, and a move back to that script can land between the wipe's reading of the route and the wipe, or
+ * between the move's load and its route change. The mark then stands on the live store, which runs no background
+ * work and refuses every load. So whoever may have marked a store, or has just routed a scope to one, asks here.
+ *
+ * `script` is where `holder`'s store is. Nothing is done where there is no mark (`unmarked`) or where the scope is
+ * not routed to that script (`elsewhere`: a kept copy, for staff). The store is read before the route and the
+ * release is fenced on what was read, since a wipe refused after it writes on the mark. A release goes to the
+ * admin log, as staff's own does, and settles the script's `kept` entries.
+ *
+ * `marked`: it is live and the mark could not be taken off. Staff are told, with the request that does it.
+ */
+export async function releaseLiveCopy(
+  { admin, actor }: { admin: LiveCopyAdmin; actor: PlatformActorId },
+  { tenantId, scopeId }: { tenantId: TenantId; scopeId: ScopeId },
+  script: string,
+  holder: LiveCopyHolder,
+  /** Where the scope is routed now; a carry has its own reading (`currentRoute`). */
+  routeNow?: () => Promise<string | null>,
+): Promise<'unmarked' | 'elsewhere' | 'released' | 'marked'> {
+  const kept = await holder.keptCopy(scopeId);
+  if (!kept) return 'unmarked';
+  let revision: string | null = null;
+  let owed: ScopeScriptCopy[] = [];
+  try {
+    for (let tries = 1; ; tries += 1) {
+      const marker = await holder.loadMarker(scopeId);
+      if (marker === 'unfenced') throw new ControlPlaneError(501, 'its deployment cannot say what it holds');
+      // Read before the release: a move that keeps this script's copy again has an entry of its own, and that stays.
+      owed = (await listAllScopeScriptCopies(admin, actor, tenantId, scopeId)).filter((c) => c.state === 'kept' && c.scriptRef === script);
+      const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+      if (!scope || (await (routeNow ? routeNow() : routeOfScope({ admin, actor }, scope))) !== script) return 'elsewhere';
+      const out = await holder.releaseKeptCopy({
+        scopeId,
+        revision: marker.revision,
+        loadStamp: marker.loadStamp,
+        ...(!isPrimaryScope(scope) ? { markCopy: { kind: scope.kind, forkedFrom: scope.forkedFrom } } : {}),
+      });
+      if ('released' in out) {
+        revision = marker.revision;
+        break;
+      }
+      if (out.refused === 'not-kept') return 'unmarked';
+      if (tries === RELEASE_TRIES) throw new ControlPlaneError(409, 'the copy changed since it was read');
+    }
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    await admin.recordOpsFailure({
+      actor,
+      operation: 'scope.carry',
+      stage: 'live-copy-marked',
+      tenantId: null,
+      scopeId,
+      status: err instanceof ControlPlaneError ? err.status : 500,
+      message: `scope ${scopeId} is served from its copy in '${script}', which is still marked as kept, so its schedules, ` +
+        `deliveries and jobs may not run: taking the mark off failed (${why}). Release it: POST /tenants/${tenantId}/scopes/` +
+        `${scopeId}/kept-copy/resolve with ${JSON.stringify({ script, action: 'release', acknowledge: { release: true } })}`,
+    });
+    return 'marked';
+  }
+  // The store works again; what is left is the record of it.
+  try {
+    await admin.recordKeptCopyResolution(actor, tenantId, scopeId, {
+      action: 'release', script, liveScript: null, keptAt: kept.keptAt, revisionBefore: revision, revisionAfter: revision,
+    });
+    for (const copy of owed) await admin.settleScopeScriptCopy(actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done');
+  } catch (err) {
+    console.error('kept copy: released as the live store, but not all of it was recorded', { scopeId, err });
+  }
+  return 'released';
+}
+
+/**
+ * `releaseLiveCopy` for a reconcile whose answer says the store it reached is marked (`keptCopy`): the reconcile
+ * reaches the script the scope routes to, so it finds a mark left on a live store by any earlier move. `scope` is the
+ * record the deployment was chosen from. Never throws: the reconcile has landed.
+ */
+export async function releaseReconciledCopy(
+  input: { admin: LiveCopyAdmin; actor: PlatformActorId },
+  scope: Pick<Scope, 'tenantId' | 'id' | 'servingRef' | 'vertical' | 'verticalVersionId'>,
+  reached: ScopeDeployment,
+  answer: { keptCopy?: true } | 'unsupported' | null,
+): Promise<void> {
+  if (!answer || answer === 'unsupported' || answer.keptCopy !== true) return;
+  try {
+    // The script the client is: a serving pin that did not resolve fell back to the bound version's own.
+    const script = reached.via === 'slug' ? null
+      : await routeOfScope(input, reached.via === 'serving-script' ? scope : { ...scope, servingRef: null });
+    if (script) await releaseLiveCopy(input, { tenantId: scope.tenantId, scopeId: scope.id }, script, reached.client);
+  } catch (err) {
+    console.error('kept copy: a reconcile found the mark, and it could not be judged; the next one asks again', { scopeId: scope.id, err });
+  }
 }
 
 /** One eligible source. A changed store is kept, never discarded to satisfy the ledger; a pre-fence one is retained. */
@@ -143,6 +247,17 @@ async function retryEligibleCopy(
     // An earlier wipe may have committed and only the ledger receipt failed. Its tombstone is
     // proof of deletion, whereas a changed store with no tombstone must be kept for review.
     const alreadyWiped = await hasCarriedAwayTombstone(holder, copy.scopeId);
+    // The scope may have been moved back here since the route was read above: then this is its live store, and
+    // the mark the refusal left on it comes off.
+    if (!alreadyWiped && (await routeOf(input, copy.tenantId, copy.scopeId)) === copy.scriptRef) {
+      const live = await releaseLiveCopy(input, copy, copy.scriptRef, holder);
+      if (live !== 'elsewhere') {
+        const state = live === 'marked' ? 'kept' : 'done';
+        await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
+          state, { loadStamp: copy.loadStamp, revision: copy.revision });
+        return state;
+      }
+    }
     if (!alreadyWiped) await recordKeptSource(input, copy);
     await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
       alreadyWiped ? 'done' : 'kept', { loadStamp: copy.loadStamp, revision: copy.revision });

@@ -442,7 +442,7 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
-import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
+import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -9359,6 +9359,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ]);
       throw error;
     }
+    // A clean-up pass that read the route before it moved may have marked this copy between its load and now.
+    if (moveId) await releaseLiveCopy({ admin: c.var.admin, actor }, { tenantId, scopeId }, servingRef, dest).catch((e: unknown) => {
+      const why = e instanceof Error ? e.message : String(e);
+      return recordFailure({
+        actor, operation: 'scope.move', stage: 'live-copy-marked', tenantId: null, scopeId, reference: moveId, status: mapError(e).status,
+        message: `scope ${scopeId} moved to '${servingRef}', and its copy there could not be asked whether it is marked as kept (${why}). ` +
+          'If it is, its schedules, deliveries and jobs may not run: GET /tenants/' + `${tenantId}/scopes/${scopeId}/copies says so`,
+      }, e);
+    });
     // #1674: the scope now routes to a different store, so put the directory's recorded OFF positions back
     // there, cheap and idempotent when the dump or the restore did; then what the platform sent since the export.
     try {
@@ -10196,11 +10205,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * Clear the kept-copy marker of a store the scope routes to (#1722, Codex #2008 r8). A carry
    * keeps a changed source when it reads the route elsewhere; a rollback binding it a moment later
-   * makes that store live, and a live store holds nothing divergent. Fenced on the revision read
-   * now; re-reads the route first, so it never releases a copy the scope has left.
-   *
-   * A kept copy runs no schedules, so a mark that stays on the store the scope is served from is told to
-   * staff, who release it (`POST …/kept-copy/resolve`). It does not stop the carry, which has landed.
+   * makes that store live, and a live store holds nothing divergent (`releaseLiveCopy`). A mark that
+   * stays is told to staff and does not stop the carry, which has landed.
    */
   const releaseIfLive = async (
     c: ReqCtx,
@@ -10210,31 +10216,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     holder: VerticalClient,
     script: string,
   ): Promise<void> => {
-    if (!(await holder.keptCopy(scope.id))) return;
-    if ((await currentRoute(c, scope, versionId, carried)) !== script) return;
-    const stillMarked = (status: number, why: string, cause?: unknown): void =>
-      recordCarryCleanup(c, scope, versionId, 'live-copy-marked', new ControlPlaneError(
-        status,
-        `scope ${scope.id} is served from its copy in '${script}', which is still marked as kept, so its schedules do ` +
-          `not run: taking the mark off failed (${why}). Release it: POST /tenants/${scope.tenantId}/scopes/${scope.id}` +
-          `/kept-copy/resolve with ${JSON.stringify({ script, action: 'release', acknowledge: { release: true } })}`,
-        undefined,
-        { cause },
-      ));
-    try {
-      const marker = await holder.loadMarker(scope.id);
-      if (marker === 'unfenced') return;
-      const markCopy = copyLineageOf(scope);
-      const out = await holder.releaseKeptCopy({
-        scopeId: scope.id,
-        revision: marker.revision,
-        loadStamp: marker.loadStamp, // Codex #2008 r13: the store read, not only its revision
-        ...(markCopy ? { markCopy } : {}),
-      });
-      if ('refused' in out && out.refused === 'changed') stillMarked(409, 'the copy changed since it was read');
-    } catch (e) {
-      stillMarked(mapError(e).status, e instanceof Error ? e.message : String(e), e);
-    }
+    await releaseLiveCopy({ admin: c.var.admin, actor: c.get('actor') }, { tenantId: scope.tenantId, scopeId: scope.id }, script, holder,
+      () => currentRoute(c, scope, versionId, carried));
   };
 
   /**
@@ -10811,6 +10794,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               ...(tenantStores.length ? { tenantStores } : {}),
             }),
       );
+      await releaseReconciledCopy({ admin: c.var.admin, actor }, scope, reached, result);
       // #1172: the reconcile succeeded, so record WHICH version it ran against. Without
       // this the sweep would come back and do it again on the next pass — the console
       // button and the automatic phase have to write the same receipt, or pressing the
@@ -10826,7 +10810,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // (`substrat scope provision` prints it, and `/health` keeps reporting the gap
       // until it closes). Absent when nothing failed, so the response is unchanged for
       // every scope that has no declared store or already has them all.
-      return c.json(storeErrors.length ? { ...result, storeError: storeErrors.join('; ') } : result);
+      const { keptCopy: _mark, ...answer } = result; // the platform's own, and settled above
+      return c.json(storeErrors.length ? { ...answer, storeError: storeErrors.join('; ') } : answer);
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         // Both halves failed. The store fault is usually the CAUSE (an unmigrated or

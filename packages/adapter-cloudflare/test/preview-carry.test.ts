@@ -300,6 +300,9 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     const promise = new Promise<void>((r) => (resolve = r));
     return { promise, resolve };
   };
+  /** Whether the copy in one namespace runs no background work, as a kept copy. */
+  const heldIn = async (ns: DurableObjectNamespace, sid: ScopeId) =>
+    (await (ns.get(ns.idFromName(sid)) as unknown as { lifecycle(background: true): Promise<{ keptCopy: boolean }> }).lifecycle(true)).keptCopy;
   /** Holds the FIRST call that matches, until `release`; `reached` says it is being held. */
   const holdFirst = (match: (ref: string, sid: ScopeId, tables?: ScopeDumpTable[]) => boolean) => {
     const reached = deferred();
@@ -1939,7 +1942,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     // The same race, and the call that takes the mark off fails: a marked copy runs no schedules, so staff are told.
     it.each([
       ['does not answer', 500, () => Promise.reject(new Error('no answer'))],
-      ['is refused, since a write landed first', 409, (sid: ScopeId) => writeOn('v1', sid, 'n-late', 'late').then(() => undefined)],
+      ['is refused each time, since a write landed first', 409, (sid: ScopeId) => writeOn('v1', sid, `n-${ulid()}`, 'late').then(() => undefined)],
     ] as const)('when taking the mark off the live copy %s, staff get one row that says what to send', async (_how, status, onRelease) => {
       const p = await fresh(`rb-marked-${status}`, 'rb data');
       const held = holdFirst((ref, sid) => ref === refOf.get(version.v1) && sid === p.scopeId);
@@ -1959,6 +1962,67 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(path).toBe(`/tenants/${t}/scopes/${p.scopeId}/kept-copy/resolve`);
       expect((await resolve(p.scopeId, JSON.parse(body!) as Parameters<typeof resolve>[1])).status).toBe(200);
       expect(await hostFor('v1').keptCopyLocal(p.scopeId)).toBeNull();
+    });
+
+    // The scheduled clean-up's wipe has the same race: it read the route at v2, and the scope goes back to v1.
+    /** A scope whose copy in v1 is left for the clean-up, and a pass that has read the route and stands before its wipe. */
+    const passBeforeItsWipe = async (tag: string) => {
+      const p = await fresh(tag, 'rb data');
+      const v1 = refOf.get(version.v1)!;
+      const onV1 = (ref: string, sid: ScopeId) => ref === v1 && sid === p.scopeId;
+      hooks.wipe = async (ref, sid) => { if (onV1(ref, sid)) throw new Error('no answer'); };
+      expect((await bindTo(p.scopeId, 'v2')).status).toBe(200);
+      const held = holdFirst(onV1);
+      hooks.wipe = held.hook;
+      const pass = retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) });
+      await held.reached;
+      const landed = async () => { held.release(); await pass; };
+      const seen = async () => ({
+        marked: (await hostFor('v1').keptCopyLocal(p.scopeId)) !== null,
+        held: await heldIn(env.PC_V1_SCOPE, p.scopeId),
+        left: (await dir.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: p.scopeId })).filter((c) => c.scriptRef === v1 && c.state !== 'done').map((c) => c.state),
+        rows: (await dir.admin.listOpsFailures(staff, { scopeId: p.scopeId })).map((f) => f.stage).filter((s) => s !== 'source-copy'),
+        released: (await dir.admin.auditLog(staff, { tenantId: t, scopeId: p.scopeId, action: 'resolveKeptCopy' })).length,
+      });
+      return { ...p, onV1, landed, seen };
+    };
+    it('a clean-up whose wipe lands after a rollback is bound leaves no mark on the live copy', async () => {
+      const p = await passBeforeItsWipe('pass-after');
+      expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
+      // The live copy takes a write just as the first release is sent, which refuses that one.
+      let sent = 0;
+      hooks.release = async (_ref, sid) => { if (++sent === 1) await writeOn('v1', sid, 'n-late', 'late'); };
+      try {
+        await p.landed();
+      } finally {
+        delete hooks.release;
+      }
+      expect(sent).toBe(2);
+      expect(await p.seen()).toEqual({ marked: false, held: false, left: [], rows: [], released: 1 });
+      expect(await served(p.hostname)).toEqual({ ref: refOf.get(version.v1), bodies: ['rb data', 'late'] });
+    });
+    it('a clean-up whose wipe lands between the load and the bind of a rollback leaves none either', async () => {
+      const p = await passBeforeItsWipe('pass-between');
+      let fired = false;
+      hooks.restored = async (ref, sid) => { if (!fired && p.onV1(ref, sid)) { fired = true; await p.landed(); expect(await p.seen()).toMatchObject({ marked: true, held: true, left: expect.arrayContaining(['kept']) }); } };
+      try {
+        expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
+      } finally {
+        delete hooks.restored;
+      }
+      // The pass told staff of a kept copy, which it was by then.
+      expect(await p.seen()).toEqual({ marked: false, held: false, left: [], rows: ['source-copy-kept'], released: 1 });
+    });
+    it('a clean-up that cannot take the mark off the live copy tells staff so, and not of a kept copy', async () => {
+      const p = await passBeforeItsWipe('pass-marked');
+      expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
+      hooks.release = async () => { throw new Error('no answer'); };
+      try {
+        await p.landed();
+      } finally {
+        delete hooks.release;
+      }
+      expect(await p.seen()).toEqual({ marked: true, held: true, left: ['kept'], rows: ['live-copy-marked'], released: 0 });
     });
 
     it('on a script that cannot fence the wipe, a rollback that lands first keeps the old script', async () => {
@@ -2254,6 +2318,39 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         expect(reads.filter((r) => r.sid === sid && r.page !== 'whole').length).toBeGreaterThan(10);
       });
     }
+    it('a clean-up whose wipe lands between the load and the route change of a rebind leaves no mark on the live copy', async () => {
+      const { stable, target } = await servingSetup();
+      const sid = await legacyInstall();
+      const move = async (how: 'adopt' | 'rebind', to: string) => {
+        const res = await moveScope(how, sid, to);
+        expect(res.status, await res.clone().text()).toBe(200);
+      };
+      await move('adopt', slug);
+      // Away and back: the first copy at the serving script is left for the clean-up.
+      await move('rebind', target);
+      const held = holdFirst((ref, s) => ref === stable && s === sid);
+      hooks.wipe = held.hook;
+      const pass = retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) });
+      await held.reached;
+      let marked = false;
+      hooks.restored = async (ref, s) => {
+        if (marked || ref !== stable || s !== sid) return;
+        held.release();
+        await pass;
+        marked = (await hostOf.get(stable)!.keptCopyLocal(sid)) !== null;
+      };
+      try {
+        await move('rebind', slug);
+      } finally {
+        delete hooks.restored;
+        delete hooks.wipe;
+      }
+      expect(marked).toBe(true);
+      expect((await dir.admin.getScopeRecord(staff, t, sid))?.servingRef).toBe(stable);
+      expect(await hostOf.get(stable)!.keptCopyLocal(sid)).toBeNull();
+      const left = (await dir.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((c) => c.scriptRef === stable);
+      expect(left.map((c) => c.state)).toEqual(['done', 'done', 'done']);
+    });
     it('an adopt whose restore fails keeps its source, and the sweep leaves it', async () => {
       const { stable } = await servingSetup();
       const sid = await legacyInstall();

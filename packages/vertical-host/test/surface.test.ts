@@ -1776,6 +1776,20 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     expect((await reconcile(ENV)).headers.has(RUNNING_VERSION_HEADER)).toBe(false);
   });
 
+  it.each([
+    ['with an owner', { resolveOwner: async () => OWNER as never }, {}],
+    ['of an environment without one', { resolveOwner: async () => null }, { ownerless: 'seat', environment: true }],
+  ])('a reconcile %s says when the store here is marked a kept copy, and nothing otherwise', async (_of, deps, body) => {
+    const reconcile = async (noted: { noted: boolean; keptCopy?: true }) =>
+      (await appWith(fakeHost({ noteServedLocal: async () => noted, seatScopeLocal: async () => undefined }), deps).request(
+        '/internal/reconcile',
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }) },
+        ENV,
+      )).json();
+    expect(await reconcile({ noted: false, keptCopy: true })).toMatchObject({ scopeId: SCOPE, keptCopy: true });
+    expect(await reconcile({ noted: true })).not.toHaveProperty('keptCopy');
+  });
+
   /**
    * The repair has to include the vertical's OWN half, or it repairs nothing a vertical
    * created for itself. An install that predates a new service principal has no other

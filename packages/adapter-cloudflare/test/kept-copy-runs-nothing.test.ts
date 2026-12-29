@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { permissionKey, principalId, SCOPE_DUE_HOST_KEY, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { scheduleMod } from '@substrat-run/contract-tests';
-import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { PURGE_ALARM_KEY, SCOPE_SERVED_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { cadenceDueHost, firstDueScript } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
@@ -160,6 +160,19 @@ describe('a kept copy runs no schedules', () => {
     await runDurableObjectAlarm(stub(FROM, s));
     await expect.poll(() => ticks(FROM, s), { timeout: 5_000 }).toBe(before + 1);
     expect([await from.lifecycleHeld(s), await added(FROM, s, 'pass')]).toEqual([false, 1]);
+  });
+
+  it('a mark without the word that the scope runs elsewhere holds nothing', async () => {
+    const s = await carried();
+    // As a mark stands that was set before that word was written, and it may stand on a scope's live store.
+    await runInDurableObject(stub(FROM, s), (_i, state) => state.storage.kv.put(SCOPE_SERVED_KEY, tenant));
+    expect(await from.keptCopyLocal(s)).not.toBeNull();
+    expect([await from.lifecycleHeld(s), await added(FROM, s, 'alarm'), await added(FROM, s, 'pass')]).toEqual([false, 1, 1]);
+    // The reconcile is told of it all the same, and one that reaches a copy that is held does not let it run.
+    expect(await from.noteServedLocal(tenant, s)).toEqual({ noted: true, keptCopy: true });
+    const other = await carried();
+    expect(await from.noteServedLocal(tenant, other)).toEqual({ noted: false, keptCopy: true });
+    expect([await from.lifecycleHeld(other), await added(FROM, other, 'alarm')]).toEqual([true, 0]);
   });
 
   it('discarded, and the scope carried back into it, it runs them again', async () => {

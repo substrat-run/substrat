@@ -1337,10 +1337,12 @@ const REAPED_MARKER = '_substrat_reaped';
  * K-69: the roster's word, held by the scope (`noteServed`): the tenant the platform said this
  * deployment serves the scope for, written where it notes the scope on its sweeper's roster
  * (provision, seat, reconcile) and nowhere else. KV, so no dump carries it to a copy, and `deleteAll`
- * takes it with the scope. Read only where `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`: there the scope's own
- * alarm acts on nothing without it (`ownPathHeld`).
+ * takes it with the scope. Read where `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`: there the scope's own
+ * alarm acts on nothing without it (`ownPathHeld`). Empty (`SERVED_ELSEWHERE`): the platform said the
+ * scope runs elsewhere, when it marked this store a kept copy (#1722), and `isKeptCopy` reads that.
  */
 export const SCOPE_SERVED_KEY = 'substrat:scope-served';
+const SERVED_ELSEWHERE = '';
 
 /**
  * The `_substrat_meta` key of the tenant a scope was provisioned for (#1738): written by the first
@@ -8556,13 +8558,19 @@ function scopeClass(
      * it, so the gate does not need a sweeper to ask (`ownPathHeld`). Refused, and nothing written,
      * for a reaped scope, one a facet serves, or one provisioned for another tenant or for none. Then
      * arms the scope's alarm as a provision does, since with the switch on it waited for this word.
+     * `keptCopy`: this store is marked a kept copy (#1722), which the platform settles against the route.
      */
-    async noteServed(tenantId: string, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean }> {
-      if (runtime === 'facet' || (await this.isReaped())) return { noted: false };
+    async noteServed(tenantId: string, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean; keptCopy?: true }> {
+      if (await this.isReaped()) return { noted: false };
+      const kept = this.hasTable('_substrat_meta') && this.metaValue(KEPT_DIVERGENT_KEY) !== null ? { keptCopy: true as const } : {};
+      if (runtime === 'facet') return { noted: false, ...kept };
       if ((await this.scopeClassHere()) === 'supervised') return { noted: false };
       const tenant = tenantIdOf.parse(tenantId);
       await this.ensureMigrations('skip');
       if (this.provisionedFor() !== tenant) return { noted: false };
+      // This call may have begun before the scope was carried away, so it does not take back the platform's word
+      // that the scope runs elsewhere: a release does, once the platform has read the route again.
+      if (this.isKeptCopy()) return { noted: false, keptCopy: true };
       this.ctx.storage.kv.put(SCOPE_SERVED_KEY, tenant);
       // K-74: the app's own fetch-path host names its executors here: the digest of those and this scope's own
       // consumers, for the version that is running, is the second source the alarm's own digest is compared with.
@@ -8576,7 +8584,7 @@ function scopeClass(
       }
       await this.armDueAtProjection(tenant);
       await this.wakeForWaitingWork(tenant);
-      return { noted: true };
+      return { noted: true, ...kept };
     }
 
     /**
@@ -17343,6 +17351,7 @@ function scopeClass(
         if (this.metaValue(WRITE_REVISION_KEY) !== revision) return { refused: 'changed' } as const;
         if (loadStamp !== undefined && this.metaValue(LOAD_STAMP_KEY) !== loadStamp) return { refused: 'changed' } as const;
         this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, KEPT_DIVERGENT_KEY);
+        this.servedHereAgain();
         if (markCopy) this.revision.bookkeeping(() => markCopyOrigin(this.switchSql(), new Date().toISOString()));
         return { released: true } as const;
       });
@@ -17368,6 +17377,7 @@ function scopeClass(
           resolveKept: { revision, ...(loadStamp !== undefined ? { loadStamp } : {}) },
           markCopy: markCopy === true || this.isCopy(), // #2005: as `wipeCarried`
         });
+        this.servedHereAgain();
         return { discarded: true };
       } catch (e) {
         if (errorCodeOf(e) === 'precondition_failed') return { refused: 'changed' };
@@ -17387,16 +17397,35 @@ function scopeClass(
 
     #notKept = false;
     /**
-     * Whether this store is a kept copy (#1722): the scope was carried elsewhere and this copy holds a
-     * write the carry missed, so it waits for staff and runs no background work. Only "no" is
+     * Whether this store is a kept copy that runs no background work (#1722): the scope was carried
+     * elsewhere, and this copy holds a write the carry missed, so it waits for staff. It takes the mark AND
+     * the platform's word that the scope runs elsewhere (`servedElsewhere`), which are written together. A
+     * mark from before that word was written holds nothing: it may be on a scope's live store. Only "no" is
      * remembered, for the instance: the one place that marks a store (`wipeCarried`) forgets it, and
-     * a kept copy reads the marker each time, so a release or a discard is seen at once.
+     * a kept copy reads both each time, so a release or a discard is seen at once.
      */
     private isKeptCopy(): boolean {
       if (this.#notKept) return false;
-      if (this.hasTable('_substrat_meta') && this.metaValue(KEPT_DIVERGENT_KEY) !== null) return true;
+      if (
+        this.hasTable('_substrat_meta') && this.metaValue(KEPT_DIVERGENT_KEY) !== null &&
+        this.ctx.storage.kv.get<string>(SCOPE_SERVED_KEY) === SERVED_ELSEWHERE
+      ) return true;
       this.#notKept = true;
       return false;
+    }
+
+    /** The platform's word that the scope runs elsewhere, written with a kept copy's mark. */
+    private servedElsewhere(): void {
+      this.ctx.storage.kv.put(SCOPE_SERVED_KEY, SERVED_ELSEWHERE);
+      this.#notKept = false;
+    }
+
+    /** Take that word back with the mark: the scope is served here for the tenant it was provisioned for, as before it. */
+    private servedHereAgain(): void {
+      if (this.ctx.storage.kv.get<string>(SCOPE_SERVED_KEY) !== SERVED_ELSEWHERE) return;
+      const tenant = this.provisionedFor();
+      if (tenant === null) this.ctx.storage.kv.delete(SCOPE_SERVED_KEY);
+      else this.ctx.storage.kv.put(SCOPE_SERVED_KEY, tenant);
     }
 
     private metaValue(key: string): string | null {
@@ -17492,6 +17521,8 @@ function scopeClass(
             if (!raw) return;
             const kept = { ...(JSON.parse(raw) as KeptCopy), leftAgain: { to: carriedAway.to, at: carriedAway.at } };
             this.sql.exec(`UPDATE _substrat_meta SET value = ? WHERE key = ?`, JSON.stringify(kept), KEPT_DIVERGENT_KEY);
+            // Only a caller that reads the route again after a refusal may stop the store's work.
+            if (protectIfChanged) this.servedElsewhere();
           });
           return false;
         }
@@ -17510,7 +17541,7 @@ function scopeClass(
           if (!writtenSince && !(protectIfChanged && changedSince)) return;
           const kept: KeptCopy = { carriedTo: carriedAway.to, keptAt: carriedAway.at, revision: now.revision };
           this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, KEPT_DIVERGENT_KEY, JSON.stringify(kept));
-          this.#notKept = false;
+          this.servedElsewhere();
           // Codex #2008 r12: changed ONLY by a staff clear of the copy marker — the clear's own
           // revisions span exactly the export's and the store's now — so the data is what the carry
           // copied, and only the fresher classification is not. Recorded on the marker with the

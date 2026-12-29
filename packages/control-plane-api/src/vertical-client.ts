@@ -1088,6 +1088,8 @@ export interface ReconciledInstance {
   contractBindings?: { bound: number; unbound: number };
   /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
   seatedContracts?: string[];
+  /** #1722: the scope's store in this deployment is marked a kept copy (`releaseReconciledCopy`). */
+  keptCopy?: true;
 }
 
 /** What a prune visit answered about the scope's settled mail; nothing from a deployment older than it. */
