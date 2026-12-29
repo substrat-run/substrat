@@ -939,7 +939,7 @@ import {
 } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, SCOPE_WAKE_LAKE_HOLD_MS, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
-import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isSameKeptMark, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
+import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { EXPIRING_TUPLES_INDEX_DDL, SETTLED_MAIL_INDEX_DDL, clearSettledMail, type SettledMailAnswer, type StoredMailMode, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
   allRequirementsQuery,
@@ -2039,6 +2039,16 @@ type ImportDumpOptions = {
   /** Told what erasing them again after the load did, so the answer can say. Never sent over the wire. */
   onErasures?: (reapply: ErasureReapply) => void;
 };
+
+/**
+ * Whether two readings of a kept copy's mark are the same mark, unwritten in between (#1722). A wipe refused later
+ * writes its own time on it, so a release that compares it knows of one, however often the store itself is written.
+ */
+function isSameKeptMark(a: KeptCopy, b: KeptCopy): boolean {
+  return a.carriedTo === b.carriedTo && a.keptAt === b.keptAt && a.revision === b.revision &&
+    a.leftAgain?.to === b.leftAgain?.to && a.leftAgain?.at === b.leftAgain?.at &&
+    (a.clearedOnly === undefined) === (b.clearedOnly === undefined) && a.clearedOnly?.revision === b.clearedOnly?.revision;
+}
 
 /**
  * The erasures this scope owes since a load (one key each, the subject after the prefix, the time it

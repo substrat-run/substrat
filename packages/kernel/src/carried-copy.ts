@@ -87,16 +87,6 @@ export interface KeptCopy {
   clearedOnly?: { revision: string | null };
 }
 
-/**
- * Whether two readings of a kept copy's mark are the same mark, unwritten in between (#1722). A wipe refused later
- * writes its own time on it, so a release that compares it knows of one, however often the store itself is written.
- */
-export function isSameKeptMark(a: KeptCopy, b: KeptCopy): boolean {
-  return a.carriedTo === b.carriedTo && a.keptAt === b.keptAt && a.revision === b.revision &&
-    a.leftAgain?.to === b.leftAgain?.to && a.leftAgain?.at === b.leftAgain?.at &&
-    (a.clearedOnly === undefined) === (b.clearedOnly === undefined) && a.clearedOnly?.revision === b.clearedOnly?.revision;
-}
-
 /** The refusal a load into a kept copy answers (409). */
 export const KEPT_COPY_REFUSAL =
   'this copy of the scope holds writes that were not carried to where the scope now runs (#1722); ' +
