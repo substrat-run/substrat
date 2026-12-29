@@ -72,3 +72,58 @@ export function tenantDueEvidenceRange(
   }
   return { since, until };
 }
+
+/** The most tenants' due-work objects one read looks at. */
+export const TENANT_DUE_OBJECTS_MAX = 25;
+
+/**
+ * What a tenant's due-work object holds, for the staff read beside the evidence: counts and times only.
+ * `unread` where the object could not be read, never zero rows.
+ */
+export type TenantDueObjectReading =
+  | {
+      tenantId: string;
+      read: 'read';
+      rows: number;
+      pastDue: number;
+      oldestDueAt: number | null;
+      byKind: Record<string, { rows: number; pastDue: number; oldestDueAt: number }>;
+      /** The stored alarm, null when none; it may lie in the past. */
+      alarmAt: number | null;
+      readAt: number;
+    }
+  | { tenantId: string; read: 'unread'; reason: string };
+
+/** Reads those tenants' due-work objects as they stand. A plain read: no alarm and no row is set, moved, deleted or run. */
+export type TenantDueObjectsReader = (tenantIds: readonly string[]) => Promise<TenantDueObjectReading[]>;
+
+/** The tenants a request names (repeated `tenant`, or comma-separated), or why it cannot be read. */
+export function tenantDueObjectsOf(raw: readonly string[], parse: (id: string) => string): string[] | { refused: string } {
+  const named = [...new Set(raw.flatMap((v) => v.split(',')).map((v) => v.trim()).filter((v) => v !== ''))];
+  if (named.length > TENANT_DUE_OBJECTS_MAX) return { refused: `at most ${TENANT_DUE_OBJECTS_MAX} tenants a read` };
+  try {
+    return named.map(parse);
+  } catch {
+    return { refused: '`tenant` is not a tenant id' };
+  }
+}
+
+/**
+ * What the directory object (the one that holds the registry and arms its own alarm) has stored and waits to run for,
+ * for the same staff read: counts and times only. A kind whose due time the directory does not keep says
+ * `no due time kept`, never zero; `unread` where the object could not be read.
+ */
+export type DirectoryArmedWorkReading =
+  | {
+      read: 'read';
+      /** The stored alarm, null when none; it may lie in the past. */
+      alarmAt: number | null;
+      readAt: number;
+      /** When the object that answered started: close to `readAt` means its start may have just re-armed the alarm. */
+      startedAt: number;
+      kinds: Record<string, { waiting: boolean; count: number | 'not counted'; dueAt: number | 'no due time kept'; pastDue: boolean | 'no due time kept' }>;
+    }
+  | { read: 'unread'; reason: string };
+
+/** Reads the directory object as it stands. A plain read: no alarm is set, moved or deleted and no pass runs. */
+export type DirectoryArmedWorkReader = () => Promise<DirectoryArmedWorkReading>;

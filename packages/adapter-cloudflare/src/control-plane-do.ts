@@ -2421,6 +2421,20 @@ export const BACKFILL_OPERATION = 'directory.version-migrations-backfill';
  */
 export const BACKFILL_FAILURES_KEY = 'versionMigrationsBackfillFailures';
 
+/**
+ * What `ControlPlaneDO.armedWork()` reads for staff: the stored alarm and, per kind of work the alarm arms for, whether
+ * work waits, how many, its due time where the directory keeps one, and whether that time is past. For
+ * `version-migrations-backfill` the count is the failed runs in a row, when there are any.
+ */
+export interface DirectoryArmedWork {
+  /** The alarm stored (ms since the epoch), null when none; it may lie in the past. */
+  alarmAt: number | null;
+  readAt: number;
+  /** When the instance that answered started. Close to `readAt`: its start may have just re-armed the alarm, so the read is no evidence either way. */
+  startedAt: number;
+  kinds: Record<string, { waiting: boolean; count: number | 'not counted'; dueAt: number | 'no due time kept'; pastDue: boolean | 'no due time kept' }>;
+}
+
 /** Where the admin-record catch-ups' stamp is kept (`ControlPlaneDO.catchUpStampAfter`). */
 export const CATCH_UP_STAMP_KEY = 'adminRecordCatchUpStamp';
 /** How many admin rows a start may catch up after the stamp before it moves the stamp. */
@@ -9421,6 +9435,46 @@ export class ControlPlaneDO extends DurableObject {
     touchScopeCopyIn(this.copyStore(), tenantId, key);
   }
 
+  /**
+   * A plain read for staff: the alarm this directory has stored, and what it is waiting to run for. It sets, moves and
+   * deletes no alarm, runs no pass and writes nothing. The directory keeps a due time for a kind only where one is
+   * stored; every other kind says `no due time kept`, which is not zero, and a count a kind does not keep says `not counted`.
+   */
+  /** When this instance was constructed: its constructor arms the alarm where work waits, so a read soon after it is no evidence of a lost one. */
+  private readonly startedAt = Date.now();
+
+  async armedWork(): Promise<DirectoryArmedWork> {
+    const readAt = Date.now();
+    const noTime = 'no due time kept' as const;
+    const kind = (waiting: boolean, count: number | 'not counted', dueAt: number | typeof noTime = noTime): DirectoryArmedWork['kinds'][string] => ({
+      waiting,
+      count,
+      dueAt,
+      pastDue: dueAt === noTime ? noTime : dueAt < readAt,
+    });
+    const outbox = this.routePublisher
+      ? Number((this.sql.exec('SELECT COUNT(DISTINCT key) AS n FROM route_read_model_outbox').one() as { n: number }).n)
+      : 0;
+    const failures = (await this.ctx.storage.get<number>(BACKFILL_FAILURES_KEY)) ?? 0;
+    return {
+      alarmAt: await this.ctx.storage.getAlarm(),
+      readAt,
+      startedAt: this.startedAt,
+      kinds: {
+        'route-read-model': kind(outbox > 0 || this.routeRetryAfter > 0, this.routePublisher ? outbox : 'not counted', this.routeRetryAfter > 0 ? this.routeRetryAfter : noTime),
+        'mirror-backfill': kind(this.directoryMirror?.backfillWanted() ?? false, 'not counted'),
+        cutover: kind(this.directoryCutover?.wanted() ?? false, 'not counted'),
+        // The mirror's own send retry: rows queued to other objects, due when its back-off ends.
+        'mirror-outbox': kind(
+          this.directoryMirror ? this.directoryMirror.queuedCount() > 0 || this.directoryMirror.retryAt() !== null : false,
+          this.directoryMirror ? this.directoryMirror.queuedCount() : 'not counted',
+          this.directoryMirror?.retryAt() ?? noTime,
+        ),
+        'version-migrations-backfill': kind(versionsAwaitSplit(this.kernelSql) || versionsAwaitDigest(this.kernelSql) || failures > 0, failures > 0 ? failures : 'not counted'),
+      },
+    };
+  }
+
   nextScopeCopyDue(tenantId: string, now: string, scopeId?: string): string | null | Promise<string | null> {
     if (this.copiesCutOver(tenantId)) return this.copyRead(tenantId, { kind: 'nextDue', now, scopeId: scopeId ?? null });
     return nextScopeCopyDueIn(this.sql, tenantId, now, scopeId);
@@ -12726,6 +12780,8 @@ type InstallIntentRegister = (tenantId: string, scopeId: string) => Promise<void
 const ROUTE_KICK_EXEMPT = new Set([
   'constructor', 'readRoute', 'kickRouteReadModel', 'settleRouteReadModel', 'publishRouteReadModel',
   'reconcileRouteReadModel', 'routeReadModelStatus', 'ownRouteFlush', 'routeQuiet',
+  // The staff read of the alarm and what it waits on: it must not start the flushes whose backlog it reads.
+  'armedWork',
   // The copy RPCs wait for the owner after their writes commit. The synchronous write helpers
   // take the guard, so this tenant's acknowledgment cannot hold up routes or mirror writes.
   'setScopeServingRef', 'bindScopeVersion', 'bindScopeVersionJudged', 'moveScopeRow',

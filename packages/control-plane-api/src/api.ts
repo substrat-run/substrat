@@ -708,7 +708,7 @@ import {
 } from './store-move-ends.js';
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
-import { tenantDueEvidenceRange, type TenantDueEvidenceReader } from './tenant-due-evidence.js';
+import { tenantDueEvidenceRange, tenantDueObjectsOf, type DirectoryArmedWorkReader, type TenantDueEvidenceReader, type TenantDueObjectsReader } from './tenant-due-evidence.js';
 import {
   brokerHandOffRefusal,
   deployedDoClasses,
@@ -982,6 +982,16 @@ export interface ControlPlaneApiOptions {
    * keeps of the reserve's rescues and the nudge's re-checks. Unset: the route answers 501.
    */
   tenantDueEvidence?: TenantDueEvidenceReader;
+  /**
+   * What `GET /tenant-due/evidence?tenant=` adds: the named tenants' due-work objects as they stand, counts and times
+   * only. Unset: a request naming a tenant answers 501.
+   */
+  tenantDueObjects?: TenantDueObjectsReader;
+  /**
+   * What `GET /tenant-due/evidence?directory=1` adds: the directory object's stored alarm and the work it arms for.
+   * Unset: a request asking for it answers 501.
+   */
+  directoryArmedWork?: DirectoryArmedWorkReader;
   host: ScopeHost;
   /**
    * How edge health reaches the two ends of a cross-vertical edge (#1705 PR 3): the phase's own
@@ -18454,7 +18464,40 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!read) return refuseStatus(c, 501, 'this control plane keeps no tenant due evidence');
     const range = tenantDueEvidenceRange({ since: c.req.query('since'), until: c.req.query('until') }, Date.now());
     if ('refused' in range) return refuse(c, 'validation_failed', range.refused);
-    return c.json(await read(range));
+    // `tenant` (repeated or comma-separated) adds what those tenants' due-work objects hold now: a plain read.
+    // How to read it. (1) A well-formed id of a tenant that does not exist answers like a tenant with nothing due
+    // (`read`, no rows, no alarm): check the id first. (2) A lost alarm is rows > 0 and no alarm, or an alarm well
+    // before `readAt`, seen on two reads some minutes apart; one null can be the first moment of a run. Rows past
+    // their time under a FUTURE alarm are normal: a run in progress or a back-off. (3) WRITE DOWN THE FIRST READ. A
+    // due-work object runs nothing at its start, so reading it changes nothing. The directory object does: waking it
+    // runs its schema pass and, in its constructor, arms its alarm (+1 s) where work waits and none is set, so a
+    // read that wakes it can show an alarm it was woken into; one already awake shows what it had. Nothing is
+    // done to a tenant's own object, and no object is given more than one call, with no time limit on it.
+    // For the directory, `startedAt` close to `readAt` means the start may have just re-armed the alarm: that
+    // read is no evidence either way. After a finished comparison its alarm stands hours ahead with nothing
+    // waiting, which is normal.
+    const named = tenantDueObjectsOf(c.req.queries('tenant') ?? [], (id) => tenantIdSchema.parse(id));
+    if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
+    const wantsDirectory = c.req.query('directory') === '1';
+    if (named.length === 0 && !wantsDirectory) return c.json(await read(range));
+    const objects = options.tenantDueObjects;
+    if (named.length > 0 && !objects) return refuseStatus(c, 501, 'this control plane cannot read a tenant due-work object');
+    const directory = options.directoryArmedWork;
+    if (wantsDirectory && !directory) return refuseStatus(c, 501, 'this control plane cannot read its directory object\'s alarm');
+    // Read independently: an index that fails does not hide the objects, which is what a hunt in an incident needs.
+    const [evidence, namedObjects, directoryObject] = await Promise.all([
+      read(range).then(
+        (r) => r,
+        (err: unknown) => ({ evidence: 'unread' as const, reason: err instanceof Error ? err.message.slice(0, 200) : 'the index did not answer' }),
+      ),
+      named.length > 0 ? objects!(named) : undefined,
+      wantsDirectory ? directory!() : undefined,
+    ]);
+    return c.json({
+      ...evidence,
+      ...(namedObjects ? { objects: namedObjects } : {}),
+      ...(directoryObject ? { directory: directoryObject } : {}),
+    });
   });
 
   app.get('/verticals/:slug/channels', async (c) => {
