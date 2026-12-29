@@ -250,14 +250,16 @@ export async function endBackupsOfDeletedScope(
  * be asked for again. After: a backup taken meanwhile may have been stored since the first pass, and
  * have found the scope still there when it looked. One stored after `remove` finds it gone, and
  * ends itself. The scope is gone by then, so a second pass that fails says that the delete took effect.
+ * `keptMs` is how long the copies are kept from now, for a delete that has a window of its own.
  */
 export async function removeScopeEndingBackups<T>(
   store: Pick<ScopeBackupStore, 'endAll'> | undefined,
   tenantId: string,
   scopeId: string,
   remove: () => Promise<T>,
+  keptMs = DELETED_SCOPE_BACKUP_TTL_MS,
 ): Promise<T> {
-  const expiresAt = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS).toISOString();
+  const expiresAt = new Date(Date.now() + keptMs).toISOString();
   await endBackupsOfDeletedScope(store, tenantId, scopeId, expiresAt);
   const removed = await remove();
   await endBackupsOfDeletedScope(store, tenantId, scopeId, expiresAt).catch((e: unknown) => {

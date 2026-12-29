@@ -1,5 +1,6 @@
 import { rebindReviewReasonIn, type PromotionReviewBinding, type RebindReviewReason, type Scope, type ScopeId, type StoreClassDiff } from '@substrat-run/contracts';
 import { ControlPlaneError, keptServingRefusal, wipeRefusal, type RebindReview, type TenantNarrowedControlPlane } from './authority.js';
+import { copyRefusalOf } from '@substrat-run/control-plane-api';
 
 /**
  * The installs a vertical still backs — and what a builder may do about them (#1592).
@@ -228,10 +229,17 @@ export async function moveBoundScopes(
   return { moved, refusal: null };
 }
 
+/** What a person types to delete a snapshot fork without a copy, after its copy was refused (#5537). */
+export const WITHOUT_COPY_PHRASE = 'delete without a copy';
+
 /** What a Retire did: the scopes gone, and the failure that stopped the run, if any. */
 export interface RetireOutcome {
   retired: string[];
-  failure: { scopeId: string; message: string } | null;
+  /**
+   * `copyRefused`: a snapshot fork that may now be deleted without a copy. With `unanswered` the plane gave no answer,
+   * so it may already be gone; without it, the copy was refused and the fork is as it was.
+   */
+  failure: { scopeId: string; message: string; copyRefused?: true; unanswered?: true } | null;
   /**
    * The retired installs some of whose stored data could not be deleted: the plane answered
    * `storageStranded` and recorded it (#5537). Each is also in `retired`. Absent when there are none.
@@ -258,8 +266,9 @@ export function isRetireArmed(typed: string, count: number): boolean {
 }
 
 /**
- * Retire the chosen installs: archive, release their names, then reap (a snapshot fork
- * is deleted outright). Storage is wiped and there is no restore, so:
+ * Retire the chosen installs: archive, release their names, then reap. A snapshot fork is
+ * deleted, after a copy the plane takes first (#5537); the plane releases its names, and only
+ * after that copy. Storage is wiped and there is no restore from here, so:
  *
  * - **`confirm` must be the count.** Checked first — before the plane is read or written,
  *   so a missing or wrong confirmation is a refusal with no side effects to reason about.
@@ -273,7 +282,13 @@ export function isRetireArmed(typed: string, count: number): boolean {
  */
 export async function retireBoundScopes(
   cp: RetirePlane,
-  input: { vertical: string; scopeIds: readonly string[]; confirm: string },
+  input: {
+    vertical: string;
+    scopeIds: readonly string[];
+    confirm: string;
+    /** #5537: a person's choice to delete ONE chosen fork without a copy, after its copy was refused, with why. */
+    withoutCopy?: { scopeId: string; reason: string };
+  },
   /**
    * Told of each scope once it is gone, in order. The dashboard keeps its own row for an
    * app it installed, and a row left `active` over a reaped scope is a ghost in the Apps
@@ -291,6 +306,10 @@ export async function retireBoundScopes(
     );
   }
   const chosen = pick(await readBoundScopes(cp, input.vertical), input.scopeIds);
+  const { withoutCopy } = input;
+  if (withoutCopy && !chosen.some((s) => s.fork && s.id === withoutCopy.scopeId)) {
+    throw new BoundScopeError(400, 'only a selected snapshot fork may be deleted without a copy — nothing was retired');
+  }
   const retired: string[] = [];
   const dataLeft: string[] = [];
   const answer = (failure: RetireOutcome['failure']): RetireOutcome =>
@@ -301,14 +320,22 @@ export async function retireBoundScopes(
     try {
       if (!s.fork && s.status !== 'archived') await cp.archiveScope(id, { backup: true });
       // Names before the wipe: the plane refuses to reap a scope that still resolves one, and a
-      // still-serving install must never be wiped by accident.
-      await cp.unbindScopeHostnames(id);
-      offline = !s.fork;
-      const { storageStranded } = await (s.fork ? cp.deleteSnapshot(id) : cp.reapScope(id));
+      // still-serving install must never be wiped by accident. A fork's are the plane's to release.
+      if (!s.fork) {
+        await cp.unbindScopeHostnames(id);
+        offline = true;
+      }
+      const { storageStranded } = await (s.fork
+        ? cp.deleteSnapshot(id, withoutCopy?.scopeId === s.id ? { withoutCopy: { reason: withoutCopy.reason } } : { backup: true })
+        : cp.reapScope(id));
       retired.push(s.id);
       if (storageStranded) dataLeft.push(s.id);
     } catch (e) {
       if (!(e instanceof ControlPlaneError)) throw e;
+      const offer = s.fork ? copyRefusalOf(e) : null;
+      if (offer) {
+        return answer({ scopeId: s.id, message: e.message, copyRefused: true, ...(offer === 'unanswered' ? { unanswered: true as const } : {}) });
+      }
       return answer({ scopeId: s.id, message: offline ? wipeRefusal(e, s.id) : (keptServingRefusal(e) ?? e.message) });
     }
     await onRetired?.(s.id);

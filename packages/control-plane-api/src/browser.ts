@@ -7,6 +7,7 @@
  * `test/browser-entry.test.ts` holds that line.
  */
 export { ControlPlaneStaffClient } from './staff-client.js';
+export { copyRefusalOf, FORK_DELETE_COPY_DAYS, type CopyRefusal } from './copy-refusal.js';
 export type { AssistantReadName } from './assistant.js';
 export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
 export type {

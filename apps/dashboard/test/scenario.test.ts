@@ -1396,13 +1396,16 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       archiveScope: async (sid: string) => { calls.push(`archive ${sid}`); status = 'archived'; },
       unbindScopeHostnames: async (sid: string) => void calls.push(`unbind ${sid}`),
       listSnapshots: async () => forks.map((id) => ({ id })),
-      deleteSnapshot: async (sid: string) => { calls.push(`delete ${sid}`); forks = forks.filter((f) => f !== sid); },
-      reapScope: async (sid: string) => { calls.push(`reap ${sid}`); status = 'reaped'; },
+      // #5537: the first copy and the app's own reap answer that some stored data stayed behind.
+      deleteSnapshot: async (sid: string) => { calls.push(`delete ${sid}`); forks = forks.filter((f) => f !== sid); return { storageStranded: forks.length === 1 }; },
+      reapScope: async (sid: string) => { calls.push(`reap ${sid}`); status = 'reaped'; return { storageStranded: true }; },
     } as unknown as Parameters<typeof deleteApp>[1]['controlPlane'];
 
     const [first, second] = forks;
-    await deleteApp(host, { node: acme, appScopeId, controlPlane: cp });
+    let dataLeft = 0;
+    await deleteApp(host, { node: acme, appScopeId, controlPlane: cp }, () => void dataLeft++);
     expect(calls).toEqual([`archive ${appScopeId}`, `unbind ${appScopeId}`, `delete ${first}`, `delete ${second}`, `reap ${appScopeId}`]);
+    expect(dataLeft).toBe(2);
 
     // A second delete wipes nothing: the copies are gone and the scope is already a tombstone.
     calls.length = 0;
@@ -1449,7 +1452,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
           throw new ControlPlaneError(409, 'names bound', undefined, { body: JSON.stringify({ reason: 'names_bound' }) });
         }
         status = 'reaped';
-        return { copying: false };
+        return { copying: false, storageStranded: true };
       },
     } as unknown as Parameters<typeof deleteApp>[1]['controlPlane'];
     const listed = async () => (await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).length;
@@ -1468,7 +1471,10 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     // The copy is whole but a name still resolves: the record and the names go, then the wipe is asked again.
     copyWhole = true;
     calls.length = 0;
-    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toBeNull();
+    let dataLeft = 0;
+    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp }, () => void dataLeft++)).toBeNull();
+    // #5537: the copy job's wipe said some stored data stayed behind.
+    expect(dataLeft).toBe(1);
     // The app's forks are its own recovery copies: they go only after the wipe, never while it is copied.
     expect(calls).toEqual(['reap-job', 'unbind', 'reap-job', 'delete-fork', 'unbind']);
     expect(await listed()).toBe(0);

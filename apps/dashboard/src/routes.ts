@@ -1743,7 +1743,8 @@ export const dashboardRoutes = defineRoutes({
     // A declared route owes an output; the cookie route's empty 204 becomes this 200.
     // `dataKept`: the data is not wiped — why, and what to do. The app may still be listed: while a large app's
     // copy is being made, or after a refused wipe, its record goes only after the wipe.
-    output: z.object({ removed: z.literal(true), dataKept: z.string().optional() }),
+    // `dataLeft` (#5537): the delete went on, but some stored data could not be deleted and is recorded.
+    output: z.object({ removed: z.literal(true), dataKept: z.string().optional(), dataLeft: z.literal(true).optional() }),
     http: { method: 'DELETE', path: '/apps/{id}' },
   },
   'dashboard/retry-app': {
@@ -2684,10 +2685,13 @@ export const dashboardRoutes = defineRoutes({
       // D-84: a plugin among them is wiped with its data, so its retire carries the confirmation that the
       // export was offered, as a single delete does. Without it nothing is retired and `needsExport` says why.
       exportOffered: z.boolean().optional(),
+      // #5537: delete one selected snapshot fork without a copy, after `failure.copyRefused` named it.
+      // `acknowledge` is what the person TYPED; `reason` goes into the platform's audit entry.
+      withoutCopy: z.object({ scopeId: z.string().min(1), acknowledge: z.string(), reason: z.string().trim().min(1).max(500) }).optional(),
     }),
     output: z.object({
       retired: z.array(z.string()),
-      failure: z.object({ scopeId: z.string(), message: z.string() }).nullable(),
+      failure: z.object({ scopeId: z.string(), message: z.string(), copyRefused: z.literal(true).optional(), unanswered: z.literal(true).optional() }).nullable(),
       // The retired installs some of whose stored data could not be deleted (recorded by the plane).
       dataLeft: z.array(z.string()).optional(),
       // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.

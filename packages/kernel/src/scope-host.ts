@@ -7307,6 +7307,12 @@ export interface KeptCopyResolution {
   revisionAfter: string | null;
 }
 
+/** What a `deleteSnapshot` may say about itself (#5537). */
+export interface DeleteSnapshotOptions {
+  /** A person chose to delete the fork without a copy of it, and why. Written into the audit entry. */
+  withoutCopy?: { reason: string };
+}
+
 /** Filter for `listOpsFailures` — cursor/order/limit exactly as `AuditLogFilter`. */
 export interface OpsFailureFilter {
   tenantId?: TenantId;
@@ -7772,9 +7778,10 @@ export interface ScopeHost {
    * Removes, in order: the scope's hostname bindings (a reaped preview URL must stop
    * resolving), the directory row, and the scope's own storage (the DO's SQLite / the
    * adapter's file). Audited as `deleteSnapshot` with the fork's provenance in the
-   * entry, so the log records what was reaped and where it came from.
+   * entry, so the log records what was reaped and where it came from. `withoutCopy` (#5537) says a
+   * person chose to delete it although no copy could be taken, and the entry keeps their reason.
    */
-  deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: DeleteSnapshotOptions): Promise<void>;
 
   /** Enforcement-input writes: roles, assignments, grants, membership. */
   readonly admin: HostAdmin;

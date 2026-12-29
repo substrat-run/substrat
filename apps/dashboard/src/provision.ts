@@ -824,22 +824,32 @@ const ARCHIVABLE_STATUSES = new Set(['provisioning', 'active', 'suspended']);
  *
  * Idempotent: a fork already deleted is no longer listed, and a scope already reaped
  * (or never in the directory) is not reaped again.
+ *
+ * `onDataLeft` is told when the plane answered that some stored data of the app or of a copy could
+ * not be deleted (#5537). The delete goes on as it would have; only what is said about it changes.
  */
-export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<string | null> {
+export async function deleteApp(
+  host: ScopeHost,
+  input: Parameters<typeof deprovisionApp>[1],
+  onDataLeft: () => void = () => {},
+): Promise<string | null> {
   const { tenantId } = input.node;
+  const left = (answer: { storageStranded?: boolean } | undefined | void) => {
+    if (answer?.storageStranded) onDataLeft();
+  };
   const cp = input.controlPlane;
   if (cp) {
     // An app already offline, and one that is too large to copy in one request, are deleted the other way
     // round: the copy is made by the plane's copy job while the record and the names stay, the wipe waits for
     // it, and the record goes only after the wipe. A repeated Delete finds the copy made and goes on.
     const cur = await cp.scopeStatus(input.appScopeId, { strict: true });
-    if (cur?.status === 'archived') return deleteArchivedApp(host, input, cp);
+    if (cur?.status === 'archived') return deleteArchivedApp(host, input, cp, left);
     if (cur?.status === 'reaped') {
       // Wiped by an earlier press whose last steps did not finish: the snapshot copies go, then the record.
       await markDeleteUnfinished(host, input);
       await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
-      const left = await wipeApp(input, cp, async () => undefined, { copying: () => false });
-      if (left !== null) return left;
+      const kept = await wipeApp(input, cp, left, async () => undefined, { copying: () => false });
+      if (kept !== null) return kept;
       await finishDeletion(host, input);
       return null;
     }
@@ -850,9 +860,9 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
       if (!isTooLargeToCopy(e)) throw e;
       // Offline at once, plainly: the copy is made after this, so nothing can be written between it and the wipe.
       await cp.archiveScope(input.appScopeId);
-      return deleteArchivedApp(host, input, cp);
+      return deleteArchivedApp(host, input, cp, left);
     }
-    return wipeApp(input, cp);
+    return wipeApp(input, cp, left);
   }
   await deprovisionApp(host, { ...input, backupFirst: true });
   const staff = platformActorId.parse(ulid());
@@ -893,15 +903,19 @@ async function removeAppRecord(host: ScopeHost, input: Parameters<typeof deprovi
 const FORK_KEPT_TEXT =
   'The app and its data are deleted. One snapshot copy of it could not be deleted yet and remains. Press Delete again to remove it.';
 
+/** Told what a reap or a fork's delete answered, for the data it could not delete (#5537). */
+type NoteLeft = (answer: { storageStranded?: boolean } | undefined | void) => void;
+
 /** Delete the forks of an app, and wipe it when it is archived. A refusal is answered as why the data is kept. */
 async function wipeApp(
   input: Parameters<typeof deprovisionApp>[1],
   cp: TenantNarrowedControlPlane,
+  note: NoteLeft,
   wipe: () => Promise<void> = async () => {
     // "Wiped" is answered only of a scope known to be gone. A read that failed is not that, and a
     // scope left unarchived (its status could not be read above) is refused by the reap itself.
     const cur = await cp.scopeStatus(input.appScopeId, { strict: true });
-    if (cur && cur.status !== 'reaped') await cp.reapScope(input.appScopeId);
+    if (cur && cur.status !== 'reaped') note(await cp.reapScope(input.appScopeId));
   },
   /** The copy job's path: the forks are the app's own recovery copies, so they go only once the wipe has happened. */
   forksAfter?: { copying: () => boolean; wiped?: () => Promise<void> },
@@ -912,10 +926,12 @@ async function wipeApp(
     // first copy is deleted, on every branch that gets here.
     if (left.length > 0) await wiped?.();
     for (const fork of left) {
-      await cp.deleteSnapshot(scopeIdSchema.parse(fork.id)).catch((e: unknown) => {
-        console.error('dashboard: a snapshot copy of a deleted app was not deleted', { snapshotId: fork.id });
-        throw e;
-      });
+      note(
+        await cp.deleteSnapshot(scopeIdSchema.parse(fork.id)).catch((e: unknown) => {
+          console.error('dashboard: a snapshot copy of a deleted app was not deleted', { snapshotId: fork.id });
+          throw e;
+        }),
+      );
     }
   };
   try {
@@ -952,15 +968,18 @@ async function deleteArchivedApp(
   host: ScopeHost,
   input: Parameters<typeof deprovisionApp>[1],
   cp: TenantNarrowedControlPlane,
+  note: NoteLeft,
 ): Promise<string | null> {
   let copying = false;
   let namesBound = false;
   const ask = async () => {
-    copying = (await cp.reapScopeAsJob(input.appScopeId)).copying;
+    const answer = await cp.reapScopeAsJob(input.appScopeId);
+    copying = answer.copying;
+    note(answer);
   };
   const mark = () => markDeleteUnfinished(host, input);
   const after = { copying: () => copying || namesBound, wiped: mark };
-  let asked = await wipeApp(input, cp, async () => {
+  let asked = await wipeApp(input, cp, note, async () => {
     try {
       await ask();
     } catch (e) {
@@ -975,7 +994,7 @@ async function deleteArchivedApp(
     await markDeleteUnfinished(host, input);
     await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
     deprovisioned = true;
-    asked = await wipeApp(input, cp, ask, { copying: () => copying, wiped: mark });
+    asked = await wipeApp(input, cp, note, ask, { copying: () => copying, wiped: mark });
   }
   if (copying) return COPYING_TEXT;
   if (asked !== null) return asked;
