@@ -854,8 +854,9 @@ export function prePromoteCopySkipsIn(body: unknown): PromoteCopySkip[] | null {
  * of the scope in its own deployment.
  *
  * `leftOut` names the app's own indexes and triggers a restore of a backup does not put back (`dumpObjectsPlan`),
- * and is `not known` where the app was built before a copy carried them. A copy carries the app's views and a
- * restore puts them back, so they are never in it. A copy a restore would refuse for one of them is not kept.
+ * and is `not known` where the copy names none: an app built before a copy carried them, which did not let the
+ * platform read them either. The app's views are carried too; where such an app names its indexes and triggers
+ * alone, the list ends with `any views the app has`. A copy a restore would refuse for one of them is not kept.
  */
 export const promoteSafetyCopy = z.discriminatedUnion('kind', [
   z.object({

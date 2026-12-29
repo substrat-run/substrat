@@ -1,13 +1,14 @@
 import {
   DEFAULT_PLATFORM_REQUEST_HISTORY_LIMIT,
   DELIVER_LOGOUT_KIND,
+  SEND_EMAIL_KIND,
   platformRequest,
   type PlatformRequestEntry,
   type PlatformRequestFailure,
   type PlatformRequestFilter,
   type PlatformRequestStatus,
 } from '@substrat-run/contracts';
-import { clearedIntentPayload, ulid } from '@substrat-run/kernel';
+import { CLEARED_EMAIL_MARKER, clearedIntentPayload, MAIL_PERSON_DAYS, settledMailWithoutPerson, ulid } from '@substrat-run/kernel';
 import type { SqlExec } from './introspect.js';
 
 /**
@@ -25,7 +26,7 @@ import type { SqlExec } from './introspect.js';
  *  - **Pending, oldest first** is the drain's read; **newest first, bounded** is the journal's.
  *  - **A settle is a compare-and-set on `pending`**, counts one attempt, and stamps
  *    `settled_at` once the row is over. A repeated settle changes nothing.
- *  - **A send-email row that asked for it (`clearOnSettle`) loses its message, and every
+ *  - **Every send-email row loses its message, and every
  *    deliver-logout row its token,** in the same statement batch that moves it out of `pending`
  *    (#3568), by the kernel's own `clearedIntentPayload`, so the reset link, the code or the token
  *    it carried stays at rest only while the request is pending.
@@ -34,7 +35,7 @@ import type { SqlExec } from './introspect.js';
  *    dropped, as a vertical-host that predates the field drops it, and the outcome stays on
  *    the row.
  *
- * Two bounds of its own, both on write:
+ * Three bounds of its own, all on write:
  *
  *  - **{@link MAX_PENDING_ISSUER_REQUESTS} pending.** Above it a send is refused, as the relay
  *    refused one when the control plane could not take it. Not the kernel's 32: an issuer's mail
@@ -44,8 +45,13 @@ import type { SqlExec } from './introspect.js';
  *    {@link MAX_PENDING_LOGOUTS}: an app that is down keeps its rows pending for a day, and they
  *    must never be why a person's mail is refused. One past that waits in a table of its own.
  *  - **Settled rows are kept {@link SETTLED_RETENTION_DAYS} days**, then pruned on the next write,
- *    a bounded batch at a time, as the sign-in log prunes itself. A settled row keeps the address
- *    it was sent to, which is personal data, and the journal exists to explain a recent failure.
+ *    a bounded batch at a time, as the sign-in log prunes itself.
+ *  - **A settled mail keeps the address it was sent to, and why it was refused, for
+ *    `MAIL_PERSON_DAYS`**, which is what the journal needs to explain a recent failure. Then the object's
+ *    own alarm, or a settle once an hour at most, clears both, a bounded batch at a time
+ *    ({@link clearDueRecipients}), with the kernel's own `settledMailWithoutPerson`.
+ *    The settle writes that time into the payload's mark (`personUntil`). Mail settled before it did has
+ *    none: it is only counted until `CLEAR_STORED_MAIL` is `on` ({@link settledBefore}).
  */
 
 /** The `kind` the issuer's mail is written as — the drain's existing `send-email` handler sends it. */
@@ -101,6 +107,107 @@ export function enqueuePlatformRequest(sql: SqlExec, input: { kind: string; payl
     PRUNE_BATCH,
   );
   return id;
+}
+
+/** When a settled mail's address goes, as its settle marked it. NULL where it did not, or the payload is not JSON. */
+const PERSON_UNTIL = `CASE WHEN json_valid(payload) THEN json_extract(payload, '$.${CLEARED_EMAIL_MARKER}.personUntil') END`;
+/** A mail settled before a settle marked it, that still names who it was to. */
+const STORED = `kind = ? AND status != 'pending' AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.to') END IS NOT NULL
+  AND ${PERSON_UNTIL} IS NULL`;
+
+interface MailRow {
+  id: string;
+  kind: string;
+  payload: string;
+  last_error: string | null;
+  result: string | null;
+  settled_at: string;
+}
+const MAIL_ROW = 'id, kind, payload, last_error, result, settled_at';
+
+const personUntil = (settledAt: string): string => new Date(Date.parse(settledAt) + MAIL_PERSON_DAYS * 24 * 60 * 60_000).toISOString();
+
+/** A cleared mail's payload with the time its address goes in the mark, which is taken with the address. */
+function withPersonUntil(cleared: string, until: string): string {
+  const mail = JSON.parse(cleared) as Record<string, unknown>;
+  return JSON.stringify({ ...mail, [CLEARED_EMAIL_MARKER]: { ...(mail[CLEARED_EMAIL_MARKER] as Record<string, unknown>), personUntil: until } });
+}
+
+/** A payload without its mark's time: the time goes with the address, also where clearing changed nothing else. */
+function withoutPersonUntil(payload: string): string {
+  let mail: unknown;
+  try {
+    mail = JSON.parse(payload);
+  } catch {
+    return payload;
+  }
+  if (typeof mail !== 'object' || mail === null || Array.isArray(mail)) return payload;
+  const mark = (mail as Record<string, unknown>)[CLEARED_EMAIL_MARKER];
+  if (typeof mark !== 'object' || mark === null || !('personUntil' in mark)) return payload;
+  const { personUntil: _gone, ...rest } = mark as Record<string, unknown>;
+  return JSON.stringify({ ...(mail as Record<string, unknown>), [CLEARED_EMAIL_MARKER]: rest });
+}
+
+function clearPerson(sql: SqlExec, row: MailRow, at: string): void {
+  const left = settledMailWithoutPerson(row, at);
+  sql.exec(
+    `UPDATE platform_request SET payload = ?, last_error = ?, result = ? WHERE id = ? AND status != 'pending'`,
+    withoutPersonUntil(left.payload),
+    left.last_error,
+    left.result,
+    row.id,
+  );
+}
+
+/** How often a settle looks for mail whose address is due, at most: each look reads the whole table. */
+export const MAIL_CLEAR_INTERVAL_MS = 60 * 60_000;
+
+/**
+ * The address and the refusal's reason of mail whose marked time has passed, a bounded batch. Each call reads the
+ * whole table (a marked time is inside the payload, so no index holds it), so it runs on the object's own alarm and
+ * at most once {@link MAIL_CLEAR_INTERVAL_MS} after a settle, never on a write. Answers when it is next needed: now
+ * when the batch was full, else the earliest marked time still to come, or null when no mail has one. Run it in a
+ * transaction.
+ */
+export function clearDueRecipients(sql: SqlExec, now: Date): number | null {
+  const at = now.toISOString();
+  const rows = sql
+    .exec(`SELECT ${MAIL_ROW} FROM platform_request WHERE kind = ? AND status != 'pending' AND ${PERSON_UNTIL} <= ? ORDER BY settled_at LIMIT ?`, SEND_EMAIL_KIND, at, PRUNE_BATCH)
+    .toArray() as unknown as MailRow[];
+  for (const row of rows) clearPerson(sql, row, at);
+  if (rows.length === PRUNE_BATCH) return now.getTime();
+  // A cleared mail's mark holds no time any more, so only what is still to come is left.
+  const next = sql.exec(`SELECT min(${PERSON_UNTIL}) AS at FROM platform_request WHERE kind = ? AND status != 'pending'`, SEND_EMAIL_KIND).toArray()[0]?.at;
+  if (typeof next !== 'string') return null;
+  const when = Date.parse(next);
+  // A mark that holds no time (a hand-written or restored row) asks for no alarm: no look could ever clear it.
+  if (Number.isNaN(when)) return null;
+  // A time that has passed (one no clear took off) never asks for the alarm at once again.
+  return when <= now.getTime() ? now.getTime() + MAIL_CLEAR_INTERVAL_MS : when;
+}
+
+/** The platform's own setting, by the same name and meaning: exactly `on` clears stored mail, anything else counts it. */
+export const clearsStoredMail = (setting: unknown): boolean => setting === 'on';
+
+/**
+ * Mail settled before a settle marked it: count it, or with `clear` do for a bounded batch what a settle and its
+ * {@link MAIL_PERSON_DAYS} days do. Answers how much there was before this did anything, and one line says it: the
+ * count and the oldest, never an address. No row here is older than {@link SETTLED_RETENTION_DAYS}, so what is only
+ * counted goes with its row by then. Run it in a transaction.
+ */
+export function settledBefore(sql: SqlExec, now: Date, scopeId: string, clear: boolean): number {
+  const found = sql.exec(`SELECT count(*) AS n, min(settled_at) AS oldest FROM platform_request WHERE ${STORED}`, SEND_EMAIL_KIND).toArray()[0];
+  const mails = Number(found?.n ?? 0);
+  console.log(JSON.stringify({ substrat: 'issuer-settled-mail', scopeId, mode: clear ? 'clear' : 'count', mails, oldest: found?.oldest ?? null }));
+  if (!clear || mails === 0) return mails;
+  const at = now.toISOString();
+  const rows = sql.exec(`SELECT ${MAIL_ROW} FROM platform_request WHERE ${STORED} ORDER BY settled_at LIMIT ?`, SEND_EMAIL_KIND, PRUNE_BATCH).toArray() as unknown as MailRow[];
+  for (const row of rows) {
+    const until = personUntil(row.settled_at);
+    if (until <= at) clearPerson(sql, row, at);
+    else sql.exec(`UPDATE platform_request SET payload = ? WHERE id = ? AND status != 'pending'`, withPersonUntil(clearedIntentPayload(row.kind, row.payload, at) ?? row.payload, until), row.id);
+  }
+  return mails;
 }
 
 const COLUMNS = 'id, kind, payload, status, attempts, last_error, last_failure, result, requested_at, settled_at';
@@ -209,7 +316,9 @@ export function settlePlatformRequest(sql: SqlExec, id: string, outcome: IssuerS
   if (outcome.status !== 'pending' && typeof moved.payload === 'string') {
     // #3568: decided by the kind and the payload, as every kernel settle writer decides it.
     const cleared = clearedIntentPayload(String(moved.kind), moved.payload, at);
-    if (cleared !== null) sql.exec('UPDATE platform_request SET payload = ? WHERE id = ?', cleared, id);
+    if (cleared !== null) {
+      sql.exec('UPDATE platform_request SET payload = ? WHERE id = ?', moved.kind === SEND_EMAIL_KIND ? withPersonUntil(cleared, personUntil(at)) : cleared, id);
+    }
   }
   return true;
 }

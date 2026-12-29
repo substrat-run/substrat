@@ -26,6 +26,18 @@ interface ServingFacet {
 
 /** Small, so a table of a few rows takes several pages. */
 const PAGE = 200;
+/** The app's queued peer calls are not on the broker. */
+const ASKED = { peerCalls: false };
+
+/** The facet of an adapter from before the platform's facet had the peer receiver (D-90), which an app may pin. */
+const withoutPeer = (facet: BrokerTarget): BrokerTarget => ({
+  begin: async (attempt) => {
+    const { facts, view } = await facet.begin(attempt);
+    return { facts, view: { ...view, receivers: view.receivers.filter((r) => r.name !== PEER_RECEIVER) } };
+  },
+  take: (attempt, page) => facet.take(attempt, page),
+  finish: (attempt, tail) => facet.finish(attempt, tail),
+});
 
 /** One object, its two databases, and the hands a move will have. */
 function hands(state: DurableObjectState, name: string) {
@@ -103,9 +115,9 @@ const reads = async (call: (method: 'deadLetters' | 'deliveryQueue' | 'marks' | 
 const readsOfObject = (broker: ObjectBroker, t: string, s: string) =>
   reads((m, ...args) => (broker as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[m]!(...args), t, s);
 const readsOfFacet = (facet: ServingFacet, t: string, s: string) => reads(async (m, ...args) => (await facet.supervisedCall(m, args)).value, t, s);
-/** Without a queue's ages, which count from the moment it is read, and the receiver only the object form has. */
+/** Without a queue's ages, which count from the moment it is read. */
 const comparable = (v: unknown) =>
-  JSON.parse(JSON.stringify(v, (k, x: unknown) => (/age|asOf|now/i.test(k) ? undefined : Array.isArray(x) ? x.filter((r) => (r as { receiver?: string } | null)?.receiver !== PEER_RECEIVER) : x))) as unknown;
+  JSON.parse(JSON.stringify(v, (k, x: unknown) => (/age|asOf|now/i.test(k) ? undefined : x))) as unknown;
 
 describe('a broker copied between its object and its facet (step B, slice 1)', () => {
   it('goes there with every table, its numbering and its failed passes, serves there, and comes back with what happened meanwhile', async () => {
@@ -118,11 +130,10 @@ describe('a broker copied between its object and its facet (step B, slice 1)', (
       expect(source.counters).toEqual([{ name: 'broker_delivery_events', seq: 3 }]);
       const before = comparable(await readsOfObject(broker, t, scopeId));
 
-      const report = await copyBroker(h.object(), h.facetFor('there'), 'there', PAGE);
+      const report = await copyBroker(h.object(), h.facetFor('there'), 'there', { ...ASKED, pageBytes: PAGE });
       expect(report.rows).toBe(source.tables.reduce((n, x) => n + x.rows, 0));
       expect(report.pages).toBeGreaterThan(source.tables.length);
-      // Only the object form has it (D-90), and nothing here is owed to it.
-      expect(report.missingReceivers).toEqual([PEER_RECEIVER]);
+      expect(report.missingReceivers).toEqual([]);
       expect(await h.object().facts()).toEqual(source);
 
       // The same database, opened as the broker.
@@ -138,7 +149,7 @@ describe('a broker copied between its object and its facet (step B, slice 1)', (
       const there = await facet.facts();
       expect(there.counters).toEqual([{ name: 'broker_delivery_events', seq: 4 }]);
       expect(there.tables).not.toEqual(source.tables);
-      await copyBroker(facet, h.object('back'), 'back', PAGE);
+      await copyBroker(facet, h.object('back'), 'back', { ...ASKED, pageBytes: PAGE });
       expect((await h.object().facts()).tables).toEqual(there.tables);
       expect(numbered(h)).toBe(4);
       expect(h.sql(`SELECT 1 FROM sqlite_master WHERE name = '_substrat_supervisor'`)).toHaveLength(1);
@@ -153,13 +164,13 @@ describe('a broker copied between its object and its facet (step B, slice 1)', (
     await on(async (h, _state) => {
       h.openObject();
       h.sql(`INSERT INTO sqlite_sequence (name, seq) VALUES ('broker_delivery_events', 41)`);
-      expect(await copyBroker(h.object(), h.facetFor('there'), 'there')).toMatchObject({ rows: 0, pages: 0 });
+      expect(await copyBroker(h.object(), h.facetFor('there'), 'there', ASKED)).toMatchObject({ rows: 0, pages: 0 });
       h.sql(`UPDATE sqlite_sequence SET seq = 40`);
-      await copyBroker(h.facetFor('there'), h.object('back'), 'back');
+      await copyBroker(h.facetFor('there'), h.object('back'), 'back', ASKED);
       expect(numbered(h)).toBe(41);
       // An object numbered past its facet never goes back to a number it gave out.
       h.sql(`UPDATE sqlite_sequence SET seq = 50`);
-      await expect(copyBroker(h.facetFor('there'), h.object('back'), 'back')).rejects.toThrow('numbered to 50 here, and would go back to 41');
+      await expect(copyBroker(h.facetFor('there'), h.object('back'), 'back', ASKED)).rejects.toThrow('numbered to 50 here, and would go back to 41');
     });
   });
 
@@ -167,11 +178,14 @@ describe('a broker copied between its object and its facet (step B, slice 1)', (
     await on(async (h, state, t) => {
       await fill(h, state, t);
       const step = Number(h.sql('SELECT version FROM broker_schema')[0]!.version);
-      const cases: { why: RegExp; make: () => unknown; undo: () => unknown; carried?: BrokerCarried[] }[] = [
+      const cases: { why: RegExp; make: () => unknown; undo: () => unknown; carried?: BrokerCarried[]; peerCalls?: true; older?: true; unsaid?: true }[] = [
+        { why: /did not say whether the broker delivers/, make: () => {}, undo: () => {}, unsaid: true },
+        { why: /has no receiver 'peer' for them/, make: () => {}, undo: () => {}, older: true, peerCalls: true },
         {
           why: /1 open deliveries are for the receiver 'peer', which the target does not have/,
           make: () => h.sql(`INSERT INTO broker_deliveries (message_id, receiver, state, next_at) SELECT id, 'peer', 'pending', 1 FROM broker_messages WHERE held = 0 LIMIT 1`),
           undo: () => h.sql(`DELETE FROM broker_deliveries WHERE receiver = 'peer'`),
+          older: true,
         },
         {
           why: /does not carry: table notes/,
@@ -200,19 +214,19 @@ describe('a broker copied between its object and its facet (step B, slice 1)', (
       for (const [i, c] of cases.entries()) {
         await c.make();
         const target = h.facetFor(`a${i}`, c.carried);
-        await expect(copyBroker(h.object(), target, `a${i}`)).rejects.toThrow(c.why);
+        await expect(copyBroker(h.object(), c.older ? withoutPeer(target) : target, `a${i}`, c.unsaid ? ({} as typeof ASKED) : { peerCalls: c.peerCalls === true })).rejects.toThrow(c.why);
         expect((await target.facts()).tables.every((x) => x.rows === 0)).toBe(true);
         h.drop();
         await c.undo();
       }
       // With each undone, the same broker goes.
-      await copyBroker(h.object(), h.facetFor('last'), 'last');
+      await copyBroker(h.object(), h.facetFor('last'), 'last', { peerCalls: true });
       // The attempt before it, still running, writes nothing into it; nor does a second copy of its own.
       const page = await h.object().page(null, PAGE);
       const held = await h.facetFor('last').facts();
       await expect(() => h.facetFor('last').take('a0', page)).rejects.toThrow("attempt 'a0' is not the one");
       await expect(() => h.facetFor('last').finish('a0', { counters: [], failedPasses: null })).rejects.toThrow("attempt 'a0' is not the one");
-      await expect(copyBroker(h.object(), h.facetFor('last'), 'last')).rejects.toThrow('the target already holds rows');
+      await expect(copyBroker(h.object(), h.facetFor('last'), 'last', ASKED)).rejects.toThrow('the target already holds rows');
       expect(await h.facetFor('last').facts()).toEqual(held);
       // And a facet opened to serve is no end of a move.
       h.end();
@@ -265,7 +279,7 @@ describe('a broker copied between its object and its facet (step B, slice 1)', (
           take: (a, p) => facet.take(a, p),
           finish: (a, tail) => facet.finish(a, tail),
         };
-        await expect(copyBroker(h.object(), { ...real, ...c.to(real) }, attempt), c.what).rejects.toThrow(c.says);
+        await expect(copyBroker(h.object(), { ...real, ...c.to(real) }, attempt, ASKED), c.what).rejects.toThrow(c.says);
         h.drop();
       }
     });
