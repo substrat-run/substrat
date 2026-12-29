@@ -266,17 +266,18 @@ describe('an install reconciled from its tenant alarm (K-69, RECONCILE_OWNER)', 
       throw roleOutsideType('v4');
     });
     const said: string[] = [];
-    const cannotReconcile = async (versionId: string, why: string) => void said.push(`${versionId} ${why}`);
+    const cannotReconcile = async (versionId: string) => void said.push(versionId);
     await expect(runOwnedReconcile({ ...refused.deps, cannotReconcile }, T, S)).resolves.toBe('done');
     expect(refused.calls).toEqual(['read', 'reconcile v4']);
     await expect(runOwnedReconcile({ ...world({}, async () => 'unsupported').deps, cannotReconcile }, T, S)).resolves.toBe('done');
-    expect(said).toEqual(['v4 role_not_on_scope_type', 'v4 unsupported']);
+    // A version with no reconcile is not one: nothing failed.
+    expect(said).toEqual(['v4']);
     // A transient refusal still throws, so the alarm backs off and tries again.
     const transient = world({}, async () => {
       throw new ControlPlaneError(503, 'the deployment answered 503');
     });
     await expect(runOwnedReconcile({ ...transient.deps, cannotReconcile }, T, S)).rejects.toThrow('503');
-    expect(said).toHaveLength(2);
+    expect(said).toHaveLength(1);
   });
 
   it('a contract binding the install has not delivered makes it due, and once delivered it is settled', async () => {

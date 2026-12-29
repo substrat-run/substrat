@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, ControlPlaneDO, tenantDueWorkName, type TenantDueItem, type TenantDueRow } from '@substrat-run/adapter-cloudflare';
 import { ControlPlaneError, RECONCILE_ALARM_ACTOR } from '@substrat-run/control-plane-api';
 import { RUNNING_VERSION_HEADER, platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
@@ -335,22 +335,21 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
   };
   const cannot = (version: string) => host().admin.listOpsFailures(staff, { operation: 'sweep.provision-cannot-reconcile', vertical: slug, version });
 
-  it('tells staff once of a version that has no reconcile, however many installs and tenants meet it at once', async () => {
-    const installs = await installsOf(4);
-    const noReconcile = () => Response.json({ detail: 'not for Ada Lovelace' }, { status: 501 });
-    const first = await publish();
-    await refusedAtOnce(first, noReconcile, installs);
-    await refusedAtOnce(first, noReconcile, installs);
-    const rows = await cannot(first);
-    expect(rows).toEqual([expect.objectContaining({ tenantId: null, scopeId: null, stage: null, status: 501 })]);
-    expect(rows[0]!.message).toContain(`version ${first}, first met on scope `);
-    expect(rows[0]!.message).toContain('has no reconcile');
-    expect(rows[0]!.message).not.toContain('Ada');
-    // The next version is news; neither is also the daily row of a failure that is retried.
-    const second = await publish();
-    await refusedAtOnce(second, noReconcile, installs);
-    expect(await cannot(second)).toHaveLength(1);
-    for (const { s } of installs) expect(await failures(s)).toEqual([]);
+  it('counts an install whose version has no reconcile in the log, and tells staff nothing: nothing failed', async () => {
+    const [install] = await installsOf(1);
+    const version = await publish();
+    const log = vi.spyOn(console, 'log');
+    try {
+      await refusedAtOnce(version, () => Response.json({ detail: 'not for Ada Lovelace' }, { status: 501 }), [install!]);
+      const counted = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('provision-reconcile.unsupported'));
+      expect(counted.map((line) => JSON.parse(line) as unknown)).toEqual([
+        { event: 'provision-reconcile.unsupported', tenantId: install!.t, scopeId: install!.s, versionId: version },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+    expect(await cannot(version)).toEqual([]);
+    expect(await failures(install!.s)).toEqual([]);
   });
 
   it('tells staff once per version and scope type of a role that type does not declare', async () => {

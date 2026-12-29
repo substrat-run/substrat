@@ -8,16 +8,16 @@
  * the third try in a row that threw: a promote still landing makes the first ones fail and then passes. The
  * row has no tenant, so only staff read it (#2540), and the pass's failure digest mails it.
  *
- * One its version cannot reconcile at all (`tellCannotReconcile`): it is not retried on a back-off, so nothing
- * counts its tries, and the reason is the version's, so every install of it would say the same at each promote.
- * One row per app and version for a version with no reconcile, and one per version and scope type for a role that
- * type does not declare; each names the first install that met it. The row ages out of the ledger with every
- * other, and is then written once more.
+ * One whose version seats a role its scope type does not declare (`tellCannotReconcile`): it is not retried on a
+ * back-off, so nothing counts its tries, and the reason is the version's, so every install of it would say the same
+ * at each promote. One row per version and scope type, naming the first install that met it. The row ages out of the
+ * ledger with every other, and is then written once more. A version with no reconcile is not told: nothing failed,
+ * and the pass counts it without an error too.
  *
  * No row carries a word of what the app answered or threw (`failureInOurWords`): that text is the app's and may
  * name its customers. The alarm's log line has it.
  */
-import { ControlPlaneError, problemReasonOf, type CannotReconcile } from '@substrat-run/control-plane-api';
+import { ControlPlaneError, problemReasonOf } from '@substrat-run/control-plane-api';
 import { errorCodeOf, type PlatformActorId, type ScopeId } from '@substrat-run/contracts';
 import { ROLE_NOT_ON_SCOPE_TYPE, type HostAdmin } from '@substrat-run/kernel';
 
@@ -88,37 +88,30 @@ export async function tellReconcileFailure(
   }
 }
 
-const CANNOT: Record<CannotReconcile, { status: number; reason: string }> = {
-  unsupported: { status: 501, reason: "the app's deployment has no reconcile, or keeps no owner of record to run one from (501)" },
-  role_not_on_scope_type: { status: 403, reason: "the app's provision hook seats a role this scope type does not declare (403)" },
-};
-
 /**
  * Never throws, as `tellReconcileFailure`. Its row is one for every tenant that runs the version, and their alarms
  * run at the same time, so whether it was told already is judged inside the write (`once`), not by a read before it:
- * the key is the operation, the app and the version, with the scope type as the stage for a refused role.
+ * the key is the operation, the app, the version and the scope type (as the stage).
  */
 export async function tellCannotReconcile(
   admin: Pick<HostAdmin, 'recordOpsFailure'>,
   actor: PlatformActorId,
-  refusal: { scopeId: ScopeId; vertical: string | null; scopeType: string; versionId: string; why: CannotReconcile },
+  refusal: { scopeId: ScopeId; vertical: string | null; scopeType: string; versionId: string },
 ): Promise<void> {
-  const { scopeId, vertical, scopeType, versionId, why } = refusal;
-  const { status, reason } = CANNOT[why];
-  const typed = why === ROLE_NOT_ON_SCOPE_TYPE;
+  const { scopeId, vertical, scopeType, versionId } = refusal;
   try {
     await admin.recordOpsFailure({
       actor,
       operation: CANNOT_RECONCILE_OPERATION,
-      stage: typed ? scopeType : null,
+      stage: scopeType,
       tenantId: null,
       scopeId: null,
       vertical,
       version: versionId,
-      status,
+      status: 403,
       code: null,
       message:
-        `version ${versionId}${typed ? `, scope type ${scopeType}` : ''}, first met on scope ${scopeId}: ${reason}; ` +
+        `version ${versionId}, scope type ${scopeType}, first met on scope ${scopeId}: the app's provision hook seats a role this scope type does not declare (403); ` +
         'asking this version again changes nothing, another version of the app must be bound or served',
       once: true,
     });

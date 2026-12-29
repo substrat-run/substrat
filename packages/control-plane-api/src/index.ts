@@ -349,7 +349,6 @@ export {
   RECONCILE_ALARM_ACTOR,
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
-  type CannotReconcile,
   type InstallReconcileDeps,
   type OwnedReconcileDeps,
   type ProvisionReconcileIntentDeps,

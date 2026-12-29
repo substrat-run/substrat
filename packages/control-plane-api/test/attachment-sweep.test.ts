@@ -117,6 +117,15 @@ describe('sweepScopeAttachments (#2314)', () => {
       await refusedWithoutCall(t, s, /no app/, 'no-app');
     });
 
+    it('a scope no version is bound to, on no script and on a serving one', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, t, s);
+      await refusedWithoutCall(t, s, /no deployment serves/, 'no-deployment');
+      await host.admin.setScopeServingRef(staff, t, s, 'sweep-vert-serving');
+      await refusedWithoutCall(t, s, /no version is known/, 'no-version');
+    });
+
     it('a scope under a suspended tenant', async () => {
       const held = tenantId.parse(ulid());
       await host.admin.createTenant(staff, { id: held, slug: `held-${held.toLowerCase()}`, name: 'Held' });
