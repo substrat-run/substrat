@@ -24,7 +24,8 @@ import { claimIssuerNonce } from './wire-nonces.js';
 import type { WireNonceMemo } from '@substrat-run/kernel';
 import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
-import { mergeAccounts } from './account-merge.js';
+import { mergeAccounts, type MergeOutcome } from './account-merge.js';
+import { recordErasures, wholeOrNotDone } from './erasure-mark.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
@@ -254,6 +255,12 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         log.info('schema upgraded', { upgrade });
       }
       for (const stmt of SCHEMA_STATEMENTS) ctx.storage.sql.exec(stmt);
+      try {
+        recordErasures(ctx.storage.sql);
+      } catch (error) {
+        // People sign in without it. Nothing is claimed to be recorded until a start sets it up.
+        log.error('erasures are not recorded', { error });
+      }
       // Once per install, after the DDL that creates its tables (`user-activity.ts`).
       if (backfillActivity(ctx.storage.sql)) log.info('backfilled sign-in activity');
       const rewritten = rewritePlaceholderAddresses(ctx.storage.sql, Date.now());
@@ -435,7 +442,13 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
             const { sql } = this.ctx.storage;
             // Either may be the one that retires, and its rows go with it.
             const clients = new Map([placeholderId, otherId].map((id) => [id, clientsOf(sql, id)]));
-            const outcome = this.ctx.storage.transactionSync(() => mergeAccounts(sql, placeholderId, otherId, Date.now()));
+            let outcome: MergeOutcome;
+            try {
+              outcome = wholeOrNotDone('merge by the person', () => this.ctx.storage.transactionSync(() => mergeAccounts(sql, placeholderId, otherId, Date.now())));
+            } catch {
+              // The BankID order is spent by now, so trying again starts there.
+              return { refused: 'Your accounts could not be joined, and nothing was changed. Start again with BankID.' };
+            }
             if ('survivor' in outcome) {
               const retired = outcome.survivor === placeholderId ? otherId : placeholderId;
               void ended?.personEnded(retired, clients.get(retired));
@@ -1044,7 +1057,13 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (entry === undefined) return undefined;
     if (!this.env.AUTH_PARTITION) return 'This entry binds no partitions.';
     try {
-      if (this.ctx.storage.transactionSync(() => switchOnPartitions(this.ctx.storage.sql, entry.value))) log.info('partition switch on', { count: Number(entry.value) });
+      const turnedOn = this.ctx.storage.transactionSync(() => {
+        const on = switchOnPartitions(this.ctx.storage.sql, entry.value);
+        // From here on people are deleted in other objects: this one stops claiming a record.
+        recordErasures(this.ctx.storage.sql);
+        return on;
+      });
+      if (turnedOn) log.info('partition switch on', { count: Number(entry.value) });
       return undefined;
     } catch (error) {
       if (error instanceof PartitionSwitchRefused) return error.message;
