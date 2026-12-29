@@ -303,6 +303,30 @@ describe('the admin log\'s whole archive in the lake (K-70)', () => {
     expect(left()).toEqual(['R4a']);
   });
 
+  it('does not offer a kept open rewind at the head of every pass: the walk goes past it and wraps once', async () => {
+    const d = directory();
+    await pass(d);
+    const row = (id: string, after: object) =>
+      d.sql(`INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES (?, 'staff', 'rewindIssuer', 'T1', 'S1', ?, ?)`, [id, JSON.stringify(after), NOW]);
+    row('D1', { change: 'rewind', operationId: 'RO', phase: 'intent' });
+    row('D2', { change: 'rewind', operationId: 'RO', phase: 'applied' });
+    for (const id of ['D3', 'D4', 'D5', 'D6']) d.link(id, 'T1');
+    await pass(d);
+    advanceDirectoryLakeBackfill(d.sql, 'admin_log', { after: 0, next: 6, done: true }, NOW);
+    advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 0, done: true, archive: readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 10, { archive: true }).archive! }, NOW);
+    const prunePass = async () => {
+      const out = report();
+      await sweepDirectoryLake(d.admin, actor, {
+        sink: { ship: async () => ({ ref: 'r' }) }, capture: ['admin_log'], archiveAdminLog: true, prune: ['admin_log'],
+        nowMs: Date.parse(NOW) + 50 * 86_400_000, windows: { admin_log: 40 }, adminArchiveLake: d.lookup, batch: 2, batchesPerPass: 1,
+      }, out);
+      return out.pruned!['admin_log'];
+    };
+    // Pass one reads the kept pair and prunes nothing; the next passes read the rows after it, not the pair again.
+    expect([await prunePass(), await prunePass(), await prunePass()]).toEqual([0, 2, 2]);
+    expect(d.sql(`SELECT id FROM _substrat_admin_log ORDER BY id`, [])).toEqual([{ id: 'D1' }, { id: 'D2' }]);
+  });
+
   it('resumes its walk where the last pass stopped, so unprovable rows ahead of a provable one cannot take every pass', async () => {
     const d = directory();
     await pass(d);
