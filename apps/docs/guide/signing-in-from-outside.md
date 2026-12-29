@@ -9,7 +9,10 @@ issuer you configured by hand (Auth0, Supabase, …), register your client there
 connection **audience**, as [Identity](/concepts/identity#bearer-tokens-whose-token-it-is) describes.
 
 The app has to be built with `@substrat-run/vertical-auth` 0.55.0 or later. An older build answers
-these tokens with `401`.
+these tokens with `401`. The team's auth server has to be 0.27.6 or later. With an older one, the
+note beside **Save outside apps** (step 2) says the list was saved but not applied, and a sign-in
+that asks for the API comes back to your `redirect_uri` with `error=invalid_target`. The auth
+server's administrator updates it, and the saved list then applies without saving again.
 
 You need two addresses:
 
@@ -142,7 +145,7 @@ still works.
 | You see | It means |
 |---|---|
 | `error=access_denied` on your redirect URI | The person chose to deny your app. |
-| `error=invalid_target` on your redirect URI, or from the token endpoint | Your client id is not on the app's list, `resource` is not the app's API spelled exactly, you sent `resource` to the token endpoint but not in the first request, or the person's consent was withdrawn. |
+| `error=invalid_target` on your redirect URI, or from the token endpoint | Your client id is not on the app's list, `resource` is not the app's API spelled exactly, you sent `resource` to the token endpoint but not in the first request, the person's consent was withdrawn, or the team's auth server is older than 0.27.6. |
 | `401` from the API | The token was not accepted: it expired, the first request carried no `resource`, or the app is built with an older release. |
 | `403` from the API | The person who signed in may not do this. |
 
