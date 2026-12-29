@@ -16,7 +16,7 @@ import type { VerticalBundle } from '../src/deploy.js';
 import { platformSignedFetch } from '../src/platform-wire.js';
 import { VerticalClient } from '../src/vertical-client.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
-import { reapSignInRecords, sweepScopeScriptCopies } from '../src/scope-copy-cleanup.js';
+import { drainScopeScriptCopies, reapSignInRecords, sweepScopeScriptCopies } from '../src/scope-copy-cleanup.js';
 import { markErasedInOldCopies } from '../src/erased-in-old-copies.js';
 import { leftRecordsOf } from '../src/sign-in-move.js';
 import { SignInRecordsRefused } from '../src/sign-in-records.js';
@@ -368,6 +368,80 @@ describe('a script that hands over no records', () => {
     expect(await reapSignInRecords({ admin, actor: staff } as never, TENANT, SCOPE, holder as never, 'the-script', [])).toBe(gone);
     expect(rows).toHaveLength(gone ? 0 : 1);
   });
+
+  // Every script is one of these until it is pushed again, and nobody ever signs in to a snapshot.
+  it.each([
+    ['nothing is filed or owed for a snapshot that never had a name', false, true, []],
+    ['a copy that had one is named, its names gone by now', true, false, ['sign-in-records-left']],
+  ])('%s', async (_what, named, gone, filed) => {
+    const { t, sc } = await installed();
+    const copy = await host.snapshotScope(staff, t, sc);
+    if (named) {
+      const hostname = `fork-${copy.slice(-8).toLowerCase()}.example`;
+      await host.admin.bindHostname(staff, { hostname, tenantId: t, scopeId: copy, surface: 'app', region: 'eu', canonical: true });
+      await host.admin.unbindHostname(staff, hostname);
+    }
+    const holder = { signInRecords: async () => { throw new SignInRecordsRefused(409, 'no-answer', 'x'); } };
+    expect(await reapSignInRecords({ admin: host.admin, actor: staff }, t, copy, holder as never, 'never-pushed-again', [])).toBe(gone);
+    expect((await host.admin.listOpsFailures(staff, { scopeId: copy })).map((f) => f.stage)).toEqual(filed);
+    expect((await ledger(t, copy)).map(([, state]) => state)).toEqual(gone ? [] : ['eligible']);
+  });
+
+  it('reads once more where the rows changed between the read and the clear', async () => {
+    let clears = 0;
+    const holder = { signInRecords: async (op: string) => {
+      if (op === 'clear' && (clears += 1) === 1) throw new SignInRecordsRefused(409, 'changed', 'x');
+      return { rows: {}, digest: 'd', empty: false, marks: { arrived: null, left: null }, ended: [], sites: [] };
+    } };
+    expect(await reapSignInRecords({ admin: host.admin, actor: staff }, TENANT, SCOPE, holder as never, null, [])).toBe(true);
+    expect(clears).toBe(2);
+  });
+});
+
+describe('a kept copy a team’s reap wipes', () => {
+  // A script that cannot hand its records over has its kept entries settled, and a retry looks for them by those.
+  it('is still named where the first try could not write its row', async () => {
+    const [served, kept] = [script('named-served'), script('named-kept', { old: true })];
+    const { t, sc } = await installed(served, kept);
+    await host.admin.bindScopeVersion(staff, t, sc, await versionOn(served));
+    await movedFrom(t, sc, kept);
+    await host.admin.settleScopeScriptCopy(staff, t, sc, kept.ref, 'M1', 'kept');
+    let failed = false;
+    const admin = new Proxy(host.admin, { get(target, key) {
+      if (key === 'recordKeptCopyResolution' && !failed) return async () => { failed = true; throw new Error('the directory did not take it'); };
+      const value = Reflect.get(target, key) as unknown;
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const drain = () => drainScopeScriptCopies(
+      { admin, actor: staff, resolveRef: async (ref) => [served, kept].find((x) => x.ref === ref)?.client }, t, sc, { recordKeptWiped: true });
+    await expect(drain()).rejects.toThrow('did not take it');
+    await drain();
+    expect(await host.admin.auditLog(staff, { scopeId: sc, action: 'resolveKeptCopy' })).toMatchObject([{ before: { script: kept.ref }, after: { action: 'discard' } }]);
+  });
+});
+
+describe('what an erasure asks of a script that cannot be told in full', () => {
+  const held = (rows: Record<string, { principal: string }[]>, empty = false) => ({ rows, digest: 'd', empty, marks: { arrived: null, left: null }, ended: [], sites: [] });
+  it.each([
+    ['keeps nothing of the scope is not written to', held({}, true), null, 0],
+    ['predates erasure marks and holds nothing about the person holds nothing up', held({ identity: [{ principal: 'P-bo' }] }), null, 1],
+    ['predates erasure marks and still holds the person leaves it owed', held({ identity: [{ principal: 'P-ann' }] }), /'old' \(missing-table\)$/, 1],
+  ])('a store that %s', async (_what, read, owed, writes) => {
+    let appends = 0;
+    const holder = { signInRecords: async (op: string) => {
+      if (op !== 'append') return read;
+      appends += 1;
+      throw new SignInRecordsRefused(409, 'missing-table', 'x');
+    } };
+    const admin = {
+      listScopeScriptCopies: async () => [{ scriptRef: 'old', moveId: 'M1', state: 'retained' }],
+      getVersion: async () => undefined,
+    };
+    const asked = markErasedInOldCopies({ admin, actor: staff, resolveRef: async () => holder } as never, { id: SCOPE, tenantId: TENANT } as never, 'P-ann');
+    if (owed) await expect(asked).rejects.toThrow(owed);
+    else await asked;
+    expect(appends).toBe(writes);
+  });
 });
 
 describe('a person erased where an app runs, and a script a move left', () => {
@@ -413,6 +487,39 @@ describe('a person erased where an app runs, and a script a move left', () => {
     // Nobody else's rows there.
     expect((await rows(left, t, sc, ['identity', 'invite'])).every((n) => n === 1)).toBe(true);
     expect(await swept(served, left, t, sc)).toBe(state);
+  });
+
+  it('leaves rows something else wrote while the mark was taken reading as changed to the sweep', async () => {
+    const [served, left] = [script('raced-served'), script('raced-left')];
+    const { t, sc } = await moved(served, left);
+    await leaving(left, t, sc);
+    const raced = answering(left, { signInRecords: (async (op, tenantId, scopeId, input) => {
+      const answer = await left.client.signInRecords(op, tenantId, scopeId, input);
+      if (op === 'append') await left.store(t, 'recordSite', sc, 'later', 'Later');
+      return answer;
+    }) as VerticalClient['signInRecords'] });
+    await erase(t, sc, served, raced);
+    expect(await swept(served, left, t, sc)).toBe('changed');
+  });
+
+  it('is retried by asking that script alone, the erasure itself not run again however often', async () => {
+    const [served, left] = [script('again-served'), script('again-left', { old: true })];
+    const { t, sc } = await moved(served, left);
+    const on = api(served, left);
+    const res = await on.request(`/tenants/${t}/scopes/${sc}/subjects/${ulid()}/shred`, { method: 'POST', headers: auth, body: '{}' });
+    expect(res.status, await res.text()).toBe(202);
+    const epoch = await host.admin.scopeErasureEpoch(staff, t, sc);
+    const shreds = async () => (await host.admin.auditLog(staff, { tenantId: t, scopeId: sc, action: 'shredSubject' })).length;
+    const owed = async () => (await host.admin.owedErasures!(staff, t)).erasures.length;
+    let now = Date.now();
+    const pass = () => on.retryOwedErasures({ actor: staff, now: new Date((now += 40 * 24 * 3_600_000)).toISOString() });
+    await pass();
+    await pass();
+    expect([await host.admin.scopeErasureEpoch(staff, t, sc), await shreds(), await owed()]).toEqual([epoch, 1, 1]);
+    expect(await host.admin.listOpsFailures(staff, { scopeId: sc })).toHaveLength(1);
+    await left.pushAgain();
+    await pass();
+    expect([await owed(), await shreds()]).toEqual([0, 1]);
   });
 
   it('stays owed while the script cannot take the mark, and lands once it can', async () => {

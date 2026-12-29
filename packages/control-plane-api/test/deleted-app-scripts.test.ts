@@ -26,6 +26,7 @@ import {
  * `old_tag` is not the script's own, as the runtime does (412, code 10079).
  */
 describe('a deleted app leaves no script its slug serves from (#5254)', () => {
+  const t = tenantId.parse(ulid());
   const ENTRY = 'export default {}';
   let dir: string;
   let host: SqliteScopeHost;
@@ -48,7 +49,7 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
         { name: 'worker.js', content: new TextEncoder().encode(ENTRY), contentType: 'application/javascript+module' },
       ],
     });
-    await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: 'gone', name: 'gone' });
+    await host.admin.createTenant(staff, { id: t, slug: 'gone', name: 'gone' });
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
       const script = decodeURIComponent(new URL(url).pathname.split('/scripts/')[1] ?? '');
       if (init?.method === 'DELETE') {
@@ -105,10 +106,18 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     expect((await promote(slug, v1.id)).status).toBe(200);
     expect(namespace.get(stableDeploymentRefFor(slug))).toBe('v1');
 
+    // Sign-in records a removed scope left on the script go with it.
+    const removed = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: removed, vertical: slug });
+    await host.admin.archiveScope(staff, t, removed);
+    await host.admin.reapScope(staff, t, removed, { force: true });
+    await host.admin.settleScopeScriptCopy(staff, t, removed, stableDeploymentRefFor(slug), SIGN_IN_RECORDS_MOVE_ID, 'eligible');
+
     const gone = await del(slug);
     expect(gone.status, await gone.clone().text()).toBe(200);
     expect(await gone.json()).toMatchObject({ slug, deleted: true, scripts: { deleted: [stableDeploymentRefFor(slug)], kept: [] } });
     expect(namespace.has(stableDeploymentRefFor(slug))).toBe(false);
+    expect(await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: removed })).toMatchObject([{ state: 'done' }]);
 
     const v2 = await push('again', '0.1.0');
     const res = await promote(slug, v2.id);

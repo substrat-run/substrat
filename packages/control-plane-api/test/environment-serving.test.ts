@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { SIGN_IN_RECORDS_MOVE_ID, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type AppEnvironmentView, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import {
@@ -223,12 +223,19 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect((await call(`${base}/environments/staging?deleteData=true`, { method: 'DELETE' })).status).toBe(409);
     expect(storeOf(ref).get(stage)).toEqual(rows('a', 'b', 'c'));
     await host.admin.releaseEnvironmentServe(staff, input, held);
+    // Sign-in records a removed scope left on the script go with it.
+    const removed = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: removed, vertical: slug });
+    await host.admin.archiveScope(staff, t, removed);
+    await host.admin.reapScope(staff, t, removed, { force: true });
+    await host.admin.settleScopeScriptCopy(staff, t, removed, ref, SIGN_IN_RECORDS_MOVE_ID, 'eligible');
     const deleted = await call(`${base}/environments/staging?deleteData=true`, { method: 'DELETE' });
     expect(await deleted.json()).toMatchObject({ removed: true, deleted: stage, scriptDeleted: ref });
     expect(storeOf(ref).has(stage)).toBe(false);
     expect(await host.admin.getScopeRecord(staff, t, stage)).toBeUndefined();
     // Its own script, once, with its classes: never production's, never a version's archive script.
     expect(deletes).toEqual([`${ref}?force=true`]);
+    expect(await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: removed })).toMatchObject([{ state: 'done' }]);
   });
 
   it('refuses a move whose script changed while the data was read, routes nothing, and the next serve moves it', async () => {
