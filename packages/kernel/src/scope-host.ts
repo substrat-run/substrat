@@ -1270,6 +1270,12 @@ export interface InvokeOptions {
 /** How many of an invocation's own events `onEmitted` names (#1746). `total` is uncapped. */
 export const EMITTED_REPORT_CAP = 20;
 
+/**
+ * The most ids one `HostAdmin.deleteShippedAccessLog` call takes (K-24). A sweep whose access-log
+ * batch is larger deletes its shipment in slices of this size.
+ */
+export const SHIPPED_ACCESS_IDS_MAX = 500;
+
 /** One event an operation emitted, as `onEmitted` reports it (#1746). */
 export interface EmittedEvent {
   readonly type: string;
@@ -6478,6 +6484,31 @@ export interface HostAdmin {
    * now one the operator opts out of rather than one the platform imposes.
    */
   pruneAccessLog(actor: PlatformActorId, limit: number): Promise<number>;
+
+  /**
+   * Delete the access rows of one shipment, by their ids, which the sink has just confirmed
+   * it holds: the stamp and the prune of one shipment as one write, so a row is written once
+   * when it leaves instead of twice (stamped, then deleted). Returns how many rows left.
+   *
+   * By id: a row is removed only once its own shipment is confirmed, so a row not among
+   * `ids`, whatever its id, is left for its own shipment. A row already drained is not
+   * deleted either. At most `SHIPPED_ACCESS_IDS_MAX` ids; more, none, or one that is not a string is refused
+   * (`validation_failed`) before anything is deleted.
+   *
+   * **Called only AFTER the sink confirms the write**, as `markAccessLogDrained` is. A pass
+   * that dies between the confirmation and this call leaves the rows undrained, and the next
+   * pass ships them again — the same outcome as dying before the stamp.
+   *
+   * The admin log records it as before: a `drainAccessLog` entry (`drained`, `upToId` — the
+   * batch's last id — and `drainedAt`) and a `pruneAccessLog` entry (`pruned`), in the same
+   * transaction as the delete, and neither when nothing left. Rows stamped by an earlier
+   * release are left to `pruneAccessLog`.
+   */
+  deleteShippedAccessLog(
+    actor: PlatformActorId,
+    ids: readonly string[],
+    drainedAt: string,
+  ): Promise<number>;
 
   /**
    * K-70 (tenants × time data leaves the objects): reconcile which directory data sets capture

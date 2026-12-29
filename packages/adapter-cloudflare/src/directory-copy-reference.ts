@@ -73,8 +73,7 @@ export const DIRECTORY_COPY_BY_REFERENCE: Readonly<Record<string, DirectoryRefer
     kind: 'log',
     rewrittenBy: ['control-plane-do.ts'],
     why:
-      'Staff reads (K-24). A row is stamped drained only after its batch is in R2 (`access-log/`), and ' +
-      'only a drained row is deleted, so a row the copy misses is in R2, and a stamp it carries is true.',
+      'Staff reads (K-24). A row is deleted only after its own batch is in R2 (`access-log/`).',
   },
   _substrat_ops_failures: {
     kind: 'log',
