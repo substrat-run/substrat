@@ -477,6 +477,8 @@ import { chooseScopeConnection, readScopeConnectionChoice } from './connection-c
 import { removeConnectionBinding } from './connection-binding-relay.js';
 import { readConnectionShares, shareConnectionScope, unshareConnectionScope } from './connection-shares.js';
 import { relayConsentedConnection } from './consented-connection.js';
+import { ConnectUrlRelayError, type ConnectUrlRelayOptions } from './connect-url.js';
+import { mintConnectorReconnect } from './connector-oauth-reconnect.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError, NO_SCOPE_BINDINGS_REASON } from '@substrat-run/control-plane-client';
@@ -1773,6 +1775,11 @@ export interface ControlPlaneApiOptions {
    * own. Unusable (`connectStateKeyProblem`), that route answers 503.
    */
   connectState?: ConnectStateKeys;
+  /**
+   * #4806: what a consent round is minted with, for `POST …/connections/:id/reconnect`. Passed only where
+   * the platform runs an app-defined connector's rounds; absent, that route answers 404.
+   */
+  connectorReconnect?: ConnectUrlRelayOptions;
   /**
    * The mail sender each provider that sends as a tenant's own addresses registers (#2098), by
    * provider — the same `{ provider → sender }` the email relay routes through. Behind
@@ -3760,6 +3767,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // #3410: the end of a scope's own consent round; the signed state must name the path's tenant too.
   { method: 'POST', re: /\/tenants\/[^/]+\/connections\/consented$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+$/, pin: 'path' },
+  // #4806: start the round that renews an app-defined connector's lapsed sign-in. Answers a URL only.
+  { method: 'POST', re: /\/tenants\/[^/]+\/connections\/[^/]+\/reconnect$/, pin: 'path' },
   // Taking one app off a connection: the narrower half of the disconnect above, on the same pin.
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+$/, pin: 'path' },
   // #4315: one bound folder's mode, read or read-write, on the same pin.
@@ -6968,6 +6977,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const probe = err.probe ? { probe: err.probe } : undefined;
         return err.code ? refuse(c, err.code, err.message, probe) : refuseStatus(c, err.status, err.message, probe);
       }
+      throw err;
+    }
+  });
+
+  // #4806: a team's own act on a connection an app's connector signed in for, once the provider ended the
+  // sign-in: the URL of a round that renews this connection and can store nothing else.
+  app.post('/tenants/:tenantId/connections/:id/reconnect', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (!options.connectorReconnect) return refuse(c, 'not_found', 'a sign-in is not connected again here');
+    try {
+      const body: unknown = await c.req.json().catch(() => undefined);
+      return c.json(await mintConnectorReconnect(c.var.host, c.get('actor'), { tenantId, connectionId: c.req.param('id'), body }, options.connectorReconnect));
+    } catch (err) {
+      if (err instanceof ConnectUrlRelayError && err.status < 500) return err.code ? refuse(c, err.code, err.message) : refuseStatus(c, err.status, err.message);
       throw err;
     }
   });
