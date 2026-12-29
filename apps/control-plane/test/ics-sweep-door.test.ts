@@ -364,7 +364,7 @@ describe("the iCal sweep on the connector's script, landing through a door (§5.
     const real = scriptEnv.CONNECTOR_CALLS!.callScript;
     scriptEnv.CONNECTOR_CALLS!.callScript = async (target, raw) => {
       if (w.callsMade >= 1) throw new Error('script answered HTTP 502: secret-looking provider text');
-      return real(target, raw);
+      return real!(target, raw);
     };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
