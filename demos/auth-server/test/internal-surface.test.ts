@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import app, { type Env } from '../src/routes.js';
-import type { AuthServerStub, ConfigEntry, InstanceMeta } from '../src/do-contract.js';
+import { ISSUER_CLOSED, type AuthServerStub, type ConfigEntry, type InstanceMeta } from '../src/do-contract.js';
 import type { HealClaim, HealResult } from '../src/social-relay-heal.js';
 import type { SocialRelayRefusal } from '../src/social-relay.js';
 import { OUTSIDE_API_ENFORCED, SOCIAL_RELAY_DELIVERY_STALE, SOCIAL_RELAY_SECRET_NEEDED, SOCIAL_RELAY_SECRET_STALE, SOCIAL_RELAY_SELF_PROVEN_HEADER } from '@substrat-run/contracts';
@@ -41,6 +41,7 @@ function fakeAuth() {
   const previewAnswer: { next: { ok: true; value: unknown } | { ok: false; status: 400 | 403 | 409; error: string } } = {
     next: { ok: true, value: { claimed: true } },
   };
+  const rewindAnswer = { next: { ok: true, value: {} } as unknown };
   /** Platform sign-in's self-heal (#1544): how the admin API answers, claims made, results recorded. */
   const heal = { adminStatus: 200, claims: 0, recorded: [] as HealResult[] };
   /** Why the DO declines the next social relay entry (#3275), or null to apply it. */
@@ -139,6 +140,13 @@ function fakeAuth() {
         listPlatformRequestHistory: async () => [],
         deliveryModeState: async () => ({ on: false, issuerMailLive: false }),
         settlePlatformRequest: async () => true,
+        // Driven against the real issuer object (`test/workerd/issuer-rewind.test.ts`).
+        rewindState: async () => rewindAnswer.next as never,
+        rewindCheck: async () => rewindAnswer.next as never,
+        rewindPoint: async () => rewindAnswer.next as never,
+        rewindStart: async () => rewindAnswer.next as never,
+        rewindSettle: async () => rewindAnswer.next as never,
+        rewindEnd: async () => rewindAnswer.next as never,
       };
     },
   };
@@ -155,6 +163,7 @@ function fakeAuth() {
     forwarded,
     previewCalls,
     previewAnswer,
+    rewindAnswer,
     heal,
     relay,
   };
@@ -210,6 +219,12 @@ it.each([
   ['DELETE', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid() })],
   ['POST', '/internal/studio-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), hostname: 'build.acme.test', clientName: 'Studio' })],
   ['DELETE', '/internal/studio-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid() })],
+  ['GET', `/internal/issuer-rewind?tenantId=${ulid()}&scopeId=${ulid()}`, undefined],
+  ['POST', '/internal/issuer-rewind/check', () => ({ tenantId: ulid(), scopeId: ulid(), pointId: ulid() })],
+  ['POST', '/internal/issuer-rewind/point', () => ({ tenantId: ulid(), scopeId: ulid(), reason: 'staff' })],
+  ['POST', '/internal/issuer-rewind/start', () => ({ tenantId: ulid(), scopeId: ulid(), rewindId: ulid(), pointId: ulid(), undoId: ulid() })],
+  ['POST', '/internal/issuer-rewind/settle', () => ({ tenantId: ulid(), scopeId: ulid(), rewindId: ulid() })],
+  ['POST', '/internal/issuer-rewind/end-everything', () => ({ tenantId: ulid(), scopeId: ulid() })],
 ] as const)('%s %s refuses a call without the platform secret before touching any DO', async (method, path, body) => {
   const res = await app.request(path, {
     method,
@@ -218,6 +233,19 @@ it.each([
   }, env);
   expect(res.status).toBe(403);
   expect(auth.touched).toEqual([]);
+});
+
+it('answers a rewind as the issuer does, and 503 for any door of a closed one', async () => {
+  const headers = { 'x-substrat-platform': PLATFORM_SECRET };
+  const get = (path: string) => app.request(`${path}?tenantId=${ulid()}&scopeId=${ulid()}`, { headers }, env);
+  expect((await get('/internal/issuer-rewind')).status).toBe(200);
+  auth.rewindAnswer.next = Promise.reject(new Error('the object restarted'));
+  expect((await get('/internal/issuer-rewind')).status).toBe(503);
+  auth.rewindAnswer.next = { ok: false, status: 409, error: 'not to this point' };
+  expect((await get('/internal/issuer-rewind')).status).toBe(409);
+  const stub = auth.namespace.get('x');
+  env.AUTH = { idFromName: (n) => n, get: () => ({ ...stub, introspectTables: async () => { throw new Error(ISSUER_CLOSED); } }) };
+  expect((await get('/internal/tables')).status).toBe(503);
 });
 
 describe('/internal/provision (K-31)', () => {
