@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { unreachablePlatformScopeStores, type PlatformScopeStores, type VerticalClient } from '@substrat-run/control-plane-api';
+import { owedForTheMarkAlone, unreachablePlatformScopeStores, type PlatformScopeStores, type VerticalClient } from '@substrat-run/control-plane-api';
 import { MCP_RESOURCES_CONFIG_PREFIX, platformActorId, scopeId, tenantId, type StoreDriverRegistration } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { reapExpiredSnapshot, reapRetainedScope, RetentionErasureOwed, RetentionNeedsCopy } from '../src/worker.js';
@@ -134,6 +134,21 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     // Once the erasure is done, the next try reaps it.
     await host.admin.recordOwedErasure!(staff, t, scope, subject, { outcome: 'done' });
     await reapRetainedScope({ host, stores, drivers: [graph], backups }, t, scope);
+    expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('reaped');
+  });
+
+  // The reap is what clears or names the records such a row waits for.
+  it('a retention reap goes ahead where an erasure is owed for nothing but the sign-in mark', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const { t, fork: scope, hostname } = await routedFork(host);
+    await host.admin.archiveScope(staff, t, scope);
+    const subject = ulid();
+    await host.admin.holdOwedErasure!(staff, t, scope, subject, null);
+    const reason = "502: the sign-in records are not marked erased yet in 'old' (no-answer)";
+    expect(owedForTheMarkAlone(reason)).toBe(true);
+    await host.admin.recordOwedErasure!(staff, t, scope, subject, { outcome: 'owed', reason, actors: null });
+    const { stores } = witness(host, () => hostname);
+    await reapRetainedScope({ host, stores, drivers: [graph], backups: endsOf(host).backups }, t, scope);
     expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('reaped');
   });
 

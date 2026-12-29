@@ -410,7 +410,7 @@ import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-s
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import type { TenantStudioEnd } from './tenant-studio-end.js';
 import { dependentsOf, erasePersonAtScope, heldNeverTried, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
-import { EraseMarkOwed, markErasedInOldCopies } from './erased-in-old-copies.js';
+import { ERASE_MARK_OWED_REASON, EraseMarkOwed, markErasedInOldCopies, owedForTheMarkAlone } from './erased-in-old-copies.js';
 import {
   BINDABLE_INSTALL_STATUSES,
   bindingsIntoFamily,
@@ -2050,9 +2050,6 @@ const SHRED_STATUS_RESTORES = 20;
 const ERASURE_REAL_NO: ReadonlySet<number> = new Set([400, 401, 403, 404, 405, 410, 422]);
 /** K-63: the passes a dependent's own data waits on a missing people door before staff are told (`alertDoorMissing`). */
 const DOOR_MISSING_ALERT_ATTEMPTS = 3;
-
-/** How the reason of a row owed for the mark alone begins; the scripts follow. */
-const ERASE_MARK_OWED_REASON = '502: the sign-in records are not marked erased yet in';
 
 /**
  * #37: what an owed erasure's row, its admin row and its ops failure say about a try, by status. The
@@ -14741,7 +14738,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /** One ops failure, when an erasure is first owed for nothing but the mark in a script the scope left. */
   const alertMarkOwed = async (c: ReqCtx, before: DueOwedErasure, after: DueOwedErasure): Promise<void> => {
-    if (before.reason.startsWith(ERASE_MARK_OWED_REASON)) return;
+    if (owedForTheMarkAlone(before.reason)) return;
     await c.var.admin.recordOpsFailure({
       actor: c.get('actor'),
       operation: 'subject-erasure',
@@ -14900,6 +14897,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * The pass's try of a row owed for the mark alone: the old scripts are asked, and nothing else of the erasure runs
+   * again, so the scope's erasure epoch stays where it was however long a script takes. Answers whether it landed.
+   */
+  const retryMark = async (c: ReqCtx, scope: Scope, row: DueOwedErasure, claimed: boolean): Promise<boolean> => {
+    const key = [c.get('actor'), scope.tenantId, scope.id, row.subjectId] as const;
+    const counted = claimed ? { claimed } : {};
+    try {
+      await markErasedInOldCopies({ admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef }, scope, row.subjectId);
+    } catch (err) {
+      // Any other failure to ask leaves the row saying what it said: still only the mark.
+      const reason = err instanceof EraseMarkOwed ? owedReasonOf(err, err.status) : row.reason;
+      await c.var.admin.recordOwedErasure!(...key, { outcome: 'owed', reason, actors: row.actors ?? null, ...counted });
+      return false;
+    }
+    await c.var.admin.recordOwedErasure!(...key, { outcome: 'done', ...counted });
+    return true;
+  };
+
+  /**
    * #37: the scheduled pass's half. Tries each owed erasure due now, at most `limit`, as the route
    * does, and answers how many landed, how many settled without erasing, and how many are still owed.
    * A row settles only when its erasure lands, or when the directory no longer has the scope or has
@@ -14994,6 +15010,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             if (ownDataWaitOf(waiting) === 'door-missing' && owed.attempts === DOOR_MISSING_ALERT_ATTEMPTS) await alertDoorMissing(c, owed);
           }
           tally.owed += 1;
+          continue;
+        }
+        if (owedForTheMarkAlone(row.reason)) {
+          if (await retryMark(c, scope, row, claimed === true)) tally.erased += 1;
+          else tally.owed += 1;
           continue;
         }
         // #37: an owed erasure searches its scope's forks again as it lands, before and after its redaction, so a

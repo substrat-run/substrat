@@ -483,6 +483,7 @@ import {
   type PlatformScopeStoreDispatch,
   scopeStoresOf,
   unrouteScope,
+  owedForTheMarkAlone,
   unreachablePlatformScopeStores,
   type PlatformScopeStores,
   type PreviewAuthDeps,
@@ -6689,7 +6690,9 @@ async function refuseWhileErasureOwed(admin: Pick<HostAdmin, 'owedErasures'> & P
     for (const child of await unreapedChildrenOf(admin, SWEEP_ACTOR, tenantId, id)) await walk(child.id);
   };
   await walk(scopeId);
-  const n = owed.erasures.filter((r) => family.has(r.scopeId)).length + owed.dependents.filter((r) => family.has(r.scopeId)).length;
+  // A row owed for the mark alone holds nothing: what it waits for is in the scripts this removal clears.
+  const n = owed.erasures.filter((r) => family.has(r.scopeId) && !owedForTheMarkAlone(r.reason)).length +
+    owed.dependents.filter((r) => family.has(r.scopeId)).length;
   if (n > 0) throw new RetentionErasureOwed(scopeId, n);
 }
 
