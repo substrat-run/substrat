@@ -1,5 +1,5 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -131,6 +131,12 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
       body: JSON.stringify({ versionId, acknowledge: { permissionChange: true, review, ...extra } }),
     });
   };
+  /** The read a review makes before a promote. */
+  const impact = async (slug: string, versionId: string, via = app, headers: Record<string, string> = auth) => {
+    const res = await via.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote-impact?versionId=${versionId}&roles=1`, { headers });
+    expect(res.status).toBe(200);
+    return res.text();
+  };
   const prodOf = async (slug: string) => (await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId;
   const servedOf = async (slug: string) => (await host.admin.verticalServing(staff, slug))?.versionId;
 
@@ -191,6 +197,7 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
     answers.set(sc, seatedPerson);
     // A release with no system-held role asks no scope, seated or not: zero reads.
     reads.length = 0;
+    expect(JSON.parse(await impact(slug, v1.id))).toEqual({ affected: [] });
     expect((await promote(slug, v1.id)).status).toBe(200);
     expect(reads).toEqual([]);
     const v2 = await push(pin, manifest('0.2.0', SYSTEM));
@@ -207,10 +214,36 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
     expect((await promote(slug, v1.id)).status).toBe(200);
     const v2 = await push(pin, manifest('0.2.0', SYSTEM));
     answers.set(sc, 'predates');
+    expect(JSON.parse(await impact(slug, v2.id))).toEqual({ affected: [], roleRefusalsUnavailable: 'the roles of 1 of the scopes this version would move could not be judged' });
     const res = await promote(slug, v2.id);
     expect(res.status).toBe(200);
     expect(((await res.json()) as { roleStateUnread?: unknown }).roleStateUnread).toEqual({ scopes: 1, note: ROLE_STATE_UNREAD_NOTE });
     expect(await prodOf(slug)).toBe(v2.id);
+  });
+
+  it('a review reads the roles only when asked, and still answers when they cannot be judged (#3721)', async () => {
+    const { slug, sc, pin } = await setup('asked');
+    answers.set(sc, seatedPerson);
+    const v2 = await push(pin, manifest('0.2.0', SYSTEM));
+    const unasked = async () =>
+      (await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote-impact?versionId=${v2.id}`, { headers: auth })).json();
+    const manifestRead = vi.spyOn(host.admin, 'versionManifest');
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // Not asked: the answer of before, and neither the manifest nor a scope is read for it.
+      reads.length = 0;
+      expect(await unasked()).toEqual({ affected: [] });
+      expect(manifestRead).not.toHaveBeenCalled();
+      expect(reads).toEqual([]);
+      // A manifest too old to parse: this part says so, staff read why in the log, and nothing says all is well.
+      manifestRead.mockResolvedValueOnce('{"version":1}');
+      expect(JSON.parse(await impact(slug, v2.id))).toEqual({ affected: [], roleRefusalsUnavailable: 'the roles could not be judged' });
+      expect(warned).toHaveBeenCalledWith('promote.role-state.unjudged', expect.objectContaining({ slug, versionId: v2.id, detail: expect.any(String) }));
+    } finally {
+      manifestRead.mockRestore();
+      warned.mockRestore();
+    }
+    expect(JSON.parse(await impact(slug, v2.id))).toMatchObject({ roleRefusals: { affected: [{ scopeId: sc }] } });
   });
 
   it('any other failed read refuses the promote with nothing moved, and staff read what the deployment said', async () => {
@@ -267,6 +300,19 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
     expect(said.error).toContain(`In scope ${sc}: `);
     expect(said.roleRefusals.affected.map((a) => a.scopeId)).toEqual([sc]);
     expect(said.roleRefusals.otherTenants).toBe(1);
+    // #3721: the review's read says the same, narrowed the same.
+    let reviewed = await impact(slug, v2.id, app, asTenant);
+    clean(reviewed);
+    expect(JSON.parse(reviewed)).toEqual({ affected: [], roleRefusals: said.roleRefusals });
+    // The other tenant has an install of the app and does not build it: refused, and no scope is asked.
+    const other = await app.request('/tenant-tokens', { method: 'POST', headers: auth, body: JSON.stringify({ tenantId: b }) });
+    reads.length = 0;
+    const outside = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote-impact?versionId=${v2.id}&roles=1`, {
+      headers: { [SERVICE_TOKEN_HEADER]: ((await other.json()) as { token: string }).token },
+    });
+    expect(outside.status).toBe(403);
+    expect(await outside.text()).not.toContain('runner');
+    expect(reads).toEqual([]);
 
     // 409, only the other tenant's scope seated: no refusal sentence is quoted, only the count.
     answers.set(sc, { ...seatedPerson, seated: [] });
@@ -287,6 +333,9 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
     clean(text);
     const failed = JSON.parse(text) as { roleStateUnreadable: unknown };
     expect(failed.roleStateUnreadable).toEqual({ affected: [{ tenantId: t, scopeId: sc }], otherTenants: 1 });
+    reviewed = await impact(slug, v2.id, app, asTenant);
+    clean(reviewed);
+    expect(JSON.parse(reviewed)).toEqual({ affected: [], roleRefusalsUnavailable: 'the roles of 2 of the scopes this version would move could not be judged' });
     // Staff keep the detail.
     res = await promote(slug, v2.id);
     expect(res.status).toBe(502);
@@ -298,6 +347,9 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
     res = await confined(capped);
     expect(res.status).toBe(503);
     clean(await res.text());
+    reviewed = await impact(slug, v2.id, capped, asTenant);
+    clean(reviewed);
+    expect(JSON.parse(reviewed)).toEqual({ affected: [], roleRefusalsUnavailable: expect.stringMatching(/more than the 0 one promote reads/) });
     expect(await prodOf(slug)).toBe(v1.id);
   });
 

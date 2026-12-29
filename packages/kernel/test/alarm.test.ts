@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { alarmAfterRunning, armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning, STANDING_ALARM_STALE_MS } from '../src/alarm.js';
+import { alarmAfterRunning, armAlarmNoLaterThan, LAST_RUN_AHEAD_MS, runAlarm, setAlarmAfterRunning, STANDING_ALARM_STALE_MS } from '../src/alarm.js';
 
 const T = 1_798_493_506_241;
 
@@ -29,7 +29,9 @@ describe('alarmAfterRunning: a next alarm is always set later than the one runni
     const past = Date.now() - 1_000;
     await setAlarmAfterRunning(storage, past);
     expect(set[0]).toBe(due + 1);
+    // After it, work due now is not held to a run time a minute ahead of the clock: no run the runtime started.
     expect(set[1]).toBeGreaterThanOrEqual(past + 1_000);
+    expect(set[1]).toBeLessThan(due);
   });
 
   it('a handler that throws leaves no running time behind', async () => {
@@ -78,6 +80,37 @@ describe('runAlarm: a run that succeeds leaves no alarm standing at or before it
       const s = store(standing);
       await runAlarm(s.storage, { scheduledTime: T }, async () => undefined);
       expect(s.set).toEqual([]);
+    }
+  });
+
+  it('after a run for T, a set at or before T goes to T + 1 and a later one is kept; a run that throws or is given no time leaves no floor', async () => {
+    // The run arms nothing, and the clock is still at T when the next set is asked for.
+    const s = store(null);
+    await runAlarm(s.storage, { scheduledTime: T }, async () => undefined);
+    for (const at of [T, T - 10_000]) await setAlarmAfterRunning(s.storage, at);
+    await setAlarmAfterRunning(s.storage, T + 5);
+    expect(s.set).toEqual([T + 1, T + 1, T + 5]);
+    // The one way to ask by a time, with nothing standing: the same floor.
+    const armed = store(null);
+    await runAlarm(armed.storage, { scheduledTime: T }, async () => undefined);
+    expect(await armAlarmNoLaterThan(armed.storage, T)).toEqual({ current: null, set: T });
+    expect(armed.set).toEqual([T + 1]);
+    for (const info of [undefined, { scheduledTime: T }]) {
+      const none = store(null);
+      await runAlarm(none.storage, info, async () => {
+        if (info) throw new Error('the handler failed');
+      }).catch(() => undefined);
+      await setAlarmAfterRunning(none.storage, T);
+      expect(none.set).toEqual([T]);
+    }
+  });
+
+  it('the floor holds for a last run at most LAST_RUN_AHEAD_MS ahead of the clock, and not 1 ms further', async () => {
+    for (const [ahead, floors] of [[LAST_RUN_AHEAD_MS, true], [LAST_RUN_AHEAD_MS + 1, false]] as const) {
+      const s = store(null);
+      await runAlarm(s.storage, { scheduledTime: T + ahead }, async () => undefined);
+      await setAlarmAfterRunning(s.storage, T);
+      expect(s.set).toEqual([floors ? T + ahead + 1 : T]);
     }
   });
 

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
 import { migrationDigestOf, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
-import { heldManifest } from './held-manifest.js';
+import { SCOPE_STORE_BINDING, heldManifest } from './held-manifest.js';
 import {
   ControlPlaneError,
   createWfpUploader,
@@ -160,7 +160,7 @@ describe('a move whose source changes after its copy was read', () => {
     const publish = async (version: string) => {
       const id = ulid();
       const carried = await heldManifest({
-        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [], migrations: [],
+        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [SCOPE_STORE_BINDING], migrations: [],
         digests: { manifest: `m-${version}`, permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
       });
       await host.admin.publishVersion(staff, {

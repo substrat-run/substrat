@@ -592,7 +592,7 @@ async function sweepBinding(
   const binding = verticalConnectorBinding.safeParse(value);
   if (!binding.success || binding.data.scopeId !== scopeId) return { failed: 'its stored binding does not read as one', whole: true };
   // The app lands in its own deployment as its sweep runs, out of the platform's sight: once the call
-  // is made, a failure does not say that nothing was landed.
+  // is made, a failure does not say that nothing was landed, unless the app's own answer does.
   let called = false;
   const failure = (failed: string): BindingSweep => ({ failed, ...(called ? {} : { whole: true as const }) });
   try {
@@ -614,7 +614,7 @@ async function sweepBinding(
         binding: binding.data,
         state,
       }, held);
-      if (!outcome.ok) return failure(outcome.error);
+      if (!outcome.ok) return outcome.answer?.nothingLanded ? { failed: outcome.error, whole: true } : failure(outcome.error);
       const result = connectorSweepResult.safeParse(outcome.result);
       return result.success ? result.data : failure('the connector answered a sweep result that does not read as one');
     } finally {

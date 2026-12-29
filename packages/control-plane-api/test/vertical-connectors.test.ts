@@ -349,22 +349,34 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(await sync(host, row, b)).toEqual({ outcome: 'failed', pending: false, errors: ['box answered 503'] });
   });
 
+  const pass = () =>
+    runPlatformSweep(host, {
+      actor: staff,
+      fetch: FETCH,
+      sweepers: {},
+      sweeperFor: (c) => verticalConnectorSweeper(deps(), c),
+      drainRetries: false,
+      recordSweepAttempt: (entry) => host.admin.recordSweepRun(staff, entry),
+      connectionLandings: { read: (slug, id) => host.versionConnectionLandings(slug, id), binders: {}, binderFor: () => verticalConnectorBinder(deps()) },
+    });
+
+  it.each([true, false])("waits out an app's own failing sweep where the app says it began nothing in the scope, and only there (says so: %s)", async (says) => {
+    await bind(a);
+    answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'sign in again', uses: [], ...(says ? { nothingLanded: true } : {}) } });
+    await pass();
+    await pass();
+    calls = [];
+
+    expect((await pass()).connectionsBackingOff).toBe(says ? 1 : 0);
+    expect(calls).toHaveLength(says ? 0 : 1);
+  });
+
   it('holds only the scheduled pass back after failures: a poll asked for and a webhook still call the connector', async () => {
     onServing = new Set([a]); // a webhook carries only the scopes that run the serving version
     // A whole-connection sweep, whose failure proves nothing was landed: the platform lands what it answers.
     declaration = { ...declare({ sweepsConnection: true }), webhook: { scheme: connectorWebhookScheme.options[0]!, secretField: 'token' } } as VerticalConnectorDeclaration;
     await bind(a);
     answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'box answered 503', uses: [] } });
-    const pass = () =>
-      runPlatformSweep(host, {
-        actor: staff,
-        fetch: FETCH,
-        sweepers: {},
-        sweeperFor: (c) => verticalConnectorSweeper(deps(), c),
-        drainRetries: false,
-        recordSweepAttempt: (entry) => host.admin.recordSweepRun(staff, entry),
-        connectionLandings: { read: (slug, id) => host.versionConnectionLandings(slug, id), binders: {}, binderFor: () => verticalConnectorBinder(deps()) },
-      });
     await pass();
     await pass();
     calls = [];

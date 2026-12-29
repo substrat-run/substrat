@@ -2000,6 +2000,8 @@ type ImportDumpOptions = {
   onObjects?: (plan: DumpObjectsPlan) => void;
   /** A person's way past the schema guard in an emergency (`loadSchemaLoss`), never a default. */
   acceptSchemaLoss?: AcceptSchemaLoss;
+  /** What the scope holds in the deployment serving it, where this store is a placeholder (`RestoreScopeOptions`). */
+  servingObjects?: readonly DumpObjectRow[];
   /**
    * The load makes a copy for trying (a fork, a preview), never the only data: it goes ahead past a
    * trigger that writes, and its answer and admin row name it. A load `markCopy` marks is one too.
@@ -3645,6 +3647,8 @@ function scopeClass(
      * every alarm user re-arms from what the store holds.
      */
     #facetWakeAt: number | null = null;
+    /** Arms a call started and did not await (`armExecutorRetry`), awaited before its answer (`supervisedCall`). */
+    #arming: Promise<void> = Promise.resolve();
     /**
      * Track B: whether this facet has run a call since it started. Until it has, a call the supervisor
      * sent without its pre-arm (`unarmed`) is answered `cold` and runs nothing: a start writes before any
@@ -7639,9 +7643,12 @@ function scopeClass(
       await this.armAlarmBy(Date.parse(earliest));
     }
 
-    /** Whether no alarm is set: a facet's is its supervisor's, as it stood before this call. */
+    /**
+     * Whether no alarm stands that will fire: none, or one more than `STANDING_ALARM_STALE_MS` past
+     * (`noAlarmStanding`). A facet's is its supervisor's, as it stood before this call.
+     */
     private async alarmUnset(): Promise<boolean> {
-      return runtime === 'facet' ? (this.#currentPlatformCall()?.alarmAt ?? null) === null : (await this.ctx.storage.getAlarm()) === null;
+      return noAlarmStanding(runtime === 'facet' ? (this.#currentPlatformCall()?.alarmAt ?? null) : await this.ctx.storage.getAlarm());
     }
 
     /** The one alarm, moved only earlier: every user of it arms through here (#938, K-69). */
@@ -7831,9 +7838,12 @@ function scopeClass(
       const live = platform && typeof platform === 'object' ? platform : null;
       let value: unknown;
       try {
-        value = await this.#asPlatformCall(live, async () =>
-          (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []),
-        );
+        value = await this.#asPlatformCall(live, async () => {
+          const answer = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
+          // An arm the call left running is read inside the call, where its switches still are.
+          await this.#arming;
+          return answer;
+        });
       } finally {
         this.#facetServed = true;
       }
@@ -8870,7 +8880,13 @@ function scopeClass(
           floor = open || answer.progressed === true ? after : after + PURGE_ALARM_MIN_GAP_MS;
           // K-69: a cadence still due after a run that ran nothing was refused at the door. Asking again
           // every minute would wake the scope far oftener than its schedules do, so it waits a cadence.
-          if (answer.ran === 0 && answer.failed === 0 && (nextEvent === null || nextEvent > after)) floor = Math.max(floor, cadence);
+          // Not where another caller's run held the claim: that run may end without recording one, and the
+          // scope then asks again after the floor's minute, not a cadence on. Nor where nothing is due any
+          // more (`next` later than now): another caller ran it meanwhile, and its next due time is the
+          // alarm's. This must be live in an app's release before `VERTICAL_SWEEP_NET` names the app: a
+          // release without it waits a cadence there.
+          const claimHeld = (answer.claimHeld ?? 0) > 0;
+          if (answer.ran === 0 && answer.failed === 0 && !claimHeld && next <= after && (nextEvent === null || nextEvent > after)) floor = Math.max(floor, cadence);
         }
         await this.ctx.storage.put(PURGE_ALARM_KEY, keep(floor, floor === cadence));
         await this.armAlarmBy(Math.max(next, floor));
@@ -14110,9 +14126,13 @@ function scopeClass(
         // #1525: the call this attempt ran in, as the coordinator named it.
         invocationId,
       );
-      // K-69: a retry is the scope alarm's to run where a pass left retries to it. Not awaited: the
+      // K-69: a retry is the scope alarm's to run where a pass left retries to it. Not awaited here (a facet's
+      // call awaits it before it answers, `#arming`, so its wake is in the answer): the
       // journal row is the fact, and a retry not armed is armed by the next pass's drain (`leavesExecutorRetries`).
-      if (nextAttemptAt !== null) void this.armExecutorRetry(Date.parse(nextAttemptAt));
+      if (nextAttemptAt !== null) {
+        const arm = this.armExecutorRetry(Date.parse(nextAttemptAt));
+        this.#arming = Promise.all([this.#arming, arm]).then(() => undefined);
+      }
       return attempts;
     }
 
@@ -15833,6 +15853,7 @@ function scopeClass(
         owedStage,
         onErasures,
         acceptSchemaLoss,
+        servingObjects,
         onSchemaLoss,
         copy,
       }: ImportDumpOptions = {},
@@ -15895,7 +15916,7 @@ function scopeClass(
           // tombstone's load (a carry's or a move's wipe): the store it leaves serves nothing and takes no write, so an
           // owed pass there could only fail, and with it every call the object still answers.
           if (!isCarriedAwayDump(replayable)) this.oweErasures(this.lateErasures(Date.now()), undefined);
-          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, onSchemaLoss, copy, markCopy }, stageId, objects);
+          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, servingObjects, onSchemaLoss, copy, markCopy }, stageId, objects);
           // A whole load replaces a load begun in pieces and never finished (`loadStagedStep`).
           this.dropUnfinishedLoad(stageId);
           this.loadRows(replayable);
@@ -15933,8 +15954,8 @@ function scopeClass(
     }
 
     /** What a load of `replayable` would leave this scope without (`loadSchemaLoss`), judged from the dump alone. */
-    private schemaLossOf(replayable: readonly LoadTable[], plan: DumpObjectsPlan): LoadSchemaLoss {
-      const before = this.sql.exec(SCHEMA_OBJECTS_QUERY).toArray() as unknown as DumpObjectRow[];
+    private schemaLossOf(replayable: readonly LoadTable[], plan: DumpObjectsPlan, serving?: readonly DumpObjectRow[]): LoadSchemaLoss {
+      const before = serving ?? (this.sql.exec(SCHEMA_OBJECTS_QUERY).toArray() as unknown as DumpObjectRow[]);
       // The views the migrations the dump's journal names make: a dump with no journal names none.
       const journal = replayable.find((t) => t.name.toLowerCase() === '_substrat_migrations');
       const applied = new Set<string>();
@@ -15953,7 +15974,7 @@ function scopeClass(
      */
     private loadOpen(
       replayable: LoadTable[],
-      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, onSchemaLoss, copy, markCopy }: ImportDumpOptions,
+      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, servingObjects, onSchemaLoss, copy, markCopy }: ImportDumpOptions,
       stageId: string | undefined,
       objects: DumpObjectsPlan,
     ): LoadOpened {
@@ -16036,7 +16057,7 @@ function scopeClass(
       // A carried-away tombstone is the one load meant to leave nothing (#1722).
       let schemaLoss: ReturnType<typeof assertNoSchemaLoss> = null;
       try {
-        schemaLoss = isCarriedAwayDump(replayable) ? null : assertNoSchemaLoss(this.schemaLossOf(replayable, objects), acceptSchemaLoss, { copy: copy === true || markCopy === true });
+        schemaLoss = isCarriedAwayDump(replayable) ? null : assertNoSchemaLoss(this.schemaLossOf(replayable, objects, servingObjects), acceptSchemaLoss, { copy: copy === true || markCopy === true });
       } catch (e) {
         if (e instanceof Error) schemaRefusals.add(e);
         throw e;
@@ -16435,7 +16456,7 @@ function scopeClass(
     importDumpProjected(
       tables: ScopeDumpTable[],
       destScopeId: ScopeId,
-      opts: Pick<ImportDumpOptions, 'switchOff' | 'sourceScopeId' | 'exact' | 'owedErasures' | 'owedStage' | 'acceptSchemaLoss' | 'copy'>,
+      opts: Pick<ImportDumpOptions, 'switchOff' | 'sourceScopeId' | 'exact' | 'owedErasures' | 'owedStage' | 'acceptSchemaLoss' | 'servingObjects' | 'copy'>,
       projection: LoadProjection | null,
     ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>> {
       return replyOf(async () => {
@@ -16452,6 +16473,7 @@ function scopeClass(
             ...(opts.owedErasures ? { owedErasures: opts.owedErasures } : {}),
             ...(opts.owedStage ? { owedStage: opts.owedStage } : {}),
             ...(opts.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
+            ...(opts.servingObjects ? { servingObjects: opts.servingObjects } : {}),
             ...(opts.copy ? { copy: true } : {}),
             onSchemaLoss: (loss) => (recorded = loadSchemaRecord(loss)),
             onObjects: (judged) => (plan = judged),

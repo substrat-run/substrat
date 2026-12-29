@@ -776,8 +776,8 @@ export class TestDeliveryBrokerDO extends TestDeliveryBrokerBase {
    * runtime's own alarm would fire in the background and race the suite's reads, so it does nothing.
    */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 /** A broker with no receiver, as A1 ships it: it holds what it accepts. */
@@ -1019,8 +1019,8 @@ export class TelemetryDeliveryBrokerDO extends TelemetryDeliveryBrokerBase {
   }
   /** Driven by the suite (`drive`), as `TestDeliveryBrokerDO` is. */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 export class TelemetryBrokerScopeDO extends BrokerScopeBase {
@@ -1264,8 +1264,8 @@ export class SuppliedDeliveryBrokerDO extends SubstratDeliveryBrokerDO {
   }
   /** The suite runs the forwarded alarm itself (`drive`); one armed by a handoff would race it. */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 export class SuppliedBrokerScopeDO extends BrokerScopeBase {
