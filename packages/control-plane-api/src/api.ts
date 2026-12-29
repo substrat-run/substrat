@@ -9106,15 +9106,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         let left: InstallNotMoved | null = null;
         if (e instanceof CarriedAwaySource) {
           left = { scopeId: s.id, reason: `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went` };
-        } else if (e instanceof AdoptionOvertaken || rebindReviewRefusalOf(e) === 'stale') left = overtaken;
-        else if (e instanceof InstallLeft || e instanceof CopyNeverStill) {
+        } else if (e instanceof InstallLeft || e instanceof CopyNeverStill) {
           // Its reason says to promote this version again, which is right only while this one is served.
           const now = await c.var.admin.verticalServing(actor, slug);
           left = now?.ref !== serving.ref || now.versionId !== versionId ? overtaken : {
             scopeId: s.id, intact: true,
             reason: e instanceof InstallLeft ? e.why : `it was written to while it was being copied, so it is served as it was: ${e.why}`,
           };
-        }
+        } else if (e instanceof AdoptionOvertaken || rebindReviewRefusalOf(e) === 'stale') left = overtaken;
         if (e instanceof ExportBreakRefused) refused.push(...e.breaks);
         else if (left) {
           // Only the move's own refusals (the adoption reaches `moveOntoServing` alone): any other failure still ends the promote.
@@ -9360,22 +9359,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, ref, moveId, state, undefined, { ifPending: true });
     /** The moves of this call whose entries are not settled: the copy under way, and one it is replacing. */
     const open = new Set<string>();
+    /** Settle the moves `by` replaced. One that cannot be settled now stays open, and is tried again. */
+    const settleReplaced = async (by: string): Promise<void> => {
+      for (const id of [...open].filter((m) => m !== by)) {
+        const ends = await Promise.allSettled([...(sourceRef ? [settle(sourceRef, id, 'done')] : []), settle(servingRef, id, 'done')]);
+        if (ends.every((e) => e.status === 'fulfilled')) open.delete(id);
+      }
+    };
     /** A copy's own move. Both its ends are named before the one it replaces is settled, so both scripts stay
      *  named for reap and erasure throughout, and `done` is an end no sweep wipes anything for. */
     const beginCopy = async () => {
       const move = { moveId: sourceRef !== servingRef ? ulid() : null, restoredStamp: ulid(), recordedAt: Date.now() };
       if (!move.moveId) return move;
-      const replaced = [...open];
       open.add(move.moveId);
       if (sourceRef) {
         await c.var.admin.recordScopeScriptCopy(actor, tenantId, scopeId, sourceRef, move.moveId, { role: 'source', leaseMs: copyLeaseMs });
       }
       await c.var.admin.recordScopeScriptCopy(actor, tenantId, scopeId, servingRef, move.moveId,
         { role: 'destination', loadStamp: move.restoredStamp, leaseMs: copyLeaseMs });
-      for (const id of replaced) {
-        const ends = await Promise.allSettled([...(sourceRef ? [settle(sourceRef, id, 'done')] : []), settle(servingRef, id, 'done')]);
-        if (ends.every((e) => e.status === 'fulfilled')) open.delete(id);
-      }
+      await settleReplaced(move.moveId);
       return move;
     };
     type Bound = { moveId: string | null; restored: Awaited<ReturnType<VerticalClient['restoreScope']>> };
@@ -9496,6 +9498,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return relayHostRefusal(e);
         });
         bound = binding;
+        if (moveId) await settleReplaced(moveId);
         break;
       }
     } catch (error) {

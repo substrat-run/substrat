@@ -300,6 +300,19 @@ describe('a move whose source changes after its copy was read', () => {
     expect(forks.map((f) => storeOf(from, f.id).ids)).toEqual([['first']]);
   });
 
+  it('a copy that was replaced and could not be settled then is settled once the move has landed', async () => {
+    const { sid, go } = await major('install');
+    const from = await routed(sid);
+    hooks.scope = sid;
+    hooks.afterLoad = once(() => write(from, sid, 'late'));
+    const settle = vi.spyOn(host.admin, 'settleScopeScriptCopy').mockRejectedValueOnce(new Error('the directory did not answer'));
+    const res = await go().finally(() => settle.mockRestore());
+    expect(res.status, await res.clone().text()).toBe(200);
+    const states = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).map((c) => c.state);
+    expect(states).toHaveLength(4);
+    expect(states).not.toContain('pending');
+  });
+
   it('a move that landed keeps its rollback point when the scope is routed back before its lost answer is looked up', async () => {
     const { sid, go } = await major('install');
     const from = await routed(sid);
