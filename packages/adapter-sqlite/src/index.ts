@@ -15485,7 +15485,8 @@ export class SqliteScopeHost implements ScopeHost {
         if (input.due ?? true) {
           try {
             await this.runtime(tenantId, scopeId).actor.turn(() =>
-              db.transaction(() => clearSettledMail(switchSqlOf(db), { now: this.clock(), stored: input.storedMail }))(),
+              // Each step in a transaction of its own (`clearSettledMail`): a visit cut off part way keeps what it finished.
+              clearSettledMail(switchSqlOf(db), { now: this.clock(), stored: input.storedMail }, (step) => db.transaction(step)()),
             );
           } catch (err) {
             console.error('substrat: a scope could not clear its settled mail; the next visit tries again', { scopeId, err });

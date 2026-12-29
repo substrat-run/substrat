@@ -4907,7 +4907,8 @@ function scopeClass(
       if (!due) return {};
       try {
         const settledMail = await this.queue.enqueue(() =>
-          this.revision.transactionSync(() => clearSettledMail(this.switchSql(), { now: new Date().toISOString(), stored: storedMail })),
+          // Each step in a transaction of its own (`clearSettledMail`): a visit cut off part way keeps what it finished.
+          clearSettledMail(this.switchSql(), { now: new Date().toISOString(), stored: storedMail }, (step) => this.revision.transactionSync(step)),
         );
         // Answered to a pass that asked; an older one gets the answer it knows.
         return storedMail === undefined ? {} : { settledMail };

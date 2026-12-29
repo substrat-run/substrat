@@ -48,6 +48,8 @@ beforeEach(() => {
   raw.exec(`CREATE TABLE _substrat_platform_requests (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
     last_error TEXT, result TEXT, settled_at TEXT, mail_due TEXT)`);
   raw.exec(SETTLED_MAIL_INDEX_DDL);
+  // The pending rows' own index, as both adapters build it (#4282).
+  raw.exec(`CREATE INDEX _substrat_platform_requests_pending ON _substrat_platform_requests (status) WHERE status = 'pending'`);
   db = {
     all: (q, ...p) => raw.prepare(q).all(...(p as string[])) as Record<string, unknown>[],
     run: (q, ...p) => void raw.prepare(q).run(...(p as string[])),
@@ -178,7 +180,54 @@ it('both reads go by the index, and the index is built without a column stored a
   clearSettledMail(spy, { now: T0, stored: 'count' });
   clearSettledMail(spy, { now: T0, stored: 'clear' });
   expect(plans).toHaveLength(4);
-  for (const plan of plans) expect(plan).toMatch(/^SEARCH _substrat_platform_requests USING INDEX _substrat_platform_requests_mail/);
+  for (const plan of plans) expect(plan).toMatch(/^SEARCH _substrat_platform_requests USING (COVERING )?INDEX _substrat_platform_requests_mail/);
+  // The stored ids leave the pending rows out by their own index; each mail is then read by its rowid alone.
+  expect(plans[3]).toMatch(/USING (COVERING )?INDEX _substrat_platform_requests_pending/);
+  plant();
+  plans.length = 0;
+  clearSettledMail(spy, { now: T0, stored: 'clear' });
+  expect(plans[2]).toMatch(/^SEARCH _substrat_platform_requests USING INTEGER PRIMARY KEY \(rowid=\?\)$/);
+});
+
+describe('a visit over mail settled by code that took no step', () => {
+  /** A transaction per step, as the adapters run it; `cut` throws inside the given step, as a visit cut off would end. */
+  const steps = (cut?: number) => {
+    let n = 0;
+    return <T>(step: () => T): T => {
+      raw.exec('BEGIN');
+      try {
+        const out = step();
+        if ((n += 1) === cut) throw new Error('cut off');
+        raw.exec('COMMIT');
+        return out;
+      } catch (e) {
+        raw.exec('ROLLBACK');
+        throw e;
+      }
+    };
+  };
+  const left = () => (raw.prepare(`SELECT COUNT(*) AS n FROM _substrat_platform_requests WHERE mail_due IS NULL AND status != 'pending'`).get() as { n: number }).n;
+
+  it('stops once it has read its limit, after one mail at least, and mail that still waits never fills it', () => {
+    for (let i = 0; i < 3; i += 1) plant({ status: 'pending' });
+    for (let i = 0; i < 5; i += 1) plant();
+    const one = JSON.stringify(MAIL).length;
+    const visit = () => clearSettledMail(db, { now: T0, stored: 'clear', limits: { stored: 3, chars: one + 1 } }, steps()).stored;
+    expect(visit()).toMatchObject({ mails: 2, more: true });
+    expect(visit()).toMatchObject({ mails: 2, more: true });
+    expect(visit()).toMatchObject({ mails: 1, more: false });
+    expect(left()).toBe(0);
+    expect(clearSettledMail(db, { now: T0, stored: 'clear', limits: { chars: 1 } }).stored).toMatchObject({ mails: 0, more: false });
+  });
+
+  it('cut off part way, it keeps every mail it finished, and the next visit goes on after them', () => {
+    const ids = [plant(), plant(), plant(), plant()];
+    // Step 1 is what is due; the third mail is step 4.
+    expect(() => clearSettledMail(db, { now: T0, stored: 'clear' }, steps(4))).toThrow('cut off');
+    expect(ids.map((id) => row(id).mail_due === null)).toEqual([false, false, true, true]);
+    expect(clearSettledMail(db, { now: T0, stored: 'clear' }, steps()).stored).toMatchObject({ mails: 2, more: false });
+    expect(left()).toBe(0);
+  });
 });
 
 describe('the platform\'s own failure records about a mail', () => {

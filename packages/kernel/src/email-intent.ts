@@ -359,6 +359,11 @@ export const DUE_MAIL_PER_VISIT = 1000;
 export const STORED_MAIL_PER_VISIT = 200;
 /** Rows from before the column one visit counts at most. */
 export const STORED_MAIL_COUNTED = 2000;
+/**
+ * What one visit reads of stored mail at most, in characters of payload, error and result: it stops once past
+ * it, so one mail always goes and a scope of large ones takes more visits rather than one that cannot finish.
+ */
+export const STORED_MAIL_CHARS_PER_VISIT = 2_000_000;
 
 const MAIL_ROW_COLUMNS = 'id, kind, payload, last_error, result, settled_at, mail_due';
 interface MailRow {
@@ -469,36 +474,82 @@ export const settledMailAnswer = z.object({
 export type SettledMailAnswer = z.infer<typeof settledMailAnswer>;
 
 /**
- * A scope's settled mail, one bounded turn of it. Run it in a transaction. The caller says when it is, what to
- * do with stored mail, and may lower the limits; whoever calls it (the control plane's daily visit, today)
- * decides nothing else.
+ * A scope's settled mail, one bounded turn of it. The caller says when it is, what to do with stored mail, and
+ * may lower the limits; whoever calls it (the control plane's daily visit, today) decides nothing else. `each`
+ * runs one step in a transaction of the caller's: what is due, then each stored mail on its own, so a visit cut
+ * off part way keeps every mail it finished and the next one starts after them.
  *
  * What is due comes first and has a limit of its own, so stored mail never holds it up. `stored` unset does
  * only that. No row is visited twice for the same step, so none can hold up the ones behind it.
+ *
+ * Stored mail is cleared from its row ids, which the index answers without a payload: then one mail at a time,
+ * up to `limits.chars` read. A pending mail is left out by the pending rows' own index, so the rows that still
+ * wait never fill a visit.
  */
 export function clearSettledMail(
   db: SwitchSql,
-  input: { now: string; stored?: StoredMailMode | undefined; limits?: { due?: number; stored?: number; counted?: number } },
+  input: { now: string; stored?: StoredMailMode | undefined; limits?: { due?: number; stored?: number; counted?: number; chars?: number } },
+  each: <T>(step: () => T) => T = (step) => step(),
 ): SettledMailAnswer {
-  const limits = { due: DUE_MAIL_PER_VISIT, stored: STORED_MAIL_PER_VISIT, counted: STORED_MAIL_COUNTED, ...input.limits };
-  const due = clearDueMail(db, input.now, limits.due);
+  const limits = { due: DUE_MAIL_PER_VISIT, stored: STORED_MAIL_PER_VISIT, counted: STORED_MAIL_COUNTED, chars: STORED_MAIL_CHARS_PER_VISIT, ...input.limits };
+  const due = each(() => clearDueMail(db, input.now, limits.due));
   const answer: SettledMailAnswer = { due, dueMore: due === limits.due };
   if (input.stored === undefined) return answer;
-  const limit = input.stored === 'clear' ? limits.stored : limits.counted;
+  answer.stored = input.stored === 'clear' ? clearStoredMail(db, input.now, limits, each) : countStoredMail(db, limits.counted);
+  return answer;
+}
+
+/** Mail from before the column, counted by what it is, never read into a row of its own. */
+function countStoredMail(db: SwitchSql, limit: number): NonNullable<SettledMailAnswer['stored']> {
   const rows = db.all(
-    `SELECT ${input.stored === 'clear' ? MAIL_ROW_COLUMNS : `settled_at, CASE WHEN NOT json_valid(payload) OR json_type(payload) != 'object' THEN 'unreadable'
-        WHEN instr(payload, '{"${REDACTED_INTENT_MARKER}":') = 1 THEN 'erased' ELSE 'cleared' END AS is_a`}
+    `SELECT settled_at, CASE WHEN NOT json_valid(payload) OR json_type(payload) != 'object' THEN 'unreadable'
+        WHEN instr(payload, '{"${REDACTED_INTENT_MARKER}":') = 1 THEN 'erased' ELSE 'cleared' END AS is_a
        FROM _substrat_platform_requests WHERE ${OPEN_MAIL} AND mail_due IS NULL LIMIT ?`,
     limit,
   );
   const n = { cleared: 0, erased: 0, unreadable: 0 };
   let oldest: string | null = null;
   for (const row of rows) {
-    n[input.stored === 'clear' ? clearMailRow(db, row as unknown as MailRow, input.now) : (row.is_a as keyof typeof n)] += 1;
+    n[row.is_a as keyof typeof n] += 1;
     if (typeof row.settled_at === 'string' && (oldest === null || row.settled_at < oldest)) oldest = row.settled_at;
   }
-  answer.stored = { mode: input.stored, mails: n.cleared, erased: n.erased, unreadable: n.unreadable, oldest, more: rows.length === limit };
-  return answer;
+  return { mode: 'count', mails: n.cleared, erased: n.erased, unreadable: n.unreadable, oldest, more: rows.length === limit };
+}
+
+/** Mail from before the column, cleared one mail at a time (`clearSettledMail`). */
+function clearStoredMail(
+  db: SwitchSql,
+  now: string,
+  limits: { stored: number; chars: number },
+  each: <T>(step: () => T) => T,
+): NonNullable<SettledMailAnswer['stored']> {
+  const ids = db.all(
+    `SELECT rowid AS r FROM _substrat_platform_requests WHERE ${MAIL_WITH_A_STEP} AND mail_due IS NULL
+        AND rowid NOT IN (SELECT rowid FROM _substrat_platform_requests WHERE status = 'pending') LIMIT ?`,
+    limits.stored,
+  );
+  const n = { cleared: 0, erased: 0, unreadable: 0 };
+  let oldest: string | null = null;
+  let chars = 0;
+  let stopped = false;
+  for (const { r } of ids) {
+    if (chars >= limits.chars) {
+      stopped = true;
+      break;
+    }
+    each(() => {
+      // Read again in its own step: the row may have settled anew or been cleared since the ids were read.
+      const [row] = db.all(
+        `SELECT ${MAIL_ROW_COLUMNS} FROM _substrat_platform_requests WHERE rowid = ? AND ${OPEN_MAIL} AND mail_due IS NULL`,
+        r as number,
+      ) as unknown as MailRow[];
+      if (!row) return;
+      chars += row.payload.length + (row.last_error?.length ?? 0) + (row.result?.length ?? 0);
+      n[clearMailRow(db, row, now)] += 1;
+      if (row.settled_at !== null && (oldest === null || row.settled_at < oldest)) oldest = row.settled_at;
+    });
+  }
+  return { mode: 'clear', mails: n.cleared, erased: n.erased, unreadable: n.unreadable, oldest, more: stopped || ids.length === limits.stored };
 }
 
 /**
