@@ -3222,6 +3222,8 @@ export const CONNECTOR_DEAD_LETTER_CAP = 200;
  */
 const PLATFORM_REQUEST_BACKLOG_WINDOW_DAYS = CONNECTOR_DEAD_LETTER_WINDOW_DAYS;
 const PLATFORM_REQUEST_BACKLOG_CAP = CONNECTOR_DEAD_LETTER_CAP;
+/** How many of the newest passes are looked through for one that counted, some five hours of them. */
+const PASS_ROWS_READ = 20;
 
 // The issues read (#1233). No cursor by design: grouping IS the compression —
 // cardinality is the number of distinct failure shapes — and `limit` bounds it.
@@ -6821,7 +6823,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...providers.map(connectorDispatchKind),
     ];
     // The drain's newest pass is independent of the failure counts, so it rides alongside them.
-    const [counts, [lastPass]] = await Promise.all([
+    const [counts, passes] = await Promise.all([
       Promise.all(
         kinds.map(async (kind) => {
           const found = await c.var.admin.listOpsFailures(c.get('actor'), {
@@ -6835,15 +6837,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           };
         }),
       ),
-      c.var.admin.listSweepRuns(c.get('actor'), { kind: 'platform-request', unit: 'fleet', limit: 1 }),
+      c.var.admin.listSweepRuns(c.get('actor'), { kind: 'platform-request', unit: 'fleet', limit: PASS_ROWS_READ }),
     ]);
+    // A pass that threw has a row without totals: the count is the newest pass's that has one, and `asOf` says how old.
+    const lastPass = passes.find((p) => p.platformRequests != null);
     const body: PlatformRequestBacklog = {
       total: counts.reduce((sum, k) => sum + k.count, 0),
       capped: counts.some((k) => k.capped),
       since,
       windowDays: PLATFORM_REQUEST_BACKLOG_WINDOW_DAYS,
-      // A row without totals is not a pass this route can read a count from; it answers
-      // null like no row at all rather than inventing a zero.
+      // No row with totals answers null like no row at all, rather than inventing a zero.
       pending: lastPass?.platformRequests
         ? { count: lastPass.platformRequests.pending, asOf: lastPass.at, floor: lastPass.outcome !== 'ok' }
         : null,
