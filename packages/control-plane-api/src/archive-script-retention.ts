@@ -1,6 +1,7 @@
 import { channelHistoryEntry, type AppEnvironment, type ChannelHistoryEntry, type PlatformActorId, type Scope, type Vertical, type VerticalVersion } from '@substrat-run/contracts';
 import { isLiveCopyState, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { MOVED_FROM_NAMES_PER_READ, movedFromHolds, movedFromRefusal, unrecordedMovesRefusal } from './moved-from-scripts.js';
 import { deploymentRefFor, deploymentRefProblem, type DeleteVerticalScriptFn } from './deploy.js';
 
 /**
@@ -45,11 +46,11 @@ export interface ArchiveScriptHolds {
   /** The version ids named by history rows that fail today's schema. */
   readonly unreadablyPromoted: ReadonlySet<string>;
   /** Every scope of the app, in every tenant and status; a reaped one holds nothing. */
-  readonly scopes: readonly Pick<Scope, 'id' | 'status' | 'servingRef' | 'verticalVersionId' | 'provisionedVersionId'>[];
+  readonly scopes: readonly Pick<Scope, 'id' | 'tenantId' | 'status' | 'servingRef' | 'verticalVersionId' | 'provisionedVersionId'>[];
   /** The owner tenant's named environments. */
   readonly environments: readonly Pick<AppEnvironment, 'serving' | 'earlierMajors'>[];
-  /** Every copy-ledger entry of the app's scopes that is not `done`. */
-  readonly copies: readonly Pick<ScopeScriptCopy, 'scopeId' | 'scriptRef' | 'state'>[];
+  /** Every copy-ledger entry of the app's scopes, in any state. */
+  readonly copies: readonly Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'state'>[];
 }
 
 /**
@@ -66,7 +67,10 @@ export interface ArchiveScriptHolds {
  * - **No scope holds it.** No scope of the app in any status but `reaped` is served from it, bound to
  *   the version or provisioned at it. Archived and suspended scopes keep their data, so they count.
  * - **No environment names it**, as its serving script or a script it left for a newer major.
- * - **No copy is left on it.** No copy-ledger entry in any state but `done` names it.
+ * - **No copy is left on it, and no living scope was moved from it.** No copy-ledger entry names it in any
+ *   state but `done`, nor in any state for a scope not reaped ({@link movedFromRefusal}). A scope that has
+ *   since moved to another app is not in these holds; the pass asks for those by script name before a delete.
+ *   A script from before every move was recorded stays ({@link unrecordedMovesRefusal}).
  * - **No unreadable history row names it** ({@link ArchiveScriptHolds.unreadablyPromoted}).
  * - **It is past its grace**: pushed more than {@link ARCHIVE_SCRIPT_GRACE_DAYS} days ago.
  * - **It is not a recent rollback point**: its version is not among the last
@@ -78,6 +82,8 @@ export function archiveScriptDeleteRefusal(input: {
   readonly holds: ArchiveScriptHolds;
   readonly now: number;
   readonly graceDays?: number;
+  /** The script is deleted already, and only what still needs the version is asked: nothing can be left on it. */
+  readonly gone?: boolean;
 }): string | null {
   const { slug, version, holds } = input;
   const ref = version.deploymentRef;
@@ -97,6 +103,8 @@ export function archiveScriptDeleteRefusal(input: {
   }
   const copy = holds.copies.find((c) => c.scriptRef === ref && isLiveCopyState(c.state));
   if (copy) return `${kept}: a ${copy.state} copy of the scope ${copy.scopeId} is still on it`;
+  const moved = input.gone ? null : movedFromRefusal(ref, holds.copies, holds.scopes) ?? unrecordedMovesRefusal(version.createdAt);
+  if (moved) return `${kept}: ${moved}`;
   if (holds.unreadablyPromoted.has(version.id)) {
     return `${kept}: the channel history names the version in a row this release cannot read, such as a promotion onto a retired channel`;
   }
@@ -160,19 +168,19 @@ export async function recentlyPromotedVersions(
   return new Set([...recent, ...unreadable]);
 }
 
-/** Every copy-ledger entry not `done` of the given scopes, read scope by scope. */
+/** Every copy-ledger entry of the given scopes, read scope by scope. */
 async function heldCopies(
   admin: HostAdmin, actor: PlatformActorId, scopes: readonly Pick<Scope, 'id' | 'tenantId'>[],
 ): Promise<ScopeScriptCopy[]> {
   // Paged per scope: the ledger's cursor is only a position within one scope's entries, and both
-  // hosts refuse it without one. Every live entry holds its script; a done or stranded one does not (#5537):
-  // deleting the script is how a stranded copy ends.
+  // hosts refuse it without one. A reaped scope's are never read: deleting the script is how a copy a reap
+  // stranded ends (#5537).
   const out: ScopeScriptCopy[] = [];
   for (const scope of scopes) {
     let after: { scriptRef: string; moveId: string } | undefined;
     for (;;) {
       const page = await admin.listScopeScriptCopies(actor, { tenantId: scope.tenantId, scopeId: scope.id, limit: 100, ...(after ? { after } : {}) });
-      out.push(...page.filter((c) => isLiveCopyState(c.state)));
+      out.push(...page);
       const last = page[page.length - 1];
       if (page.length < 100 || !last) break;
       after = { scriptRef: last.scriptRef, moveId: last.moveId };
@@ -283,10 +291,10 @@ export async function pruneArchiveScripts(
     const room = Math.min(deletesPerPass - pass.deleted.length - pass.failed.length, versions.length);
     // One read of the holds is the environments, the promotions and one ledger page per live scope; a
     // delete pass reads them twice (the second with the app and its scopes again) and spends up to three
-    // calls a version (mark, delete, undo).
+    // calls a version (mark, delete, undo), and asks twice, by name, for the scopes moved from the batch.
     const live = scopes.filter((s) => s.status !== 'reaped').length;
     const read = live + 3;
-    const cost = opts.mode === 'delete' ? read + (read + 2) + 3 * room : read;
+    const cost = opts.mode === 'delete' ? read + (read + 2) + 3 * room + 2 * Math.ceil(room / MOVED_FROM_NAMES_PER_READ) : read;
     if (pass.subrequests + cost > budget) {
       pass.skipped.push(vertical.slug);
       continue;
@@ -297,7 +305,16 @@ export async function pruneArchiveScripts(
     if (opts.mode !== 'delete') continue;
     // Unmarked first: a version an earlier pass marked is only a retry of a delete that may have failed,
     // and taken oldest-first it would fill every batch for the retry window while new candidates wait.
-    const batch = [...chosen].sort((a, b) => Number(!!a.bundlePrunedAt) - Number(!!b.bundlePrunedAt)).slice(0, room);
+    const ordered = [...chosen].sort((a, b) => Number(!!a.bundlePrunedAt) - Number(!!b.bundlePrunedAt));
+    // A script a scope of another app was moved from is passed over here, so it never fills the batch or is
+    // marked. The next names are read only while the budget still covers what the batch itself will spend.
+    const batch: VerticalVersion[] = [];
+    const reserve = read + 2 + 3 * room + Math.ceil(room / MOVED_FROM_NAMES_PER_READ);
+    for (let at = 0; at < ordered.length && batch.length < room && pass.subrequests + reserve < budget; at += MOVED_FROM_NAMES_PER_READ) {
+      const page = ordered.slice(at, at + MOVED_FROM_NAMES_PER_READ);
+      const held = await movedFromHolds(admin, actor, vertical.slug, page.map((v) => v.deploymentRef!));
+      batch.push(...page.filter((v) => !held.has(v.deploymentRef!)).slice(0, room - batch.length));
+    }
     if (!batch.length) continue;
     // The mark is the fence: from here a promote, backout, bind, environment serve or preview of the
     // version is refused (the bind by the directory, in the unit that moves the scope), so nothing new
@@ -314,9 +331,10 @@ export async function pruneArchiveScripts(
     // held, and one after the mark is refused by the directory in the unit that moves it.
     const fresh = (await admin.listVerticals(actor)).find((v) => v.slug === vertical.slug) ?? vertical;
     const after = await archiveScriptHoldsOf(admin, actor, fresh);
+    const movedFrom = await movedFromHolds(admin, actor, vertical.slug, batch.map((v) => v.deploymentRef!));
     for (const version of batch) {
       const ref = version.deploymentRef!;
-      const kept = refusal(vertical.slug, version, after);
+      const kept = refusal(vertical.slug, version, after) ?? movedFrom.get(ref) ?? null;
       if (kept !== null) {
         const at = marked.get(version.id);
         if (at) await admin.clearVersionBundlePruned(actor, vertical.slug, version.id, at);

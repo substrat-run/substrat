@@ -2,6 +2,8 @@ import { verticalScriptStem, type AppEnvironment, type PlatformActorId, type Ver
 import { isLiveCopyState, type HostAdmin, type ScopeScriptCopy, type ScriptHoldScope } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, stableDeploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
+import { unrecordedMovesRefusal } from './moved-from-scripts.js';
+import { uncarriedClassesOf } from './uncarried-state.js';
 
 /**
  * #5254: the scripts a deleted app leaves that are named after its slug alone — its serving script
@@ -87,6 +89,9 @@ export interface DeletedAppScriptHolds {
  * - **No copy-ledger entry but a `done` one names it**, whatever app its scope is bound to: a pending,
  *   eligible, retained or kept copy is data a move, a sweep or a person may still need.
  * - **No `done` entry names it for a scope that is not reaped**, or for one the directory no longer lists.
+ *
+ * Every rule about a scope moved away reads the copy ledger, so {@link deletedAppBefore} keeps the scripts of an
+ * app registered before every move was in it, unless their versions define no class but the scope's own store.
  */
 export function deletedAppScriptDeleteRefusal(input: DeletedAppScriptHolds & { readonly ref: string }): string | null {
   const { slug, ref } = input;
@@ -110,12 +115,24 @@ export function deletedAppScriptDeleteRefusal(input: DeletedAppScriptHolds & { r
 export interface DeletedAppBefore {
   readonly vertical: Pick<Vertical, 'slug' | 'servingRef' | 'earlierMajors'>;
   readonly environments: readonly Pick<AppEnvironment, 'serving' | 'earlierMajors'>[];
+  /** Why its scripts stay whatever the directory holds of them, or null (`unrecordedMovesRefusal`). */
+  readonly unrecordedMoves: string | null;
 }
 
 /** Read what {@link deleteDeletedAppScripts} needs of the app, before its rows are deleted. A failed read fails the app's delete. */
 export async function deletedAppBefore(admin: HostAdmin, actor: PlatformActorId, vertical: Vertical): Promise<DeletedAppBefore> {
   const environments = vertical.ownerTenant ? await admin.listEnvironments(actor, vertical.ownerTenant, vertical.slug) : [];
-  return { vertical, environments };
+  // An app from before every move was recorded: a scope that is another app's now may have left something on its
+  // scripts. Nothing can be left where every version they serve defines no class but the scope's own store.
+  let unrecordedMoves = unrecordedMovesRefusal(vertical.createdAt);
+  if (unrecordedMoves && vertical.servingVersionId) {
+    let stateless = true;
+    for (const id of [vertical.servingVersionId, ...(vertical.earlierMajors ?? []).map((m) => m.versionId)]) {
+      stateless &&= uncarriedClassesOf(await admin.versionManifest(actor, vertical.slug, id))?.length === 0;
+    }
+    if (stateless) unrecordedMoves = null;
+  }
+  return { vertical, environments, unrecordedMoves };
 }
 
 /**
@@ -162,6 +179,7 @@ export async function deleteDeletedAppScripts(
     for (const ref of held.environmentRefs) registeredRefs.add(ref);
     return { slug, registeredRefs, scopes: held.scopes, copies: held.copies };
   };
+  if (before.unrecordedMoves) return keepAll(before.unrecordedMoves);
   let holds: DeletedAppScriptHolds;
   try {
     holds = await read();
