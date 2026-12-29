@@ -25,6 +25,7 @@ export type {
   ConnectionOfTenant,
   ServingCheckClaim,
   MigrateScopeOutcome,
+  ConnectionGrantsOf,
   ReconcileOutcome,
   MigrationFrontier,
   ModuleRegistration,
@@ -133,6 +134,7 @@ export { assertReapLeavesNoneManaged, refuseUnderDeletedManager, refuseWhileMana
 export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain, SERVING_PAYERS_DUE_OF_SQL } from './payer.js';
 export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
+export { CONNECTION_GRANTS_TAKEN_BACK_SQL } from './connection-grants-read.js';
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
 export {
   isUpgradeRequest,
