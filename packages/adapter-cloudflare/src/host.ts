@@ -1221,6 +1221,7 @@ export interface ControlPlaneStub {
     filter: { tenantId?: string; status?: string[]; vertical?: string; parentScopeId?: string; unsettled?: string } & ListPage,
   ): Promise<ScopeRow[]>;
   getScopeRecord(tenantId: string, scopeId: string): Promise<ScopeRow | undefined>;
+  scopeLifecycleRevisions(tenantId: string, scopeIds: string[]): Promise<Record<string, string>>;
   /** K-68 3f, B3: one page of every tenant's scopes from the install indexes; null where they are not read. */
   listFleetScopes(filter: { status?: string[]; limit: number; cursor?: string; order?: 'asc' | 'desc' }): Promise<{
     rows: ScopeRow[];
@@ -13171,6 +13172,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'listScopesReadable', { tenantId: filter?.tenantId ?? null }, filter, rows.length);
         return readableScopes(rows, mapScope);
       },
+      scopeLifecycleRevisions: async (_actor, tenantId, scopeIds) => this.cp.scopeLifecycleRevisions(tenantId, [...scopeIds]),
       getScopeRecord: async (actor, tenantId, scopeId): Promise<Scope | undefined> => {
         const row = await this.cp.getScopeRecord(tenantId, scopeId);
         await this.recordAccess(actor, 'getScopeRecord', { tenantId, scopeId }, null, row ? 1 : 0);
