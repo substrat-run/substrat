@@ -18567,8 +18567,8 @@ export class SqliteScopeHost implements ScopeHost {
         // must not become a runaway directory row (the #559 rule).
         const error = entry.error == null ? null : entry.error.slice(0, 2000);
         this.directory.transaction(() => {
-          // The repeat rule both hosts hold an entry to (`SWEEP_REPEAT`): one that says what its unit's
-          // newest row says, inside its rule's window, writes nothing.
+          // The repeat rule both hosts hold an entry to (`SWEEP_REPEAT`): one that says what the newest of its
+          // unit's rows its rule compares with says, inside its rule's window, writes nothing.
           const repeat = {
             kind: entry.kind,
             outcome: entry.outcome,
@@ -18580,7 +18580,7 @@ export class SqliteScopeHost implements ScopeHost {
           };
           if (SWEEP_REPEAT.ruleOf(repeat)) {
             const newest = this.directory
-              .prepare('SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ? ORDER BY id DESC LIMIT 1')
+              .prepare(`SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ?${SWEEP_REPEAT.newestWhere(repeat)} ORDER BY id DESC LIMIT 1`)
               .get(entry.kind, entry.unit) as { outcome: string; error: string | null; version: string | null; at: string } | undefined;
             if (SWEEP_REPEAT.held(repeat, newest)) return;
           }
