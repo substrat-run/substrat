@@ -47,7 +47,8 @@ export function ArchiveDialog({ ask, scope, handle, hostnames, retention, onConf
         )}
         <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
           Archiving suspends the scope (§4.4). It is <strong>reversible</strong> — Restore brings it back
-          and replays migrations on next access — but the app goes offline until then.{' '}
+          and replays migrations on next access — but the app goes offline until then. No copy is taken now:
+          the data stays in the scope.{' '}
           {archiveWindowNote(retention?.archivedScopeDays)} {ownExpiryNote(scope)}
         </p>
         {children > 0 && (

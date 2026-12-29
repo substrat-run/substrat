@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { archiveAsConfirmed, retireOutcomeOf, retireOutcomeWords, type ArchiveAsk } from '../lib/retire';
+import { answerArchiveRead, archiveAsConfirmed, retireOutcomeOf, retireOutcomeWords, type ArchiveAsk } from '../lib/retire';
 import type { PlatformRetention, RetirePlan } from '@substrat-run/control-plane-api/browser';
 import type { ScopeRuns } from '../lib/use-scope-run';
 import { ArchiveDialog } from '../patterns/ArchiveDialog';
@@ -297,13 +297,12 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
               <Button
                 variant="secondary"
                 onClick={() => {
-                  // A read answers the opening that asked for it: a late one from a cancelled opening changes nothing.
                   const opened: ArchiveAsk = { plan: null, changes: [] };
                   setArchiveAsk(opened);
                   api.retirePlan(scope.tenantId, scope.id).then(
-                    (plan) => setArchiveAsk((ask) => (ask === opened ? { ...ask, plan } : ask)),
+                    (plan) => setArchiveAsk(answerArchiveRead(opened, plan)),
                     (e: unknown) => {
-                      setArchiveAsk((ask) => (ask === opened ? null : ask));
+                      setArchiveAsk(answerArchiveRead(opened, null));
                       onToast('Could not read what the archive would change', e instanceof Error ? e.message : String(e), 'danger');
                     },
                   );

@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import type { Scope } from '@substrat-run/contracts';
 import type { RetirePlan } from '@substrat-run/control-plane-api/browser';
-import { archiveAsConfirmed, type ArchiveAsk } from '../src/lib/retire';
+import { answerArchiveRead, archiveAsConfirmed, type ArchiveAsk } from '../src/lib/retire';
 import { ArchiveDialog } from '../src/patterns/ArchiveDialog';
 
 const dialog = vi.hoisted(() => ({ props: {} as { onConfirm?: () => void } }));
@@ -35,6 +35,7 @@ function shown(ask: ArchiveAsk, onConfirm: (p: RetirePlan) => void = () => {}) {
 it('names what the plan takes offline, and confirms that plan and nothing before it is read', () => {
   shown({ plan: null, changes: [] });
   expect(dialog.props.onConfirm).toBeUndefined();
+  expect(shown({ plan: null, changes: [] })).toContain('No copy is taken now: the data stays in the scope.');
   const onConfirm = vi.fn();
   const html = shown({ plan, changes: [] }, onConfirm);
   expect(html).toContain('own.example.com');
@@ -43,6 +44,16 @@ it('names what the plan takes offline, and confirms that plan and nothing before
   expect(html).toContain('1 child scope is archived with it');
   dialog.props.onConfirm!();
   expect(onConfirm).toHaveBeenCalledWith(plan);
+});
+
+it('gives a read only to the opening that asked for it', () => {
+  const cancelled: ArchiveAsk = { plan: null, changes: [] };
+  const open: ArchiveAsk = { plan: null, changes: [] };
+  expect(answerArchiveRead(cancelled, plan)(open)).toBe(open);
+  expect(answerArchiveRead(cancelled, null)(open)).toBe(open);
+  expect(answerArchiveRead(cancelled, plan)(null)).toBeNull();
+  expect(answerArchiveRead(open, plan)(open)).toEqual({ plan, changes: [] });
+  expect(answerArchiveRead(open, null)(open)).toBeNull();
 });
 
 it('sends the plan with the archive, and answers a moved one to be confirmed again (#5537)', async () => {

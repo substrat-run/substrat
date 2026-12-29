@@ -42,6 +42,15 @@ export interface ArchiveAsk {
 }
 
 /**
+ * The dialog once the read its opening `opened` asked for has answered; `plan` null is a failed read, which
+ * closes that opening. A dialog since cancelled, opened again or showing a newer plan is left as it is.
+ */
+export const answerArchiveRead =
+  (opened: ArchiveAsk, plan: RetirePlan | null) =>
+  (ask: ArchiveAsk | null): ArchiveAsk | null =>
+    ask !== opened ? ask : plan && { ...ask, plan };
+
+/**
  * Archive one scope held to the plan the person was shown (#5537). Answers null when it archived. When the
  * plane refused because the plan had moved, it answers the plan as it is now and what moved, for the person
  * to confirm; any other refusal is thrown.
