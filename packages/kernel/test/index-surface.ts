@@ -659,6 +659,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SearchTermTooShort',
   'SecretBoxUnconfiguredError',
   'ShadowLeftovers',
+  // A team's reap that waits only on sign-in records, told apart so its alarm holds back instead of retrying.
+  'SignInRecordsLeft',
   // #3471 (A5): the recorder and its comparison windows; both adapters' brokers.
   'SortNotDeclared',
   'StateColumnLost',

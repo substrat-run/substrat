@@ -136,6 +136,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
         if (left) storesOf(ref).set(input.scopeId, { tables: left, loadStamp: null, revision: null });
         else storesOf(ref).delete(input.scopeId);
       },
+      // Keeps nobody's sign-in records.
+      signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
       redactSubject: async (sid: string) => {
         redacted.push(`${ref} ${sid}`);
         return { events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [],
