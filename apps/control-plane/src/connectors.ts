@@ -98,8 +98,6 @@ import {
   WOOCOMMERCE_CONNECTION_GRANTS,
   WOOCOMMERCE_DISPATCHED_EVENTS,
   WOOCOMMERCE_PROVIDER,
-  WooCommerceKeyRefusal,
-  prepareWooCommerceCandidate,
   runWooCommerceCall,
   woocommerceBindingHealth,
   woocommerceConnectionActivity,
@@ -202,6 +200,7 @@ import { mailInInboundDeps, mailInProbes, type MailInEnv } from './mail-in.js';
 import {
   carriesState,
   checksOutByCall,
+  inProcessPrepare,
   landsByAnswer,
   opensDelivery,
   placedActivity,
@@ -1018,14 +1017,7 @@ const WOOCOMMERCE: ConnectorRegistration = {
       probeCandidate: inspection.probeCandidate,
       // Pins the key to its store. A key for another store than a connection made before #3219 holds
       // (no account ref) is refused here, before the store, with nothing stored.
-      prepareCandidate: async (candidate, previous) => {
-        try {
-          return await prepareWooCommerceCandidate({ fetch: candidateFetch(env, WOOCOMMERCE_PROVIDER, candidate) })(candidate, previous);
-        } catch (err) {
-          if (err instanceof WooCommerceKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
-          throw err;
-        }
-      },
+      prepareCandidate: inProcessPrepare({ provider: WOOCOMMERCE_PROVIDER, guard: guardFor(env, WOOCOMMERCE_PROVIDER), serve: runWooCommerceCall }),
     };
   },
   // #3136 write-back: a vertical emits a stock or an order-completion request, and the dispatch writes

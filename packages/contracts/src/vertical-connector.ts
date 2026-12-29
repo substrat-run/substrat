@@ -906,7 +906,8 @@ export type ConnectorScriptDescription = z.infer<typeof connectorScriptDescripti
  * A dispatch may also carry what the platform opened for it (`opened`, #3377): see {@link connectorCallOpened}.
  *
  * A first-party call has one role a vertical's has not: `checkout` (#3377, Stripe first), see
- * {@link connectorCheckoutCall}.
+ * {@link connectorCheckoutCall}. `prepare` is no member either: it is a call of its own, made in the
+ * control plane's process alone ({@link connectorPrepareCall}).
  */
 const firstPartyCallRequest = connectorCallRequestOf(
   firstPartyConnectorProvider,
@@ -963,6 +964,28 @@ export type ConnectorScriptCallRequest = z.infer<typeof connectorScriptCallReque
 export function connectorScriptCallBody(request: unknown): string {
   return JSON.stringify(connectorScriptCallRequest.parse(request));
 }
+
+/**
+ * #3377 (D-73, WooCommerce first): finish a credential a person entered, before it is checked and
+ * stored: judge it, ask the provider what it is for, and answer the credential to store. `previous` is
+ * the credential the connection holds, absent at a first connect; there is no connection to name yet.
+ * The answer's `result` is {@link connectorPrepareResult}.
+ *
+ * The answer carries a credential, so the call is made in the control plane's own process and nowhere
+ * else: it is deliberately not a member of {@link connectorScriptCallRequest}, which is all the router
+ * sends a script ({@link connectorScriptCallBody} refuses it). Optional: a connector that prepares
+ * nothing does not serve it. The offline half of a preparation (D-93 Q4) is no call.
+ */
+export const connectorPrepareCall = z
+  .object({
+    role: z.literal('prepare'),
+    provider: firstPartyConnectorProvider,
+    candidate: z.record(z.string(), z.string()),
+    previous: z.record(z.string(), z.string()).optional(),
+    config: connectorScriptConfig.optional(),
+  })
+  .strict();
+export type ConnectorPrepareCall = z.infer<typeof connectorPrepareCall>;
 
 /**
  * The roles a connector script's signed door covers (docs/rfc/connector-scripts.md §3.5, D-73): the
@@ -1153,3 +1176,15 @@ export type ConnectorConnectionSweepResult = z.infer<typeof connectorConnectionS
  */
 export const connectorBindResult = z.object({ options: z.record(z.string(), z.unknown()), label: sourceBindingLabel.optional() });
 export type ConnectorBindResult = z.infer<typeof connectorBindResult>;
+
+/**
+ * `result` of a `prepare` call: the credential to store, with the expiry the provider knows (`null`
+ * clears the one the connection holds, absent leaves it), or why it will not be stored, in words for
+ * the person connecting. A refusal is the call's answer, not its failure: `422` for a credential that
+ * will not do, `503` for a provider that did not say. Its words carry no credential.
+ */
+export const connectorPrepareResult = z.union([
+  z.object({ secret: z.record(z.string(), z.string()), expiresAt: instant.nullable().optional() }).strict(),
+  z.object({ refusal: z.object({ status: z.union([z.literal(422), z.literal(503)]), error: z.string().min(1).max(600) }).strict() }).strict(),
+]);
+export type ConnectorPrepareResult = z.infer<typeof connectorPrepareResult>;

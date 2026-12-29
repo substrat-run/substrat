@@ -11,6 +11,7 @@ import {
   connectorSendNonceDigest,
   CONNECTOR_LANDING_DOOR_MAX_SECONDS,
   connectorLandingVerified,
+  connectorPrepareResult,
   type ConnectorLandingAnswer,
   mintConnectorCallNonce,
   type ConnectorSendNonceAnswer,
@@ -29,6 +30,7 @@ import {
   type ConnectorCallResponse,
   type ConnectorCallState,
   type ConnectorCallTransportResult,
+  type ConnectorPrepareCall,
   type ConnectorScriptCallRequest,
   type CredentialBindings,
 } from '@substrat-run/contracts';
@@ -47,6 +49,7 @@ import {
   type ConnectionOfTenant,
 } from '@substrat-run/kernel';
 import {
+  ConnectionRelayError,
   ConnectorCallFailed,
   claimConnectorNonce,
   closeConnectorNonce,
@@ -59,6 +62,7 @@ import {
   openFirstPartyConnection,
   withCarriedState,
   type CarriedStateSelection,
+  type ConnectionCandidatePrepare,
   type CredentialGuard,
   type DeliveryConnection,
 } from '@substrat-run/control-plane-api';
@@ -980,6 +984,35 @@ async function openDelivery(
     await release();
     throw e;
   }
+}
+
+/**
+ * The `prepare` role, over the contract (#3377, WooCommerce first): a credential a person entered,
+ * finished by its connector before the relay checks and stores it. Its answer carries the credential
+ * to store, so it is served in this process alone, whatever `REMOTE_CONNECTORS` names: the call is no
+ * member of what the router sends a script.
+ *
+ * A refusal the connector answers becomes the relay's own, with its status and words. Anything else
+ * that is not a preparation is this platform's fault, and says so without quoting the answer. No
+ * connection holds the candidate yet, so no use is recorded.
+ */
+export function inProcessPrepare(spec: {
+  readonly provider: string;
+  readonly guard: CredentialGuard;
+  serve(request: ConnectorPrepareCall, io: { fetch: FetchLike }): Promise<ConnectorCallResponse>;
+}): ConnectionCandidatePrepare {
+  return async (candidate, previous) => {
+    const response = await spec.serve(
+      { role: 'prepare', provider: spec.provider, candidate, ...(previous ? { previous } : {}) },
+      { fetch: spec.guard(globalFetch, { provider: spec.provider, connectionId: null, secret: candidate }) },
+    );
+    if (!response.ok) throw new ConnectorCallFailed(response);
+    if (response.state.length > 0) throw new Error(`the ${spec.provider} connector wrote connector state, which a preparation never does`);
+    const result = connectorPrepareResult.safeParse(response.result);
+    if (!result.success) throw new Error(`the ${spec.provider} connector answered a preparation that does not read as one`);
+    if ('refusal' in result.data) throw new ConnectionRelayError(result.data.refusal.error, result.data.refusal.status);
+    return result.data;
+  };
 }
 
 /**
