@@ -8,6 +8,10 @@
  * run, a day of runs 15 minutes apart), so a copy that keeps failing does not read the ledger every 15 minutes.
  * A run that settles every copy ends the count.
  *
+ * The count is the tenant's row's, not a copy's: a copy that starts to fail while another of the same tenant has
+ * failed for a while is told at the next run that reads the ledger, so up to a day (96 runs) after it began.
+ * Reading every run instead would read the ledger every 15 minutes for as long as one copy keeps failing.
+ *
  * The row has no tenant, so only staff read it (#2540), and the pass's failure digest mails it. It names the
  * scope and the move by id and says nothing of what the deployment answered: that is in the alarm's log line.
  */
