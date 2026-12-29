@@ -37,12 +37,16 @@ import type {
   DirectoryCopyReferenceSummary,
   DirectoryCopyTableSize,
   DirectoryDump,
+  PlatformActorId,
   ScopeBackup,
   ScopeDump,
   ScopeDumpChange,
   ScopeDumpPageTable,
   ScopeDumpTable,
+  ScopeId,
+  TenantId,
 } from '@substrat-run/contracts';
+import type { HostAdmin } from '@substrat-run/kernel';
 
 // `ScopeBackup` — the metadata shape a stored copy reports — is a WIRE shape (the reap
 // response, the backups list, the console's table), so it lives in `contracts` beside
@@ -168,6 +172,27 @@ export interface ScopeBackupStore {
    * so a delete that is retried moves none of them. Throws when any end could not be filed.
    */
   endAll(input: { tenantId: string; scopeId: string; expiresAt: string }): Promise<void>;
+}
+
+/** The `reason` of a create refused because its scope id was used before. */
+export const SCOPE_ID_USED_REASON = 'scope_id_used';
+export const scopeIdUsedRefusal = (scopeId: string): string =>
+  `scope id ${scopeId} has been used before: create the scope under a new id`;
+
+/**
+ * A scope id is used once. True for an id the directory has no row for while copies are held under
+ * it: its scope was removed, and a create of that id is refused. A retried create finds its row,
+ * whatever is held. False without a store. Asked by every create whose caller names the id.
+ */
+export async function scopeIdUsedBefore(
+  admin: Pick<HostAdmin, 'getScopeRecord'>,
+  store: Pick<ScopeBackupStore, 'list'> | undefined,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+): Promise<boolean> {
+  if (!store || (await admin.getScopeRecord(actor, tenantId, scopeId))) return false;
+  return (await store.list({ tenantId, scopeId })).length > 0;
 }
 
 /** How long the copies of a deleted scope are kept (K-84): the 30 days a promote's safety copy gets (K-79). */

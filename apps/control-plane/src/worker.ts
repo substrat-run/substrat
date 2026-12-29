@@ -8038,6 +8038,7 @@ async function drainOneScope(
     actor: SWEEP_ACTOR,
     resolveVerticalForScope,
     patchScriptBindings: patchScriptBindingsFor(env),
+    ...(env.SCOPE_BACKUPS ? { scopeBackups: createR2BackupStore(env.SCOPE_BACKUPS) } : {}),
     // Read only by a request that mints, so a bad setting fails that request and not the drain (#4245).
     get hostnameDomain() {
       return platformHostnameDomain(env);

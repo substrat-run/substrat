@@ -29,6 +29,7 @@ import {
   z,
   modelUsageLine,
   SCHEDULE_PULSE_MINUTES,
+  type ScopeBackup,
 } from '@substrat-run/contracts';
 import {
   drainScopePlatformRequests,
@@ -1533,6 +1534,19 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
   afterAll(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('settles a create under a scope id with held copies and no row, and not a retry that finds its row', async () => {
+    const newTenant = ulid();
+    const newScope = ulid();
+    const request = intent('provision-tenant', { payload: payloadFor(newTenant, newScope) });
+    const held = { ...deps(), scopeBackups: { list: async () => [{} as ScopeBackup] } };
+
+    expect(await provisionTenantHandler(held)(ctx, request)).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
+    expect(await host.admin.getScopeRecord(staff, tenantId.parse(newTenant), scopeId.parse(newScope))).toBeUndefined();
+
+    expect(await provisionTenantHandler(deps())(ctx, request)).toMatchObject({ status: 'done' });
+    expect(await provisionTenantHandler(held)(ctx, request)).toMatchObject({ status: 'done' });
   });
 
   it('creates the tenant + first scope of the PAYLOAD vertical, grants + projects, delivers config, activates', async () => {

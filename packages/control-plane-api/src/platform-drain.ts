@@ -105,6 +105,7 @@ import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
+import { scopeIdUsedBefore, scopeIdUsedRefusal, type ScopeBackupStore } from './backups.js';
 
 /**
  * The platform-intent drain engine (Phase B2 of docs/architecture/platform-intents.md). A vertical
@@ -2068,6 +2069,8 @@ export interface ManagedTenantDeps {
    * test), `provision-tenant` binds no hostname, as before.
    */
   hostnameDomain?: string;
+  /** The held scope copies, which `provision-tenant` reads so that a scope id is used once. */
+  scopeBackups?: Pick<ScopeBackupStore, 'list'>;
 }
 
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
@@ -2314,6 +2317,15 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
     // so a retry of the manager's own tenant passes and anyone else's stops before any write.
     const unmanaged = await refuseUnmanagedTenant(deps, ctx, tenantId);
     if (unmanaged) return unmanaged;
+    // A scope id is used once, and this one is the payload's: settled, since no retry changes it.
+    if (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, tenantId, scopeId)) {
+      return {
+        status: 'failed',
+        result: { tenantId, scopeId },
+        error: scopeIdUsedRefusal(scopeId),
+        failure: { origin: 'platform', code: 'conflict', permission: null },
+      };
+    }
     // #2556: from here every write and call concerns the tenant being provisioned and the
     // payload vertical's deployment, neither of them the manager's, so a throw's text is withheld
     // from the manager's journal: it learns the step, and staff read the text under the reference.
