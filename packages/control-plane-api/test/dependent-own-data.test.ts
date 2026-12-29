@@ -90,6 +90,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
   const onceOnly = new Set<string>();
   /** Its door holds no one under the id: 200 with zero counts. */
   const knowsNone = new Set<string>();
+  /** An old script of it does not answer for its sign-in records. */
+  const unmarkable = new Set<string>();
   let app: ReturnType<typeof createControlPlaneApi>;
 
   /** Every door ask, answered or not. */
@@ -97,6 +99,11 @@ describe("an erasure at the master erases each dependent's own data, after its d
   /** The same, as `<scope>:<person>`. */
   const asksFor: string[] = [];
   const deployment = {
+    signInRecords: async (op: string, _tenant: string, s: string) => {
+      if (unmarkable.has(s)) throw new ControlPlaneError(503, 'out of reach');
+      if (op === 'append') calls.push(`mark:${s}`);
+      return { rows: {}, digest: 'd', empty: false, marks: { arrived: null, left: null }, ended: [], sites: [] };
+    },
     erasePerson: async (input: { scopeId: string; principal: string }) => {
       asks.push(input.scopeId);
       asksFor.push(`${input.scopeId}:${input.principal}`);
@@ -277,6 +284,24 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(calls.indexOf(`door:${declaring}`)).toBeLessThan(calls.indexOf(`redact:${declaring}`));
     expect(await owedAt(subject)).toEqual([]);
     expect(await status(subject)).toMatchObject({ state: 'done' });
+  });
+
+  it("keeps a dependent's own data owed while an old script of it has not taken the person's erasure mark", async () => {
+    const x = await tenantOfItsOwn('old-script');
+    const [from, dep] = [await x.at('todo'), await x.at('notes', { master: 'todo' })];
+    await host.admin.recordScopeScriptCopy(staff, x.tn, dep, 'notes-old', 'M1', { role: 'source' });
+    await host.admin.settleScopeScriptCopy(staff, x.tn, dep, 'notes-old', 'M1', 'retained');
+    const subject = dataSubjectId.parse(ulid());
+    unmarkable.add(dep);
+    calls.length = 0;
+    const receipt = await x.post(from, subject);
+    expect(receipt.dependents).toMatchObject([{ scopeId: dep, outcome: 'erased', ownData: { outcome: 'owed', kind: 'erasure', reason: expect.stringMatching(/^502: /) } }]);
+    expect(await x.owed(subject)).toEqual([dep]);
+    unmarkable.delete(dep);
+    await pass(subject);
+    expect(calls.filter((call) => call === `mark:${dep}`)).toHaveLength(1);
+    expect(await x.owed(subject)).toEqual([]);
+    expect(await x.read(from, subject)).toMatchObject({ state: 'done' });
   });
 
   it("holds a dependent's own data in the pass when the request stopped between its door and its own-data row, its door still owed", async () => {

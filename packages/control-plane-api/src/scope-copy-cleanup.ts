@@ -50,7 +50,7 @@ export async function assertNoUnreachableScopeCopies(
 /** Stable keyset walk for a scope. Reap holds a claim; erasure checks the final
  * row count atomically, so a move recorded during this walk forces a retry. */
 export async function listAllScopeScriptCopies(
-  admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
+  admin: Pick<HostAdmin, 'listScopeScriptCopies'>, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
 ): Promise<ScopeScriptCopy[]> {
   const copies: ScopeScriptCopy[] = [];
   let after: { scriptRef: string; moveId: string } | undefined;
@@ -71,7 +71,7 @@ async function routeOf(input: ScopeCopyCleanup, tenantId: TenantId, scopeId: Sco
 
 /** `routeOf` for a scope record already read; `versionOf` lets a caller share its version reads. */
 export async function routeOfScope(
-  input: Pick<ScopeCopyCleanup, 'admin' | 'actor'>,
+  input: { readonly admin: Pick<HostAdmin, 'getVersion'>; readonly actor: PlatformActorId },
   scope: { servingRef?: string | null; vertical?: string | null; verticalVersionId?: string | null },
   versionOf: (id: string, vertical: string) => Promise<{ deploymentRef: string | null } | undefined> =
     (id, vertical) => input.admin.getVersion(input.actor, id, vertical),
@@ -403,9 +403,11 @@ export async function strandedClassOf(
   }
 }
 
+type ManifestReads = Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'listEnvironments' | 'getVersion' | 'versionManifest'>;
+
 /** The stored manifest of the version the script `ref` runs, found as `strandedClassOf` says, or null. */
 async function manifestOfScript(
-  admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string,
+  admin: ManifestReads, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string,
 ): Promise<string | null> {
   const slug = (await admin.getScopeRecord(actor, tenantId, scopeId))?.vertical;
   if (!slug) return null;
@@ -510,8 +512,7 @@ async function clearSignInRecords(
     } catch (e) {
       if (!(e instanceof SignInRecordsRefused) || e.why === 'failed') throw e;
       // Nothing to hand over only where the version on the script is known to keep no sign-in store.
-      const classes = ref === null ? null : uncarriedClassesOf(await manifestOfScript(admin, actor, tenantId, scopeId, ref));
-      return classes !== null && !classes.includes(PLATFORM_IDENTITY_CLASS);
+      return ref !== null && scriptKeepsNoSignInStore(admin, actor, tenantId, scopeId, ref);
     }
     const sessions = ref !== null && await lastOfTeamIn(admin, actor, tenantId, scopeId, ref);
     try {
@@ -521,6 +522,14 @@ async function clearSignInRecords(
       if (again || !(e instanceof SignInRecordsRefused) || (e.why !== 'changed' && e.why !== 'unexpected')) throw e;
     }
   }
+}
+
+/** Whether the version the script `ref` runs is known to keep no sign-in store. False where its manifest cannot be read. */
+export async function scriptKeepsNoSignInStore(
+  admin: ManifestReads, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string,
+): Promise<boolean> {
+  const classes = uncarriedClassesOf(await manifestOfScript(admin, actor, tenantId, scopeId, ref));
+  return classes !== null && !classes.includes(PLATFORM_IDENTITY_CLASS);
 }
 
 /** The entries of one script a `settleRecordsGoneWithScript` read takes; a full page fails the read. */

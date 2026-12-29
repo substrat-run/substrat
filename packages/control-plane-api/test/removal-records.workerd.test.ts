@@ -17,6 +17,8 @@ import { platformSignedFetch } from '../src/platform-wire.js';
 import { VerticalClient } from '../src/vertical-client.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
 import { reapSignInRecords, sweepScopeScriptCopies } from '../src/scope-copy-cleanup.js';
+import { markErasedInOldCopies } from '../src/erased-in-old-copies.js';
+import { leftRecordsOf } from '../src/sign-in-move.js';
 import { SignInRecordsRefused } from '../src/sign-in-records.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
@@ -365,5 +367,61 @@ describe('a script that hands over no records', () => {
     const holder = { signInRecords: async () => { throw new SignInRecordsRefused(409, 'no-answer', 'x'); } };
     expect(await reapSignInRecords({ admin, actor: staff } as never, TENANT, SCOPE, holder as never, 'the-script', [])).toBe(gone);
     expect(rows).toHaveLength(gone ? 0 : 1);
+  });
+});
+
+describe('a person erased where an app runs, and a script a move left', () => {
+  /** The subject erasure's own call for one person, for the scripts other than the one the scope runs on. */
+  const erase = async (t: TenantId, sc: ScopeId, ...scripts: Script[]) => markErasedInOldCopies(
+    { admin: host.admin, actor: staff, resolveRef: async (ref) => scripts.find((s) => s.ref === ref)?.client },
+    (await host.admin.getScopeRecord(staff, t, sc))!, 'P-ann');
+  const PERSON = ['person_seat', 'person_profile', 'person_login'];
+  /** The app served from `served`, with `left` named in its ledger as the script a move read its records from. */
+  async function moved(served: Script, left: Script): Promise<{ t: TenantId; sc: ScopeId }> {
+    const { t, sc } = await installed(left);
+    await host.admin.bindScopeVersion(staff, t, sc, await versionOn(served));
+    await signedIn(served, t, sc);
+    await movedFrom(t, sc, left);
+    // The ledger names the script it runs on too, as after a move back.
+    await host.admin.recordScopeScriptCopy(staff, t, sc, served.ref, 'M0', { role: 'source' });
+    await host.admin.settleScopeScriptCopy(staff, t, sc, served.ref, 'M0', 'retained');
+    return { t, sc };
+  }
+  /** What the move says in the script it left, and what the copy sweep later makes of those rows. */
+  const leaving = async (left: Script, t: TenantId, sc: ScopeId) => {
+    const { digest } = await left.client.signInRecords('read', t, sc, {});
+    await left.client.signInRecords('look', t, sc, { digest, leaving: 'M1' });
+  };
+  const swept = async (served: Script, left: Script, t: TenantId, sc: ScopeId) => (await leftRecordsOf({
+    admin: host.admin, actor: staff, copy: { tenantId: t, scopeId: sc, scriptRef: left.ref, moveId: 'M1' }, holder: left.client,
+    primary: true, resolveRef: async () => served.client, route: served.ref,
+  })).state;
+
+  it.each([
+    ['as the move read them', false, 'left'],
+    ['changed since', true, 'changed'],
+  ])('marks them erased there, and rows %s still read so to the sweep', async (_what, written, state) => {
+    const [served, left] = [script(`erase-served-${written}`), script(`erase-left-${written}`)];
+    const { t, sc } = await moved(served, left);
+    await leaving(left, t, sc);
+    if (written) await left.store(t, 'recordSite', sc, 'later', 'Later');
+    await erase(t, sc, served, left);
+    expect(await rows(left, t, sc, PERSON)).toEqual([0, 0, 0]);
+    // The script it runs on is the people door's to tell.
+    expect(await rows(served, t, sc, PERSON)).toEqual([1, 1, 1]);
+    expect(await left.store(t, 'run', 'SELECT principal FROM person_erased WHERE scope_id = ?', [sc])).toEqual([{ principal: 'P-ann' }]);
+    // Nobody else's rows there.
+    expect((await rows(left, t, sc, ['identity', 'invite'])).every((n) => n === 1)).toBe(true);
+    expect(await swept(served, left, t, sc)).toBe(state);
+  });
+
+  it('stays owed while the script cannot take the mark, and lands once it can', async () => {
+    const [served, left] = [script('owed-served'), script('owed-left', { old: true })];
+    const { t, sc } = await moved(served, left);
+    await expect(erase(t, sc, served, left)).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/'owed-left' \(no-answer\)$/) });
+    expect((await rows(left, t, sc, PERSON)).every((n) => n === 1)).toBe(true);
+    await left.pushAgain();
+    await erase(t, sc, served, left);
+    expect(await rows(left, t, sc, PERSON)).toEqual([0, 0, 0]);
   });
 });
