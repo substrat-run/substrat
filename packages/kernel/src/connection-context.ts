@@ -4,9 +4,11 @@
  * tenant argument, no scope host and no admin. `vertical-host` implements it; the kernel only
  * names the shape, so a connector package depends on the kernel and not on the host.
  */
+import { connectorPersonWait } from '@substrat-run/contracts';
 import type {
   AttachmentRecord,
   ConnectionId,
+  ConnectorPersonWait,
   ConnectionUseOutcomeWire,
   ScopeId,
   TenantId,
@@ -102,6 +104,28 @@ export class ConnectorRefusal extends Error {
     super(message);
     this.name = 'ConnectorRefusal';
   }
+}
+
+/**
+ * Thrown by a connector's sweep when only a person can make it work again: a sign-in that ended, an
+ * approval, something on the account. The platform stops the scheduled sweep of the connection and says on
+ * it what is waited for and since when, until a new credential is stored, a connection test or a sync works,
+ * or its own look once a day finds it working. It takes a code and no text: nothing the provider said is kept.
+ *
+ * Throw it again on every sweep while it lasts. A sweep that returns normally says the connection works.
+ */
+export class ConnectorWaitsForPerson extends Error {
+  readonly waitsForPerson: ConnectorPersonWait;
+  constructor(code: ConnectorPersonWait) {
+    super(`the connection waits for a person (${connectorPersonWait.parse(code)})`);
+    this.name = 'ConnectorWaitsForPerson';
+    this.waitsForPerson = code;
+  }
+}
+
+/** The code a throw waits for a person with, whichever copy of the kernel threw it; undefined for any other throw. */
+export function connectorPersonWaitOf(e: unknown): ConnectorPersonWait | undefined {
+  return connectorPersonWait.safeParse((e as { waitsForPerson?: unknown } | null)?.waitsForPerson).data;
 }
 
 /**

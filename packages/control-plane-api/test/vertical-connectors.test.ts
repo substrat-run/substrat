@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { assertAllowed, INERT_SCOPE_REASON, runPlatformSweep, ulid, undeclaredOperations, webCryptoSecretBox, type FetchLike, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
 import {
+  connectionPersonWaitOf,
   connectionId,
   moduleManifest,
   permissionKey,
@@ -356,7 +357,8 @@ describe('vertical-defined connectors — the platform side', () => {
       sweepers: {},
       sweeperFor: (c) => verticalConnectorSweeper(deps(), c),
       drainRetries: false,
-      recordSweepAttempt: (entry) => host.admin.recordSweepRun(staff, entry),
+      recordSweepRun: (entry) => host.admin.recordSweepRun(entry),
+      recordSweepAttempt: (entry) => host.admin.recordSweepRun(entry),
       connectionLandings: { read: (slug, id) => host.versionConnectionLandings(slug, id), binders: {}, binderFor: () => verticalConnectorBinder(deps()) },
     });
 
@@ -369,6 +371,28 @@ describe('vertical-defined connectors — the platform side', () => {
 
     expect((await pass()).connectionsBackingOff).toBe(says ? 1 : 0);
     expect(calls).toHaveLength(says ? 0 : 1);
+  });
+
+  it.each([false, true])("tells what an app's own connector waits for a person to do, files nothing, and calls it again once the connection works (whole connection: %s)", async (whole) => {
+    declaration = declare(whole ? { sweepsConnection: true } : {});
+    onServing = new Set([a]);
+    await bind(a);
+    answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'PLANTED provider words', uses: [{ ok: false, error: 'box answered 401', status: 401 }], waitsForPerson: 'sign-in-ended' } });
+    await pass();
+    await pass();
+    expect(calls).toHaveLength(2);
+    expect((await pass()).connectionsBackingOff).toBe(1);
+    expect(calls).toHaveLength(2);
+
+    const [told] = await host.admin.listConnections(staff, { tenantId: t });
+    expect(connectionPersonWaitOf(told!)).toEqual({ code: 'sign-in-ended', since: expect.any(String) });
+    const runs = await host.admin.listSweepRuns(staff, { kind: 'connector', unit: row.id });
+    expect(runs.map((r) => [r.outcome, r.error])).toEqual([['skipped', told!.lastError]]);
+    expect(await host.admin.listOpsFailures(staff, {})).toEqual([]);
+
+    await host.admin.recordConnectionUse(row.id, { ok: true });
+    await pass();
+    expect(calls).toHaveLength(3);
   });
 
   it('holds only the scheduled pass back after failures: a poll asked for and a webhook still call the connector', async () => {
