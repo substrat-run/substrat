@@ -200,10 +200,11 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
    * Which installed apps promoting `versionId` would break (#1705 PR 3), read BEFORE promoting:
    * the caller's own tenant's apps by name, any other tenant's only as a count. The same listing
    * a refused promote carries, so `substrat promote --review-only` can show the whole review. Also
-   * names the workspaces a renamed entitlement would strand.
+   * names the workspaces a renamed entitlement would strand. `roles` also asks which scopes refuse the
+   * version's roles (#3721), which can read every scope the promote would move.
    */
-  promotionImpact(slug: string, channel: string, versionId: string): Promise<PromotionImpact> {
-    return this.read(`/verticals/${seg(slug)}/channels/${seg(channel)}/promote-impact?versionId=${seg(versionId)}`);
+  promotionImpact(slug: string, channel: string, versionId: string, ask: { roles?: boolean } = {}): Promise<PromotionImpact> {
+    return this.read(`/verticals/${seg(slug)}/channels/${seg(channel)}/promote-impact?versionId=${seg(versionId)}${ask.roles ? '&roles=1' : ''}`);
   }
 
   /**

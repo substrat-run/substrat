@@ -721,8 +721,11 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
         permissionDigest: 'p',
         migrationDigest: 'g',
         deploymentRef: `${ADOPT}-1-0-0`,
+        // The scope's own store is all it holds, as its manifest says: a move carries that, and a version with no manifest is not moved.
+        manifestJson: JSON.stringify({ bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }] }),
       });
       await host.admin.admitVersion(staff, v).catch(() => undefined);
+      for (const s of legacy) await host.admin.bindScopeVersion(staff, t, s, v);
       await host.admin.setVerticalServing(staff, ADOPT, { ref: REF, versionId: v, doClasses: ['ScopeDO'], migrationTag: 'v1' });
     });
     const adopt = async (s: ScopeId) => {
