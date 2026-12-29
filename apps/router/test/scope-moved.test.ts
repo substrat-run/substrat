@@ -111,8 +111,9 @@ describe('a route whose copy says the scope moved', () => {
     const env = envOf(dir, dispatch);
     const reads = () => dir.reads.length;
 
-    // The first read routes to OLD; after it the directory answers `ref`.
-    const first = worker.fetch(new Request(`https://${host}/`), env);
+    // The first read routes to OLD; after it the directory answers `ref`. The body is one the router keeps,
+    // so only the route decides that it is sent once: an app whose route did not change is never sent it twice.
+    const first = worker.fetch(new Request(`https://${host}/`, { method: 'POST', body: '{"name":"a"}' }), env);
     at.ref = ref;
     const res = await first;
     expect(res.status).toBe(409);
