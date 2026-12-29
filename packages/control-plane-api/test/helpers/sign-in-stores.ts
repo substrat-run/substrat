@@ -27,6 +27,8 @@ export class SignInStores {
   readonly without = new Map<string, () => Response>();
   /** Runs before a call reaches the store; a throw is the call's own. */
   before: ((ref: string, op: SignInRecordsOp, scopeId: string) => void) | undefined;
+  /** Runs once the store has done what a call asked; a throw is an answer that was lost. */
+  after: ((ref: string, op: SignInRecordsOp) => void) | undefined;
   /** The calls made, as `<script> <op>`. */
   readonly calls: string[] = [];
 
@@ -96,6 +98,7 @@ export class SignInStores {
         if (app) return signInRecordsAnswer(op, app());
         // Through JSON both ways, as the wire takes them.
         const said = await identityCarry(this.#storage(ref, tenantId), op as CarryOp, JSON.parse(JSON.stringify({ tenantId, scopeId, ...input })));
+        this.after?.(ref, op);
         if (said.ok) return signInRecordsAnswer(op, Response.json(said.value));
         return signInRecordsAnswer(op, new Response(JSON.stringify({ status: 409, reason: said.reason, detail: said.detail }),
           { status: 409, headers: { 'content-type': 'application/problem+json' } }));

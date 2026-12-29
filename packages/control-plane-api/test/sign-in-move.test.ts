@@ -179,6 +179,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     delete hooks.loaded;
     delete hooks.seat;
     signIn.before = undefined;
+    signIn.after = undefined;
     signIn.without.clear();
   });
   afterAll(async () => {
@@ -245,6 +246,17 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       refused.mockRestore();
       expect(await routed(sid)).toBe(from);
       expect((await signIn.held(to, t, sid)).people).toEqual([]);
+      expect((await go()).status).toBe(200);
+      expect((await signIn.held(to, t, sid)).people).toEqual(['member', 'owner']);
+    });
+
+    it('whose write of them lost its answer leaves none of them there', async () => {
+      const { sid, from, to, go } = await make();
+      signIn.after = (ref, op) => { if (ref === to && op === 'replace') throw new ControlPlaneError(503, 'app unreachable'); };
+      expect((await go()).status).toBe(503);
+      expect([await routed(sid), (await signIn.held(to, t, sid)).people]).toEqual([from, []]);
+      expect((await ledger(sid)).map(([, , state]) => state)).not.toContain('pending');
+      signIn.after = undefined;
       expect((await go()).status).toBe(200);
       expect((await signIn.held(to, t, sid)).people).toEqual(['member', 'owner']);
     });
@@ -413,6 +425,22 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect((await bind(sid, a)).status).toBe(status);
     });
 
+    it('a move that was made, lost its answer and was routed back since keeps its records where it brought them', async () => {
+      const { of, a, b, sid } = await chain();
+      const real = host.admin.bindScopeVersion.bind(host.admin);
+      const lost = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementationOnce(async (...args) => {
+        await real(...args);
+        signIn.set(of.ref(b), t, sid, 'GREETING', 'written there');
+        await real(staff, t, sid, a);
+        throw new Error('the answer was lost');
+      });
+      expect((await bind(sid, b)).status).toBe(500);
+      lost.mockRestore();
+      expect(await routed(sid)).toBe(of.ref(a));
+      expect(await signIn.held(of.ref(b), t, sid)).toMatchObject({ people: ['member', 'owner'], settings: { GREETING: 'written there' } });
+      expect(storeOf(of.ref(b), sid).ids).toEqual(['first']);
+    });
+
     it('records that arrived with a move that was made are not written over', async () => {
       const { of, a, b, sid } = await chain();
       expect((await bind(sid, b)).status).toBe(200);
@@ -505,6 +533,22 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect((await signIn.held(from, t, sid)).people).toEqual([]);
       expect(await rowsFor(sid)).toEqual([]);
       expect(signIn.run(to, t, 'SELECT value FROM ended_session')).toEqual([{ value: 's3' }]);
+    });
+
+    it('goes when the scope went on from there and came back before the sweep: its records are there, and nobody is told', async () => {
+      const { of, sid, from, to, go } = await carry();
+      let down = false;
+      beforeBind(sid, () => { down = true; });
+      signIn.before = (ref, op) => { if (down && ref === from && op === 'read') throw new ControlPlaneError(502, 'app unreachable'); };
+      expect((await go()).status).toBe(200);
+      expect((await bind(sid, await of.version('1.2.0'))).status).toBe(200);
+      expect((await go()).status).toBe(200);
+      down = false;
+      expect((await ledger(sid)).find(([ref]) => ref === from)![2]).toBe('eligible');
+      await sweep(sid);
+      expect((await rowsFor(sid)).map((r) => r.stage)).not.toContain('sign-in-missing');
+      expect([(await signIn.held(from, t, sid)).people, (await signIn.held(to, t, sid)).people]).toEqual([[], ['member', 'owner']]);
+      expect((await ledger(sid)).find(([ref]) => ref === from)![2]).toBe('done');
     });
 
     it('discarded while its sign-in records cannot be read stays named, and staff are told', async () => {
