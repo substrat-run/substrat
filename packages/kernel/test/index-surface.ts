@@ -565,7 +565,10 @@ export const INDEX_VALUE_EXPORTS = [
   'SERVING_PAYERS_DUE_OF_SQL',
   'SETTLED_COPY_STATES',
   'SETTLE_INTENT_SQL',
+  // A subject erasure: the settle fragments the hosted scope writes a connector delivery's outcome with, so an emptied delivery's note stays.
+  'SETTLE_LAST_ERROR_SQL',
   'SETTLE_OUTCOME_SQL',
+  'SETTLE_RESULT_SQL',
   // #3471 (A5): how young a message is still in flight for the comparison.
   // #3471 (A5): the recorder's subscription name.
   // #3471 (A5): how long a shadow record is kept.
@@ -1746,6 +1749,8 @@ export const INDEX_VALUE_EXPORTS = [
   'redactSecretText',
   'redactSecrets',
   'redactSubjectDirectoryText',
+  // A subject erasure's pass over the platform requests, one function both adapters run.
+  'redactSubjectIntentsIn',
   'redactSubjectJobRuns',
   'redactSubjectScopeText',
   'redeemOrReplayUploadLink',
