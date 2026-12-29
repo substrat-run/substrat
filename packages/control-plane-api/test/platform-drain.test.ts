@@ -1236,6 +1236,22 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('refuses a used scope id, and asks nothing about one this pass mints', async () => {
+    const held = { list: async () => [{} as ScopeBackup] };
+    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: held });
+    const run = (result: PlatformRequest['result']) =>
+      handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert' }, intent('provision-sibling', { payload: { slug: `used-${ulid().slice(-8).toLowerCase()}`, name: 'Used', owner }, result }));
+    const used = ulid();
+
+    expect(await run({ scopeId: used })).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
+    expect(await host.admin.getScopeRecord(staff, t, scopeId.parse(used))).toBeUndefined();
+
+    // A first pass mints its id, and a retry finds its row: both are done, whatever the store holds.
+    const first = await run(null);
+    expect(first).toMatchObject({ status: 'done' });
+    expect(await run(first.result as PlatformRequest['result'])).toMatchObject({ status: 'done' });
+  });
+
   it('provisions + activates the sibling under the parent tenant, seating the owner', async () => {
     const handler = provisionSiblingHandler({
       host,
@@ -1365,6 +1381,22 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     const fromChild = fakeTransport([sibling]);
     await drainScopePlatformRequests(fromChild.client, { ...drainCtx(), scopeId: child }, handlers());
     expect(fromChild.settled[0]).toMatchObject({ status: 'failed', lastError: expect.stringMatching(/provisioned by its parent, through provision-child/) });
+  });
+
+  it('refuses a used scope id, and asks nothing about one this pass mints', async () => {
+    const held = { list: async () => [{} as ScopeBackup] };
+    const handler = provisionChildHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: held });
+    const run = (result: PlatformRequest['result']) =>
+      handler(drainCtx(), intent('provision-child', { payload: { scopeType: 'record', slug: `used-${ulid().slice(-8).toLowerCase()}`, name: 'Used', owner }, result }));
+    const used = ulid();
+
+    expect(await run({ scopeId: used })).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
+    expect(await host.admin.getScopeRecord(staff, t, scopeId.parse(used))).toBeUndefined();
+
+    // A first pass mints its id, and a retry finds its row: both are done, whatever the store holds.
+    const first = await run(null);
+    expect(first).toMatchObject({ status: 'done' });
+    expect(await run(first.result as PlatformRequest['result'])).toMatchObject({ status: 'done' });
   });
 
   it('settles a link the host refuses failed at once, attributed to the platform, creating nothing', async () => {

@@ -82,6 +82,19 @@ describe('a scope id is used once', () => {
     expect(await host.admin.getScopeRecord(staff, t, fork)).toBeUndefined();
   });
 
+  it('refuses the id while a copy past its end is still held', async () => {
+    const { t, home } = await team();
+    const fork = newScope();
+    await host.provisionScope(staff, { tenantId: t, scopeId: fork, vertical: 'demo-vert', forkedFrom: home, forkedAt: new Date().toISOString() });
+    await host.admin.activateScope(staff, t, fork);
+    await backUp(t, fork);
+    expect((await call(`/tenants/${t}/scopes/${fork}`, 'DELETE')).status).toBe(200);
+    await store.endAll({ tenantId: t, scopeId: fork, expiresAt: new Date(Date.now() - 60_000).toISOString() });
+    expect(Date.parse((await store.list({ tenantId: t, scopeId: fork }))[0]!.expiresAt!)).toBeLessThan(Date.now());
+
+    expect((await doors[0]!.create(t, home, fork)).status).toBe(409);
+  });
+
   it.each(doors)('$door answers a retried create whose first answer was lost, copies held or not', async ({ create }) => {
     const { t, home } = await team();
     const s = newScope();

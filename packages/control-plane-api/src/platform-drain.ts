@@ -105,7 +105,7 @@ import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
-import { scopeIdUsedBefore, scopeIdUsedRefusal, type ScopeBackupStore } from './backups.js';
+import { SCOPE_ID_USED_REASON, scopeIdUsedBefore, scopeIdUsedRefusal, type ScopeBackupStore } from './backups.js';
 
 /**
  * The platform-intent drain engine (Phase B2 of docs/architecture/platform-intents.md). A vertical
@@ -1289,6 +1289,8 @@ export interface ProvisionSiblingDeps {
    * not per scope), so this usually resolves existing handles and no-ops the patch.
    */
   patchScriptBindings?: PatchScriptBindingsFn;
+  /** The held scope copies, read so that a scope id is used once. */
+  scopeBackups?: Pick<ScopeBackupStore, 'list'>;
 }
 
 export interface ProvisionSiblingInput {
@@ -1298,6 +1300,8 @@ export interface ProvisionSiblingInput {
   slug: string;
   name: string;
   owner: string;
+  /** The id was minted by this call, so no scope had it before and nothing is asked. */
+  minted?: boolean;
 }
 
 export type ProvisionSiblingResult =
@@ -1306,9 +1310,14 @@ export type ProvisionSiblingResult =
       ok: false;
       status: number;
       error: string;
-      /** #2995: the host's own refusal of a parent link, before it wrote anything. Settles the intent `failed`. */
+      /** A refusal made before anything was written (#2995: the host's own, of a parent link). Settles the intent `failed`. */
       refusal?: PlatformRequestFailure;
+      /** The problem `reason` of a refusal that names its own. */
+      reason?: typeof SCOPE_ID_USED_REASON;
     };
+
+/** How a create under a used scope id is classified: settled, since no retry changes it. */
+const SCOPE_ID_USED_FAILURE = { origin: 'platform', code: 'conflict', permission: null } as const;
 
 /** #2995: a child's input: the sibling's, plus the type the parent's type declares as a child. */
 export interface ProvisionChildInput extends ProvisionSiblingInput {
@@ -1359,6 +1368,15 @@ async function provisionScopeBeside(
       ok: false,
       status: 409,
       error: childSiblingRefusal(input.parentScopeId, parent.parentScopeId),
+    };
+  }
+  if (!input.minted && (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, input.tenantId, input.scopeId))) {
+    return {
+      ok: false,
+      status: 409,
+      error: scopeIdUsedRefusal(input.scopeId),
+      refusal: SCOPE_ID_USED_FAILURE,
+      reason: SCOPE_ID_USED_REASON,
     };
   }
   // #2993 part 3: a sibling is a scope of its parent's type. Named only when that is not 'home', so
@@ -1454,10 +1472,11 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
     if (!parsed.success) return malformedPayload('provision-sibling', parsed.error);
     const payload = parsed.data;
     const prior = request.result;
+    let minted = false;
     // The sibling's own input, checked before `provisionSiblingScope` writes its row, by the rules
     // that write applies: one it would refuse settles here and leaves no row behind.
     const checked = checkedBeforeWrites(() => {
-      const scopeId = provisionedScopeIdOf(prior, ulid);
+      const scopeId = provisionedScopeIdOf(prior, () => ((minted = true), ulid()));
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1471,6 +1490,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
         slug: payload.slug,
         name: payload.name,
         owner: payload.owner,
+        minted,
       });
       return r.ok
         ? { status: 'done', result: { scopeId, ...deliveryPathOf(ctx) } }
@@ -1499,8 +1519,9 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
     if (!parsed.success) return malformedPayload('provision-child', parsed.error);
     const payload = parsed.data;
     const prior = request.result;
+    let minted = false;
     const checked = checkedBeforeWrites(() => {
-      const scopeId = provisionedScopeIdOf(prior, ulid);
+      const scopeId = provisionedScopeIdOf(prior, () => ((minted = true), ulid()));
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1534,6 +1555,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
         name: payload.name,
         owner: payload.owner,
         scopeType: payload.scopeType,
+        minted,
       });
       if (r.ok) return { status: 'done', result: { scopeId, ...deliveryPathOf(ctx) } };
       return { status: 'failed', result: { scopeId }, error: r.error, ...(r.refusal ? { failure: r.refusal } : {}) };
@@ -2317,21 +2339,17 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
     // so a retry of the manager's own tenant passes and anyone else's stops before any write.
     const unmanaged = await refuseUnmanagedTenant(deps, ctx, tenantId);
     if (unmanaged) return unmanaged;
-    // A scope id is used once, and this one is the payload's: settled, since no retry changes it.
-    if (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, tenantId, scopeId)) {
-      return {
-        status: 'failed',
-        result: { tenantId, scopeId },
-        error: scopeIdUsedRefusal(scopeId),
-        failure: { origin: 'platform', code: 'conflict', permission: null },
-      };
-    }
     // #2556: from here every write and call concerns the tenant being provisioned and the
     // payload vertical's deployment, neither of them the manager's, so a throw's text is withheld
     // from the manager's journal: it learns the step, and staff read the text under the reference.
-    let step = 'granting its entitlements';
+    let step = 'checking its scope id';
     let hostname: string | null = null;
     try {
+      // A scope id is used once, and this one is the payload's.
+      if (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, tenantId, scopeId)) {
+        return { status: 'failed', result: { tenantId, scopeId }, error: scopeIdUsedRefusal(scopeId), failure: SCOPE_ID_USED_FAILURE };
+      }
+      step = 'granting its entitlements';
       // Granted BEFORE provisionInstance so the #310 projection carries them on day one.
       for (const grant of payload.entitlements) {
         await admin.grantEntitlement(actor, tenantId, grant.key, { plan: grant.plan });

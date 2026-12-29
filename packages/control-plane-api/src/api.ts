@@ -7911,14 +7911,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // D-88: a new site starts new usage like an install, so it is refused the same way.
     const paused = await paymentRefusal(c, confinedTenant(p));
     if (paused) return paused;
-    if (await scopeIdUsedBefore(c.var.admin, options.scopeBackups, actor, tenantId, input.scopeId)) {
-      return refuse(c, 'conflict', scopeIdUsedRefusal(input.scopeId), { reason: SCOPE_ID_USED_REASON });
-    }
     // The provisioning sequence lives in one place — `provisionSiblingScope` — shared with the
     // platform-intent drain's `provision-sibling` handler (platform-intents.md B2).
     try {
       const result = await provisionSiblingScope(
-        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope) },
+        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
         {
           tenantId,
           parentScopeId: input.parentScopeId,
@@ -7928,6 +7925,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           owner: input.owner,
         },
       );
+      if (!result.ok && result.reason) return refuse(c, 'conflict', result.error, { reason: result.reason });
       // #2993 (K-64): the host's refusal of a sibling beside a typed app's home scope, a coded conflict.
       if (!result.ok && result.refusal) return refuse(c, 'conflict', result.error, { reason: SIBLING_OF_HOME_REASON });
       if (!result.ok) return refuseStatus(c, result.status, result.error);
