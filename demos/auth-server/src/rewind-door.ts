@@ -25,6 +25,8 @@ interface Deps {
   keeper(): KeeperRpc | undefined;
   /** An instance the platform provisioned; only its staff can ask for any of this. */
   hosted(): boolean;
+  /** Whether a password signs in only with a verified address, as this storage says it now. */
+  verifiedOnly(): boolean;
   /** Restart this object once the answer under way is out. */
   restart(): void;
   now(): number;
@@ -210,7 +212,7 @@ export class RewindDoor {
       const refusal = refusalOf(sql, point, now());
       if (refusal) throw new RewindRefused(409, `not to this point: ${refusal}`);
       // From rewound storage nothing is read: it lacks who was shut out since, and the keeper has them.
-      const lists = this.#note ? null : await readLists(sql, now());
+      const lists = this.#note ? null : await readLists(sql, this.deps.verifiedOnly(), now());
       kv.put(ASKED, [input.rewindId, ...(kv.get<string[]>(ASKED) ?? [])].slice(0, 20));
       told = true;
       await this.#ask('arm', { rewindId: input.rewindId, pointId: point.id, at: now() }, lists);
@@ -288,7 +290,7 @@ export class RewindDoor {
       if (!this.#note) return this.end();
       throw new RewindRefused(503, 'who was shut out could not be read, so this issuer stays closed');
     }
-    const report = endEverything(storage, lists, rewindIds, keep, await returned(storage.sql, lists), now());
+    const report = endEverything(storage, lists, rewindIds, keep, await returned(storage.sql, lists), this.deps.verifiedOnly(), now());
     this.#note = undefined;
     this.#confirmed = false;
     await this.#ask('ended', rewindIds);

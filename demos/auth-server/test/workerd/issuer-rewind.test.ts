@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { issuerRewindAddress } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import type { AuthServerDO } from '../../src/auth-do.js';
+import { putDatabaseConnection } from '../../src/database-connection.js';
 import { LAST_ERASED_AT, RECORDED_SINCE } from '../../src/erasure-mark.js';
 import { ISSUER_CLOSED, type IssuerRewindOutcome } from '../../src/do-contract.js';
 import type { KeeperRpc } from '../../src/rewind-door.js';
@@ -359,6 +360,27 @@ it('does not end where nobody could sign in to administer it, and can be undone 
   await objectOf(i).rewindState(at(i));
   await waited(i);
   expect(await objectOf(i).rewindEnd(at(i))).toMatchObject({ ok: false, status: 409, error: expect.stringContaining('undo it instead') });
+});
+
+// The one administrator is back with an address that is not verified yet: the password works only where the
+// connection does not ask for a verified one, and elsewhere the first sign-in needs mail.
+it.each([[true, 409], [false, undefined]])('an administrator back with an unverified address, verification asked for: %s', async (requireEmailVerification, refused) => {
+  const i = await issuer(false);
+  const { restart } = await provider(i);
+  const verified = (is: number) => i.inPeople((sql) => {
+    putDatabaseConnection(sql, { requireEmailVerification });
+    sql.exec('UPDATE user SET email_verified = ?', is);
+  });
+  await verified(0);
+  const pointId = await point(i, 'staff');
+  await verified(1);
+  await goBack(i, pointId);
+  await restart();
+  await objectOf(i).rewindState(at(i));
+  await waited(i);
+  const answer = await objectOf(i).rewindEnd(at(i));
+  expect(answer).toMatchObject(refused ? { ok: false, status: refused, error: expect.stringContaining('undo it instead') } : { ok: true });
+  expect(await signInStatus(i, ANN)).toBe(refused ? 503 : 200);
 });
 
 it('refuses a point from before a deletion, and one it did not record', async () => {

@@ -1216,6 +1216,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     pit: () => this.pointInTime(),
     keeper: () => this.keeper(),
     hosted: () => this.instanceMeta() !== undefined,
+    verifiedOnly: () => databaseConnectionSettings(this.ctx.storage.sql, this.effectiveCfg()).requireEmailVerification,
     restart: () => this.restartSoon(),
     now: Date.now,
   });

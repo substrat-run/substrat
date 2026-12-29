@@ -177,13 +177,13 @@ async function people(sql: SqlExec, key: string): Promise<Lists['people']> {
   return out;
 }
 
-export async function readLists(sql: SqlExec, now: number): Promise<Lists> {
+export async function readLists(sql: SqlExec, verified: boolean, now: number): Promise<Lists> {
   const key = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
   return {
     key,
     shutOut: shutOut(sql, now),
     administrators: administrators(sql),
-    administered: ableToAdminister(sql, now),
+    administered: ableToAdminister(sql, verified, now),
     clients: clients(sql).map((c) => [c.id, c.off, c.saved]),
     methods: methods(sql).map((m) => [m.id, m.passwordSetAt]),
     proofs: sql.exec('SELECT id, expires_at FROM oauth_client_assertion WHERE expires_at > ?', now).toArray().map((r) => [String(r.id), Number(r.expires_at)]),
@@ -222,10 +222,14 @@ export async function returned(sql: SqlExec, lists: Lists): Promise<Returned> {
   };
 }
 
-/** Who can sign in and administer: not shut out, and with a way to sign in that needs no mail first. */
-const ableToAdminister = (sql: SqlExec, now: number): boolean =>
+/**
+ * Who can sign in and administer: not shut out, and with a way to sign in that needs no mail first. A password
+ * needs one where the connection asks for a verified address (`verified`) and this one is not.
+ */
+const ableToAdminister = (sql: SqlExec, verified: boolean, now: number): boolean =>
   sql.exec(`SELECT 1 FROM user WHERE ',' || role || ',' LIKE '%,admin,%' AND NOT (coalesce(banned, 0) = 1 AND (ban_expires IS NULL OR ban_expires > ?))
-    AND EXISTS (SELECT 1 FROM account WHERE user_id = user.id AND ${METHOD_IS_USABLE}) LIMIT 1`, now).toArray().length > 0;
+    AND EXISTS (SELECT 1 FROM account WHERE user_id = user.id AND ${METHOD_IS_USABLE}
+      AND (? = 0 OR provider_id <> 'credential' OR user.email_verified = 1)) LIMIT 1`, now, verified ? 1 : 0).toArray().length > 0;
 
 /** What a ban says when the storage it was made in, and so its own reason, is gone. No person's words. */
 const SHUT_OUT_AGAIN = 'Shut out before this issuer was taken back to an earlier point';
@@ -238,14 +242,14 @@ const ADDRESS_MOVED = 'This issuer was taken back to an earlier point, and this 
  * or a linked account that was removed is gone, whoever has another address is shut out, since a reset link
  * would go to the old one, and used proofs are used. `back` is {@link returned}'s, read while it is closed. The note goes with it, so the issuer is open exactly when this is done.
  */
-export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: string[], keep: IssuerRewindKeep, back: Returned, now: number): IssuerRewindEnded {
+export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: string[], keep: IssuerRewindKeep, back: Returned, verified: boolean, now: number): IssuerRewindEnded {
   const { sql, kv } = storage;
   const unknown = [...keep.administrators.filter((id) => !back.administrators.includes(id)), ...keep.clients.filter((id) => !back.clients.some((c) => c.clientId === id))];
   if (unknown.length) throw new RewindRefused(409, `these did not come back with the rewind, so there is nothing to keep: ${unknown.join(', ')}`);
   return storage.transactionSync(() => {
     // Another call ended it while this one was reading: there is one end, and it is told again.
     if (!kv.get(NOTE)) return kv.get<IssuerRewindEnded>(ENDED)!;
-    const administered = lists.administered || ableToAdminister(sql, now);
+    const administered = lists.administered || ableToAdminister(sql, verified, now);
     const count = (statement: string) => sql.exec(`${statement} RETURNING 1`).toArray().length;
     // An access token references its refresh token, so it goes first. `verification` holds the codes, the
     // reset and invitation links, and sign-ins under way.
@@ -295,7 +299,7 @@ export function endEverything(storage: RewindStorage, lists: Lists, rewindIds: s
     for (const id of back.addresses) sql.exec('UPDATE user SET banned = 1, ban_expires = NULL, ban_reason = ? WHERE id = ?', ADDRESS_MOVED, id);
     // Thrown inside the transaction, so nothing above happened. At the point that undoes the rewind nothing is
     // taken away, so that way is always open here.
-    if (administered && !ableToAdminister(sql, now)) {
+    if (administered && !ableToAdminister(sql, verified, now)) {
       throw new RewindRefused(409, 'nobody who can sign in would be left to administer this issuer: name an administrator who stays, or undo it instead');
     }
 
