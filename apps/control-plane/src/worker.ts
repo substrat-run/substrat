@@ -643,6 +643,7 @@ import {
   SCHEDULED_PASS_OBJECT,
   PASS_SUMMARY_PREFIX,
   claimScheduledPass,
+  firstPassOfHour,
   passSummaryKeeper,
   reportUnclosedPass,
   type PassSummaryStore,
@@ -9276,12 +9277,15 @@ export default {
       // #2064 — an audited change (owner hand-over, member change) whose intent row has had no
       // outcome for an hour: its outcome write failed, or the request died between the two. The
       // pass writes an `unknown` outcome for each and an ops-failure row, BEFORE the digest below,
-      // so the digest this pass sends names it. Contained like the phases below: loud, never sunk.
-      try {
-        const settled = await settleUnrecordedOutcomes({ admin: host.admin, actor: SWEEP_ACTOR });
-        if (settled.settled.length || settled.errors.length) console.error('audit-outcome-settle', settled);
-      } catch (err) {
-        console.error('audit-outcome-settle failed', err instanceof Error ? err.message : String(err));
+      // so the digest this pass sends names it. Once an hour: the look reads the log once for every action
+      // it covers, and an intent is an hour old before it counts. Contained like the phases below.
+      if (firstPassOfHour(_controller.scheduledTime)) {
+        try {
+          const settled = await settleUnrecordedOutcomes({ admin: host.admin, actor: SWEEP_ACTOR });
+          if (settled.settled.length || settled.errors.length) console.error('audit-outcome-settle', settled);
+        } catch (err) {
+          console.error('audit-outcome-settle failed', err instanceof Error ? err.message : String(err));
+        }
       }
 
       // #1054 — the model usage ledger against what Cloudflare saw, one closed UTC day at a time.

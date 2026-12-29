@@ -19,6 +19,14 @@ import type { AccessSummaryKeeper, HostAdmin, KeptAccessSummary } from '@substra
  */
 export const SCHEDULED_PASS_CLAIM_MS = 13 * 60_000;
 
+/**
+ * Whether this is the pass scheduled in the first quarter of an hour, for work an hourly look is enough
+ * for. A pass whose time is unknown counts as one, so such work is never left out by a missing time.
+ */
+export function firstPassOfHour(scheduledTime: number | undefined): boolean {
+  return typeof scheduledTime !== 'number' || !Number.isFinite(scheduledTime) || new Date(scheduledTime).getUTCMinutes() < 15;
+}
+
 /** The instance that holds the claim, which no scope's drain object can be named. */
 export const SCHEDULED_PASS_OBJECT = 'scheduled-pass';
 
