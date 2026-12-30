@@ -116,7 +116,7 @@ import {
 } from '@substrat-run/contracts';
 import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY_PREFIX, sourceUploadStep, SubstratError as SourceReadError } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
-import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import type { CloudflareUsageDay, Connection, ConnectionId, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
 import { oldBuildPaths } from './old-build-paths.js';
 import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
@@ -538,7 +538,7 @@ import {
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { connectionStateOf as connectionStateOfHost } from '@substrat-run/control-plane-api';
-import { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
+import { connectorWebhookAddress, connectorWebhookResponse, enterConnectorWebhook, readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
 import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
@@ -608,7 +608,7 @@ import {
   environmentOwnable,
   type ConnectorEnv,
 } from './connectors.js';
-import { secretBoxFor } from './secret-box.js';
+import { secretBoxFor, secretBoxKeyOf } from './secret-box.js';
 import { typedHostDoorFor } from './typed-hosts.js';
 import { sourceReadInstallCap, sourceReadPersonCap } from './source-reads.js';
 import { sourceHeaderCheckFor, verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
@@ -2792,7 +2792,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   APP_CONNECTOR_OAUTH_CLIENTS?: string;
   /**
-   * #4806: `on` serves `POST /connectors/webhooks/:connectionId`, an app-defined connector's provider
+   * #4806: `on` serves `POST /connectors/webhooks/<connection id>.<mark>`, an app-defined connector's provider
    * calling back, verified by the platform before the app runs. Set in no environment: until it is, the
    * route answers 404 and reads nothing.
    */
@@ -4151,11 +4151,18 @@ const PERSONA_ISSUER_ACTOR = platformActorId.parse('01JZ00000000000000000000PN')
 // parity reading, which files the batched pass's receipts by it (K-69).
 const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
 /**
- * #4806: one per isolate, at module scope because the app is built per request. Each source and each
- * connection id is held to a per-minute limit, and an id the directory did not know is answered from
- * memory, before anything is read or asked.
+ * #4806: one per isolate, at module scope because the app is built per request. Each source is held to a
+ * per-minute limit at each connection, and an id the directory did not know is answered from memory,
+ * before anything is read or asked.
  */
 const WEBHOOK_ADMISSION = new WebhookAdmission();
+
+/** #4806: the address a connection's provider calls, or null while it, or this deployment, takes no webhook. */
+async function webhookAddressFor(env: Env, host: CloudflareScopeHost, actor: PlatformActorId, id: ConnectionId): Promise<string | null> {
+  const boxKey = secretBoxKeyOf(env);
+  if (env.CONNECTOR_WEBHOOKS !== 'on' || !boxKey || !env.PLATFORM_CP_URL) return null;
+  return connectorWebhookAddress(verticalConnectorDepsFor(env, host, actor), { boxKey, origin: env.PLATFORM_CP_URL }, id);
+}
 // The actor the connection relay effects as (connections.md §3.5.2). Distinct from the
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.
@@ -4226,6 +4233,7 @@ function connectionUpsertOptionsFor(
     accountFromProbe: (provider) => connectionInspectorsFor(env)[provider]?.accountFromProbe === true,
     // A vertical-defined provider's standing grants come from its serving declaration.
     declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
+    webhookAddress: (id) => webhookAddressFor(env, hostFor(env), CONNECTION_RELAY_ACTOR, id),
     // #2614 (RFC §3): an outside provider's fields and standing grants are its approved release's, on
     // this door as on the tenant's: the same reading, so no door holds a connection to the caller's.
     ...outsideReleaseOptionFor(env),
@@ -8579,6 +8587,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
         context,
       ),
     verticalConnectorDeclaration: servingConnectorDeclaration(env, SERVICE_ACTOR),
+    connectorWebhookAddress: (id) => webhookAddressFor(env, hostFor(env), SERVICE_ACTOR, id),
     // D-98 (#4846): a person types into this door (the dashboard's), so it may save their server's address.
     typedHosts: typedHostDoorFor(env),
     // D-81 (#3640): the stored connectors of a running version, for the unbound-credentials read.
@@ -10819,22 +10828,28 @@ export default {
     }
 
     // #4806: an app-defined connector's provider calling back (vertical-connectors.md §6.5). Behind
-    // CONNECTOR_WEBHOOKS, which no environment sets. Unauthenticated by design: the signature over the
-    // body, with the secret the connection holds and the app never reads, is the authentication. The body
-    // is read only up to its bound; the provider is answered before anything of the app's runs, and the
+    // CONNECTOR_WEBHOOKS, which no environment sets. The address carries the platform's mark, checked before
+    // anything is counted or asked, and it is never logged: the lines below name the connection alone.
+    // Unauthenticated by design: the signature over the body, with the secret the connection holds and the
+    // app never reads, is the authentication. The body is read only up to its bound; the provider is answered before anything of the app's runs, and the
     // verified delivery is handed to the app after the answer. Every refusal is one uniform 404, the WHY
     // in the log. A delivery that fails after the answer is the sweep's to land: push collapses the
     // sweep's latency, never replaces it.
     app.post(CONNECTOR_WEBHOOK_ROUTE, async (c) => {
       if (c.env.CONNECTOR_WEBHOOKS !== 'on') return refuse('not_found', 'not found');
-      const place = WEBHOOK_ADMISSION.enterSource(webhookSourceKey(c.req.raw), c.req.param('connectionId'), Date.now());
-      if (!place) return refuseStatus(429, 'too many requests');
+      const call = { boxKey: secretBoxKeyOf(c.env), address: c.req.param('address'), source: webhookSourceKey(c.req.raw), now: Date.now() };
+      const entered = await enterConnectorWebhook(WEBHOOK_ADMISSION, call);
+      if ('refused' in entered) {
+        if (entered.refused.log !== null) console.log(`[connector-webhook] ${entered.refused.log}`);
+        return connectorWebhookResponse(entered.refused);
+      }
+      const { connectionId, place } = entered;
       try {
         const deps = verticalConnectorDepsFor(c.env, hostFor(c.env), SWEEP_ACTOR);
         // The body is read by the ingress, after the connection's own limit and the directory: an id it
         // refuses costs no read.
         const body = () => readConnectorWebhookBody(c.req.raw);
-        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION, place });
+        const ingress = await receiveConnectorWebhook(deps, { connectionId, body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION, place });
         console.log(`[connector-webhook] ${ingress.log}`);
         if (ingress.run) {
           c.executionCtx.waitUntil(
@@ -10842,14 +10857,14 @@ export default {
               .run()
               // The scopes that failed, not why: an app's connector writes that text.
               .then(({ failed, ...report }) =>
-                console.log(JSON.stringify({ connectorWebhook: 'ran', connectionId: c.req.param('connectionId'), ...report, failed: failed.map((f) => f.scopeId) })))
-              .catch((err) => console.error('[connector-webhook] the delivery did not run', calledFailureFacts(c.req.param('connectionId'), err))),
+                console.log(JSON.stringify({ connectorWebhook: 'ran', connectionId, ...report, failed: failed.map((f) => f.scopeId) })))
+              .catch((err) => console.error('[connector-webhook] the delivery did not run', calledFailureFacts(connectionId, err))),
           );
         }
         return connectorWebhookResponse(ingress);
       } catch (err) {
         // Not verified, or not remembered: 500, so the provider retries; nothing of the app's ran.
-        console.error('[connector-webhook] failed before the answer', calledFailureFacts(c.req.param('connectionId'), err));
+        console.error('[connector-webhook] failed before the answer', calledFailureFacts(connectionId, err));
         return refuseStatus(500, 'webhook failed');
       }
     });

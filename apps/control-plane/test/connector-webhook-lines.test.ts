@@ -1,13 +1,13 @@
 /**
  * What the control plane logs, and files for staff, when a call to an app's own webhook fails (#4806): the
- * connection, and none of the error's or the provider's own words, on every path; and that a call that does not verify adds no
+ * connection, and none of its address's mark or the error's or the provider's own words, on every path; and that a call that does not verify adds no
  * access-log row while its connection is held.
  */
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { CONNECTOR_WEBHOOK_ROUTE, connectionId, platformActorId, scopeId, tenantId, verticalConnectorBindingKey } from '@substrat-run/contracts';
-import { PLATFORM_SWEEP_ACTOR, WEBHOOK_ADMISSION_DEFAULTS } from '@substrat-run/control-plane-api';
+import { DEV_ACTOR_HEADER, PLATFORM_SWEEP_ACTOR, WEBHOOK_ADMISSION_DEFAULTS } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import { secretBoxFor } from '../src/secret-box.js';
 import worker from '../src/worker.js';
@@ -24,6 +24,18 @@ const declaration = {
   webhook: { scheme: 'github', secretField: 'signingSecret' },
 };
 
+/** The connection's webhook address, as the control plane answers it to a person who asks. */
+async function addressFrom(over: object): Promise<string | null> {
+  const res = await worker.fetch(
+    new Request(`https://cp.test/api/tenants/${t}/connections/${conn}/webhook-address`, { headers: { [DEV_ACTOR_HEADER]: staff } }),
+    { ...env, CONNECTOR_WEBHOOKS: 'on', PLATFORM_CP_URL: 'https://cp.test', ...over } as never,
+    createExecutionContext(),
+  );
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { address: string | null }).address;
+}
+let address = '';
+
 beforeAll(async () => {
   await warmControlPlane(env.CONTROL_PLANE);
   const h = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox: secretBoxFor(env) });
@@ -36,8 +48,13 @@ beforeAll(async () => {
   await h.admin.activateScope(staff, t, s);
   await h.admin.createConnection(staff, { id: conn, tenantId: t, vertical: slug, provider: 'acme.hub', label: 'Hub', secret: { signingSecret: SECRET } });
   await h.admin.putConnectorState(conn, verticalConnectorBindingKey(s), { scopeId: s, operation: 'hub/land', permission: 'hub:land', options: {}, declared: {}, boundAt: new Date().toISOString() }, { tenantId: t });
+  address = (await addressFrom({}))!;
 });
 afterEach(() => vi.restoreAllMocks());
+
+it('answers no address where the control plane takes no webhook', async () => {
+  for (const off of [{ CONNECTOR_WEBHOOKS: undefined }, { SECRET_BOX_KEY: undefined }, { PLATFORM_CP_URL: undefined }]) expect(await addressFrom(off)).toBeNull();
+});
 
 /** One delivery through the worker's own route, answered and run to its end; every line it logged. Signed and answered 200 unless `sent` says otherwise. */
 async function deliver(call: () => Promise<unknown>, sent: { status?: number; init?: RequestInit; from?: string } = {}): Promise<unknown[][]> {
@@ -49,12 +66,14 @@ async function deliver(call: () => Promise<unknown>, sent: { status?: number; in
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation((...line: unknown[]) => void lines.push(line));
   const ctx = createExecutionContext();
   const res = await worker.fetch(
-    new Request(`https://cp.test${CONNECTOR_WEBHOOK_ROUTE.replace(':connectionId', conn)}`, { method: 'POST', body, headers: { 'x-hub-signature-256': `sha256=${signature}`, ...(sent.from ? { 'cf-connecting-ip': sent.from } : {}) }, ...sent.init }),
+    new Request(address, { method: 'POST', body, headers: { 'x-hub-signature-256': `sha256=${signature}`, ...(sent.from ? { 'cf-connecting-ip': sent.from } : {}) }, ...sent.init }),
     { ...env, CONNECTOR_WEBHOOKS: 'on', CONNECTOR_CALLS: { call } } as never,
     ctx,
   );
   expect(res.status).toBe(sent.status ?? 200);
   await waitOnExecutionContext(ctx);
+  // The mark is what admits a call past the first limit, so no line of any call holds it.
+  expect(shown(lines)).not.toContain(address.split('.').at(-1));
   return lines;
 }
 /** Staff's row of a failure of this connection's calls, as the directory holds it. */
@@ -116,21 +135,20 @@ it('adds no access-log row for a call that does not verify, while its connection
   expect(await count()).toBe(before);
 });
 
-it('holds one address to its places, an IPv6 one by its /64, gives back that of a signed call, and writes no line for a call over them', async () => {
-  await deliver(nothing, { from: '2001:db8:1:2::1' });
+it('holds the calls without a right mark of one address to their limit, an IPv6 one by its /64, writes no line over it, and takes a marked call still', async () => {
   const lines: unknown[][] = [];
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation((...line: unknown[]) => void lines.push(line));
-  // A malformed id asks the directory nothing, so the 120 places are cheap to use up.
   const call = async (ip: string) => {
     const ctx = createExecutionContext();
-    const url = `https://cp.test${CONNECTOR_WEBHOOK_ROUTE.replace(':connectionId', 'nope')}`;
+    const url = `https://cp.test${CONNECTOR_WEBHOOK_ROUTE.replace(':address', `${conn}.${'0'.repeat(64)}`)}`;
     const res = await worker.fetch(new Request(url, { method: 'POST', headers: { 'cf-connecting-ip': ip } }), { ...env, CONNECTOR_WEBHOOKS: 'on' } as never, ctx);
     await waitOnExecutionContext(ctx);
     return res.status;
   };
   const statuses: number[] = [];
-  for (let n = 0; n < WEBHOOK_ADMISSION_DEFAULTS.perSourcePerMinute + 1; n++) statuses.push(await call(`2001:db8:1:2:${n % 2 ? 'aaaa' : 'bbbb'}::1`));
+  for (let n = 0; n < WEBHOOK_ADMISSION_DEFAULTS.perUnmarkedSourcePerMinute + 1; n++) statuses.push(await call(`2001:db8:1:2:${n % 2 ? 'aaaa' : 'bbbb'}::1`));
   expect([new Set(statuses.slice(0, -1)), statuses.at(-1)]).toEqual([new Set([404]), 429]);
-  expect(lines).toHaveLength(WEBHOOK_ADMISSION_DEFAULTS.perSourcePerMinute);
+  expect(lines).toEqual(Array(WEBHOOK_ADMISSION_DEFAULTS.perUnmarkedSourcePerMinute).fill(['[connector-webhook] an address without a right mark']));
   expect(await call('2001:db8:1:3::1')).toBe(404);
+  await deliver(nothing, { from: '2001:db8:1:2::1' });
 });

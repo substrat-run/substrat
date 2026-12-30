@@ -2113,6 +2113,12 @@ export const dashboardRoutes = defineRoutes({
     output: connectionShareView,
     http: { method: 'GET', path: '/integrations/connections/{connectionId}/shares' },
   },
+  'dashboard/connection-webhook-address': {
+    summary: "The address to give the provider of one of the team's connections for its webhook; null when the connection takes none",
+    input: z.object({ connectionId: z.string().min(1) }),
+    output: z.object({ address: z.string().nullable() }),
+    http: { method: 'GET', path: '/integrations/connections/{connectionId}/webhook-address' },
+  },
   'dashboard/reconnect-connection': {
     summary: "Start the sign-in again for an app connector's connection whose sign-in has ended; it renews that connection, with the same account only",
     input: z.object({ connectionId: z.string().min(1), returnPath: dashboardReturnPath }),

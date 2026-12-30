@@ -61,7 +61,7 @@
     hook: async () => {
       const a = await call('POST', '/api/callbacks/hook', { signingSecret: $('secret').value });
       $('secret').value = '';
-      return a.status === 200 && a.json ? 'Stored. The connection id is ' + a.json.connectionId + ' (the address to call is /connectors/webhooks/<that id> on the control plane). A new connection is bound on the platform\'s next connector pass, and a call sent before that lands nothing.' : 'Not stored (' + a.status + '): ' + said(a);
+      return a.status === 200 && a.json ? 'Stored. The connection id is ' + a.json.connectionId + '. ' + (a.json.webhookAddress ? 'The address to call is ' + a.json.webhookAddress + ' and is not shown again until you store once more.' : 'The platform gave no address to call: it takes no webhook now.') + ' A new connection is bound on the platform\'s next connector pass, and a call sent before that lands nothing.' : 'Not stored (' + a.status + '): ' + said(a);
     },
     read: async () => {
       const a = await call('GET', '/api/deliveries');

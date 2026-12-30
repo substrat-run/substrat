@@ -738,6 +738,11 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares`);
   }
 
+  /** #4806: the address to point a connection's provider at, or null for one that takes no webhook now. */
+  connectionWebhookAddress(connectionId: string): Promise<{ address: string | null }> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/webhook-address`);
+  }
+
   /** #4823: let one scope bind the tenant's connection; the plane refuses unless `sharedBy` is the person who connected it. */
   shareConnectionScope(connectionId: string, scopeId: ScopeId, sharedBy: string): Promise<ConnectionShares> {
     return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares/${encodeURIComponent(scopeId)}`, {

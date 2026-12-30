@@ -62,6 +62,7 @@ import {
   connectionCredentialHosts,
   connectionCertificate,
   unboundConnectorVersion,
+  type ConnectionId,
   type ConnectionCertificate,
   type ConnectionCredentialHosts,
   type ManifestConnectors,
@@ -1836,6 +1837,8 @@ export interface ControlPlaneApiOptions {
    * from (`VerticalConnectorDeclarationOf`). Absent, that route refuses a dotted provider.
    */
   verticalConnectorDeclaration?: VerticalConnectorDeclarationOf;
+  /** #4806: the address a connection's provider calls, or null for one that takes no webhook now. Absent, none does. */
+  connectorWebhookAddress?: (id: ConnectionId) => Promise<string | null>;
   /**
    * D-98 (#4846): what lets the tenant connection route, which a person types into, save the address of a
    * customer's own server. Absent, a connector that declares one is refused there.
@@ -3858,6 +3861,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/folders$/, pin: 'path' },
   // #4823 (D-99): which scopes may bind one of the tenant's connections, and changing that list.
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares$/, pin: 'path' },
+  // #4806: the address to point a connection's provider at.
+  { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/webhook-address$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/activity$/, pin: 'path' },
@@ -7537,6 +7542,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     } catch (err) {
       return choiceRefusal(c, err);
     }
+  });
+  // #4806: a read of its own, so the address is in no list's answer and no log of one: it is shown to a
+  // person who asks for it. Null for a connection that takes no webhook now.
+  app.get('/tenants/:tenantId/connections/:id/webhook-address', async (c) => {
+    const row = await inspectableConnection(c);
+    if (!row) return refuse(c, 'not_found', 'unknown connection');
+    return c.json({ address: (await options.connectorWebhookAddress?.(row.id)) ?? null }, 200, { 'cache-control': 'no-store' });
   });
   app.put('/tenants/:tenantId/connections/:id/shares/:scopeId', async (c) => {
     const body = z.object({ sharedBy: z.string().min(1).max(200) }).strict().parse(await c.req.json());
