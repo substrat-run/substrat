@@ -687,8 +687,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       storesOf(to).set(sid, { tables: carriedAwayDump({ to: from, at: new Date().toISOString() }), loadStamp: ulid(), revision: null });
       hooks.exported = async (ref2, s2) => {
         if (ref2 !== from || s2 !== sid) return;
-        delete hooks.exported;
         await during((await entries()).filter((e) => e.state === 'pending' && !known!.includes(e.moveId)).map((e) => e.moveId));
+        delete hooks.exported; // a `during` that throws runs again at each retry of the export
       };
     };
     const res = await push(tag, 'v2');
@@ -705,10 +705,15 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
 
   it('a re-carry whose export fails leaves no entry of its own open', async () => {
     let open: string[] | undefined;
-    const { entries } = await recarried('recarry-export-fails', async (here) => {
+    let tries = 0;
+    const { sid, to, entries } = await recarried('recarry-export-fails', async (here) => {
       open = here;
+      tries += 1;
       throw new ControlPlaneError(500, 'the export failed');
     });
+    delete hooks.exported;
+    expect(tries).toBe(2); // the export and its one retry: it never succeeded
+    expect(storeOf(to, sid).tables).not.toEqual(notes('kept'));
     expect(open).toHaveLength(1);
     expect((await entries()).find((e) => e.moveId === open![0])?.state).toBe('done');
   });

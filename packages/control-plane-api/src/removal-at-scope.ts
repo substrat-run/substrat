@@ -8,7 +8,8 @@
  *    send and after it. A move reads that number before it exports, so one that may have exported without the
  *    removal is refused at its load or its route change, and copies again when it is asked for again;
  * 2. the scope's route is read again after the send, and a removal whose scope runs in another script by then
- *    is sent there too.
+ *    is sent there too. While a move is unfinished it is read before the send as well: the scope the caller read
+ *    may be the one an earlier move has since left, and the unfinished one may end on that same script.
  *
  * Every mover writes its ledger entry before it reads the number and before it exports. So with none unfinished
  * after the send, a move that exported without the removal has ended, and the route read after that shows it.
@@ -67,11 +68,11 @@ export async function removeAtScope<T>(deps: RemovalAtScopeDeps, scope: Scope, r
   const seen = new Set<string>();
 
   /**
-   * The scope's moves: raise its number if one is unfinished, and answer whether one was not seen before. The
+   * The scope's moves: raise its number if one is unfinished (`open`), and answer whether one is `new`. The
    * tenant is named, so a tenant whose ledger is written in its own object first is read there. A finished
    * move is looked for on the script just sent to: two of them (away and back) leave the route as it was.
    */
-  const look = async (route: string | null): Promise<boolean> => {
+  const look = async (route: string | null): Promise<{ open: boolean; new: boolean }> => {
     const open = await admin.listScopeScriptCopies(actor, { tenantId, scopeId, state: 'pending', limit: MOVES_PER_LOOK });
     const recent = route === null ? [] : (await admin.listScopeScriptCopies(actor, {
       tenantId, scopeId, limit: MOVES_PER_LOOK, after: { scriptRef: route, moveId: since },
@@ -79,21 +80,27 @@ export async function removeAtScope<T>(deps: RemovalAtScopeDeps, scope: Scope, r
     if (open.length > 0) await admin.bumpScopeErasureEpoch(actor, tenantId, scopeId);
     const known = seen.size;
     for (const entry of [...open, ...recent]) seen.add(entry.moveId);
-    return seen.size > known;
+    return { open: open.length > 0, new: seen.size > known };
   };
 
   const sends: Sent<T>[] = [];
   let at = scope;
   let route = await routeOf(at);
   for (;;) {
-    await look(route);
+    if ((await look(route)).open) {
+      const now = await admin.getScopeRecord(actor, tenantId, scopeId);
+      if (now) {
+        at = now;
+        route = await routeOf(now);
+      }
+    }
     const sent: Sent<T> = await removal.send(at).then((answer) => ({ answer }), (error: unknown) => ({ error }));
     sends.push(sent);
     let moved: boolean;
     try {
       // Whatever the send gave: an answer that was lost, or a repeat that found nothing, may be a removal
       // this scope's open move exported without.
-      moved = await look(route);
+      moved = (await look(route)).new;
       const now = await admin.getScopeRecord(actor, tenantId, scopeId);
       if (!now) break; // the scope is gone, and its stores with it
       const next = await routeOf(now);

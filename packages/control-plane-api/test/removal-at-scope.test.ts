@@ -36,6 +36,11 @@ const world = () => {
     for (const scriptRef of [servingRef!, to]) ledger.push({ tenantId: t, scopeId: s, scriptRef, moveId, state } as ScopeScriptCopy);
     if (state === 'done') servingRef = to;
   };
+  /** The open moves end, and the scope runs in `to`. */
+  const settle = (to: string) => {
+    for (const e of ledger) if (e.state === 'pending') e.state = 'done';
+    servingRef = to;
+  };
   /** One removal, `during` run while each send is on its way (by its number), `answers` what each send gives. */
   const remove = async (over: Partial<RemovalAtScope<string>> & { during?: (n: number) => void; answers?: (string | Error)[] } = {}) => {
     const { during, answers = [], ...rest } = over;
@@ -52,7 +57,7 @@ const world = () => {
     }).then((ok) => ({ ok }), (error: Error) => ({ error }));
     return { answer, to, raised };
   };
-  return { move, remove, asked };
+  return { move, settle, remove, asked, row, admin };
 };
 const gone = new ControlPlaneError(404, 'not a member');
 const nothingLeft = (e: unknown) => e === gone;
@@ -91,6 +96,22 @@ describe('removeAtScope', () => {
   it('sends once more when the scope moved away and back meanwhile: its route reads as it did', async () => {
     const w = world();
     expect((await w.remove({ during: (n) => { if (n === 1) { w.move('b'); w.move('a'); } } })).to).toEqual(['a', 'a']);
+  });
+
+  it('sends to the copy the scope runs in, and follows an open move off it, when the scope was read before an earlier move ended', async () => {
+    const w = world();
+    const read = w.row(); // runs in `a`
+    w.move('b');
+    w.move('a', 'pending');
+    const to: (string | null)[] = [];
+    await removeAtScope<string>({ admin: w.admin, actor, routeOf: async (at) => at.servingRef ?? null }, read, {
+      send: async (at) => {
+        to.push(at.servingRef ?? null);
+        if (to.length === 1) w.settle('a'); // the copy it exported before this send is the one served now
+        return 'removed';
+      },
+    });
+    expect(to).toEqual(['b', 'a']);
   });
 
   it.each<[string, (string | Error)[], object]>([

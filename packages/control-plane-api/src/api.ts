@@ -9852,23 +9852,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * `removeHeld` for a removal the scope's own app makes. A later copy that refuses is asked whether it still
    * holds what was to go (`stillHeld`): one exported after the removal does not, and refuses as a repeat is.
+   * Where the app has no such read, its refusal itself may say so (`alreadyGone`).
    */
   const removeThroughApp = <T,>(
     c: ReqCtx, target: { scope: Scope; vertical: VerticalClient },
-    removal: { send: (app: VerticalClient) => Promise<T>; stillHeld?: (app: VerticalClient) => Promise<boolean> },
+    removal: { send: (app: VerticalClient) => Promise<T>; stillHeld?: (app: VerticalClient) => Promise<boolean>; alreadyGone?: (e: ControlPlaneError) => boolean },
   ): Promise<T> => {
     const appAt = async (at: Scope): Promise<VerticalClient> => {
       const app = at === target.scope ? target.vertical : await verticalForScope(c, at);
       if (!app) throw new ControlPlaneError(501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), at));
       return app;
     };
-    const { stillHeld } = removal;
+    const { stillHeld, alreadyGone } = removal;
     return removeHeld(c, target.scope, {
       send: async (at) => removal.send(await appAt(at)),
       ...(stillHeld ? {
         nothingLeft: async (e: unknown, at: Scope) =>
           e instanceof ControlPlaneError && (e.status === 404 || e.status === 409) && !(await stillHeld(await appAt(at)).catch(() => true)),
       } : {}),
+      ...(alreadyGone ? { nothingLeft: (e: unknown) => e instanceof ControlPlaneError && alreadyGone(e) } : {}),
     });
   };
 
@@ -12734,9 +12736,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedChange({
       flow: 'owner-transfer',
       operationId,
-      // A copy that already holds the hand-over answers a repeat as done, so every later refusal is told.
+      // A copy that already holds the hand-over answers a repeat as done, so every later refusal is told. An
+      // abandon it already holds it refuses, in the words of an app with no such hand-over open (vertical-host).
       run: () => changePeople(deliveryDeps(c), tenantId, scopeId, removalFollowed(c, scope, vertical),
-        (found) => removeThroughApp(c, found, { send: (app) => app.transferOwner({ tenantId, scopeId, ...body }) })),
+        (found) => removeThroughApp(c, found, {
+          send: (app) => app.transferOwner({ tenantId, scopeId, ...body }),
+          ...(body.abandon ? { alreadyGone: (e) => e.status === 409 && e.message.includes('has no open hand-over') } : {}),
+        })),
       // Only the vertical's 409 is a refusal: anything else may have stopped part-way.
       refused: (e) => e instanceof ControlPlaneError && e.status === 409,
       record: (row) =>
