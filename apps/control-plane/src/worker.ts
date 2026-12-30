@@ -3709,6 +3709,8 @@ export function observabilityOptionsFor(env: Env): CfObservabilityOptions | unde
   return {
     accountId: env.CF_ACCOUNT_ID,
     apiToken: env.CF_API_TOKEN,
+    // The staff counts over every app's lines are this environment's. Never defaulted: `dispatchNamespaceOf` throws.
+    namespaces: [dispatchNamespaceOf(env), ...(env.OUTSIDE_CONNECTOR_NAMESPACE ? [env.OUTSIDE_CONNECTOR_NAMESPACE] : [])],
     // #1877: each closed block of an app's script is counted once and kept here.
     ...(env.OBS_CACHE ? { cubeStore: durableCubeStore(env.OBS_CACHE) } : {}),
     // Per-environment and never defaulted — see `ROUTER_ANALYTICS_DATASET`. Absent ⇒ the

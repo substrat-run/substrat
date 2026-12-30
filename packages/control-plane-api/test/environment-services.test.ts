@@ -45,6 +45,7 @@ const LINES = [
   line('substrat-router-test', 'test router'),
   line('substrat-outside-connector-egress-test', 'outside egress'),
   line(null, 'names no service'),
+  line(null, 'names our namespace alone', LIVE),
 ];
 
 let dir: string;
@@ -176,11 +177,22 @@ describe('what an answer holds', () => {
     }
   });
 
+  it('a page of an app’s lines that name no namespace is empty, incomplete and counted, and gives no other reason', async () => {
+    const placed = LINES.splice(0, 2);
+    try {
+      const res = await ask('/observability/logs?service=acme-todo');
+      expect(await messages(res)).toEqual([]);
+      expect([LOGS_INCOMPLETE_HEADER, LOGS_UNPLACED_HEADER, LOGS_EMPTY_REASON_HEADER].map((h) => res.headers.get(h))).toEqual(['1', '1', null]);
+    } finally {
+      LINES.unshift(...placed);
+    }
+  });
+
   it('keeps a log read that names no service to its own services', async () => {
     const res = await ask('/observability/logs');
     // The app's line that names no namespace, and the one that names no service either.
     expect(res.headers.get(LOGS_UNPLACED_HEADER)).toBe('2');
-    expect(await messages(res)).toEqual(['live line', 'router']);
+    expect(await messages(res)).toEqual(['live line', 'router', 'names our namespace alone']);
     expect(await messages(await ask('/observability/logs', TEST))).toEqual(['trial line', 'of the trial app', 'outside', 'test router', 'outside egress']);
     // Nothing is looked up for it: each line says whose it is.
     expect(listScripts).not.toHaveBeenCalled();

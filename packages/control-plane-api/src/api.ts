@@ -23371,7 +23371,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const read = await options.observability.recentLogs(input);
     let { events, incomplete } = read;
     if (ownEnvironment) {
-      // Each line is placed by what it says of itself, whatever its script is called.
+      // Each line is judged by what it says of itself (`ownLines`), whatever its script is called.
       const placed = ownEnvironment.ownLines(events);
       events = placed.own;
       // The page was filled with lines that are left out here, so it may hold fewer than the window does.

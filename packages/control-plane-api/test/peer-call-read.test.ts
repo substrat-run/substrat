@@ -61,26 +61,27 @@ describe('the Cloudflare reader counts the lines a target’s door writes', () =
     return l[f.key] === f.value;
   };
 
+  /** Answers each query from `lines`; a null group-by field drops the line, or is a group of its own. */
+  const store = (lines: readonly Record<string, unknown>[], dropsNull = true) =>
+    vi.fn(async (_url: string, init: { body: string }) => {
+      const { groupBys, filters } = (JSON.parse(init.body) as { parameters: { groupBys: Array<{ value: string }>; filters: Filter[] } }).parameters;
+      const groups = new Map<string, { groups: Array<{ key: string; value: string | null }>; value: number }>();
+      for (const l of lines) {
+        if (!filters.every((f) => matches(l, f))) continue;
+        const values = groupBys.map(({ value: key }) => ({ key, value: (l[key] as string | undefined) ?? null }));
+        if (dropsNull && values.some((v) => v.value === null)) continue;
+        const id = JSON.stringify(values);
+        groups.set(id, { groups: values, value: (groups.get(id)?.value ?? 0) + 1 });
+      }
+      const series = [{ time: '2026-12-02T00:00:00.000Z', data: [...groups.values()] }];
+      return new Response(JSON.stringify({ success: true, result: { calculations: [{ series }] } }), { status: 200 });
+    });
+
   it.each([
     ['leaves out a line whose group-by field is null', true],
     ['answers a null field as a group of its own', false],
   ])('a backend that %s: the same counts', async (_, dropsNull) => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (_url: string, init: { body: string }) => {
-        const { groupBys, filters } = (JSON.parse(init.body) as { parameters: { groupBys: Array<{ value: string }>; filters: Filter[] } }).parameters;
-        const groups = new Map<string, { groups: Array<{ key: string; value: string | null }>; value: number }>();
-        for (const l of LINES as Record<string, unknown>[]) {
-          if (!filters.every((f) => matches(l, f))) continue;
-          const values = groupBys.map(({ value: key }) => ({ key, value: (l[key] as string | undefined) ?? null }));
-          if (dropsNull && values.some((v) => v.value === null)) continue;
-          const id = JSON.stringify(values);
-          groups.set(id, { groups: values, value: (groups.get(id)?.value ?? 0) + 1 });
-        }
-        const series = [{ time: '2026-12-02T00:00:00.000Z', data: [...groups.values()] }];
-        return new Response(JSON.stringify({ success: true, result: { calculations: [{ series }] } }), { status: 200 });
-      }),
-    );
+    vi.stubGlobal('fetch', store(LINES, dropsNull));
     const counts = await createCfObservabilityReader({ accountId: 'acct', apiToken: 't' }).peerCallCounts!({
       since: '2026-12-02T00:00:00.000Z',
       until: '2026-12-09T00:00:00.000Z',
@@ -105,8 +106,33 @@ describe('the Cloudflare reader counts the lines a target’s door writes', () =
       ['peer/odd', 'acme/caller', 'unknown'],
       ['peer/list', 'acme/caller', 'query'],
     ]);
-    expect(report.summary).toEqual({ command: 2, query: 1, unknown: 1, queued: 3, unnamed: 2, untargeted: 1 });
+    expect(report.summary).toEqual({ command: 2, query: 1, unknown: 1, queued: 3, unnamed: 2, untargeted: 1, unplaced: 0 });
     expect(report.clear).toBe(false);
+  });
+
+  it('given the environment’s namespaces, counts its own lines alone, and the lines that name none apart', async () => {
+    const query = (service: string, namespace?: string) => ({
+      ...line('acme/target', 'peer/list', { peerCaller: 'acme/caller', peerQuery: true }),
+      '$metadata.service': service,
+      ...(namespace ? { '$workers.dispatchNamespace': namespace } : {}),
+    });
+    const own = [query('app-a', 'apps'), query('app-b', 'apps-further'), query('substrat-dashboard')];
+    // Another environment's: a script of the same name, and a platform worker of the other kind.
+    const others = [query('app-a', 'apps-test'), query('substrat-dashboard-test')];
+    const read = async (lines: Record<string, unknown>[], namespaces?: [string, ...string[]]) => {
+      const fetch = store(lines);
+      vi.stubGlobal('fetch', fetch);
+      const counts = await createCfObservabilityReader({ accountId: 'acct', apiToken: 't', ...(namespaces ? { namespaces } : {}) }).peerCallCounts!({ since: '2026-12-02T00:00:00.000Z', until: '2026-12-09T00:00:00.000Z' });
+      return { report: peerCallReport(counts), queries: fetch.mock.calls.length };
+    };
+    const { report, queries } = await read([...own, ...others], ['apps', 'apps-further']);
+    expect(report).toMatchObject({ rows: [{ calls: 3, query: 3 }], untargeted: 0, unplaced: 0, clear: true });
+    expect(queries).toBe(12);
+    // A line that names no namespace and is no platform worker's is in no row, and the window is not clear.
+    expect((await read([...own, ...others, query('app-c')], ['apps', 'apps-further'])).report).toMatchObject({ rows: [{ calls: 3 }], summary: { unplaced: 1 }, clear: false });
+    expect((await read([...own, ...others], ['apps-test'])).report).toMatchObject({ rows: [{ calls: 2 }], unplaced: 0 });
+    // An account of one environment names no namespaces: every line counts, in the nine queries.
+    expect(await read([...own, ...others, query('app-c')])).toMatchObject({ report: { rows: [{ calls: 6 }], unplaced: 0, clear: true }, queries: 9 });
   });
 
   it('a query-level sample marks the counts sampled, whatever each point says', async () => {
@@ -129,6 +155,7 @@ describe('the Cloudflare reader counts the lines a target’s door writes', () =
       queued: [{ operation: 'write', caller: 'c', calls: 4 }],
       unnamed: [],
       untargeted: 0,
+      unplaced: 0,
       sampled: false,
       complete: true,
     };
@@ -149,7 +176,7 @@ describe('GET /observability/peer-calls', () => {
     recentLogs: async () => ({ events: [], incomplete: false }),
     peerCallCounts: async (w: { since: string; until: string }) => {
       windows.push(w);
-      return { ...w, rows: [{ target: 't', operation: 'o', caller: 'c', calls: 1, query: 0, notQuery: 1, emitted: 0 }], queued: [], unnamed: [], untargeted: 0, sampled: false, complete: true };
+      return { ...w, rows: [{ target: 't', operation: 'o', caller: 'c', calls: 1, query: 0, notQuery: 1, emitted: 0 }], queued: [], unnamed: [], untargeted: 0, unplaced: 0, sampled: false, complete: true };
     },
   } as unknown as ObservabilityReader;
   const appWith = (observability?: ObservabilityReader) =>
@@ -240,6 +267,7 @@ describe('a long window read in parts (D-90)', () => {
       queued: n > 0 ? [{ operation: 'q', caller: 'c', calls: n }] : [],
       unnamed: [],
       untargeted: n,
+      unplaced: n,
       sampled: false,
       complete: true,
       ...over,
@@ -257,6 +285,7 @@ describe('a long window read in parts (D-90)', () => {
     expect(read.counts.rows).toEqual(whole.rows);
     expect(read.counts.queued).toEqual(whole.queued);
     expect(read.counts.untargeted).toBe(whole.untargeted);
+    expect(read.counts.unplaced).toBe(whole.unplaced);
     expect(read).toMatchObject({ next: null, counts: { since: window.since, until: window.until, complete: true, sampled: false } });
     expect(read.parts.map((p) => p.status)).toEqual(['read', 'read', 'read']);
   });
@@ -268,7 +297,7 @@ describe('a long window read in parts (D-90)', () => {
       async (w) => {
         asked.push(w.since);
         if (asked.length === 2) throw busy;
-        return countsOf(w, { rows: [{ target: 't', operation: 'o', caller: 'c', calls: 1, query: 1, notQuery: 0, emitted: 0 }], queued: [], untargeted: 0 });
+        return countsOf(w, { rows: [{ target: 't', operation: 'o', caller: 'c', calls: 1, query: 1, notQuery: 0, emitted: 0 }], queued: [], untargeted: 0, unplaced: 0 });
       },
       window,
       opts,
@@ -288,7 +317,7 @@ describe('a long window read in parts (D-90)', () => {
   });
 
   it('a sampled part, or one whose group page filled, keeps the whole answer from being clear', async () => {
-    const clean = (w: { since: string; until: string }) => countsOf(w, { rows: [], queued: [], untargeted: 0 });
+    const clean = (w: { since: string; until: string }) => countsOf(w, { rows: [], queued: [], untargeted: 0, unplaced: 0 });
     expect(peerCallReport((await readPeerCallsInParts(async (w) => clean(w), window, opts)).counts).clear).toBe(true);
     for (const over of [{ sampled: true }, { complete: false }]) {
       let i = 0;

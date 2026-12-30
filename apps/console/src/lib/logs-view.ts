@@ -38,9 +38,9 @@ export const logsLoaded = (read: RecentLogsRead): LogsView => ({
 export const logsFailed = (prev: LogsView, error: string): LogsView => ({ ...prev, state: 'error', incomplete: false, error });
 
 export const LOGS_INCOMPLETE_NOTICE = 'This page may be incomplete or missing newer lines.';
-/** What the incomplete-page notice adds when lines were left out because nothing says whose they are. */
+/** What the incomplete-page notice adds when lines were left out because they name no namespace. */
 export const logsUnplacedNotice = (count: number): string =>
-  `${count} ${count === 1 ? 'line was' : 'lines were'} left out: ${count === 1 ? 'it does' : 'they do'} not say which environment wrote ${count === 1 ? 'it' : 'them'}.`;
+  count === 1 ? '1 line left out: it names no namespace.' : `${count} lines left out: they name no namespace.`;
 export const LOGS_EMPTY_COMPLETE = 'No log events in this window.';
 /** An empty page that may be incomplete does not claim the window held nothing. */
 export const LOGS_EMPTY_INCOMPLETE = 'No log events were found in the part of the window that could be read.';
@@ -55,7 +55,7 @@ export const LOGS_EMPTY_BECAUSE: Record<LogsEmptyReason, string> = {
 export interface LogsPanel {
   /** Show the incomplete-page notice above the table. */
   notice: boolean;
-  /** Said after the notice, when lines were left out for naming no environment. */
+  /** Said after the notice, when lines were left out for naming no namespace. */
   unplacedNotice?: string;
   /** The sentence of the empty row, or `null` when the page has no empty row. */
   emptyRow: string | null;

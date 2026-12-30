@@ -1,10 +1,11 @@
 import { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 import type { WireUpCallCountRow } from './wire-readiness.js';
 import { peerCallFailureOf, type PeerCallCountRow, type PeerCallQueuedRow, type PeerCallUnnamedRow } from './peer-call-read.js';
-import { withDerivedCounts, type LogCountRead, type LogCountRow, type LogCountsPart } from './log-counts-read.js';
+import { lessCounts, withDerivedCounts, type LogCountRead, type LogCountRow, type LogCountsPart } from './log-counts-read.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type EgressCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import { stableDeploymentRefFor } from './deploy.js';
+import { ownPlatformWorkers } from './environment-services.js';
 import { aggregateReads, containerPublicReads, mergePublicReads } from './aggregate-reads.js';
 import { serviceFamilyPattern } from './service-family.js';
 import { createObservabilityVolumeReader } from './observability-volume.js';
@@ -18,6 +19,7 @@ import {
   PLATFORM_SECRET_HEADER,
   RESPONSE_SIZE,
   ROUTER_REQUEST_POINT,
+  PLATFORM_SCRIPT_NAMES,
   ROUTER_SCRIPT_NAMES,
   cloudflareUsageDay,
   R2_ANALYTICS_DAYS,
@@ -412,6 +414,25 @@ async function inBatches<T>(size: number, tasks: readonly (() => Promise<T>)[]):
  * writers of `up-call` lines whose count is read, so an app's own log line cannot pose as one.
  */
 const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane', 'substrat-control-plane-test'];
+
+/** The dispatch namespace a line's script ran in, as the log store names it. A top-level worker's line has none. */
+const LINE_NAMESPACE = '$workers.dispatchNamespace';
+
+/**
+ * An environment's own lines as filters (`environment-services.ts` has the rule): `own` is a line that names one
+ * of its namespaces, or one of its platform workers'; `workers` is any environment's platform workers' lines.
+ * `names` are this environment's platform workers. Nothing without namespaces.
+ */
+function ownLinesOf(namespaces: readonly [string, ...string[]] | undefined): { own: TelemetryFilter; workers: TelemetryFilter; names: string[] } | undefined {
+  if (!namespaces) return undefined;
+  const any = (key: string, values: Iterable<string>) => [...values].map((value): TelemetryFilter => ({ key, operation: 'eq', type: 'string', value }));
+  const names = ownPlatformWorkers(namespaces[0]);
+  return {
+    names,
+    own: { kind: 'group', filterCombination: 'or', filters: [...any(LINE_NAMESPACE, namespaces), ...any('$metadata.service', names)] },
+    workers: { kind: 'group', filterCombination: 'or', filters: any('$metadata.service', PLATFORM_SCRIPT_NAMES) },
+  };
+}
 
 /**
  * The `wire` line's fields the cutover counts are grouped by (RFC wire-signing §8), in two queries.
@@ -809,6 +830,12 @@ function projectEvent(e: Record<string, unknown>): RecentLogEvent {
  */
 export interface CfObservabilityOptions {
   accountId: string;
+  /**
+   * The environment's own dispatch namespaces, the one its apps run in first. The staff counts over every
+   * app's lines (`peerCallCounts`, `logCounts`) ask the log store for this environment's lines alone, by the
+   * rule of `environment-services.ts`. Absent: the account holds one environment, and every line counts.
+   */
+  namespaces?: readonly [string, ...string[]];
   /**
    * #1877: where closed blocks of counts are kept. With one, every closed block of an
    * app's script is counted once and read from here after; without one (a test, a dev
@@ -1566,12 +1593,13 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         { key: 'path', operation: 'eq', type: 'string', value: '/internal/vertical-invoke' },
         { key: 'principalKind', operation: 'eq', type: 'string', value: 'vertical' },
       ];
+      const here = ownLinesOf(opts.namespaces);
       let estimated = false;
       let complete = true;
       const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
-      /** Counts by the keys' values, joined with NUL; a row missing any key is dropped. */
-      const grouped = async (extra: TelemetryFilter[], by: readonly string[]) => {
-        const calc = await queryCalculation([...base, ...extra], timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+      /** Counts by the keys' values, joined with NUL; a row missing any key is dropped. `of`: whose lines, this environment's unless said. */
+      const grouped = async (extra: TelemetryFilter[], by: readonly string[], of: TelemetryFilter[] = here ? [here.own] : []) => {
+        const calc = await queryCalculation([...base, ...of, ...extra], timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
         const counts = new Map<string, number>();
         let points = 0;
         estimated ||= (calc.abrLevel ?? 1) > 1;
@@ -1596,8 +1624,8 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const wrote: TelemetryFilter = { key: 'eventCount', operation: 'gte', type: 'number', value: 1 };
       // A queued line the control plane delivers names no target (a platform call carries none), so
       // queued calls are counted by operation and caller, and kept out of `untargeted`.
-      // At most PEER_CALL_QUERIES_AT_ONCE of these are in flight at a time, rather than all nine at once.
-      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total] = await inBatches(PEER_CALL_QUERIES_AT_ONCE, [
+      // At most PEER_CALL_QUERIES_AT_ONCE of these are in flight at a time, rather than all at once.
+      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total, everyLine, naming, workers] = await inBatches(PEER_CALL_QUERIES_AT_ONCE, [
         () => grouped([], named),
         () => grouped([isQueued], named),
         () => grouped([isQueued], ['operation', 'peerCaller']),
@@ -1607,7 +1635,15 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         () => grouped([wrote, isQueued], named),
         () => grouped([], ['vertical', 'operation']),
         () => grouped([], ['principalKind']),
-      ]) as [Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>];
+        // Lines that name no namespace and are no platform worker's are in none of the counts above.
+        ...(here
+          ? [
+              () => grouped([], ['principalKind'], []),
+              () => grouped([], [LINE_NAMESPACE], []),
+              () => grouped([], ['principalKind'], [here.workers]),
+            ]
+          : []),
+      ]) as [Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>?, Map<string, number>?, Map<string, number>?];
       const rows: PeerCallCountRow[] = [];
       const namedByTarget = new Map<string, number>();
       for (const [key, n] of calls) {
@@ -1641,7 +1677,8 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
       // Synchronous lines only: every line, less the queued ones, less the targeted synchronous ones.
       const untargeted = sum(total) - sum(queuedByCaller) - (targetedSum - sum(queued));
-      return { since, until, rows, queued: queuedRows, unnamed, untargeted: Math.max(0, untargeted), sampled: estimated, complete };
+      const unplaced = everyLine && naming && workers ? sum(everyLine) - sum(naming) - sum(workers) : 0;
+      return { since, until, rows, queued: queuedRows, unnamed, untargeted: Math.max(0, untargeted), unplaced: Math.max(0, unplaced), sampled: estimated, complete };
     },
     /**
      * The fixed list of counts of `log-counts-read.ts`, each its own grouped query, counted and never
@@ -1653,10 +1690,11 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
       const eq = (key: string, value: string | number | boolean): TelemetryFilter => ({ key, operation: 'eq', type: typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'string', value });
       const line = (kind: string, ...more: TelemetryFilter[]): TelemetryFilter[] => [eq('substrat', kind), ...more];
+      const here = ownLinesOf(opts.namespaces);
       const controlPlane: TelemetryFilter = {
         kind: 'group',
         filterCombination: 'or',
-        filters: CONTROL_PLANE_SCRIPT_NAMES.map((name) => eq('$metadata.service', name)),
+        filters: CONTROL_PLANE_SCRIPT_NAMES.filter((name) => !here || here.names.includes(name)).map((name) => eq('$metadata.service', name)),
       };
       const label = (v: unknown) => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : null);
       /**
@@ -1705,24 +1743,48 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
           return { ok: false, failure: peerCallFailureOf(err) };
         }
       };
-      const logLine = (template: string) => line('log', eq('template', template));
+      const own = here ? [here.own] : [];
+      const logLine = (template: string) => line('log', eq('template', template), ...own);
       const byScript = { script: '$metadata.service' };
       const buildBy = { build: 'build', asked: 'asked', client: 'client' };
       const [pass, missed, defect, live, build, buildTeam, upCall, upCallAll] = await inBatches<LogCountRead>(PEER_CALL_QUERIES_AT_ONCE, [
         () => count(logLine(READ_SIGNALS_PASS_TEMPLATE), byScript),
         () => count(logLine(READ_SIGNALS_MISSED_TEMPLATE), byScript),
         () => count(logLine(READ_SIGNALS_DEFECT_TEMPLATE), byScript),
-        () => count(line('invocation', eq('path', LIVE_REQUEST_PATH)), byScript),
+        () => count(line('invocation', eq('path', LIVE_REQUEST_PATH), ...own), byScript),
         () => count(line('deploy-build', controlPlane), buildBy),
         () => count(line('deploy-build', controlPlane), buildBy, 'tenantId'),
         () => count(line('up-call', controlPlane), { family: 'family', admitted: 'admitted' }),
         () => count(line('up-call', controlPlane), { admitted: 'admitted' }),
       ]);
+      /** The lines the apps' own counts above read, in every environment: what `unplaced` is taken from. */
+      const appLines: TelemetryFilter = {
+        kind: 'group',
+        filterCombination: 'or',
+        filters: [
+          ...[READ_SIGNALS_PASS_TEMPLATE, READ_SIGNALS_MISSED_TEMPLATE, READ_SIGNALS_DEFECT_TEMPLATE].map((t) => line('log', eq('template', t))),
+          line('invocation', eq('path', LIVE_REQUEST_PATH)),
+        ].map((filters) => ({ kind: 'group', filterCombination: 'and', filters })),
+      };
+      const byKind = { kind: 'substrat' };
+      const unplaced: LogCountRead = here
+        ? lessCounts(
+            ...((await inBatches<LogCountRead>(PEER_CALL_QUERIES_AT_ONCE, [
+              () => count([appLines], byKind),
+              () => count([appLines], byKind, LINE_NAMESPACE),
+              () => count([appLines, here.workers], byKind),
+            ])) as [LogCountRead, LogCountRead, LogCountRead]),
+          )
+        : { ok: true, rows: [], sampled: false, complete: true };
+      /** An app count is whole only when no line of its kind was left out for naming no namespace. */
+      const whole = (kind: string, one: LogCountRead): LogCountRead =>
+        one.ok ? { ...one, complete: one.complete && unplaced.ok && unplaced.complete && !unplaced.rows.some((r) => r.labels['kind'] === kind) } : one;
       return withDerivedCounts({
-        readSignalsPass: pass!,
-        readSignalsMissed: missed!,
-        readSignalsDefect: defect!,
-        liveRequests: live!,
+        readSignalsPass: whole('log', pass!),
+        readSignalsMissed: whole('log', missed!),
+        readSignalsDefect: whole('log', defect!),
+        liveRequests: whole('invocation', live!),
+        unplaced,
         deployBuild: build!,
         deployBuildWithTeam: buildTeam!,
         upCall: upCall!,
