@@ -1105,6 +1105,8 @@ export interface ReconciledInstance {
   contractBindings?: { bound: number; unbound: number };
   /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
   seatedContracts?: string[];
+  /** #1722: the scope's store in this deployment is marked a kept copy (`releaseReconciledCopy`). */
+  keptCopy?: true;
 }
 
 /** What a prune visit answered about the scope's settled mail; nothing from a deployment older than it. */
@@ -3249,7 +3251,7 @@ export class VerticalClient {
     };
   }
 
-  /** Release the marker of a kept copy that is the live store after all (#1722), at the revision read. */
+  /** Release the marker of a kept copy that is the live store after all (#1722), at the revision read, or at `mark`. */
   async releaseKeptCopy(input: {
     scopeId: ScopeId;
     revision: string | null;
@@ -3257,6 +3259,8 @@ export class VerticalClient {
     markCopy?: ScopeLineage;
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`. */
     loadStamp?: string | null;
+    /** The mark `keptCopy` answered, compared in place of `revision`. A deployment that predates it reads `revision`. */
+    mark?: KeptCopy;
   }): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
     const verb = 'kept-copy-release';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';

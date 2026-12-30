@@ -2094,13 +2094,12 @@ interface ScopeStubRpc {
   closeWorldBuild(at: string): Promise<boolean>;
   /** Mark the scope a copy (#2005); whether this call stamped it. */
   markCopy(): Promise<boolean>;
-  noteServed(tenantId: TenantId, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean }>;
-  /** The lifecycle the platform last delivered to this scope (#1713), or null for none. */
-  lifecycle(): Promise<StoredScopeLifecycle | null>;
+  noteServed(tenantId: TenantId, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean; keptCopy?: true }>;
+  /** What a background pass holds the scope's work by (#1713, #1722); scope code from before #1722's half answers the lifecycle alone. */
+  lifecycle(background: true): Promise<StoredScopeLifecycle | null | Required<BackgroundHold>>;
   /** #2016: how `tenantId` reads against the scope's record, and its lifecycle — one door's read. */
-  admission(tenantId: TenantId): Promise<{
+  admission(tenantId: TenantId): Promise<BackgroundHold & {
     verdict: TenantVerdict;
-    lifecycle: StoredScopeLifecycle | null;
     /** #2995: the scope's type and parent as its storage holds them. */
     type: string;
     parent: string | null;
@@ -3105,6 +3104,7 @@ interface ScopeStubRpc {
     revision: string | null,
     markCopy?: boolean,
     loadStamp?: string | null,
+    mark?: KeptCopy,
   ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   /** Wipe this scope's storage — the reap half of deleteSnapshot (§9). */
   destroyStorage(): Promise<void>;
@@ -3407,9 +3407,17 @@ export interface LifecycleDelegation {
  */
 const BACKGROUND_DOORS: ReadonlySet<string> = new Set(['drainDue', 'runDueJobs', 'startJobRun', 'dispatchConnector', 'runDueSchedules']);
 
-/** Whether a delivered lifecycle holds a scope's background work: held (#1713), or paused now (D-88). */
-const heldForBackground = (lifecycle: StoredScopeLifecycle | null): boolean =>
-  lifecycleRefusal(lifecycle) !== null || backgroundPauseRefusal(lifecycle, new Date()) !== null;
+/** What a CP-less scope's own storage says of its background work, read in one call. */
+interface BackgroundHold {
+  lifecycle: StoredScopeLifecycle | null;
+  /** #1722: the store is a kept copy. The scope runs where it was carried, so this one runs none of its work.
+   *  Absent from scope code that does not say. */
+  keptCopy?: boolean;
+}
+
+/** Whether a scope's background work is held: its lifecycle holds it (#1713), it is paused now (D-88), or this is a kept copy (#1722). */
+const heldForBackground = ({ lifecycle, keptCopy }: BackgroundHold): boolean =>
+  keptCopy === true || lifecycleRefusal(lifecycle) !== null || backgroundPauseRefusal(lifecycle, new Date()) !== null;
 
 /**
  * How far ahead of the clock a held lifecycle epoch may be and still be learned past (#1713). An
@@ -6427,7 +6435,7 @@ export class CloudflareScopeHost implements ScopeHost {
     });
   }
 
-  /** Release a kept copy that is the live store after all (#1722), at the revision read. */
+  /** Release a kept copy that is the live store after all (#1722), at the mark read, else at the revision read. */
   async releaseKeptCopyLocal(
     scopeId: ScopeId,
     revision: string | null,
@@ -6435,9 +6443,13 @@ export class CloudflareScopeHost implements ScopeHost {
     markCopy?: ScopeLineage,
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`; a replaced store is refused. */
     loadStamp?: string | null,
+    /** The mark read, compared in place of `revision`: the app's own writes do not refuse this release. */
+    mark?: KeptCopy,
   ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
     if (markCopy) assertCopyLineage(markCopy);
-    return this.scopeStub(scopeId).releaseKeptCopyPlatform(revision, markCopy !== undefined, ...(loadStamp !== undefined ? [loadStamp] : []));
+    const stub = this.scopeStub(scopeId);
+    if (mark) return stub.releaseKeptCopyPlatform(revision, markCopy !== undefined, loadStamp, mark);
+    return stub.releaseKeptCopyPlatform(revision, markCopy !== undefined, ...(loadStamp !== undefined ? [loadStamp] : []));
   }
 
   /**
@@ -6471,9 +6483,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * The vertical's surface calls it where it notes the scope on its sweeper's roster: provision, seat
    * and reconcile. Made where the scope is served, through the object's door: a move's hold waits it
    * out, so it never writes into a source whose work state the move has already taken. Where a facet
-   * serves the scope, the facet refuses it and its supervisor keeps asking the sweeper.
+   * serves the scope, the facet refuses it and its supervisor keeps asking the sweeper. `keptCopy`: the
+   * scope's store here is marked a kept copy (#1722), which the platform settles against the route.
    */
-  async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }> {
+  async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean; keptCopy?: true }> {
     // K-74: with the executors this fetch-path host names, so the scope notes the digest its alarm is compared with.
     return this.scopeStub(scopeId).noteServed(tenantId, this.executorSubscribers());
   }
@@ -15521,10 +15534,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * under the wrong tenant meets K-3's refusal at the door instead of relying on the permission
    * gate's grant data to deny it.
    *
-   * Answers with the lifecycle the CP-less scope holds (#1713), read in the same DO call as the
-   * pair check, so an `assertLive` door still costs one round-trip; a door that reads the scope
-   * without the lifecycle half pays the one DO call the pair check needs. Null with a directory,
-   * whose refusal already covered the lifecycle.
+   * Answers with the lifecycle the CP-less scope holds (#1713) and whether its store is a kept copy
+   * (#1722), read in the same DO call as the pair check, so an `assertLive` door still costs one
+   * round-trip; a door that reads the scope without the lifecycle half pays the one DO call the pair
+   * check needs. Neither holds anything with a directory, whose refusal already covered the lifecycle.
    */
   private async validateScopeAccess(
     tenantId: TenantId,
@@ -15533,15 +15546,15 @@ export class CloudflareScopeHost implements ScopeHost {
     door: string,
     /** #2995: filled, on a CP-less host, with the scope's type and parent as its storage holds them. */
     held?: ScopeLinkHeld,
-  ): Promise<StoredScopeLifecycle | null> {
+  ): Promise<BackgroundHold> {
     const refusal = await this.cp.scopeAccessRefusal(tenantId, scopeId);
     if (refusal) {
       throw refusal.code
         ? substratError(refusal.code, refusal.message, refusal.reason ? { reason: refusal.reason } : undefined)
         : new Error(refusal.message);
     }
-    if (!this.cpLess) return null;
-    const { verdict, lifecycle, type, parent } = await this.scopeStub(scopeId).admission(tenantId);
+    if (!this.cpLess) return { lifecycle: null };
+    const { verdict, lifecycle, keptCopy, type, parent } = await this.scopeStub(scopeId).admission(tenantId);
     if (held) {
       held.type = type;
       held.parent = parent;
@@ -15553,7 +15566,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // The caller meets the foreign pair's refusal, word for word; only the log tells them apart.
     if (verdict === 'unknown') console.warn(JSON.stringify(tenantUnrecordedRefusedLine(tenantId, scopeId, door)));
     if (verdict === 'foreign' || verdict === 'unknown') throw unknownScopeForTenant(tenantId, scopeId);
-    return lifecycle;
+    return { lifecycle, ...(keptCopy !== undefined ? { keptCopy } : {}) };
   }
 
   /**
@@ -15572,13 +15585,17 @@ export class CloudflareScopeHost implements ScopeHost {
    * grants) keep `validateScopeAccess` alone: an operator still reads a suspended scope.
    */
   private async assertLive(tenantId: TenantId, scopeId: ScopeId, door: string, held?: ScopeLinkHeld): Promise<void> {
-    const lifecycle = await this.validateScopeAccess(tenantId, scopeId, door, held);
+    const { lifecycle, keptCopy } = await this.validateScopeAccess(tenantId, scopeId, door, held);
     const refusal = lifecycleRefusal(lifecycle, { tenantId, scopeId });
     if (refusal) throw substratError('conflict', refusal, { reason: SCOPE_GATE_REASONS.notActive });
     // D-88: a paused scope's background doors are held as a suspended scope's are, so the work is
     // left due and the next pass after the pause runs it. A request's doors stay open: the scope
     // answers reads, and refuses a write itself (`allowancePauseWriteRefusal`).
+    // #1722: a kept copy's are held the same way, until it is released.
     if (BACKGROUND_DOORS.has(door)) {
+      if (keptCopy) {
+        throw substratError('conflict', `this copy of the scope is kept and runs no background work (${tenantId}, ${scopeId})`, { reason: SCOPE_GATE_REASONS.notActive });
+      }
       const paused = backgroundPauseRefusal(lifecycle, new Date(), { tenantId, scopeId });
       if (paused) throw substratError('conflict', paused, { reason: SCOPE_GATE_REASONS.notActive });
     }
@@ -15916,13 +15933,15 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
-   * Whether a CP-less host holds this scope's work (#1713): `assertLive`'s predicate, answered
+   * Whether a CP-less host holds this scope's background work (#1713, #1722): `assertLive`'s predicate, answered
    * rather than thrown, for the entry points that defer instead of refusing — a sweep pass, a
    * schedule run, an executor drain. Always false on a host with a directory, whose entry
    * points ask the directory themselves.
    */
   async lifecycleHeld(scopeId: ScopeId): Promise<boolean> {
-    return this.cpLess && heldForBackground(await this.scopeStub(scopeId).lifecycle());
+    if (!this.cpLess) return false;
+    const held = await this.scopeStub(scopeId).lifecycle(true);
+    return heldForBackground(held !== null && 'keptCopy' in held ? held : { lifecycle: held });
   }
 
   /**

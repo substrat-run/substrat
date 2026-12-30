@@ -454,7 +454,7 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
-import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
+import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, familyRefusal, leftBehindNote, uncarriedStateRefusal } from './uncarried-state.js';
 import {
   MODEL_USAGE_HISTORY,
@@ -9661,6 +9661,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       bound = binding!; // its answer was lost: what follows a move runs for it too
     }
     // Outside the catch above: what fails here no longer touches the rollback point, since the scope has moved.
+    // A clean-up pass that read the route before it moved may have marked this copy between its load and now.
+    if (bound.moveId) await releaseLiveCopy({ admin: c.var.admin, actor }, { tenantId, scopeId }, servingRef, dest).catch((e: unknown) => {
+      const why = e instanceof Error ? e.message : String(e);
+      return recordFailure({
+        actor, operation: 'scope.move', stage: 'live-copy-marked', tenantId: null, scopeId, reference: bound.moveId, status: mapError(e).status,
+        message: `scope ${scopeId} moved to '${servingRef}', and its copy there could not be asked whether it is marked as kept (${why}). ` +
+          'If it is, its schedules, deliveries and jobs may not run: GET /tenants/' + `${tenantId}/scopes/${scopeId}/copies says so`,
+      }, e);
+    });
     // #1674: the scope now routes to a different store, so put the directory's recorded OFF positions back
     // there, cheap and idempotent when the dump or the restore did; then what the platform sent since the export.
     try {
@@ -10500,8 +10509,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * Clear the kept-copy marker of a store the scope routes to (#1722, Codex #2008 r8). A carry
    * keeps a changed source when it reads the route elsewhere; a rollback binding it a moment later
-   * makes that store live, and a live store holds nothing divergent. Fenced on the revision read
-   * now; re-reads the route first, so it never releases a copy the scope has left.
+   * makes that store live, and a live store holds nothing divergent (`releaseLiveCopy`). A mark that
+   * stays is told to staff and does not stop the carry, which has landed.
    */
   const releaseIfLive = async (
     c: ReqCtx,
@@ -10511,17 +10520,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     holder: VerticalClient,
     script: string,
   ): Promise<void> => {
-    if (!(await holder.keptCopy(scope.id))) return;
-    if ((await currentRoute(c, scope, versionId, carried)) !== script) return;
-    const marker = await holder.loadMarker(scope.id);
-    if (marker === 'unfenced') return;
-    const markCopy = copyLineageOf(scope);
-    await holder.releaseKeptCopy({
-      scopeId: scope.id,
-      revision: marker.revision,
-      loadStamp: marker.loadStamp, // Codex #2008 r13: the store read, not only its revision
-      ...(markCopy ? { markCopy } : {}),
-    });
+    await releaseLiveCopy({ admin: c.var.admin, actor: c.get('actor') }, { tenantId: scope.tenantId, scopeId: scope.id }, script, holder,
+      () => currentRoute(c, scope, versionId, carried));
   };
 
   /**
@@ -11098,6 +11098,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               ...(tenantStores.length ? { tenantStores } : {}),
             }),
       );
+      await releaseReconciledCopy({ admin: c.var.admin, actor }, scope, reached, result);
       // #1172: the reconcile succeeded, so record WHICH version it ran against. Without
       // this the sweep would come back and do it again on the next pass — the console
       // button and the automatic phase have to write the same receipt, or pressing the
@@ -11113,7 +11114,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // (`substrat scope provision` prints it, and `/health` keeps reporting the gap
       // until it closes). Absent when nothing failed, so the response is unchanged for
       // every scope that has no declared store or already has them all.
-      return c.json(storeErrors.length ? { ...result, storeError: storeErrors.join('; ') } : result);
+      const { keptCopy: _mark, ...answer } = result; // the platform's own, and settled above
+      return c.json(storeErrors.length ? { ...answer, storeError: storeErrors.join('; ') } : answer);
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         // Both halves failed. The store fault is usually the CAUSE (an unmigrated or
@@ -13321,6 +13323,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // not is skipped. A store that does not answer in time is listed with `kept: null`, never left out, and so
   // is one whose script is gone, which says so. Ids and times only. Staff only; one page of the ledger per
   // call, resumed with the `nextCursor` it answers, so a page may list nothing and still have a next.
+  // A kept copy runs no schedules. One that is also the copy its scope is served from (the scope was bound
+  // back to that script) must be released: `POST …/kept-copy/resolve`, action `release`.
   app.get('/scope-copies/kept', async (c) => {
     const actor = c.get('actor');
     const { cursor, limit } = keptCopiesQuery.parse(c.req.query());

@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorCodeOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type TenantId } from '@substrat-run/contracts';
-import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, type CopyRestoreFence, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, type CopyRestoreFence, type KeptCopy, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
   createControlPlaneApi,
@@ -93,7 +93,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
   // `marker` runs before a `loadMarker` read and `markerRead` after it: a carry reads the
   // destination's marker after its export, and the source's again right before its bind (r12).
   const hooks: {
-    export?: Hook; page?: Hook; marker?: Hook; markerRead?: Hook; kept?: Hook; restore?: Hook; restored?: Hook; read?: Hook; wipe?: Hook; release?: Hook; redact?: Hook;
+    export?: Hook; page?: Hook; marker?: Hook; markerRead?: Hook; kept?: Hook; restore?: Hook; restored?: Hook; read?: Hook; wipe?: Hook; wiped?: Hook; release?: Hook; redact?: Hook;
     /** A wipe that keeps nothing changed since (an unbound copy's drop, no `protectIfChanged`); `wipe` when unset. */
     drop?: Hook;
   } = {};
@@ -217,10 +217,10 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         await hooks.kept?.(ref, sid);
         return unfenced.has(ref) ? null : relay(() => host.keptCopyLocal(sid));
       },
-      releaseKeptCopy: (input: { scopeId: ScopeId; revision: string | null; markCopy?: ScopeLineage; loadStamp?: string | null }) =>
+      releaseKeptCopy: (input: { scopeId: ScopeId; revision: string | null; markCopy?: ScopeLineage; loadStamp?: string | null; mark?: KeptCopy }) =>
         relay(async () => {
           await hooks.release?.(ref, input.scopeId);
-          return host.releaseKeptCopyLocal(input.scopeId, input.revision, input.markCopy, input.loadStamp);
+          return host.releaseKeptCopyLocal(input.scopeId, input.revision, input.markCopy, input.loadStamp, input.mark);
         }),
       discardKeptCopy: (input: {
         scopeId: ScopeId; revision: string | null; carriedTo: string; at: string; markCopy?: ScopeLineage; loadStamp?: string | null;
@@ -255,9 +255,9 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
           ? 'unfenced'
           : relay(async () => {
               await (input.protectIfChanged ? hooks.wipe : hooks.drop ?? hooks.wipe)?.(ref, input.scopeId);
-              return {
-                wiped: await host.wipeCarriedLocal(input.scopeId, input.expectLoadStamp, { to: input.carriedTo, at: input.at }, input),
-              };
+              const wiped = await host.wipeCarriedLocal(input.scopeId, input.expectLoadStamp, { to: input.carriedTo, at: input.at }, input);
+              await hooks.wiped?.(ref, input.scopeId);
+              return { wiped };
             }),
       snapshotScope: (input: { sourceScopeId: ScopeId; newScopeId: ScopeId }) =>
         relay(() => host.snapshotScopeLocal(input.sourceScopeId, input.newScopeId)),
@@ -302,6 +302,9 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     const promise = new Promise<void>((r) => (resolve = r));
     return { promise, resolve };
   };
+  /** Whether the copy in one namespace runs no background work, as a kept copy. */
+  const heldIn = async (ns: DurableObjectNamespace, sid: ScopeId) =>
+    (await (ns.get(ns.idFromName(sid)) as unknown as { lifecycle(background: true): Promise<{ keptCopy: boolean }> }).lifecycle(true)).keptCopy;
   /** Holds the FIRST call that matches, until `release`; `reached` says it is being held. */
   const holdFirst = (match: (ref: string, sid: ScopeId, tables?: ScopeDumpTable[]) => boolean) => {
     const reached = deferred();
@@ -1514,7 +1517,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       // B lands on v3 and leaves v1, meeting the kept marker.
       bHeld.release();
       expect((await b).status).toBe(200);
-      // A's release now fails its revision check: v1 stays kept with the late write.
+      // A's release now fails, since B's wipe wrote on the mark: v1 stays kept with the late write.
       aRelease.release();
       expect((await a).status).toBe(200);
       expect(await hostFor('v1').keptCopyLocal(p.scopeId)).not.toBeNull();
@@ -1939,6 +1942,192 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await hostFor('v1').keptCopyLocal(p.scopeId)).toBeNull();
     });
 
+    // The same race, and the call that takes the mark off fails: a marked copy runs no schedules, so staff are told.
+    it.each([
+      ['does not answer', 500, () => Promise.reject(new Error('no answer'))],
+      // As a wipe that is refused writes on the mark: each with a time of its own.
+      ['is refused each time, since another wipe wrote on it', 409, (sid: ScopeId) =>
+        hostFor('v1').wipeCarriedLocal(sid, 'not-the-stamp', { to: refOf.get(version.v2)!, at: ulid() }, { protectIfChanged: true }).then(() => undefined)],
+    ] as const)('when taking the mark off the live copy %s, staff get one row that says what to send', async (_how, status, onRelease) => {
+      const p = await fresh(`rb-marked-${status}`, 'rb data');
+      const held = holdFirst((ref, sid) => ref === refOf.get(version.v1) && sid === p.scopeId);
+      hooks.wipe = held.hook;
+      const a = bindTo(p.scopeId, 'v2');
+      await held.reached;
+      expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
+      hooks.release = async (_ref, sid) => { if (sid === p.scopeId) await onRelease(sid); };
+      held.release();
+      expect((await a).status).toBe(200);
+      hooks.release = undefined;
+      expect(await hostFor('v1').keptCopyLocal(p.scopeId)).not.toBeNull();
+      const rows = await dir.admin.listOpsFailures(staff, { scopeId: p.scopeId });
+      expect(rows.map((f) => [f.stage, f.status])).toEqual([['live-copy-marked', status]]);
+      // What the row says to send is what the route takes.
+      const [, path, body] = /POST (\S+) with (\{.*\})$/.exec(rows[0]!.message)!;
+      expect(path).toBe(`/tenants/${t}/scopes/${p.scopeId}/kept-copy/resolve`);
+      expect((await resolve(p.scopeId, JSON.parse(body!) as Parameters<typeof resolve>[1])).status).toBe(200);
+      expect(await hostFor('v1').keptCopyLocal(p.scopeId)).toBeNull();
+    });
+
+    // The scheduled clean-up's wipe has the same race: it read the route at v2, and the scope goes back to v1.
+    /** A scope whose copy in v1 is left for the clean-up, and a pass that has read the route and stands before its wipe. */
+    const passBeforeItsWipe = async (tag: string) => {
+      const p = await fresh(tag, 'rb data');
+      const v1 = refOf.get(version.v1)!;
+      const onV1 = (ref: string, sid: ScopeId) => ref === v1 && sid === p.scopeId;
+      hooks.wipe = async (ref, sid) => { if (onV1(ref, sid)) throw new Error('no answer'); };
+      expect((await bindTo(p.scopeId, 'v2')).status).toBe(200);
+      const held = holdFirst(onV1);
+      hooks.wipe = held.hook;
+      const pass = retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) });
+      await held.reached;
+      const landed = async () => { held.release(); await pass; };
+      const seen = async () => ({
+        marked: (await hostFor('v1').keptCopyLocal(p.scopeId)) !== null,
+        held: await heldIn(env.PC_V1_SCOPE, p.scopeId),
+        left: (await dir.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: p.scopeId })).filter((c) => c.scriptRef === v1 && c.state !== 'done').map((c) => c.state),
+        rows: (await dir.admin.listOpsFailures(staff, { scopeId: p.scopeId })).map((f) => f.stage).filter((s) => s !== 'source-copy'),
+        released: (await dir.admin.auditLog(staff, { tenantId: t, scopeId: p.scopeId, action: 'resolveKeptCopy' })).length,
+      });
+      return { ...p, onV1, landed, seen };
+    };
+    it('a clean-up whose wipe lands after a rollback is bound leaves no mark on the live copy', async () => {
+      const p = await passBeforeItsWipe('pass-after');
+      expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
+      // The live copy takes a write at every step from the reading of the mark on: none of them refuses the release.
+      const written: string[] = [];
+      const write = async (ref: string, sid: ScopeId) => {
+        if (!p.onV1(ref, sid)) return;
+        written.push(`late ${written.length}`);
+        await writeOn('v1', sid, `n-late-${written.length}`, written.at(-1)!);
+      };
+      let sent = 0;
+      hooks.wiped = async (ref, sid) => {
+        if (!p.onV1(ref, sid)) return;
+        Object.assign(hooks, { kept: write, marker: write, markerRead: write, release: async (r: string, s: ScopeId) => { sent += 1; await write(r, s); } });
+      };
+      try {
+        await p.landed();
+      } finally {
+        for (const at of ['wiped', 'kept', 'marker', 'markerRead', 'release'] as const) delete hooks[at];
+      }
+      expect([sent, written.length]).toEqual([1, 4]);
+      expect(await p.seen()).toEqual({ marked: false, held: false, left: [], rows: [], released: 1 });
+      expect(await served(p.hostname)).toEqual({ ref: refOf.get(version.v1), bodies: ['rb data', ...written] });
+    });
+    it('a clean-up whose wipe lands between the load and the bind of a rollback leaves none either', async () => {
+      const p = await passBeforeItsWipe('pass-between');
+      let fired = false;
+      hooks.restored = async (ref, sid) => { if (!fired && p.onV1(ref, sid)) { fired = true; await p.landed(); expect(await p.seen()).toMatchObject({ marked: true, held: true, left: expect.arrayContaining(['kept']) }); } };
+      try {
+        expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
+      } finally {
+        delete hooks.restored;
+      }
+      // The pass told staff of a kept copy, which it was by then.
+      expect(await p.seen()).toEqual({ marked: false, held: false, left: [], rows: ['source-copy-kept'], released: 1 });
+    });
+    it('a clean-up that cannot take the mark off the live copy tells staff so, and not of a kept copy', async () => {
+      const p = await passBeforeItsWipe('pass-marked');
+      expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
+      hooks.release = async () => { throw new Error('no answer'); };
+      try {
+        await p.landed();
+      } finally {
+        delete hooks.release;
+      }
+      expect(await p.seen()).toEqual({ marked: true, held: true, left: ['kept'], rows: ['live-copy-marked'], released: 0 });
+    });
+
+    /** As above, but the wipe arrives after the scope is back on v1 and its answer is lost: only the entry is left to say so. */
+    const lateWipeUnanswered = async (tag: string) => {
+      const p = await passBeforeItsWipe(tag);
+      expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
+      hooks.wiped = async (ref, sid) => { if (p.onV1(ref, sid)) throw new Error('the answer was lost'); };
+      try {
+        await p.landed();
+      } finally {
+        delete hooks.wiped;
+      }
+      expect(await p.seen()).toEqual({ marked: true, held: true, left: ['eligible'], rows: [], released: 0 });
+      return { ...p, pass: () => retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) }, 100, t, undefined, p.scopeId) };
+    };
+    it('a late wipe whose answer was lost marks the live copy, and the next pass takes the mark off', async () => {
+      const p = await lateWipeUnanswered('late-lost');
+      // Another late wipe writes on the mark as the release is sent. The scope still runs here: read again, and released.
+      let sent = 0;
+      hooks.release = async (_ref, sid) => {
+        if (++sent === 1) await hostFor('v1').wipeCarriedLocal(sid, 'not-the-stamp', { to: refOf.get(version.v2)!, at: 'another' }, { protectIfChanged: true });
+      };
+      try {
+        await p.pass();
+      } finally {
+        delete hooks.release;
+      }
+      expect(sent).toBe(2);
+      // The entry stays while another such wipe can be under way.
+      expect(await p.seen()).toEqual({ marked: false, held: false, left: ['eligible'], rows: [], released: 1 });
+    });
+    it('a mark such a wipe left that cannot be taken off is told to staff once, not by every pass', async () => {
+      const p = await lateWipeUnanswered('late-lost-stuck');
+      hooks.release = async () => { throw new Error('no answer'); };
+      try {
+        await p.pass();
+        await p.pass();
+      } finally {
+        delete hooks.release;
+      }
+      expect(await p.seen()).toEqual({ marked: true, held: true, left: ['kept'], rows: ['live-copy-marked'], released: 0 });
+    });
+    /** A copy in v1 left for the clean-up, the scope back on v1 by `back`, and a pass at a chosen time. */
+    const backInUse = async (tag: string, back: (sid: ScopeId) => Promise<unknown>) => {
+      const p = await fresh(tag, 'rb data');
+      const v1 = refOf.get(version.v1)!;
+      const onV1 = (ref: string, sid: ScopeId) => ref === v1 && sid === p.scopeId;
+      hooks.wipe = async (ref, sid) => { if (onV1(ref, sid)) throw new Error('no answer'); };
+      expect((await bindTo(p.scopeId, 'v2')).status).toBe(200);
+      delete hooks.wipe;
+      await back(p.scopeId);
+      let asked = 0;
+      hooks.kept = async (ref, sid) => { if (onV1(ref, sid)) asked += 1; };
+      const entries = () => dir.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: p.scopeId });
+      const passAt = async (now: number) => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+          await retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) }, 100, t, undefined, p.scopeId);
+        } finally {
+          clock.mockRestore();
+        }
+        return { asked, left: (await entries()).filter((c) => c.scriptRef === v1 && c.state !== 'done').map((c) => c.state) };
+      };
+      return { scopeId: p.scopeId, over: Math.max(...(await entries()).map((c) => Date.parse(c.leaseUntil!))) + SCOPE_COPY_LEASE_MS, passAt };
+    };
+    it('the entry of a copy back in use is settled once no wipe can be under way, and its store is not asked again', async () => {
+      const { over, passAt } = await backInUse('back-in-use', async (sid) => expect((await bindTo(sid, 'v1')).status).toBe(200));
+      expect(await passAt(over - 1)).toEqual({ asked: 1, left: ['eligible'] });
+      expect(await passAt(over)).toEqual({ asked: 2, left: [] });
+      expect(await passAt(over)).toEqual({ asked: 2, left: [] });
+    });
+    it('a later move that ran out of its lease with the scope still there does not keep the entry open', async () => {
+      const { scopeId, over, passAt } = await backInUse('back-then-crash', async (sid) => expect((await bindTo(sid, 'v1')).status).toBe(200));
+      const held = holdFirst((ref, sid) => ref === refOf.get(version.v1) && sid === scopeId);
+      hooks.markerRead = held.hook;
+      const moving = bindTo(scopeId, 'v3');
+      await held.reached;
+      expect(await passAt(over)).toMatchObject({ left: ['eligible', 'pending'] });
+      expect((await settleExpiredScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) },
+        { now: new Date(Date.now() + SCOPE_COPY_LEASE_MS + 1_000), tenantId: t, scopeId })).failed).toBe(0);
+      held.release();
+      expect((await moving).status).toBe(412);
+      delete hooks.markerRead;
+      expect((await passAt(over - 1)).left).toEqual(['eligible']);
+      expect((await passAt(over)).left).toEqual([]);
+    });
+    it('a scope back on a script by a route change no move recorded keeps the entry, however old the leases are', async () => {
+      const { over, passAt } = await backInUse('back-unrecorded', (sid) => dir.admin.setScopeServingRef(staff, t, sid, refOf.get(version.v1)!));
+      expect(await passAt(over + 365 * 86_400_000)).toEqual({ asked: 1, left: ['eligible'] });
+    });
+
     it('on a script that cannot fence the wipe, a rollback that lands first keeps the old script', async () => {
       const p = await fresh('rb-first', 'first data');
       unfenced.add(refOf.get(version.v1)!);
@@ -2168,7 +2357,11 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
           id, verticalSlug: target, version: '1.0.0', manifestDigest: 'm-dst', permissionDigest: 'p', migrationDigest: 'g',
           deploymentRef: `${target}-${id.toLowerCase()}`,
           // #2339: the same migration set as the source lineage, so the crossing is not a migration change.
-          manifestJson: JSON.stringify({ doClasses: ['ScopeDO'] }),
+          // Its only class is the scope's own store, so a scope may move away from it again (`uncarried-state.ts`).
+          manifestJson: JSON.stringify({
+            doClasses: ['ScopeDO'],
+            bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+          }),
         }));
         await dir.admin.setVerticalServing(staff, target, { ref: targetServing, versionId: id, doClasses: [], migrationTag: 't1' });
       })();
@@ -2232,6 +2425,39 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         expect(reads.filter((r) => r.sid === sid && r.page !== 'whole').length).toBeGreaterThan(10);
       });
     }
+    it('a clean-up whose wipe lands between the load and the route change of a rebind leaves no mark on the live copy', async () => {
+      const { stable, target } = await servingSetup();
+      const sid = await legacyInstall();
+      const move = async (how: 'adopt' | 'rebind', to: string) => {
+        const res = await moveScope(how, sid, to);
+        expect(res.status, await res.clone().text()).toBe(200);
+      };
+      await move('adopt', slug);
+      // Away and back: the first copy at the serving script is left for the clean-up.
+      await move('rebind', target);
+      const held = holdFirst((ref, s) => ref === stable && s === sid);
+      hooks.wipe = held.hook;
+      const pass = retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) });
+      await held.reached;
+      let marked = false;
+      hooks.restored = async (ref, s) => {
+        if (marked || ref !== stable || s !== sid) return;
+        held.release();
+        await pass;
+        marked = (await hostOf.get(stable)!.keptCopyLocal(sid)) !== null;
+      };
+      try {
+        await move('rebind', slug);
+      } finally {
+        delete hooks.restored;
+        delete hooks.wipe;
+      }
+      expect(marked).toBe(true);
+      expect((await dir.admin.getScopeRecord(staff, t, sid))?.servingRef).toBe(stable);
+      expect(await hostOf.get(stable)!.keptCopyLocal(sid)).toBeNull();
+      const left = (await dir.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((c) => c.scriptRef === stable);
+      expect(left.map((c) => c.state)).toEqual(['done', 'done', 'done']);
+    });
     it('an adopt whose restore fails keeps its source, and the sweep leaves it', async () => {
       const { stable } = await servingSetup();
       const sid = await legacyInstall();
