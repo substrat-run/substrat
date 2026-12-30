@@ -279,9 +279,11 @@ and the frame carries no row content. Subscribing grants no new authority.
 This keeps the read operation as the source of both data and permission decisions. Keep
 polling and focus revalidation as a recovery path: a socket can disconnect, a feed can be
 bounded, and a frame is a hint rather than a durable consumer delivery. A socket also closes
-with code `1012` when the platform moves the scope into its facet: open a new one, which
-reaches the scope there, and re-read what the screen shows. After a move to another script, a page
-reads from the new place at its next read. A request made during a move's last
+when the platform moves the scope to where it runs next, in either kind of move (to another script,
+or into and out of a facet): a live feed's with code `1012`, the signal socket of `/api/reads` with
+`4000`, which its client answers by opening one new socket at once. The old copy closes them once
+the move's seal is written, not before, and a wipe that is refused leaves them open. Open a new one,
+which reaches the scope there, and re-read what the screen shows. A request made during a move's last
 steps is not refused for it: the scope holds its calls at its door for those steps, two seconds by
 default and never more than ten, and a held call then goes on. The pure SQLite
 host has no live surface; the shared route answers `501` with `x-substrat-live: poll`.
