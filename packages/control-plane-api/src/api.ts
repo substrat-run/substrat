@@ -4616,6 +4616,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ...(builder.scope ? { scope: builder.scope } : {}),
           ...(builder.build ? { build: builder.build } : {}),
           ...(builder.person ? { person: builder.person } : {}),
+          ...(builder.signedInAs ? { signedInAs: builder.signedInAs } : {}),
         };
       }
     }
@@ -9090,7 +9091,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const publishPersonOf = (p: Principal, team: TenantId): PublishPerson | null => {
     if (confinedTenant(p) !== team) return null;
-    if (p.kind === 'builder') return p.person && !p.scope && !p.build ? { subject: p.person.id } : null;
+    if (p.kind === 'builder') return p.signedInAs && !p.scope && !p.build ? { subject: p.signedInAs.id } : null;
     if (p.kind !== 'tenant' || !p.onBehalfOf || p.onBehalfOf.impersonation || p.onBehalfOf.tenantId !== team) return null;
     return { principal: p.onBehalfOf.principal };
   };
@@ -9127,7 +9128,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return person !== null && person === p.actor ? person : null;
         },
         ...(appManagement ? { mayApprove: async (team, person) => appManagement.mayApprove!(team, person) } : {}),
-        ...(sourceBuilds?.repository ? { repository: async (team, app) => (await sourceBuilds.repository!(team, app)).status } : {}),
+        ...(sourceBuilds?.repository ? { repository: async (team, app) => (await sourceBuilds.repository!(team, app, undefined, { madeInBuilder: true })).status } : {}),
         timeoutMs: options.publishApprovalTimeoutMs ?? 5000,
       },
     );
@@ -9480,7 +9481,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return { servingRef: serving.ref, versionId: serving.versionId, alreadyBound: true };
     }
     // Judged before anything is copied, and again right before the route flips.
-    const approval = await opts.approve(scope, serving.versionId);
+    let approval = await opts.approve(scope, serving.versionId);
     // #2347: the review binding is the rebind's own; what the host's bind takes is the rest.
     const { review, ...bindAck } = opts.acknowledge ?? {};
     // #1756: within one lineage this is an adopt, and judged as one before anything moves. A
@@ -9516,6 +9517,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       try {
         const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, tenantId, scopeId);
+        approval = await opts.approve(scope, serving.versionId);
         await c.var.admin.setScopeServingRef(actor, tenantId, scopeId, serving.ref, {
           ...move, expectedErasureEpoch: erasureEpoch, ...(moveId ? { confirmMove: { moveId, source: 'retained' } } : {}),
         }).catch(relayHostRefusal);
@@ -18791,6 +18793,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   app.post('/verticals', async (c) => {
     const input = registerVerticalInput.parse(await c.req.json());
     const p = c.get('principal');
+    // D-94: a push by a person let in for one scope records it, from their credential.
+    if (p.kind !== 'staff' && input.builtForScope != null) {
+      return refuse(c, 'forbidden', 'builtForScope is recorded by the platform when a person builds in the studio for one scope; it is not set here');
+    }
     if (p.kind === 'builder') {
       // The bare `--slug` becomes `<tenantSlug>/<name>`; claim it or re-register one this
       // tenant already owns (a slug owned by another tenant is refused — unreachable via

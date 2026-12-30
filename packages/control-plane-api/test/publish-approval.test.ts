@@ -67,7 +67,13 @@ describe('who publishes a version of an app made in the builder', () => {
     humanStaffActor: async (req) => (req.headers.get('x-human') ? staff : null),
     authenticateBuilder: async (req) => {
       const raw = req.headers.get('x-builder');
-      return raw ? ({ actor: staff, tenantId: team, tenantSlug: 'acme', ...JSON.parse(raw) } as BuilderIdentity) : null;
+      if (!raw) return null;
+      const { login } = JSON.parse(raw) as { login?: string };
+      // As the real reader answers: the login on every route, the `person` on the install routes alone.
+      return {
+        actor: staff, tenantId: team, tenantSlug: 'acme',
+        ...(login ? { signedInAs: { id: login }, ...(new URL(req.url).pathname.includes('/installs') ? { person: { id: login } } : {}) } : {}),
+      } satisfies BuilderIdentity;
     },
     authenticateTenantService: tenantTokenAuth(SECRET, service),
     tenantTokenSecret: SECRET,
@@ -90,7 +96,7 @@ describe('who publishes a version of an app made in the builder', () => {
         ...(impersonated ? { impersonation: { session: ulid(), by: staff } as never } : {}),
       }),
     });
-    const cli = (person?: string) => ({ 'x-builder': JSON.stringify(person ? { person: { id: person } } : {}) });
+    const cli = (login?: string) => ({ 'x-builder': JSON.stringify({ login }) });
     switch (as) {
       case 'admin': return token(adminPerson);
       case 'member': return token(memberPerson);
@@ -140,6 +146,18 @@ describe('who publishes a version of an app made in the builder', () => {
     const id = await publish(v);
     await host.admin.promoteVersion(staff, slug, 'prod', id);
     await host.admin.setVerticalServing(staff, slug, { ref: `serving-${slug.replace('/', '-')}`, versionId: id, doClasses: ['ScopeDO'], migrationTag: 't' });
+    return id;
+  };
+  /** Prod at a version that stored no manifest. */
+  const liveUnread = async (): Promise<string> => {
+    const id = ulid();
+    const { manifestJson: _none, ...bare } = await heldVersion({
+      id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `acme-todo-${id.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses: ['ScopeDO'] }),
+    });
+    await host.admin.publishVersion(staff, bare);
+    await host.admin.admitVersion(staff, id);
+    await host.admin.promoteVersion(staff, slug, 'prod', id);
     return id;
   };
   const install = async (versionId: string, of = slug): Promise<ScopeId> => {
@@ -196,6 +214,8 @@ describe('who publishes a version of an app made in the builder', () => {
       ['what an install gives its owner', { manifest: { ownerGrants: ['todo:edit'] } }, ['permissions']],
       ['what a module gives an owner', { manifest: { modules: [{ id: 'todo', permissions: [], ownerGrants: ['todo:edit'] }] } }, ['permissions']],
       ['a store of the team’s', { manifest: { tenantStores: [{ binding: 'DB', kind: 'relational' }] } }, ['data']],
+      ['a database it binds itself', { manifest: { bindings: [{ type: 'd1', name: 'AUTH_DB', id: 'db-2' }] } }, ['data']],
+      ['what a schedule runs with', { manifest: { schedules: [{ moduleId: 'todo', operation: 'todo/tidy', cadence: { everyMinutes: 60 }, permissions: ['todo:delete-all'] }] } }, ['permissions']],
       ['the project it was built from', { project: 'project-0' }, ['source']],
       ['both', { permission: 'p2', migration: 'g2' }, ['permissions', 'data']],
     ])('that changes %s needs an owner or admin', async (_what, change, needed) => {
@@ -262,14 +282,7 @@ describe('who publishes a version of an app made in the builder', () => {
     });
 
     it('over a version that stored no manifest cannot be compared, and needs one', async () => {
-      const id = ulid();
-      const { manifestJson: _none, ...bare } = await heldVersion({
-        id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
-        deploymentRef: `acme-todo-${id.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses: ['ScopeDO'] }),
-      });
-      await host.admin.publishVersion(staff, bare);
-      await host.admin.admitVersion(staff, id);
-      await host.admin.promoteVersion(staff, slug, 'prod', id);
+      const id = await liveUnread();
       expect(await refusalOf(await promote('member', await publish()))).toMatchObject({ status: 403, needed: ['data', 'unknown'] });
       expect(await prodOf()).toBe(id);
     });
@@ -383,6 +396,8 @@ describe('who publishes a version of an app made in the builder', () => {
       ['the team’s own repository', github, {}, 200],
       ['no project, and none it was built from', { state: 'none' }, { project: null }, 200],
       ['a project that was removed', { state: 'none' }, {}, 403],
+      ['no project, after one worked on in the builder', { state: 'none', madeInBuilder: true }, { project: null }, 403],
+      ['the team’s own repository, after one worked on in the builder', { ...github, madeInBuilder: true }, {}, 403],
       ['the team’s own repository, after another project', github, { project: 'project-0' }, 403],
     ])('%s: a member is answered %s', async (_what, status, version, expected) => {
       await live(version);
@@ -390,7 +405,7 @@ describe('who publishes a version of an app made in the builder', () => {
       const next = await publish({ ...version, migration: 'g2' });
       expect((await promote('member', next, await acked(next))).status).toBe(expected);
       expect(await prodOf()).toBe(expected === 200 ? next : await prodOf());
-      expect(askBuilder).toHaveBeenCalledWith(team, slug);
+      expect(askBuilder).toHaveBeenCalledWith(team, slug, undefined, { madeInBuilder: true });
     });
 
     it('an app of the team’s own repository is published with no answer about the person', async () => {
@@ -399,6 +414,32 @@ describe('who publishes a version of an app made in the builder', () => {
       mayApprove.mockRejectedValue(new Error('unreachable'));
       const next = await publish({ migration: 'g2' });
       expect((await promote('member', next, await acked(next))).status).toBe(200);
+    });
+
+    it('an app with no project and a version that cannot be read is not known to be made elsewhere', async () => {
+      const before = await liveUnread();
+      repository = { state: 'none' };
+      const next = await publish({ project: null });
+      expect(await refusalOf(await promote('member', next))).toMatchObject({ status: 503, needed: ['data', 'unknown'] });
+      expect(await prodOf()).toBe(before);
+    });
+
+    it('nobody but staff says an app is built for one scope: the platform records that from a person’s own sign-in', async () => {
+      const place = await install(await live());
+      const register = (as: As, name: string, over: object = { builtForScope: place }) =>
+        post(as, '/verticals', { slug: name, name: 'Side', source: 'cli', ownerTenant: team, ...over });
+      const slugs = async () => (await host.admin.listVerticals(staff)).map((v) => v.slug);
+      for (const as of ['cli-member', 'push-token', 'member', 'dashboard'] as const) {
+        expect((await register(as, 'acme/side')).status, as).toBe(403);
+      }
+      expect(await slugs()).toEqual(['acme/todo']);
+      expect((await register('cli-member', 'side', {})).status).toBe(201);
+      expect((await register('staff', 'acme/for-place')).status).toBe(201);
+      // One recorded for a scope is registered again without saying so, and keeps it.
+      expect((await register('cli-member', 'for-place', {})).status).toBe(201);
+      expect((await host.admin.listVerticals(staff)).map((v) => [v.slug, v.builtForScope ?? null]).sort()).toEqual([
+        ['acme/for-place', place], ['acme/side', null], ['acme/todo', null],
+      ]);
     });
 
     it('an app built for one scope, and one of a team that is not named, ask nothing', async () => {
@@ -477,6 +518,28 @@ describe('who publishes a version of an app made in the builder', () => {
       expect([moved.status, await boundTo(s)]).toEqual([200, target]);
       expect(await approvals('bindScopeVersion')).toMatchObject([{ versionId: target, approval: { needed: ['permissions'], by: { principal: adminPerson } } }]);
     });
+
+    it('onto another app without its data is asked again right before the route flips too', async () => {
+      const v1 = await live();
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: team, scopeId: s, vertical: slug });
+      await host.admin.bindScopeVersion(staff, team, s, v1);
+      const next = 'acme/next';
+      await host.admin.registerVertical(staff, { slug: next, name: 'Next', source: 'cli', ownerTenant: team } as never);
+      const target = await publish({ permission: 'p2' }, next);
+      await host.admin.promoteVersion(staff, next, 'prod', target);
+      await host.admin.setVerticalServing(staff, next, { ref: 'serving-acme-next', versionId: target, doClasses: ['ScopeDO'], migrationTag: 't' });
+      const rebind = () => post('admin', `/tenants/${team}/scopes/${s}/rebind-vertical`, { vertical: next, abandonData: true });
+      // An admin at the first question, and no longer one at the second.
+      mayApprove.mockImplementationOnce(async () => { admins.delete(adminPerson); return { allowed: true, principal: adminPerson }; });
+      expect(await refusalOf(await rebind())).toMatchObject({ status: 403, needed: ['permissions'] });
+      expect((await host.admin.getScopeRecord(staff, team, s))!.servingRef ?? null).not.toBe('serving-acme-next');
+      expect(await boundTo(s)).toBe(v1);
+      admins.add(adminPerson);
+      const moved = await rebind();
+      expect(moved.status, await moved.clone().text()).toBe(200);
+      expect(await approvals('bindScopeVersion')).toMatchObject([{ versionId: target, approval: { by: { principal: adminPerson } } }]);
+    });
   });
 
   it.each([undefined, '', 'all', 'acme'])('with the switch at %j nobody is asked, nothing more is read, and nothing more is written', async (setting) => {
@@ -531,6 +594,23 @@ describe('what two versions differ in', () => {
   it('ignores the order things are declared in, and an absent list against an empty one', () => {
     const [x, y] = [{ binding: 'X', kind: 'relational' }, { kind: 'relational', binding: 'Y' }];
     expect(publishNeeds([side({ ownerGrants: ['a:b', 'a:c'], tenantStores: [x, y] })], side({ ownerGrants: ['a:c', 'a:b'], tenantStores: [y, x], blobStores: [] }))).toEqual([]);
+  });
+
+  it('compares what each scheduled operation holds, whatever order and however many entries say it', () => {
+    const s = (operation: string, ...permissions: string[]) => ({ moduleId: 'm', operation, cadence: {}, permissions });
+    const needs = (from: object[], to: object[]) => publishNeeds([side({ schedules: from })], side({ schedules: to }));
+    expect(needs([s('m/a', 'm:x', 'm:y'), s('m/b', 'm:z')], [s('m/b', 'm:z'), s('m/a', 'm:y'), s('m/a', 'm:x')])).toEqual([]);
+    expect(needs([], [s('m/a')])).toEqual([]);
+    // The same keys in all, held by other operations; the same operation of another module; one taken away.
+    expect(needs([s('m/a', 'm:x'), s('m/b', 'm:y')], [s('m/a', 'm:y'), s('m/b', 'm:x')])).toEqual(['permissions']);
+    expect(needs([s('m/a', 'm:x')], [{ ...s('m/a', 'm:x'), moduleId: 'n' }])).toEqual(['permissions']);
+    expect(needs([s('m/a', 'm:x')], [])).toEqual(['permissions']);
+  });
+
+  it('compares the stores a version binds itself, and no other binding', () => {
+    const needs = (from: object[], to: object[]) => publishNeeds([side({ bindings: from })], side({ bindings: to }));
+    expect(needs([{ type: 'kv_namespace', name: 'KV' }], [{ type: 'r2_bucket', name: 'KV' }])).toEqual(['data']);
+    expect(needs([], [{ type: 'plain_text', name: 'MODE' }, { type: 'analytics_engine', name: 'STATS' }])).toEqual([]);
   });
 
   it('counts a version whose manifest is absent or unreadable as not comparable, and one compared with itself as the same', () => {

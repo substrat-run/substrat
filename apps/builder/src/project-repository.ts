@@ -39,15 +39,16 @@ export interface HostedBefore {
 }
 
 /**
- * Which repository `project` builds from, or `none` when the vertical has no project. `madeHere` is
- * whether a hosted one was worked on in the builder, where the caller asked.
+ * Which repository `project` builds from, or `none` when the vertical has no project. `made`, where the
+ * caller asked: whether this project, or a removed one of the vertical's, was worked on in the builder.
  */
-export function repositoryStatus(project: Project | undefined, madeHere?: boolean): ProjectRepositoryStatus {
-	if (!project) return { state: 'none' };
+export function repositoryStatus(project: Project | undefined, made?: { project: boolean; removed: boolean }): ProjectRepositoryStatus {
+	const removed = made?.removed ? { madeInBuilder: true } : {};
+	if (!project) return { state: 'none', ...removed };
 	const r = project.repository;
 	return r.kind === 'github'
-		? { state: 'github', projectId: project.id, owner: r.owner, repo: r.repo, branch: r.branch, directory: r.directory }
-		: { state: 'artifacts', projectId: project.id, branch: r.branch, ...(madeHere === undefined ? {} : { madeInBuilder: madeHere }) };
+		? { state: 'github', projectId: project.id, owner: r.owner, repo: r.repo, branch: r.branch, directory: r.directory, ...removed }
+		: { state: 'artifacts', projectId: project.id, branch: r.branch, ...(made ? { madeInBuilder: made.project || made.removed } : {}) };
 }
 
 /**

@@ -58,8 +58,13 @@ const declaredSchema = z.object({
   tenantStores: bound,
   blobStores: bound,
   scopeStores: bound,
+  bindings: z.array(z.object({ type: z.string(), name: z.string(), id: z.string().nullish() }).passthrough()).nullish(),
+  schedules: z.array(z.object({ moduleId: z.string(), operation: z.string(), permissions: z.array(z.string()).nullish() }).passthrough()).nullish(),
   build: z.object({ projectId: z.string() }).passthrough().nullish(),
 });
+
+/** The bindings that name a store of the app's own. Its Durable Object classes are in the migration digest. */
+const STORE_BINDINGS: ReadonlySet<string> = new Set(['d1', 'kv_namespace', 'r2_bucket']);
 
 /** A value as text, with object keys and list members in one order: neither order says anything here. */
 function canonical(value: unknown): string {
@@ -71,7 +76,7 @@ function canonical(value: unknown): string {
 }
 
 interface Declared {
-  /** What an install gives its owner. */
+  /** What an install gives its owner, and what each schedule runs with. */
   permissions: string;
   /** Where the app keeps data. */
   data: string;
@@ -89,12 +94,22 @@ function declaredIn(manifestJson: string | null): Declared | null {
   const parsed = declaredSchema.safeParse(raw);
   if (!parsed.success) return null;
   const m = parsed.data;
+  /** What the app's own principal holds for each scheduled operation; one that holds nothing says nothing. */
+  const scheduled = new Map<string, Set<string>>();
+  for (const s of m.schedules ?? []) {
+    const at = `${s.moduleId} ${s.operation}`;
+    for (const key of s.permissions ?? []) scheduled.set(at, (scheduled.get(at) ?? new Set()).add(key));
+  }
   return {
     permissions: canonical({
       app: m.ownerGrants ?? [],
       modules: (m.modules ?? []).filter((mod) => mod.ownerGrants?.length).map((mod) => ({ id: mod.id, grants: mod.ownerGrants })),
+      schedules: [...scheduled].map(([operation, keys]) => ({ operation, keys: [...keys] })),
     }),
-    data: canonical({ tenant: m.tenantStores ?? [], blob: m.blobStores ?? [], scope: m.scopeStores ?? [] }),
+    data: canonical({
+      tenant: m.tenantStores ?? [], blob: m.blobStores ?? [], scope: m.scopeStores ?? [],
+      bound: (m.bindings ?? []).filter((b) => STORE_BINDINGS.has(b.type)).map(({ type, name, id }) => ({ type, name, id: id ?? undefined })),
+    }),
     project: m.build?.projectId ?? null,
   };
 }
@@ -142,10 +157,12 @@ export function projectsOf(sides: readonly (PublishSide | null)[]): string[] {
  * Whether an app was made in the builder, from the builder's own record of its project. `versions` are the
  * projects its published and incoming versions were built from: one that is not the project held now was
  * removed or replaced, and what it was cannot be read any more, so it counts as made there. Undefined when
- * the builder does not say.
+ * the builder does not say, or when it holds no project and a version could not be read (`unread`): the
+ * project it was built from is then not known.
  */
-export function madeInBuilder(status: ProjectRepositoryStatus, versions: readonly string[]): boolean | undefined {
-  if (status.state === 'none') return versions.length > 0;
+export function madeInBuilder(status: ProjectRepositoryStatus, versions: readonly string[], unread: boolean): boolean | undefined {
+  if (status.madeInBuilder) return true;
+  if (status.state === 'none') return versions.length > 0 ? true : unread ? undefined : false;
   if (versions.some((project) => project !== status.projectId)) return true;
   return status.state === 'github' ? false : status.madeInBuilder;
 }
@@ -249,7 +266,7 @@ export async function approvalFor(q: PublishQuestion, a: PublishAnswers): Promis
     for (const app of q.apps) {
       if (!a.repository) throw new Error('nothing here answers where an app was made');
       const ask = a.repository;
-      const answer = madeInBuilder(await answered(() => ask(q.team, app), a.timeoutMs), q.projects);
+      const answer = madeInBuilder(await answered(() => ask(q.team, app), a.timeoutMs), q.projects, q.needed.includes('unknown'));
       if (answer === undefined) throw new Error(`the builder does not say where '${app}' was made`);
       made ||= answer;
     }

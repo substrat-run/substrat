@@ -186,6 +186,8 @@ interface ProjectEntry {
 interface Registry {
 	currentId: string | null;
 	projects: ProjectEntry[];
+	/** The verticals whose removed hosted project was worked on here (`ProjectEntry.madeHere`), by slug. */
+	removedMadeHere?: string[];
 }
 
 interface ProjectState {
@@ -431,10 +433,15 @@ export class BuilderAgent extends DurableObject<Env> {
 				await markProjectRemoved(this.env, { projectId: entry.id, tenantId: this.#tenant, agentId: this.ctx.id.toString(), threadIds: threads });
 			},
 			forget: async (entry) => {
+				// Marked while its chats can still say so: a removal that stops below is repeated without them.
+				const made = entry.repository.kind === 'artifacts' && await this.#madeHere(entry);
+				if (made) await this.#markMadeHere(entry);
 				await this.ctx.storage.delete(projectStorageKeys(entry.id, entry.chats?.map((c) => c.id)));
 				// Read again: a build of another vertical may have written its entry meanwhile.
-				const next = withoutProject(await this.#registry(), entry.id);
-				if (next) await this.#save(next.registry);
+				const next = withoutProject<ProjectEntry, Registry>(await this.#registry(), entry.id);
+				if (!next) return;
+				if (made) next.registry.removedMadeHere = [...new Set([...(next.registry.removedMadeHere ?? []), entry.slug])];
+				await this.#save(next.registry);
 			},
 		};
 	}
@@ -615,7 +622,11 @@ export class BuilderAgent extends DurableObject<Env> {
 					return refuse(502, 'Could not issue repository access.');
 				}
 			}
-			return json(200, { outcome: 'unchanged', status: repositoryStatus(project, project && await this.#madeHere(project)) });
+			// Its chats are read only for a caller that asks where the vertical was made.
+			const made = url.searchParams.get('made') === '1'
+				? { project: !!project && await this.#madeHere(project), removed: (await this.#registry()).removedMadeHere?.includes(slug) ?? false }
+				: undefined;
+			return json(200, { outcome: 'unchanged', status: repositoryStatus(project, made) });
 		}
 		if (req.method !== 'PUT') return refuse(405, 'method not allowed');
 		const body = await req.json().catch(() => null) as { slug?: unknown; name?: unknown; association?: unknown } | null;
@@ -2115,6 +2126,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				if (!entry.chats?.some((c) => c.id === id)) return refuse(404, `no chat ${id}`);
 				const next = withoutChat(entry, id!);
 				if (!next) return refuse(409, 'a project keeps at least one chat');
+				// What the chat's turns say about the project is kept in the write that takes the chat off it.
+				if (await this.#madeHere(entry)) next.entry.madeHere = true;
 				await this.#putEntry(next.entry);
 				await this.ctx.storage.delete(chatStorageKeys(next.removed.id));
 				return json(200, { removed: next.removed.id, current: next.entry.currentChatId });
