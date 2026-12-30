@@ -389,9 +389,6 @@ const MAX_FILL_QUERIES = 8;
  */
 const GROUP_PAGE = 2000;
 
-/** D-90's peer-call read: how many of its queries one reader call has in flight at once. */
-const PEER_CALL_QUERIES_AT_ONCE = 3;
-
 /**
  * The lines the fixed log counts read, as the code writes them: the kernel's read-signals messages
  * (`read-signal-session.ts`; the pass message is the template, its numbers are fields) and the live
@@ -402,16 +399,10 @@ const READ_SIGNALS_MISSED_TEMPLATE = 'substrat: read signals missed a change an 
 const READ_SIGNALS_DEFECT_TEMPLATE = 'substrat: read signals defect: a read the notes called clean changed';
 const LIVE_REQUEST_PATH = '/api/live';
 
-/** The tasks run `size` at a time, in order, their answers in the same order; the first failure is thrown. */
-async function inBatches<T>(size: number, tasks: readonly (() => Promise<T>)[]): Promise<T[]> {
-  const out: T[] = [];
-  for (let i = 0; i < tasks.length; i += size) out.push(...(await Promise.all(tasks.slice(i, i + size).map((t) => t()))));
-  return out;
-}
-
 /**
  * The control plane's own scripts (`apps/control-plane/wrangler.jsonc`, both environments): the only
- * writers of `up-call` lines whose count is read, so an app's own log line cannot pose as one.
+ * writers of `up-call` lines whose count is read, so an app's own log line cannot pose as one. A reader
+ * given its environment's namespaces names the one of its own kind.
  */
 const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane', 'substrat-control-plane-test'];
 
@@ -421,14 +412,15 @@ const LINE_NAMESPACE = '$workers.dispatchNamespace';
 /**
  * An environment's own lines as filters (`environment-services.ts` has the rule): `own` is a line that names one
  * of its namespaces, or one of its platform workers'; `workers` is any environment's platform workers' lines.
- * `names` are this environment's platform workers. Nothing without namespaces.
+ * `names` are this environment's platform workers, `namespaces` its namespaces. Nothing without namespaces.
  */
-function ownLinesOf(namespaces: readonly [string, ...string[]] | undefined): { own: TelemetryFilter; workers: TelemetryFilter; names: string[] } | undefined {
+function ownLinesOf(namespaces: readonly [string, ...string[]] | undefined): { own: TelemetryFilter; workers: TelemetryFilter; names: string[]; namespaces: readonly string[] } | undefined {
   if (!namespaces) return undefined;
   const any = (key: string, values: Iterable<string>) => [...values].map((value): TelemetryFilter => ({ key, operation: 'eq', type: 'string', value }));
   const names = ownPlatformWorkers(namespaces[0]);
   return {
     names,
+    namespaces,
     own: { kind: 'group', filterCombination: 'or', filters: [...any(LINE_NAMESPACE, namespaces), ...any('$metadata.service', names)] },
     workers: { kind: 'group', filterCombination: 'or', filters: any('$metadata.service', PLATFORM_SCRIPT_NAMES) },
   };
@@ -979,6 +971,8 @@ function seriesQuery(dimension: 'datetimeFifteenMinutes' | 'datetimeHour'): stri
 }
 
 export function createCfObservabilityReader(opts: CfObservabilityOptions): ObservabilityReader {
+  const here = ownLinesOf(opts.namespaces);
+  const controlPlanes = CONTROL_PLANE_SCRIPT_NAMES.filter((name) => !here || here.names.includes(name));
   const authed = (url: string, body: unknown) =>
     fetch(url, {
       method: 'POST',
@@ -1496,7 +1490,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         { key: 'substrat', operation: 'eq', type: 'string', value: 'up-call' },
         { key: 'admitted', operation: 'eq', type: 'string', value: 'credential' },
         { key: 'origin', operation: 'eq', type: 'string', value: 'public' },
-        anyOf('$metadata.service', CONTROL_PLANE_SCRIPT_NAMES),
+        anyOf('$metadata.service', controlPlanes),
       ];
       let estimated = false;
       const grouped = async (filters: TelemetryFilter[], by: readonly string[]) => {
@@ -1540,7 +1534,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
      */
     async relayUnprovenCounts({ since, until }) {
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
-      const services = CONTROL_PLANE_SCRIPT_NAMES.map((value): TelemetryFilter => ({ key: '$metadata.service', operation: 'eq', type: 'string', value }));
+      const services = controlPlanes.map((value): TelemetryFilter => ({ key: '$metadata.service', operation: 'eq', type: 'string', value }));
       const unproven: TelemetryFilter[] = [
         { key: 'substrat', operation: 'eq', type: 'string', value: 'up-call' },
         { key: 'proven', operation: 'eq', type: 'boolean', value: false },
@@ -1585,6 +1579,9 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
      * total less what the groups hold: lines naming no calling app (a target built before the field),
      * and lines naming no target. A queued call (`peerQueued`) names its caller and is counted apart,
      * out of `calls` and `emitted`, since the switch never refuses one.
+     *
+     * Three queries at a time, and what is taken from a count is read before it: the whole comes last. So a
+     * line that arrives between two of them can add to what no group holds, and never hides any of it.
      */
     async peerCallCounts({ since, until }) {
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
@@ -1593,7 +1590,6 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         { key: 'path', operation: 'eq', type: 'string', value: '/internal/vertical-invoke' },
         { key: 'principalKind', operation: 'eq', type: 'string', value: 'vertical' },
       ];
-      const here = ownLinesOf(opts.namespaces);
       let estimated = false;
       let complete = true;
       const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
@@ -1624,26 +1620,26 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const wrote: TelemetryFilter = { key: 'eventCount', operation: 'gte', type: 'number', value: 1 };
       // A queued line the control plane delivers names no target (a platform call carries none), so
       // queued calls are counted by operation and caller, and kept out of `untargeted`.
-      // At most PEER_CALL_QUERIES_AT_ONCE of these are in flight at a time, rather than all at once.
-      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total, everyLine, naming, workers] = await inBatches(PEER_CALL_QUERIES_AT_ONCE, [
-        () => grouped([], named),
-        () => grouped([isQueued], named),
-        () => grouped([isQueued], ['operation', 'peerCaller']),
-        () => grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
-        () => grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
-        () => grouped([wrote], named),
-        () => grouped([wrote, isQueued], named),
-        () => grouped([], ['vertical', 'operation']),
-        () => grouped([], ['principalKind']),
-        // Lines that name no namespace and are no platform worker's are in none of the counts above.
-        ...(here
-          ? [
-              () => grouped([], ['principalKind'], []),
-              () => grouped([], [LINE_NAMESPACE], []),
-              () => grouped([], ['principalKind'], [here.workers]),
-            ]
-          : []),
-      ]) as [Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>?, Map<string, number>?, Map<string, number>?];
+      const [queuedByCaller, query, emittedQueued] = await Promise.all([
+        grouped([isQueued], ['operation', 'peerCaller']),
+        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
+        grouped([wrote, isQueued], named),
+      ]);
+      const [queued, emitted, naming] = await Promise.all([
+        grouped([isQueued], named),
+        grouped([wrote], named),
+        here ? grouped([], [LINE_NAMESPACE], []) : undefined,
+      ]);
+      const [calls, notQuery, workers] = await Promise.all([
+        grouped([], named),
+        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
+        here ? grouped([], ['$metadata.service'], [here.workers]) : undefined,
+      ]);
+      const targeted = await grouped([], ['vertical', 'operation']);
+      const [total, everyLine] = await Promise.all([
+        grouped([], ['principalKind']),
+        here ? grouped([], ['principalKind'], []) : undefined,
+      ]);
       const rows: PeerCallCountRow[] = [];
       const namedByTarget = new Map<string, number>();
       for (const [key, n] of calls) {
@@ -1677,24 +1673,31 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
       // Synchronous lines only: every line, less the queued ones, less the targeted synchronous ones.
       const untargeted = sum(total) - sum(queuedByCaller) - (targetedSum - sum(queued));
-      const unplaced = everyLine && naming && workers ? sum(everyLine) - sum(naming) - sum(workers) : 0;
+      let unplaced = 0;
+      if (here && naming && workers && everyLine) {
+        // Lines that name no namespace and are no platform worker's are in none of the counts above.
+        unplaced = sum(everyLine) - sum(naming) - sum(workers);
+        // Fewer lines read as this environment's than it is known to have written: the rows above miss some.
+        const known = (of: Map<string, number>, names: readonly string[]) => names.reduce((n, name) => n + (of.get(name) ?? 0), 0);
+        if (sum(total) < known(naming, here.namespaces) + known(workers, here.names)) complete = false;
+      }
       return { since, until, rows, queued: queuedRows, unnamed, untargeted: Math.max(0, untargeted), unplaced: Math.max(0, unplaced), sampled: estimated, complete };
     },
     /**
      * The fixed list of counts of `log-counts-read.ts`, each its own grouped query, counted and never
      * fetched. Which line each counts is written here and nowhere a caller can reach. Each count is
      * read on its own: one the log store refuses is `{ ok: false }` with the store's cause, and the
-     * others are still answered.
+     * others are still answered. Three queries at a time, and what is taken from a count is read before it,
+     * as in `peerCallCounts`.
      */
     async logCounts({ since, until }) {
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
       const eq = (key: string, value: string | number | boolean): TelemetryFilter => ({ key, operation: 'eq', type: typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'string', value });
       const line = (kind: string, ...more: TelemetryFilter[]): TelemetryFilter[] => [eq('substrat', kind), ...more];
-      const here = ownLinesOf(opts.namespaces);
       const controlPlane: TelemetryFilter = {
         kind: 'group',
         filterCombination: 'or',
-        filters: CONTROL_PLANE_SCRIPT_NAMES.filter((name) => !here || here.names.includes(name)).map((name) => eq('$metadata.service', name)),
+        filters: controlPlanes.map((name) => eq('$metadata.service', name)),
       };
       const label = (v: unknown) => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : null);
       /**
@@ -1747,17 +1750,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const logLine = (template: string) => line('log', eq('template', template), ...own);
       const byScript = { script: '$metadata.service' };
       const buildBy = { build: 'build', asked: 'asked', client: 'client' };
-      const [pass, missed, defect, live, build, buildTeam, upCall, upCallAll] = await inBatches<LogCountRead>(PEER_CALL_QUERIES_AT_ONCE, [
-        () => count(logLine(READ_SIGNALS_PASS_TEMPLATE), byScript),
-        () => count(logLine(READ_SIGNALS_MISSED_TEMPLATE), byScript),
-        () => count(logLine(READ_SIGNALS_DEFECT_TEMPLATE), byScript),
-        () => count(line('invocation', eq('path', LIVE_REQUEST_PATH), ...own), byScript),
-        () => count(line('deploy-build', controlPlane), buildBy),
-        () => count(line('deploy-build', controlPlane), buildBy, 'tenantId'),
-        () => count(line('up-call', controlPlane), { family: 'family', admitted: 'admitted' }),
-        () => count(line('up-call', controlPlane), { admitted: 'admitted' }),
-      ]);
-      /** The lines the apps' own counts above read, in every environment: what `unplaced` is taken from. */
+      /** The lines the apps' own counts below read, in every environment. */
       const appLines: TelemetryFilter = {
         kind: 'group',
         filterCombination: 'or',
@@ -1767,28 +1760,55 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         ].map((filters) => ({ kind: 'group', filterCombination: 'and', filters })),
       };
       const byKind = { kind: 'substrat' };
-      const unplaced: LogCountRead = here
-        ? lessCounts(
-            ...((await inBatches<LogCountRead>(PEER_CALL_QUERIES_AT_ONCE, [
-              () => count([appLines], byKind),
-              () => count([appLines], byKind, LINE_NAMESPACE),
-              () => count([appLines, here.workers], byKind),
-            ])) as [LogCountRead, LogCountRead, LogCountRead]),
-          )
-        : { ok: true, rows: [], sampled: false, complete: true };
-      /** An app count is whole only when no line of its kind was left out for naming no namespace. */
-      const whole = (kind: string, one: LogCountRead): LogCountRead =>
-        one.ok ? { ...one, complete: one.complete && unplaced.ok && unplaced.complete && !unplaced.rows.some((r) => r.labels['kind'] === kind) } : one;
+      const [buildTeam, naming, workers] = await Promise.all([
+        count(line('deploy-build', controlPlane), buildBy, 'tenantId'),
+        here ? count([appLines], { ...byKind, namespace: LINE_NAMESPACE }) : undefined,
+        here ? count([appLines, here.workers], { ...byKind, ...byScript }) : undefined,
+      ]);
+      const [pass, missed, defect] = await Promise.all([
+        count(logLine(READ_SIGNALS_PASS_TEMPLATE), byScript),
+        count(logLine(READ_SIGNALS_MISSED_TEMPLATE), byScript),
+        count(logLine(READ_SIGNALS_DEFECT_TEMPLATE), byScript),
+      ]);
+      const [live, build, upCall] = await Promise.all([
+        count(line('invocation', eq('path', LIVE_REQUEST_PATH), ...own), byScript),
+        count(line('deploy-build', controlPlane), buildBy),
+        count(line('up-call', controlPlane), { family: 'family', admitted: 'admitted' }),
+      ]);
+      const [upCallAll, everyLine] = await Promise.all([
+        count(line('up-call', controlPlane), { admitted: 'admitted' }),
+        here ? count([appLines], byKind) : undefined,
+      ]);
+      const unplaced: LogCountRead =
+        naming && workers && everyLine ? lessCounts(everyLine, naming, workers) : { ok: true, rows: [], sampled: false, complete: true };
+      const sum = (one: LogCountRead, keep: (labels: Readonly<Record<string, string>>) => boolean = () => true) =>
+        one.ok ? one.rows.reduce((n, r) => (keep(r.labels) ? n + r.count : n), 0) : 0;
+      /**
+       * The app counts of one kind of line. They are whole only when no line of the kind was left out for
+       * naming no namespace, and when together they hold at least as many lines as this environment is known
+       * to have written: a line that names no script is in none of them.
+       */
+      const whole = (kind: string, counts: readonly LogCountRead[]): LogCountRead[] => {
+        const isWhole =
+          !here ||
+          (unplaced.ok && unplaced.complete && sum(unplaced, (l) => l['kind'] === kind) === 0 && counts.every((one) => one.ok) &&
+            counts.reduce((n, one) => n + sum(one), 0) >=
+              sum(naming!, (l) => l['kind'] === kind && here.namespaces.includes(l['namespace']!)) +
+                sum(workers!, (l) => l['kind'] === kind && here.names.includes(l['script']!)));
+        return counts.map((one) => (one.ok ? { ...one, complete: one.complete && isWhole } : one));
+      };
+      const [readSignalsPass, readSignalsMissed, readSignalsDefect] = whole('log', [pass, missed, defect]);
+      const [liveRequests] = whole('invocation', [live]);
       return withDerivedCounts({
-        readSignalsPass: whole('log', pass!),
-        readSignalsMissed: whole('log', missed!),
-        readSignalsDefect: whole('log', defect!),
-        liveRequests: whole('invocation', live!),
+        readSignalsPass: readSignalsPass!,
+        readSignalsMissed: readSignalsMissed!,
+        readSignalsDefect: readSignalsDefect!,
+        liveRequests: liveRequests!,
         unplaced,
-        deployBuild: build!,
-        deployBuildWithTeam: buildTeam!,
-        upCall: upCall!,
-        upCallAll: upCallAll!,
+        deployBuild: build,
+        deployBuildWithTeam: buildTeam,
+        upCall,
+        upCallAll,
       }) satisfies LogCountsPart;
     },
     async serviceMetrics({ hours }) {

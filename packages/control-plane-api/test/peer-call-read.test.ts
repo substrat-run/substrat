@@ -15,6 +15,7 @@ import {
   readPeerCallsInParts,
   type ObservabilityReader,
   type PeerCallCounts,
+  type PeerCallReport,
 } from '../src/index.js';
 
 /** D-90: the read of which deployed apps make a synchronous call into another app that is no query. */
@@ -62,8 +63,10 @@ describe('the Cloudflare reader counts the lines a target’s door writes', () =
   };
 
   /** Answers each query from `lines`; a null group-by field drops the line, or is a group of its own. */
-  const store = (lines: readonly Record<string, unknown>[], dropsNull = true) =>
-    vi.fn(async (_url: string, init: { body: string }) => {
+  const store = (lines: readonly Record<string, unknown>[], dropsNull = true, before?: (query: number) => void) => {
+    let asked = 0;
+    return vi.fn(async (_url: string, init: { body: string }) => {
+      before?.(++asked);
       const { groupBys, filters } = (JSON.parse(init.body) as { parameters: { groupBys: Array<{ value: string }>; filters: Filter[] } }).parameters;
       const groups = new Map<string, { groups: Array<{ key: string; value: string | null }>; value: number }>();
       for (const l of lines) {
@@ -76,6 +79,7 @@ describe('the Cloudflare reader counts the lines a target’s door writes', () =
       const series = [{ time: '2026-12-02T00:00:00.000Z', data: [...groups.values()] }];
       return new Response(JSON.stringify({ success: true, result: { calculations: [{ series }] } }), { status: 200 });
     });
+  };
 
   it.each([
     ['leaves out a line whose group-by field is null', true],
@@ -133,6 +137,43 @@ describe('the Cloudflare reader counts the lines a target’s door writes', () =
     expect((await read([...own, ...others], ['apps-test'])).report).toMatchObject({ rows: [{ calls: 2 }], unplaced: 0 });
     // An account of one environment names no namespaces: every line counts, in the nine queries.
     expect(await read([...own, ...others, query('app-c')])).toMatchObject({ report: { rows: [{ calls: 6 }], unplaced: 0, clear: true }, queries: 9 });
+  });
+
+  describe('given the environment’s namespaces, no line is hidden', () => {
+    const mine = (l: Record<string, unknown>) => ({ '$metadata.service': 'app-a', '$workers.dispatchNamespace': 'apps', ...l });
+    const query = { peerCaller: 'acme/caller', peerQuery: true };
+    const reportOf = async (fetch: ReturnType<typeof store>) => {
+      vi.stubGlobal('fetch', fetch);
+      return peerCallReport(await createCfObservabilityReader({ accountId: 'acct', apiToken: 't', namespaces: ['apps'] }).peerCallCounts!({ since: '2026-12-02T00:00:00.000Z', until: '2026-12-09T00:00:00.000Z' }));
+    };
+
+    // Each line has a number of its own in the summary; the other is of a kind that is taken away from that number.
+    it.each<[keyof PeerCallReport['summary'], string, Record<string, unknown>, Record<string, unknown>]>([
+      ['unplaced', 'a line that names no namespace', { ...line('acme/target', 'peer/list', query), '$metadata.service': 'app-c' }, mine(line('acme/target', 'peer/list', query))],
+      ['command', 'a call that wrote', mine(line('acme/target', 'peer/list', { ...query, eventCount: 1 })), mine(line('acme/target', 'peer/list', { ...query, peerQueued: true, eventCount: 1 }))],
+      ['unknown', 'a call nothing says is a query', mine(line('acme/target', 'peer/list', { peerCaller: 'acme/caller' })), mine(line('acme/target', 'peer/list', query))],
+      ['unnamed', 'a call that names no caller', mine(line('acme/target', 'peer/list')), mine(line('acme/target', 'peer/list', query))],
+      ['untargeted', 'a call that names no target', mine(line(null, 'peer/list', query)), mine(line('acme/target', 'peer/list', query))],
+    ])('%s counts %s, whenever another line arrives', async (count, _name, gap, late) => {
+      for (let at = 1; at <= 12; at++) {
+        const lines = [gap];
+        const report = await reportOf(store(lines, true, (n) => { if (n === at) lines.push(late); }));
+        expect(lines).toHaveLength(2);
+        expect([at, report.summary[count] >= 1, report.clear]).toEqual([at, true, false]);
+      }
+    });
+
+    it('a store that does not filter on the namespace does not answer an empty window as clear', async () => {
+      const lines = [
+        mine(line('acme/target', 'peer/note', { peerCaller: 'acme/caller', peerQuery: false, eventCount: 1 })),
+        { ...line('acme/target', 'peer/list', query), '$metadata.service': 'substrat-dashboard' },
+      ];
+      const healthy = store(lines);
+      const dead = vi.fn(async (url: string, init: { body: string }) =>
+        healthy(url, { body: init.body.replaceAll('"key":"$workers.dispatchNamespace"', '"key":"no-such-field"') }));
+      expect(await reportOf(dead as unknown as typeof healthy)).toMatchObject({ unplaced: 0, complete: false, clear: false });
+      expect(await reportOf(healthy)).toMatchObject({ summary: { command: 1, query: 1 }, complete: true });
+    });
   });
 
   it('a query-level sample marks the counts sampled, whatever each point says', async () => {

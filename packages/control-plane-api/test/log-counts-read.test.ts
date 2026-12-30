@@ -49,8 +49,10 @@ describe('the Cloudflare reader counts the fixed list from recorded lines', () =
   const matches = (l: Record<string, unknown>, f: Filter): boolean =>
     'kind' in f ? (f.filterCombination === 'or' ? f.filters.some((g) => matches(l, g)) : f.filters.every((g) => matches(l, g))) : l[f.key] === f.value;
   /** Answers each query from LINES the way the store does: a line with a null group-by field is left out. */
-  const store = (refuse?: (filters: Filter[]) => Response | null, lines = LINES) =>
-    vi.fn(async (_url: string, init: { body: string }) => {
+  const store = (refuse?: (filters: Filter[]) => Response | null, lines = LINES, before?: (query: number) => void) => {
+    let asked = 0;
+    return vi.fn(async (_url: string, init: { body: string }) => {
+      before?.(++asked);
       const { groupBys, filters } = (JSON.parse(init.body) as { parameters: { groupBys: Array<{ value: string }>; filters: Filter[] } }).parameters;
       const refused = refuse?.(filters);
       if (refused) return refused;
@@ -64,6 +66,7 @@ describe('the Cloudflare reader counts the fixed list from recorded lines', () =
       }
       return new Response(JSON.stringify({ success: true, result: { calculations: [{ series: [{ time: '2026-12-02T00:00:00.000Z', data: [...groups.values()] }] }] } }), { status: 200 });
     });
+  };
   const reader = (namespaces?: [string, ...string[]]) => createCfObservabilityReader({ accountId: 'acct', apiToken: 't', ...(namespaces ? { namespaces } : {}) });
   const window = { since: '2026-12-02T00:00:00.000Z', until: '2026-12-03T00:00:00.000Z' };
 
@@ -123,7 +126,7 @@ describe('the Cloudflare reader counts the fixed list from recorded lines', () =
     const APP_COUNTS = ['readSignalsPass', 'readSignalsMissed', 'readSignalsDefect', 'liveRequests'] as const;
     const read = async (lines: Record<string, unknown>[], refuse?: (filters: Filter[]) => Response | null) => {
       vi.stubGlobal('fetch', store(refuse, lines));
-      return reader(['apps'])!.logCounts!(window);
+      return reader(['apps']).logCounts!(window);
     };
     const one = (script: string) => ({ labels: { script }, count: 1 });
 
@@ -150,6 +153,35 @@ describe('the Cloudflare reader counts the fixed list from recorded lines', () =
       expect(part.unplaced).toMatchObject({ ok: false, failure: { cause: 'busy' } });
       for (const name of APP_COUNTS) expect(part[name]).toMatchObject({ ok: true, complete: false });
       expect(part.upCall).toMatchObject({ ok: true, complete: true });
+    });
+
+    it('answers no app count as whole when the store does not filter on the namespace', async () => {
+      const healthy = store(undefined, OWN);
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body: string }) =>
+        healthy(url, { body: init.body.replaceAll('"key":"$workers.dispatchNamespace"', '"key":"no-such-field"') })));
+      const part = await reader(['apps']).logCounts!(window);
+      expect(part.unplaced).toMatchObject({ ok: true, rows: [] });
+      expect(APP_COUNTS.map((name) => part[name].ok && part[name].complete)).toEqual([false, false, false, false]);
+      expect(part.deployBuild).toMatchObject({ complete: true });
+    });
+
+    it('answers the count of a line that names our namespace and no service as not whole', async () => {
+      const part = await read([...OWN, inNamespace('apps', { ...live('x'), '$metadata.service': null })]);
+      expect(part.liveRequests).toMatchObject({ rows: [one('app-a')], complete: false });
+      expect(part.readSignalsPass).toMatchObject({ complete: true });
+    });
+
+    it('hides no line behind one that arrives during the read', async () => {
+      const gap = [live('app-b'), build('waited', false, 'cli', null), upCall(null, 'credential')];
+      const late = [inNamespace('apps', live('app-a')), build('waited', false, 'cli', 'team-1'), upCall('email-relay', 'credential')];
+      for (let at = 1; at <= 11; at++) {
+        const lines: Record<string, unknown>[] = [...gap];
+        vi.stubGlobal('fetch', store(undefined, lines, (n) => { if (n === at) lines.push(...late); }));
+        const part = await reader(['apps']).logCounts!(window);
+        expect(lines).toHaveLength(6);
+        for (const name of ['unplaced', 'deployBuildNoTeam', 'upCallUnlisted'] as const) expect([at, name, part[name]]).toMatchObject([at, name, { ok: true, rows: [{}] }]);
+        expect(part.liveRequests).toMatchObject({ complete: false });
+      }
     });
   });
 });

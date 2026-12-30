@@ -71,7 +71,11 @@ The staff counts over every app's lines (`/observability/peer-calls`, `/observab
 the same rule in the query itself, so a page of groups is this environment's alone. What the control plane
 writes (`deploy-build`, `up-call`) is read from this environment's control plane. The lines that name no
 namespace and are no platform worker's are counted apart as `unplaced`: with any, a peer-call window is not
-`clear`, and the app counts of that kind of line are not `complete`.
+`clear`, and the app counts of that kind of line are not `complete`. What is taken from a count is read
+before it and the whole last, so a line that arrives during the read can only add to `unplaced`. Both
+reads also hold their rows to the number of lines this environment's namespaces and platform workers are
+counted to have written. A log count that holds fewer, as with a line that names our namespace and no
+service, is not `complete`, and a peer-call window that holds fewer is not `clear`.
 
 **Workers Analytics Engine** — custom datapoints (1 index + 20 blobs + 20 doubles),
 3-month retention, SQL-over-HTTP read API, adaptive sampling *per index value*. The

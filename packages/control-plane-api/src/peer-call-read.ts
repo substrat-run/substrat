@@ -60,7 +60,7 @@ export interface PeerCallCounts {
   readonly unplaced: number;
   /** The log store counted from a sample, at ingestion or at query: the numbers are estimates. */
   readonly sampled: boolean;
-  /** False when a group page filled, so a row may be missing. */
+  /** False when a group page filled, or the rows hold fewer lines than the environment is counted to have written. */
   readonly complete: boolean;
 }
 
