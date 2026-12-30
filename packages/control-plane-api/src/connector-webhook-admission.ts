@@ -21,7 +21,10 @@ export interface WebhookTarget {
  * costs the read of the connection's credential and no recorded read. A refusal that a promote can turn
  * into a yes is never held.
  *
- * Held in memory, per isolate: a first bound on what one source or one id costs, not a global quota. Each
+ * Held in memory, per isolate. One count is shared: the calls refused for the caller's own fault
+ * (`countWebhookFault`). Past it a copy stops that source at that connection for a while, unread, except
+ * where it verified a call of theirs lately: a provider with two webhooks at one connection, one of them
+ * with a wrong secret, keeps the other. The verified calls of a connection are counted per isolate alone. Each
  * map is bounded in number, the oldest dropped first: full, it judges a call rather than refuse it.
  */
 export interface WebhookAdmissionOptions {
@@ -31,6 +34,10 @@ export interface WebhookAdmissionOptions {
   perSourceAndConnectionPerMinute?: number;
   /** Verified calls to one connection in a minute, from any source; and as many questions to the directory about its id. */
   perConnectionPerMinute?: number;
+  /** How long a source is stopped at a connection once their shared count is over its limit. */
+  stopForMs?: number;
+  /** How long after a verified call that stop does not hold for its source at its connection. */
+  verifiedForMs?: number;
   /** How long an id the directory did not know is answered from memory. */
   unknownForMs?: number;
   /** How long a connection that takes webhooks is used again unread. Its credential is never held: it is read for every call. */
@@ -43,6 +50,8 @@ export const WEBHOOK_ADMISSION_DEFAULTS: Required<WebhookAdmissionOptions> = {
   perUnmarkedSourcePerMinute: 120,
   perSourceAndConnectionPerMinute: 120,
   perConnectionPerMinute: 600,
+  stopForMs: 30_000,
+  verifiedForMs: 10 * 60_000,
   unknownForMs: 10 * 60_000,
   targetForMs: 60_000,
   maxKeys: 10_000,
@@ -73,6 +82,9 @@ export class WebhookAdmission {
   readonly #places: Counts = new Map();
   /** By connection. */
   readonly #counts: Counts = new Map();
+  /** By source and connection: until when they are stopped, and until when a call of theirs that verified counts. */
+  readonly #stopped = new Map<string, number>();
+  readonly #verified = new Map<string, number>();
   readonly #unknown = new Map<string, number>();
   readonly #targets = new Map<string, { until: number; target: WebhookTarget }>();
 
@@ -95,11 +107,29 @@ export class WebhookAdmission {
     return this.#admit(this.#unmarked, source, this.#options.perUnmarkedSourcePerMinute, now) !== undefined;
   }
 
-  /** A place for one call from `source` to connection `id`, or undefined while their places are used up. */
+  /** Whether `source` is stopped at connection `id` by their shared count. */
+  isStopped(source: string, id: string, now: number): boolean {
+    return (this.#stopped.get(`${source} ${id}`) ?? 0) > now;
+  }
+
+  stop(source: string, id: string, now: number): void {
+    put(this.#stopped, `${source} ${id}`, now + this.#options.stopForMs, this.#options.maxKeys);
+  }
+
+  /** A place for one call from `source` to connection `id`, or undefined while their places are used up or they are stopped. */
   enter(source: string, id: string, now: number): WebhookPlace | undefined {
-    const window = this.#admit(this.#places, `${source} ${id}`, this.#options.perSourceAndConnectionPerMinute, now);
+    const pair = `${source} ${id}`;
+    if (this.isStopped(source, id, now) && (this.#verified.get(pair) ?? 0) <= now) return undefined;
+    const window = this.#admit(this.#places, pair, this.#options.perSourceAndConnectionPerMinute, now);
     // Given back in the window it was taken in, so one given back late adds none to the next minute's.
-    return window && { verified: () => void window.count-- };
+    return window && {
+      verified: () => {
+        window.count--;
+        // Only forward: an older call may finish last.
+        const until = Math.max(this.#verified.get(pair) ?? 0, now + this.#options.verifiedForMs);
+        put(this.#verified, pair, until, this.#options.maxKeys);
+      },
+    };
   }
 
   /** Whether `id`'s verified calls have reached their limit: asked on arrival, and counts nothing. */

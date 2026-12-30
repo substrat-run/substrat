@@ -44,7 +44,7 @@ type Headers = { get(name: string): string | null };
  * A verified call: the id it is remembered by, which is always derived from the signature (so from the
  * signed bytes), and Slack's `url_verification` challenge when it is one.
  */
-export type WebhookVerdict = { ok: true; id: string; challenge?: string } | { ok: false; reason: string };
+export type WebhookVerdict = { ok: true; id: string; challenge?: string } | { ok: false; reason: string; /** No signature of the declared scheme that matches. */ unsigned?: true };
 
 const enc = new TextEncoder();
 
@@ -83,17 +83,17 @@ export async function verifyConnectorWebhook(input: { scheme: ConnectorWebhookSc
   if (secret.length === 0) return { ok: false, reason: 'the connection holds no signing secret' };
   if (scheme === 'github') {
     const sig = /^sha256=([0-9a-f]{64})$/i.exec(headers.get('x-hub-signature-256') ?? '');
-    if (!sig) return { ok: false, reason: 'no X-Hub-Signature-256 signature' };
-    if (!(await hmacMatches(secret, body, sig[1]!))) return { ok: false, reason: 'the signature does not match the body' };
+    if (!sig) return { ok: false, unsigned: true, reason: 'no X-Hub-Signature-256 signature' };
+    if (!(await hmacMatches(secret, body, sig[1]!))) return { ok: false, unsigned: true, reason: 'the signature does not match the body' };
     // Remembered by what the signature covers, never by an unsigned header: the same signed body is the
     // same delivery whatever `X-GitHub-Delivery` it arrives with.
     return { ok: true, id: `sha256=${sig[1]!.toLowerCase()}` };
   }
   const ts = headers.get('x-slack-request-timestamp') ?? '';
   const sig = /^v0=([0-9a-f]{64})$/i.exec(headers.get('x-slack-signature') ?? '');
-  if (!sig) return { ok: false, reason: 'no X-Slack-Signature signature' };
-  if (!/^\d{1,12}$/.test(ts)) return { ok: false, reason: 'no X-Slack-Request-Timestamp' };
-  if (!(await hmacMatches(secret, concat(enc.encode(`v0:${ts}:`), body), sig[1]!))) return { ok: false, reason: 'the signature does not match the body' };
+  if (!sig) return { ok: false, unsigned: true, reason: 'no X-Slack-Signature signature' };
+  if (!/^\d{1,12}$/.test(ts)) return { ok: false, unsigned: true, reason: 'no X-Slack-Request-Timestamp' };
+  if (!(await hmacMatches(secret, concat(enc.encode(`v0:${ts}:`), body), sig[1]!))) return { ok: false, unsigned: true, reason: 'the signature does not match the body' };
   // Judged after the signature, so the timestamp is the provider's: an age past the bound is a replay or a clock fault.
   if (Math.abs(now / 1000 - Number(ts)) > CONNECTOR_WEBHOOK_MAX_AGE_SECONDS) return { ok: false, reason: `the signed timestamp's age is over ${CONNECTOR_WEBHOOK_MAX_AGE_SECONDS} s` };
   const challenge = slackChallengeOf(body);
@@ -160,13 +160,15 @@ export interface ConnectorWebhookIngress {
   body: Record<string, unknown>;
   /** Why, for the log; never sent, and never the address, which holds a mark. Null: no line, as a flood would write one a call. */
   log: string | null;
+  /** Refused for the caller's own fault: no right signature, too large a body, or a connection gone for good. Absent for a fault of ours and for what a promote can cure. */
+  callersFault?: true;
   /** Hand the verified delivery to the app. Absent: nothing of the app's runs. */
   run?: () => Promise<WebhookRunReport>;
 }
 
 const refused = (log: string): ConnectorWebhookIngress => ({ status: 404, body: { error: 'not found' }, log });
 const limited = (log: string | null): ConnectorWebhookIngress => ({ status: 429, body: { error: 'too many requests' }, log });
-const tooLarge = (log: string): ConnectorWebhookIngress => ({ status: 413, body: { error: 'too large' }, log });
+const tooLarge = (log: string): ConnectorWebhookIngress => ({ status: 413, body: { error: 'too large' }, log, callersFault: true });
 
 /** The headers the app is handed: the scheme's forwarded ones, never the signature. */
 function forwardedHeaders(scheme: ConnectorWebhookScheme, headers: Headers): Record<string, string> {
@@ -187,7 +189,9 @@ export function connectorWebhookResponse(ingress: ConnectorWebhookIngress): Resp
     ingress.status === 404
       ? toProblem(substratError('not_found', 'not found'))
       : problemForStatus(ingress.status, ingress.status === 413 ? 'the body is larger than a webhook may be' : ingress.status === 429 ? 'too many requests' : 'busy');
-  return new Response(JSON.stringify(problem), { status: problem.status, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+  // The counts' own minute. It asks the provider to wait; not every one sends again.
+  const wait: Record<string, string> = ingress.status === 429 ? { 'retry-after': '60' } : {};
+  return new Response(JSON.stringify(problem), { status: problem.status, headers: { 'content-type': PROBLEM_CONTENT_TYPE, ...wait } });
 }
 
 /**
@@ -235,6 +239,39 @@ export async function enterConnectorWebhook(
   return place ? { connectionId, place } : { refused: limited(null) };
 }
 
+/** Cloudflare's rate-limit binding, as the runtime hands it over: one count per key, shared by the worker's copies in a location, and approximate. */
+export interface WebhookFaultCounter {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+/**
+ * After the answer: a refusal that was the caller's own fault is counted in the one place the worker's copies
+ * share, and past the limit this copy stops that source at that connection for a while. Never asked for a call that verified, for a
+ * fault of ours, or while the stop holds. Answers the line to log, one for each stop. A counter that is
+ * absent or fails leaves each copy with its own limits: it never refuses a call.
+ */
+export async function countWebhookFault(
+  admission: WebhookAdmission,
+  counter: WebhookFaultCounter | undefined,
+  call: { source: string; connectionId: ConnectionId; now: () => number },
+  ingress: ConnectorWebhookIngress,
+): Promise<string | null> {
+  const { source, connectionId, now } = call;
+  if (!ingress.callersFault || !counter || admission.isStopped(source, connectionId, now())) return null;
+  let within: boolean;
+  try {
+    within = (await counter.limit({ key: `${source} ${connectionId}` })).success;
+  } catch {
+    return `${connectionId}: the shared count of refused calls could not be asked; this copy's own limit holds`;
+  }
+  // Asked again: several calls may have been under way when the first of them was told.
+  // The clock is read now: a call may have taken longer than the stop holds.
+  const at = now();
+  if (within || admission.isStopped(source, connectionId, at)) return null;
+  admission.stop(source, connectionId, at);
+  return `${connectionId}: one caller is over the shared limit of refused calls and is stopped at this connection for a while`;
+}
+
 /**
  * One call to a rightly marked address ({@link enterConnectorWebhook}), judged: a declared length past the bound first, the
  * same for every id; then, under `admission`'s limits, the connection id is held to the ids the directory
@@ -260,9 +297,10 @@ export async function receiveConnectorWebhook(
   const id = connectionIdSchema.safeParse(input.connectionId ?? '');
   if (!id.success) return refused('malformed connection id');
   const refusedFor = (why: string) => refused(`${id.data}: ${why}`);
+  const callersFault = (why: string): ConnectorWebhookIngress => ({ ...refusedFor(why), callersFault: true });
   // Before the directory is asked anything: an id it recently did not know, and an id over its limit.
   const at = Date.parse(deps.now());
-  if (input.admission?.isUnknown(id.data, at)) return refusedFor('unknown or revoked connection (remembered)');
+  if (input.admission?.isUnknown(id.data, at)) return callersFault('unknown or revoked connection (remembered)');
   const overLimit = () => limited(`connection ${id.data} is over its call limit`);
   if (input.admission?.isConnectionOver(id.data, at)) return overLimit();
   let target = input.admission?.targetOf(id.data, at);
@@ -270,8 +308,9 @@ export async function receiveConnectorWebhook(
     if (input.admission?.admitLookup(id.data, at) === false) return overLimit();
     const said = await webhookTargetOf(deps, id.data);
     if ('refused' in said) {
-      if (said.lasting) input.admission?.rememberUnknown(id.data, at);
-      return refusedFor(said.refused);
+      if (!said.lasting) return refusedFor(said.refused);
+      input.admission?.rememberUnknown(id.data, at);
+      return callersFault(said.refused);
     }
     input.admission?.rememberTarget(id.data, said, at);
     target = said;
@@ -284,10 +323,10 @@ export async function receiveConnectorWebhook(
     return refusedFor(e instanceof Error ? e.message : String(e));
   }
   const body = typeof input.body === 'function' ? await input.body() : input.body;
-  if (body === 'too-large') return refusedFor('the body is larger than a webhook may be');
+  if (body === 'too-large') return callersFault('the body is larger than a webhook may be');
   const now = Date.parse(deps.now());
   const verdict = await verifyConnectorWebhook({ scheme: webhook.scheme, secret, body, headers: input.headers, now });
-  if (!verdict.ok) return refusedFor(verdict.reason);
+  if (!verdict.ok) return verdict.unsigned ? callersFault(verdict.reason) : refusedFor(verdict.reason);
   input.place?.verified();
   if (input.admission?.admitConnection(id.data, now) === false) return overLimit();
   // Slack's handshake: answered by the platform, after the signature, and never the app's.
