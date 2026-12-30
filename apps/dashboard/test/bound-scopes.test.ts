@@ -539,7 +539,8 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       if (mutual) await host.admin.setPeerBinding(staff, T, shelf, 'bound/label', label, [tag]);
       const listed = async () =>
         (await dash.invoke<{ entries: { app_scope_id: string }[] }>('dashboard/list-apps', {})).entries.map((a) => a.app_scope_id).sort();
-      const names = async () => (await host.admin.listHostnames(staff, { tenantId: T })).map((h) => h.hostname).sort();
+      const names = async (held?: 'include') =>
+        (await host.admin.listHostnames(staff, { tenantId: T, ...(held ? { held } : {}) })).map((h) => h.hostname).sort();
       return { node, T, shelf, label, listed, names, cp: planeFor(T) };
     }
     const refusal = (label: ScopeId) => expect.stringContaining(`install_bound: ${label}`);
@@ -654,7 +655,7 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       ['the archive happened and its answer was lost', true, /taken offline/i],
     ])('Delete never removes the record after an archive that did not answer ok: %s', async (_case, happened, words) => {
       const { node, T, label, listed, names, cp } = await boundPair();
-      const hostnames = await names();
+      const hostnames = await names('include');
       intercept = async (method, path) => {
         if (method !== 'POST' || !path.endsWith(`/scopes/${label}/archive`)) return null;
         if (happened) await host.admin.archiveScope(staff, T, label);
@@ -663,7 +664,8 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       await expect(deleteApp(host, { node, appScopeId: label, controlPlane: cp })).rejects.toThrow(words);
       expect((await listed()).includes(label)).toBe(true);
       expect(await statusOf(T, label)).toBe(happened ? 'archived' : 'active');
-      expect(await names()).toEqual(hostnames);
+      // `include`: once archived, the names are kept and left out of the plain list.
+      expect(await names('include')).toEqual(hostnames);
     });
 
     it('Delete keeps the app listed when a bind lands between its check and the archive', async () => {

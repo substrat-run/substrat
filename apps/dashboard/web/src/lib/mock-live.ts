@@ -65,6 +65,7 @@ export const mockTeam: Partial<DashboardClient> = {
   businessVolumes: async ({ scopeId }) => (scopeId?.length ? { ...MOCK_BUSINESS_VOLUMES, rows: MOCK_BUSINESS_VOLUMES.rows.filter((r) => scopeId.includes(r.scopeId)) } : MOCK_BUSINESS_VOLUMES),
   listCatalog: async () => MOCK_CATALOG,
   listDomains: async () => ({ entries: MOCK_DOMAINS, nextCursor: null }),
+  listKeptDomains: async () => ({ entries: [], nextCursor: null }),
   fleetHealth: async () => ({ rows: MOCK_FLEET_HEALTH }),
   appMetrics: async () => MOCK_APP_METRICS,
 };

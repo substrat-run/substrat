@@ -1403,9 +1403,9 @@ export interface ControlPlaneStub {
     },
     audit?: AdminEntry,
   ): Promise<boolean>;
-  deleteHostname(hostname: string, owner?: { tenantId: string; scopeId: string }, audit?: AdminEntry): Promise<{ tenant_id: string; scope_id: string; status: string } | null>;
+  deleteHostname(hostname: string, owner?: { tenantId: string; scopeId: string }, audit?: AdminEntry, free?: boolean): Promise<{ tenant_id: string; scope_id: string; status: string } | { kept: true } | null>;
   listHostnames(
-    filter: { tenantId?: string; scopeId?: string; status?: string; verticalSlug?: string } & ListPage,
+    filter: { tenantId?: string; scopeId?: string; status?: string; verticalSlug?: string; held?: 'include' | 'only' } & ListPage,
   ): Promise<HostnameRow[]>;
   readVertical(slug: string): Promise<VerticalRow | undefined>;
   insertVertical(slug: string, name: string, source: string, ownerTenant: string | null, envSpec: string | null, installSpec: string | null, listed: number, createdAt: string,
@@ -11892,11 +11892,14 @@ export class CloudflareScopeHost implements ScopeHost {
           validationRecords: fields.validationRecords.length ? JSON.stringify(fields.validationRecords) : null,
         }, this.adminEntry(actor, 'setHostnameIssuance', { tenantId: null }, null, { status: fields.status, note: fields.note ?? null }));
       },
-      unbindHostname: async (actor, raw: string, owner) => {
+      unbindHostname: async (actor, raw: string, owner, opts) => {
         const hostname = raw.toLowerCase(); // DNS is case-insensitive; the map is normalized
-        // The row the delete removed, so an owner is judged by the delete itself (#2285).
-        await this.directory('deleteHostname', hostname, owner,
-          this.adminEntry(actor, 'unbindHostname', { tenantId: null }, null, null));
+        const free = opts?.free === true;
+        // The row the delete removed, so an owner and the hold are judged by the delete itself (#2285).
+        const answer = (await this.directory('deleteHostname', hostname, owner,
+          this.adminEntry(actor, 'unbindHostname', { tenantId: null }, null, free ? { freed: true } : null),
+          free)) as { kept?: true } | null;
+        return answer === null ? 'absent' : answer.kept ? 'kept' : 'removed';
       },
       listHostnames: async (actor, filter) => {
         const rows = await this.cp.listHostnames({
@@ -11904,6 +11907,7 @@ export class CloudflareScopeHost implements ScopeHost {
           scopeId: filter?.scopeId,
           status: filter?.status,
           verticalSlug: filter?.verticalSlug,
+          held: filter?.held,
           limit: filter?.limit,
           cursor: filter?.cursor,
           order: filter?.order,
@@ -13990,7 +13994,9 @@ export class CloudflareScopeHost implements ScopeHost {
         // from ever landing on an app that is still online (§4.4). `force` is the
         // deliberate-teardown bypass (tenant reap / retention sweep), where every name is
         // released below instead; the interactive per-scope reap never sets it.
-        const bound = opts?.force ? [] : await this.cp.listHostnames({ scopeId, limit: 1 });
+        // A platform name the archive keeps is not listed: it stays with the reaped scope. With the
+        // tenant named, a cut-over tenant's own object answers.
+        const bound = opts?.force ? [] : await this.cp.listHostnames({ tenantId, scopeId, limit: 1 });
         if (bound.length > 0) {
           throw substratError('conflict',
             `scope ${scopeId} still resolves hostname '${bound[0]!.hostname}' — ` +

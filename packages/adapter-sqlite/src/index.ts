@@ -1398,6 +1398,10 @@ import {
   declaredRoleSource,
   declaredRolesRefusal,
   releaseScopeHostnames,
+  heldHostnameSql,
+  hostnameHoldLapsed,
+  hostnameIsHeld,
+  type HostnameUnbindOutcome,
   type DeclaredEntitlementSource,
   type DeclaredRoleSource,
 } from '@substrat-run/kernel';
@@ -12616,7 +12620,8 @@ export class SqliteScopeHost implements ScopeHost {
         );
       }
       // A serving scope always holds ≥1 bound hostname; a truly-dead one has been
-      // unbound. The dashboard delete path unbinds AT archive, but a bare console
+      // unbound. A platform name the archive keeps (`heldHostnameSql`) is not one: it stays
+      // with the reaped scope. The dashboard delete path unbinds AT archive, but a bare console
       // `archiveScope` does not — so reap cannot ASSUME the release, it must verify it.
       // Refuse (fail closed) while any name still resolves here: unbinding first is a
       // visible, reversible step, and it is the wall that stops the irreversible wipe
@@ -12626,7 +12631,7 @@ export class SqliteScopeHost implements ScopeHost {
       const bound = opts?.force
         ? undefined
         : (this.directory
-            .prepare('SELECT hostname FROM hostnames WHERE scope_id = ? LIMIT 1')
+            .prepare(`SELECT hostname FROM hostnames h WHERE h.scope_id = ? AND NOT ${heldHostnameSql('h')} LIMIT 1`)
             .get(scopeId) as { hostname: string } | undefined);
       if (bound) {
         throw substratError('conflict',
@@ -13707,18 +13712,31 @@ export class SqliteScopeHost implements ScopeHost {
           vertical = scope.vertical;
           const existing = this.directory
             .prepare(
-              `SELECT h.scope_id AS scope_id, s.status AS scope_status
-                 FROM hostnames h LEFT JOIN scopes s ON s.scope_id = h.scope_id
+              `SELECT h.scope_id AS scope_id, h.tenant_id AS tenant_id, h.hostname AS hostname,
+                      h.status AS status, h.custom_hostname_id AS custom_hostname_id,
+                      s.status AS scope_status, s.forked_from AS forked_from, s.archived_at AS archived_at,
+                      t.status AS tenant_status
+                 FROM hostnames h
+                 LEFT JOIN scopes s ON s.scope_id = h.scope_id
+                 LEFT JOIN tenants t ON t.tenant_id = h.tenant_id
                 WHERE h.hostname = ?`,
             )
-            .get(parsed.hostname) as { scope_id: string; scope_status: string | null } | undefined;
+            .get(parsed.hostname) as {
+              scope_id: string; tenant_id: string; hostname: string; status: string;
+              custom_hostname_id: string | null; scope_status: string | null; forked_from: string | null;
+              archived_at: string | null; tenant_status: string | null;
+            } | undefined;
           const holderReleased =
             existing?.scope_status === 'archived' || existing?.scope_status === 'reaped';
-          if (existing && existing.scope_id !== parsed.scopeId && !holderReleased) {
+          // A released name that is held is the same team's to bind again, and nobody else's.
+          const keptFromOthers = existing !== undefined && holderReleased && existing.tenant_id !== parsed.tenantId
+            && hostnameIsHeld(existing, { status: existing.scope_status!, forked_from: existing.forked_from })
+            && !hostnameHoldLapsed(existing.tenant_status ?? undefined, existing.archived_at, new Date(this.clock()));
+          if (existing && existing.scope_id !== parsed.scopeId && (!holderReleased || keptFromOthers)) {
             // A hostname is globally unique and routes to exactly one place. Silently
             // rebinding it would move another tenant's traffic. Exception: the holder is
             // ARCHIVED or REAPED (a deleted app, storage since wiped) — it released the
-            // name, so the rebind reclaims it.
+            // name, so the rebind reclaims it, unless the name is held for its team.
             throw substratError('conflict', `hostname '${parsed.hostname}' is already bound to another scope`);
           }
           // Exactly one canonical per (scope, surface): "which one do certs and
@@ -13827,25 +13845,36 @@ export class SqliteScopeHost implements ScopeHost {
           { status: fields.status, note: fields.note ?? null },
         ));
       },
-      unbindHostname: async (actor, raw: string, owner) => {
+      unbindHostname: async (actor, raw: string, owner, opts) => {
         const hostname = raw.toLowerCase(); // DNS is case-insensitive; the map is normalized
-        // One statement: the row it removes is the row it audits, and an owner is judged by the
-        // delete itself, so a name rebound to another scope in between is left alone (#2285).
+        const free = opts?.free === true;
+        if (free && !owner) throw substratError('validation_failed', 'freeing a held hostname needs the holder it was seen with');
+        // The row it removes is the row it audits, and an owner and the hold are judged by the
+        // same unit that deletes, so neither a rebind nor an archive in between slips past (#2285).
         // #2526: the delete and its admin row are one directory unit.
-        let row: { tenant_id: string; scope_id: string; status: string } | undefined;
+        let row: { tenant_id: string; scope_id: string; status: string; held: number } | undefined;
+        let outcome: HostnameUnbindOutcome = 'absent';
         this.directoryWriteAndAudit(() => {
           row = this.directory
-            .prepare(`DELETE FROM hostnames WHERE hostname = ?${owner ? ' AND tenant_id = ? AND scope_id = ?' : ''}
-              RETURNING tenant_id, scope_id, status`)
+            .prepare(`SELECT tenant_id, scope_id, status, ${heldHostnameSql('h')} AS held FROM hostnames h
+              WHERE hostname = ?${owner ? ' AND tenant_id = ? AND scope_id = ?' : ''}`)
             .get(hostname, ...(owner ? [owner.tenantId, owner.scopeId] : [])) as typeof row;
-          return row !== undefined; // idempotent, and a no-op is not audited
+          if (!row || (free && !row.held)) return false; // idempotent, and a no-op is not audited
+          if (row.held && !free) {
+            outcome = 'kept';
+            return false;
+          }
+          this.directory.prepare('DELETE FROM hostnames WHERE hostname = ?').run(hostname);
+          outcome = 'removed';
+          return true;
         }, () => this.recordAdmin(
           actor,
           'unbindHostname',
           { tenantId: row!.tenant_id as TenantId, scopeId: row!.scope_id as ScopeId },
           { hostname, status: row!.status },
-          null,
+          free ? { freed: true } : null,
         ));
+        return outcome;
       },
       listHostnames: async (actor, filter) => {
         const where: string[] = [];
@@ -13854,6 +13883,7 @@ export class SqliteScopeHost implements ScopeHost {
         if (filter?.scopeId) { where.push('scope_id = ?'); params.push(filter.scopeId); }
         if (filter?.status) { where.push('status = ?'); params.push(filter.status); }
         if (filter?.verticalSlug) { where.push('vertical_slug = ?'); params.push(filter.verticalSlug); }
+        if (filter?.held !== 'include') where.push(`${filter?.held === 'only' ? '' : 'NOT '}${heldHostnameSql('hostnames')}`);
         const tail = keysetTail(where, params, 'hostname', filter);
         let sql = 'SELECT * FROM hostnames';
         if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
@@ -17284,7 +17314,10 @@ export class SqliteScopeHost implements ScopeHost {
             this.directory.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);
           }
           // Each scope's reap released its names; any bound to one since go here.
-          this.directory.prepare('DELETE FROM hostnames WHERE scope_id IN (SELECT scope_id FROM scopes WHERE tenant_id = ?)').run(tenantId);
+          // A held name stays, its team's for a while after the team itself (`hostnameHoldLapsed`).
+          this.directory
+            .prepare(`DELETE FROM hostnames WHERE scope_id IN (SELECT scope_id FROM scopes WHERE tenant_id = ?) AND NOT ${heldHostnameSql('hostnames')}`)
+            .run(tenantId);
           // K-70 (the owner, 2026-12-17): the tenant's admin archive lives as long as the tenant. Its key
           // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
           adminArchiveKeyRecords(redactionSqlOf(this.directory)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());
