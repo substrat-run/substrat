@@ -1,5 +1,5 @@
 import { AUDIT_ERROR_MAX, provesNothingChanged, type AdminAction, type AdminLogEntry, type IssuerPoint, type IssuerRewindAudit, type IssuerRewindEnded, type IssuerRewindEntry, type IssuerRewindKeep, type IssuerRewindOverview, type IssuerRewindSettled, type IssuerRewindTodo, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid, type HostAdmin } from '@substrat-run/kernel';
+import { directoryLakeWindowStart, ulid, type HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -29,6 +29,8 @@ export interface IssuerRewindDeps extends Asked {
   issuer: VerticalClient;
   /** Between two questions to an issuer that is restarting. */
   waitMs?: number;
+  /** The days the directory keeps the admin log, where it prunes it to a window: the to-do list is whole from then on. */
+  adminLogWindowDays?: number;
 }
 
 const DEFAULT_WAIT_MS = 1_000;
@@ -234,5 +236,8 @@ export async function issuerRewindOverview(deps: IssuerRewindDeps): Promise<Issu
   const { rewinds, endedLast } = await rewindsOf(deps);
   const current = rewinds.filter((r) => r.status === 'asked' || r.status === 'rewound' || endedLast.includes(r.rewindId));
   const since = current.map((r) => r.point.takenAt).sort()[0];
-  return { ...state, rewinds, todo: since ? await todoOf(deps, since) : null };
+  if (!since) return { ...state, rewinds, todo: null };
+  const todo = await todoOf(deps, since);
+  const wholeFrom = deps.adminLogWindowDays === undefined ? undefined : directoryLakeWindowStart('admin_log', Date.now(), deps.adminLogWindowDays);
+  return { ...state, rewinds, todo: wholeFrom !== undefined && since < wholeFrom ? { ...todo, wholeFrom } : todo };
 }
