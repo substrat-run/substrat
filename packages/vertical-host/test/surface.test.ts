@@ -3891,7 +3891,10 @@ describe('mountPlatformSurface — the owner hand-over (#1665)', () => {
     expect(w.steps).toEqual(['record', 'record']);
     expect(state()).toEqual({ record: B, seats: [A], last: { from: A, to: B, state: 'pending' } });
     // The twin of the abandon: a pair that is not the open one is refused, and closes nothing.
-    expect((await send({ ...REF, from: B, to: C, abandon: true })).status).toBe(409);
+    const notOpen = await send({ ...REF, from: B, to: C, abandon: true });
+    expect(notOpen.status).toBe(409);
+    // The control plane reads these words: from a later copy of a moved scope they mean the abandon was made.
+    expect(((await notOpen.json()) as { error: string }).error).toContain('has no open hand-over');
     // The abandon: closed, and nothing seated or revoked.
     w.steps = [];
     const abandoned = await send({ ...REF, from: A, to: B, abandon: true });

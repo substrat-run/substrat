@@ -1253,6 +1253,8 @@ export const INDEX_VALUE_EXPORTS = [
   'handoffOutcome',
   // K-74: the reads a scope's handoff makes past its marks; both adapters.
   'handoffQueries',
+  // An archived app's kept platform address: one rule both adapters' directories judge by.
+  'heldHostnameSql',
   // #3360: the keys a person could pass a check for, one helper so both adapters answer `heldPermissions` alike.
   'heldKeysOf',
   'heldPurgePass',
@@ -1269,6 +1271,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #4599: the same rule over scope rows already read, which the dashboard joins an install by.
   'homeScopeAmong',
   'homeScopeIn',
+  'hostnameHoldLapsed',
+  'hostnameIsHeld',
   'idempotencyLookupQuery',
   'idempotencyOptedOutMessage',
   'idempotencyPruneStatement',

@@ -52,6 +52,8 @@ export interface RecentLogEvent {
   level: string | null;
   message: string | null;
   service: string | null;
+  /** The pool the service ran in, where the line says so (as `ServiceMetricsRow.namespace`). Absent: the line does not say. */
+  namespace?: string;
   /** How the invocation ended (e.g. `ok`, `exception`), provider-worded. */
   outcome: string | null;
   /** What set the invocation off — an operation/route/RPC name (e.g. `default.importDump`).
@@ -98,6 +100,18 @@ export const LOGS_INCOMPLETE_HEADER = 'x-substrat-logs-incomplete';
  * staff client, the dashboard's authority and the dashboard's web client alike.
  */
 export const logsIncompleteOf = (headers: Headers): boolean => headers.get(LOGS_INCOMPLETE_HEADER) === '1';
+
+/**
+ * On `GET /observability/logs`, how many lines were left out because they name no dispatch namespace and
+ * are no platform worker's, so nothing says whose they are. Absent when there were none.
+ */
+export const LOGS_UNPLACED_HEADER = 'x-substrat-logs-unplaced';
+
+/** The count a response states, or 0 when it states none. */
+export const logsUnplacedOf = (headers: Headers): number => {
+  const said = headers.get(LOGS_UNPLACED_HEADER);
+  return said !== null && /^[1-9]\d*$/.test(said) ? Number(said) : 0;
+};
 
 /**
  * Why a list from `GET /observability/logs` is empty, as far as the platform knows. Sent only beside an

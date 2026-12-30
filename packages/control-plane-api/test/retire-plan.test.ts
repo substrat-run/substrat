@@ -120,6 +120,35 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     expect(await statusOf(w.t, w.s)).toBe('active');
   });
 
+  it('an address kept by an archive is not called released, nor bound when an unarchive brings it back', async () => {
+    const w = await world();
+    await host.admin.setHostnameStatus(staff, w.hostname, 'active');
+    const released = `two-${w.s.toLowerCase()}.example.com`;
+    await host.admin.bindHostname(staff, { hostname: released, tenantId: w.t, scopeId: w.s, surface: 'app', region: null, canonical: false });
+    const live = await w.plan();
+    // The archive is stamped a millisecond after the name at the least: the two are told apart by when.
+    for (const at = Date.now(); Date.now() === at; );
+    // Another operator archives first, and releases the name the archive does not keep.
+    await host.admin.archiveScope(staff, w.t, w.s);
+    await host.admin.unbindHostname(staff, released);
+    const archive = await w.post('archive', { plan: live });
+    expect(archive.status).toBe(409);
+    expect(await archive.json()).toMatchObject({
+      changes: [`${w.s} is archived, was active`, `${w.hostname} no longer serves ${w.s}, and is kept for its team`, `${released} was released from ${w.s}`],
+    });
+
+    const archived = await w.plan();
+    expect(archived.hostnames).toEqual([]);
+    await host.admin.unarchiveScope(staff, w.t, w.s);
+    const reap = await w.post('reap', { plan: archived, releaseNames: true });
+    expect(reap.status).toBe(409);
+    expect(await reap.json()).toMatchObject({
+      changes: [`${w.s} is active, was archived`, `${w.hostname} is back on ${w.s}, which kept it while archived`],
+    });
+    expect(w.order).toEqual([]);
+    expect(await bound(w.t, w.s)).toEqual([w.hostname]);
+  });
+
   it('a change made while the copy is taken refuses the reap after it: names kept, nothing wiped', async () => {
     const w = await world({
       status: 'archived',

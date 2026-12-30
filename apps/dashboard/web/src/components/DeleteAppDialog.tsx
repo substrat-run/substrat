@@ -90,7 +90,7 @@ export function DeleteAppDialog({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
           You cannot undo this. The moment you confirm:
-          <div>→ {app.hostname ? <span style={{ fontFamily: 'var(--font-mono)' }}>{app.hostname}</span> : 'the app hostname'} goes dark</div>
+          <div>→ {app.hostname ? <span style={{ fontFamily: 'var(--font-mono)' }}>{app.hostname}</span> : 'the app hostname'} goes dark, and stays kept for your team</div>
           <div>→ members lose access to this app</div>
           <div>→ its data is deleted, with every snapshot and test environment copied from it</div>
           <div style={{ marginTop: 8 }}>

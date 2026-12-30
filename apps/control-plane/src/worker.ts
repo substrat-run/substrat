@@ -314,6 +314,7 @@ import {
   readCatalogScripts,
   listDispatchScripts,
   listAllDispatchScripts,
+  type EnvironmentNamespace,
   createCfDoNamespaceReader,
   createR2AccessLogSink,
   createPipelinesEventSink,
@@ -3388,6 +3389,12 @@ function outsideConnectorReleasesFor(
   };
 }
 
+/** The outside connectors' namespace, for the reads by script name; with no CF token its scripts cannot be listed. */
+function outsideConnectorScriptsOf(env: Env, name: string): EnvironmentNamespace {
+  const { CF_ACCOUNT_ID: accountId, CF_API_TOKEN: apiToken } = env;
+  return { name, ...(accountId && apiToken ? { listScripts: () => listAllDispatchScripts({ accountId, apiToken, namespace: name, fetch: globalFetch }) } : {}) };
+}
+
 /**
  * #2614 (outside-connectors.md §3): the drain's handler for a routed event of an outside connector, a
  * provider no registration compiles in: delivered through the release its connection selects, stamped on
@@ -3702,6 +3709,8 @@ export function observabilityOptionsFor(env: Env): CfObservabilityOptions | unde
   return {
     accountId: env.CF_ACCOUNT_ID,
     apiToken: env.CF_API_TOKEN,
+    // The staff counts over every app's lines are this environment's. Never defaulted: `dispatchNamespaceOf` throws.
+    namespaces: [dispatchNamespaceOf(env), ...(env.OUTSIDE_CONNECTOR_NAMESPACE ? [env.OUTSIDE_CONNECTOR_NAMESPACE] : [])],
     // #1877: each closed block of an app's script is counted once and kept here.
     ...(env.OBS_CACHE ? { cubeStore: durableCubeStore(env.OBS_CACHE) } : {}),
     // Per-environment and never defaulted — see `ROUTER_ANALYTICS_DATASET`. Absent ⇒ the
@@ -8506,6 +8515,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...(env.CF_API_TOKEN && env.CF_ACCOUNT_ID && env.DISPATCH_NAMESPACE
       ? { listNamespaceScripts: () => listAllDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: env.DISPATCH_NAMESPACE!, fetch: globalFetch }) }
       : {}),
+    ...(env.OUTSIDE_CONNECTOR_NAMESPACE ? { furtherNamespaces: [outsideConnectorScriptsOf(env, env.OUTSIDE_CONNECTOR_NAMESPACE)] } : {}),
     // #4107: only with the platform's CF credential.
     ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
     managedTenantUsage: 'on' as const,

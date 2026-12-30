@@ -1,4 +1,4 @@
-import { LIST_PAGE_MAX, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, type HostnameBinding, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { z } from '@substrat-run/contracts';
 import { unreapedChildrenOf } from './child-scopes.js';
@@ -33,6 +33,23 @@ export interface RetirePlanMember {
   revision: string;
 }
 
+/** Every binding of one member. An address an archived member keeps is left out unless `held` asks for it. */
+async function bindingsOf(
+  admin: Pick<HostAdmin, 'listHostnames'>,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  held?: 'include',
+): Promise<HostnameBinding[]> {
+  const out: HostnameBinding[] = [];
+  for (let cursor: string | undefined; ; ) {
+    const page = await admin.listHostnames(actor, { tenantId, scopeId, limit: LIST_PAGE_MAX, ...(held ? { held } : {}), ...(cursor ? { cursor } : {}) });
+    out.push(...page);
+    if (page.length < LIST_PAGE_MAX) return out;
+    cursor = page[page.length - 1]!.hostname;
+  }
+}
+
 /** The plan of `scope`'s retirement as the directory holds it now. */
 export async function retirePlanOf(
   admin: Pick<HostAdmin, 'listScopes' | 'listHostnames' | 'scopeLifecycleRevisions'>,
@@ -54,12 +71,7 @@ export async function retirePlanOf(
     .sort((a, b) => (a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0));
   const hostnames: RetirePlan['hostnames'] = [];
   for (const m of family) {
-    for (let cursor: string | undefined; ; ) {
-      const page = await admin.listHostnames(actor, { tenantId: scope.tenantId, scopeId: m.scopeId, limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
-      for (const b of page) hostnames.push({ scopeId: m.scopeId, hostname: b.hostname.toLowerCase() });
-      if (page.length < LIST_PAGE_MAX) break;
-      cursor = page[page.length - 1]!.hostname;
-    }
+    for (const b of await bindingsOf(admin, actor, scope.tenantId, m.scopeId)) hostnames.push({ scopeId: m.scopeId, hostname: b.hostname.toLowerCase() });
   }
   hostnames.sort((a, b) => (a.scopeId === b.scopeId ? (a.hostname < b.hostname ? -1 : 1) : a.scopeId < b.scopeId ? -1 : 1));
   return { plan: await digestOf(family, hostnames), family, hostnames };
@@ -104,14 +116,39 @@ export async function planIsWhole(p: RetirePlan): Promise<boolean> {
   return (await digestOf(p.family, p.hostnames)) === p.plan;
 }
 
+const nameKey = (h: { scopeId: string; hostname: string }) => `${h.scopeId} ${h.hostname}`;
+
+/**
+ * When each binding was made, kept ones included, for the members whose names differ between the two
+ * plans. A plan lists no kept address, so an archive takes one off the list and an unarchive puts it
+ * back with nobody releasing or binding it: this is what tells those apart.
+ */
+async function boundSince(
+  admin: Pick<HostAdmin, 'listHostnames'>,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  confirmed: RetirePlan,
+  current: RetirePlan,
+): Promise<Map<string, string>> {
+  const were = new Set(confirmed.hostnames.map(nameKey));
+  const are = new Set(current.hostnames.map(nameKey));
+  const differ = [...confirmed.hostnames.filter((h) => !are.has(nameKey(h))), ...current.hostnames.filter((h) => !were.has(nameKey(h)))];
+  const since = new Map<string, string>();
+  for (const scopeId of new Set(differ.map((h) => h.scopeId))) {
+    for (const b of await bindingsOf(admin, actor, tenantId, scopeId, 'include')) since.set(nameKey({ scopeId, hostname: b.hostname.toLowerCase() }), b.createdAt);
+  }
+  return since;
+}
+
 /**
  * What moved between the confirmed plan and the current one, in words, and whether the plan only
  * SHRANK: members gone (reaped), names gone, and nothing added or changed in what is left. A reap
  * admits a shrunk plan, because it can only remove less than was confirmed — and that is the state a
  * reap leaves when it released the names and some members' wipes, then failed: run again, it finishes
- * (#4696), instead of being refused for the server's own release.
+ * (#4696), instead of being refused for the server's own release. `since` (`boundSince`) words a name
+ * that came or went; it decides nothing.
  */
-export function planDifferences(confirmed: RetirePlan, current: RetirePlan): { changes: string[]; onlyShrunk: boolean } {
+export function planDifferences(confirmed: RetirePlan, current: RetirePlan, since: ReadonlyMap<string, string>): { changes: string[]; onlyShrunk: boolean } {
   const changes: string[] = [];
   let grew = false;
   const was = new Map(confirmed.family.map((m) => [m.scopeId, m]));
@@ -135,16 +172,21 @@ export function planDifferences(confirmed: RetirePlan, current: RetirePlan): { c
     }
   }
   for (const m of confirmed.family) if (!now.has(m.scopeId)) changes.push(`${m.scopeId} is gone (reaped)`);
-  const key = (h: { scopeId: string; hostname: string }) => `${h.scopeId} ${h.hostname}`;
-  const namesWere = new Set(confirmed.hostnames.map(key));
-  const namesNow = new Set(current.hostnames.map(key));
+  const namesWere = new Set(confirmed.hostnames.map(nameKey));
+  const namesNow = new Set(current.hostnames.map(nameKey));
   for (const h of current.hostnames) {
-    if (!namesWere.has(key(h))) {
-      grew = true;
-      changes.push(`${h.hostname} was bound to ${h.scopeId}`);
-    }
+    if (namesWere.has(nameKey(h))) continue;
+    grew = true;
+    // Bound before the archive the plan was confirmed under: kept then, so not listed.
+    const archivedAt = was.get(h.scopeId)?.archivedAt;
+    const boundAt = since.get(nameKey(h));
+    const wasKept = archivedAt && boundAt && Date.parse(boundAt) < Date.parse(archivedAt);
+    changes.push(wasKept ? `${h.hostname} is back on ${h.scopeId}, which kept it while archived` : `${h.hostname} was bound to ${h.scopeId}`);
   }
-  for (const h of confirmed.hostnames) if (!namesNow.has(key(h))) changes.push(`${h.hostname} was released from ${h.scopeId}`);
+  for (const h of confirmed.hostnames) {
+    if (namesNow.has(nameKey(h))) continue;
+    changes.push(since.has(nameKey(h)) ? `${h.hostname} no longer serves ${h.scopeId}, and is kept for its team` : `${h.hostname} was released from ${h.scopeId}`);
+  }
   return { changes, onlyShrunk: !grew };
 }
 
@@ -168,7 +210,7 @@ export async function judgePlan(
   if (!scope) return { kind: 'unknown' };
   const current = await retirePlanOf(admin, actor, scope);
   if (current.plan === confirmed.plan) return { kind: 'holds' };
-  const { changes, onlyShrunk } = planDifferences(confirmed, current);
+  const { changes, onlyShrunk } = planDifferences(confirmed, current, await boundSince(admin, actor, tenantId, confirmed, current));
   if (opts.admitShrunk && onlyShrunk) return { kind: 'holds' };
   return { kind: 'moved', changes, current };
 }

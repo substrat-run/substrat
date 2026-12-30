@@ -323,6 +323,7 @@ import type { PruneDrainedEventsInput } from './outbox-prune.js';
 import type { AccessSummaryResult } from './access-summary.js';
 import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
+import type { HostnameUnbindOutcome } from './held-hostnames.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
@@ -4005,12 +4006,19 @@ export interface HostAdmin {
    * `owner` (#2285): remove the binding only while it still names this tenant and scope,
    * decided by the delete itself. A name rebound to another scope since the caller listed it
    * is left bound to that scope, and the call is a silent no-op, as for an unknown name.
+   *
+   * A HELD binding (`hostnameIsHeld`: a platform name of an archived app) is kept, and the call
+   * answers `'kept'` and records nothing. The delete itself decides that, from the scope's status
+   * then. `opts.free` is the deliberate release: it needs `owner`, the holder the caller saw, and
+   * removes the row only while it is held by that holder; anything else is left and answers
+   * `'absent'`.
    */
   unbindHostname(
     actor: PlatformActorId,
     hostname: string,
     owner?: { tenantId: TenantId; scopeId: ScopeId },
-  ): Promise<void>;
+    opts?: { free?: boolean },
+  ): Promise<HostnameUnbindOutcome>;
   /**
    * Ordered by hostname; the cursor is a hostname.
    *
@@ -4027,6 +4035,11 @@ export interface HostAdmin {
       scopeId?: ScopeId;
       status?: HostnameStatus;
       verticalSlug?: string;
+      /**
+       * Held bindings (a platform name an archived app keeps) are left out unless asked for:
+       * `'include'` lists them with the rest, `'only'` lists nothing else.
+       */
+      held?: 'include' | 'only';
     } & ListPage,
   ): Promise<HostnameBinding[]>;
 
@@ -5445,6 +5458,8 @@ export interface HostAdmin {
    * (a dependent app's, a restore's re-run, a shred asked for with no fence). Called AFTER the rows have changed, and again by
    * every retry, even when it finds nothing left to erase: a copy that read the epoch before the first page is then one
    * behind, and a copy that reads it afterwards reads rows already clean. An extra bump costs a copy, never counts one.
+   * Also moved by a removal made in the scope's own store (a member, a role, a grant) while the scope is being moved to
+   * another script, before the removal as well as after it, so the copy under way cannot land without the removal.
    * Answers the epoch now. A bind that read the old one is refused, which is what the epoch is for.
    */
   bumpScopeErasureEpoch(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number>;

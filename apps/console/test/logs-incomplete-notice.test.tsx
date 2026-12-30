@@ -138,6 +138,13 @@ describe('the recent-logs card, rendered', () => {
     expect(html).not.toContain('Loading…');
   });
 
+  it('says how many lines were left out for naming no namespace, on an empty page too, and drops it with the next read', () => {
+    const answered = logsLoaded({ events: [line], incomplete: true, unplaced: 2 });
+    expect(render(answered)).toContain(`${LOGS_INCOMPLETE_NOTICE} 2 lines left out: they name no namespace.`);
+    expect(render(logsLoaded({ events: [], incomplete: true, unplaced: 1 }))).toContain('1 line left out: it names no namespace.');
+    expect(render(logsLoading(answered))).not.toContain('left out');
+  });
+
   it('twin: an answered, complete page shows its lines and no notice', () => {
     const html = render(v('ready', [line], false));
     expect(html).not.toContain(LOGS_INCOMPLETE_NOTICE);

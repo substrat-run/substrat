@@ -36,6 +36,12 @@ export const LOG_COUNT_NAMES = [
   'upCallAll',
   /** Derived: `upCallAll` less `upCall`, by admission: the calls to a path no family lists. */
   'upCallUnlisted',
+  /**
+   * The lines of the four app counts at the top that name no dispatch namespace and are no platform worker's,
+   * by kind (`log`, `invocation`): nothing says which environment's they are, so no count holds them, and
+   * with any of its kind here an app count is not `complete`.
+   */
+  'unplaced',
 ] as const;
 export type LogCountName = (typeof LOG_COUNT_NAMES)[number];
 
@@ -111,22 +117,19 @@ function lessRows(from: readonly LogCountRow[], less: readonly LogCountRow[]): L
   return from.map((r) => ({ labels: r.labels, count: Math.max(0, r.count - (take.get(keyOf(r.labels)) ?? 0)) })).filter((r) => r.count > 0);
 }
 
+/** `from` less each of `less`, or the failure of the first of them that failed. */
+export function lessCounts(from: LogCountRead, ...less: readonly LogCountRead[]): LogCountRead {
+  return less.reduce<LogCountRead>(
+    (a, b) => (!a.ok ? a : !b.ok ? b : { ok: true, rows: lessRows(a.rows, b.rows), sampled: a.sampled || b.sampled, complete: a.complete && b.complete }),
+    from,
+  );
+}
+
 /** The derived counts of one part: read when both sources were, failed with the cause of the first that failed. */
 export function withDerivedCounts(part: Readonly<Record<Exclude<LogCountName, keyof typeof LOG_COUNT_DERIVED>, LogCountRead>>): LogCountsPart {
   const out: Record<string, LogCountRead> = { ...part };
   for (const [name, { from, less }] of Object.entries(LOG_COUNT_DERIVED) as [LogCountName, { from: LogCountName; less: LogCountName }][]) {
-    const a = out[from]!;
-    const b = out[less]!;
-    if (!a.ok) out[name] = a;
-    else if (!b.ok) out[name] = b;
-    else {
-      out[name] = {
-        ok: true,
-        rows: lessRows(a.rows, b.rows),
-        sampled: a.sampled || b.sampled,
-        complete: a.complete && b.complete,
-      };
-    }
+    out[name] = lessCounts(out[from]!, out[less]!);
   }
   return out as LogCountsPart;
 }

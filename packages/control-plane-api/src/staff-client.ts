@@ -104,7 +104,7 @@ import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
 import type { ClientProvisionScopeInput, PromotionImpact, RebindReview, ScopeMigrationStatus, VersionMigrations } from '@substrat-run/control-plane-client';
 import type { DoNamespaceRecord } from './do-namespaces.js';
 import type { RetirePlan } from './retire-plan.js';
-import { logsEmptyReasonOf, logsIncompleteOf, type ConnectorCallsBucket, type LogsEmptyReason } from './observability.js';
+import { logsEmptyReasonOf, logsIncompleteOf, logsUnplacedOf, type ConnectorCallsBucket, type LogsEmptyReason } from './observability.js';
 import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
 import type { InstallReview } from './install-review.js';
 import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
@@ -185,6 +185,8 @@ export interface RecentLogsRead {
    * lines. `false` is its absence — the plane saying nothing, which for a complete page is all it says.
    */
   incomplete: boolean;
+  /** How many lines were left out because they name no namespace (`x-substrat-logs-unplaced`), absent when none. */
+  unplaced?: number;
   /** Why `events` is empty (`x-substrat-logs-empty-reason`), absent when the plane states none. */
   emptyReason?: LogsEmptyReason;
 }
@@ -1037,9 +1039,11 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   ): Promise<RecentLogsRead> => {
     const res = await this.send(`/observability/logs${query({ ...q })}`);
     const emptyReason = logsEmptyReasonOf(res.headers);
+    const unplaced = logsUnplacedOf(res.headers);
     return {
       events: (await res.json()) as RecentLogEvent[],
       incomplete: logsIncompleteOf(res.headers),
+      ...(unplaced > 0 ? { unplaced } : {}),
       ...(emptyReason ? { emptyReason } : {}),
     };
   };

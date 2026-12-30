@@ -665,6 +665,60 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     expect(storeOf(to, sid).tables).not.toEqual(notes('kept'));
   });
 
+  it('a carry is in the ledger before it reads its source, so a removal made meanwhile finds it', async () => {
+    const sid = await fresh('carry-entry');
+    let open: unknown;
+    hooks.exported = async (ref, s) => {
+      if (ref === refOf.get(versions.v1) && s === sid) open ??= await ledgerOf(sid);
+    };
+    expect((await push('carry-entry', 'v2')).status).toBe(200);
+    expect(open).toEqual({ v1: 'pending', v2: 'pending' });
+  });
+
+  /** A push whose destination is found wiped at the tail's check, so the source is exported again; `during` runs as it is. */
+  const recarried = async (tag: string, during: (openHere: string[]) => Promise<void>) => {
+    const sid = await fresh(tag);
+    const to = refOf.get(versions.v2)!;
+    const from = refOf.get(versions.v1)!;
+    const entries = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((e) => e.scriptRef === to);
+    let known: string[] | undefined;
+    hooks.read = async (ref, s) => {
+      if (ref !== to || s !== sid || known) return;
+      known = (await entries()).map((e) => e.moveId);
+      storesOf(to).set(sid, { tables: carriedAwayDump({ to: from, at: new Date().toISOString() }), loadStamp: ulid(), revision: null });
+      hooks.exported = async (ref2, s2) => {
+        if (ref2 !== from || s2 !== sid) return;
+        await during((await entries()).filter((e) => e.state === 'pending' && !known!.includes(e.moveId)).map((e) => e.moveId));
+        delete hooks.exported; // a `during` that throws runs again at each retry of the export
+      };
+    };
+    const res = await push(tag, 'v2');
+    return { sid, to, res, entries };
+  };
+
+  it('a re-carry is in the ledger before it reads its source, so a removal made meanwhile finds it', async () => {
+    let open: string[] | undefined;
+    const { sid, to, entries } = await recarried('recarry-entry', async (here) => { open = here; });
+    expect(open).toHaveLength(1);
+    expect((await entries()).find((e) => e.moveId === open![0])?.state).toBe('done');
+    expect(storeOf(to, sid).tables).toEqual(notes('kept'));
+  });
+
+  it('a re-carry whose export fails leaves no entry of its own open', async () => {
+    let open: string[] | undefined;
+    let tries = 0;
+    const { sid, to, entries } = await recarried('recarry-export-fails', async (here) => {
+      open = here;
+      tries += 1;
+      throw new ControlPlaneError(500, 'the export failed');
+    });
+    delete hooks.exported;
+    expect(tries).toBe(2); // the export and its one retry: it never succeeded
+    expect(storeOf(to, sid).tables).not.toEqual(notes('kept'));
+    expect(open).toHaveLength(1);
+    expect((await entries()).find((e) => e.moveId === open![0])?.state).toBe('done');
+  });
+
   it('a source built before the fence is never wiped: the carry and the sweep both leave it retained (#3230)', async () => {
     const sid = await fresh('prefence-source');
     const from = refOf.get(versions.v1)!;

@@ -706,7 +706,7 @@ export async function deprovisionApp(
         reason: e instanceof Error ? e.message : String(e),
       }),
     );
-    // Its client's URIs too (#2904): the hostnames are about to be released to anyone.
+    // Its client's URIs too (#2904): the hostnames stop being this app's, and custom domains go to anyone.
     await settleClientRedirects(input.controlPlane, {
       appScopeId: input.appScopeId,
       issuerScopeId: input.mcpIssuerScopeId,
@@ -2328,10 +2328,13 @@ export async function removeAppHostname(
     appScopeId: input.appScopeId,
     detail: `${hostname} (surface '${row.surface}')`,
   });
-  if (input.controlPlane) {
-    await input.controlPlane.unbindHostname(input.appScopeId, hostname);
-  } else {
-    const staff = platformActorId.parse(ulid());
-    await host.admin.unbindHostname(staff, hostname);
-  }
+  const outcome = input.controlPlane
+    ? await input.controlPlane.unbindHostname(input.appScopeId, hostname)
+    : await host.admin.unbindHostname(platformActorId.parse(ulid()), hostname);
+  if (outcome === 'kept') throw substratError('conflict', keptHostnameRefusal(hostname));
+}
+
+/** What a person removing an archived app's address is told: it was not removed. */
+export function keptHostnameRefusal(hostname: string): string {
+  return `'${hostname}' is kept for your team, as the address of an archived app. It was not removed.`;
 }
