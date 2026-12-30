@@ -165,6 +165,11 @@ export const issuerRewindTodo = z.object({
   done: z.array(z.object({ at: z.string(), action: z.string(), tenantId: z.string().nullable(), scopeId: z.string().nullable() })),
   /** What no log of the platform's shows. */
   check: z.array(z.string()),
+  /**
+   * Set when `since` is older than the window the platform keeps its log in: the list is whole from this
+   * time on; before it, the list may miss some of what the platform did.
+   */
+  wholeFrom: z.string().optional(),
 });
 export type IssuerRewindTodo = z.infer<typeof issuerRewindTodo>;
 

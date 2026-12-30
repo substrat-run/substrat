@@ -1293,6 +1293,31 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(names.filter((n) => n.startsWith('_substrat_stage'))).toEqual([]);
     });
 
+    // A removal is a change like any other: it moves the store's revision, which the load is held to. So this
+    // copy needs no entry in the ledger for a removal to be safe from it.
+    it('a restore forward is refused when the live store changed while the kept copy was read', async () => {
+      const p = await keptByLateWrite('kept-live-changed');
+      const v1ref = refOf.get(version.v1)!;
+      const { kept } = (await (await api.request(`/tenants/${t}/scopes/${p.scopeId}/kept-copy?script=${v1ref}`, { headers: auth })).json()) as { kept: { keptAt: string } };
+      let exports = 0;
+      hooks.export = async (ref, sid) => {
+        if (ref !== v1ref || sid !== p.scopeId) return;
+        exports += 1;
+        if (exports === 1) await writeOn('v2', p.scopeId, 'n-live', 'changed meanwhile');
+      };
+      paged = true;
+      try {
+        const asked = await resolve(p.scopeId, { script: v1ref, action: 'restore-forward', acknowledge: { replacesLiveWritesSince: kept.keptAt } });
+        expect({ status: asked.status, exports }).toEqual({ status: 412, exports: 1 });
+      } finally {
+        paged = false;
+        delete hooks.export;
+      }
+      // The live store keeps its change, and the kept copy stays for another decision.
+      expect(await served(p.hostname)).toEqual({ ref: refOf.get(version.v2), bodies: ['carried', 'changed meanwhile'] });
+      expect(await hostFor('v1').keptCopyLocal(p.scopeId)).not.toBeNull();
+    });
+
     it('a paged restore forward the live store refuses leaves no stage behind, so a retry goes through', async () => {
       const p = await keptByLateWrite('kept-paged-refused');
       const v1ref = refOf.get(version.v1)!;
