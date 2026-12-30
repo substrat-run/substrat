@@ -327,13 +327,13 @@ export function sourceBuildService(
       if (!rows.success) throw new ControlPlaneError(502, 'The builder returned invalid project metadata.');
       return rows.data;
     },
-    async repository(tenantId, slug, association) {
+    async repository(tenantId, slug, association, asks) {
       // #2953: a read names the slug in the query; an association is a PUT carrying the repository.
       const response = association
         ? await request(tenantId, 'project-repository', {
           method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, association }),
         })
-        : await request(tenantId, `project-repository?slug=${encodeURIComponent(slug)}`);
+        : await request(tenantId, `project-repository?slug=${encodeURIComponent(slug)}${asks?.madeInBuilder ? '&made=1' : ''}`);
       // A builder from before #2953 has no such route, and says only that.
       if (response.status === 404) throw new ControlPlaneError(501, 'the build service does not keep project repositories for a connected repository yet');
       if (!response.ok) {

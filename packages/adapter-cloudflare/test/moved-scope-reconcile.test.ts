@@ -20,7 +20,7 @@ import { CONNECTION_REVOCATIONS_MAX, MOVED_RECONCILE_MS, resendConnectionRevocat
 import { heldVersion, scheduleMod } from '@substrat-run/contract-tests';
 import { mountPlatformSurface, type PlatformSurfaceDeps } from '@substrat-run/vertical-host';
 import { DELIVERY_MODE_KEY, DELIVERY_HANDOFF_KEY } from '../src/delivery-handoff.js';
-import { PURGE_ALARM_KEY } from '../src/scope-do.js';
+import { PURGE_ALARM_KEY, SCOPE_SERVED_KEY } from '../src/scope-do.js';
 import { SCOPE_WAKE_KEY } from '../src/scope-wake.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -345,6 +345,28 @@ describe('a moved scope is reconciled at its new script', () => {
     expect(await holds(TO, at.s, at.connection)).toMatchObject({ links: [], scopeWide: [] });
     expect(await receipt()).toBe(versionId);
   });
+
+  it.each([['holds the scope\'s work', true], ['was set before a mark held anything', false]] as const)(
+    'a mark left on the live copy that %s goes with the next reconcile, which asks nothing more once it is gone', async (_what, holds) => {
+      const at = await install();
+      const host = cadenceDueHost(FROM);
+      await dir.admin.recordScopeScriptCopy(staff, at.t, at.s, pushed, ulid(), { role: 'source' });
+      const [copy] = await dir.admin.listScopeScriptCopies(staff, { tenantId: at.t, scopeId: at.s });
+      await dir.admin.settleScopeScriptCopy(staff, at.t, at.s, pushed, copy!.moveId, 'kept');
+      expect(await host.wipeCarriedLocal(at.s, 'another-stamp', { to: live, at: LONG_AGO }, { protectIfChanged: true })).toBe(false);
+      if (!holds) await runInDurableObject(stub(FROM, at.s), (_i, state) => state.storage.kv.put(SCOPE_SERVED_KEY, at.t));
+      expect(await host.lifecycleHeld(at.s)).toBe(holds);
+      expect(await reconcile(at.node)).toBe(200);
+      expect([await host.keptCopyLocal(at.s), await host.lifecycleHeld(at.s)]).toEqual([null, false]);
+      expect(await runInDurableObject(stub(FROM, at.s), (_i, state) => state.storage.kv.get(SCOPE_SERVED_KEY))).toBe(at.t);
+      expect((await dir.admin.listScopeScriptCopies(staff, { tenantId: at.t, scopeId: at.s })).map((c) => c.state)).toEqual(['done']);
+      const released = async () => (await dir.admin.auditLog(staff, { tenantId: at.t, action: 'resolveKeptCopy' })).length;
+      expect(await released()).toBe(1);
+      expect(await dir.admin.listOpsFailures(staff, { scopeId: at.s })).toEqual([]);
+      sent.length = 0;
+      expect(await reconcile(at.node)).toBe(200);
+      expect([sent.filter((r) => r.path.startsWith('/internal/kept-copy')), await released()]).toEqual([[], 1]);
+    });
 
   it('answers the same for a scope carried onto another version\'s own script', async () => {
     const at = await install();

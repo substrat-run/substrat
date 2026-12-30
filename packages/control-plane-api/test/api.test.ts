@@ -6,7 +6,7 @@ import type { DirectoryCopyReferenceReadout, DirectoryCopyReferenceSummary } fro
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, readSweepMarker, scopeNotHeldRefusal, setSweepFailing, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_IDENTITY_PROVIDER, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { moduleManifest, PLATFORM_BUILD_ADMISSION_NOTE, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
@@ -17,6 +17,7 @@ import {
   DeployUploadError,
   DEV_ACTOR_HEADER,
   LOGS_INCOMPLETE_HEADER,
+  LOGS_EMPTY_REASON_HEADER,
   REQUEST_SEARCH_NOT_COUNTED,
   TENANT_SERIES_SCOPE_CAP,
   UNSAFE_devPlatformActorAuth,
@@ -7534,6 +7535,89 @@ describe('control-plane API — observability proxy', () => {
     }
   });
 
+  describe('why an empty read of one script is empty', () => {
+    /** Upload records as the uploader writes them: with the platform's entry, and left off for the app's own line. */
+    const scripts: Record<string, string | null> = {
+      wrapped: null,
+      'own-line': 'the bundle writes the invocation line with a kernel that predates the platform stamp',
+    };
+    /** Scripts the invocation counts know, with what they counted; `uncounted` is a failed count read. */
+    const counted: Record<string, number> = { wrapped: 3, 'own-line': 3, unrecorded: 3 };
+    const seriesAsked: unknown[] = [];
+    const counting = {
+      ...reader,
+      serviceMetricsSeries: async ({ hours, services }: { hours: number; services?: string[] }) => {
+        seriesAsked.push({ hours, services });
+        const service = services![0]!;
+        if (service === 'uncounted') throw new Error('analytics is away');
+        return counted[service] ? [{ service, namespace: 'apps', start: '', bucketMinutes: 60, requests: counted[service]!, errors: 0 }] : [];
+      },
+    };
+    const reasonFor = async (query: string, observability: typeof reader = counting) =>
+      (await appWith(observability).request(`/observability/logs?${query}`, { headers: asStaff })).headers.get(LOGS_EMPTY_REASON_HEADER);
+
+    beforeAll(async () => {
+      await host.admin.registerVertical(staff, { slug: 'quiet-vert', name: 'Quiet Vert', source: 'builtin' });
+      for (const [deploymentRef, entrySkipped] of Object.entries({ ...scripts, idle: null, uncounted: null })) {
+        await host.admin.recordWireAuth!(staff, {
+          deploymentRef,
+          verticalSlug: 'quiet-vert',
+          versionId: null,
+          record: {
+            envelope: entrySkipped === null ? 2 : null,
+            entrySkipped,
+            state: 'legacy-only',
+            audience: null,
+            routerKids: [],
+            platformKids: [],
+            withheld: 'unconfigured',
+          },
+          recordedAt: new Date().toISOString(),
+        });
+      }
+    });
+
+    it.each([
+      ['wrapped', 'mounted-with-calls'],
+      ['own-line', 'unknown'],
+      ['idle', 'no-calls'],
+      ['never-seen', 'no-calls'],
+      ['unrecorded', 'unknown'],
+      ['uncounted', 'unknown'],
+    ])('%s: %s', async (service, reason) => {
+      expect(await reasonFor(`service=${service}`)).toBe(reason);
+    });
+
+    it('counts that one script over the window the log read used, and reaches the staff client', async () => {
+      const app = appWith(counting);
+      const client = new ControlPlaneStaffClient({
+        baseUrl: 'http://cp.local',
+        actor: staff,
+        fetch: ((input: RequestInfo | URL, init?: RequestInit) => app.request(String(input), init)) as typeof fetch,
+      });
+      expect(await client.recentLogsRead({ service: 'idle', hours: 6 })).toEqual({ events: [], incomplete: false, emptyReason: 'no-calls' });
+      expect(seriesAsked.at(-1)).toEqual({ hours: 6, services: ['idle'] });
+    });
+
+    it('says unknown where the plane cannot count invocations', async () => {
+      expect(await reasonFor('service=wrapped', reader)).toBe('unknown');
+    });
+
+    it('says nothing for a read that is filtered, not of one script, incomplete or not empty', async () => {
+      for (const query of ['service=wrapped&level=error', 'service=wrapped&search=x', 'service=wrapped&service=idle', '']) {
+        expect(await reasonFor(query)).toBeNull();
+      }
+      try {
+        logsAnswer = { events: [], incomplete: true };
+        expect(await reasonFor('service=wrapped')).toBeNull();
+        logsAnswer = { events: [{ timestamp: 1, message: 'a line' } as RecentLogEvent], incomplete: false };
+        expect(await reasonFor('service=wrapped')).toBeNull();
+      } finally {
+        logsAnswer = { events: [], incomplete: false };
+      }
+    });
+  });
+
   it('accepts a repeated service param — one query over a whole set of deployed units', async () => {
     const app = appWith(reader);
     const res = await app.request('/observability/logs?service=my-worker&service=my-worker-v2', { headers: asStaff });
@@ -9254,10 +9338,15 @@ describe('control-plane API — add a sibling scope (M1)', () => {
   const owner = principalId.parse(ulid());
 
   const BUILDER_HEADER = 'x-test-builder';
+  // A signed-in person, linked to `owner`: an install names only the person it is made for.
   const authenticateBuilder = (req: Request) =>
     req.headers.get(BUILDER_HEADER) === acme
-      ? { actor: acmeActor, tenantId: acme, tenantSlug: 'acme-co' }
+      ? { actor: acmeActor, tenantId: acme, tenantSlug: 'acme-co', person: { id: 'owner-person' } }
       : null;
+  const linkOwner = async (on: SqliteScopeHost) => {
+    await on.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
+    await on.admin.linkIdentity(staff, { tenantId: acme, provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'owner-person', principal: owner });
+  };
 
   let captured: { scopeId?: string; owner?: string; slug?: string; entitlements?: EntitlementGrant[] } | undefined;
   const fakeVertical = {
@@ -9281,6 +9370,7 @@ describe('control-plane API — add a sibling scope (M1)', () => {
       verticals: { 'demo-vert': fakeVertical },
     });
     await host.admin.createTenant(staff, { id: acme, slug: 'acme-co', name: 'Acme' });
+    await linkOwner(host);
     // The parent app scope — what proves acme runs 'demo-vert' and donates the vertical.
     await host.provisionScope(staff, { tenantId: acme, scopeId: parentScope, vertical: 'demo-vert' });
     await host.admin.activateScope(staff, acme, parentScope);
@@ -9344,6 +9434,7 @@ describe('control-plane API — add a sibling scope (M1)', () => {
     try {
       const typedApp = createControlPlaneApi({ host: typedHost, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder, verticals: { 'demo-vert': fakeVertical } });
       await typedHost.admin.createTenant(staff, { id: acme, slug: 'acme-co', name: 'Acme' });
+      await linkOwner(typedHost);
       await typedHost.provisionScope(staff, { tenantId: acme, scopeId: parentScope, vertical: 'demo-vert' });
       await typedHost.admin.activateScope(staff, acme, parentScope);
       const sibling = scopeId.parse(ulid());

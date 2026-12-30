@@ -7,6 +7,7 @@
  * `test/browser-entry.test.ts` holds that line.
  */
 export { ControlPlaneStaffClient } from './staff-client.js';
+export { copyRefusalOf, FORK_DELETE_COPY_DAYS, type CopyRefusal } from './copy-refusal.js';
 export type { AssistantReadName } from './assistant.js';
 export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
 export type {
@@ -48,7 +49,7 @@ export type { DirectoryHistoryNotRead } from './directory-lake-reads.js';
 // and the dashboard's slide-over alike. `observability.ts` imports nothing.
 // #2520: and the header the logs read sets when its page may be incomplete, which a browser client reads.
 export { LOGS_INCOMPLETE_HEADER, logsIncompleteOf, outboundCallsOf } from './observability.js';
-export type { OutboundCall } from './observability.js';
+export type { LogsEmptyReason, OutboundCall } from './observability.js';
 // The client package's whole surface, so a caller of either entry reaches it from here and
 // no existing import moved (#971). `test/reexports.test.ts` pins that nothing is missing.
 export * from '@substrat-run/control-plane-client';

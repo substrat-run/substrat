@@ -94,18 +94,27 @@ export interface TenantDueCoverageReport {
   unheld: number;
   /** The rescued tenants the index did not cover, up to {@link TENANT_DUE_COVERAGE_NAMED}. */
   named: TenantDueCoverageNamed[];
+  /**
+   * The tenants counted in `unheld`, ids only, up to {@link TENANT_DUE_COVERAGE_NAMED}. Present only where the
+   * tally was asked to name them (`nameUnheld`): the site whose rows the directory's own write arms.
+   */
+  unheldNamed?: string[];
 }
 
 /** A tally over one handoff: `add` each tenant's check with what the index held before it. */
-export function tenantDueCoverage(): {
+export function tenantDueCoverage(options: { nameUnheld?: boolean } = {}): {
   add(tenantId: string, check: TenantDueCheck, indexed: TenantDueIndexRow | null | undefined): TenantDueCoverageVerdict;
   report(): TenantDueCoverageReport;
 } {
   const report: TenantDueCoverageReport = { tenants: 0, rescued: 0, covered: 0, late: 0, missed: 0, unread: 0, unheld: 0, named: [] };
+  if (options.nameUnheld) report.unheldNamed = [];
   return {
     add(tenantId, check, indexed) {
       report.tenants += 1;
-      if (check.started > 0) report.unheld += 1;
+      if (check.started > 0) {
+        report.unheld += 1;
+        if (report.unheldNamed && report.unheldNamed.length < TENANT_DUE_COVERAGE_NAMED) report.unheldNamed.push(tenantId);
+      }
       const verdict = judgeTenantDueCoverage(check, indexed);
       if (verdict === 'quiet') return verdict;
       report.rescued += 1;
@@ -120,6 +129,6 @@ export function tenantDueCoverage(): {
       }
       return verdict;
     },
-    report: () => ({ ...report, named: [...report.named] }),
+    report: () => ({ ...report, named: [...report.named], ...(report.unheldNamed ? { unheldNamed: [...report.unheldNamed] } : {}) }),
   };
 }

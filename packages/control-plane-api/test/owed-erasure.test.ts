@@ -6,7 +6,8 @@ import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { nextOwedErasureAt, OWED_ERASURE_ALERT_MS, ulid, ulidFloor, webCryptoSecretBox } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type OwedErasureList, type ScopeId, type SubjectShredOwed, type SubjectShredStatus, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE } from '@substrat-run/contracts';
-import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { ControlPlaneError, createControlPlaneApi, createR2BackupStore, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type ScopeBackupStore } from '../src/index.js';
+import { fakeBucket } from './fake-r2-bucket.js';
 
 /**
  * #37: a subject erasure that cannot finish when it is asked for is owed by the platform. It is held
@@ -279,6 +280,57 @@ describe('a subject erasure the platform owes (#37)', () => {
     expect((await owedList()).erasures.filter((e) => e.subjectId === subject)).toEqual([]);
   });
 
+  const HELD = 'a copy of it is still held until 2027-01-30T00:00:00.000Z, when it is deleted';
+  /** A store that lists two copies of the row's scope. */
+  const twoCopies = {
+    holds: async () => true,
+    list: async () => [{ expiresAt: '2027-01-02T00:00:00.000Z' }, { expiresAt: '2027-01-30T00:00:00.000Z' }],
+  } as never;
+  /** The pass over `scopeBackups`, and the reason the row settles with. */
+  const passHolding = async (subject: string, scopeBackups: ScopeBackupStore = twoCopies) => {
+    const holding = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), scopeBackups });
+    const due = (await host.admin.dueOwedErasures!(staff, LATER, 100, t)).filter((o) => o.subjectId === subject);
+    expect(await holding.retryOwedErasures({ actor: staff, due })).toMatchObject({ settled: 1 });
+    return (await host.admin.auditLog(staff, { tenantId: t, action: 'subjectShredOwed' }))
+      .map((e) => e.after as { subjectId?: string; reason?: string })
+      .filter((a) => a.subjectId === subject && a.reason)
+      .map((a) => a.reason);
+  };
+
+  it('says a copy is still held, and until when, for one settled at a gone scope that has one', async () => {
+    const gone = scopeId.parse(ulid());
+    const subject = dataSubjectId.parse(ulid());
+    await host.admin.holdOwedErasure!(staff, t, gone, subject, null);
+    expect(await passHolding(subject)).toEqual([`scope ${gone} is gone, but ${HELD}; no erasure reaches a held copy`]);
+  });
+
+  it.each([
+    ['cut off half-way', false, undefined],
+    ['past its end and not yet deleted', true, '2026-01-01T00:00:00.000Z'],
+  ])('says a copy is still held where the only one is %s, which no listing gives', async (_case, finished, expiresAt) => {
+    const gone = scopeId.parse(ulid());
+    const store = createR2BackupStore(fakeBucket().bucket);
+    const header = { tenantId: t, scopeId: gone, capturedAt: '2025-12-02T00:00:00.000Z', stores: [] };
+    const writer = store.begin({ vertical: 'demo-vert', header, ...(expiresAt ? { expiresAt } : {}) });
+    await writer.put('s', 0, { kind: 'page', tables: [] });
+    if (finished) await writer.commit({ stageId: 's', entries: 1, tables: 0, storeEntries: [] });
+    expect(await store.list({ tenantId: t, scopeId: gone })).toEqual([]);
+
+    const subject = dataSubjectId.parse(ulid());
+    await host.admin.holdOwedErasure!(staff, t, gone, subject, null);
+    expect(await passHolding(subject, store)).toEqual([`scope ${gone} is gone, but a copy of it is still held; no erasure reaches a held copy`]);
+  });
+
+  it('keeps one owed while the copies of its gone scope cannot be read', async () => {
+    const subject = dataSubjectId.parse(ulid());
+    await host.admin.holdOwedErasure!(staff, t, scopeId.parse(ulid()), subject, null);
+    const scopeBackups = { holds: async () => Promise.reject(new Error('the store is away')) } as never;
+    const failing = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), scopeBackups });
+    const due = (await host.admin.dueOwedErasures!(staff, LATER, 100, t)).filter((o) => o.subjectId === subject);
+    expect(await failing.retryOwedErasures({ actor: staff, due })).toEqual({ erased: 0, settled: 0, owed: 1 });
+    expect((await owedList()).erasures.filter((e) => e.subjectId === subject)).toHaveLength(1);
+  });
+
   it("answers no older erasure's receipt for one settled with its scope gone", async () => {
     deployment.state = 'reachable';
     const subject = dataSubjectId.parse(ulid());
@@ -315,6 +367,12 @@ describe('a subject erasure the platform owes (#37)', () => {
       expect(tries.map((a) => a.reason)).toEqual([expect.stringContaining('recorded as stranded; no erasure can reach it')]);
       const listed = (await (await app.request('/scope-copies/stranded', { headers: auth })).json()) as { copies: unknown[]; truncated: boolean };
       expect(listed).toEqual({ copies: [{ tenantId: t, scopeId: scoped, scriptRef: ref, moveId: move }], truncated: false });
+      // With a copy held as well, the reason names both.
+      const second = dataSubjectId.parse(ulid());
+      await host.admin.holdOwedErasure!(staff, t, scoped, second, null);
+      expect(await passHolding(second)).toEqual([
+        `scope ${scoped} is gone, but some of its storage could not be wiped when it was reaped and is recorded as stranded, and ${HELD}; no erasure can reach either`,
+      ]);
     } finally {
       db.prepare('DELETE FROM scope_script_copies WHERE move_id = ?').run(move);
       db.prepare(`UPDATE scopes SET status = 'active' WHERE scope_id = ?`).run(scoped);

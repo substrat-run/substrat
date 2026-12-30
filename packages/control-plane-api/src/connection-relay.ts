@@ -15,6 +15,7 @@ import {
   connectionId,
   connectionRelayRequest,
   isVerticalConnectorProvider,
+  type ConnectionId,
   type ConnectionProbe,
   type ErrorCode,
   type ConnectionRelayResult,
@@ -330,6 +331,8 @@ export type ConnectionUpsertOptions = {
      * Not part of the relay's answer, so an app's server is never told either.
      */
     onCredential?: (credential: { generation: StoredCredentialGeneration | null; fresh: boolean }) => void;
+    /** #4806: the address a connection's provider calls, or null for one that takes no webhook now. Read only when the request asks. */
+    webhookAddress?: (id: ConnectionId) => Promise<string | null>;
   };
 
 export async function relayConnectionUpsert(
@@ -828,5 +831,8 @@ async function upsertConnection(
     // Only the caller's own bookkeeping.
   }
 
-  return { connectionId: id, created, granted: given, ...(probe ? { probe } : {}) };
+  // Read after the store, so it can fail nothing: without it the caller asks again.
+  const webhookAddress = input.webhookAddress ? await options.webhookAddress?.(id).catch(() => undefined) : undefined;
+
+  return { connectionId: id, created, granted: given, ...(probe ? { probe } : {}), ...(webhookAddress !== undefined ? { webhookAddress } : {}) };
 }

@@ -2917,14 +2917,22 @@ export class ControlPlaneDO extends DurableObject {
     return dueAt <= 8.64e15 ? dueAt : undefined;
   }
 
-  private armSnapshotReap(scopeId: string, expiresAt: string | null): void {
+  /**
+   * A temporary copy's removal, due on its tenant's alarm at its expiry. Armed from the write itself: the tenant
+   * is the one the write named and the expiry is the one it wrote, so a directory row that did not land (or a
+   * read of it that finds none) leaves the alarm armed all the same. The alarm judges the row again when it
+   * wakes, and a scope that is not a copy answers `done`, so a row armed for one holds nothing. A scope with no
+   * expiry arms nothing.
+   */
+  private armSnapshotReap(tenantId: string, scopeId: string, expiresAt: string | null): void {
     if (expiresAt === null) return;
-    const row = this.sql.exec<{ tenant_id: string }>(
-      "SELECT tenant_id FROM scopes WHERE scope_id = ? AND (forked_from IS NOT NULL OR kind = 'preview')",
-      scopeId,
-    ).toArray()[0];
     const dueAt = Date.parse(expiresAt);
-    if (row && Number.isFinite(dueAt)) this.armTenantDueWork(row.tenant_id, [{ kind: 'snapshot', unit: scopeId, dueAt }]);
+    if (Number.isFinite(dueAt)) this.armTenantDueWork(tenantId, [{ kind: 'snapshot', unit: scopeId, dueAt }]);
+  }
+
+  /** A provision's own record says whether the scope is a temporary copy: a fork, or a preview. */
+  private armProvisionedSnapshotReap(tenantId: string, scopeId: string, record: { kind: string; forkedFrom: string | null; expiresAt: string | null }): void {
+    if (record.forkedFrom !== null || record.kind === 'preview') this.armSnapshotReap(tenantId, scopeId, record.expiresAt);
   }
 
   constructor(ctx: DurableObjectState, env: unknown) {
@@ -6141,7 +6149,7 @@ export class ControlPlaneDO extends DurableObject {
     // Idempotency is on the scope_id (§3.3: idempotent and journaled — safe to re-run), so an existing
     // scope short-circuits before the slug check: re-provisioning must not collide with itself.
     const created = provisionScopeIn(this.scopeStore(), tenantId, scopeId, record, createdAt, this.inheritedServingRef(record));
-    if (created) this.armSnapshotReap(scopeId, record.expiresAt);
+    if (created) this.armProvisionedSnapshotReap(tenantId, scopeId, record);
     return created;
   }
 
@@ -6214,7 +6222,7 @@ export class ControlPlaneDO extends DurableObject {
         if (isSubstratError(err) && (routed || this.abandonedScopeRoute(tenantId, scopeId))) unrouteScopeIn(this.sql, scopeId);
         throw err;
       }
-      if (created) this.armSnapshotReap(scopeId, record.expiresAt);
+      if (created) this.armProvisionedSnapshotReap(tenantId, scopeId, record);
       return created;
     });
   }
@@ -8420,7 +8428,11 @@ export class ControlPlaneDO extends DurableObject {
     // D-83: an expiry on a named environment's active preview is refused in the write that would set it,
     // answered as `environment:<name>` (the host builds the refusal), so an environment stays pinned.
     const armed = (written: boolean | string): boolean | string => {
-      if (written === true) this.armSnapshotReap(scopeId, expiresAt);
+      if (written === true && expiresAt !== null) {
+        // The host names the tenant in the entry it writes. An entry that names none leaves only this copy to say whose the scope is.
+        const owner = audit.tenantId ?? this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0]?.tenant_id;
+        if (owner) this.armSnapshotReap(owner, scopeId, expiresAt);
+      }
       return written;
     };
     const cut = this.scopeCutOverTenant(scopeId, 'setScopeExpiresAt', audit.tenantId);
@@ -8640,7 +8652,7 @@ export class ControlPlaneDO extends DurableObject {
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntryInput): boolean | Promise<boolean> {
     const now = new Date().toISOString();
     const armed = (written: boolean): boolean => {
-      if (written) this.armSnapshotReap(scopeId, expiresAt);
+      if (written) this.armSnapshotReap(tenantId, scopeId, expiresAt);
       return written;
     };
     if (this.scopesCutOver(tenantId)) {

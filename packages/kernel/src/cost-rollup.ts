@@ -252,6 +252,16 @@ export const SCOPE_OBJECT_CLASSES: ReadonlySet<string> = new Set(['ScopeDO', SUP
 /** The name the platform gives a tenant's own object (`TenantDirectoryDO`): `tenant:<tenant id>`. */
 const TENANT_OBJECT_NAME = /^tenant:([0-9A-HJKMNP-TV-Z]{26})$/;
 
+/** The builder studio's script: platform code, whose objects serve one team each (#3316). */
+const BUILDER_SCRIPT = 'substrat-builder';
+/**
+ * A team's `BuilderAgent` is named after it, or after it and one of its scopes (`studioAgentName`):
+ * `<tenant id>` or `scope:<tenant id>:<scope id>`.
+ */
+const BUILDER_AGENT_NAME = /^(?:([0-9A-HJKMNP-TV-Z]{26})|scope:([0-9A-HJKMNP-TV-Z]{26}):[0-9A-HJKMNP-TV-Z]{26})$/;
+/** The builder's classes whose object is a container instance, so the container's label names its team. */
+const BUILDER_SANDBOX_CLASSES: ReadonlySet<string> = new Set(['Sandbox', 'BuildSandbox']);
+
 interface ScriptInfo {
   attribution: 'script' | 'platform' | 'unknown' | 'test';
   vertical: string | null;
@@ -392,6 +402,10 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
   for (const i of usage.doInvocations) {
     add(scriptRow(i.script, namespaces.get(i.namespaceId)?.objectClass ?? null), 'do_requests', i.requests, i);
   }
+  // A builder sandbox's object is its container instance, whose label the platform set to the team.
+  const containerTenant = new Map<string, string>();
+  for (const c of usage.containers ?? []) if (c.tenant !== null && dir.tenants?.has(c.tenant)) containerTenant.set(c.instanceId, c.tenant);
+
   for (const o of usage.doObjects) {
     const ns = namespaces.get(o.namespaceId);
     const scope = dir.objects.get(o.objectId);
@@ -419,7 +433,17 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
       // runs in a platform script, so the name is the platform's, and the tenant must be one the
       // directory holds. Any other platform object serves every tenant and stays `platform`.
       const named = base.attribution === 'platform' && o.name !== undefined ? TENANT_OBJECT_NAME.exec(o.name)?.[1] : undefined;
-      const objectTenant = named !== undefined && dir.tenants?.has(named) ? named : null;
+      // The builder's objects each serve one team (#3316): an agent by the name the platform gave
+      // it, a sandbox by its container's label that day. Named, never billed, as a tenant's object is.
+      const builder = base.attribution === 'platform' && base.script === BUILDER_SCRIPT ? base.objectClass : null;
+      const builderTenant =
+        builder === 'BuilderAgent' && o.name !== undefined
+          ? ((m) => m?.[1] ?? m?.[2])(BUILDER_AGENT_NAME.exec(o.name))
+          : builder !== null && BUILDER_SANDBOX_CLASSES.has(builder)
+            ? containerTenant.get(o.objectId)
+            : undefined;
+      const objectTenant =
+        named !== undefined && dir.tenants?.has(named) ? named : builderTenant !== undefined && dir.tenants?.has(builderTenant) ? builderTenant : null;
       // A vertical script's object of a class that holds no scope is the installation's when the
       // directory records one tenant's scopes in that script. A scope class's object is not: its id
       // is recorded later, and an object of an unknown class may be one.

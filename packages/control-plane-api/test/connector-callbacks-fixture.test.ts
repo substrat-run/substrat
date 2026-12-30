@@ -25,7 +25,7 @@ import {
   type TenantId,
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
-import { ConnectionRelayError, receiveConnectorWebhook, relayConnectionBind, relayConnectionUpsert, verticalConnectorBinder, verticalConnectorSweeper, type VerticalConnectorDeps } from '../src/index.js';
+import { ConnectionRelayError, connectorWebhookAddress, enterConnectorWebhook, receiveConnectorWebhook, relayConnectionBind, relayConnectionUpsert, verticalConnectorBinder, verticalConnectorSweeper, WebhookAdmission, type VerticalConnectorDeps } from '../src/index.js';
 import { heldVersion } from './held-manifest.js';
 
 /**
@@ -180,6 +180,7 @@ describe('examples/connector-callbacks', () => {
     let dir: string;
     let host: SqliteScopeHost;
     let calls: ConnectorCallRequest[];
+    const BOX_KEY = new Uint8Array(32).fill(7);
     let upCalls: string[];
     const staff = platformActorId.parse(ulid());
     const person = principalId.parse(ulid());
@@ -198,7 +199,10 @@ describe('examples/connector-callbacks', () => {
       if (!input.startsWith(CONTROL_PLANE) || init.headers[PLATFORM_SECRET_HEADER] !== PLATFORM_SECRET) return new Response('unauthorized', { status: 401 });
       const body: unknown = JSON.parse(init.body);
       try {
-        if (path === '/internal/connections/upsert') return Response.json(await relayConnectionUpsert(host, staff, body, { declarationOf: async () => ({ declaration: hookDeclaration() }) }));
+        if (path === '/internal/connections/upsert') return Response.json(await relayConnectionUpsert(host, staff, body, {
+          declarationOf: async () => ({ declaration: hookDeclaration() }),
+          webhookAddress: (id) => connectorWebhookAddress(connectorDeps(host, staff, t, calls), { boxKey: BOX_KEY, origin: CONTROL_PLANE }, id),
+        }));
         if (path === '/internal/connections/bind') return Response.json(await relayConnectionBind(host, staff, body, { proven: true, landings: landings() }));
       } catch (e) {
         if (e instanceof ConnectionRelayError) return Response.json({ detail: e.message }, { status: e.status });
@@ -210,7 +214,7 @@ describe('examples/connector-callbacks', () => {
       const app = new Hono();
       mountRoutes(app, { stub: () => host.getScope(person, t, a), nodeFor: () => ({ tenantId: t, scopeId: a }) });
       const res = await app.request('/api/callbacks/hook', { method: 'POST', body: JSON.stringify({ signingSecret }) }, { CONTROL_PLANE_URL: CONTROL_PLANE, PLATFORM_SECRET });
-      return { status: res.status, body: (await res.json()) as { step: string; connectionId: string } };
+      return { status: res.status, body: (await res.json()) as { step: string; connectionId: string; webhookAddress: string } };
     };
     /** The platform's pass, with an app-defined connection's sweeper and binder as the control plane gives them. */
     const pass = () =>
@@ -259,8 +263,11 @@ describe('examples/connector-callbacks', () => {
 
     it("stores the connection and keeps its id without asking for a bind, and lands a call once the platform's pass has bound it", async () => {
       const pressed = await press(SIGNING);
-      expect(pressed).toEqual({ status: 200, body: { step: 'done', connectionId: expect.any(String) } });
+      expect(pressed).toEqual({ status: 200, body: { step: 'done', connectionId: expect.any(String), webhookAddress: expect.any(String) } });
       const id = pressed.body.connectionId;
+      // The address the app shows is one the platform's own route takes, for this connection.
+      const call = { boxKey: BOX_KEY, address: pressed.body.webhookAddress.split('/').at(-1), source: 'a', now: Date.now() };
+      expect(await enterConnectorWebhook(new WebhookAdmission(), call)).toMatchObject({ connectionId: id });
       expect(upCalls).toEqual(['/internal/connections/upsert']);
       expect((await read()).hook).toBe(id);
       expect(await host.admin.listConnections(staff, { tenantId: t })).toEqual([expect.objectContaining({ id, provider: 'fixture.hook', ownerScopeId: null, createdBy: person })]);

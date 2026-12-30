@@ -746,6 +746,16 @@ describe('the installs a vertical still backs', () => {
     expect((await host.admin.getScopeRecord(staff, a.tenant, mine))?.status).toBe('active');
   });
 
+  it('a delete without a copy is re-checked for the typed phrase before anything is read or changed (#5537)', async () => {
+    const { a } = await teams();
+    const mine = await install(a, a.vertical, 'hr');
+    const body = { scopeIds: [mine], confirm: '1', withoutCopy: { scopeId: mine, acknowledge: 'yes', reason: 'x' } };
+    const res = await req('POST', inTeam(a, `${slugPath(a.vertical)}/scopes/retire`), { body });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toMatch(/type “delete without a copy”/);
+    expect((await host.admin.getScopeRecord(staff, a.tenant, mine))?.status).toBe('active');
+  });
+
   it('a viewer reads the installs and may not review, move or retire them', async () => {
     const { a } = await teams();
     const viewer = principalId.parse(ulid());
