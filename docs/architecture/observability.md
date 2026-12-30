@@ -58,6 +58,12 @@ P999. This is what powers Cloudflare's Observability tab. Retention 7 days (paid
 per event past the included quota. Enabled namespace-wide via the dispatch worker or per
 user worker at upload.
 
+One account may hold more than one environment, so the control plane's reads by script name
+(`/observability/logs`, `/observability/metrics-series`, `/platform/do-namespaces`) answer for this
+environment's own services: a script in its dispatch namespace, or a platform worker of its kind.
+Any other name is refused, and rows and lines that name another namespace are left out
+(`environment-services.ts`). A log line that names no namespace stays: nothing places it.
+
 **Workers Analytics Engine** — custom datapoints (1 index + 20 blobs + 20 doubles),
 3-month retention, SQL-over-HTTP read API, adaptive sampling *per index value*. The
 documented WfP pattern for per-user aggregates: "write/query events by script tag to get

@@ -52,6 +52,8 @@ export interface RecentLogEvent {
   level: string | null;
   message: string | null;
   service: string | null;
+  /** The pool the service ran in, where the line says so (as `ServiceMetricsRow.namespace`). Absent: the line does not say. */
+  namespace?: string;
   /** How the invocation ended (e.g. `ok`, `exception`), provider-worded. */
   outcome: string | null;
   /** What set the invocation off — an operation/route/RPC name (e.g. `default.importDump`).
