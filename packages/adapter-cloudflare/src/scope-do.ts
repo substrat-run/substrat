@@ -816,7 +816,7 @@ import {
   asyncLinePass,
   type AsyncLinePass,
   resolveCapabilitySession,
-  revokeCapabilitiesOfErased,
+  revokeLinksOfErased,
   revokeCapabilityAsPlatform,
   readCapabilityPage,
   domainEventOf,
@@ -19691,7 +19691,7 @@ function scopeClass(
       const deliveryErrors = this.sql.exec(DELIVERY_ERROR_REDACTION_SQL, REDACTED_DELIVERY_NOTE, REDACTED_DELIVERY_NOTE, subjectId).rowsWritten;
       const sql = doRedactionSql(this.sql);
       // The links the person made, and those that would make somebody else them.
-      const links = revokeCapabilitiesOfErased(doSpineSql(this.sql), subjectId, at);
+      const links = revokeLinksOfErased(doSpineSql(this.sql), subjectId, at);
       const intents = this.redactSubjectIntents(subjectId, at);
       // The job-run tables (#1632) — the kernel's walk, so the pure host runs the
       // identical SQL.

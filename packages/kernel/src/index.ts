@@ -543,7 +543,7 @@ export {
   redactSecrets,
   redactSecretText,
   resolveCapabilitySession,
-  revokeCapabilitiesOfErased,
+  revokeLinksOfErased,
   revokeCapabilityAsPlatform,
   CAPABILITY_BECOME_MINT_OPERATION,
   becomeMintCheck,

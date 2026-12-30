@@ -70,7 +70,7 @@ async function markIn(
     await holder.signInRecords('append', tenantId, scopeId, { erased: [principal] });
   } catch (e) {
     // A store from before erasure marks can take none. It holds nobody up where it holds nothing about them.
-    const holds = PERSON_TABLES.some((table) => before.rows[table]?.some((row) => row['principal'] === principal));
+    const holds = NAMING_TABLES.some((table) => before.rows[table]?.some((row) => row['principal'] === principal));
     if (e instanceof SignInRecordsRefused && e.why === 'missing-table' && !holds) return;
     throw e;
   }
@@ -86,6 +86,8 @@ async function markIn(
 
 /** The tables an `append` of an erasure removes a person's rows from (`platform-entry/identity-carry.ts`). */
 const PERSON_TABLES: readonly string[] = ['person_seat', 'person_profile', 'identity', 'invite'];
+/** Those, and the owner seat nobody has claimed yet: each row in one of these names somebody who can still get in. */
+const NAMING_TABLES: readonly string[] = [...PERSON_TABLES, 'pending_owner'];
 const ERASED_TABLE = 'person_erased';
 
 /**
@@ -93,11 +95,18 @@ const ERASED_TABLE = 'person_erased';
  * misses leaves the two unequal, so the copy is kept for staff rather than wiped.
  */
 function onlyErased(before: SignInRows, after: SignInRows, principal: string): boolean {
+  // Where the unclaimed seat was theirs, its claim link and reserved address go with it (`closeSeat`).
+  const closed = before['pending_owner']?.some((row) => row['principal'] === principal) ?? false;
+  const expected: SignInRows = !closed ? before : {
+    ...before,
+    owner_claim_capability: [],
+    owner_address: (before['owner_address'] ?? []).map((row) => ({ ...row, email: null })),
+  };
   const others = (rows: SignInRows, table: string, without: readonly string[]) => (rows[table] ?? [])
     .filter((row) => !(without.includes(table) && row['principal'] === principal))
     .map((row) => JSON.stringify(Object.entries(row).filter(([, value]) => value !== null).sort()))
     .sort()
     .join('\n');
   return [...new Set([...Object.keys(before), ...Object.keys(after)])].every((table) =>
-    others(before, table, [...PERSON_TABLES, ERASED_TABLE]) === others(after, table, [ERASED_TABLE]));
+    others(expected, table, [...NAMING_TABLES, ERASED_TABLE]) === others(after, table, [ERASED_TABLE]));
 }

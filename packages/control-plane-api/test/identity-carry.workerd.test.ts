@@ -381,6 +381,10 @@ describe('one scope’s identity rows, from one script to another', () => {
     for (const sub of ['sub|ann', 'sub|both', 'sub|cached', 'sub|bob']) {
       await b.sql('INSERT INTO session_refresh (sid, sub, refresh_token, updated_at) VALUES (?, ?, ?, ?)', `sid-${sub}`, sub, 'token', '2026-12-01');
     }
+    // Erasing somebody else leaves the seat still waited for, its link and its address.
+    const waiting = await seats(b);
+    expect((await b.call('append', { scopeId: SCOPE, erased: ['P-gone'] })).status).toBe(200);
+    expect(await seats(b)).toEqual(waiting);
     expect((await b.call('append', { scopeId: SCOPE, erased: ['P-owner', 'P-ann'] })).status).toBe(200);
     expect(await seats(b)).toEqual({
       pending: [{ principal: 'P-other' }],
@@ -399,6 +403,12 @@ describe('one scope’s identity rows, from one script to another', () => {
     expect((await b.call('replace', carried((await read(a))['rows'], 'M1', { kind: 'digest', digest: there['digest'] }))).status).toBe(200);
     expect(await seats(b)).toEqual({ pending: [], links: [], addresses: [{ scope_id: SCOPE, email: null }] });
     expect(await b.sql('SELECT principal FROM owner_of_record')).toEqual([{ principal: 'P-owner' }]);
+    // Where somebody else is the erased one, the seat arrives whole.
+    const c = script('c-seat-move');
+    await c.sql('INSERT INTO person_erased (scope_id, principal) VALUES (?, ?)', SCOPE, 'P-gone');
+    const empty = await read(c);
+    expect((await c.call('replace', carried((await read(a))['rows'], 'M1', { kind: 'digest', digest: empty['digest'] }))).status).toBe(200);
+    expect(await seats(c)).toEqual(await seats(a));
   });
 
   it('an ended session is added, and the later end wins from either side', async () => {

@@ -1912,7 +1912,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'retryOwedDependentErasures',
   'revokeBecomeCapabilityAsPrincipal',
-  'revokeCapabilitiesOfErased',
+  'revokeLinksOfErased',
   'revokeCapabilityAsPlatform',
   'revokeConnectLinkRow',
   'revokeFindingRule',
