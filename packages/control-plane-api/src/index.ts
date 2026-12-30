@@ -806,6 +806,7 @@ export {
   REQUEST_SEARCH_NOT_COUNTED,
   LOG_PATTERN_TOP,
   LOGS_INCOMPLETE_HEADER,
+  LOGS_UNPLACED_HEADER,
   LOGS_EMPTY_REASON_HEADER,
   INVOCATION_KINDS,
   invocationKindOf,
@@ -819,6 +820,7 @@ export {
 } from './storage-meter.js';
 export type { StoragePageInput, StorageScope } from './storage-meter.js';
 export type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
+export type { EnvironmentNamespace } from './environment-services.js';
 export { createCfDoNamespaceReader, namespacesForScript } from './do-namespaces.js';
 export type { DoNamespaceReader, DoNamespaceRecord, CfDoNamespaceOptions } from './do-namespaces.js';
 export {

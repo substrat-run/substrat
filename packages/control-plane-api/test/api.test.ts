@@ -9657,6 +9657,7 @@ describe('control-plane API — runtime descriptor + store inventory', () => {
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       platformRuntime: RUNTIME,
+      listNamespaceScripts: async () => ['crm-serving', 'other-serving'],
       doNamespaces: {
         list: async () => [
           { id: 'ns-identity', className: 'IdentityDO', script: 'crm-serving', name: null, useSqlite: true },

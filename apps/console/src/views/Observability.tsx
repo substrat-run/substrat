@@ -30,13 +30,14 @@ const pct = (part: number, whole: number) => (whole === 0 ? '—' : `${((part / 
  * (`x-substrat-logs-incomplete`, #2520): the read stopped before it could vouch for the whole
  * window, so a short page is not "nothing more". `logsPanelOf` decides when it shows.
  */
-export function LogsIncompleteNotice() {
+export function LogsIncompleteNotice({ more }: { more?: string }) {
   return (
     <div
       role="status"
       style={{ padding: '10px 16px', fontSize: 12.5, background: 'var(--status-warning-bg)', color: 'var(--status-warning-fg)' }}
     >
       {LOGS_INCOMPLETE_NOTICE}
+      {more && ` ${more}`}
     </div>
   );
 }
@@ -49,7 +50,7 @@ export function LogsCard({ view }: { view: LogsView }) {
   const panel = logsPanelOf(view);
   return (
     <>
-      {panel.notice && <LogsIncompleteNotice />}
+      {panel.notice && <LogsIncompleteNotice more={panel.unplacedNotice} />}
       {panel.failure !== null ? (
         <div style={{ padding: 16, fontSize: 13, color: 'var(--status-danger-fg)' }}>{panel.failure}</div>
       ) : (

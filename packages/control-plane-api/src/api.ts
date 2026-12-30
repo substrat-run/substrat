@@ -684,7 +684,7 @@ import {
   type MintedStore,
 } from './tenant-stores.js';
 import { mintPushToken, pushActorFor } from './push-token.js';
-import { TENANT_SERIES_SCOPE_CAP, REQUEST_FACET_KEYS, LOGS_INCOMPLETE_HEADER, LOGS_EMPTY_REASON_HEADER, type LogsEmptyReason, type ObservabilityReader } from './observability.js';
+import { TENANT_SERIES_SCOPE_CAP, REQUEST_FACET_KEYS, LOGS_INCOMPLETE_HEADER, LOGS_UNPLACED_HEADER, LOGS_EMPTY_REASON_HEADER, type LogsEmptyReason, type ObservabilityReader } from './observability.js';
 import {
   parseTenantRequestQuery,
   parseTenantWindowQuery,
@@ -698,6 +698,7 @@ import {
 import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import type { DirectoryCopyByReference, DirectoryCopyReferenceReadout } from '@substrat-run/contracts';
 import { namespacesForScript, type DoNamespaceReader } from './do-namespaces.js';
+import { environmentServices, type EnvironmentNamespace } from './environment-services.js';
 import type {
   DirectoryBackup,
   DirectoryBackupStore,
@@ -1296,6 +1297,11 @@ export interface ControlPlaneApiOptions {
    * with. Absent ⇒ that route 501s.
    */
   listNamespaceScripts?: ListNamespaceScriptsFn;
+  /**
+   * The environment's dispatch namespaces beside the one its apps run in (`platformRuntime`), such as the
+   * outside connectors': the reads by script name answer for what runs in them too.
+   */
+  furtherNamespaces?: readonly EnvironmentNamespace[];
   /**
    * The environment's default Workers trace rates (#3358), each a head sampling rate in 0–1: for a
    * vertical's serving script, and for each version's own archive script, where its previews run.
@@ -23212,6 +23218,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // tell from "no window set": one is unknown, the other is kept until somebody erases it.
   app.get('/platform/retention', (c) => c.json(options.platformRetention ?? null));
 
+  // The provider's logs, metrics and object namespaces are the whole account's, so every route that
+  // reads them by script name asks here. Absent with no runtime: such a host has one environment.
+  const ownEnvironment = options.platformRuntime
+    ? environmentServices({
+        namespaces: [
+          { name: options.platformRuntime.dispatchNamespace, ...(options.listNamespaceScripts ? { listScripts: options.listNamespaceScripts } : {}) },
+          ...(options.furtherNamespaces ?? []),
+        ],
+        ...(options.observability?.serviceMetricsSeries
+          ? { counted: options.observability.serviceMetricsSeries.bind(options.observability) }
+          : {}),
+      })
+    : undefined;
+
   // Which Durable Object namespaces one script defines — the id the dashboard addresses a
   // namespace by, which nothing else in the platform record carries. Narrowed to the asked-
   // for script SERVER-side: the account-wide listing is one row per pushed script and has no
@@ -23222,6 +23242,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuseStatus(c, 501, 'durable-object namespace lookup is not configured on this control plane');
     }
     const { script } = z.object({ script: z.string().min(1).max(200) }).parse({ script: c.req.query('script') });
+    await ownEnvironment?.assertOwn([script]);
     return c.json(namespacesForScript(await options.doNamespaces.list(), script));
   });
 
@@ -23238,6 +23259,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // rows in its own worker. So every one of the fleet's numbers crossed the seam and
   // the narrowing was a `.filter()` in the caller — the exact shape the issue is about,
   // on the route where a mistake is least visible.
+  //
+  // For every caller the answer holds this environment's own services only (`ownEnvironment`), and a
+  // staff caller naming another service is refused.
   app.get('/observability/metrics', async (c) => {
     if (!options.observability) {
       return refuseStatus(c, 501, 'observability is not configured on this control plane');
@@ -23246,7 +23270,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       .object({ hours: z.coerce.number().int().min(1).max(72).default(24) })
       .parse({ hours: c.req.query('hours') });
     const owned = await ownedServices(c.get('principal'), c.get('actor'));
-    const rows = await options.observability.serviceMetrics({ hours });
+    const counted = await options.observability.serviceMetrics({ hours });
+    const rows = ownEnvironment ? counted.filter(ownEnvironment.ownRow) : counted;
     // The route takes no service filter, so the narrowing is on the way OUT. It is the
     // last step before the response either way: a row this tenant does not own must not
     // leave the plane, whatever the backend was asked.
@@ -23267,7 +23292,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // it will plot, which is what keeps scripts × buckets bounded.
     const services = c.req.queries('service') ?? undefined;
     const owned = await ownedServices(c.get('principal'), c.get('actor'));
-    if (!owned) return c.json(await options.observability.serviceMetricsSeries({ hours, services }));
+    if (!owned) {
+      if (services) await ownEnvironment?.assertOwn(services);
+      const counted = await options.observability.serviceMetricsSeries({ hours, services });
+      return c.json(ownEnvironment ? counted.filter(ownEnvironment.ownRow) : counted);
+    }
     // A confined principal plots its own services: what it asked for, intersected —
     // and its whole set when it asked for none, since an unfiltered ask here means
     // "everything I may see", never "everything there is". Asking for nothing but
@@ -23276,7 +23305,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const narrowed = (services ?? [...owned]).filter((s) => owned.has(s));
     if (narrowed.length === 0) return c.json([]);
     const rows = await options.observability.serviceMetricsSeries({ hours, services: narrowed });
-    return c.json(rows.filter((r) => owned.has(r.service)));
+    return c.json(rows.filter((r) => owned.has(r.service) && (ownEnvironment?.ownRow(r) ?? true)));
   });
 
   // D-90: which deployed apps make a synchronous call into another app, as themselves, that is
@@ -23370,7 +23399,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   const logsEmptyReason = async (admin: HostAdmin, actor: PlatformActorId, service: string, hours: number): Promise<LogsEmptyReason> => {
     const calls = await options.observability
       ?.serviceMetricsSeries?.({ hours, services: [service] })
-      .then((rows) => rows.some((r) => r.service === service && r.requests > 0), () => undefined);
+      .then((rows) => rows.some((r) => r.service === service && r.requests > 0 && (ownEnvironment?.ownRow(r) ?? true)), () => undefined);
     if (calls === false) return 'no-calls';
     if (!calls) return 'unknown';
     const record = await admin
@@ -23411,7 +23440,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         hours: c.req.query('hours'),
         limit: c.req.query('limit'),
       });
-    const { events, incomplete } = await options.observability.recentLogs(input);
+    if (!ownedLogServices && input.services) await ownEnvironment?.assertOwn(input.services);
+    const read = await options.observability.recentLogs(input);
+    let { events, incomplete } = read;
+    if (ownEnvironment) {
+      // Each line is placed by what it says of itself, whatever its script is called.
+      const placed = ownEnvironment.ownLines(events);
+      events = placed.own;
+      // The page was filled with lines that are left out here, so it may hold fewer than the window does.
+      if (events.length < read.events.length) incomplete = true;
+      if (placed.unplaced > 0) c.header(LOGS_UNPLACED_HEADER, String(placed.unplaced));
+    }
     // The body stays the list every caller reads; a read that stopped short of vouching for the
     // whole window says so beside it, so a short page is never silently "nothing more".
     if (incomplete) c.header(LOGS_INCOMPLETE_HEADER, '1');

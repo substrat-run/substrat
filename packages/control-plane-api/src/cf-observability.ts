@@ -3058,7 +3058,12 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       .map((e) => {
         // #2762: a row matched by the stamped id shows the id searched for.
         const invocationId = ((e['source'] ?? {}) as Record<string, unknown>)['invocationId'];
-        return typeof invocationId === 'string' ? { ...projectEvent(e), invocationId } : projectEvent(e);
+        const namespace = ((e['$workers'] ?? {}) as Record<string, unknown>)['dispatchNamespace'];
+        return {
+          ...projectEvent(e),
+          ...(typeof namespace === 'string' && namespace !== '' ? { namespace } : {}),
+          ...(typeof invocationId === 'string' ? { invocationId } : {}),
+        };
       });
     return { events, incomplete };
   }
