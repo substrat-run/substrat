@@ -575,7 +575,9 @@ container awake — which is correct, since a preview of nothing running is mean
 that tab is one of the two things that wakes it.
 
 The frame is sandboxed: the app keeps its own origin, sign-in, forms, popups and downloads, and
-cannot move the studio's window, itself or through a popup (`web/src/PreviewFrame.tsx`). Every
+cannot move the studio's window, itself or through a popup (`web/src/PreviewFrame.tsx`). A sign-in
+that takes over the whole window does not complete in the frame, and one in a popup may not when its
+page sets `Cross-Origin-Opener-Policy`: "open in new tab" is the way for both. Every
 answer of the hosted studio carries a content policy that frames https alone and lets nothing frame
 the studio (`src/page-policy.ts`), so the tab's address field takes https only; the local studio's
 also takes http.
