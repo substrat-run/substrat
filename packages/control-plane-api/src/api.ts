@@ -460,7 +460,7 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { leaveMovedSource, MOVE_SEAL_TIMES, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, familyRefusal, leftBehindNote, uncarriedStateRefusal } from './uncarried-state.js';
 import {
   MODEL_USAGE_HISTORY,
@@ -9784,6 +9784,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           const last = copy && await sealMove(copy, moveSealTimes, retryTransient);
           if (last && 'refused' in last) {
             if (last.refused === 'busy') throw anotherMoveUnderWay(scopeId);
+            if (last.refused === 'not-own-copy') throw changed();
             changedSince = true;
           } else sealed = last;
         }
@@ -10574,6 +10575,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           break;
         }
         if (last.refused === 'busy') throw anotherMoveUnderWay(scope.id);
+        if (last.refused === 'not-own-copy') {
+          throw new ControlPlaneError(412, `the copy of scope ${scope.id} in '${stale.to}' is another move's by now, so nothing was bound. Reload the scope and retry`);
+        }
       } catch (e) {
         await dropUnboundCopy(c, scope, versionId, stale); // no bind follows
         throw e;
@@ -10666,7 +10670,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /**
    * The copy a carry restored for a bind that did not land, wiped unless the scope routes to
-   * that script now. Best effort: it never throws, and a failure is recorded.
+   * that script now, or another open move is going there. Best effort: it never throws, and a failure is recorded.
    *
    * `bound`: the bind DID land, and the route has moved off this carry's destination since (#3230).
    * That store was live, so whatever moved the route away from it carried out of it, and wipes it
@@ -10691,7 +10695,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.to, carried.moveId, 'done');
         return;
       }
-      const wiped = await wipeCarriedCopy(carried.dest, scope, { loadStamp: carried.restoredStamp }, route ?? carried.from);
+      // The target is emptied only where the copy in it is this carry's own (its stamp) and no other move is going there.
+      const wiped = await anotherMoveGoesTo(c.var.admin, c.get('actor'), { tenantId: scope.tenantId, scopeId: scope.id }, carried.to, [carried.moveId])
+        ? 'refused'
+        : await wipeCarriedCopy(carried.dest, scope, { loadStamp: carried.restoredStamp }, route ?? carried.from);
       // Refused (a load since) or pre-fence (#3230): the copy stays, named for reap and erasure.
       await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.to, carried.moveId,
         wiped === 'wiped' ? 'done' : 'retained');

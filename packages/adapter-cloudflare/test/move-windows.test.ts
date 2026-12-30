@@ -205,3 +205,89 @@ describe('a move that ends before its route changed leaves the app writable', ()
     expect(MOVE_SEAL_TIMES).toEqual({ sealMs: 60_000, flipMs: 30_000 });
   });
 });
+
+it('leaves nothing in a script that two moves loaded and neither reached, once both have died', async () => {
+  const a = await w.publish(['A', 'B'], 'B');
+  const n = await w.install(a, 'own script');
+  for (let i = 0; i < 2; i++) {
+    let died!: () => void;
+    const dead = new Promise<void>((resolve) => (died = resolve));
+    w.steps.after = ({ s, script, path }) => {
+      if (s !== n.s || script !== 'B' || !path.startsWith('/internal/restore')) return Promise.resolve();
+      died();
+      return new Promise<never>(() => {});
+    };
+    void w.bind(n, a.versions[1]!);
+    await dead;
+  }
+  delete w.steps.after;
+  expect(await w.heldIn(n, 'B')).toEqual(['first']);
+  await w.sweepExpired();
+  expect([await w.heldIn(n, 'B'), await w.seen(n)]).toEqual([[], ['first']]);
+});
+
+describe('an app bound to one version by two requests at once answers with its notes', () => {
+  /** Runs the second request, which fails, whole at `when` of the first; `then` is what the first one meets once its bind has landed. */
+  const twoBinds = async (when: 'before the first holds its copy' | 'once the source is sealed', then?: () => Promise<void>) => {
+    const a = await w.publish(['A', 'B'], 'B');
+    const n = await w.install(a, 'own script');
+    const to = a.versions[1]!;
+    let second: { status: number } | undefined;
+    const runSecond = async () => {
+      // The second copies too, and then cannot read its source again.
+      let loaded = false;
+      w.steps.before = async ({ path, script, s, act }) => {
+        if (s !== n.s) return;
+        if (script === 'B' && path.startsWith('/internal/restore')) loaded = true;
+        else if (loaded && script === 'A' && (path === '/internal/load-marker' || act === 'seal')) throw new Error('the script did not answer');
+      };
+      second = await w.bind(n, to);
+      w.steps.before = async ({ s }) => {
+        if (s === n.s && (await w.recordOf(n)).verticalVersionId === to) await then?.();
+      };
+    };
+    if (when === 'once the source is sealed') atLastRead(n, runSecond);
+    else {
+      w.steps.before = async ({ script, s, act }) => {
+        if (s === n.s && (script === 'B' ? act === 'hold' : act === 'seal')) await runSecond();
+      };
+    }
+    const first = w.bind(n, to);
+    return { n, to, first, second: () => second };
+  };
+
+  it('when the first request dies right after its bind', async () => {
+    let died!: () => void;
+    const dead = new Promise<void>((resolve) => (died = resolve));
+    const { n, first, second } = await twoBinds('once the source is sealed', () => {
+      died();
+      return new Promise<never>(() => {}); // the platform's next request is never answered, so nothing after it runs
+    });
+    await Promise.race([dead, first]);
+    delete w.steps.before;
+    expect(second()?.status).toBeGreaterThanOrEqual(400);
+    await w.sweep();
+    await w.sweepExpired();
+    expect(await w.seen(n), await w.account(n)).toEqual(['first']);
+  });
+
+  it('when the first request runs to its end', async () => {
+    const { n, first, second } = await twoBinds('once the source is sealed');
+    expect((await first).status).toBe(200);
+    expect(second()?.status).toBeGreaterThanOrEqual(400);
+    expect(await w.seen(n), await w.account(n)).toEqual(['first']);
+  });
+
+  it('from its source, writable, when the copy a move made is not its own any more', async () => {
+    const { n, to, first, second } = await twoBinds('before the first holds its copy');
+    const moved = await first;
+    delete w.steps.before;
+    expect(second()?.status).toBeGreaterThanOrEqual(400);
+    expect(moved.status, moved.text).toBe(412);
+    expect(await w.heldIn(n, 'B')).toEqual(['first']); // the request that failed left it to the one still going there
+    expect((await w.recordOf(n)).verticalVersionId).not.toBe(to);
+    await w.save(n, 'after');
+    await w.sweepExpired();
+    expect(await w.seen(n), await w.account(n)).toEqual(['first', 'after']);
+  });
+});

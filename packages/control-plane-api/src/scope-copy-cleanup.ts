@@ -60,6 +60,22 @@ export async function listAllScopeScriptCopies(
   }
 }
 
+/**
+ * Whether another move that may still land is going to this script. Its target is then not for a move that ended to
+ * empty, whatever that one had loaded there.
+ */
+export async function anotherMoveGoesTo(
+  admin: Pick<HostAdmin, 'listScopeScriptCopies'>, actor: PlatformActorId,
+  { tenantId, scopeId }: { tenantId: TenantId; scopeId: ScopeId }, script: string,
+  /** The move that ended, and any others known to have: a sweep's claim renews the lease of a move that died. */
+  ended: readonly string[],
+): Promise<boolean> {
+  const now = Date.now();
+  return (await listAllScopeScriptCopies(admin, actor, tenantId, scopeId)).some((c) =>
+    c.scriptRef === script && !ended.includes(c.moveId) && c.role === 'destination' && c.state === 'pending'
+    && c.leaseUntil !== null && Date.parse(c.leaseUntil) > now);
+}
+
 /** The directory's current routing decision, with no fallback to a different script. */
 async function routeOf(input: ScopeCopyCleanup, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
   const scope = await input.admin.getScopeRecord(input.actor, tenantId, scopeId);
@@ -356,6 +372,7 @@ export async function retryScopeScriptCopies(
  * An expired entry has no confirmed bind (the confirmation settles every entry of the move in
  * the bind's own write). So for each one:
  * - the scope routes to its script: that store is live, and the route reaches it (`done`);
+ * - a destination another open move is going to: `retained`, that move's to settle;
  * - a destination the scope does not route to: its restore, if it ever landed, is wiped, fenced
  *   on the load stamp the move recorded before restoring. The wipe loads the tombstone over the
  *   whole store, so nothing of the scope, an erased subject's rows included, is left in it, and
@@ -386,7 +403,7 @@ export async function settleExpiredScopeScriptCopies(
   for (const copy of claimed) {
     let outcome: ScopeCopyOutcome;
     try {
-      const state = await settledStateOf(input, copy);
+      const state = await settledStateOf(input, copy, claimed.map((c) => c.moveId));
       if (await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
         state, undefined, { claimedBy: owner })) {
         settled++;
@@ -403,12 +420,14 @@ export async function settleExpiredScopeScriptCopies(
   return { claimed: claimed.length, settled, failed };
 }
 
-async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<'done' | 'retained'> {
+/** `dead`: the moves this pass claimed, none of which can land any more. */
+async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, dead: readonly string[]): Promise<'done' | 'retained'> {
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
   if (!scope) return 'retained';
   const route = await routeOf(input, copy.tenantId, copy.scopeId);
   if (route === copy.scriptRef) return 'done';
   if (copy.role !== 'destination' || !copy.loadStamp) return 'retained';
+  if (await anotherMoveGoesTo(input.admin, input.actor, copy, copy.scriptRef, dead)) return 'retained';
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
   const result = await holder.wipeCarriedCopy({

@@ -183,6 +183,7 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   A move changes the route only onto its own copy, and only where that holds what the source
   confirmed. Its last steps go through `POST /internal/move-seal`, on both stores
   (`packages/control-plane-api/src/scope-move-seal.ts`):
+  - The target is held to the stamp this move's load left in it: no other move loads or empties it.
   - The source is sealed in the step that reads it last. It answers reads and refuses a write with a
     503 (`scope_moving`), to be sent again. A source that changed since the export is copied again.
   - The directory changes the route within 30 seconds of that or not at all (`notAfter` on the

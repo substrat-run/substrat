@@ -6,7 +6,8 @@ import type { VerticalClient } from './vertical-client.js';
 
 /**
  * The last steps of a move of a scope between two scripts (`moveOntoServing`, `bindAfterCarry`): the scope is served
- * from a copy that holds what its source confirmed. The source is sealed in the step that reads it for the last time
+ * from a copy that holds what its source confirmed, and that is this move's own. The target is held to the stamp the
+ * move's load left there, so no other move loads or empties it. The source is sealed in the step that reads it for the last time
  * (`MoveSealCall`), the directory changes the route within `flipMs` of that or not at all, and the source is then left
  * sealed for good. A move that ends before its route changed lets both go; one that died says nothing, and each
  * store's own clock lets it go after `sealMs`.
@@ -36,7 +37,7 @@ export type MoveSealed =
       /** The source runs a deployment that cannot seal: it was read right before the route changes, and no more. */
       sourceNotSealed?: true;
     }
-  | { refused: 'source-changed' | 'busy' };
+  | { refused: 'source-changed' | 'not-own-copy' | 'busy' };
 
 type Retry = <T>(fn: () => Promise<T>) => Promise<T>;
 
@@ -50,6 +51,12 @@ export async function sealMove(move: MoveCopy, times: MoveSealTimes, retry: Retr
   // Read before the first call, so the route's time runs out before the seal's does.
   const notAfter = new Date(Date.now() + times.flipMs).toISOString();
   try {
+    // The target first, so the source is sealed for as short a time as can be.
+    const held = await retry(() => sealIn(move.dest, scopeId, { act: 'hold', moveId, ms: times.sealMs, expect: { loadStamp: move.restoredStamp } }));
+    if (held === 'unfenced') {
+      const at = await retry(() => move.dest.loadMarker(scopeId));
+      if (at !== 'unfenced' && at.loadStamp !== move.restoredStamp) return await unsealed(move, 'not-own-copy');
+    } else if ('refused' in held) return await unsealed(move, held.refused === 'busy' ? 'busy' : 'not-own-copy');
     const sealed = await retry(() => sealIn(move.source, scopeId, { act: 'seal', moveId, ms: times.sealMs, expect: move.sourceMarker }));
     if (sealed === 'unfenced') {
       const at = await retry(() => move.source.loadMarker(scopeId));
