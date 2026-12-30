@@ -664,6 +664,60 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     expect(storeOf(to, sid).tables).not.toEqual(notes('kept'));
   });
 
+  it('a carry is in the ledger before it reads its source, so a removal made meanwhile finds it', async () => {
+    const sid = await fresh('carry-entry');
+    let open: unknown;
+    hooks.exported = async (ref, s) => {
+      if (ref === refOf.get(versions.v1) && s === sid) open ??= await ledgerOf(sid);
+    };
+    expect((await push('carry-entry', 'v2')).status).toBe(200);
+    expect(open).toEqual({ v1: 'pending', v2: 'pending' });
+  });
+
+  /** A push whose destination is found wiped at the tail's check, so the source is exported again; `during` runs as it is. */
+  const recarried = async (tag: string, during: (openHere: string[]) => Promise<void>) => {
+    const sid = await fresh(tag);
+    const to = refOf.get(versions.v2)!;
+    const from = refOf.get(versions.v1)!;
+    const entries = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((e) => e.scriptRef === to);
+    let known: string[] | undefined;
+    hooks.read = async (ref, s) => {
+      if (ref !== to || s !== sid || known) return;
+      known = (await entries()).map((e) => e.moveId);
+      storesOf(to).set(sid, { tables: carriedAwayDump({ to: from, at: new Date().toISOString() }), loadStamp: ulid(), revision: null });
+      hooks.exported = async (ref2, s2) => {
+        if (ref2 !== from || s2 !== sid) return;
+        await during((await entries()).filter((e) => e.state === 'pending' && !known!.includes(e.moveId)).map((e) => e.moveId));
+        delete hooks.exported; // a `during` that throws runs again at each retry of the export
+      };
+    };
+    const res = await push(tag, 'v2');
+    return { sid, to, res, entries };
+  };
+
+  it('a re-carry is in the ledger before it reads its source, so a removal made meanwhile finds it', async () => {
+    let open: string[] | undefined;
+    const { sid, to, entries } = await recarried('recarry-entry', async (here) => { open = here; });
+    expect(open).toHaveLength(1);
+    expect((await entries()).find((e) => e.moveId === open![0])?.state).toBe('done');
+    expect(storeOf(to, sid).tables).toEqual(notes('kept'));
+  });
+
+  it('a re-carry whose export fails leaves no entry of its own open', async () => {
+    let open: string[] | undefined;
+    let tries = 0;
+    const { sid, to, entries } = await recarried('recarry-export-fails', async (here) => {
+      open = here;
+      tries += 1;
+      throw new ControlPlaneError(500, 'the export failed');
+    });
+    delete hooks.exported;
+    expect(tries).toBe(2); // the export and its one retry: it never succeeded
+    expect(storeOf(to, sid).tables).not.toEqual(notes('kept'));
+    expect(open).toHaveLength(1);
+    expect((await entries()).find((e) => e.moveId === open![0])?.state).toBe('done');
+  });
+
   it('a source built before the fence is never wiped: the carry and the sweep both leave it retained (#3230)', async () => {
     const sid = await fresh('prefence-source');
     const from = refOf.get(versions.v1)!;
@@ -1305,6 +1359,36 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(error).toMatch(/NOT archived and still serves.*archive it without a copy/);
       expect(error).not.toContain('backup=false');
       expect(await statusOf(sid)).toBe('active');
+    });
+
+    it('a fork’s delete refuses a kept copy before anything goes, and deleting without a copy wipes both stores', async () => {
+      await servingOnce();
+      const prod = await install();
+      const fork = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: fork, vertical: slug, forkedFrom: prod, kind: 'archive' });
+      await host.admin.activateScope(staff, t, fork);
+      const from = refOf.get(versions.v1)!;
+      await host.admin.setScopeServingRef(staff, t, fork, SERVING);
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, fork, from, move, { role: 'source', leaseMs: SCOPE_COPY_LEASE_MS });
+      await host.admin.settleScopeScriptCopy(staff, t, fork, from, move, 'kept');
+      storesOf(SERVING).set(fork, { tables: notes('serving'), loadStamp: ulid(), revision: '1' });
+      storesOf(from).set(fork, { tables: notes('kept', 'late write'), loadStamp: ulid(), revision: '2' });
+      keptIn.add(`${from} ${fork}`);
+      const del = (body: unknown) => backed().request(`/tenants/${t}/scopes/${fork}/delete`, { method: 'POST', headers: asStaff, body: JSON.stringify(body) });
+
+      const refused = await del({});
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ reason: 'kept_copy', copyRefused: true });
+      expect(await statusOf(fork)).toBe('active');
+      expect(storeOf(SERVING, fork).tables).toEqual(notes('serving'));
+      expect(storeOf(from, fork).tables).toEqual(notes('kept', 'late write'));
+      expect(await backupsOf(fork)).toEqual([]);
+
+      const deleted = await del({ withoutCopy: { reason: 'the kept copy is not wanted' } });
+      expect(deleted.status, await deleted.clone().text()).toBe(200);
+      expect(await host.admin.getScopeRecord(staff, t, fork)).toBeUndefined();
+      expect([storesOf(SERVING).has(fork), storesOf(from).has(fork)]).toEqual([false, false]);
     });
 
     it('refuses while a kept copy is in another script, saying how many, and backup=false is the way past', async () => {

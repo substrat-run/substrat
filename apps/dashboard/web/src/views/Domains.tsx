@@ -7,7 +7,7 @@ import { act, refreshLive, reads, requestOf, useLive } from '../lib/live';
 import { Ic } from '../lib/icons';
 import { Page } from '../components/layout';
 import { card, CopyButton, MonoTag, PageTitle, Pill, type PillKind } from '../components/ui';
-import { relativeTime } from '../lib/format';
+import { relativeTime, shortDate } from '../lib/format';
 
 const COLS = '2.2fr 1.4fr 1.6fr 1fr 40px';
 const ROW_ICON = { width: 24, flexShrink: 0, '--wa-form-control-height': '24px', '--wa-form-control-padding-inline': '0', color: 'var(--text-tertiary)' } as CSSProperties;
@@ -31,6 +31,7 @@ export function Domains({ teamId, canManage }: { teamId: string; canManage: bool
   // "Load more" has walked are kept here and appended after it; a refresh of the first page leaves them.
   // Non-null `more.cursor` ⇒ older domains exist beyond the loaded page window.
   const first = useLive(reads.listDomains({}));
+  const kept = requestOf(useLive(reads.listKeptDomains({ limit: 200 })));
   const [more, setMore] = useState<{ rows: DomainRow[]; cursor: string | null } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [removedInPreview, setRemoved] = useState<readonly string[]>([]);
@@ -186,6 +187,27 @@ export function Domains({ teamId, canManage }: { teamId: string; canManage: bool
           </div>
         )}
       </div>
+      {kept.state === 'error' && <RequestError what="the addresses kept for your team" error={kept.error} onRetry={() => void load()} style={{ padding: 0 }} />}
+      {kept.state === 'ok' && kept.value.entries.length > 0 && (
+        <div style={{ ...card, overflow: 'hidden' }}>
+          <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)' }}>
+            <div style={{ fontSize: 13, fontWeight: 500 }}>Kept for you</div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
+              Addresses of your archived apps. Only your team can use them again.
+            </div>
+          </div>
+          {kept.value.entries.map((k) => (
+            <div key={k.hostname} className="m-row" style={{ display: 'grid', gridTemplateColumns: '2.2fr 1.4fr 1.6fr', alignItems: 'center', minHeight: 36, padding: '0 16px', fontSize: 13 }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{k.hostname}</span>
+              <span>{k.app}</span>
+              <span style={{ color: 'var(--text-tertiary)', fontSize: 12 }}>
+                {k.archivedAt ? `Archived ${shortDate(k.archivedAt)}` : 'Archived'}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
         Default hostnames (<span style={{ fontFamily: 'var(--font-mono)' }}>acme-hr.substrat.run</span>, …) are managed
         automatically and not listed here.

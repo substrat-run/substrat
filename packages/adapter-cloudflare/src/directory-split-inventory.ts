@@ -153,6 +153,9 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
     'the split: they exist only while both are written (3b–3e), and 3f’s reverse copy replaces them.', 2),
 
   row('writeAndAudit', '`writeAndAudit`', 'both', 'none', 'Split by caller: `WRITE_AND_AUDIT_CALLERS`.'),
+  ...['markScopeSettings', 'markScopeMove'].map((m) => row(m, 'transactionSync → D', 'tenant', 'none',
+    'A scope’s delivery lock (`scope_sign_in_detached`, D, beside the row it reads): judged and written in one unit, with no admin row. ' +
+    'For a cut-over tenant that unit is its object’s (`markSettingsIn`, `markMoveIn`).')),
 ];
 
 /**

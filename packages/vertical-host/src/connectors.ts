@@ -29,6 +29,7 @@ import {
   connectorCallRequest,
   connectorCallResponse,
   connectorConnectionSweepResult,
+  connectorSweepEveryMinutes,
   connectorSweepResult,
   sourcePresignAnswer,
   type ProviderUploadLimits,
@@ -58,6 +59,7 @@ import {
   credentialBoundFetch,
   deadlineFetch,
   globalFetch,
+  connectorPersonWaitOf,
   isConnectorRefusal,
   recordedConnectorFetch,
   settleConnectionUse,
@@ -118,6 +120,13 @@ export interface ConnectorDefinition {
    * connector defining this one defines `sweep` too.
    */
   sweepConnection?(ctx: ConnectionSweepContext): Promise<ConnectionSweepOutput>;
+  /**
+   * How often the platform sweeps the connection, in whole minutes from 15 to 1440 (a day); without it, at the
+   * platform's own cadence. The interval runs after a sweep that went well and answered no `more: true`. A
+   * failed one is tried again at the platform's cadence, and a new binding, credential, grant or version of the
+   * app is swept at the next pass whatever is left of the interval.
+   */
+  sweepEveryMinutes?: number;
   /** One routed event. */
   dispatch?(ctx: ScopedConnectionContext, event: DomainEvent): Promise<void>;
   /**
@@ -321,6 +330,11 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
     if (def.sweepConnection && !def.sweep) {
       throw new Error(`defineConnectors: ${provider} defines sweepConnection but no sweep — the platform still sweeps one binding at a time for an install on an earlier major, a named environment's own connection, and a connection with more than 100 bindings`);
     }
+    if (def.sweepEveryMinutes !== undefined) {
+      const every = connectorSweepEveryMinutes.safeParse(def.sweepEveryMinutes);
+      if (!every.success) throw new Error(`defineConnectors: ${provider}: ${every.error.issues[0]!.message}`);
+      if (!def.sweep) throw new Error(`defineConnectors: ${provider}: sweepEveryMinutes says how often sweep runs, and this connector defines no sweep`);
+    }
     const routed = (def.events ?? []).length > 0;
     if (routed && !def.dispatch) {
       throw new Error(`defineConnectors: ${provider} routes events (${def.events!.join(', ')}) but defines no dispatch`);
@@ -367,6 +381,7 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           sweeps: typeof d.sweep === 'function',
           // Present only when true, so a manifest without the hook is byte-for-byte the one before it.
           ...(typeof d.sweepConnection === 'function' ? { sweepsConnection: true as const } : {}),
+          ...(d.sweepEveryMinutes !== undefined ? { sweepEveryMinutes: d.sweepEveryMinutes } : {}),
           binds: typeof d.bind === 'function',
           dispatches: typeof d.dispatch === 'function',
           // Present only when set, so a connector that holds its credential declares what it did before.
@@ -506,9 +521,15 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
   let blockedAt = 0;
   let providerFailedAt = 0;
   const probing = req.role === 'probe' || req.role === 'probe-candidate';
+  // What a failed sweep can say it did not do: begin anything in its scope. A request still open may belong
+  // to a branch of the sweep that lands once it is answered, so nothing is said while one is.
+  let begunInScope = 0;
+  let openRequests = 0;
+  const nothingLanded = () => (req.role === 'sweep' && begunInScope === 0 && openRequests === 0 ? { nothingLanded: true as const } : {});
   const fetch: FetchLike = async (input, init) => {
     const started = Date.now();
     const begun = ++tick;
+    openRequests += 1;
     try {
       const response = await guarded(input, init);
       const durationMs = Math.max(0, Date.now() - started);
@@ -529,6 +550,8 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
       blocked = null;
       record(settleConnectionUse(req.provider, Math.max(0, Date.now() - started), { error }));
       throw error;
+    } finally {
+      openRequests -= 1;
     }
   };
 
@@ -536,7 +559,7 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
   const writes = new Map<string, unknown>();
 
   try {
-    const answered = await runRole(req, def, deps, fetch, store, writes);
+    const answered = await runRole(req, def, deps, fetch, store, writes, () => (begunInScope += 1));
     // A probe answers its failure rather than throwing it.
     const probe = blocked !== null && probing ? connectionProbe.safeParse(answered).data : undefined;
     const result = probe?.ok === false ? { ...probe, refused: req.role === 'probe-candidate', error: blocked } : answered;
@@ -555,9 +578,10 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
     if (blocked !== null && failure.origin !== 'platform') {
       // A probe's failure is read by the person connecting; the rest keep the connector's own sentence for its author.
       const error = probing ? blocked : `${blocked} The connector said: ${errorText(e)}`.slice(0, ERROR_MAX);
-      return { ok: false, refused: req.role === 'probe-candidate', error, uses, origin: 'unknown' };
+      return { ok: false, refused: req.role === 'probe-candidate', error, uses, origin: 'unknown', ...nothingLanded() };
     }
-    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses, ...failure };
+    const waits = req.role === 'sweep' || req.role === 'sweep-connection' ? connectorPersonWaitOf(e) : undefined;
+    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses, ...failure, ...nothingLanded(), ...(waits ? { waitsForPerson: waits } : {}) };
   }
 }
 
@@ -568,6 +592,8 @@ async function runRole(
   fetch: FetchLike,
   store: Map<string, unknown>,
   writes: Map<string, unknown>,
+  /** Called before anything that may write in the scope is begun. */
+  begins: () => void,
 ): Promise<unknown> {
   // Cut here too, whatever the call carried: a field this version has injected reaches no hook.
   if (req.role === 'probe-candidate') return probeAnswer(await def.probeCandidate(credentialForCode(def, req.secret), { fetch }));
@@ -682,8 +708,10 @@ async function runRole(
   const binding = req.role === 'bind' ? null : req.binding;
   const eventId = req.role === 'dispatch' ? req.event.id : undefined;
   const { id, tenantId } = connection;
-  const invoke = async <O>(operation: string, input?: unknown): Promise<O> =>
-    (await deps.host.connectorInvokeLocal(id, tenantId, scopeId, operation, externalInput(input))) as O;
+  const invoke = async <O>(operation: string, input?: unknown): Promise<O> => {
+    begins();
+    return (await deps.host.connectorInvokeLocal(id, tenantId, scopeId, operation, externalInput(input))) as O;
+  };
   const operation = binding?.operation ?? null;
   const ctx: ScopedConnectionContext = {
     ...base,
@@ -694,7 +722,10 @@ async function runRole(
     },
     invoke,
     attachments: {
-      upload: async (input) => attachmentRecord.parse(await deps.host.connectorAttachmentUploadLocal(id, tenantId, scopeId, input)),
+      upload: async (input) => {
+        begins();
+        return attachmentRecord.parse(await deps.host.connectorAttachmentUploadLocal(id, tenantId, scopeId, input));
+      },
       open: async (attachmentId): Promise<OpenedAttachment | null> => {
         const opened = await deps.host.connectorAttachmentOpenLocal(id, tenantId, scopeId, attachmentId, eventId);
         return opened && { ...opened, record: attachmentRecord.parse(opened.record) };

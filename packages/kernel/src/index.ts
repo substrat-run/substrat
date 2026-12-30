@@ -65,6 +65,7 @@ export type {
   FleetScopeFilter,
   FleetScopePage,
   ScopeHost,
+  DeleteSnapshotOptions,
   ImportAnswer,
   TenantFilter,
   ScopeListing,
@@ -158,6 +159,7 @@ export {
   observeStoreCall,
   readStoreDump,
   replayStoreErasures,
+  refuseStrayStoreCells,
   storeDumpPages,
   writeStoreDump,
   writeStoreDumpPages,
@@ -206,7 +208,7 @@ export type {
   ConnectorUploadInput,
   ScopedConnectionContext,
 } from './connection-context.js';
-export { ConnectorRefusal, isConnectorRefusal } from './connection-context.js';
+export { ConnectorRefusal, ConnectorWaitsForPerson, connectorPersonWaitOf, isConnectorRefusal } from './connection-context.js';
 export { CREDENTIAL_WATCH_MIN_LENGTH, CredentialBindingRefusal, credentialBoundFetch, type CredentialBindingViolation, type CredentialBoundFetchOptions } from './credential-bound-fetch.js';
 export {
   CLEARED_EMAIL_MARKER,
@@ -1957,6 +1959,8 @@ export { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnections
 export { AFTER_SCOPE_RETURNS_MS, afterScopeReturns, type AfterScopeReturns, type ReturnedScope } from './scope-returned.js';
 // The hostnames of a scope that is ending, released: both adapters' forced reap and the control plane's.
 export { releaseScopeHostnames } from './release-hostnames.js';
+// A platform address an archived app keeps: one rule for both adapters' lists, deletes, reaps and binds.
+export { heldHostnameSql, hostnameHoldLapsed, hostnameIsHeld, type HostnameUnbindOutcome } from './held-hostnames.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.
 export { PRE_PROMOTE_SNAPSHOT_TTL_MS, prePromoteSnapshotExpiresAt } from './snapshot-retention.js';
 // #2316: a vertical's declared connection landings, granted and bound by the connector pass.
@@ -2545,5 +2549,5 @@ export {
   type TenantStoragePruneRefusal,
   type TenantStoragePruneResult,
 } from './storage-prune-on-wake.js';
-export { UPLOADED_FILE_REASON, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, uploadedFileAccept, viewsMadeBy, withViewsLeftOut } from './load-schema-guard.js';
-export type { AcceptSchemaLoss, LoadSchemaLoss, LoadSchemaRecord } from './load-schema-guard.js';
+export { UPLOADED_FILE_REASON, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, schemaObjectsGone, uploadedFileAccept, viewsMadeBy, withViewsLeftOut } from './load-schema-guard.js';
+export type { AcceptedEmptyCells, AcceptSchemaLoss, LoadSchemaLoss, LoadSchemaRecord, RestoreScopeOptions } from './load-schema-guard.js';

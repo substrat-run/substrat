@@ -65,6 +65,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_SHORT_HOLD: DurableObjectNamespace;
   /** The same, switch on, whose wake wipes a copy left unserved after 200 ms (`ObjectScopeKeptCopyDO`). */
   OBJECT_SCOPE_KEPT_COPY: DurableObjectNamespace;
+  /** The same, switch on, with signals for reads on, moving into `SIGNALS_SCOPE` (`ObjectSignalsScopeDO`). */
+  OBJECT_SIGNALS_SCOPE: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
   OLDER_FACET_BUNDLE: string;
@@ -92,7 +94,7 @@ const fixtureScope = {
     compatibilityFlags: ['nodejs_compat'],
   }),
   app: 'facets-fixture',
-  forward: ['probe', 'hold', 'claimTenant', 'facetAdmits', 'holdAlarms', 'storageDigest', 'rowsTallied', 'failDestroy'],
+  forward: ['probe', 'hold', 'claimTenant', 'facetAdmits', 'holdAlarms', 'storageDigest', 'rowsTallied', 'failDestroy', 'wakeAnswer'],
 } satisfies Parameters<typeof defineScopeSupervisorDO>[0];
 
 export const ScopeDO = defineScopeSupervisorDO({ ...fixtureScope, prearmMs: FIXTURE_PREARM_MS });
@@ -243,6 +245,16 @@ export class ObjectScopeShortHoldDO extends defineScopeDO(MODULES, {}, { permiss
  * The object form whose wake wipes a copy left unserved after `KEPT_COPY_TEST_MS`, not `KEPT_COPY_MS`
  * (`kept-copy.test.ts`), so the timer's end need not wait the production window.
  */
+/**
+ * `read-signals-moved.test.ts`: the object form with signals for reads on, whose supervisor class is `SIGNALS_SCOPE`,
+ * so a page's socket can be open on the copy a move seals, and on the supervisor a rollback seals.
+ */
+export class ObjectSignalsScopeDO extends defineScopeDO(MODULES, {}, { permissions }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SUBSTRAT_READ_SIGNALS: 'on', SCOPE_SUPERVISED: env.SIGNALS_SCOPE } as ScopeDoEnv);
+  }
+}
+
 export const KEPT_COPY_TEST_MS = 200;
 /** Set on `globalThis` by `kept-copy.test.ts` to turn `ObjectScopeKeptCopyDO`'s move switch off: a registered move that cannot run. */
 export const KEPT_COPY_SWITCH_OFF = Symbol.for('substrat.test.kept-copy-switch-off');

@@ -14,6 +14,7 @@ import {
   lakeRetentionRefusal,
   queryDirectoryLake,
   readAdminLogHistory,
+  historyPageOf,
   readAdminLogHistoryPage,
   readFleetConnectionsLake,
   readWholeAdminLog,
@@ -165,6 +166,28 @@ describe('admin log history across the window (K-70)', () => {
     expect(lake.queries.every((q) => q.includes(`at < '${new Date(NOW - 60 * 86_400_000).toISOString()}'`))).toBe(true);
     // Without its window, the admin log is read as compare: the rows the prune took are not there.
     expect((await readAdminLogHistory(deps(admin, lake.engine, 'on'), { limit: 10 })).map((e) => e.id)).toEqual(['B0', 'B1', 'B2']);
+  });
+
+  it('shows a row the prune kept past the window once, across the cut, across a page and in the export', async () => {
+    // A2 is an open rewind's row: older than the window, kept in the directory, and in the lake like every row.
+    const open = entry('A2', OLD, T1, 'rewindIssuer');
+    const inDirectory = [open, entry('B1', NEW), entry('B2', NEW)];
+    const { admin } = adminOf(inDirectory);
+    const lake = lakeOf([entry('A1', OLD), open, ...inDirectory.slice(1)]);
+    const windowed = { ...deps(admin, lake.engine, 'on'), windows: { admin_log: 60 } };
+    for (const order of ['asc', 'desc'] as const) {
+      const ids: string[] = [];
+      let cursor: string | undefined;
+      for (let n = 0; n < 10; n++) {
+        const page = await readAdminLogHistoryPage(windowed, { order, limit: 2, ...(cursor !== undefined ? { cursor } : {}) });
+        ids.push(...page.entries.map((e) => e.id));
+        const next = historyPageOf(page, 2, (e) => e.id).nextCursor;
+        if (next === null) break;
+        cursor = next;
+      }
+      expect(ids).toEqual(order === 'asc' ? ['A1', 'A2', 'B1', 'B2'] : ['B2', 'B1', 'A2', 'A1']);
+    }
+    expect((await readWholeAdminLog(windowed, { tenantId: T1 as never })).map((e) => e.id)).toEqual(['A1', 'A2', 'B1', 'B2']);
   });
 
   it("narrowed to one app, reads that app's rows on both sides of the window, scanning past the other app's in the lake (K-68 3f)", async () => {

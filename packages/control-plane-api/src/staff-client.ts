@@ -104,7 +104,7 @@ import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
 import type { ClientProvisionScopeInput, PromotionImpact, RebindReview, ScopeMigrationStatus, VersionMigrations } from '@substrat-run/control-plane-client';
 import type { DoNamespaceRecord } from './do-namespaces.js';
 import type { RetirePlan } from './retire-plan.js';
-import { logsIncompleteOf, type ConnectorCallsBucket } from './observability.js';
+import { logsEmptyReasonOf, logsIncompleteOf, logsUnplacedOf, type ConnectorCallsBucket, type LogsEmptyReason } from './observability.js';
 import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
 import type { InstallReview } from './install-review.js';
 import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
@@ -185,6 +185,10 @@ export interface RecentLogsRead {
    * lines. `false` is its absence — the plane saying nothing, which for a complete page is all it says.
    */
   incomplete: boolean;
+  /** How many lines were left out because they name no namespace (`x-substrat-logs-unplaced`), absent when none. */
+  unplaced?: number;
+  /** Why `events` is empty (`x-substrat-logs-empty-reason`), absent when the plane states none. */
+  emptyReason?: LogsEmptyReason;
 }
 
 /**
@@ -756,6 +760,16 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // `storageStranded` as on the reap: the row is gone, but some storage could not be reached or wiped.
   deleteScope = (t: TenantId, s: ScopeId): Promise<{ deleted: ScopeId; storageStranded?: true }> =>
     this.json('DELETE', `/tenants/${t}/scopes/${s}`);
+  // #5537: the same delete after a copy the plane takes and checks, refused where it cannot; `plan` holds it to what the
+  // person confirmed (#4696). The fork's row goes with it, and no route reads a deleted fork's copy. `withoutCopy` is a
+  // person's answer to a refused copy (`copyRefusalOf`): delete anyway, and keep their reason. A route of its own, so a
+  // plane older than this client refuses and deletes nothing.
+  deleteScopeAfterCopy = (
+    t: TenantId,
+    s: ScopeId,
+    opts: { plan?: RetirePlan; withoutCopy?: { reason: string } } = {},
+  ): Promise<{ deleted: ScopeId; storageStranded?: true; backup?: ScopeBackup }> =>
+    this.post(`/tenants/${t}/scopes/${s}/delete`, opts);
 
   // No route DEFINES a role, by design: what a role means is the permission checkpoint.
   // Cursor is the composite `${tenantId}|${roleKey}` sort key (scope-host.ts listRoles).
@@ -804,9 +818,9 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * Create one instance of a vertical (K-31). The control plane calls the
    * vertical, because only it can create a usable scope DO.
    *
-   * Call this BEFORE `provisionScope`: the directory row should only exist once
-   * the vertical is ready, so a failure leaves an invisible orphan rather than a
-   * directory row promising a scope that is not there.
+   * Call this AFTER `provisionScope`: the plane reads the scope's row first and
+   * refuses one that is not recorded for this app. The row stays `provisioning`
+   * until `activateScope`, so a failure here leaves nothing serving.
    */
   provisionInstance = (
     verticalSlug: string,
@@ -1024,9 +1038,13 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     q: { service?: string; level?: string; hours?: number; limit?: number } = {},
   ): Promise<RecentLogsRead> => {
     const res = await this.send(`/observability/logs${query({ ...q })}`);
+    const emptyReason = logsEmptyReasonOf(res.headers);
+    const unplaced = logsUnplacedOf(res.headers);
     return {
       events: (await res.json()) as RecentLogEvent[],
       incomplete: logsIncompleteOf(res.headers),
+      ...(unplaced > 0 ? { unplaced } : {}),
+      ...(emptyReason ? { emptyReason } : {}),
     };
   };
   /** The bare list of `recentLogsRead`, for a caller that does not render `incomplete`. */

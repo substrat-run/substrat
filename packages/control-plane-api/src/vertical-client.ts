@@ -130,6 +130,23 @@ import {
   removedManagedClient,
   STUDIO_CLIENT_PATH,
   removedStudioClient,
+  ISSUER_REWIND_PATH,
+  issuerPoint,
+  issuerRewindEnded,
+  issuerRewindSettled,
+  issuerRewindStarted,
+  issuerRewindState,
+  type IssuerPoint,
+  type IssuerPointTake,
+  type IssuerRewindAddress,
+  type IssuerRewindCheck,
+  type IssuerRewindEnd,
+  type IssuerRewindEnded,
+  type IssuerRewindSettle,
+  type IssuerRewindSettled,
+  type IssuerRewindStart,
+  type IssuerRewindStarted,
+  type IssuerRewindState,
   MACHINE_CLIENT_PATH,
   ensuredMachineClient,
   pausedMachineClient,
@@ -536,7 +553,8 @@ function denialParams(scopeId: ScopeId, filter?: DenialFilter): URLSearchParams 
 /**
  * How long an AUDITED vertical call may run (#2064): the owner hand-over and the member changes,
  * and (#2089) the kill switches' delegated calls — a switch makes at most three (the fence
- * preflight, the move and one retry), well inside the settle's hour. An `intent` row is written
+ * preflight, the move and one retry), and a member, seat or owner removal at most `REMOVAL_SENDS_MAX`
+ * and one read, well inside the settle's hour. An `intent` row is written
  * before the call and its outcome after. The scheduled settle calls an intent with no outcome
  * `unknown` once its grace window has passed.
  * This bound is what keeps a live call from being settled: `settleUnrecordedOutcomes` refuses a
@@ -1088,6 +1106,8 @@ export interface ReconciledInstance {
   contractBindings?: { bound: number; unbound: number };
   /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
   seatedContracts?: string[];
+  /** #1722: the scope's store in this deployment is marked a kept copy (`releaseReconciledCopy`). */
+  keptCopy?: true;
 }
 
 /** What a prune visit answered about the scope's settled mail; nothing from a deployment older than it. */
@@ -1560,7 +1580,7 @@ export class VerticalClient {
     /** Who asked (#1686) — the vertical records it as the claim link's minter. */
     actor?: PlatformActorId;
   }): Promise<OwnerClaimLink> {
-    return ownerClaimLink.parse(await this.postInternal<unknown>('/internal/owner-claim', input, 'owner-claim'));
+    return ownerClaimLink.parse(await this.postInternal<unknown>('/internal/owner-claim', input, 'owner-claim', AUDITED_CALL_DEADLINE_MS));
   }
 
   /**
@@ -2461,8 +2481,45 @@ export class VerticalClient {
     return this.previewClientCall('DELETE', MACHINE_CLIENT_PATH, input, removedMachineClient, 'machine-client remove', input.scopeId, 'machine clients (#3134)');
   }
 
+  /**
+   * Taking an ISSUER back to an earlier point of its own data (contracts' `issuer-rewind.ts`), under the
+   * skew rule of the verbs above. Only the staff routes in `api.ts` call these; `issuer-rewind.ts` is the order.
+   */
+  async issuerRewindState(at: IssuerRewindAddress): Promise<IssuerRewindState> {
+    return this.issuerRewindCall('GET', '', at, issuerRewindState, 'read');
+  }
+  async checkIssuerRewind(input: IssuerRewindCheck): Promise<IssuerPoint> {
+    return this.issuerRewindCall('POST', '/check', input, issuerPoint, 'check');
+  }
+  async takeIssuerPoint(input: IssuerPointTake): Promise<IssuerPoint> {
+    return this.issuerRewindCall('POST', '/point', input, issuerPoint, 'point');
+  }
+  async startIssuerRewind(input: IssuerRewindStart): Promise<IssuerRewindStarted> {
+    return this.issuerRewindCall('POST', '/start', input, issuerRewindStarted, 'start');
+  }
+  async settleIssuerRewind(input: IssuerRewindSettle): Promise<IssuerRewindSettled> {
+    return this.issuerRewindCall('POST', '/settle', input, issuerRewindSettled, 'settle');
+  }
+  async endIssuerRewind(input: IssuerRewindEnd): Promise<IssuerRewindEnded> {
+    return this.issuerRewindCall('POST', '/end-everything', input, issuerRewindEnded, 'end');
+  }
+
+  private async issuerRewindCall<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    { tenantId, scopeId, ...rest }: IssuerRewindAddress & Record<string, unknown>,
+    schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
+    verb: string,
+  ): Promise<T> {
+    const query = method === 'GET' ? `?${new URLSearchParams({ tenantId, scopeId })}` : '';
+    return this.previewClientCall(
+      method, `${ISSUER_REWIND_PATH}${path}${query}`, method === 'GET' ? undefined : { tenantId, scopeId, ...rest },
+      schema, `issuer-rewind ${verb}`, scopeId, 'going back to an earlier point',
+    );
+  }
+
   private async previewClientCall<T>(
-    method: 'POST' | 'PATCH' | 'DELETE',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown,
     schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
@@ -2476,7 +2533,7 @@ export class VerticalClient {
       lost: `the auth server serving scope ${issuerScopeId} may or may not have acted on it.`,
       predates:
         `the auth server serving scope ${issuerScopeId} predates ${feature} — redeploy it, ` +
-        `then re-run. Nothing was registered or deleted there.`,
+        `then re-run. Nothing was changed there.`,
       shape: `auth server answered ${verb} with an unexpected shape for scope ${issuerScopeId}.`,
     };
     return this.parsedAnswer(verb, rule, schema, () =>
@@ -3195,7 +3252,7 @@ export class VerticalClient {
     };
   }
 
-  /** Release the marker of a kept copy that is the live store after all (#1722), at the revision read. */
+  /** Release the marker of a kept copy that is the live store after all (#1722), at the revision read, or at `mark`. */
   async releaseKeptCopy(input: {
     scopeId: ScopeId;
     revision: string | null;
@@ -3203,6 +3260,8 @@ export class VerticalClient {
     markCopy?: ScopeLineage;
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`. */
     loadStamp?: string | null;
+    /** The mark `keptCopy` answered, compared in place of `revision`. A deployment that predates it reads `revision`. */
+    mark?: KeptCopy;
   }): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
     const verb = 'kept-copy-release';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
@@ -3940,7 +3999,7 @@ export class VerticalClient {
       `${verb} (${path})`,
       res,
       'it may or may not have acted. If this deployment answers its app for /internal/*, it predates ' +
-        'this surface: redeploy the app (or, for a rebind, use abandonData).',
+        'this surface: redeploy the app, or ask platform staff.',
     )) as T;
   }
 
@@ -4753,6 +4812,17 @@ export async function abandonCopy(
 const BEGIN_CATCH_UP_MS = 20_000;
 
 /**
+ * A copy refused because the version of the app at one end was built before a copy could carry a value the
+ * scope holds. Nothing was copied, and the scope is as it was where it runs. `why` says it of an install, for
+ * the promote's adoption, which names the install it skipped (`adoptAndRebindOwnedScopes`).
+ */
+export class CopyNotCarried extends ControlPlaneError {
+  constructor(message: string, readonly why: string, options?: { cause?: unknown }) {
+    super(409, message, undefined, options);
+  }
+}
+
+/**
  * `tables` as a deployment answered them, their cells read back, refused if one did not cross whole:
  * a deployment built before a dump's bytes were tagged answers each as an object that says nothing.
  */
@@ -4762,9 +4832,10 @@ function carriedWhole(answered: ScopeDumpTable[]): ScopeDumpTable[] {
   const tables = tablesFromJson(answered);
   const cell = strayCell(tables);
   if (cell) {
-    throw new ControlPlaneError(
-      409,
-      `table "${cell.table}", column "${cell.column}" holds bytes, and the version of the app that runs was built before a copy could carry them: push the app again, built with a current kernel, and serve that version first`,
+    const held = `table "${cell.table}", column "${cell.column}" holds bytes`;
+    throw new CopyNotCarried(
+      `${held}, and the version of the app that runs was built before a copy could carry them: push the app again, built with a current kernel, and serve that version first`,
+      `its ${held}, and the version of the app it runs was built before a copy could carry them`,
     );
   }
   return tables;
@@ -4803,10 +4874,10 @@ async function sendLoad<T>(tables: readonly { rows: unknown }[], send: () => Pro
     return await send();
   } catch (e) {
     if (!(e instanceof ControlPlaneError) || !holdsTags(tables) || !refusesTagsAsRows(e)) throw e;
-    throw new ControlPlaneError(
-      409,
-      'the data holds bytes, an infinite number or an integer a number cannot say, and the version of the app it would be loaded into was built before a load could take them, so nothing was loaded: push the app again, built with a current kernel, first',
-      undefined,
+    const held = 'holds bytes, an infinite number or an integer a number cannot say';
+    throw new CopyNotCarried(
+      `the data ${held}, and the version of the app it would be loaded into was built before a load could take them, so nothing was loaded: push the app again, built with a current kernel, first`,
+      `it ${held}, and the new version of the app was built before a load could take them, so a later release built with a current kernel can move it`,
       { cause: e },
     );
   }
@@ -4921,6 +4992,15 @@ const fillObjects = <T extends ScopeDumpTable>(tables: T[], rows: readonly DumpO
     return t;
   });
 };
+
+/**
+ * What a scope holds in the deployment serving it, for the record of a restore into it. Undefined where it
+ * cannot be read: a scope that answers no query is one a person may be restoring, so it stops nothing.
+ */
+export async function servingObjectsOf(client: Pick<VerticalClient, 'queryScope'>, scopeId: ScopeId): Promise<DumpObjectRow[] | undefined> {
+  const rows = await readDumpObjects(client, scopeId).catch(() => 'cannot-say' as const);
+  return rows === 'cannot-say' ? undefined : rows;
+}
 
 /**
  * A page from an app whose own export predates carried objects (#2820) names no module table's

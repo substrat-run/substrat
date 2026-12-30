@@ -76,8 +76,8 @@ function fakeHost(overrides: Partial<VerticalScopeHost> = {}): VerticalScopeHost
     exportAttachmentTextPageLocal: async () => note('exportAttachmentTextPageLocal', { rows: [], next: null }),
     takeAttachmentTextLocal: async () => note('takeAttachmentTextLocal', { taken: 0, marker: { loadStamp: 's', revision: '1' } }),
     keptCopyLocal: async () => note('keptCopyLocal', { carriedTo: 'v2-script', keptAt: '2026-10-03T00:00:00.000Z', revision: '4' }),
-    releaseKeptCopyLocal: async (_s: unknown, revision?: unknown) =>
-      note('releaseKeptCopyLocal', revision === '9' ? ({ released: true } as const) : ({ refused: 'changed' } as const)),
+    releaseKeptCopyLocal: async (_s: unknown, revision?: unknown, _copy?: unknown, stamp?: unknown, mark?: { keptAt: string }) =>
+      note('releaseKeptCopyLocal', revision === '9' || (stamp === 'st' && mark?.keptAt === 'then') ? ({ released: true } as const) : ({ refused: 'changed' } as const)),
     discardKeptCopyLocal: async (_s: unknown, revision?: unknown) =>
       note('discardKeptCopyLocal', revision === '9' ? ({ discarded: true } as const) : ({ refused: 'changed' } as const)),
     // #1722: refuses unless the stamp and the tombstone arrive verbatim.
@@ -740,6 +740,9 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
       appWith(h).request('/internal/kept-copy/release', { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify(b) }, ENV);
     expect(await (await release(host, { scopeId: SCOPE, revision: '9' })).json()).toEqual({ released: true });
     expect(await (await release(host, { scopeId: SCOPE, revision: '8' })).json()).toEqual({ refused: 'changed' });
+    // The platform's own release names the mark it read, and the store compares that one.
+    const mark = { carriedTo: 'v2-script', keptAt: 'then', revision: '4' };
+    expect(await (await release(host, { scopeId: SCOPE, revision: '8', loadStamp: 'st', mark })).json()).toEqual({ released: true });
     const older = fakeHost({ keptCopyLocal: undefined, discardKeptCopyLocal: undefined, releaseKeptCopyLocal: undefined });
     expect((await appWith(older).request('/internal/kept-copy?scopeId=' + SCOPE, { headers: authed() }, ENV)).status).toBe(501);
     expect((await discard(older, body)).status).toBe(501);
@@ -1776,6 +1779,20 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     expect((await reconcile(ENV)).headers.has(RUNNING_VERSION_HEADER)).toBe(false);
   });
 
+  it.each([
+    ['with an owner', { resolveOwner: async () => OWNER as never }, {}],
+    ['of an environment without one', { resolveOwner: async () => null }, { ownerless: 'seat', environment: true }],
+  ])('a reconcile %s says when the store here is marked a kept copy, and nothing otherwise', async (_of, deps, body) => {
+    const reconcile = async (noted: { noted: boolean; keptCopy?: true }) =>
+      (await appWith(fakeHost({ noteServedLocal: async () => noted, seatScopeLocal: async () => undefined }), deps).request(
+        '/internal/reconcile',
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }) },
+        ENV,
+      )).json();
+    expect(await reconcile({ noted: false, keptCopy: true })).toMatchObject({ scopeId: SCOPE, keptCopy: true });
+    expect(await reconcile({ noted: true })).not.toHaveProperty('keptCopy');
+  });
+
   /**
    * The repair has to include the vertical's OWN half, or it repairs nothing a vertical
    * created for itself. An install that predates a new service principal has no other
@@ -1941,7 +1958,7 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
       for (const extra of [{ ownerless: 'seat' }, {}, { environment: true }]) {
         const res = await reconcile(host, { resolveOwner: async () => null }, extra);
         expect(res.status).toBe(409);
-        expect(((await res.json()) as { error: string }).error).toMatch(/re-run the full install/);
+        expect(((await res.json()) as { error: string }).error).toMatch(/no owner of record for scope .*do not run the install again/);
       }
       expect(seen).toEqual([]);
       expect(host.calls).not.toContain('provisionScopeLocal');
@@ -3859,7 +3876,10 @@ describe('mountPlatformSurface — the owner hand-over (#1665)', () => {
     expect(w.steps).toEqual(['record', 'record']);
     expect(state()).toEqual({ record: B, seats: [A], last: { from: A, to: B, state: 'pending' } });
     // The twin of the abandon: a pair that is not the open one is refused, and closes nothing.
-    expect((await send({ ...REF, from: B, to: C, abandon: true })).status).toBe(409);
+    const notOpen = await send({ ...REF, from: B, to: C, abandon: true });
+    expect(notOpen.status).toBe(409);
+    // The control plane reads these words: from a later copy of a moved scope they mean the abandon was made.
+    expect(((await notOpen.json()) as { error: string }).error).toContain('has no open hand-over');
     // The abandon: closed, and nothing seated or revoked.
     w.steps = [];
     const abandoned = await send({ ...REF, from: A, to: B, abandon: true });

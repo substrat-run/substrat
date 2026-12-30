@@ -38,6 +38,7 @@ import {
   brokerQueueMoveAnswer,
   brokerReceiverQueue,
   BROKER_QUEUE_MAX,
+  connectorPersonWait,
   defineRoutes,
   subjectAccessBody,
   dnsRecord,
@@ -140,6 +141,8 @@ const integrationConnection = z.object({
    * refresh records, so the screen matches no text of its own.
    */
   lapsed: z.boolean(),
+  /** What it waits for a person to do at the provider, and since when; null when it waits for nobody. */
+  waitsFor: z.object({ code: connectorPersonWait, since: z.string() }).nullable(),
 });
 /**
  * D-99: the scopes one of the team's connections is shared with, as the Integrations page shows them. `canShare`
@@ -481,6 +484,14 @@ export const contractChoices = z.object({
   hostUses: z.array(
     z.object({ scopeId: z.string(), name: z.string(), contract: z.string(), as: z.string().optional(), personalData: z.boolean().optional() }),
   ),
+});
+
+/** A platform address an archived app keeps for its team. */
+export const keptDomainRow = z.object({
+  hostname: z.string(),
+  /** The app's name. */
+  app: z.string(),
+  archivedAt: z.string().nullable(),
 });
 
 /** One custom domain, as the team's Domains view lists it. */
@@ -1743,7 +1754,8 @@ export const dashboardRoutes = defineRoutes({
     // A declared route owes an output; the cookie route's empty 204 becomes this 200.
     // `dataKept`: the data is not wiped — why, and what to do. The app may still be listed: while a large app's
     // copy is being made, or after a refused wipe, its record goes only after the wipe.
-    output: z.object({ removed: z.literal(true), dataKept: z.string().optional() }),
+    // `dataLeft` (#5537): the delete went on, but some stored data could not be deleted and is recorded.
+    output: z.object({ removed: z.literal(true), dataKept: z.string().optional(), dataLeft: z.literal(true).optional() }),
     http: { method: 'DELETE', path: '/apps/{id}' },
   },
   'dashboard/retry-app': {
@@ -1890,6 +1902,7 @@ export const dashboardRoutes = defineRoutes({
     summary: 'Replace this app’s data from an uploaded dump after making a safety copy',
     input: scopeDump.pick({ tables: true, stores: true }).extend({
       scopeId: z.string().min(1), tables: scopeDump.shape.tables.min(1), sourceScopeId: z.unknown().optional(),
+      masked: z.unknown().optional(),
     }),
     // What the app held that the load did not put back, as the load records it: a file that names none
     // of the app's indexes, triggers and views loads without them.
@@ -2108,6 +2121,12 @@ export const dashboardRoutes = defineRoutes({
     output: connectionShareView,
     http: { method: 'GET', path: '/integrations/connections/{connectionId}/shares' },
   },
+  'dashboard/connection-webhook-address': {
+    summary: "The address to give the provider of one of the team's connections for its webhook; null when the connection takes none",
+    input: z.object({ connectionId: z.string().min(1) }),
+    output: z.object({ address: z.string().nullable() }),
+    http: { method: 'GET', path: '/integrations/connections/{connectionId}/webhook-address' },
+  },
   'dashboard/reconnect-connection': {
     summary: "Start the sign-in again for an app connector's connection whose sign-in has ended; it renews that connection, with the same account only",
     input: z.object({ connectionId: z.string().min(1), returnPath: dashboardReturnPath }),
@@ -2226,6 +2245,12 @@ export const dashboardRoutes = defineRoutes({
     input: z.object(pageInput),
     output: pageOutput(domainRow),
     http: { method: 'GET', path: '/domains' },
+  },
+  'dashboard/list-kept-domains': {
+    summary: "One page of the platform addresses this team's archived apps keep: only this team can use them again",
+    input: z.object(pageInput),
+    output: pageOutput(keptDomainRow),
+    http: { method: 'GET', path: '/domains/kept' },
   },
   'dashboard/add-domain': {
     summary: "Add a custom domain to one of this team's apps; lands verifying with the DNS records to publish",
@@ -2683,10 +2708,13 @@ export const dashboardRoutes = defineRoutes({
       // D-84: a plugin among them is wiped with its data, so its retire carries the confirmation that the
       // export was offered, as a single delete does. Without it nothing is retired and `needsExport` says why.
       exportOffered: z.boolean().optional(),
+      // #5537: delete one selected snapshot fork without a copy, after `failure.copyRefused` named it.
+      // `acknowledge` is what the person TYPED; `reason` goes into the platform's audit entry.
+      withoutCopy: z.object({ scopeId: z.string().min(1), acknowledge: z.string(), reason: z.string().trim().min(1).max(500) }).optional(),
     }),
     output: z.object({
       retired: z.array(z.string()),
-      failure: z.object({ scopeId: z.string(), message: z.string() }).nullable(),
+      failure: z.object({ scopeId: z.string(), message: z.string(), copyRefused: z.literal(true).optional(), unanswered: z.literal(true).optional() }).nullable(),
       // The retired installs some of whose stored data could not be deleted (recorded by the plane).
       dataLeft: z.array(z.string()).optional(),
       // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.

@@ -25,7 +25,7 @@
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { classifyError, messageOf, problemOf, refuse, refuseStatus, withRequestIdMember, type ErrorClassification } from './errors.js';
+import { classifyError, messageOf, problemOf, refuse, refuseStatus, scopeMovedProblem, withRequestIdMember, type ErrorClassification } from './errors.js';
 import { externalInput, externalJson } from './wire.js';
 import { invocationStampOf, requestIdOf, writePlatformCallLine } from './invocation-log.js';
 import {
@@ -558,9 +558,10 @@ export interface VerticalScopeHost {
    * K-69: the platform's word that this deployment serves one scope for `tenantId`, held by the scope
    * itself, so its own alarm can tell without a sweeper's roster. Called where the scope is noted on
    * that roster (provision, seat, reconcile), and never after a load. Optional: a host built before it
-   * has none, and its scopes keep asking the sweeper.
+   * has none, and its scopes keep asking the sweeper. `keptCopy`: the scope's store here is marked a kept
+   * copy (#1722), which a reconcile answers, so the platform can settle the mark against the route.
    */
-  noteServedLocal?(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }>;
+  noteServedLocal?(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean; keptCopy?: true }>;
   /** #2005: remove a mistaken copy marker, given the directory's classification, which must be
    *  primary. */
   clearCopyMarkLocal(scopeId: ScopeId, lineage: ScopeLineage, expect?: LoadMarker): Promise<{ cleared: boolean }>;
@@ -593,6 +594,8 @@ export interface VerticalScopeHost {
     markCopy?: ScopeLineage,
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`. */
     loadStamp?: string | null,
+    /** The mark read, compared in place of `revision`: a live store takes the app's writes. */
+    mark?: KeptCopy,
   ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   projectRolesLocal(tenantId: TenantId, scopeId: ScopeId, roles: RoleDefinition[]): Promise<void>;
   /**
@@ -1392,6 +1395,15 @@ const skippedConnectionGrantsAnswer = (skipped: { connectionId: string; permissi
   return parsed?.success ? { skippedConnectionGrants: parsed.data } : {};
 };
 
+/** A kept copy's mark, as `/internal/kept-copy` answers it. */
+const keptMark = z.object({
+  carriedTo: z.string(),
+  keptAt: z.string(),
+  revision: z.string().nullable(),
+  leftAgain: z.object({ to: z.string(), at: z.string() }).optional(),
+  clearedOnly: z.object({ revision: z.string().nullable() }).optional(),
+}) satisfies z.ZodType<KeptCopy>;
+
 const discardKeptBody = z.object({
   scopeId: scopeIdOf,
   /** The kept copy's write revision as the operator read it; the discard is refused if it moved. */
@@ -2004,7 +2016,7 @@ export interface PlatformSurfaceDeps<Env> {
   onProvision?: (env: Env, body: ProvisionBody) => Promise<void | ProvisionHookAnswer>;
   /**
    * Re-source a reconcile's owner from the vertical's durable owner-of-record (#332).
-   * Return `null` when there is no record (⇒ 409, re-run the install). Omit entirely and
+   * Return `null` when there is no record (⇒ 409). Omit entirely and
    * `/internal/reconcile` answers 501 — the vertical keeps no owner-of-record — unless the caller
    * sends `ownerless: 'seat'` (the platform's sweep and `substrat scope provision`), which then
    * gets the ownerless reconcile (#2263): the declared tuples seated, and nothing else.
@@ -2658,18 +2670,16 @@ export function mountPlatformSurface<Env extends object>(
         markCopy: scopeLineage.optional(),
         // #1722 (Codex #2008 r13): the load stamp read with `revision`; absent from an older platform.
         loadStamp: z.string().min(1).nullable().optional(),
+        // The mark as `/internal/kept-copy` answered it, compared in place of `revision`; absent from staff's release.
+        mark: keptMark.optional(),
       })
       .parse(await c.req.json());
     const host = await signedHostFor(c);
     if (!host.releaseKeptCopyLocal) return refuseStatus(c, 501, 'this deployment keeps no copies (#1722) — redeploy it');
-    return c.json(
-      await host.releaseKeptCopyLocal(
-        body.scopeId,
-        body.revision,
-        body.markCopy,
-        ...(body.loadStamp !== undefined ? [body.loadStamp] : []),
-      ),
-    );
+    const { scopeId, revision, markCopy, loadStamp, mark } = body;
+    return c.json(await (mark
+      ? host.releaseKeptCopyLocal(scopeId, revision, markCopy, loadStamp, mark)
+      : host.releaseKeptCopyLocal(scopeId, revision, markCopy, ...(loadStamp !== undefined ? [loadStamp] : []))));
   });
 
   app.post('/internal/kept-copy/discard', async (c) => {
@@ -3554,9 +3564,17 @@ export function mountPlatformSurface<Env extends object>(
   // any other caller. Platform-secret gated with the rest of the surface.
   app.post('/internal/connector-invoke', async (c) => {
     const body = connectorInvokeBody.parse(await c.req.json());
-    const result = await deps
-      .hostFor(c.env)
-      .connectorInvokeLocal(body.connectionId, body.tenantId, body.scopeId, body.operation, externalInput(body.input));
+    let result: unknown;
+    try {
+      result = await deps
+        .hostFor(c.env)
+        .connectorInvokeLocal(body.connectionId, body.tenantId, body.scopeId, body.operation, externalInput(body.input));
+    } catch (e) {
+      // The scope's copy is no longer the one served, and nothing ran: said with the word the router reads.
+      const moved = scopeMovedProblem(c, e, body.scopeId);
+      if (moved) return moved;
+      throw e;
+    }
     // Enveloped: an operation may legitimately return undefined, which bare JSON can't say.
     // #2073: through the egress every transport shares (`wire.ts`).
     return externalJson(c, { result: result ?? null });
@@ -4089,6 +4107,7 @@ export function mountPlatformSurface<Env extends object>(
     let status = 200;
     let problemCode: string | null = null;
     let principalKind: string = onBehalf === undefined ? 'vertical' : 'principal';
+    let committed = false;
     try {
       const options: InvokeOptions = {
         ...(body.idempotencyKey !== undefined ? { idempotencyKey: body.idempotencyKey } : {}),
@@ -4103,6 +4122,7 @@ export function mountPlatformSurface<Env extends object>(
       }
       if (onBehalf === undefined) {
         result = await host.verticalInvokeLocal!(caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
+        committed = true;
         // K-77 step 3: the call started a process here, so the answer names the run as the calling
         // app reads it. A run still going is this app answering accepted; the platform follows it.
         const run = processes[0];
@@ -4153,6 +4173,7 @@ export function mountPlatformSurface<Env extends object>(
         }
         principalKind = stub.subjectKind ?? principalKind;
         result = await stub.invoke(body.operation, externalInput(body.input), options);
+        committed = true;
       }
       // #2073: through the egress every transport shares (`wire.ts`).
       return externalJson(c, { result: result ?? null });
@@ -4162,6 +4183,10 @@ export function mountPlatformSurface<Env extends object>(
       const answered = problemOf(decideStatus(e), e);
       status = answered.status;
       problemCode = answered.body.code ?? null;
+      // The target's copy is no longer the one served, and nothing ran: said with the word the router reads.
+      // Only before the call ran: after it (the run's status read), the router must not send it again.
+      const moved = committed ? null : scopeMovedProblem(c, e, body.scopeId);
+      if (moved) return moved;
       throw e;
     } finally {
       if (invocationId !== undefined) {
@@ -4476,7 +4501,7 @@ export function mountPlatformSurface<Env extends object>(
         });
         await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
         // K-69: and the same word held by the scope, which its own alarm's roster gate reads.
-        await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
+        const noted = await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
         return c.json({
           tenantId: body.tenantId,
           scopeId: body.scopeId,
@@ -4485,11 +4510,15 @@ export function mountPlatformSurface<Env extends object>(
           ...skippedConnectionGrantsAnswer(seated?.skippedConnectionGrants),
           ...contractBindingsAnswer(seated?.contractBindings),
           ...(seated?.sealingKeys === undefined ? {} : { sealingKeys: seated.sealingKeys }),
+          ...(noted?.keptCopy ? { keptCopy: true } : {}),
         });
       }
       if (!deps.resolveOwner) throw new HTTPException(501, { message: 'this app keeps no owner-of-record to reconcile from' });
       throw new HTTPException(409, {
-        message: `no owner of record for scope ${body.scopeId} — cannot reconcile; re-run the full install`,
+        message:
+          `no owner of record for scope ${body.scopeId} — cannot reconcile. Finish the install if it never completed. ` +
+          "If the scope is in use, do not run the install again: read its owner seat and restore its sign-in records " +
+          'where the app is served.',
       });
     }
     const reconciled = await deps.hostFor(c.env).provisionScopeLocal({
@@ -4552,7 +4581,7 @@ export function mountPlatformSurface<Env extends object>(
     });
     await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
     // K-69: and the same word held by the scope, which its own alarm's roster gate reads.
-    await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
+    const noted = await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
     return c.json({
       tenantId: body.tenantId,
       scopeId: body.scopeId,
@@ -4565,6 +4594,7 @@ export function mountPlatformSurface<Env extends object>(
       // #2430: and any delivered connection grant it did not seat, naming a reserved key.
       ...skippedConnectionGrantsAnswer(reconciled?.skippedConnectionGrants),
       ...contractBindingsAnswer(reconciled?.contractBindings),
+      ...(noted?.keptCopy ? { keptCopy: true } : {}),
     });
   });
 

@@ -109,6 +109,16 @@ describe('a held scope runs no pending migration', () => {
     await vi.waitFor(async () => expect([await migrated(s), await boxes(s)]).toEqual([true, 0]), { timeout: 10_000, interval: 50 });
   }, 30_000);
 
+  // The refusal a held scope's pending migration gives is its own, never the one a moved copy gives.
+  it('a held scope with a migration pending keeps its own refusal, not the moved one', async () => {
+    const s = await world();
+    await deliver(s, 'suspended');
+    await restart(s);
+    // This door throws the bare error, so its words are what it carries.
+    const refused = await direct(s).attachmentTextRecheckPage(null).then(() => undefined, (e: unknown) => (e as Error).message);
+    expect(refused).toBe('Substrat.conflict: scope not active (status: suspended); its data waits to be migrated to this version until the scope is active again');
+  });
+
   it('with nothing pending a held scope answers, and its alarm runs as it did', async () => {
     const s = await world({ behind: false });
     await deliver(s, 'suspended');
@@ -122,7 +132,7 @@ describe('a held scope runs no pending migration', () => {
     expect((await storage(s, ({ storage: held }) => held.get<PurgeAlarmState>(PURGE_ALARM_KEY)))?.notBefore).toBeGreaterThan(Date.now());
   });
 
-  it('an arm that fails as it is made active again is made good by the next delivery of the same lifecycle', async () => {
+  it.each(['gone', 'standing 40 s past'] as const)('an arm that fails as it is made active again is made good by the next delivery of the same lifecycle (alarm %s)', async (alarm) => {
     const s = await world();
     await deliver(s, 'archived');
     await restart(s);
@@ -132,10 +142,33 @@ describe('a held scope runs no pending migration', () => {
     });
     await expect(deliver(s, 'active')).rejects.toThrow('no alarm now');
     expect(await storage(s, ({ storage: held }) => held.getAlarm())).toBeNull();
-    // The lifecycle was stored all the same, so the platform's next delivery of it is no news.
-    revision -= 1;
-    expect(await deliver(s, 'active')).toMatchObject({ changed: false });
-    await vi.waitFor(async () => expect([await migrated(s), await boxes(s)]).toEqual([true, 0]), { timeout: 10_000, interval: 50 });
+    // One left standing past, where the runtime will not fire it, is no alarm either (read so until the object sets one).
+    let undo = () => {};
+    if (alarm !== 'gone') {
+      await storage(s, ({ storage: held }) => {
+        const methods = held as unknown as Record<string, (...a: unknown[]) => unknown>;
+        const realGet = methods['getAlarm']!.bind(held);
+        const realSet = methods['setAlarm']!.bind(held);
+        let set = false;
+        methods['getAlarm'] = (...a: unknown[]) => (set ? realGet(...a) : Promise.resolve(Date.now() - 40_000));
+        methods['setAlarm'] = (...a: unknown[]) => {
+          set = true;
+          return realSet(...a);
+        };
+        undo = () => {
+          delete methods['getAlarm'];
+          delete methods['setAlarm'];
+        };
+      });
+    }
+    try {
+      // The lifecycle was stored all the same, so the platform's next delivery of it is no news.
+      revision -= 1;
+      expect(await deliver(s, 'active')).toMatchObject({ changed: false });
+      await vi.waitFor(async () => expect([await migrated(s), await boxes(s)]).toEqual([true, 0]), { timeout: 10_000, interval: 50 });
+    } finally {
+      undo();
+    }
   }, 30_000);
 
   it("a person's access is taken away while it is held, with nothing migrated; giving it waits", async () => {

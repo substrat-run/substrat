@@ -113,7 +113,8 @@ deployment's side.
   counts them in `handedOver`; a tenant whose object cannot be reached is an `attachment-sweep`
   error for each of its scopes. The alarm makes the same visit (`visitOrphanAttachmentScope`) under
   the mode `ORPHAN_ATTACHMENT_SWEEP` holds when it runs, so turning the sweep off stops visits
-  already handed over. A visit that fails is an ops failure,
+  already handed over. A scope is handed over at most once a day; the visit itself may be retried by the
+  alarm. A visit that fails is an ops failure,
   `sweep.attachment-sweep`, with no tenant (staff's to read), so the next pass's digest mails it:
   one a UTC day for a scope. The row says the scope and the status or code; what the deployment
   answered is in the log line only, as is a later failure of that scope the same day.

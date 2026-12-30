@@ -11,7 +11,7 @@ import { relayGatewayRequest, webhookSourceKey } from '../src/relay-caller.js';
 const TENANT_A = '01JZ0000000000000000000A01';
 const TENANT_B = '01JZ0000000000000000000B01';
 const SCOPE = '01JZ0000000000000000000C01';
-const route = CONNECTOR_WEBHOOK_ROUTE.replace(':connectionId', '01JZ00000000000000000000FF');
+const route = CONNECTOR_WEBHOOK_ROUTE.replace(':address', '01JZ00000000000000000000FF');
 const caller = (tenantId: string) => JSON.stringify({ vertical: 'todo', tenantId, scopeId: SCOPE });
 const webhookEnv = () => ({ ...env, CONNECTOR_WEBHOOKS: 'on' }) as never;
 const post = (headers: Record<string, string>) => new Request(`https://cp.test${route}`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', ...headers } });

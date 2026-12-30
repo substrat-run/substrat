@@ -387,6 +387,102 @@ describe('#3395: the routing read model', () => {
     });
   });
 
+  it('shares a scope between settings deliveries and gives it to one move alone, each judged at the directory’s own time', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type Marked = { mark: string } | { refused: string };
+      const dir = instance as unknown as Directory & {
+        markScopeSettings(tenantId: string, scopeId: string): Marked;
+        markScopeMove(tenantId: string, scopeId: string): Marked;
+        releaseScopeMark(tenantId: string, scopeId: string, mark: string): void;
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      sql.exec(`UPDATE scopes SET vertical_version_id = 'v-now', serving_ref = 'ref-now' WHERE scope_id = ?`, w.scope);
+      const marks = () => sql.exec(`SELECT token FROM scope_sign_in_detached WHERE scope_id = ? ORDER BY token`, w.scope).toArray().map((r) => String(r['token']));
+      const given = (marked: Marked) => {
+        if (!('mark' in marked)) throw new Error(`refused: ${marked.refused}`);
+        return marked.mark;
+      };
+      const settings = () => dir.markScopeSettings(w.tenant, w.scope);
+      const move = () => dir.markScopeMove(w.tenant, w.scope);
+      const release = (mark: string) => dir.releaseScopeMark(w.tenant, w.scope, mark);
+      const lapse = () => sql.exec(`UPDATE scope_sign_in_detached SET taint_until = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 second') WHERE scope_id = ?`, w.scope);
+      const logged = () => sql.exec(`SELECT COUNT(*) AS n FROM _substrat_admin_log`).one()['n'];
+      const before = logged();
+
+      expect(settings()).toEqual({ mark: expect.stringMatching(/^settings:/), versionId: 'v-now', servingRef: 'ref-now' });
+      const [first] = marks();
+      const second = given(settings());
+      expect(marks()).toHaveLength(2);
+      // Its end is the directory's: 90 seconds from when it was given here.
+      const until = Date.parse(String(sql.exec(`SELECT taint_until FROM scope_sign_in_detached WHERE token = ?`, second).one()['taint_until']));
+      expect(Math.abs(until - Date.now() - 90_000)).toBeLessThan(5_000);
+
+      // A move waits for the last of them, and then nothing else is given.
+      expect(move()).toEqual({ refused: 'delivering' });
+      release(first!);
+      expect(move()).toEqual({ refused: 'delivering' });
+      release(second);
+      const moving = given(move());
+      expect([settings(), move()]).toEqual([{ refused: 'moving' }, { refused: 'moving' }]);
+      dir.releaseScopeMark(ulid(), w.scope, moving);
+      expect(marks(), 'another tenant releases nothing').toEqual([moving]);
+      release(moving);
+      expect(marks()).toEqual([]);
+
+      // Either left behind ends by itself, and goes as the next is written.
+      settings();
+      lapse();
+      const next = given(move());
+      expect(marks()).toEqual([next]);
+      lapse();
+      expect(marks()).not.toEqual([given(settings())]);
+      expect(marks()).toHaveLength(1);
+
+      expect(logged(), 'a mark is no admin row').toBe(before);
+      expect([dir.markScopeSettings(ulid(), w.scope), dir.markScopeMove(ulid(), w.scope)]).toEqual([{ refused: 'not_found' }, { refused: 'not_found' }]);
+      sql.exec(`UPDATE scopes SET status = 'reaped' WHERE scope_id = ?`, w.scope);
+      expect([settings(), move()]).toEqual([{ refused: 'not_found' }, { refused: 'not_found' }]);
+    });
+  });
+
+  it.each(['settings', 'move'] as const)('a %s mark, live or left behind, changes no sign-in: one is recorded beside it, and a bind keeps it', async (kind) => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      type SignIn = { issuer: string; clientId: string };
+      const dir = instance as unknown as Directory & {
+        markScopeSettings(tenantId: string, scopeId: string): { mark: string };
+        markScopeMove(tenantId: string, scopeId: string): { mark: string };
+        beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn, audit: unknown, versionId?: string): { hold: string };
+        recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn, audit: unknown, hold: string, versionId?: string): boolean;
+        bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string): Promise<boolean>;
+      };
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const audit = () => ({ id: ulid(), actor: 'staff', action: 'recordScopeSignIn', tenantId: w.tenant, scopeId: w.scope, vertical: null, before: null, after: null, at: AT });
+      const deliver = (clientId: string) => {
+        const signIn = { issuer: 'https://issuer.example.com', clientId };
+        return dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit(), dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit()).hold);
+      };
+      const recorded = () => sql.exec(`SELECT sign_in_client_id AS c FROM scopes WHERE scope_id = ?`, w.scope).one()['c'];
+      expect((kind === 'settings' ? dir.markScopeSettings(w.tenant, w.scope) : dir.markScopeMove(w.tenant, w.scope)).mark).toMatch(new RegExp(`^${kind}:`));
+      expect(deliver('a')).toBe(true);
+      expect(recorded()).toBe('a');
+      expect(await dir.bindScopeVersion(w.scope, `${w.vertical}-v2`, w.vertical)).toBe(true);
+      expect(recorded()).toBe('a');
+      sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      expect(deliver('b')).toBe(true);
+      expect(recorded()).toBe('b');
+      // A sign-in hold left behind opens its window for the next sign-in, whatever was marked in between.
+      dir.beginScopeSignIn(w.tenant, w.scope, { issuer: 'https://issuer.example.com', clientId: 'b' }, audit());
+      sql.exec(`UPDATE scope_sign_in_holds SET until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
+      expect((kind === 'settings' ? dir.markScopeSettings(w.tenant, w.scope) : dir.markScopeMove(w.tenant, w.scope)).mark).toMatch(new RegExp(`^${kind}:`));
+      expect(deliver('b')).toBe(true);
+      expect(recorded()).toBeNull();
+      // The tests after this one count the whole table.
+      sql.exec(`DELETE FROM scope_sign_in_holds WHERE scope_id = ?`, w.scope);
+    });
+  });
+
   it('records one sign-in delivery at a time, clears a changing one as it begins, and records null after a hold lapsed, was taken over, was abandoned or was overtaken by an unheld clear (K-67)', async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       type SignIn = { issuer: string; clientId: string };

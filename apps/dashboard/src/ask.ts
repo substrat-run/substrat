@@ -136,6 +136,7 @@ export const ASK_UNEXPOSED: Readonly<Record<string, string>> = {
   'dashboard/list-app-connect-links': 'outstanding connect links were not an assistant tool before this route moved',
   'dashboard/list-team-integrations': 'connection metadata was not an assistant tool before this route moved',
   'dashboard/connection-folders': "which apps a connection is bound into, and whether each may upload, is connection metadata, which no connection read is an assistant tool for",
+  'dashboard/connection-webhook-address': 'the address holds a mark that is shown to the person who asks for it, and to nothing else',
   'dashboard/connection-shares': 'which apps use a connection is connection metadata, which no connection read is an assistant tool for',
   'dashboard/fleet-health': 'fleet health was not an assistant tool before this route moved',
   'dashboard/identity-mirror': 'identity links were not an assistant tool before this route moved',

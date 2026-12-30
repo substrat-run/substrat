@@ -305,6 +305,10 @@ export const adminAction = z.enum([
   // named in `caller` (who is also the row's `onBehalfOf`), so the control plane writes it
   // intent-first then outcome, like `transferOwner`.
   'manageScopeMember',
+  // Staff took a hosted issuer back to an earlier point of its own data, and ended what that brought back:
+  // changes in the issuer's own deployment, written intent-first then outcome (`issuer-rewind.ts`).
+  'rewindIssuer',
+  'endIssuerRewind',
   // #1720 — a tenant admin chooses or clears the instance one calling app reaches.
   'setPeerBinding',
   'bindConnectionScope',
@@ -2529,6 +2533,8 @@ export const connectionRelayRequest = z.object({
    * (`/internal/connections/bind`).
    */
   owner: z.enum(['tenant', 'scope']).default('tenant'),
+  /** #4806: also answer the address the provider's webhook is pointed at ({@link connectionRelayResult}). */
+  webhookAddress: z.literal(true).optional(),
 });
 export type ConnectionRelayRequest = z.infer<typeof connectionRelayRequest>;
 
@@ -2875,6 +2881,14 @@ export const connectionRelayResult = z.object({
    * with 422 and writes nothing.
    */
   probe: connectionProbe.optional(),
+  /**
+   * The full address to point the provider's webhook at (#4806), when the request asked for it; null for a
+   * connection that takes no webhook now. Absent from a control plane that predates it, or when it could not
+   * be read: the credential is stored all the same. Ask when a person needs it rather than keep it, and
+   * never log it: whoever holds it gets past the first check, and has room of their own for calls to this
+   * connection that do not verify.
+   */
+  webhookAddress: z.string().url().nullable().optional(),
 });
 export type ConnectionRelayResult = z.infer<typeof connectionRelayResult>;
 
@@ -3512,7 +3526,11 @@ export type CostDimension = z.infer<typeof costDimension>;
  *   `tenant:<id>` for a tenant the directory holds: a tenant's directory object (`TenantDirectoryDO`,
  *   `idFromName('tenant:' + tenantId)`). Only the platform's code names objects in its own scripts,
  *   so the name is the platform's fact, never a vertical's. A platform object with any other name
- *   (`registry`, `control-plane`) stays `platform`: it serves every tenant.
+ *   (`registry`, `control-plane`) stays `platform`: it serves every tenant. In the builder's script,
+ *   two more of its objects serve one tenant each: a `BuilderAgent` by its name (`<id>`, or
+ *   `scope:<id>:<scope id>`), and a `Sandbox` or `BuildSandbox` by the tenant label of the container
+ *   that ran as it that day. Both tenants must be ones the directory holds. Any other builder object,
+ *   the studio's own scope among them, stays `platform`.
  * - `installation`: an object of a class that holds no scope (a SweeperDO, SubstratDeliveryBrokerDO,
  *   ConfigDO, IdentityDO) in a vertical's script, where the directory records the scopes of exactly
  *   one tenant in that script (`scopes`, and `_substrat_scope_objects` for a reaped one): that

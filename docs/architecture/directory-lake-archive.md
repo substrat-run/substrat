@@ -196,7 +196,7 @@ was handed as proven (`pruneDirectoryLakeWindow`'s `verified`; without the list 
 and counted in the pass's report (`archiveVerify`) without holding back the rows after it. Each pass
 resumes where the last one stopped (`_substrat_directory_prune_cursor`, moved in the same transaction as
 the page's prune) and wraps to the first row when the walk reaches the end, so rows that can never prove
-out (a reaped tenant's, whose key is shredded) cost a reading once a walk rather than every pass's budget. The pass reads
+out (a reaped tenant's, whose key is shredded) cost a reading once a walk rather than every pass's budget. The rows of an auth server's rewind that is not ended or refused are kept whatever their age, since the platform's doors read them (`ADMIN_ROW_MAY_GO`); the rows of an ended or a refused one go as any other, the end last. The pass reads
 the lake through the control plane's query engine, so a control plane without one prunes no admin row.
 
 What a read of a pruned admin row returns is its **projection**: `before` and `after` without the

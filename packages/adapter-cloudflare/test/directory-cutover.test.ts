@@ -1,7 +1,8 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { REAP_CONNECTIONS_PER_UNIT, recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenantOwnerOf, ulid, type ScopeHost } from '@substrat-run/kernel';
-import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts';
+import { roleDefinition, upstreamReferenceMarker, type Scope } from '@substrat-run/contracts';
+import { removeAtScope } from '../../control-plane-api/dist/removal-at-scope.js';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { appInstallIndexStub, INSTALL_INTENTS_TABLE } from '../src/app-install-index.js';
@@ -1942,6 +1943,29 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await holds()).toEqual([{ tainted: 1 }]);
   });
 
+  it('keeps a scope’s delivery lock in a cut-over tenant’s own object, and gives a move none just after a flip', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const marks = (at: DurableObjectStub) => runInDurableObject(at, (_i, state) =>
+      state.storage.sql.exec(`SELECT token FROM scope_sign_in_detached WHERE scope_id = ?`, world.scope).toArray().length);
+    // A delivery marked before the flip stays on the side the flip leaves, where the object cannot see it.
+    expect(await directory.markScopeSettings(t, world.scope)).toMatchObject({ mark: expect.stringMatching(/^settings:/) });
+    await flip(directory, t, 'on');
+    expect([await marks(tenantObject(t)), await marks(directory)]).toEqual([0, 1]);
+    expect(await directory.markScopeMove(t, world.scope)).toEqual({ refused: 'delivering' });
+    await pastSignInWindow(directory, t);
+
+    const settings = await directory.markScopeSettings(t, world.scope) as { mark: string };
+    expect(await marks(tenantObject(t))).toBe(1);
+    expect(await directory.markScopeMove(t, world.scope)).toEqual({ refused: 'delivering' });
+    await directory.releaseScopeMark(t, world.scope, settings.mark);
+    const move = await directory.markScopeMove(t, world.scope) as { mark: string };
+    expect(move).toEqual({ mark: expect.stringMatching(/^move:/) });
+    expect(await directory.markScopeSettings(t, world.scope)).toEqual({ refused: 'moving' });
+    await directory.releaseScopeMark(t, world.scope, move.mark);
+    expect(await marks(tenantObject(t))).toBe(0);
+  });
+
   it('writes nothing for a delivery into a version a cut-over tenant’s scope does not serve, and holds nobody back (#4134)', async () => {
     const { directory, world } = await verified();
     const t = world.t;
@@ -2168,7 +2192,8 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     const { directory, world } = await verified((sql, w) => {
       insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
       insertOf(sql, 'scopes', { scope_id: live, tenant_id: w.other, status: 'active' });
-      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+      // Pending, so the archive does not keep it for `other` (`hostnameIsHeld`); the reclaim is the subject.
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'pending', ?)`, released, w.other, archived, NOW);
     });
     const { t, other } = world;
     const on = await flip(directory, t, 'on');
@@ -2212,11 +2237,64 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     expect(await holderOf(directory, owedAgain)).toEqual([{ tenant_id: t }]);
   });
 
+  it('a name an archived app keeps is judged held in its tenant\'s object, by an unbind and a list, and by a bind until its hold lapses', async () => {
+    const [archived, kept] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived', archived_at: '2000-01-01T00:00:00.000Z' });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, kept, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    await flip(directory, t, 'on');
+    await flip(directory, other, 'on');
+    const refused = async () =>
+      expect(await directory.reply('bindHostnameInDirectory', [bindOf(t, world.scope, kept), entry(t, 'bindHostname')])).toMatchObject({
+        failure: { code: 'conflict' },
+      });
+
+    const unbind = entry(other, 'unbindHostname');
+    expect(await directory.deleteHostname(kept, { tenantId: other, scopeId: archived }, unbind as never)).toEqual({ kept: true });
+    expect(await adminIds(directory, [unbind.id])).toEqual([]);
+    expect(await directory.listHostnames({ tenantId: other })).toEqual([]);
+    expect((await directory.listHostnames({ tenantId: other, held: 'only' })).map((h) => h.hostname)).toEqual([kept]);
+    await refused();
+
+    // Its team reaped and the archive long past: the name is free, and leaves that object first.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET status = 'reaped' WHERE tenant_id = ?`, other));
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, kept), entry(t, 'bindHostname') as never);
+    expect(await hostnamesIn(tenantObject(other), other)).not.toContainEqual(expect.objectContaining({ hostname: kept }));
+    expect(await holderOf(directory, kept)).toEqual([{ tenant_id: t }]);
+  });
+
+  it('a cut-over team reaped keeps an archived app\'s name through the hand-back, and it goes to another team only once its hold lapses', async () => {
+    const [archived, kept] = [ulid(), freshName()];
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived', archived_at: new Date().toISOString() });
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, kept, w.other, archived, NOW);
+    });
+    const { t, other } = world;
+    await flip(directory, t, 'on');
+    await flip(directory, other, 'on');
+    await directory.setTenantStatus(other, 'deleting', entry(other, 'setTenantStatus') as never);
+    expect(await directory.reapTenant(other, entry(other, 'reapTenant') as never)).toBe('deleting');
+    await directory.settleDirectoryMirror();
+
+    expect(await holderOf(directory, kept)).toEqual([{ tenant_id: other }]);
+    expect(await directory.reply('bindHostnameInDirectory', [bindOf(t, world.scope, kept), entry(t, 'bindHostname')])).toMatchObject({
+      failure: { code: 'conflict' },
+    });
+    // Twelve months past the archive, the reaped team's name is free.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET archived_at = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, archived));
+    await directory.bindHostnameInDirectory(bindOf(t, world.scope, kept), entry(t, 'bindHostname') as never);
+    await directory.settleDirectoryMirror();
+    expect(await holderOf(directory, kept)).toEqual([{ tenant_id: t }]);
+    expect(await registryStub(env.DIRECTORY_REGISTRY).readClaim('hostname', kept)).toMatchObject({ holder: t });
+  });
+
   it('a name reclaimed from a released scope is bound only once that tenant\'s removal of it has landed here', async () => {
     const [archived, released] = [ulid(), freshName()];
     const { directory, world } = await verified((sql, w) => {
       insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
-      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'pending', ?)`, released, w.other, archived, NOW);
     });
     const { t, other } = world;
     await flip(directory, t, 'on');
@@ -2246,7 +2324,7 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     const [archived, released] = [ulid(), freshName()];
     const { directory, world } = await verified((sql, w) => {
       insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
-      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'pending', ?)`, released, w.other, archived, NOW);
     });
     const { t, other } = world;
     const registry = registryStub(env.DIRECTORY_REGISTRY);
@@ -2266,7 +2344,7 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     const [archived, released] = [ulid(), freshName()];
     const { directory, world } = await verified((sql, w) => {
       insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
-      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'pending', ?)`, released, w.other, archived, NOW);
     });
     const { t, other } = world;
     const registry = registryStub(env.DIRECTORY_REGISTRY);
@@ -2287,7 +2365,7 @@ describe('directory cut-over, hostname bindings (K-68 step 3e)', () => {
     const [archived, released] = [ulid(), freshName()];
     const { directory, world } = await verified((sql, w) => {
       insertOf(sql, 'scopes', { scope_id: archived, tenant_id: w.other, status: 'archived' });
-      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, released, w.other, archived, NOW);
+      sql.exec(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'pending', ?)`, released, w.other, archived, NOW);
     });
     const { t, other } = world;
     const registry = registryStub(env.DIRECTORY_REGISTRY);
@@ -2777,6 +2855,32 @@ describe('directory cut-over, script copies (K-68 step 3e)', () => {
     await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', { version: on.sinceVersion + 50, tenantId: t, op: { kind: 'copy', op } });
     expect(await copiesIn(directory, t)).toEqual([]);
     expect(await directory.beginScopeScriptReap(t, a)).toBe('pending');
+  });
+
+  it('a removal sees a move the object recorded and the directory never heard of, and raises the scope’s number for it', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    const a = ulid();
+    await directory.provisionScope(t, a, scopeRecord('alpha'), NOW);
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
+    const op = { kind: 'record', key: { scopeId: a, scriptRef: 'script-2', moveId: 'move-1' }, role: 'destination', loadStamp: null, dueAt: Date.parse(FAR) } as const;
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', { version: on.sinceVersion + 50, tenantId: t, op: { kind: 'copy', op } });
+    expect(await copiesIn(directory, t)).toEqual([]);
+
+    const scope = { id: a, tenantId: t } as unknown as Scope;
+    const before = await directory.scopeErasureEpoch(t, a);
+    const admin = {
+      getScopeRecord: async () => scope,
+      listScopeScriptCopies: async (_actor: string, filter: Parameters<typeof directory.listScopeScriptCopies>[0]) =>
+        (await directory.listScopeScriptCopies(filter)).map((row) => ({ scriptRef: row.script_ref, moveId: row.move_id })),
+      bumpScopeErasureEpoch: (_actor: string, tenantId: string, scopeId: string) => directory.bumpScopeErasureEpoch(tenantId, scopeId),
+    } as unknown as Parameters<typeof removeAtScope>[0]['admin'];
+    let sends = 0;
+    await removeAtScope({ admin, actor: 'staff' as never, routeOf: async () => 'script-1' }, scope, { send: async () => { sends += 1; } });
+    // Before the send and after it; the move is one not seen before only at the first look.
+    expect(await directory.scopeErasureEpoch(t, a)).toBe(before + 2);
+    expect(sends).toBe(1);
   });
 
   it('the fleet’s claim skips a cut-over tenant whose object cannot claim, and still returns and claims the others', async () => {

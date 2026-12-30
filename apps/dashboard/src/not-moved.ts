@@ -1,6 +1,8 @@
 /**
  * What a promote says of an install it did not move onto the new version: the copy its script
- * serves was carried away, or its move stopped and it is served as it was. One sentence for the toast after a promote that landed
+ * serves was carried away, one end cannot carry a copy, a later promote or a bind reached it first,
+ * or its move stopped and it is served as it was. The plane's `reason` says why, and what is so for
+ * that reason alone. One sentence for the toast after a promote that landed
  * (`promotedToast`) and for the failed one that names the same installs (the 409 the worker
  * forwards), so a person reads the same words either way. No imports: the worker and the page
  * both take it.
@@ -19,8 +21,7 @@ export function notMovedSentence(s: NotMovedInstall): string {
   if (s.intact) return `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The installs that could move did.`;
   return (
     `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The installs that could move did. ` +
-    'It keeps running on the version it had, and shows that emptied copy until it is fixed. ' +
-    'Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.'
+    'It keeps running on the version it had. Platform staff see it on an ops row.'
   );
 }
 

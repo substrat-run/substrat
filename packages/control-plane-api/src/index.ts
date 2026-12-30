@@ -67,6 +67,7 @@ export {
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
 export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
+export { copyRefusalOf, FORK_DELETE_COPY_DAYS, type CopyRefusal } from './copy-refusal.js';
 export { connectorReconnectRequest, mintConnectorReconnect } from './connector-oauth-reconnect.js';
 export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
@@ -223,7 +224,7 @@ export {
   CATALOG_SCRIPT_FRESH_DAYS, catalogScriptsOnDay, createCatalogScriptReader, readCatalogScripts, type CatalogScripts,
 } from './catalog-scripts.js';
 export {
-  assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
+  assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, releaseReconciledCopy, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
   settleExpiredScopeScriptCopies, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
 export { scopeDeployment, versionReachedAt } from './scope-deployment.js';
@@ -574,6 +575,7 @@ export {
   type SupervisorSignedPath,
 } from './supervisor-signed-setting.js';
 export type { AppSelection } from './app-selection.js';
+export { teamsNamed, type PublishPerson, type TeamSelection } from './publish-approval.js';
 export {
   LAKE_CUTOFF_SKEW_MS,
   LAKE_PASS_NET_NAMED,
@@ -720,6 +722,7 @@ export {
   SETTLE_GRACE_MS,
   UNRECORDED_OUTCOME_LOG,
 } from './audited-change.js';
+export { UNDER_MARK_MS } from './sign-in-record.js';
 export type { AuditedChange, AuditedChangeSpec, AuditedRow, SettleAdmin, SettleOptions, SettleResult } from './audited-change.js';
 export {
   createCustomHostnameProvisioner,
@@ -764,6 +767,7 @@ export type {
   ServiceMetricsRow,
   RecentLogEvent,
   RecentLogs,
+  LogsEmptyReason,
   TenantMetricsBucket,
   ConnectorCallsBucket,
   PublicReadRow,
@@ -802,6 +806,8 @@ export {
   REQUEST_SEARCH_NOT_COUNTED,
   LOG_PATTERN_TOP,
   LOGS_INCOMPLETE_HEADER,
+  LOGS_UNPLACED_HEADER,
+  LOGS_EMPTY_REASON_HEADER,
   INVOCATION_KINDS,
   invocationKindOf,
   outboundCallsOf,
@@ -814,6 +820,7 @@ export {
 } from './storage-meter.js';
 export type { StoragePageInput, StorageScope } from './storage-meter.js';
 export type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
+export type { EnvironmentNamespace } from './environment-services.js';
 export { createCfDoNamespaceReader, namespacesForScript } from './do-namespaces.js';
 export type { DoNamespaceReader, DoNamespaceRecord, CfDoNamespaceOptions } from './do-namespaces.js';
 export {
@@ -966,8 +973,8 @@ export {
 } from './vertical-connectors.js';
 export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared, WebhookRunReport } from './vertical-connectors.js';
 // #4806: webhook ingress for an app-defined connector, verified by the platform before the app runs.
-export { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
-export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
+export { connectorWebhookAddress, connectorWebhookResponse, countWebhookFault, enterConnectorWebhook, readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
+export type { ConnectorWebhookIngress, WebhookFaultCounter, WebhookVerdict } from './connector-webhooks.js';
 export { failureFacts, type FailureFacts } from './failure-facts.js';
 export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
 export type { WebhookAdmissionOptions, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';

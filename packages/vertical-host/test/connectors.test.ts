@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Hono } from 'hono';
 import { CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER, undeclaredOutboundRefusal } from '@substrat-run/contracts';
-import { ConnectorRefusal, type ConnectorResponse, type FetchLike } from '@substrat-run/kernel';
+import { ConnectorRefusal, ConnectorWaitsForPerson, type ConnectorResponse, type FetchLike } from '@substrat-run/kernel';
 import {
   declareConnectorEvents,
   defineConnectors,
@@ -58,7 +58,7 @@ const event = {
   payload: {},
 };
 
-function harness(d: ConnectorDefinition, fetchImpl?: FetchLike) {
+function harness(d: ConnectorDefinition, fetchImpl?: FetchLike, hostWith: Partial<ConnectorCallDeps['host']> = {}) {
   const calls: unknown[][] = [];
   const host: ConnectorCallDeps['host'] = {
     connectorInvokeLocal: async (...args) => {
@@ -70,6 +70,7 @@ function harness(d: ConnectorDefinition, fetchImpl?: FetchLike) {
       calls.push(['open', ...args]);
       return null;
     },
+    ...hostWith,
   };
   const fetch: FetchLike =
     fetchImpl ?? (async () => ({ ok: true, status: 200 }) as unknown as ConnectorResponse);
@@ -82,6 +83,8 @@ describe('defineConnectors', () => {
     ['a provider without a dot', { scrive: def() }, /namespace>\.<name/],
     ['routed events with no dispatch', { [P]: def({ events: ['documents.files-requested'] }) }, /no dispatch/],
     ['a dispatch nothing routes to', { [P]: def({ dispatch: async () => {} }) }, /routes no events/],
+    ['an interval over a day', { [P]: def({ sweep: async () => {}, sweepEveryMinutes: 1441 }) }, /acme\.docbox: sweepEveryMinutes is a whole number of minutes, from 15 to 1440 \(a day\)$/],
+    ['an interval with no sweep', { [P]: def({ sweepEveryMinutes: 60 }) }, /this connector defines no sweep$/],
     ['a whole-connection sweep with no per-binding one (#3376)', { [P]: def({ sweepConnection: async () => ({ scopes: [] }) }) }, /defines sweepConnection but no sweep/],
   ])('refuses %s at define time', (_, defs, message) => {
     expect(() => defineConnectors(defs)).toThrow(message);
@@ -98,6 +101,7 @@ describe('defineConnectors', () => {
     expect(c.declarations()[0]).not.toHaveProperty('connect');
     // #3376: the flag appears only when the hook does.
     expect(defineConnectors({ [P]: def({ sweep: async () => {}, sweepConnection: async () => ({ scopes: [] }) }) }).declarations()[0]).toMatchObject({ sweeps: true, sweepsConnection: true });
+    expect(defineConnectors({ [P]: def({ sweep: async () => {}, sweepEveryMinutes: 60 }) }).declarations()[0]).toMatchObject({ sweepEveryMinutes: 60 });
     expect(c.declarations()).toEqual([
       { provider: P, label: 'docbox', description: 'A document box.', fields, grants: [], events: [], sweeps: true, binds: false, dispatches: false },
       {
@@ -130,7 +134,7 @@ describe('runConnectorCall', () => {
     const thrower = (e: Error) => def({ sweep: async (ctx) => { await ctx.state.put('cursor', 9); throw e; } });
     const refused = await harness(thrower(new ConnectorRefusal('gone'))).run(sweepReq());
     const failed = await harness(thrower(new Error('x'.repeat(900)))).run(sweepReq());
-    expect(refused).toEqual({ ok: false, refused: true, error: 'gone', uses: [], origin: 'unknown' });
+    expect(refused).toEqual({ ok: false, refused: true, error: 'gone', uses: [], origin: 'unknown', nothingLanded: true });
     expect(failed).toMatchObject({ ok: false, refused: false });
     expect(failed).not.toHaveProperty('state');
     expect((failed as { error: string }).error).toHaveLength(600);
@@ -144,7 +148,52 @@ describe('runConnectorCall', () => {
     ['a throw with no status', new Error('socket closed'), { origin: 'unknown' }],
   ])('answers a failure carrying %s', async (_, thrown, facts) => {
     const answer = await harness(def({ sweep: async () => { throw thrown; } })).run(sweepReq());
-    expect(answer).toEqual({ ok: false, refused: false, error: thrown.message, uses: [], ...facts });
+    expect(answer).toEqual({ ok: false, refused: false, error: thrown.message, uses: [], ...facts, nothingLanded: true });
+  });
+
+  it('a sweep that waits for a person answers its code, whichever copy of the kernel threw it, and no other role does', async () => {
+    const waits = async () => { throw new ConnectorWaitsForPerson('approval-needed'); };
+    const h = harness(def({ sweep: waits, sweepConnection: waits, bind: waits }));
+    expect(await h.run(sweepReq())).toMatchObject({ ok: false, refused: false, waitsForPerson: 'approval-needed' });
+    expect(await h.run({ role: 'sweep-connection', provider: P, connection, bindings: [binding], state: [] })).toMatchObject({ ok: false, waitsForPerson: 'approval-needed' });
+    expect(await h.run({ role: 'bind', provider: P, connection, scopeId: binding.scopeId, options: {} })).not.toHaveProperty('waitsForPerson');
+    const thrown = (waitsForPerson: string) => harness(def({ sweep: async () => { throw Object.assign(new Error('wait'), { waitsForPerson }); } })).run(sweepReq());
+    expect(await thrown('account-action')).toMatchObject({ waitsForPerson: 'account-action' });
+    expect(await thrown('call us')).not.toHaveProperty('waitsForPerson');
+  });
+
+  describe('a failed sweep says that nothing was landed only where that is certain', () => {
+    type Ctx = Parameters<NonNullable<ConnectorDefinition['sweep']>>[0];
+    const failed = (sweep: (ctx: Ctx) => Promise<unknown>, fetch?: FetchLike, host?: Partial<ConnectorCallDeps['host']>) =>
+      harness(def({ sweep: async (ctx) => { await sweep(ctx); throw new Error('sign in again'); } }), fetch, host).run(sweepReq());
+    const lost = async () => { throw new Error('the answer was lost'); };
+
+    it.each<[string, (ctx: Ctx) => Promise<unknown>]>([
+      ['a landing', (ctx) => ctx.land({ file: 'a.pdf' })],
+      ['an operation', (ctx) => ctx.invoke('documents/pending')],
+      ['an upload', (ctx) => ctx.attachments.upload({ filename: 'a.txt', contentType: 'text/plain', body: 'a' } as never)],
+    ])('not after %s was begun, whether it was answered or not', async (_, begin) => {
+      expect(await failed(begin)).not.toHaveProperty('nothingLanded');
+      const unanswered = await failed(begin, undefined, { connectorInvokeLocal: lost, connectorAttachmentUploadLocal: lost });
+      expect(unanswered).toMatchObject({ ok: false, error: 'the answer was lost' });
+      expect(unanswered).not.toHaveProperty('nothingLanded');
+    });
+
+    it('not while a provider request is still open: what waits for its answer may land', async () => {
+      let answer = (): void => {};
+      const slow: FetchLike = () => new Promise((resolve) => (answer = () => resolve(new Response('{}') as never)));
+      expect(await failed(async (ctx) => void ctx.fetch('https://box.example/'), slow)).not.toHaveProperty('nothingLanded');
+      answer();
+    });
+
+    it('says it once its requests are answered, and for no other role', async () => {
+      const provider: FetchLike = async () => new Response('{}', { status: 401 }) as never;
+      expect(await failed((ctx) => ctx.fetch('https://box.example/'), provider)).toMatchObject({ ok: false, nothingLanded: true });
+      const bind = harness(def({ bind: async () => { throw new Error('no such folder'); } }));
+      const answer = await bind.run({ role: 'bind', provider: P, connection, scopeId: binding.scopeId, options: {} });
+      expect(answer).toMatchObject({ ok: false, error: 'no such folder' });
+      expect(answer).not.toHaveProperty('nothingLanded');
+    });
   });
 
   it('returns the final value of every touched key on success, a delete as null', async () => {

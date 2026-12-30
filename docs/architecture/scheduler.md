@@ -202,13 +202,36 @@ alarm and clears itself without polling the provider.
   connector that does not say is never waited out, and neither is a connection where anything lands.
   The pass counts what commits through the door it hands a sweeper, whatever the sweeper answers or
   throws, so a read through that door counts too. An app's own connector lands in its own deployment,
-  out of the pass's sight: its per-scope sweep is waited out only for a failure before the call.
+  out of the pass's sight: its per-scope sweep is waited out for a failure before the call, or where
+  the app's host answers that the sweep had begun nothing in its scope (`nothingLanded`: no landing, no
+  operation, no upload, and no provider request still open). A connector that invokes an operation
+  before it calls its provider, if only to read, never says it.
   A success, an OK connection test, or a change to what it ran against (the release, a binding, a
   grant, a stored credential) ends it. A fix made only at the provider, or by a platform deploy, is
   none of these: it waits out the step unless someone presses Test connection. Only the scheduled
   sweep is held: a webhook, and a poll asked for, run as before. Nothing is written while it waits,
   so the failed row stays the newest, and every sweep that does run files its failure. Here the alarm
   keeps its interval and the run is skipped, so a change is seen at the next wake.
+- **A connection can wait for a person.** An app's own connector answers a sweep with a code for what a
+  person has to do at the provider (`ConnectorWaitsForPerson`: the sign-in ended, an approval is
+  needed, something on the account). Where every binding the pass polled says so, it is not filed as a
+  failure: the connection's error line says what is waited for and since when, the sweep row reads
+  `skipped` and is written once, and from the second such answer in a row the connection is swept once
+  a day, or once an hour for a provider that takes payments. Everything that ends the wait above ends
+  this one, and so does any use of the connection that works, since that clears the line. A pass where
+  some bindings wait and others landed or failed is recorded as any failed pass.
+- **An app's own connector can say how often it is swept** (`sweepEveryMinutes` in its declaration, 15
+  to 1440). After a sweep that went well, the next is held until the interval has passed. Kept with the
+  hold is what that sweep ran against: the credential's generation, the bindings, the grants and the
+  versions the app's installs run, or the environment's own where it owns the connection. A difference
+  in any of them ends the hold at the next pass. A connection's first good sweep only notes the
+  interval, so the one after it runs at the usual cadence. Nothing is held after a sweep that failed, or
+  one whose connector has more to read. Where a connection's bindings run versions that declare
+  different intervals the shortest counts, and one that declares none means no hold. The wake itself
+  stays on its usual cadence: the alarm keeps its own interval, and a held run only reads the directory
+  to compare. It calls neither the app nor the provider, and writes only what every wake does: the next
+  alarm, its note in the due index where that check is on, and the access log's one entry for those
+  reads. The numbers in the platform's own registrations stand above it.
 - **A connector can declare that it is never waited out** (`sweepNeverWaitedOut` on its
   registration). Its failing sweeps then run at its usual cadence however often they fail, and
   nothing about a wait is written. The crash back-off above still holds for it. Fortnox and Planima

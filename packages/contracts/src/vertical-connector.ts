@@ -5,6 +5,7 @@ import { instant, permissionKey, scopeId, tenantId } from './ids.js';
 import { connectionActivitySource, connectionId, connectionProvider } from './connections.js';
 import { connectionLandingOperation, connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
+import { connectorPersonWait } from './connection-person-wait.js';
 import { credentialBinding } from './credential-binding.js';
 import { recordedConnector } from './dev-recording.js';
 import { CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS } from './connector-call-limits.js';
@@ -85,6 +86,17 @@ export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' |
   return field.secret && field.sentTo && field.sentTo.hosts.length > 0 && field.injectAs && field.injectAs.as !== 'sigv4' ? field.injectAs : null;
 }
 
+/** The shortest and the longest interval an app's connector may ask to be swept at, in minutes. */
+export const CONNECTOR_SWEEP_EVERY_MINUTES_MIN = 15;
+export const CONNECTOR_SWEEP_EVERY_MINUTES_MAX = 1440;
+const SWEEP_EVERY_WORDS = `sweepEveryMinutes is a whole number of minutes, from ${CONNECTOR_SWEEP_EVERY_MINUTES_MIN} to ${CONNECTOR_SWEEP_EVERY_MINUTES_MAX} (a day)`;
+/** How often a connector asks to be swept. One message for every way to be wrong, since a push prints it. */
+export const connectorSweepEveryMinutes = z
+  .number({ error: SWEEP_EVERY_WORDS })
+  .int(SWEEP_EVERY_WORDS)
+  .min(CONNECTOR_SWEEP_EVERY_MINUTES_MIN, SWEEP_EVERY_WORDS)
+  .max(CONNECTOR_SWEEP_EVERY_MINUTES_MAX, SWEEP_EVERY_WORDS);
+
 /**
  * The static half of one `defineConnectors` entry (§5.1), as the push manifest carries it.
  *
@@ -122,6 +134,9 @@ export const verticalConnectorDeclaration = z
       .refine((es) => new Set(es).size === es.length, { message: 'routed event types must be unique' }),
     sweeps: z.boolean(),
     sweepsConnection: z.literal(true).optional(),
+    // How often the connection is swept after a sweep that went well. Optional, so a manifest without it reads
+    // as it did before the field existed, and is swept at the platform's own cadence.
+    sweepEveryMinutes: connectorSweepEveryMinutes.optional(),
     binds: z.boolean(),
     dispatches: z.boolean(),
     // #4315: the code answers a presigned read of one item (`presign`), signed by this scheme, so
@@ -241,6 +256,9 @@ export const verticalConnectorDeclaration = z
     }
     if (d.sweepsConnection && !d.sweeps) {
       ctx.addIssue({ code: 'custom', path: ['sweepsConnection'], message: 'a connector that sweeps a whole connection also sweeps one binding (sweeps: true)' });
+    }
+    if (d.sweepEveryMinutes !== undefined && !d.sweeps) {
+      ctx.addIssue({ code: 'custom', path: ['sweepEveryMinutes'], message: 'sweepEveryMinutes says how often sweep runs, and this connector defines no sweep' });
     }
     if (d.dispatches !== d.events.length > 0) {
       ctx.addIssue({
@@ -1058,6 +1076,28 @@ export const connectorCallFailure = z
      * Read by that caller alone; every other caller of a failure ignores it, as it did before the field.
      */
     land: connectorCallLandings.optional(),
+    /**
+     * A failed `sweep` that had begun nothing in its scope: no landing, no operation, no upload. An app's
+     * connector lands in its own deployment, where the platform does not see it, so only the app's host can
+     * say so. Counted by what was begun, never by what succeeded: a landing whose answer was lost was begun.
+     * Absent says nothing either way.
+     */
+    nothingLanded: z.literal(true).optional(),
+    /**
+     * A failed `sweep` or `sweep-connection` that can only go on once a person has done something at the
+     * provider. The platform then stops the scheduled calls until that is done, and says so on the connection.
+     */
+    waitsForPerson: connectorPersonWait.optional(),
+    /**
+     * A calendar-style connector that was sent on to another host than the one it was admitted to: the host, and
+     * nothing else (no scheme, port, path or query), for the platform to judge and, if it admits it, call again with
+     * that host admitted in the call's egress and in the credential's binding. The script trusts nothing the
+     * platform says back and never receives a URL; this is a request, not a decision.
+     */
+    hop: z
+      .object({ host: z.string().min(1).max(253).regex(/^[a-z0-9.-]+$/) })
+      .strict()
+      .optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {

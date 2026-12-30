@@ -63,6 +63,7 @@ import {
   type OutsideConnectorManifest,
   type OutsideConnectorReleaseAudit,
   MAIL_IN_PROVIDER,
+  MASKED_DUMP_MARKER,
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
@@ -5423,6 +5424,22 @@ export function scopeHostContractSuite(
         expect(child.rows).toHaveLength(1);
       });
 
+      it('a masked export’s mark loads into a copy and leaves with the copy’s own export', async () => {
+        const markScope = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t1, scopeId: markScope, jurisdiction: 'eu', vertical: 'connector-vertical' });
+        await host.admin.activateScope(staff, t1, markScope);
+        const copy = await host.snapshotScope(staff, t1, markScope, {});
+        const dump = await host.admin.exportScope(staff, t1, markScope);
+        await host.restoreScope(staff, t1, copy, { ...dump, tables: [...dump.tables, MASKED_DUMP_MARKER] });
+        const held = (await host.admin.exportScope(staff, t1, copy)).tables.find((x) => x.name === MASKED_DUMP_MARKER.name);
+        expect(held?.rows).toEqual([[1]]);
+        const restores = await host.admin.auditLog(staff, { scopeId: copy, action: 'restoreScope' });
+        expect(restores.at(-1)!.after).toMatchObject({ masked: true });
+        await host.restoreScope(staff, t1, copy, dump, { loadedFrom: 'held-backup' });
+        const again = await host.admin.auditLog(staff, { scopeId: copy, action: 'restoreScope' });
+        expect(again.map((row) => row.after)).toContainEqual(expect.objectContaining({ loadedFrom: 'held-backup', masked: false }));
+      });
+
       it('re-points scope-level grants at the destination scope, so restored roles still resolve', async () => {
         // Scope-level tuples name the scope they were captured from. Restored elsewhere
         // verbatim they insert cleanly and match nothing, so `/me` shows a role while every
@@ -5664,6 +5681,15 @@ export function scopeHostContractSuite(
         // The storage is unreachable through every read: the directory row is gone,
         // so the K-3 cross-check fails closed.
         await expect(host.admin.exportScope(staff, t1, snapId)).rejects.toThrow();
+      });
+
+      it('a delete without a copy keeps its reason in the audit entry, and one that says nothing carries none', async () => {
+        const [chosen, plain] = [await host.snapshotScope(staff, t1, s1), await host.snapshotScope(staff, t1, s1)];
+        await host.deleteSnapshot(staff, t1, chosen, { withoutCopy: { reason: 'too large to copy' } });
+        await host.deleteSnapshot(staff, t1, plain);
+        const entry = async (s: ScopeId) => (await host.admin.auditLog(staff, { scopeId: s, action: 'deleteSnapshot' }))[0]!.after;
+        expect(await entry(chosen)).toMatchObject({ forkedFrom: s1, withoutCopy: { reason: 'too large to copy' } });
+        expect(await entry(plain)).not.toHaveProperty('withoutCopy');
       });
 
       it('refuses to delete a primary scope (forkedFrom is null)', async () => {
@@ -7159,6 +7185,7 @@ export function scopeHostContractSuite(
       it('answers what was taken back on one scope, less what was given there again', async () => {
         const takenBack = async (s: ScopeId) => (await host.admin.listConnectionGrants(staff, gt, { takenBackOn: s })).map((g) => g.permission);
         const grant = { connectionId: gconn, permission: READ, node: { tenantId: gt, scopeId: gs } };
+        await host.admin.grantToConnection(staff, { ...grant, grantedBy: staff });
         expect(await takenBack(gs)).toEqual([]);
         await host.admin.revokeFromConnection(staff, { ...grant, revokedBy: staff });
         expect(await takenBack(gs)).toEqual([READ]);
@@ -9455,6 +9482,26 @@ export function scopeHostContractSuite(
         expect((await recorded()).map((e) => e.after)).toMatchObject([{ acknowledged: ack, safetyCopies }]);
       });
 
+      it('a promote judged against another base is refused as stale, and what it was approved by is recorded as given', async () => {
+        const { slug, put, a } = await fresh();
+        const [b, c] = [await put('pA', 'gA', []), await put('pA', 'gA', [])];
+        const approval = { needed: ['data' as const], by: { principal: principalId.parse(ulid()) }, team: tenantId.parse(ulid()) };
+        const rowsOf = async (action: string) => (await host.admin.auditLog(staff, {})).filter((e) => e.action === action && JSON.stringify(e.after).includes(b));
+        for (const judgedBase of [c, null]) {
+          expect((await refusal(host.admin.promoteVersion(staff, slug, 'prod', b, undefined, { judgedBase, approval }))).kind).toBe('stale');
+        }
+        expect([await prodOf(slug), await rowsOf('promoteVersion')]).toEqual([a, []]);
+        await host.admin.promoteVersion(staff, slug, 'prod', b, undefined, { judgedBase: a, approval });
+        expect(await prodOf(slug)).toBe(b);
+        expect((await rowsOf('promoteVersion')).map((e) => e.after)).toMatchObject([{ versionId: b, approval }]);
+
+        const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+        await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Acme' });
+        await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+        await host.admin.bindScopeVersion(staff, t, s, b, { approval });
+        expect((await rowsOf('bindScopeVersion')).filter((e) => e.scopeId === s).map((e) => e.after)).toMatchObject([{ versionId: b, approval }]);
+      });
+
       it('a permission change needs a bound review', async () => {
         const { slug, put } = await fresh();
         const p = await put('pP', 'gA', []);
@@ -10476,7 +10523,9 @@ export function scopeHostContractSuite(
       }
       await host.admin.archiveScope(staff, tenant, target);
       expect(await resolve(target)).toBeUndefined();
-      expect(await binding()).toEqual(original);
+      // The row stays, held for its team: listed only when asked (`hostnameIsHeld`).
+      expect(await binding()).toEqual([]);
+      expect(await host.admin.listHostnames(staff, { scopeId: target, held: 'include' })).toEqual(original);
     });
 
     it('binds a hostname as pending, and resolves nothing until it is active', async () => {
@@ -10713,7 +10762,7 @@ export function scopeHostContractSuite(
 
       // Idempotent: unbinding an unknown hostname is a no-op, not an error — a
       // cleanup pass can re-run over a partial failure.
-      await expect(host.admin.unbindHostname(staff, 'eu.example.com')).resolves.toBeUndefined();
+      await expect(host.admin.unbindHostname(staff, 'eu.example.com')).resolves.toBe('absent');
       // …and records nothing (#2526): still the one row.
       expect((await host.admin.auditLog(staff, { scopeId: s1, action: ['unbindHostname'] }))).toHaveLength(1);
 
@@ -12142,7 +12191,7 @@ export function scopeHostContractSuite(
       expect((await host.admin.getScopeRecord(staff, t3, s))!.status).toBe('reaped');
     });
 
-    it('a forced reap releases every name the scope holds, audited, and the names are free to bind again (§4.4)', async () => {
+    it('a forced reap releases every name it does not keep, audited, and they are free to bind again (§4.4)', async () => {
       const t = tenantId.parse(ulid());
       await host.admin.createTenant(staff, { id: t, slug: `names-${t.toLowerCase()}`, name: 'Names' });
       const s = scopeId.parse(ulid());
@@ -12157,19 +12206,23 @@ export function scopeHostContractSuite(
         await host.admin.setHostnameStatus(staff, hostname, 'active');
       };
       await bind(at('platform'), s);
+      // Neither of these is kept by the archive: a custom domain, and a name that never served.
       await bind(at('custom'), s);
+      await host.admin.setHostnameIssuance(staff, at('custom'), { status: 'active', customHostnameId: `cf-${s}`, validationRecords: [] });
+      await host.admin.bindHostname(staff, { hostname: at('pending'), tenantId: t, scopeId: s, surface: 'app', region: null, canonical: false });
       await bind(at('kept'), next);
 
       // Refused before the archive: a scope that is not reaped keeps every name.
       await expectRefusal(host.admin.reapScope(staff, t, s, { force: true }), 'conflict', /not archived/);
-      expect(await host.admin.listHostnames(staff, { scopeId: s })).toHaveLength(2);
+      expect(await host.admin.listHostnames(staff, { scopeId: s })).toHaveLength(3);
 
       await host.admin.archiveScope(staff, t, s);
       await host.admin.reapScope(staff, t, s, { force: true });
       expect((await host.admin.getScopeRecord(staff, t, s))!.status).toBe('reaped');
       expect(await host.admin.listHostnames(staff, { scopeId: s })).toEqual([]);
+      expect((await host.admin.listHostnames(staff, { scopeId: s, held: 'only' })).map((h) => h.hostname)).toEqual([at('platform')]);
       const log = await host.admin.auditLog(staff, { scopeId: s, action: 'unbindHostname' });
-      expect(log.map((e) => (e.before as { hostname: string }).hostname).sort()).toEqual([at('custom'), at('platform')]);
+      expect(log.map((e) => (e.before as { hostname: string }).hostname).sort()).toEqual([at('custom'), at('pending')]);
       // Another scope's name is untouched, and a released one routes to its new holder alone.
       expect((await host.admin.resolveHostname(at('kept')))?.scopeId).toBe(next);
       await bind(at('platform'), next);

@@ -1,4 +1,4 @@
-import type { Connection } from '@substrat-run/contracts';
+import type { Connection, ConnectorPersonWait } from '@substrat-run/contracts';
 import type { ConnectionOfTenant, ScopeHost } from './scope-host.js';
 import { ulid } from './ulid.js';
 
@@ -40,12 +40,26 @@ export interface SweepFailing {
   notBefore: string;
   /** The releases and bindings the newest of them ran against. */
   against: string;
+  /** Set where every one of them said it waits for a person: held for a day at a time, and no failure filed. */
+  person?: ConnectorPersonWait;
+}
+
+/** The interval an app's own connector declares (`sweepEveryMinutes`), and what holds it. */
+export interface SweepEvery {
+  minutes: number;
+  /**
+   * What the newest sweep ran against, read before it started. Set only where that sweep went well and had
+   * nothing left to read: without it the next sweep is not held.
+   */
+  against?: string;
 }
 
 export interface SweepMarker extends SweepAttempt {
   open: boolean;
   /** Set while sweeps in a row achieve nothing; dropped by one that does not. */
   failing?: SweepFailing;
+  /** How often the app's own connector asks to be swept, where its last finished sweep said. */
+  every?: SweepEvery;
   endedAt?: string;
   /** Sweeps in a row that died; absent is none. */
   streak?: number;
@@ -74,6 +88,8 @@ export interface SweepCloseNote {
   landed?: number | null;
   /** This sweep achieved nothing: how long the next is waited out. Absent ends a run of them. */
   failing?: SweepFailing;
+  /** The interval this sweep's connector declares, `null` for none. Absent keeps what was said before and holds nothing. */
+  every?: SweepEvery | null;
 }
 
 /** What a sweep read: the marker as it was stored (for the swap) and parsed, or neither. */
@@ -213,11 +229,14 @@ export async function closeSweepMarker(host: ScopeHost, c: Conn, mine: SweepMark
     ...(note.landed && later(m.lastLandedAt, endedAt) === endedAt ? { lastLandedAt: endedAt, lastLanded: note.landed } : {}),
   });
   const closeOf = (m: SweepMarker): SweepMarker => {
-    const { streak: _s, crashedAt: _c, othersClosedAt: _oc, failing: _f, ...rest } = m;
+    const { streak: _s, crashedAt: _c, othersClosedAt: _oc, failing: _f, every: before, ...rest } = m;
     // A run that goes on needs its marker still to carry it: one ended while this sweep ran (a
     // credential stored, a test that passed) is not written again.
     const failing = note.failing && (note.failing.count === 1 || m.failing) ? note.failing : undefined;
-    return { ...rest, open: false, endedAt, ...notesOn(m), ...(failing ? { failing } : {}) };
+    // Nor is a hold ended while this sweep ran: the interval alone is kept, and the next sweep runs.
+    const said = note.every === undefined ? before && { minutes: before.minutes } : note.every;
+    const every = said && !before ? { minutes: said.minutes } : said;
+    return { ...rest, open: false, endedAt, ...notesOn(m), ...(failing ? { failing } : {}), ...(every ? { every } : {}) };
   };
   // Out of a later start's `pending`: that attempt stays open, told that a row as new as its own exists.
   const leave = (m: SweepMarker): SweepMarker =>
@@ -242,16 +261,16 @@ export async function closeSweepMarker(host: ScopeHost, c: Conn, mine: SweepMark
 /**
  * Sets or ends a connection's run of sweeps that achieved nothing, outside a sweep's close: for a run
  * that filed a failure without reading its provider, and to end the wait when a person stores the
- * connection's credential again. A write that keeps losing to another owner's is given up: the sweep
- * that owner runs says for itself.
+ * connection's credential again, which ends a hold for the connector's own interval too. A write that keeps
+ * losing to another owner's is given up: the sweep that owner runs says for itself.
  */
 export async function setSweepFailing(host: ScopeHost, c: Conn, failing: SweepFailing | null): Promise<void> {
   for (let i = 0; i < SWAP_TRIES; i++) {
     const { raw, marker } = await readSweepMarker(host, c);
     let next: SweepMarker;
     if (marker) {
-      if (!failing && !marker.failing) return;
-      const { failing: _f, ...rest } = marker;
+      if (!failing && !marker.failing && !marker.every) return;
+      const { failing: _f, every: _e, ...rest } = marker;
       next = { ...rest, ...(failing ? { failing } : {}) };
     } else if (failing) {
       // No sweep has noted an attempt yet: a closed marker that carries the run alone.

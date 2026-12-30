@@ -38,6 +38,7 @@ import {
   type ConnectorWebhookDelivery,
   type ManifestConnectors,
   type PlatformActorId,
+  type ConnectorPersonWait,
   type Scope,
   type ScopeId,
   type TenantId,
@@ -496,8 +497,14 @@ export async function storedBindings(host: ScopeHost, connection: OwnedConnectio
   });
 }
 
+/** One binding a sweep failed, as `ConnectorSweepAnswer.failed` carries it. */
+type BindingFailure = { scopeId: string; error: string; whole?: true; waitsForPerson?: ConnectorPersonWait };
+
 /** What sweeping one stored binding came to: skipped (its connector sweeps nothing), busy, failed, or ran. */
-type BindingSweep = { skipped: true } | { busy: true } | { held: string } | { failed: string; whole?: true } | { landed: number; more: boolean };
+type BindingSweep = { skipped: true } | { busy: true } | { held: string } | { failed: string; whole?: true; waitsForPerson?: ConnectorPersonWait } | { landed: number; more: boolean; every: SweepInterval };
+
+/** The minutes a binding's version asks to be swept at, or null: it names none, or it has more to read now. */
+type SweepInterval = number | null;
 
 /**
  * The lease every call that writes a scope's connector state holds while it reads that state, calls,
@@ -592,7 +599,7 @@ async function sweepBinding(
   const binding = verticalConnectorBinding.safeParse(value);
   if (!binding.success || binding.data.scopeId !== scopeId) return { failed: 'its stored binding does not read as one', whole: true };
   // The app lands in its own deployment as its sweep runs, out of the platform's sight: once the call
-  // is made, a failure does not say that nothing was landed.
+  // is made, a failure does not say that nothing was landed, unless the app's own answer does.
   let called = false;
   const failure = (failed: string): BindingSweep => ({ failed, ...(called ? {} : { whole: true as const }) });
   try {
@@ -614,9 +621,14 @@ async function sweepBinding(
         binding: binding.data,
         state,
       }, held);
-      if (!outcome.ok) return failure(outcome.error);
+      if (!outcome.ok) {
+        const { nothingLanded, waitsForPerson } = outcome.answer ?? {};
+        return { ...(nothingLanded ? { failed: outcome.error, whole: true } : failure(outcome.error)), ...(waitsForPerson ? { waitsForPerson } : {}) };
+      }
       const result = connectorSweepResult.safeParse(outcome.result);
-      return result.success ? result.data : failure('the connector answered a sweep result that does not read as one');
+      return result.success
+        ? { ...result.data, every: result.data.more ? null : (resolved.declaration.sweepEveryMinutes ?? null) }
+        : failure('the connector answered a sweep result that does not read as one');
     } finally {
       await releaseStateLease(deps, connection, scopeId, lease);
     }
@@ -635,8 +647,8 @@ function openedOnce(deps: VerticalConnectorDeps, connection: Connection): () => 
  * The poll floor for one vertical-defined connection: one call for all its bindings where its serving
  * version declares `sweepsConnection` (#3376, {@link sweepWholeConnection}), else one call per bound
  * scope, to that scope's own deployment, carrying that scope's state (§6.1). Built per connection, since the pass hands a
- * sweeper only an id. Answers `{ found, failed, landed }`, which the pass reads
- * (`connectorSweepAnswerOf`).
+ * sweeper only an id. Answers `{ found, failed, landed }`, and `sweepEveryMinutes` where every binding's
+ * version declares an interval (the shortest), which the pass reads (`connectorSweepAnswerOf`).
  */
 export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection: Connection): ConnectorSweeper {
   return async (_host, connectionId, opts) => {
@@ -653,6 +665,7 @@ export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection
     const failed = whole?.failed ?? [];
     let found = whole?.found ?? 0;
     let landed = whole?.landed ?? 0;
+    const every: SweepInterval[] = whole?.every ?? [];
     for (const row of whole?.rest ?? rows) {
       const scopeId = row.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length);
       const swept = await sweepBinding(deps, connection, opened, scopeId, row.value);
@@ -660,11 +673,18 @@ export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection
       if ('skipped' in swept || 'held' in swept) continue;
       found += 1;
       // Another sweep of this binding is running (an on-request poll): it does this pass's work.
-      if ('busy' in swept) continue;
-      if ('failed' in swept) failed.push({ scopeId, error: swept.failed, ...(swept.whole ? { whole: true as const } : {}) });
-      else landed += swept.landed;
+      if ('busy' in swept) {
+        every.push(null);
+        continue;
+      }
+      if ('failed' in swept) failed.push({ scopeId, error: swept.failed, ...(swept.whole ? { whole: true as const } : {}), ...(swept.waitsForPerson ? { waitsForPerson: swept.waitsForPerson } : {}) });
+      else {
+        landed += swept.landed;
+        every.push(swept.every);
+      }
     }
-    return { found, failed, landed };
+    const named = every.filter((m) => m !== null);
+    return { found, failed, landed, ...(named.length > 0 && named.length === every.length ? { sweepEveryMinutes: Math.min(...named) } : {}) };
   };
 }
 
@@ -697,14 +717,14 @@ async function sweepWholeConnection(
   connection: Connection,
   open: ConnectorCallConnection,
   rows: readonly { key: string; value: unknown }[],
-): Promise<{ found: number; failed: { scopeId: string; error: string; whole?: true }[]; landed: number; rest: typeof rows } | null> {
+): Promise<{ found: number; failed: BindingFailure[]; landed: number; every?: SweepInterval[]; rest: typeof rows } | null> {
   // A named environment's own connection serves that one scope, whose running version is not the serving
   // one: its credential goes to the scope's own deployment, by the per-binding call (#3530 step 6).
   if (connection.ownerScopeId !== null || rows.length > CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) return null;
   const level = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
   if ('refused' in level || level.declaration.sweepsConnection !== true) return null;
 
-  const failed: { scopeId: string; error: string; whole?: true }[] = [];
+  const failed: BindingFailure[] = [];
   const carried: VerticalConnectorBinding[] = [];
   const rest: { key: string; value: unknown }[] = [];
   let found = 0;
@@ -743,10 +763,10 @@ async function sweepWholeConnection(
 
   const lease = await claimStateLease(deps, connection, CONNECTION_LEASE);
   // Another sweep of this connection is running: it does this tick's work.
-  if (!lease) return { found, failed, landed, rest };
+  if (!lease) return { found, failed, landed, every: [null], rest };
   const held = heldLease(deps, lease);
-  const failAll = (error: string) => {
-    for (const b of carried) failed.push({ scopeId: b.scopeId, error, whole: true });
+  const failAll = (error: string, waitsForPerson?: ConnectorPersonWait) => {
+    for (const b of carried) failed.push({ scopeId: b.scopeId, error, whole: true, ...(waitsForPerson ? { waitsForPerson } : {}) });
   };
   try {
     const state = await stateOf(deps.host, connection, null);
@@ -759,7 +779,7 @@ async function sweepWholeConnection(
       state,
     }, held);
     if (!answered.ok) {
-      failAll(answered.error);
+      failAll(answered.error, answered.answer?.waitsForPerson);
       return { found, failed, landed, rest };
     }
     const result = connectorConnectionSweepResult.safeParse(answered.response.result);
@@ -803,7 +823,7 @@ async function sweepWholeConnection(
       if (error) failed.push({ scopeId: '*', error });
     }
     await answered.recordUses();
-    return { found, failed, landed, rest };
+    return { found, failed, landed, every: [result.data.more ? null : (level.declaration.sweepEveryMinutes ?? null)], rest };
   } catch (e) {
     failAll(message(e));
     return { found, failed, landed, rest };
@@ -984,7 +1004,7 @@ export function verticalConnectorScopeSync(deps: VerticalConnectorDeps): ScopeSy
     if ('skipped' in swept) return { outcome: 'not-bound', pending: false, errors: [] };
     if ('busy' in swept) return { outcome: 'in-progress', pending: false, errors: [] };
     if ('held' in swept) return { outcome: 'failed', pending: false, errors: [swept.held] };
-    if ('failed' in swept) return { outcome: 'failed', pending: false, errors: [swept.failed] };
+    if ('failed' in swept) return { outcome: 'failed', pending: false, errors: [swept.failed], ...(swept.waitsForPerson ? { waitsForPerson: swept.waitsForPerson } : {}) };
     return { outcome: swept.landed > 0 ? 'landed' : 'unchanged', pending: swept.more, errors: [] };
   };
 }

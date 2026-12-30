@@ -139,7 +139,8 @@ export const connectors = defineConnectors({
 
 `substrat push` imports the module, reads the static half (`connectors.declarations()`), validates
 it (§7.1) and sends it in the manifest. The worker mounts the same value:
-`mountPlatformSurface(app, { …, connectors })`. An app whose modules emit a declared event
+`mountPlatformSurface(app, { …, connectors })`. A generated entry writes both this and the event
+routing below when the app declares `substrat.entry.connectors: true` (#3525). An app whose modules emit a declared event
 routes it with `declareConnectorEvents(host, connectors)` on its scope host, so the delivery
 becomes a `connector:<provider>` intent as a first-party routed connector's does.
 
@@ -205,8 +206,10 @@ interface ScopedConnectionContext extends ConnectionContext {
 ```
 
 There is no tenant argument, no scope host and no admin. A connector that throws
-`ConnectorRefusal` fails terminally (an intent settles `failed`, a probe answers `refused: true`);
-any other throw is retried by whoever called it.
+`ConnectorRefusal` fails terminally (an intent settles `failed`, a probe answers `refused: true`).
+A sweep that throws `ConnectorWaitsForPerson` says that a person has to act at the provider first
+([scheduler.md](scheduler.md) says how long the platform then waits). Any other throw is retried by
+whoever called it.
 
 ## 6. How the platform runs it
 
@@ -357,8 +360,19 @@ A connector whose provider calls back declares it, and the platform verifies the
 }
 ```
 
-The provider is pointed at `POST /connectors/webhooks/<connectionId>` on the control plane, served only
-while `CONNECTOR_WEBHOOKS=on`, which no environment sets. A call whose declared length is over 1 MiB is
+The provider is pointed at `POST /connectors/webhooks/<connectionId>.<mark>` on the control plane, served only
+while `CONNECTOR_WEBHOOKS=on`, which no environment sets.
+
+The mark is HMAC-SHA-256 over the connection id, under a key derived (HKDF) from the control plane's
+`SECRET_BOX_KEY`, so an app cannot make up an address: it is given one. The answer to storing a
+credential carries it when the request asks (`webhookAddress: true`), and a person who manages
+integrations reads it on the connection in the dashboard. Both answer `null` for a connection that takes no
+webhook now. It is in no list, no log line and no admin-log row. The mark says that the platform handed the address
+out, checked by calculation in any copy of the worker; the signature below is still what authenticates a
+call. It covers the id and not the hostname. Replacing `SECRET_BOX_KEY` ends every address handed out.
+
+An address without a right mark is a 404 before anything is looked up, the same whether or not its id exists.
+Behind a right mark, a call whose declared length is over 1 MiB is
 a 413 before anything else, the same for every id. Otherwise the route finds the connection and the
 serving version's declaration, reads the signing secret from the connection's credential, only then
 reads the body up to 1 MiB (a larger one is answered as an unknown connection is), and verifies the
@@ -369,8 +383,8 @@ call (control-plane-api's `receiveConnectorWebhook`):
 | `github` | `X-Hub-Signature-256: sha256=` HMAC-SHA256 of the body | none signed | the signature, for up to a day |
 | `slack-v0` | `X-Slack-Signature: v0=` HMAC-SHA256 of `v0:<timestamp>:<body>` | at most 300 s either way | timestamp and signature, for up to ten minutes |
 
-Only `slack-v0` signs a time, so only it has an age bound. The route reads the one connection the id names (`listConnections` narrowed by `connectionId`), never the tenant's roster. Before any of it, each source and each
-connection id is held to a per-minute limit, and an id the directory did not know, or whose connection is
+Only `slack-v0` signs a time, so only it has an age bound. The route reads the one connection the id names (`listConnections` narrowed by `connectionId`), never the tenant's roster. Before any of it, each source at each connection, and each
+connection id, is held to a per-minute limit, and an id the directory did not know, or whose connection is
 revoked, is answered from memory for ten minutes (`WebhookAdmission`, per isolate), so a refused id costs
 no body read. A connection that takes webhooks, with what its serving version declares, is held for a
 minute; any other refusal is asked again at the next call, so a version that starts to declare a webhook
@@ -378,19 +392,26 @@ is seen at once (but for the bound on asking, below). A version that stops decla
 answered 200, its run lands nothing and files a row for staff. A version that names another `secretField`
 is seen within it too, and until then a call signed with that field's secret is refused. The sweep is the floor for both. The
 credential is never held: it is opened for every call. A call that does not verify thus writes nothing to
-the directory but the recorded reads of one lookup a minute. A refusal's log line begins with the connection id the call named,
+the directory but the recorded reads of one lookup a minute. A refusal's log line begins with the connection id the call named, or says that its address has no right mark,
 and no line carries the provider's or the app's words.
 
-A source is the address a call comes from, an IPv6 one counted by its /64. It has two limits a minute. A call takes one of 120 places when it arrives and
+A source is the address a call comes from, an IPv6 one counted by its /64. Calls without a right mark are held to 120 a minute for each source, on a count apart from every other. A call with one takes
+one of 120 places of its source at that connection when it arrives and
 gives it back once its signature verifies; one that is refused, throws or hangs up first keeps it until the minute is over.
-What verified counts toward the source's own 1,200, a repeat included. That number is chosen, not
-measured. A provider may send for many customers from one address, so with the 120 used up a call is still
-judged where its connection verified one in the last ten minutes, and what is refused of those counts toward 120 for that
-address and connection. A connection's own limit, 600 a minute from any source, counts the calls that verified; refused
-calls are held per address. The directory is asked about one id at most 600 times a minute; with those
+No limit holds a source across connections: a provider may send for many customers from one address, and a wrong secret at one of
+them stops no other. A connection's own limit, 600 a minute from any source, counts the calls that verified, in each copy of the worker; refused
+calls are held per address and connection. The directory is asked about one id at most 600 times a minute; with those
 used up, a version that starts to declare a webhook is seen once that minute is over, and until then the answer is 429. The counts and the
-connections remembered are bounded in number: with no room left a verified call keeps its place and no further call is let past.
-Over a limit the answer is 429, and one over its source's limits writes no log line.
+connections remembered are bounded in number, the oldest forgotten first: with no room left a call is judged, never refused for that.
+Over a limit the answer is 429 with `Retry-After: 60`, and one over its source's limits writes no log line. A provider that never sends again
+(GitHub does not) loses that event unless the connector declares a sweep.
+
+These counts are each copy's own. One is shared: after the answer, a refusal that was the caller's own fault (no right signature, too large a
+body, a connection gone for good) is counted by address and connection in the rate-limit binding `CONNECTOR_WEBHOOK_FAULTS`, 120 a minute. It is not asked
+for a call that verified, for a credential the platform could not open, or for a refusal a promote can cure. Once it says the limit is passed, a copy refuses that address
+at that connection for 30 seconds, unread, and logs one line. A copy that verified a call of theirs in the last ten minutes goes on judging them, under its own 120. So a good call is
+refused where one address sends both good and bad calls to one connection: in a copy that has not verified one lately, or that has seen 120 bad ones. The binding counts
+approximately and within a Cloudflare location. Absent or failing, it refuses nothing, and each copy's own limits hold.
 
 The comparison is Web Crypto's `verify`, in constant time. A delivery is remembered by what is signed,
 never by an unsigned header; one already remembered is answered and runs nothing. The memory is one row

@@ -6704,6 +6704,83 @@
         }
       }
     },
+    "/api/teams/{teamId}/integrations/connections/{connectionId}/webhook-address": {
+      "get": {
+        "operationId": "dashboard-connection-webhook-address",
+        "summary": "The address to give the provider of one of the team's connections for its webhook; null when the connection takes none",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "connectionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "address": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "address"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/teams/{teamId}/observability/connector-calls": {
       "get": {
         "operationId": "dashboard-connector-calls",
@@ -10613,6 +10690,34 @@
                         },
                         "lapsed": {
                           "type": "boolean"
+                        },
+                        "waitsFor": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "code": {
+                                  "type": "string",
+                                  "enum": [
+                                    "sign-in-ended",
+                                    "approval-needed",
+                                    "account-action"
+                                  ]
+                                },
+                                "since": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "since"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -10626,7 +10731,8 @@
                         "lastError",
                         "lastErrorAt",
                         "createdAt",
-                        "lapsed"
+                        "lapsed",
+                        "waitsFor"
                       ],
                       "additionalProperties": false
                     },
@@ -13168,6 +13274,34 @@
                         },
                         "lapsed": {
                           "type": "boolean"
+                        },
+                        "waitsFor": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "code": {
+                                  "type": "string",
+                                  "enum": [
+                                    "sign-in-ended",
+                                    "approval-needed",
+                                    "account-action"
+                                  ]
+                                },
+                                "since": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "since"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -13181,7 +13315,8 @@
                         "lastError",
                         "lastErrorAt",
                         "createdAt",
-                        "lapsed"
+                        "lapsed",
+                        "waitsFor"
                       ],
                       "additionalProperties": false
                     },
@@ -13761,6 +13896,34 @@
                                   },
                                   "lapsed": {
                                     "type": "boolean"
+                                  },
+                                  "waitsFor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "code": {
+                                            "type": "string",
+                                            "enum": [
+                                              "sign-in-ended",
+                                              "approval-needed",
+                                              "account-action"
+                                            ]
+                                          },
+                                          "since": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "code",
+                                          "since"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -13774,7 +13937,8 @@
                                   "lastError",
                                   "lastErrorAt",
                                   "createdAt",
-                                  "lapsed"
+                                  "lapsed",
+                                  "waitsFor"
                                 ],
                                 "additionalProperties": false
                               },
@@ -13907,6 +14071,34 @@
                                 },
                                 "lapsed": {
                                   "type": "boolean"
+                                },
+                                "waitsFor": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "code": {
+                                          "type": "string",
+                                          "enum": [
+                                            "sign-in-ended",
+                                            "approval-needed",
+                                            "account-action"
+                                          ]
+                                        },
+                                        "since": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "code",
+                                        "since"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 }
                               },
                               "required": [
@@ -13920,7 +14112,8 @@
                                 "lastError",
                                 "lastErrorAt",
                                 "createdAt",
-                                "lapsed"
+                                "lapsed",
+                                "waitsFor"
                               ],
                               "additionalProperties": false
                             }
@@ -24801,6 +24994,34 @@
                           "lapsed": {
                             "type": "boolean"
                           },
+                          "waitsFor": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "code": {
+                                    "type": "string",
+                                    "enum": [
+                                      "sign-in-ended",
+                                      "approval-needed",
+                                      "account-action"
+                                    ]
+                                  },
+                                  "since": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "code",
+                                  "since"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "provider": {
                             "type": "string"
                           },
@@ -24820,6 +25041,7 @@
                           "lastErrorAt",
                           "createdAt",
                           "lapsed",
+                          "waitsFor",
                           "provider",
                           "providerName"
                         ],
@@ -27103,6 +27325,124 @@
         }
       }
     },
+    "/api/teams/{teamId}/domains/kept": {
+      "get": {
+        "operationId": "dashboard-list-kept-domains",
+        "summary": "One page of the platform addresses this team's archived apps keep: only this team can use them again",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "hostname": {
+                            "type": "string"
+                          },
+                          "app": {
+                            "type": "string"
+                          },
+                          "archivedAt": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "hostname",
+                          "app",
+                          "archivedAt"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "nextCursor": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "entries",
+                    "nextCursor"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/teams/{teamId}/members": {
       "get": {
         "operationId": "dashboard-list-members",
@@ -27822,6 +28162,34 @@
                                 "lapsed": {
                                   "type": "boolean"
                                 },
+                                "waitsFor": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "code": {
+                                          "type": "string",
+                                          "enum": [
+                                            "sign-in-ended",
+                                            "approval-needed",
+                                            "account-action"
+                                          ]
+                                        },
+                                        "since": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "code",
+                                        "since"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "vertical": {
                                   "type": "string"
                                 },
@@ -27913,6 +28281,7 @@
                                 "lastErrorAt",
                                 "createdAt",
                                 "lapsed",
+                                "waitsFor",
                                 "vertical",
                                 "apps",
                                 "sweepRuns"
@@ -29598,6 +29967,16 @@
                       },
                       "roleStateUnjudged": {
                         "type": "boolean"
+                      },
+                      "openRewinds": {
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        }
                       },
                       "entitlementChange": {
                         "type": "boolean"
@@ -33761,6 +34140,10 @@
                     },
                     "dataKept": {
                       "type": "string"
+                    },
+                    "dataLeft": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": [
@@ -34537,7 +34920,8 @@
                     "type": "string",
                     "minLength": 1
                   },
-                  "sourceScopeId": {}
+                  "sourceScopeId": {},
+                  "masked": {}
                 },
                 "required": [
                   "tables",
@@ -34940,6 +35324,28 @@
                   },
                   "exportOffered": {
                     "type": "boolean"
+                  },
+                  "withoutCopy": {
+                    "type": "object",
+                    "properties": {
+                      "scopeId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "acknowledge": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      }
+                    },
+                    "required": [
+                      "scopeId",
+                      "acknowledge",
+                      "reason"
+                    ]
                   }
                 },
                 "required": [
@@ -34975,6 +35381,14 @@
                             },
                             "message": {
                               "type": "string"
+                            },
+                            "copyRefused": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "unanswered": {
+                              "type": "boolean",
+                              "const": true
                             }
                           },
                           "required": [
@@ -38821,6 +39235,34 @@
                         },
                         "lapsed": {
                           "type": "boolean"
+                        },
+                        "waitsFor": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "code": {
+                                  "type": "string",
+                                  "enum": [
+                                    "sign-in-ended",
+                                    "approval-needed",
+                                    "account-action"
+                                  ]
+                                },
+                                "since": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "since"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -38834,7 +39276,8 @@
                         "lastError",
                         "lastErrorAt",
                         "createdAt",
-                        "lapsed"
+                        "lapsed",
+                        "waitsFor"
                       ],
                       "additionalProperties": false
                     }
@@ -39161,6 +39604,34 @@
                         },
                         "lapsed": {
                           "type": "boolean"
+                        },
+                        "waitsFor": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "code": {
+                                  "type": "string",
+                                  "enum": [
+                                    "sign-in-ended",
+                                    "approval-needed",
+                                    "account-action"
+                                  ]
+                                },
+                                "since": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "since"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -39174,7 +39645,8 @@
                         "lastError",
                         "lastErrorAt",
                         "createdAt",
-                        "lapsed"
+                        "lapsed",
+                        "waitsFor"
                       ],
                       "additionalProperties": false
                     }
