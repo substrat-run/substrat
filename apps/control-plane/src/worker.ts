@@ -6172,7 +6172,8 @@ async function handOverTenantDueWork(
   const before = index
     ? await readTenantDueIndexRows(index, [...byTenant.keys()], (err) => console.error('tenant due index read failed', { site, err }))
     : undefined;
-  const coverage = index ? tenantDueCoverage() : undefined;
+  // The reap site's rows are the directory's own writes' to arm (a copy's removal), so a tenant whose row was not held is named there.
+  const coverage = index ? tenantDueCoverage({ nameUnheld: site === 'reap' }) : undefined;
   let failures = 0;
   for (const [tenant, items] of byTenant) {
     try {
