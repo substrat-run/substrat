@@ -96,7 +96,12 @@ describe('an app moved to another script serves every note it confirmed', () => 
     await w.save(n, 'late');
     expect(await w.sweep()).toMatchObject({ failed: 0 });
     expect([await w.heldIn(n, 'A'), await w.told(n)]).toEqual([[], []]);
-    expect((await w.bind(n, a.versions[0]!)).status).toBe(200);
+    // The copy it is served from is held by the dead move for the rest of its minute: until then, another move says to try again.
+    expect(await w.bind(n, a.versions[0]!)).toMatchObject({ status: 409, text: expect.stringContaining('Try again in a minute') });
+    const { moveId } = (await w.dir.admin.listScopeScriptCopies(w.staff, { tenantId: n.t, scopeId: n.s }))[0]!;
+    await w.clientFor(await w.refOf(n)).moveSeal(n.s, { act: 'release', moveId }); // as the store does by itself then
+    const back = await w.bind(n, a.versions[0]!);
+    expect(back.status, back.text).toBe(200);
     expect([await w.refOf(n), await w.seen(n)]).toEqual([old, ['first', 'late']]);
   });
 
