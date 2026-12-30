@@ -114,6 +114,32 @@ describe('removeAtScope', () => {
     expect(to).toEqual(['b', 'a']);
   });
 
+  it.each<[string, (string | Error)[]]>([
+    ['answered', ['removed']],
+    ['was refused', [gone]],
+  ])('says it is not certain when a read before the next send fails, after a first send that %s', async (_name, answers) => {
+    const w = world();
+    const failed = new Error('raw read');
+    const list = w.admin.listScopeScriptCopies;
+    let sent = false;
+    let looks = 0;
+    w.admin.listScopeScriptCopies = async (...args) => {
+      // The look after the first send reads the ledger; the look before the second one fails.
+      if (sent && args[1].state === 'pending' && looks++ > 0) throw failed;
+      return list(...args);
+    };
+    const out = await w.remove({ answers, nothingLeft, during: () => { sent = true; w.move('b'); } });
+    expect(out.to).toEqual(['a']);
+    expect(out.answer).toMatchObject({ error: { status: 503, message: expect.stringContaining('Repeat it'), cause: failed } });
+  });
+
+  it('tells a failed read before the first send as it is: nothing was sent', async () => {
+    const w = world();
+    const failed = new Error('raw read');
+    w.admin.listScopeScriptCopies = async () => { throw failed; };
+    expect(await w.remove()).toEqual({ answer: { error: failed }, to: [], raised: 0 });
+  });
+
   it.each<[string, (string | Error)[], object]>([
     ['the first copy that took something, whatever the later one finds', ['removed', gone], { ok: 'removed' }],
     ['a later copy that took what the first did not hold', ['nothing', 'removed'], { ok: 'removed' }],
