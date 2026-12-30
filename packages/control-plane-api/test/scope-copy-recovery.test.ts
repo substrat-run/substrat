@@ -70,6 +70,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     ({
       scriptRef: ref,
       exportScope: async (sid: string) => storeOf(ref, sid).tables,
+      listScopeTables: async (sid: string) => storeOf(ref, sid).tables.map((x) => ({ name: x.name, rowCount: x.rows.length, system: false })),
       exportScopeStamped: async (sid: string) => {
         const read = storeOf(ref, sid);
         await hooks.exported?.(ref, sid);

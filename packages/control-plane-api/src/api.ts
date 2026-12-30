@@ -459,6 +459,7 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
+import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { leaveMovedSource, MOVE_SEAL_TIMES, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, familyRefusal, leftBehindNote, uncarriedStateRefusal } from './uncarried-state.js';
@@ -9509,6 +9510,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Also where the data is to be left behind: that says so of the scope's data, not of what else its version holds.
     await refuseUncarriedState(c, scope);
     await refuseSplitFamily(c, scope, serving.ref);
+    // An install moved onto another app keeps nothing in the tenant's stores under the old one. One moved without its data has none.
+    const from = scope.vertical !== target && !opts.abandonData ? await verticalForScope(c, scope) : undefined;
+    if (from) {
+      const refusal = storesNotMovedRefusal(scope, target, await storesNotMoved(c.var.admin, actor, scope, from));
+      if (refusal) throw refusal;
+    }
     const move = { acknowledge: bindAck };
     if (opts.abandonData) {
       // Data is left behind only for a scope that never came up. One in use would be provisioned on the
@@ -17793,6 +17800,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { base, target: incoming } = await rebindSidesOf(c, scope, target, serving.versionId);
     const p = c.get('principal');
     const withheld = (await notOwned(p, scope.vertical)) || (await notOwned(p, target));
+    // What the rebind would refuse over, read the same way.
+    const source = scope.vertical === target ? undefined : await verticalForScope(c, scope);
     const review: PromotionReviewBinding = {
       base: scope.verticalVersionId ?? null,
       digest: await rebindReviewDigest(
@@ -17809,6 +17818,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // version every class is listed, as every migration is.
       classes: withheld ? null : storeClassDiff(base ? base.doClasses : [], incoming.doClasses),
       migrationsWithheld: withheld,
+      storesNotMoved: source ? await storesNotMoved(c.var.admin, actor, scope, source) : [],
       review,
     });
   });

@@ -193,7 +193,9 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   - A script built before the seal is read right before the route changes and not held, and the answer
     says so (`sourceNotSealed`). A copy that took a write after the move is kept for staff.
 
-  A move back onto a script is refused while the copy left there changed after the scope left it.
+  A move back onto a script is refused while the copy left there changed after the scope left it. A
+  rebind onto another app is refused, and names the stores, where the install has attached files or a
+  tenant database: the directory holds both under the app's name.
 
   A copy into a scope's store is refused before its first page when the source is larger than
   `COPY_MAX_BYTES` (4 GiB, `copyMaxBytes` on the control-plane API). The refusal is 413 and names

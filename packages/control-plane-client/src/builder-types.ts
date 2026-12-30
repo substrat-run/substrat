@@ -416,6 +416,11 @@ export interface RebindReview<M> {
   migrationsWithheld: boolean;
   /** The Durable Object classes the target declares over the base's. Null when withheld. */
   classes?: StoreClassDiff | null;
+  /**
+   * What the scope keeps outside its own store that a move onto another app does not take along, by name: its
+   * attached files and the tenant's databases. The rebind is refused while there is any. Absent from an older plane.
+   */
+  storesNotMoved?: string[];
   review: PromoteReviewBinding;
 }
 
