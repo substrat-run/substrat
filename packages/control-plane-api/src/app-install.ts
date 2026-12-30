@@ -38,6 +38,8 @@ export interface PlaneInstallInput {
   expectedProdVersionId?: string;
   /** An active, unbound home already completed provisioning and activation. */
   resumeBinding?: boolean;
+  /** An earlier attempt provisioned the instance and the scope is active: the provision call is not made again. */
+  alreadyProvisioned?: boolean;
   /** The new install's scope id, minted by the caller. */
   appScopeId: ScopeId;
   /** The registry id of the app it runs. */
@@ -358,7 +360,7 @@ export async function provisionOnPlane(
   // with 501 before it writes a seat, or after recording a window; either way provisioning again
   // without the address converges (K-31) on today's first-sign-in window, rather than failing an
   // install the vertical would otherwise take.
-  const instance = input.resumeBinding ? undefined : await step('provision', async () => {
+  const instance = input.resumeBinding || input.alreadyProvisioned ? undefined : await step('provision', async () => {
     if (!input.ownerEmail) return provision();
     try {
       return await provision(input.ownerEmail);

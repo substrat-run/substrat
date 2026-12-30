@@ -37,6 +37,28 @@ export const SIGN_IN_TAINT_MS = 10 * 60_000;
  */
 export const DETACHED_SIGN_IN_HOLD = 'detached:';
 
+/**
+ * The delivery lock of one scope: marks in `scope_sign_in_detached` that name no version, so no sign-in's
+ * judgement ever meets one. A settings delivery under way (`markSettingsIn`: any delivery the control plane
+ * makes to an instance, or a change to its people, whether or not it carries a sign-in) shares the scope with
+ * every other; a move of the scope to another script (`markMoveIn`) shares it with nobody. Each is judged and
+ * written in one unit of the store that holds the scope's row, at that store's own time.
+ */
+export const SETTINGS_MARK = 'settings:';
+export const MOVE_MARK = 'move:';
+/**
+ * How long a mark stands when it is not released: past the longest call made under one (`AUDITED_CALL_DEADLINE_MS`,
+ * 60 s). A delivery without an answer is never released and stands this long, since it may still land. One that
+ * lands later still is caught only when the copy left behind is compared with what was read from it, right before
+ * it is removed (`keepOrWipeSource` in control-plane-api): the marks do not make that comparison superfluous.
+ */
+export const SCOPE_MARK_MS = 90_000;
+
+/** A settings mark, with the version and the script the scope was bound to as it was given; or why none was. */
+export type SettingsMarked = { mark: string; versionId: string | null; servingRef: string | null } | { refused: 'moving' | 'not_found' };
+/** A move's mark, or why none was given: a delivery or another move is under way, or no such scope. */
+export type MoveMarked = { mark: string } | { refused: 'delivering' | 'moving' | 'not_found' };
+
 /** K-67: a sign-in delivery's hold, or why none was taken. */
 export type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' | 'recorded' };
 
@@ -204,4 +226,49 @@ export function abandonSignInIn(sql: SqlStorage, tenantId: string, scopeId: stri
 export function forgetSignInHoldsIn(sql: SqlStorage, scopeId: string): void {
   sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ?', scopeId);
   sql.exec('DELETE FROM scope_sign_in_detached WHERE scope_id = ?', scopeId);
+}
+
+/** What the scope is bound to, and the marks live on it; undefined for a scope the tenant does not hold, or one reaped. */
+function markedScopeIn(sql: SqlStorage, tenantId: string, scopeId: string, now: number) {
+  const row = sql.exec("SELECT vertical_version_id, serving_ref FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'", scopeId, tenantId)
+    .toArray()[0] as { vertical_version_id: string | null; serving_ref: string | null } | undefined;
+  if (row === undefined) return undefined;
+  const live = (sql.exec("SELECT token FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = '' AND taint_until > ?", scopeId, iso(now))
+    .toArray() as { token: string }[]).map((r) => r.token);
+  return { row, moving: live.some((token) => token.startsWith(MOVE_MARK)), delivering: live.some((token) => token.startsWith(SETTINGS_MARK)) };
+}
+
+/** Write a mark, and drop the scope's marks past their time. */
+function writeMarkIn(sql: SqlStorage, tenantId: string, scopeId: string, kind: string, now: number): string {
+  const mark = `${kind}${ulid()}`;
+  sql.exec("DELETE FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = '' AND taint_until <= ?", scopeId, iso(now));
+  sql.exec("INSERT INTO scope_sign_in_detached (token, scope_id, tenant_id, version_id, taint_until) VALUES (?, ?, ?, '', ?)",
+    mark, scopeId, tenantId, iso(now + SCOPE_MARK_MS));
+  return mark;
+}
+
+/** Mark a settings delivery to the scope as under way: any number at once, none while the scope is being moved. */
+export function markSettingsIn(sql: SqlStorage, tenantId: string, scopeId: string, now: number): SettingsMarked {
+  const found = markedScopeIn(sql, tenantId, scopeId, now);
+  if (found === undefined) return { refused: 'not_found' };
+  if (found.moving) return { refused: 'moving' };
+  return { mark: writeMarkIn(sql, tenantId, scopeId, SETTINGS_MARK, now), versionId: found.row.vertical_version_id, servingRef: found.row.serving_ref };
+}
+
+/**
+ * Mark the scope as being moved: refused while a delivery or another move is under way. `flippedAt` is the
+ * tenant's last flip of its directory cut-over: for as long as a mark stands after it, a delivery marked on
+ * the side it left may still be under way, so none is given.
+ */
+export function markMoveIn(sql: SqlStorage, tenantId: string, scopeId: string, now: number, flippedAt: string | null): MoveMarked {
+  const found = markedScopeIn(sql, tenantId, scopeId, now);
+  if (found === undefined) return { refused: 'not_found' };
+  if (found.moving) return { refused: 'moving' };
+  if (found.delivering || (flippedAt !== null && Date.parse(flippedAt) + SCOPE_MARK_MS > now)) return { refused: 'delivering' };
+  return { mark: writeMarkIn(sql, tenantId, scopeId, MOVE_MARK, now) };
+}
+
+/** What `mark` stood for is over. A token that is no mark, or one this store does not hold, changes nothing. */
+export function releaseMarkIn(sql: SqlStorage, tenantId: string, scopeId: string, mark: string): void {
+  sql.exec("DELETE FROM scope_sign_in_detached WHERE token = ? AND scope_id = ? AND tenant_id = ? AND version_id = ''", mark, scopeId, tenantId);
 }

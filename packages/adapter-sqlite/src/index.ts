@@ -215,6 +215,7 @@ import {
   type SourceUploadRedeemed,
   type SourceUploadSettleBody,
   type PromoteSafetyCopy,
+  type PublishApproval,
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
@@ -1098,6 +1099,7 @@ import {
   type ScopeFilter,
   type ScopeListing,
   type ScopeHost,
+  type DeleteSnapshotOptions,
   type ScopeStub,
   type PersonScopeOptions,
   type ScopeStubOptions,
@@ -6481,8 +6483,8 @@ export class SqliteScopeHost implements ScopeHost {
     return snapshotId;
   }
 
-  async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-    await withStoreAppHold(this.admin, actor, [this.scopeVerticalOf(tenantId, scopeId)], () => this.deleteSnapshotHeld(actor, tenantId, scopeId));
+  async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: DeleteSnapshotOptions): Promise<void> {
+    await withStoreAppHold(this.admin, actor, [this.scopeVerticalOf(tenantId, scopeId)], () => this.deleteSnapshotHeld(actor, tenantId, scopeId, opts));
   }
 
   /** The app of a scope of the tenant, read for its store hold only: no access row, and null for a scope it does not hold. */
@@ -6493,7 +6495,7 @@ export class SqliteScopeHost implements ScopeHost {
     return row?.vertical ?? null;
   }
 
-  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: DeleteSnapshotOptions): Promise<void> {
     // The refusal that keeps this narrow: only a throwaway PREVIEW may be hard-deleted —
     // a FORK (`forkedFrom` set) or a clean-room preview (`kind === 'preview'`, source-less,
     // #509 ask (b)). A PRIMARY scope keeps the platform's tombstone-only rule (archive it).
@@ -6511,6 +6513,7 @@ export class SqliteScopeHost implements ScopeHost {
       forkedAt: rec.forkedAt,
       expiresAt: rec.expiresAt,
       kind: rec.kind,
+      ...(opts?.withoutCopy ? { withoutCopy: { reason: opts.withoutCopy.reason } } : {}),
     });
   }
 
@@ -14615,7 +14618,7 @@ export class SqliteScopeHost implements ScopeHost {
         channel,
         versionId: string,
         acknowledge?: PromotionAcknowledgement,
-        options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[] },
+        options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[]; judgedBase?: string | null; approval?: PublishApproval },
       ) => {
         const incoming = await readVersion(versionId);
         if (!incoming) throw substratError('not_found', `unknown version ${versionId}`);
@@ -14650,6 +14653,8 @@ export class SqliteScopeHost implements ScopeHost {
               .prepare('SELECT version_id FROM vertical_channels WHERE vertical_slug = ? AND channel = ?')
               .get(verticalSlug, channel) as { version_id: string } | undefined);
         const outgoing = current ? await readVersion(current.version_id) : undefined;
+        // The caller's own gate was judged against another version than this promote is.
+        if (options?.judgedBase !== undefined && options.judgedBase !== (outgoing?.id ?? null)) throw promoteRaceRefusal(channel);
         const ack = promotionAcknowledgement.parse(acknowledge ?? {});
 
         // The owning tenant's live scopes a PRIVATE prod promote re-points — below for an embedded
@@ -14772,7 +14777,7 @@ export class SqliteScopeHost implements ScopeHost {
             'promoteVersion',
             { tenantId: null, vertical: verticalSlug },
             outgoing ? { versionId: outgoing.id, version: outgoing.version } : null,
-            { channel, versionId, version: incoming.version, earlierMajor: target.major, acknowledged: ack },
+            { channel, versionId, version: incoming.version, earlierMajor: target.major, acknowledged: ack, ...(options?.approval ? { approval: options.approval } : {}) },
           ));
           if (!judged) throw promoteRaceRefusal(channel);
           return;
@@ -14830,7 +14835,7 @@ export class SqliteScopeHost implements ScopeHost {
           'promoteVersion',
           { tenantId: null, vertical: verticalSlug },
           outgoing ? { versionId: outgoing.id, version: outgoing.version } : null,
-          { channel, versionId, version: incoming.version, acknowledged: ack, ...(options?.safetyCopies?.length ? { safetyCopies: options.safetyCopies } : {}) },
+          { channel, versionId, version: incoming.version, acknowledged: ack, ...(options?.safetyCopies?.length ? { safetyCopies: options.safetyCopies } : {}), ...(options?.approval ? { approval: options.approval } : {}) },
         ));
         if (!moved) throw promoteRaceRefusal(channel);
 
@@ -14999,6 +15004,7 @@ export class SqliteScopeHost implements ScopeHost {
             ...(opts?.expectedServing ? { expectedServing: opts.expectedServing } : {}),
             // #3638: an environment's acknowledgement is recorded with this bind, as a serve's is with its record.
             ...(ack.exportBreak || envAck ? { acknowledged: { ...ack, ...envAck } } : {}),
+            ...(opts?.approval ? { approval: opts.approval } : {}),
           });
         // #3638 (D-83): a bind of a named environment's preview is judged against what that environment
         // serves, in the write that moves it, so a push carried onto it before its first own-script serve

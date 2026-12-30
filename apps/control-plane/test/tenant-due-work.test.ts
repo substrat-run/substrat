@@ -1043,6 +1043,9 @@ describe('K-69 tenant due work', () => {
       expect(reap!.covered).toBeGreaterThanOrEqual(1);
       expect(reap!.named).toContainEqual(expect.objectContaining({ tenantId: missed.t, verdict: 'missed', indexedAt: null }));
       expect(reap!.named.map((n) => n.tenantId)).not.toContain(covered.t);
+      // Only the reap site names the tenants whose row its object did not hold; every other site's line stays as it was.
+      expect(reap!.unheldNamed).toEqual(expect.any(Array));
+      expect(lines().filter((line) => line.site !== 'reap').map((line) => 'unheldNamed' in line)).not.toContain(true);
     } finally {
       log.mockRestore();
     }

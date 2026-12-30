@@ -163,6 +163,7 @@ import type {
   HostnameBinding,
   HostnameStatus,
   PromoteSafetyCopy,
+  PublishApproval,
   PromotionAcknowledgement,
   BindAcknowledgement,
   StoredVersionInput,
@@ -3195,6 +3196,12 @@ export interface HostAdmin {
    *
    * **`safetyCopies` (K-79)** are the copies the caller took of the installs this promote migrates. They
    * are recorded on its admin row as given, so the row names what the data can be restored from.
+   *
+   * **`judgedBase`** is the version the caller judged this promote against (null: none). When what it
+   * is judged against here is another one, it is refused as stale, before any other gate that compares.
+   *
+   * **`approval`** says who approved this version and why that was needed. Recorded on the admin row as
+   * given: the caller judged it, and this call is not asked to.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -3202,7 +3209,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[] },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[]; judgedBase?: string | null; approval?: PublishApproval },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the
@@ -3300,6 +3307,8 @@ export interface HostAdmin {
        * and recorded on this bind's admin row, so it never counts for another environment.
        */
       environmentAcknowledge?: EnvironmentServeAcknowledgement;
+      /** Who approved this version for the scope, and why that was needed. Recorded on the admin row as given. */
+      approval?: PublishApproval;
     },
   ): Promise<void>;
   /**
@@ -3683,6 +3692,34 @@ export interface HostAdmin {
    * and records null, since the failed one may still land at the instance.
    */
   abandonScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, hold: string): Promise<void>;
+
+  /**
+   * Mark a delivery to the scope's instance (its settings, or a change to its people) as under way, until
+   * `releaseScopeSettings`; it ends on its own soon after the longest call made under one. Any number at
+   * once: a mark holds back no other delivery. Null while the scope is being moved to another script, so
+   * nothing is written into the one it leaves. `not_found` for a scope the tenant does not hold, or one
+   * reaped: a caller delivers only once the scope's row exists.
+   *
+   * Answers the version and the script the scope was bound to as the mark was given, in the same
+   * directory call: a caller that found the instance earlier finds it again when they differ.
+   *
+   * Optional, with `releaseScopeSettings`: a host without them moves no scope between scripts.
+   */
+  markScopeSettings?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+  ): Promise<{ readonly mark: string; readonly versionId: string | null; readonly servingRef: string | null } | null>;
+
+  /**
+   * The instance answered the delivery under `mark`, with a success or a refusal. Never call it for a delivery that
+   * ended without an answer (a timeout, an abort, a lost connection): it may still be carried out in the
+   * script the scope runs on now, so its mark is left to end on its own.
+   *
+   * One carried out later than that is past what a mark can hold back. It is found only when a move compares the
+   * copy it leaves behind with what it read from it, right before removing it: the marks do not make that superfluous.
+   */
+  releaseScopeSettings?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, mark: string): Promise<void>;
 
   /**
    * K-67: the sign-in the directory records for a scope (`recordScopeSignIn`), null for none: the
@@ -7327,6 +7364,12 @@ export interface KeptCopyResolution {
   revisionAfter: string | null;
 }
 
+/** What a `deleteSnapshot` may say about itself (#5537). */
+export interface DeleteSnapshotOptions {
+  /** A person chose to delete the fork without a copy of it, and why. Written into the audit entry. */
+  withoutCopy?: { reason: string };
+}
+
 /** Filter for `listOpsFailures` — cursor/order/limit exactly as `AuditLogFilter`. */
 export interface OpsFailureFilter {
   tenantId?: TenantId;
@@ -7792,9 +7835,10 @@ export interface ScopeHost {
    * Removes, in order: the scope's hostname bindings (a reaped preview URL must stop
    * resolving), the directory row, and the scope's own storage (the DO's SQLite / the
    * adapter's file). Audited as `deleteSnapshot` with the fork's provenance in the
-   * entry, so the log records what was reaped and where it came from.
+   * entry, so the log records what was reaped and where it came from. `withoutCopy` (#5537) says a
+   * person chose to delete it although no copy could be taken, and the entry keeps their reason.
    */
-  deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: DeleteSnapshotOptions): Promise<void>;
 
   /** Enforcement-input writes: roles, assignments, grants, membership. */
   readonly admin: HostAdmin;

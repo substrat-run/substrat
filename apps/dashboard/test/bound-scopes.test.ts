@@ -29,6 +29,7 @@ import {
   readBoundScopes,
   readMoveReview,
   retireBoundScopes,
+  WITHOUT_COPY_PHRASE,
 } from '../src/bound-scopes.js';
 import { deleteApp, deprovisionAll, deprovisionApp, retryApp } from '../src/provision.js';
 import { MODULES, provisionDashboard } from '../src/index.js';
@@ -413,7 +414,7 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       const fork = await install(A, 'acme/pilot', 'copy', { forkOf: kept });
       // The plane's answer when a script too old for the delete left some storage behind (#5537).
       intercept = (method, path) =>
-        (method === 'POST' && path.endsWith(`/scopes/${left}/reap`)) || (method === 'DELETE' && path.endsWith(`/scopes/${fork}`))
+        (method === 'POST' && path.endsWith(`/scopes/${left}/reap`)) || (method === 'POST' && path.endsWith(`/scopes/${fork}/delete`))
           ? Response.json({ status: 'reaped', storageStranded: true })
           : null;
       const outcome = await retireBoundScopes(planeFor(A), { vertical: 'acme/pilot', scopeIds: [kept, left, fork], confirm: '3' });
@@ -428,6 +429,65 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       expect(outcome.retired).toEqual([fork]);
       expect(await host.admin.getScopeRecord(staff, A, fork)).toBeUndefined();
       expect(await statusOf(A, parent)).toBe('active');
+    });
+
+    it('a fork whose copy is refused is left with its names, and is deleted without one only on that choice', async () => {
+      await vertical('acme/pilot');
+      const parent = await install(A, 'acme/pilot', 'main');
+      const fork = await install(A, 'acme/pilot', 'copy', { forkOf: parent });
+      const noBackups = createControlPlaneApi(tenantPlane());
+      const cp = new TenantNarrowedControlPlane({
+        baseUrl: 'http://cp', credential: tokenFor(A), tenantId: A,
+        fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+          const u = new URL(String(url));
+          return noBackups.request(u.pathname + u.search, init);
+        }) as typeof globalThis.fetch,
+      });
+      const names = async () => (await host.admin.listHostnames(staff, { tenantId: A, scopeId: fork })).length;
+      const input = { vertical: 'acme/pilot', scopeIds: [fork], confirm: '1' };
+      const had = await names();
+      const refused = await retireBoundScopes(cp, input);
+      expect(refused).toMatchObject({ retired: [], failure: { scopeId: fork, copyRefused: true } });
+      expect(await names()).toBe(had);
+      expect(await statusOf(A, fork)).toBe('active');
+
+      // Naming a scope that is not a selected fork retires nothing.
+      await expect(retireBoundScopes(cp, { ...input, scopeIds: [parent, fork], confirm: '2', withoutCopy: { scopeId: parent, reason: 'x' } }))
+        .rejects.toThrow(/only a selected snapshot fork/);
+      expect(await statusOf(A, parent)).toBe('active');
+
+      const done = await retireBoundScopes(cp, { ...input, withoutCopy: { scopeId: fork, reason: 'no store here' } });
+      expect(done).toEqual({ retired: [fork], failure: null });
+      const [entry] = await host.admin.auditLog(staff, { scopeId: fork, action: 'deleteSnapshot' });
+      expect(entry!.after).toMatchObject({ withoutCopy: { reason: 'no store here' } });
+    });
+
+    it('against a control plane older than the dashboard, a fork is not deleted and no delete it would act on is sent', async () => {
+      await vertical('acme/pilot');
+      const parent = await install(A, 'acme/pilot', 'main');
+      const fork = await install(A, 'acme/pilot', 'copy', { forkOf: parent });
+      const plane = createControlPlaneApi(tenantPlane());
+      const deletes: string[] = [];
+      const cp = new TenantNarrowedControlPlane({
+        baseUrl: 'http://cp', credential: tokenFor(A), tenantId: A,
+        fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+          const u = new URL(String(url));
+          if (init?.method === 'DELETE') deletes.push(u.pathname);
+          // An older plane has no such route, and refuses a team credential what is not on its list.
+          if (u.pathname.endsWith(`/scopes/${fork}/delete`)) {
+            return new Response(JSON.stringify({ status: 403, detail: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/problem+json' } });
+          }
+          return plane.request(u.pathname + u.search, init);
+        }) as typeof globalThis.fetch,
+      });
+      const names = async () => (await host.admin.listHostnames(staff, { tenantId: A, scopeId: fork })).length;
+      const had = await names();
+      const outcome = await retireBoundScopes(cp, { vertical: 'acme/pilot', scopeIds: [fork], confirm: '1' });
+      expect(outcome).toMatchObject({ retired: [], failure: { scopeId: fork } });
+      expect(outcome.failure).not.toHaveProperty('copyRefused');
+      expect(deletes).toEqual([]);
+      expect(await names()).toBe(had);
+      expect(await statusOf(A, fork)).toBe('active');
     });
   });
 
@@ -877,6 +937,7 @@ describe('the browser helpers agree with the worker’s guard', () => {
   });
 
   it('isRetireArmed is the same rule on both sides of the wire', () => {
+    expect(web.WITHOUT_COPY_PHRASE).toBe(WITHOUT_COPY_PHRASE);
     const cases: Array<[string, number]> = [
       ['3', 3], [' 3 ', 3], ['03', 3], ['3.0', 3], ['', 3], ['2', 3], ['4', 3], ['three', 3],
       ['0', 0], ['', 0], ['1', 1], ['10', 1], ['1', 10], ['10', 10],

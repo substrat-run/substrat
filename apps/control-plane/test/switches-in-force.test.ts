@@ -109,6 +109,12 @@ describe('the delivery broker, the lake seal and the directory lake, as their ow
   const T2 = '01JABCDEFGHJKMNPQRSTVWXYZ1';
   const row = (env: Parameters<typeof switchesInForce>[0], setting: string) => switchesInForce(env).find((s) => s.setting === setting);
 
+  it('counts the teams whose publishes need an approval, and a list with anything else in it is unrecognised', () => {
+    expect(row({ PUBLISH_APPROVAL_TEAMS: `${T1},${T2}` }, 'PUBLISH_APPROVAL_TEAMS')).toEqual({ setting: 'PUBLISH_APPROVAL_TEAMS', state: 'selected', entries: 2 });
+    expect(row({ PUBLISH_APPROVAL_TEAMS: `${T1},acme` }, 'PUBLISH_APPROVAL_TEAMS')).toEqual({ setting: 'PUBLISH_APPROVAL_TEAMS', state: 'unrecognised' });
+    expect(row({}, 'PUBLISH_APPROVAL_TEAMS')).toEqual({ setting: 'PUBLISH_APPROVAL_TEAMS', state: 'off' });
+  });
+
   it('counts a broker list and never names a tenant or an app, and a refused list is unrecognised without a log line', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

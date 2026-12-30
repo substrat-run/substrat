@@ -65,6 +65,7 @@ export type {
   FleetScopeFilter,
   FleetScopePage,
   ScopeHost,
+  DeleteSnapshotOptions,
   ImportAnswer,
   TenantFilter,
   ScopeListing,

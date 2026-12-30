@@ -500,6 +500,17 @@ function canonical(value: unknown): string | undefined {
 }
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
+/** A kept copy's mark as the release route hands it on: the fields it knows, so one a later platform adds refuses nothing. */
+const keptMarkAsParsed = (mark: unknown): unknown => {
+  if (!isRecord(mark)) return mark;
+  const { carriedTo, keptAt, revision, leftAgain, clearedOnly } = mark;
+  return {
+    carriedTo, keptAt, revision,
+    ...(isRecord(leftAgain) ? { leftAgain: { to: leftAgain.to, at: leftAgain.at } } : {}),
+    ...(isRecord(clearedOnly) ? { clearedOnly: { revision: clearedOnly.revision } } : {}),
+  };
+};
+
 /**
  * How far a time the host stamped itself may sit from the supervisor's clock. The host reads its
  * clock moments before the call (after its own checks and a migration pass), and both run in one
@@ -750,10 +761,11 @@ export function signedArguments(
       return held(args.length === 0 && query.get('scopeId') === scopeId);
     case 'releaseKeptCopyPlatform':
       return held(
-        args.length === (body.loadStamp !== undefined ? 3 : 2) &&
+        args.length === (body.mark !== undefined ? 4 : body.loadStamp !== undefined ? 3 : 2) &&
         same(args[0], body.revision) &&
         args[1] === (body.markCopy !== undefined) &&
-        (body.loadStamp === undefined || same(args[2], body.loadStamp)),
+        (args.length === 2 || same(args[2], body.loadStamp)) &&
+        (body.mark === undefined || same(args[3], keptMarkAsParsed(body.mark))),
       );
     case 'discardKeptCopy':
       return held(
