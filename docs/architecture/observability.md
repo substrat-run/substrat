@@ -60,9 +60,10 @@ user worker at upload.
 
 One account may hold more than one environment, so the control plane's reads by script name
 (`/observability/logs`, `/observability/metrics-series`, `/platform/do-namespaces`) answer for this
-environment's own services: a script in its dispatch namespace, or a platform worker of its kind.
-Any other name is refused, and rows and lines that name another namespace are left out
-(`environment-services.ts`). A log line that names no namespace stays: nothing places it.
+environment's own services: a script in one of its dispatch namespaces, or a platform worker of its
+kind. Any other name is refused (`environment-services.ts`). Each row and log line is placed by the
+namespace it names; a platform worker's names none. An app's line that names none is left out, and the
+answer says how many were.
 
 **Workers Analytics Engine** — custom datapoints (1 index + 20 blobs + 20 doubles),
 3-month retention, SQL-over-HTTP read API, adaptive sampling *per index value*. The

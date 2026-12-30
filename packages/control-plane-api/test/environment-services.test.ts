@@ -9,25 +9,29 @@ import {
   createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
 import { createCfObservabilityReader } from '../src/cf-observability.js';
-import { LOGS_EMPTY_REASON_HEADER, LOGS_INCOMPLETE_HEADER, type RecentLogEvent } from '../src/observability.js';
+import { LOGS_EMPTY_REASON_HEADER, LOGS_INCOMPLETE_HEADER, LOGS_UNPLACED_HEADER, type RecentLogEvent } from '../src/observability.js';
 
 /**
  * The provider's logs, metrics and object namespaces are one account's. The routes that read them by
- * script name answer for this environment's own services: a script in its dispatch namespace, or a
+ * script name answer for this environment's own services: a script in one of its dispatch namespaces, or a
  * platform worker of its kind.
  */
 const LIVE = 'apps';
 const TEST = 'apps-test';
+/** The trial environment's second namespace, as the outside connectors' is. */
+const SECOND = 'outside-test';
 /** What each dispatch namespace holds. `acme-todo` is in both. */
-const SCRIPTS: Record<string, string[]> = { [LIVE]: ['acme-todo', 'acme-live'], [TEST]: ['acme-todo', 'acme-trial'] };
+const SCRIPTS: Record<string, string[]> = { [LIVE]: ['acme-todo', 'acme-live'], [TEST]: ['acme-todo', 'acme-trial'], [SECOND]: ['outside-quiet', 'outside-ran'] };
 /** What ran inside the window: `acme-removed` is in no namespace any more. */
 const RAN = [
   { service: 'acme-todo', namespace: LIVE, requests: 5 },
   { service: 'acme-todo', namespace: TEST, requests: 7 },
   { service: 'acme-trial', namespace: TEST, requests: 2 },
   { service: 'acme-removed', namespace: LIVE, requests: 1 },
+  { service: 'outside-ran', namespace: SECOND, requests: 3 },
   { service: 'substrat-router', namespace: null, requests: 9 },
   { service: 'substrat-router-test', namespace: null, requests: 4 },
+  { service: 'substrat-outside-connector-egress-test', namespace: null, requests: 6 },
 ];
 const line = (service: string | null, message: string, namespace?: string) =>
   ({ timestamp: 1, service, message, ...(namespace ? { namespace } : {}) }) as RecentLogEvent;
@@ -35,9 +39,11 @@ const LINES = [
   line('acme-todo', 'live line', LIVE),
   line('acme-todo', 'trial line', TEST),
   line('acme-todo', 'names no namespace'),
-  line('acme-trial', 'of the trial app'),
+  line('acme-trial', 'of the trial app', TEST),
+  line('outside-ran', 'outside', SECOND),
   line('substrat-router', 'router'),
   line('substrat-router-test', 'test router'),
+  line('substrat-outside-connector-egress-test', 'outside egress'),
   line(null, 'names no service'),
 ];
 
@@ -58,6 +64,7 @@ const planeOf = (dispatchNamespace: string) =>
     authenticateTenantService: tenantTokenAuth(secret, staff),
     platformRuntime: { provider: 'cloudflare', accountId: 'acct', dispatchNamespace },
     listNamespaceScripts: () => listScripts(dispatchNamespace),
+    ...(dispatchNamespace === TEST ? { furtherNamespaces: [{ name: SECOND, listScripts: () => listScripts(SECOND) }] } : {}),
     observability: {
       serviceMetrics: async () => RAN.map((r) => ({ ...r, errors: 0, subrequests: 0, cpuTimeP50: 0, cpuTimeP99: 0 })),
       serviceMetricsSeries: async ({ services }) =>
@@ -100,6 +107,9 @@ describe.each([
     [LIVE, 'substrat-router'],
     [TEST, 'acme-trial'],
     [TEST, 'substrat-router-test'],
+    [TEST, 'substrat-outside-connector-egress-test'],
+    [TEST, 'outside-quiet'],
+    [TEST, 'outside-ran'],
   ])('in %s answers for its own %s', async (namespace, name) => {
     expect((await ask(path(name), namespace)).status).toBe(200);
   });
@@ -107,6 +117,9 @@ describe.each([
   it.each([
     [LIVE, 'acme-trial'],
     [LIVE, 'substrat-router-test'],
+    [LIVE, 'substrat-outside-connector-egress-test'],
+    [LIVE, 'outside-quiet'],
+    [LIVE, 'outside-ran'],
     [TEST, 'acme-live'],
     [TEST, 'substrat-router'],
   ])('in %s refuses %s, in the words an unknown name gets, and reads nothing', async (namespace, name) => {
@@ -130,6 +143,13 @@ describe.each([
     expect((await ask(path('acme-live'))).status).toBe(503);
     expect(read).toEqual([]);
   });
+
+  it('one namespace that cannot be listed hides no name another shows, and never makes a name unknown', async () => {
+    listScripts.mockRejectedValueOnce(new Error('the list is not whole'));
+    expect((await ask(path('outside-quiet'), TEST)).status).toBe(200);
+    listScripts.mockRejectedValueOnce(new Error('the list is not whole'));
+    expect((await ask(path('never-seen'), TEST)).status).toBe(503);
+  });
 });
 
 it('refuses a log or series read of several services when one is not its own', async () => {
@@ -144,20 +164,35 @@ describe('what an answer holds', () => {
   it('leaves out the other environment’s lines of a script named the same, and says the page may be short', async () => {
     const res = await ask('/observability/logs?service=acme-todo');
     expect(res.headers.get(LOGS_INCOMPLETE_HEADER)).toBe('1');
-    // A line that names no namespace cannot be placed, and stays.
-    expect(await messages(res)).toEqual(['live line', 'names no namespace']);
+    expect(res.headers.get(LOGS_UNPLACED_HEADER)).toBe('1');
+    expect(await messages(res)).toEqual(['live line']);
+  });
+
+  it('counts no line as unplaced where each says whose it is, a platform worker’s naming no namespace included', async () => {
+    for (const service of ['acme-trial', 'substrat-router-test']) {
+      const res = await ask(`/observability/logs?service=${service}`, TEST);
+      expect(await messages(res)).toHaveLength(1);
+      expect([LOGS_INCOMPLETE_HEADER, LOGS_UNPLACED_HEADER].map((h) => res.headers.get(h))).toEqual([null, null]);
+    }
   });
 
   it('keeps a log read that names no service to its own services', async () => {
-    expect(await messages(await ask('/observability/logs'))).toEqual(['live line', 'names no namespace', 'router']);
-    expect(await messages(await ask('/observability/logs', TEST))).toEqual(['trial line', 'names no namespace', 'of the trial app', 'test router']);
+    const res = await ask('/observability/logs');
+    // The app's line that names no namespace, and the one that names no service either.
+    expect(res.headers.get(LOGS_UNPLACED_HEADER)).toBe('2');
+    expect(await messages(res)).toEqual(['live line', 'router']);
+    expect(await messages(await ask('/observability/logs', TEST))).toEqual(['trial line', 'of the trial app', 'outside', 'test router', 'outside egress']);
+    // Nothing is looked up for it: each line says whose it is.
+    expect(listScripts).not.toHaveBeenCalled();
   });
 
   it.each(['metrics', 'metrics-series'])('keeps %s to its own rows', async (route) => {
     const rows = async (namespace: string) =>
       ((await (await ask(`/observability/${route}`, namespace)).json()) as { service: string; requests: number }[]).map((r) => [r.service, r.requests]);
     expect(await rows(LIVE)).toEqual([['acme-todo', 5], ['acme-removed', 1], ['substrat-router', 9]]);
-    expect(await rows(TEST)).toEqual([['acme-todo', 7], ['acme-trial', 2], ['substrat-router-test', 4]]);
+    expect(await rows(TEST)).toEqual([
+      ['acme-todo', 7], ['acme-trial', 2], ['outside-ran', 3], ['substrat-router-test', 4], ['substrat-outside-connector-egress-test', 6],
+    ]);
   });
 
   it('leaves the other environment out of a team’s reads of its own app too', async () => {
@@ -173,7 +208,7 @@ describe('what an answer holds', () => {
     for (const route of ['metrics', 'metrics-series']) {
       expect(await (await asTeam(`/observability/${route}`)).json()).toMatchObject([{ service: 'acme-todo', requests: 5 }]);
     }
-    expect(await messages(await asTeam('/observability/logs?service=acme-todo'))).toEqual(['live line', 'names no namespace']);
+    expect(await messages(await asTeam('/observability/logs?service=acme-todo'))).toEqual(['live line']);
     // Another's name is answered with nothing, as before: a team is not told what else there is.
     expect(await (await asTeam('/observability/logs?service=acme-trial')).json()).toEqual([]);
   });

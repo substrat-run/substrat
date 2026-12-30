@@ -138,6 +138,13 @@ describe('the recent-logs card, rendered', () => {
     expect(html).not.toContain('Loading…');
   });
 
+  it('says how many lines were left out for naming no environment, and drops it with the next read', () => {
+    const answered = logsLoaded({ events: [line], incomplete: true, unplaced: 2 });
+    expect(render(answered)).toContain(`${LOGS_INCOMPLETE_NOTICE} 2 lines were left out: they do not say which environment wrote them.`);
+    expect(render(logsLoaded({ events: [], incomplete: true, unplaced: 1 }))).toContain('1 line was left out: it does not say which environment wrote it.');
+    expect(render(logsLoading(answered))).not.toContain('left out');
+  });
+
   it('twin: an answered, complete page shows its lines and no notice', () => {
     const html = render(v('ready', [line], false));
     expect(html).not.toContain(LOGS_INCOMPLETE_NOTICE);

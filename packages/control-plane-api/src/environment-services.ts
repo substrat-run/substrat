@@ -6,9 +6,9 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
  *
  * The provider's logs, metrics and object namespaces are one account's, and an account may hold more
  * than one environment. A service is this environment's when it is:
- *  - a script in the environment's own dispatch namespace, or
+ *  - a script in one of the environment's own dispatch namespaces, or
  *  - a platform worker (`PLATFORM_SCRIPT_NAMES`) of the same kind: the `-test` workers belong to a
- *    namespace named `…-test`, the others to one that is not.
+ *    first namespace named `…-test`, the others to one that is not.
  *
  * The route files ask this one place, both for a name a caller sends and for the rows an answer holds:
  * two environments may each have a script of the same name, which only the row's namespace tells apart.
@@ -16,22 +16,28 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 export interface EnvironmentServices {
   /** Refuses (404) unless every name is this environment's own, in one wording for any name that is not. */
   assertOwn(names: readonly string[]): Promise<void>;
-  /** The names, of those given, that are this environment's own. */
-  ownOf(names: readonly string[]): Promise<ReadonlySet<string>>;
   /**
    * Whether a row says of itself that it is this environment's. Its namespace decides; `null` is the
    * provider's word for a worker outside any namespace.
    */
   ownRow(row: { service: string; namespace: string | null }): boolean;
-  /** Whether a row names another environment's namespace. One that names none is not known to. */
-  foreignNamespace(namespace: string | null | undefined): boolean;
+  /**
+   * The lines that are this environment's, by the same rule, and how many were left out because nothing
+   * places them: an app's line names its namespace, so one that names none is no environment's for sure.
+   */
+  ownLines<L extends { service: string | null; namespace?: string }>(lines: readonly L[]): { own: L[]; unplaced: number };
+}
+
+/** One dispatch namespace of the environment. */
+export interface EnvironmentNamespace {
+  name: string;
+  /** Every script in it now; throws when it cannot show the list is whole. */
+  listScripts?: () => Promise<readonly string[]>;
 }
 
 export interface EnvironmentServicesDeps {
-  /** The environment's own dispatch namespace. */
-  dispatchNamespace: string;
-  /** Every script in that namespace now; throws when it cannot show the list is whole. */
-  listScripts?: () => Promise<readonly string[]>;
+  /** The environment's own dispatch namespaces, the one its apps run in first. */
+  namespaces: readonly [EnvironmentNamespace, ...EnvironmentNamespace[]];
   /** The invocations counted for the named services, each row with the namespace it ran in. */
   counted?: (input: { hours: number; services: string[] }) => Promise<readonly { service: string; namespace: string | null }[]>;
 }
@@ -42,41 +48,51 @@ export const SERVICE_WINDOW_HOURS_MAX = 72;
 const TEST = '-test';
 
 export function environmentServices(deps: EnvironmentServicesDeps): EnvironmentServices {
-  const { dispatchNamespace } = deps;
-  const isTest = dispatchNamespace.endsWith(TEST);
+  const { namespaces } = deps;
+  const isTest = namespaces[0].name.endsWith(TEST);
+  const isOwn = (namespace: string | null) => namespaces.some((n) => n.name === namespace);
   const ownPlatformWorker = (name: string) => PLATFORM_SCRIPT_NAMES.has(name) && name.endsWith(TEST) === isTest;
 
   const ownRow: EnvironmentServices['ownRow'] = ({ service, namespace }) =>
-    namespace === null ? ownPlatformWorker(service) : namespace === dispatchNamespace;
+    namespace === null ? ownPlatformWorker(service) : isOwn(namespace);
 
+  /** The names, of those given, that are this environment's own. */
   const ownOf = async (names: readonly string[]): Promise<ReadonlySet<string>> => {
     const own = new Set(names.filter(ownPlatformWorker));
-    // A platform worker's name is no app's to take, so it is never looked for in the namespace.
+    // A platform worker's name is no app's to take, so it is never looked for in a namespace.
     let open = [...new Set(names)].filter((name) => !PLATFORM_SCRIPT_NAMES.has(name));
     if (open.length > 0 && deps.counted) {
       // One read, and it also knows a script that was removed inside the window. A failed read proves nothing.
       const rows = await deps.counted({ hours: SERVICE_WINDOW_HOURS_MAX, services: open }).catch(() => []);
-      for (const row of rows) if (row.namespace === dispatchNamespace) own.add(row.service);
+      for (const row of rows) if (isOwn(row.namespace)) own.add(row.service);
       open = open.filter((name) => !own.has(name));
     }
-    if (open.length > 0) {
-      let scripts: ReadonlySet<string>;
+    let unread = false;
+    for (const { name: namespace, listScripts } of namespaces) {
+      if (open.length === 0) break;
       try {
-        if (!deps.listScripts) throw new Error('no script list');
-        scripts = new Set(await deps.listScripts());
+        if (!listScripts) throw new Error('no script list');
+        const scripts = new Set(await listScripts());
+        for (const name of open) if (scripts.has(name)) own.add(name);
+        open = open.filter((name) => !own.has(name));
       } catch (err) {
-        console.error('environment services: the dispatch namespace could not be listed', err);
-        throw new ControlPlaneError(503, 'the scripts of this environment could not be read, so nothing was answered; try again');
+        console.error(`environment services: the dispatch namespace '${namespace}' could not be listed`, err);
+        unread = true;
       }
-      for (const name of open) if (scripts.has(name)) own.add(name);
+    }
+    // A name no list showed is only known not to be here when every list was read.
+    if (unread && open.length > 0) {
+      throw new ControlPlaneError(503, 'the scripts of this environment could not be read, so nothing was answered; try again');
     }
     return own;
   };
 
   return {
-    ownOf,
     ownRow,
-    foreignNamespace: (namespace) => typeof namespace === 'string' && namespace !== dispatchNamespace,
+    ownLines: (lines) => ({
+      own: lines.filter((l) => ownRow({ service: l.service ?? '', namespace: l.namespace ?? null })),
+      unplaced: lines.filter((l) => l.namespace === undefined && !PLATFORM_SCRIPT_NAMES.has(l.service ?? '')).length,
+    }),
     async assertOwn(names) {
       const own = await ownOf(names);
       const others = [...new Set(names)].filter((name) => !own.has(name));

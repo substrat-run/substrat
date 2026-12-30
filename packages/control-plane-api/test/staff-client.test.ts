@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ControlPlaneClient, ControlPlaneError, ControlPlaneStaffClient } from '../src/index.js';
 import { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER } from '../src/auth.js';
-import { LOGS_INCOMPLETE_HEADER } from '../src/observability.js';
+import { LOGS_INCOMPLETE_HEADER, LOGS_UNPLACED_HEADER } from '../src/observability.js';
 
 /**
  * The staff client (#971) is the console's hand-rolled client moved behind the shared
@@ -396,6 +396,11 @@ describe('ControlPlaneStaffClient — the logs-incomplete header (#2520)', () =>
   it('a header value other than 1 is not the plane saying the page is incomplete', async () => {
     const odd = answering({ [LOGS_INCOMPLETE_HEADER]: '0' });
     expect((await make(odd.fetch).recentLogsRead()).incomplete).toBe(false);
+  });
+
+  it('says how many lines were left out for naming no namespace', async () => {
+    const some = answering({ [LOGS_INCOMPLETE_HEADER]: '1', [LOGS_UNPLACED_HEADER]: '3' });
+    expect(await make(some.fetch).recentLogsRead()).toEqual({ events: lines, incomplete: true, unplaced: 3 });
   });
 
   it('recentLogs keeps answering the bare list, header or not', async () => {

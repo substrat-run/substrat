@@ -682,7 +682,7 @@ import {
   type MintedStore,
 } from './tenant-stores.js';
 import { mintPushToken, pushActorFor } from './push-token.js';
-import { TENANT_SERIES_SCOPE_CAP, REQUEST_FACET_KEYS, LOGS_INCOMPLETE_HEADER, LOGS_EMPTY_REASON_HEADER, type LogsEmptyReason, type ObservabilityReader } from './observability.js';
+import { TENANT_SERIES_SCOPE_CAP, REQUEST_FACET_KEYS, LOGS_INCOMPLETE_HEADER, LOGS_UNPLACED_HEADER, LOGS_EMPTY_REASON_HEADER, type LogsEmptyReason, type ObservabilityReader } from './observability.js';
 import {
   parseTenantRequestQuery,
   parseTenantWindowQuery,
@@ -696,7 +696,7 @@ import {
 import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import type { DirectoryCopyByReference, DirectoryCopyReferenceReadout } from '@substrat-run/contracts';
 import { namespacesForScript, type DoNamespaceReader } from './do-namespaces.js';
-import { environmentServices } from './environment-services.js';
+import { environmentServices, type EnvironmentNamespace } from './environment-services.js';
 import type {
   DirectoryBackup,
   DirectoryBackupStore,
@@ -1295,6 +1295,11 @@ export interface ControlPlaneApiOptions {
    * with. Absent ⇒ that route 501s.
    */
   listNamespaceScripts?: ListNamespaceScriptsFn;
+  /**
+   * The environment's dispatch namespaces beside the one its apps run in (`platformRuntime`), such as the
+   * outside connectors': the reads by script name answer for what runs in them too.
+   */
+  furtherNamespaces?: readonly EnvironmentNamespace[];
   /**
    * The environment's default Workers trace rates (#3358), each a head sampling rate in 0–1: for a
    * vertical's serving script, and for each version's own archive script, where its previews run.
@@ -23144,8 +23149,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // reads them by script name asks here. Absent with no runtime: such a host has one environment.
   const ownEnvironment = options.platformRuntime
     ? environmentServices({
-        dispatchNamespace: options.platformRuntime.dispatchNamespace,
-        ...(options.listNamespaceScripts ? { listScripts: options.listNamespaceScripts } : {}),
+        namespaces: [
+          { name: options.platformRuntime.dispatchNamespace, ...(options.listNamespaceScripts ? { listScripts: options.listNamespaceScripts } : {}) },
+          ...(options.furtherNamespaces ?? []),
+        ],
         ...(options.observability?.serviceMetricsSeries
           ? { counted: options.observability.serviceMetricsSeries.bind(options.observability) }
           : {}),
@@ -23364,14 +23371,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const read = await options.observability.recentLogs(input);
     let { events, incomplete } = read;
     if (ownEnvironment) {
-      // A line that names another environment's namespace is not this one's, whatever its script is called.
-      // A read that named no service is narrowed to the environment's own by each line's service too.
-      const own = input.services
-        ? undefined
-        : await ownEnvironment.ownOf([...new Set(events.flatMap((e) => (e.service === null ? [] : [e.service])))]);
-      events = events.filter((e) => !ownEnvironment.foreignNamespace(e.namespace) && (!own || (e.service !== null && own.has(e.service))));
+      // Each line is placed by what it says of itself, whatever its script is called.
+      const placed = ownEnvironment.ownLines(events);
+      events = placed.own;
       // The page was filled with lines that are left out here, so it may hold fewer than the window does.
       if (events.length < read.events.length) incomplete = true;
+      if (placed.unplaced > 0) c.header(LOGS_UNPLACED_HEADER, String(placed.unplaced));
     }
     // The body stays the list every caller reads; a read that stopped short of vouching for the
     // whole window says so beside it, so a short page is never silently "nothing more".

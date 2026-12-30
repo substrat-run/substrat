@@ -102,6 +102,18 @@ export const LOGS_INCOMPLETE_HEADER = 'x-substrat-logs-incomplete';
 export const logsIncompleteOf = (headers: Headers): boolean => headers.get(LOGS_INCOMPLETE_HEADER) === '1';
 
 /**
+ * On `GET /observability/logs`, how many lines were left out because they name no dispatch namespace and
+ * are no platform worker's, so nothing says whose they are. Absent when there were none.
+ */
+export const LOGS_UNPLACED_HEADER = 'x-substrat-logs-unplaced';
+
+/** The count a response states, or 0 when it states none. */
+export const logsUnplacedOf = (headers: Headers): number => {
+  const said = headers.get(LOGS_UNPLACED_HEADER);
+  return said !== null && /^[1-9]\d*$/.test(said) ? Number(said) : 0;
+};
+
+/**
  * Why a list from `GET /observability/logs` is empty, as far as the platform knows. Sent only beside an
  * empty, complete read of one script with no level or search filter, to a caller not confined to a tenant.
  *
