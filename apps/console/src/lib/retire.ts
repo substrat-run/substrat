@@ -1,5 +1,5 @@
 import type { Scope } from '@substrat-run/contracts';
-import type { RetirePlan } from '@substrat-run/control-plane-api/browser';
+import { copyRefusalOf, type CopyRefusal, type RetirePlan } from '@substrat-run/control-plane-api/browser';
 import type { Api } from './api';
 
 /**
@@ -11,20 +11,18 @@ import type { Api } from './api';
  *   names. Each is refused if the family, a state or a name moved since the confirmation, and the reap
  *   releases the names itself once its copy is whole, so a copy that fails leaves them bound. The reap
  *   is held to the plan the archive answered, which differs from the confirmed one only by that archive.
- * - A fork's delete has no plan on the plane, so the plan is read again here first and a moved one
- *   refuses before a name is released. That check is the console's, made before the delete and not
- *   under it, so a change in between is not seen.
+ * - A fork's delete sends the plan to the route that takes a copy first (#5537): the plane refuses a moved plan and a
+ *   copy it cannot make, and releases the names itself only after both. `withoutCopy` is the person's
+ *   answer to a refused copy: it deletes the fork anyway, and the audit entry keeps their reason.
  */
 export async function retireScope(
-  plane: Pick<Api, 'archiveScope' | 'unbindHostname' | 'reapScope' | 'deleteScope' | 'retirePlan'>,
+  plane: Pick<Api, 'archiveScope' | 'reapScope' | 'deleteScopeAfterCopy'>,
   scope: Pick<Scope, 'id' | 'tenantId' | 'forkedFrom'>,
-  opts: { archived: boolean; plan: RetirePlan },
+  opts: { archived: boolean; plan: RetirePlan; withoutCopy?: { reason: string } },
 ): Promise<RetireOutcome> {
   if (scope.forkedFrom) {
-    const now = await plane.retirePlan(scope.tenantId, scope.id);
-    if (now.plan !== opts.plan.plan) throw new Error('this app changed after the plan was confirmed — nothing was done; review the current plan and confirm again');
-    for (const h of now.hostnames) await plane.unbindHostname(h.hostname);
-    return retireOutcomeOf(await plane.deleteScope(scope.tenantId, scope.id), scope.id, 'deleted');
+    const choice = opts.withoutCopy ? { withoutCopy: opts.withoutCopy } : {};
+    return retireOutcomeOf(await plane.deleteScopeAfterCopy(scope.tenantId, scope.id, { ...choice, plan: opts.plan }), scope.id, 'deleted');
   }
   let plan = opts.plan;
   if (!opts.archived) {
@@ -119,10 +117,19 @@ export function retireOutcomeWords(outcome: RetireOutcome, handle: string): { ti
   return null;
 }
 
+/** Whether deleting without a copy may be offered for this failed retire (#5537), and why: a fork alone. */
+export function mayDeleteWithoutCopy(scope: Pick<Scope, 'forkedFrom'>, error: unknown): CopyRefusal | null {
+  return scope.forkedFrom ? copyRefusalOf(error) : null;
+}
+
+/** What a person types to delete a fork without a copy, after its copy was refused (#5537). */
+export const WITHOUT_COPY_PHRASE = 'delete without a copy';
+
 /** A bulk retirement's line beside its retired count: what failed, stranded storage and unconfirmed answers apart; null when none. */
-export function bulkRetireApart(n: { failed: number; stranded: number; unconfirmed: number }): string | null {
+export function bulkRetireApart(n: { failed: number; stranded: number; unconfirmed: number; uncopied?: number }): string | null {
   const parts = [
     n.failed > 0 ? `${n.failed} failed` : null,
+    n.uncopied ? `${n.uncopied} snapshot fork${n.uncopied === 1 ? '' : 's'} kept, no copy could be made (retire each on its own to see why and choose)` : null,
     n.stranded > 0 ? `${n.stranded} retired with storage stranded (see Failures, scope.reap · storage-stranded)` : null,
     n.unconfirmed > 0 ? `${n.unconfirmed} not confirmed (reload and check)` : null,
   ].filter((p): p is string => p !== null);

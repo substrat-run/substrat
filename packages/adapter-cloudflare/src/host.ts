@@ -616,6 +616,7 @@ import {
   type FleetScopePage,
   type ScopeListing,
   type ScopeHost,
+  type DeleteSnapshotOptions,
   type ScopeStub,
   type PersonScopeOptions,
   type ScopeStubOptions,
@@ -8272,12 +8273,12 @@ export class CloudflareScopeHost implements ScopeHost {
     return snapshotId;
   }
 
-  async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+  async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: DeleteSnapshotOptions): Promise<void> {
     const rec = await this.cp.getScopeRecord(tenantId, scopeId);
-    await withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.deleteSnapshotHeld(actor, tenantId, scopeId));
+    await withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.deleteSnapshotHeld(actor, tenantId, scopeId, opts));
   }
 
-  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: DeleteSnapshotOptions): Promise<void> {
     // The refusal that keeps this narrow: only a throwaway PREVIEW may be hard-deleted —
     // a FORK (`forkedFrom` set) or a clean-room preview (`kind === 'preview'`, source-less,
     // #509 ask (b)). A PRIMARY scope keeps the platform's tombstone-only rule (archive it).
@@ -8300,6 +8301,7 @@ export class CloudflareScopeHost implements ScopeHost {
       forkedAt: rec.forkedAt,
       expiresAt: rec.expiresAt,
       kind: rec.kind,
+      ...(opts?.withoutCopy ? { withoutCopy: { reason: opts.withoutCopy.reason } } : {}),
     });
   }
 

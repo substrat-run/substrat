@@ -758,6 +758,16 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // `storageStranded` as on the reap: the row is gone, but some storage could not be reached or wiped.
   deleteScope = (t: TenantId, s: ScopeId): Promise<{ deleted: ScopeId; storageStranded?: true }> =>
     this.json('DELETE', `/tenants/${t}/scopes/${s}`);
+  // #5537: the same delete after a copy the plane takes and checks, refused where it cannot; `plan` holds it to what the
+  // person confirmed (#4696). The fork's row goes with it, and no route reads a deleted fork's copy. `withoutCopy` is a
+  // person's answer to a refused copy (`copyRefusalOf`): delete anyway, and keep their reason. A route of its own, so a
+  // plane older than this client refuses and deletes nothing.
+  deleteScopeAfterCopy = (
+    t: TenantId,
+    s: ScopeId,
+    opts: { plan?: RetirePlan; withoutCopy?: { reason: string } } = {},
+  ): Promise<{ deleted: ScopeId; storageStranded?: true; backup?: ScopeBackup }> =>
+    this.post(`/tenants/${t}/scopes/${s}/delete`, opts);
 
   // No route DEFINES a role, by design: what a role means is the permission checkpoint.
   // Cursor is the composite `${tenantId}|${roleKey}` sort key (scope-host.ts listRoles).

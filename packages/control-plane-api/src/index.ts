@@ -67,6 +67,7 @@ export {
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
 export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
+export { copyRefusalOf, FORK_DELETE_COPY_DAYS, type CopyRefusal } from './copy-refusal.js';
 export { connectorReconnectRequest, mintConnectorReconnect } from './connector-oauth-reconnect.js';
 export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';

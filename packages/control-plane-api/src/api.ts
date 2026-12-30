@@ -701,6 +701,7 @@ import type {
   ScopeDumpHeader,
   StoredScopeBackup,
 } from './backups.js';
+import { FORK_DELETE_COPY_DAYS } from './copy-refusal.js';
 import { CopyReadBackOverBudget, CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups, SCOPE_ID_USED_REASON, scopeIdUsedBefore, scopeIdUsedRefusal } from './backups.js';
 import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
@@ -2885,11 +2886,12 @@ export async function wholeCopySinceArchive(
   return null;
 }
 
-/** What a copy taken for a reap, or for an archive that asks for it first, says when it refuses. */
-type CopyFor = 'reap' | 'archive';
+/** What a copy taken for a reap, or for an archive or a fork's delete that asks for it first, says when it refuses. */
+type CopyFor = 'reap' | 'archive' | 'delete';
 const copyRefusal: Record<CopyFor, { not: string; notLower: string; without: string }> = {
   reap: { not: 'It was NOT reaped.', notLower: 'it was NOT reaped.', without: 'reap this scope with backup=false' },
   archive: { not: 'It was NOT archived and still serves.', notLower: 'it was NOT archived and still serves.', without: 'archive it without a copy' },
+  delete: { not: 'It was NOT deleted.', notLower: 'it was NOT deleted.', without: 'delete it without a copy' },
 };
 
 /** A reap refused because its backup would not hold what it wipes (`backupScope`). Any other refusal of a reap's backup answers the reason `backup_failed`. */
@@ -3941,6 +3943,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+$/, pin: 'path' },
+  // #5537: a fork's delete that takes a copy first.
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/delete$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/binding-impact$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bookmarks$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/cause$/, pin: 'path' },
@@ -13535,29 +13539,112 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return storageStranded || bySlug;
   };
 
-  app.delete('/tenants/:tenantId/scopes/:scopeId', async (c) => {
+  /** The fork a delete names, or the refusal: a scope unknown to the tenant, or one that is not a snapshot. */
+  const forkToDelete = async (c: Context<{ Variables: Vars }>): Promise<Scope | Response> => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
-    const actor = c.get('actor');
-    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     if (!scope.forkedFrom) {
       return refuse(c, 'conflict', `scope ${scopeId} is not a fork — only snapshots may be deleted`);
     }
+    return scope;
+  };
+
+  /** Take a fork and everything of it away, and answer. What both delete routes end in. */
+  const removeFork = async (
+    c: Context<{ Variables: Vars }>,
+    scope: Scope,
+    opts: { withoutCopy?: { reason: string }; copiesKeptMs?: number; copy?: ScopeBackup | null } = {},
+  ): Promise<Response> => {
+    const actor = c.get('actor');
     try {
       // Vertical's storage first, then the in-process delete (refusal re-check,
       // local/placeholder wipe, hostnames + directory row, audit) — the same
       // storage-before-row ordering deleteSnapshot itself keeps, so a crash
       // between the two converges on retry.
       const storageStranded = await reapScopeStorage(c, scope);
-      await removeScopeEndingBackups(options.scopeBackups, tenantId, scopeId, () => c.var.host.deleteSnapshot(actor, tenantId, scopeId));
-      return c.json({ deleted: scopeId, ...(storageStranded ? { storageStranded: true } : {}) });
+      await removeScopeEndingBackups(options.scopeBackups, scope.tenantId, scope.id, () =>
+        c.var.host.deleteSnapshot(actor, scope.tenantId, scope.id, opts.withoutCopy ? { withoutCopy: opts.withoutCopy } : undefined),
+        opts.copiesKeptMs);
+      return c.json({ deleted: scope.id, ...(storageStranded ? { storageStranded: true } : {}), ...(opts.copy ? { backup: opts.copy } : {}) });
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
       }
       throw e;
     }
+  };
+
+  app.delete('/tenants/:tenantId/scopes/:scopeId', async (c) => {
+    const scope = await forkToDelete(c);
+    return scope instanceof Response ? scope : removeFork(c, scope);
+  });
+
+  // #5537: the delete a person confirms. It takes and checks a copy before anything is touched, and refuses the delete
+  // where it cannot; `plan` holds it to what was confirmed (#4696). A refused copy is marked `copyRefused`, and
+  // `withoutCopy` is the answer to it: a person's choice to delete the fork anyway, with their reason, which the audit
+  // entry keeps. A route of its own, so a control plane that cannot take the copy has no route to act on: a newer
+  // client is refused there and nothing is deleted.
+  const forkDeleteBody = z
+    .object({
+      plan: retirePlanBody.optional(),
+      withoutCopy: z.object({ reason: z.string().trim().min(1).max(500) }).strict().optional(),
+    })
+    .strict();
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/delete', async (c) => {
+    const { plan: confirmedPlan, withoutCopy } = await readJsonBody(c, forkDeleteBody);
+    const scope = await forkToDelete(c);
+    if (scope instanceof Response) return scope;
+    const { tenantId, id: scopeId } = scope;
+    const actor = c.get('actor');
+    if (confirmedPlan !== undefined && !(await planIsWhole(confirmedPlan))) {
+      return refuseStatus(c, 400, 'the delete body names a plan that is not one: its digest is not its contents — nothing was deleted');
+    }
+    const planMoved = async (): Promise<Response | null> => {
+      if (confirmedPlan === undefined) return null;
+      const judged = await judgePlan(c.var.admin, actor, tenantId, scopeId, confirmedPlan);
+      if (judged.kind === 'unknown') return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+      return judged.kind === 'holds' ? null : planChanged(c, judged);
+    };
+    const movedBefore = await planMoved();
+    if (movedBefore) return movedBefore;
+    let copy: ScopeBackup | null = null;
+    // A reaped fork's storage is wiped already, so there is nothing to copy and its row goes as before.
+    if (!withoutCopy && scope.status !== 'reaped') {
+      if (!options.scopeBackups) {
+        return refuseStatus(c, 501, `no backup target configured, so scope ${scopeId} was NOT deleted`, { reason: 'backup_failed', copyRefused: true });
+      }
+      if (await storesMarked(c, scope)) {
+        return refuse(
+          c,
+          'conflict',
+          `scope ${scopeId}'s stores were fenced by an earlier try to wipe it, so a copy now would hold them wiped. It was NOT deleted now. ` +
+            `Copies taken before are listed under GET /tenants/${tenantId}/scopes/${scopeId}/backups; delete it without a copy to finish.`,
+          { reason: 'delete_started', copyRefused: true },
+        );
+      }
+      try {
+        copy = await backupScope(c, tenantId, scope, 'delete');
+      } catch (e) {
+        if (e instanceof ControlPlaneError) {
+          return relayRefusal(c, new ControlPlaneError(e.status, `no whole copy could be made, so scope ${scopeId} was NOT deleted: ${e.message}`), {
+            reason: e instanceof ReapBackupRefused ? e.reason : e instanceof StoreMoveOverBudget ? 'backup_too_large' : 'backup_failed',
+            copyRefused: true,
+          });
+        }
+        return refuseStatus(c, 502, `the copy failed, so scope ${scopeId} was NOT deleted and its data is intact; retry`, {
+          detail: e instanceof Error ? e.message : String(e),
+          reason: 'backup_failed',
+          copyRefused: true,
+        });
+      }
+    }
+    // Read again after the copy, so a change made while it was taken refuses here, before a name or a byte goes.
+    const movedDuringCopy = await planMoved();
+    if (movedDuringCopy) return movedDuringCopy;
+    return removeFork(c, scope, { withoutCopy, copy, copiesKeptMs: FORK_DELETE_COPY_DAYS * 86_400_000 });
   });
 
   // -- backups (#493) --------------------------------------------------------
@@ -13620,7 +13707,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ReapBackupRefused(
         'kept_copy',
         `scope ${scope.id} has ${kept.length === 1 ? '1 kept copy in another script' : `${kept.length} kept copies in other scripts`} ` +
-          `(${kept.join(', ')}), which a reap wipes and a backup does not hold. ${copyRefusal[of].not} ` +
+          `(${kept.join(', ')}), which a ${of === 'delete' ? 'delete' : 'reap'} wipes and a backup does not hold. ${copyRefusal[of].not} ` +
           `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or ${copyRefusal[of].without} to lose it`,
       );
     }
@@ -14703,9 +14790,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           const stranded = scope
             ? (await admin.listScopeScriptCopies(input.actor, { tenantId: scope.tenantId, scopeId: scope.id, state: STRANDED_COPY_STATE, limit: 1 })).length > 0
             : false;
+          // #5537: a removed or reaped scope's copies are held until their end (K-84) and no erasure reaches them.
+          // `holds` answers for one past its end or never finished too, which `list` leaves out; `list` gives the date.
+          // A store that cannot be read throws, so the row is tried again rather than settled with a guess.
+          const copies = { tenantId: row.tenantId, scopeId: row.scopeId };
+          const stored = (await options.scopeBackups?.holds(copies)) ?? false;
+          const listed = stored ? await options.scopeBackups!.list(copies) : [];
+          const until = listed.every((copy) => copy.expiresAt) ? listed.map((copy) => copy.expiresAt!).sort().at(-1) : undefined;
+          const kept = `a copy of it is still held${until ? ` until ${until}, when it is deleted` : ''}`;
+          const unwiped = 'some of its storage could not be wiped when it was reaped and is recorded as stranded';
           const reason = stranded
-            ? `scope ${row.scopeId} is gone, but some of its storage could not be wiped when it was reaped and is recorded as stranded; no erasure can reach it`
-            : `scope ${row.scopeId} is gone: nothing is left to erase there`;
+            ? `scope ${row.scopeId} is gone, but ${unwiped}${stored ? `, and ${kept}; no erasure can reach either` : '; no erasure can reach it'}`
+            : stored
+              ? `scope ${row.scopeId} is gone, but ${kept}; no erasure reaches a held copy`
+              : `scope ${row.scopeId} is gone: nothing is left to erase there`;
           await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
             { outcome: 'refused', reason, ...(claimed ? { claimed } : {}) });
           tally.settled += 1;

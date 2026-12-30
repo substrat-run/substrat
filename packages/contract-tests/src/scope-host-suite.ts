@@ -5683,6 +5683,15 @@ export function scopeHostContractSuite(
         await expect(host.admin.exportScope(staff, t1, snapId)).rejects.toThrow();
       });
 
+      it('a delete without a copy keeps its reason in the audit entry, and one that says nothing carries none', async () => {
+        const [chosen, plain] = [await host.snapshotScope(staff, t1, s1), await host.snapshotScope(staff, t1, s1)];
+        await host.deleteSnapshot(staff, t1, chosen, { withoutCopy: { reason: 'too large to copy' } });
+        await host.deleteSnapshot(staff, t1, plain);
+        const entry = async (s: ScopeId) => (await host.admin.auditLog(staff, { scopeId: s, action: 'deleteSnapshot' }))[0]!.after;
+        expect(await entry(chosen)).toMatchObject({ forkedFrom: s1, withoutCopy: { reason: 'too large to copy' } });
+        expect(await entry(plain)).not.toHaveProperty('withoutCopy');
+      });
+
       it('refuses to delete a primary scope (forkedFrom is null)', async () => {
         await expectRefusal(host.deleteSnapshot(staff, t1, s1), 'forbidden', /not a fork/);
         // Still there, still readable.
