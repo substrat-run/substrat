@@ -1162,6 +1162,16 @@ any non-active lifecycle state; the router returns its existing neutral 404. Bin
 are preserved, so restoring lifecycle needs no rebind. Active previews and embedded
 scopes without a deployment still resolve, with stable/per-version selection unchanged.
 
+**An archived app keeps its platform address.** The binding itself is the hold, with no table
+or column of its own (`hostnameIsHeld`): an `active` row with no custom-hostname id, whose
+first label has no `--`, on a non-fork scope that is `archiving`, `archived` or `reaped`. Each
+adapter judges it inside the unit that acts on the row. `unbindHostname` answers `kept` and
+writes nothing; `listHostnames` leaves held rows out unless asked (`held`); a reap, of one scope or of a tenant, leaves them; and `bindHostname`
+refuses another tenant as it refuses any taken name, until the tenant is reaped and twelve
+months have passed since the scope was archived. Staff release one with `free`, naming the
+holder. A custom domain set `active` on a deployment with no custom-hostname provisioner has no
+id to tell it by, and is held too; the staff release is the way out.
+
 This corrects the earlier getScope-only rationale: CP-less deployments do not consult
 the directory in `getScope`. CP-backed `getScope` retains its own gate. Suspension
 takes effect on the next directory lookup, not requests already dispatched, existing

@@ -2676,6 +2676,8 @@ const setHostnameStatusBody = z.object({
 const listHostnamesQuery = z.object({
   tenantId: tenantIdSchema.optional(),
   scopeId: scopeIdSchema.optional(),
+  // Held names (an archived app's platform address) are left out unless asked for.
+  held: z.enum(['include', 'only']).optional(),
 });
 
 // Every GET list below shares ONE pagination convention (contracts pagination.ts):
@@ -16478,7 +16480,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // only in `reapScope` after. A serving app always holds a bound name; unbind it first.
       // (This route is the interactive per-scope reap; the tenant-teardown route forces past
       // the same guard because releasing every name is the point there.)
-      const boundNames = await c.var.admin.listHostnames(actor, { scopeId: member.id, limit: 1 });
+      // A name the archive keeps is not listed, and stays with the reaped scope.
+      const boundNames = await c.var.admin.listHostnames(actor, { tenantId, scopeId: member.id, limit: 1 });
       if (boundNames.length > 0) {
         return refuse(
           c,
@@ -16714,7 +16717,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           c.var.admin.listRoles(actor, { tenantId }),
           c.var.admin.listEntitlements(actor, tenantId),
           c.var.admin.listIdentityLinks(actor, tenantId),
-          c.var.admin.listHostnames(actor, { tenantId }),
+          c.var.admin.listHostnames(actor, { tenantId, held: 'include' }),
           c.var.admin.listTenantStores(actor, { tenantId }),
           c.var.admin.listBlobStores(actor, { tenantId }),
           c.var.admin.listConnections(actor, { tenantId }),
@@ -24140,10 +24143,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // A builder's view of one hostname: the row when it belongs to their tenant,
   // undefined otherwise — a foreign hostname must read as nonexistent, never as 403
   // (which would confirm the name is taken by someone).
-  const tenantHostname = async (c: Context<{ Variables: Vars }>, name: string) => {
+  const tenantHostname = async (c: Context<{ Variables: Vars }>, name: string, held?: 'include') => {
     const p = c.get('principal');
     const pin = confinedTenant(p);
-    const filter = pin ? { tenantId: pin } : {};
+    const filter = { ...(pin ? { tenantId: pin } : {}), ...(held ? { held } : {}) };
     return (await c.var.admin.listHostnames(c.get('actor'), filter)).find(
       (h) => h.hostname === name.toLowerCase(),
     );
@@ -24154,6 +24157,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const filter = listHostnamesQuery.parse({
       tenantId: c.req.query('tenantId'),
       scopeId: c.req.query('scopeId'),
+      held: c.req.query('held'),
     });
     // A CONFINED principal's list is ALWAYS its own tenant's — the query may narrow
     // further (scopeId) but never widen; a foreign tenantId in the query loses
@@ -24252,8 +24256,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
-  const hostnameRow = async (c: Context<{ Variables: Vars }>, name: string) =>
-    (await c.var.admin.listHostnames(c.get('actor'), {})).find((h) => h.hostname === name.toLowerCase());
+  const hostnameRow = async (c: Context<{ Variables: Vars }>, name: string, held?: 'include') =>
+    (await c.var.admin.listHostnames(c.get('actor'), held ? { held } : {})).find((h) => h.hostname === name.toLowerCase());
 
   app.post('/hostnames', async (c) => {
     const p = c.get('principal');
@@ -24286,13 +24290,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuseStatus(c, 422, `'${input.hostname}' is a platform name of another environment, and nothing here would answer it. This one's names are <label>.global.${ownDomain}.`);
     }
     await c.var.admin.bindHostname(c.get('actor'), input);
-    const bound = (await c.var.admin.listHostnames(c.get('actor'), { scopeId: input.scopeId })).find(
+    // `held`: a name bound onto an archived scope is held as soon as it is active.
+    const boundFilter = { scopeId: input.scopeId, held: 'include' } as const;
+    const bound = (await c.var.admin.listHostnames(c.get('actor'), boundFilter)).find(
       (h) => h.hostname === input.hostname,
     );
     if (bound) await runIssuance(c.var.admin, c.get('actor'), bound);
     // Re-read so the response carries the post-issuance status + DNS records the caller
     // (dashboard / CLI) renders — a custom bind comes back `verifying` with records.
-    const out = (await c.var.admin.listHostnames(c.get('actor'), { scopeId: input.scopeId })).find(
+    const out = (await c.var.admin.listHostnames(c.get('actor'), boundFilter)).find(
       (h) => h.hostname === input.hostname,
     );
     // An install's platform hostname binds active here, which is what makes this the
@@ -24366,6 +24372,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuse(c, 'not_found', `unknown hostname: ${name.toLowerCase()}`);
     }
     const before = await hostnameRow(c, name);
+    // A kept name takes no status: one that is not `active` would end the hold, naming no holder.
+    if (!before && (await hostnameRow(c, name, 'include'))) {
+      return refuse(
+        c,
+        'conflict',
+        `'${name.toLowerCase()}' is kept for an archived app, so its status stays. Staff release it with ` +
+          'DELETE /hostnames/{hostname}?free=true&tenantId=…&scopeId=…',
+      );
+    }
     await c.var.admin.setHostnameStatus(c.get('actor'), name, status, note);
     const row = (await c.var.admin.listHostnames(c.get('actor'), {})).find(
       (h) => h.hostname === name.toLowerCase(),
@@ -24386,21 +24401,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // URL. Audited below the seam, idempotent for staff: an unknown hostname deletes
   // nothing and still 200s. For a builder a hostname outside their tenant is a 404 —
   // idempotency yields to existence hiding at the tenant boundary.
+  //
+  // A platform name of an archived app is KEPT (`hostnameIsHeld`): the answer is `{ kept }`, nothing
+  // is removed and nothing is logged. Staff free one with `?free=true&tenantId=…&scopeId=…`, naming the
+  // holder they saw; only a name still held by that holder goes.
   app.delete('/hostnames/:hostname', async (c) => {
     const name = c.req.param('hostname');
-    if (confinedTenant(c.get('principal')) !== null && !(await tenantHostname(c, name))) {
+    const free = c.req.query('free') === 'true';
+    if (free) {
+      if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'only platform staff release a kept hostname');
+      const owner = z.object({ tenantId: tenantIdSchema, scopeId: scopeIdSchema }).parse({
+        tenantId: c.req.query('tenantId'),
+        scopeId: c.req.query('scopeId'),
+      });
+      const outcome = await c.var.admin.unbindHostname(c.get('actor'), name, owner, { free: true });
+      if (outcome !== 'removed') {
+        return refuse(c, 'conflict', `'${name.toLowerCase()}' is not kept for that app — nothing was done`);
+      }
+      return c.json({ deleted: name.toLowerCase() });
+    }
+    if (confinedTenant(c.get('principal')) !== null && !(await tenantHostname(c, name, 'include'))) {
       return refuse(c, 'not_found', `unknown hostname: ${name.toLowerCase()}`);
     }
     // Release the Cloudflare custom hostname before dropping the row, or the CF object
     // leaks (billable, and it would block a future rebind of the same name). Best-effort:
     // a CF failure must not strand the unbind — the row still goes, and a leaked CF
     // hostname is a cleanup nuisance, not a routing hazard. `remove` already tolerates 404.
-    const row = await hostnameRow(c, name);
+    const row = await hostnameRow(c, name, 'include');
     if (row?.customHostnameId && options.provisionHostname) {
       await options.provisionHostname.remove(row.customHostnameId).catch(() => {});
     }
-    await c.var.admin.unbindHostname(c.get('actor'), name);
-    return c.json({ deleted: name.toLowerCase() });
+    const outcome = await c.var.admin.unbindHostname(c.get('actor'), name);
+    return c.json(outcome === 'kept' ? { kept: name.toLowerCase() } : { deleted: name.toLowerCase() });
   });
 
   // -- per-PR previews (preview-and-snapshots.md §2/§9) ----------------------

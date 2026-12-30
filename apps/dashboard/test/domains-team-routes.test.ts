@@ -85,6 +85,8 @@ describe('the Domains routes take their team from the path (#2170)', () => {
   let mineRow: Row & { hostname: string };
   let theirsRow: Row & { hostname: string };
   let planeCalls: string[];
+  /** Answer as a plane that knows no `held` on the hostname list. */
+  let olderPlane = false;
   let env: Record<string, unknown>;
 
   const subs = { owner: 'sub-owner', admin: 'sub-admin', member: 'sub-member', viewer: 'sub-viewer' } as const;
@@ -124,6 +126,7 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       CONTROL_PLANE_SVC: {
         fetch: async (url: string | URL | Request, init?: RequestInit) => {
           const u = new URL(String(url));
+          if (olderPlane) u.searchParams.delete('held');
           const path = u.pathname.replace(/^\/api/, '') + u.search;
           const method = init?.method ?? 'GET';
           planeCalls.push(`${method} ${path}`);
@@ -177,10 +180,11 @@ describe('the Domains routes take their team from the path (#2170)', () => {
   const domainsOf = async (t: string) =>
     ((await (await send('GET', `/api/teams/${t}/domains`)).json()) as { entries: { hostname: string }[] }).entries.map((d) => d.hostname);
 
-  /** The seven declared routes against a team, each aimed at an app that team really has. */
+  /** The eight declared routes against a team, each aimed at an app that team really has. */
   const calls = (t: string, appScope: string) =>
     [
       ['list-domains', 'GET', `/api/teams/${t}/domains`, undefined],
+      ['list-kept-domains', 'GET', `/api/teams/${t}/domains/kept`, undefined],
       ['add-domain', 'POST', `/api/teams/${t}/domains`, { ...DOMAIN, appScopeId: appScope }],
       ['verify-domain', 'POST', `/api/teams/${t}/domains/shop.acme.example/verify`, undefined],
       ['remove-domain', 'DELETE', `/api/teams/${t}/domains/shop.acme.example`, undefined],
@@ -279,6 +283,28 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       expect(await unbound.json()).toEqual({ deleted: 'admin.acme.example' });
       expect(await hostsOf(second, theirs)).toEqual([theirsRow.hostname]);
     });
+  });
+
+  it('an archived app’s address is listed as kept for its team, and Remove says so', async () => {
+    const hostname = mineRow.hostname;
+    const keptOf = async (t: string) => ((await (await send('GET', `/api/teams/${t}/domains/kept`)).json()) as { entries: unknown[] }).entries;
+    expect(await keptOf(tenant)).toEqual([]);
+    // A plane from before `held` answers with every name: a live app's is not listed as kept.
+    olderPlane = true;
+    expect(await keptOf(tenant)).toEqual([]);
+    olderPlane = false;
+    // What deleting the app does to its scope.
+    await host.admin.archiveScope(staff, tenant, scopeId.parse(mine));
+
+    expect(await keptOf(tenant)).toEqual([{ hostname, app: 'Mine', archivedAt: expect.any(String) }]);
+    expect(await domainsOf(tenant)).toEqual([]);
+    const removed = await send('DELETE', `/api/teams/${tenant}/domains/${hostname}`);
+    expect(removed.status).toBe(409);
+    expect(await removed.text()).toContain('kept for your team');
+    expect(await keptOf(tenant)).toHaveLength(1);
+    // Another team learns nothing of it.
+    expect(await keptOf(second)).toEqual([]);
+    expect((await send('DELETE', `/api/teams/${second}/domains/${hostname}`)).status).toBe(404);
   });
 
   describe('the guards of the cookie routes still hold', () => {
@@ -555,6 +581,7 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       'DELETE /domains/{hostname} dashboard/remove-domain',
       'GET /apps/{scopeId}/hostnames dashboard/list-app-hostnames',
       'GET /domains dashboard/list-domains',
+      'GET /domains/kept dashboard/list-kept-domains',
       'POST /apps/{scopeId}/hostnames dashboard/add-app-hostname',
       'POST /domains dashboard/add-domain',
       'POST /domains/{hostname}/verify dashboard/verify-domain',

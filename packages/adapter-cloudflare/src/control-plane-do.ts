@@ -366,6 +366,9 @@ import {
   type AuditedOperationRow,
   type AuditedOperationSqlRow,
   type DirectoryDumpRows,
+  heldHostnameSql,
+  hostnameHoldLapsed,
+  hostnameIsHeld,
 } from '@substrat-run/kernel';
 import { connectorSweepAttemptsStatement, type ConnectorSweepAttemptRow, type ConnectorSweepStreakQuery, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import {
@@ -506,6 +509,7 @@ import {
   type HostnameOp,
   type HostnameOpResult,
   type HostnameStore,
+  type KeptHostname,
   type RemovedHostname,
 } from './directory-tenant-hostnames.js';
 import {
@@ -5525,7 +5529,11 @@ export class ControlPlaneDO extends DurableObject {
       }
       // Each scope's reap released its names; any bound to one since go here. Through the scopes, whose
       // index narrows it: `hostnames` has none on the tenant.
-      this.sql.exec('DELETE FROM hostnames WHERE scope_id IN (SELECT scope_id FROM scopes WHERE tenant_id = ?)', tenantId);
+      // A held name stays, its team's for a while after the team itself (`hostnameHoldLapsed`).
+      this.sql.exec(
+        `DELETE FROM hostnames WHERE scope_id IN (SELECT scope_id FROM scopes WHERE tenant_id = ?) AND NOT ${heldHostnameSql('hostnames')}`,
+        tenantId,
+      );
       // K-70 (the owner, 2026-12-17): the tenant's admin archive lives as long as the tenant. Its key
       // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
       adminArchiveKeyRecords(doRedactionSql(this.sql)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());
@@ -7762,14 +7770,27 @@ export class ControlPlaneDO extends DurableObject {
    * wiped): it has released the name, so the rebind reclaims it. Answers the holder's row when it is another
    * tenant's, which a cut-over bind removes there first; a holder in the same tenant is replaced by the bind.
    */
-  private hostnameHolderToRelease(h: HostnameBind, judged?: { row: HostnameRow | null; holder: ScopeRow | undefined }): HostnameRow | null {
+  private hostnameHolderToRelease(
+    h: HostnameBind,
+    judged?: { row: HostnameRow | null; holder: ScopeRow | undefined },
+  ): { row: HostnameRow; held: boolean } | null {
     const existing = judged ? judged.row : this.readHostname(h.hostname);
     if (!existing || existing.scope_id === h.scopeId) return null;
     const holder = judged ? judged.holder : readScopeRecordIn(this.sql, existing.tenant_id, existing.scope_id);
     if (holder?.status !== 'archived' && holder?.status !== 'reaped') {
       throw substratError('conflict', `hostname '${h.hostname}' is already bound to another scope`);
     }
-    return existing.tenant_id === h.tenantId ? null : existing;
+    if (existing.tenant_id === h.tenantId) return null;
+    // A released name that is held is its team's to bind again, and nobody else's (`hostnameIsHeld`).
+    const held = hostnameIsHeld(existing, holder);
+    if (held) {
+      const team = this.sql.exec('SELECT status FROM tenants WHERE tenant_id = ?', existing.tenant_id).toArray()[0] as
+        { status: string } | undefined;
+      if (!hostnameHoldLapsed(team?.status, holder.archived_at, new Date())) {
+        throw substratError('conflict', `hostname '${h.hostname}' is already bound to another scope`);
+      }
+    }
+    return { row: existing, held };
   }
 
   /**
@@ -7827,15 +7848,21 @@ export class ControlPlaneDO extends DurableObject {
       // K-68 step 3f: the holder found where its row is, so a copy that is gone hides no holder.
       const release = this.hostnameHolderToRelease(h, await this.hostnameRowJudged(h));
       if (release) {
-        const owner = { tenantId: release.tenant_id, scopeId: release.scope_id };
-        if (this.hostnamesCutOver(release.tenant_id)) {
-          await this.hostnameFirst(release.tenant_id, { kind: 'delete', hostname: h.hostname, owner, audit: null });
+        const owner = { tenantId: release.row.tenant_id, scopeId: release.row.scope_id };
+        // A held row reaches here only once its hold has lapsed, and is released as such.
+        const free = release.held;
+        if (this.hostnamesCutOver(release.row.tenant_id)) {
+          const answer = await this.hostnameFirst<RemovedHostname | KeptHostname | null>(release.row.tenant_id, {
+            kind: 'delete', hostname: h.hostname, owner, audit: null, free,
+          });
+          // Held by the object's own reading, so the name is not ours to bind.
+          if (answer && 'kept' in answer) throw substratError('conflict', `hostname '${h.hostname}' is already bound to another scope`);
           // Its fallback must have landed before the new binding is written here: the removal it owes
           // names the row by hostname alone, so applied later it would remove the binding made below.
-          await this.directoryCutover!.catchUpScopes(release.tenant_id);
+          await this.directoryCutover!.catchUpScopes(release.row.tenant_id);
           // And its release must have reached the registry before the new claim does, or the claim is refused.
-          await this.directoryCutover!.settleClaimsOf(release.tenant_id);
-        } else deleteHostnameIn(this.hostnameStore(), h.hostname, owner, null);
+          await this.directoryCutover!.settleClaimsOf(release.row.tenant_id);
+        } else deleteHostnameIn(this.hostnameStore(), h.hostname, owner, null, free);
       }
       if (!this.hostnamesCutOver(h.tenantId)) {
         bindHostnameIn(this.hostnameStore(), h, audit as unknown as HostnameAdminEntry);
@@ -7920,21 +7947,24 @@ export class ControlPlaneDO extends DurableObject {
     hostname: string,
     owner?: { tenantId: string; scopeId: string },
     audit?: AdminEntryInput,
-  ): RemovedHostname | null | Promise<RemovedHostname | null> {
+    free?: boolean,
+  ): RemovedHostname | KeptHostname | null | Promise<RemovedHostname | KeptHostname | null> {
     const cut = this.hostnameCutOverTenant(hostname, owner?.tenantId ?? audit?.tenantId);
     if (cut !== null) {
-      return this.scopeStep(cut, () => this.hostnameFirst<RemovedHostname | null>(cut, {
-        kind: 'delete', hostname, owner: owner ?? null, audit: (audit ?? null) as unknown as HostnameAdminEntry | null,
+      return this.scopeStep(cut, () => this.hostnameFirst<RemovedHostname | KeptHostname | null>(cut, {
+        kind: 'delete', hostname, owner: owner ?? null, audit: (audit ?? null) as unknown as HostnameAdminEntry | null, free,
       }));
     }
+    let answer: RemovedHostname | KeptHostname | null = null;
     let removed: RemovedHostname | null = null;
     this.writeAndAudit(() => {
-      removed = deleteHostnameIn(this.hostnameStore(), hostname, owner ?? null, null);
+      answer = deleteHostnameIn(this.hostnameStore(), hostname, owner ?? null, null, free);
+      removed = answer !== null && !('kept' in answer) ? answer : null;
       return removed !== null;
     }, audit && (() => ({
       ...audit, tenantId: removed!.tenant_id, scopeId: removed!.scope_id, before: { hostname, status: removed!.status },
     })));
-    return removed;
+    return answer;
   }
 
   listHostnames(filter: HostnameListFilter): HostnameRow[] | Promise<HostnameRow[]> {

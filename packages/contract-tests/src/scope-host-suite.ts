@@ -10523,7 +10523,9 @@ export function scopeHostContractSuite(
       }
       await host.admin.archiveScope(staff, tenant, target);
       expect(await resolve(target)).toBeUndefined();
-      expect(await binding()).toEqual(original);
+      // The row stays, held for its team: listed only when asked (`hostnameIsHeld`).
+      expect(await binding()).toEqual([]);
+      expect(await host.admin.listHostnames(staff, { scopeId: target, held: 'include' })).toEqual(original);
     });
 
     it('binds a hostname as pending, and resolves nothing until it is active', async () => {
@@ -10760,7 +10762,7 @@ export function scopeHostContractSuite(
 
       // Idempotent: unbinding an unknown hostname is a no-op, not an error — a
       // cleanup pass can re-run over a partial failure.
-      await expect(host.admin.unbindHostname(staff, 'eu.example.com')).resolves.toBeUndefined();
+      await expect(host.admin.unbindHostname(staff, 'eu.example.com')).resolves.toBe('absent');
       // …and records nothing (#2526): still the one row.
       expect((await host.admin.auditLog(staff, { scopeId: s1, action: ['unbindHostname'] }))).toHaveLength(1);
 
@@ -12189,7 +12191,7 @@ export function scopeHostContractSuite(
       expect((await host.admin.getScopeRecord(staff, t3, s))!.status).toBe('reaped');
     });
 
-    it('a forced reap releases every name the scope holds, audited, and the names are free to bind again (§4.4)', async () => {
+    it('a forced reap releases every name it does not keep, audited, and they are free to bind again (§4.4)', async () => {
       const t = tenantId.parse(ulid());
       await host.admin.createTenant(staff, { id: t, slug: `names-${t.toLowerCase()}`, name: 'Names' });
       const s = scopeId.parse(ulid());
@@ -12204,19 +12206,23 @@ export function scopeHostContractSuite(
         await host.admin.setHostnameStatus(staff, hostname, 'active');
       };
       await bind(at('platform'), s);
+      // Neither of these is kept by the archive: a custom domain, and a name that never served.
       await bind(at('custom'), s);
+      await host.admin.setHostnameIssuance(staff, at('custom'), { status: 'active', customHostnameId: `cf-${s}`, validationRecords: [] });
+      await host.admin.bindHostname(staff, { hostname: at('pending'), tenantId: t, scopeId: s, surface: 'app', region: null, canonical: false });
       await bind(at('kept'), next);
 
       // Refused before the archive: a scope that is not reaped keeps every name.
       await expectRefusal(host.admin.reapScope(staff, t, s, { force: true }), 'conflict', /not archived/);
-      expect(await host.admin.listHostnames(staff, { scopeId: s })).toHaveLength(2);
+      expect(await host.admin.listHostnames(staff, { scopeId: s })).toHaveLength(3);
 
       await host.admin.archiveScope(staff, t, s);
       await host.admin.reapScope(staff, t, s, { force: true });
       expect((await host.admin.getScopeRecord(staff, t, s))!.status).toBe('reaped');
       expect(await host.admin.listHostnames(staff, { scopeId: s })).toEqual([]);
+      expect((await host.admin.listHostnames(staff, { scopeId: s, held: 'only' })).map((h) => h.hostname)).toEqual([at('platform')]);
       const log = await host.admin.auditLog(staff, { scopeId: s, action: 'unbindHostname' });
-      expect(log.map((e) => (e.before as { hostname: string }).hostname).sort()).toEqual([at('custom'), at('platform')]);
+      expect(log.map((e) => (e.before as { hostname: string }).hostname).sort()).toEqual([at('custom'), at('pending')]);
       // Another scope's name is untouched, and a released one routes to its new holder alone.
       expect((await host.admin.resolveHostname(at('kept')))?.scopeId).toBe(next);
       await bind(at('platform'), next);
