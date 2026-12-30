@@ -87,12 +87,17 @@ export async function removeAtScope<T>(deps: RemovalAtScopeDeps, scope: Scope, r
   let at = scope;
   let route = await routeOf(at);
   for (;;) {
-    if ((await look(route)).open) {
-      const now = await admin.getScopeRecord(actor, tenantId, scopeId);
-      if (now) {
-        at = now;
-        route = await routeOf(now);
+    try {
+      if ((await look(route)).open) {
+        const now = await admin.getScopeRecord(actor, tenantId, scopeId);
+        if (now) {
+          at = now;
+          route = await routeOf(now);
+        }
       }
+    } catch (cause) {
+      if (sends.length === 0) throw cause; // nothing was sent yet
+      throw uncertain(scope, 'where the scope runs could not be read before it was sent again', cause);
     }
     const sent: Sent<T> = await removal.send(at).then((answer) => ({ answer }), (error: unknown) => ({ error }));
     sends.push(sent);
