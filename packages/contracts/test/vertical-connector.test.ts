@@ -603,4 +603,14 @@ describe("a first-party scope's sweep, placed on a script (§5.1)", () => {
     expect(connectorScriptDescription.parse({ provider: 'ics', credentialBinding: true })).toEqual({ provider: 'ics', credentialBinding: true });
     expect(connectorScriptDescription.parse({ provider: 'ics', credentialBinding: true, sweepDoor: true })).toMatchObject({ sweepDoor: true });
   });
+
+  it("lets a failed call name the host a request was sent on to, and nothing but a host", () => {
+    const failed = { ok: false, refused: false, error: 'moved', uses: [], status: 403 };
+    expect(connectorCallResponse.safeParse(failed).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...failed, hop: { host: 'cal.moved.example' } }).success).toBe(true);
+    for (const host of ['https://cal.moved.example', 'cal.moved.example/x', 'cal.moved.example:8443', 'Cal.Moved.Example', '']) {
+      expect(connectorCallResponse.safeParse({ ...failed, hop: { host } }).success, host).toBe(false);
+    }
+    expect(connectorCallResponse.safeParse({ ...failed, hop: { host: 'cal.moved.example', path: '/x' } }).success).toBe(false);
+  });
 });
