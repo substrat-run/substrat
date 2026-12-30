@@ -5458,6 +5458,8 @@ export interface HostAdmin {
    * (a dependent app's, a restore's re-run, a shred asked for with no fence). Called AFTER the rows have changed, and again by
    * every retry, even when it finds nothing left to erase: a copy that read the epoch before the first page is then one
    * behind, and a copy that reads it afterwards reads rows already clean. An extra bump costs a copy, never counts one.
+   * Also moved by a removal made in the scope's own store (a member, a role, a grant) while the scope is being moved to
+   * another script, before the removal as well as after it, so the copy under way cannot land without the removal.
    * Answers the epoch now. A bind that read the old one is refused, which is what the epoch is for.
    */
   bumpScopeErasureEpoch(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number>;

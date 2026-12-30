@@ -292,6 +292,7 @@ import type {
   ScopeId,
   ScopeLineage,
   ScopeMember,
+  ScopeMembers,
   ScopeTable,
   ServiceDimensions,
   SwitchedOffInUnit,
@@ -443,6 +444,7 @@ import {
 import { seatContractTarget } from './contract-binding-reconcile.js';
 import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
+import { removeAtScope, type RemovalAtScope } from './removal-at-scope.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import { dependentErasure, owedErasure, shredErasedNoteOf, shredStillOwedNoteOf, shredUnconfirmedAppOf, type ShredUnconfirmedApp, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus, type StrandedCopy } from '@substrat-run/contracts';
@@ -8189,6 +8191,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /** The deployment of `scope` as a call under a mark finds it (`followBinding`). */
   const scopeFollowed = (c: ReqCtx, scope: Scope, vertical: VerticalClient) =>
     followBinding({ admin: c.var.admin, actor: c.get('actor') }, scope, vertical, (now) => verticalForScope(c, now));
+  /** `scopeFollowed` for a removal, which starts from the scope as it is under the mark (`removeThroughApp`). */
+  const removalFollowed = (c: ReqCtx, scope: Scope, vertical: VerticalClient) =>
+    followBinding({ admin: c.var.admin, actor: c.get('actor') }, scope, { scope, vertical }, async (now) => {
+      const app = await verticalForScope(c, now);
+      return app && { scope: now, vertical: app };
+    });
 
   /** What `managed-sign-in.ts` needs, for this request (#3261). */
   const managedSignInDeps = (c: ReqCtx): ManagedSignInDeps => ({
@@ -9839,6 +9847,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return (await c.var.admin.getVersion(c.get('actor'), scope.verticalVersionId, scope.vertical))?.deploymentRef ?? null;
   };
 
+  /** One removal in a scope's own store, held to the copy the scope ends up on when it is moved meanwhile (`removeAtScope`). */
+  const removeHeld = <T,>(c: ReqCtx, scope: Scope, removal: RemovalAtScope<T>): Promise<T> =>
+    removeAtScope({ admin: c.var.admin, actor: c.get('actor'), routeOf: (s) => routeOf(c, s) }, scope, removal);
+
+  /**
+   * `removeHeld` for a removal the scope's own app makes. A later copy that refuses is asked whether it still
+   * holds what was to go (`stillHeld`): one exported after the removal does not, and refuses as a repeat is.
+   * Where the app has no such read, its refusal itself may say so (`alreadyGone`).
+   */
+  const removeThroughApp = <T,>(
+    c: ReqCtx, target: { scope: Scope; vertical: VerticalClient },
+    removal: { send: (app: VerticalClient) => Promise<T>; stillHeld?: (app: VerticalClient) => Promise<boolean>; alreadyGone?: (e: ControlPlaneError) => boolean },
+  ): Promise<T> => {
+    const appAt = async (at: Scope): Promise<VerticalClient> => {
+      const app = at === target.scope ? target.vertical : await verticalForScope(c, at);
+      if (!app) throw new ControlPlaneError(501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), at));
+      return app;
+    };
+    const { stillHeld, alreadyGone } = removal;
+    return removeHeld(c, target.scope, {
+      send: async (at) => removal.send(await appAt(at)),
+      ...(stillHeld ? {
+        nothingLeft: async (e: unknown, at: Scope) =>
+          e instanceof ControlPlaneError && (e.status === 404 || e.status === 409) && !(await stillHeld(await appAt(at)).catch(() => true)),
+      } : {}),
+      ...(alreadyGone ? { nothingLeft: (e: unknown) => e instanceof ControlPlaneError && alreadyGone(e) } : {}),
+    });
+  };
+
   /** How many exports a carry, or a move, tries before its source holds still long enough to bind (#1722 r12). */
   const CARRY_EXPORT_ATTEMPTS = 3;
 
@@ -10805,35 +10842,40 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const destMarker = await retryTransient(() => carried.dest.loadMarker(scope.id));
         const reloaded = () => new ControlPlaneError(412, `scope ${scope.id}'s store in '${carried.to}' changed while it was carried again; its source copy stays`);
         if (!(await isCarriedAway(carried.dest, scope))) throw reloaded();
-        // The epoch is read BEFORE the dump, so an erasure that lands between the two is on the fence's side of it.
-        const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, scope.tenantId, scope.id);
-        const { dump, loadStamp: stamp, revision, meta } = await transferScope(
-          carried.source, carried.dest, { from: scope.id }, { retry: retryTransient },
-        );
-        if (dumpMetaValue(meta, CARRIED_AWAY_KEY) !== null) {
-          throw new ControlPlaneError(500, `both copies of scope ${scope.id} hold the carried_away tombstone; nothing was wiped`);
-        }
-        // The re-carry is a copy move of its own (#1722): in the ledger and leased before it
-        // writes, and fenced, so it cannot land after a reap or an erasure has settled the scope.
+        // The re-carry is a copy move of its own (#1722): in the ledger and leased before it reads, as every
+        // move is, so a removal made while it copies sees it (`removeAtScope`), and fenced, so it cannot land
+        // after a reap or an erasure has settled the scope. The epoch is read BEFORE the dump, so an erasure
+        // or a removal that lands between the two is on the fence's side of it.
         const recarryId = ulid();
         const restoredStamp = ulid();
         const recordedAt = Date.now();
         await c.var.admin.recordScopeScriptCopy(actor, scope.tenantId, scope.id, carried.to, recarryId,
           { role: 'destination', loadStamp: restoredStamp, leaseMs: copyLeaseMs });
         try {
-          await restoreCarryingSwitches(c.var.admin, actor, carried.dest, scope.tenantId, scope.id, dump, {
-            scopeId: scope.id,
-            exact: true,
-            loadStamp: restoredStamp,
-            ...(destMarker === 'unfenced' ? {} : { expect: destMarker }),
-            fence: copyRestoreFence(recarryId, recordedAt, copyLeaseMs, erasureEpoch),
-          });
-        } catch (e) {
-          // A refused load leaves its pages staged in the live store, where they refuse the next copy into it.
-          if (!Array.isArray(dump) && e instanceof ControlPlaneError && e.status === 412) {
-            await abandonCopy({ dest: carried.dest }, { from: scope.id, into: scope.id, stageId: dump.stageId });
+          const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, scope.tenantId, scope.id);
+          const { dump, loadStamp: stamp, revision, meta } = await transferScope(
+            carried.source, carried.dest, { from: scope.id }, { retry: retryTransient },
+          );
+          if (dumpMetaValue(meta, CARRIED_AWAY_KEY) !== null) {
+            throw new ControlPlaneError(500, `both copies of scope ${scope.id} hold the carried_away tombstone; nothing was wiped`);
           }
-          throw e;
+          try {
+            await restoreCarryingSwitches(c.var.admin, actor, carried.dest, scope.tenantId, scope.id, dump, {
+              scopeId: scope.id,
+              exact: true,
+              loadStamp: restoredStamp,
+              ...(destMarker === 'unfenced' ? {} : { expect: destMarker }),
+              fence: copyRestoreFence(recarryId, recordedAt, copyLeaseMs, erasureEpoch),
+            });
+          } catch (e) {
+            // A refused load leaves its pages staged in the live store, where they refuse the next copy into it.
+            if (!Array.isArray(dump) && e instanceof ControlPlaneError && e.status === 412) {
+              await abandonCopy({ dest: carried.dest }, { from: scope.id, into: scope.id, stageId: dump.stageId });
+            }
+            throw e;
+          }
+          // Re-carried, so the source's fenced wipe expects what the re-export read.
+          sourceMarker = { loadStamp: stamp, revision };
         } finally {
           // The scope routes to this store, so the route reaches whatever landed in it.
           await c.var.admin.settleScopeScriptCopy(actor, scope.tenantId, scope.id, carried.to, recarryId, 'done');
@@ -10841,8 +10883,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (await isCarriedAway(carried.dest, scope)) {
           throw new ControlPlaneError(500, `scope ${scope.id}'s store in '${carried.to}' was wiped again; its source copy stays`);
         }
-        // Re-carried, so the fence expects what the re-export read.
-        sourceMarker = { loadStamp: stamp, revision };
       }
       // Only now may the sweep wipe the source: the destination holds the data.
       const eligible = await c.var.admin.settleScopeScriptCopy(
@@ -11730,8 +11770,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const capability = capabilityIdSchema.parse(c.req.param('capabilityId'));
+    const actor = c.get('actor');
+    const revoke = () => c.var.admin.revokeCapability(actor, tenantId, scopeId, capability);
     // An unknown scope, another tenant's included, is the verb's own `not_found`: a 404.
-    await c.var.admin.revokeCapability(c.get('actor'), tenantId, scopeId, capability);
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    // The verb reads where the scope runs on every call, so a later send reaches the later copy.
+    await (scope ? removeHeld(c, scope, { send: revoke, nothingLeft: (e) => errorCodeOf(e) === 'not_found' }) : revoke());
     return c.body(null, 204);
   });
 
@@ -12453,7 +12497,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!scope) return { refusal: refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`) } as const;
     const vertical = await verticalForScope(c, scope);
     if (!vertical) return { refusal: refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, actor, scope)) } as const;
-    return { tenantId, scopeId, actor, vertical, at: scopeFollowed(c, scope, vertical), person: memberPerson(principal) } as const;
+    return {
+      tenantId, scopeId, actor, vertical, person: memberPerson(principal),
+      at: scopeFollowed(c, scope, vertical), removeAt: removalFollowed(c, scope, vertical),
+    } as const;
   };
 
   /**
@@ -12490,11 +12537,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * Run one audited member change: intent, the vertical's call, then the outcome row. The app is asked where it
    * runs now, and never while it is being moved (`changePeople`): that is a 409, audited as refused.
    */
-  const auditedMemberChange = <T,>(
+  const auditedMemberChange = <C, T>(
     c: Context<{ Variables: Vars }>,
     entry: Omit<MemberChangeAudit, 'phase' | 'operationId' | 'error'> & { tenantId: TenantId; scopeId: ScopeId },
-    at: (mark: ScopeMark | null) => Promise<VerticalClient>,
-    change: (vertical: VerticalClient) => Promise<T>,
+    at: (mark: ScopeMark | null) => Promise<C>,
+    change: (found: C) => Promise<T>,
     applied: (result: T) => Partial<MemberChangeAudit>,
   ): Promise<AuditedChange<T>> => {
     const actor = c.get('actor');
@@ -12513,6 +12560,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }),
     });
   };
+
+  /** The scope roles `principal` holds, as a member or as an open invite's. */
+  const rolesHeldIn = (held: ScopeMembers, principal: PrincipalId): string[] =>
+    [...held.members, ...held.invites].filter((m) => m.principal === principal).flatMap((m) => m.roles);
 
   const NO_PERSON = 'a member change needs the signed-in person it is made for — this credential names nobody';
 
@@ -12557,8 +12608,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedMemberChange(
       c,
       { tenantId, scopeId, change: 'role', caller: person, principal: member, from: body.from, to: body.to },
-      target.at,
-      (vertical) => vertical.changeMemberRole({ tenantId, scopeId, caller: person, principal: member, from: body.from, to: body.to }),
+      target.removeAt,
+      (found) => removeThroughApp(c, found, {
+        send: (app) => app.changeMemberRole({ tenantId, scopeId, caller: person, principal: member, from: body.from, to: body.to }),
+        stillHeld: async (app) => rolesHeldIn(await app.listMembers(tenantId, scopeId), member).includes(body.from),
+      }),
       () => ({}),
     );
     return auditedAnswer(c, done, 'the role change', (_, audit) => c.json({ principal: member, from: body.from, to: body.to, ...audit }));
@@ -12573,8 +12627,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedMemberChange(
       c,
       { tenantId, scopeId, change: 'remove', caller: person, principal: member },
-      target.at,
-      (vertical) => vertical.removeMember({ tenantId, scopeId, caller: person, principal: member }),
+      target.removeAt,
+      (found) => removeThroughApp(c, found, {
+        send: (app) => app.removeMember({ tenantId, scopeId, caller: person, principal: member }),
+        stillHeld: async (app) => {
+          const held = await app.listMembers(tenantId, scopeId);
+          return rolesHeldIn(held, member).length > 0 || held.invites.some((i) => i.principal === member);
+        },
+      }),
       (removal) => ({ revoked: removal.revoked }),
     );
     return auditedAnswer(c, done, 'the removal', (removal, audit) => c.json({ ...removal, ...audit }));
@@ -12615,7 +12675,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!scope) return { refusal: refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`) } as const;
     const vertical = await verticalForScope(c, scope);
     if (!vertical) return { refusal: refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, actor, scope)) } as const;
-    return { tenantId, scopeId, vertical, at: scopeFollowed(c, scope, vertical) } as const;
+    return { tenantId, scopeId, vertical, removeAt: removalFollowed(c, scope, vertical) } as const;
   };
 
   app.get('/tenants/:tenantId/scopes/:scopeId/role-seats', async (c) => {
@@ -12637,8 +12697,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedMemberChange(
       c,
       { tenantId, scopeId, change: 'take-back', principal: body.principal, roleKey: body.roleKey, ...(body.systemHeld ? { systemHeld: true as const } : {}) },
-      target.at,
-      (vertical) => vertical.takeBackRoleSeat({ tenantId, scopeId, ...body }),
+      target.removeAt,
+      (found) => removeThroughApp(c, found, {
+        send: (app) => app.takeBackRoleSeat({ tenantId, scopeId, ...body }),
+        stillHeld: async (app) =>
+          (await app.listRoleSeats(tenantId, scopeId)).seats.some((s) => s.principal === body.principal && s.roleKey === body.roleKey),
+      }),
       (taken) => ({ revoked: [taken.roleKey] }),
     );
     return auditedAnswer(c, done, 'the seat take-back', (taken, audit) => c.json({ ...taken, ...audit }));
@@ -12674,8 +12738,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedChange({
       flow: 'owner-transfer',
       operationId,
-      run: () => changePeople(deliveryDeps(c), tenantId, scopeId, scopeFollowed(c, scope, vertical),
-        (instance) => instance.transferOwner({ tenantId, scopeId, ...body })),
+      // A copy that already holds the hand-over answers a repeat as done, so every later refusal is told. An
+      // abandon it already holds it refuses, in the words of an app with no such hand-over open (vertical-host).
+      run: () => changePeople(deliveryDeps(c), tenantId, scopeId, removalFollowed(c, scope, vertical),
+        (found) => removeThroughApp(c, found, {
+          send: (app) => app.transferOwner({ tenantId, scopeId, ...body }),
+          ...(body.abandon ? { alreadyGone: (e) => e.status === 409 && e.message.includes('has no open hand-over') } : {}),
+        })),
       // Only the vertical's 409 is a refusal: anything else may have stopped part-way.
       refused: (e) => e instanceof ControlPlaneError && e.status === 409,
       record: (row) =>
@@ -26840,10 +26909,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const body = entityGrantRevokeBody.parse(await c.req.json());
     const actor = c.get('actor');
-    if (!(await c.var.admin.getScopeRecord(actor, tenantId, scopeId))) {
-      return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    }
-    return c.json(await c.var.admin.revokeEntityGrant(actor, { ...body, node: { tenantId, scopeId } }));
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    // The verb reads where the scope runs on every call, so a later send reaches the later copy.
+    return c.json(await removeHeld(c, scope, {
+      send: () => c.var.admin.revokeEntityGrant(actor, { ...body, node: { tenantId, scopeId } }),
+      removed: (answer) => answer.changed,
+    }));
   });
 
   // -- the schedule kill switch (#1666) --------------------------------------
