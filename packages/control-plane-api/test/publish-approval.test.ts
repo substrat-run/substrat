@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, type MoveSealCall } from '@substrat-run/kernel';
 import {
   platformActorId, principalId, scopeId, tenantId, PLATFORM_IDENTITY_PROVIDER,
   type PrincipalId, type ProjectRepositoryStatus, type ScopeId, type TenantId,
@@ -50,6 +50,31 @@ describe('who publishes a version of an app made in the builder', () => {
   let onCopy: () => void;
   const clientFor = (ref: string) => {
     const read = (s: string) => { onCopy(); return at(ref).get(s) ?? []; };
+    if (!holds) return { ...older(ref, read) } as unknown as VerticalClient;
+    const marker = (s: string) => ({ loadStamp: stamps.get(`${ref} ${s}`) ?? null, revision: JSON.stringify(at(ref).get(s) ?? []) });
+    return {
+      ...older(ref, read),
+      exportScopeStamped: async (s: string) => ({ tables: read(s), ...marker(s) }),
+      loadMarker: async (s: string) => marker(s),
+      moveSeal: async (s: string, call: MoveSealCall) => {
+        const now = marker(s);
+        if ((call.act === 'hold' || call.act === 'seal') && call.expect.loadStamp !== now.loadStamp) return { refused: 'changed' };
+        if (call.act === 'seal' && call.expect.revision !== now.revision) return { refused: 'changed' };
+        order.push(call.act);
+        return { done: true };
+      },
+      restoreScope: async (_t: string, s: string, tables: unknown[], opts?: { loadStamp?: string }) => {
+        at(ref).set(s, tables);
+        stamps.set(`${ref} ${s}`, opts?.loadStamp ?? null);
+        return { tables: tables.length };
+      },
+    } as unknown as VerticalClient;
+  };
+  /** Whether the scripts can be held still by a move, what each load left there, and the order a move took its last steps in. */
+  let holds: boolean;
+  const stamps = new Map<string, string | null>();
+  const order: string[] = [];
+  const older = (ref: string, read: (s: string) => unknown[]) => {
     return {
       exportScope: async (s: string) => read(s),
       exportScopeStamped: async (s: string) => ({ tables: read(s), loadStamp: null, revision: null }),
@@ -58,7 +83,7 @@ describe('who publishes a version of an app made in the builder', () => {
       keptCopy: async () => null,
       readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
       restoreScope: async (_t: string, s: string, tables: unknown[]) => { at(ref).set(s, tables); return { tables: tables.length }; },
-    } as unknown as VerticalClient;
+    };
   };
 
   const start = (over: Partial<ControlPlaneApiOptions> = {}) => createControlPlaneApi({
@@ -180,6 +205,8 @@ describe('who publishes a version of an app made in the builder', () => {
     admins = new Set([adminPerson, 'sub-admin']);
     repository = made(true);
     onCopy = () => {};
+    holds = false;
+    order.length = 0;
     scripts.clear();
     mayApprove.mockReset().mockImplementation(async (_team, person) => {
       const who = 'subject' in person ? person.subject : person.principal;
@@ -517,6 +544,33 @@ describe('who publishes a version of an app made in the builder', () => {
       const moved = await rebind('admin');
       expect([moved.status, await boundTo(s)]).toEqual([200, target]);
       expect(await approvals('bindScopeVersion')).toMatchObject([{ versionId: target, approval: { needed: ['permissions'], by: { principal: adminPerson } } }]);
+    });
+
+    it('with its data is asked before its source is sealed, so what is written while it is judged goes along', async () => {
+      const s = await install(await live());
+      const next = 'acme/next';
+      await host.admin.registerVertical(staff, { slug: next, name: 'Next', source: 'cli', ownerTenant: team } as never);
+      const target = await publish({ permission: 'p2' }, next);
+      await host.admin.promoteVersion(staff, next, 'prod', target);
+      await host.admin.setVerticalServing(staff, next, { ref: 'serving-acme-next', versionId: target, doClasses: ['ScopeDO'], migrationTag: 't' });
+      holds = true;
+      const notes = (...bodies: string[]) => [{ name: 'notes', ddl: 'CREATE TABLE notes(body TEXT)', columns: ['body'], rows: bodies.map((b) => [b]) }];
+      let asked = 0;
+      mayApprove.mockImplementation(async () => {
+        order.push('asked');
+        // The second question is the one right before the route changes: slow, and the app is in use meanwhile.
+        if (++asked === 2) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          for (const [ref, held] of scripts) if (ref !== 'serving-acme-next' && held.has(s)) held.set(s, notes('kept', 'late'));
+        }
+        return { allowed: true, principal: adminPerson };
+      });
+      app = start({ publishApprovalTimeoutMs: 5000, moveRetryWaitsMs: [1, 1] });
+      const moved = await post('admin', `/tenants/${team}/scopes/${s}/rebind-vertical`, { vertical: next });
+      expect(moved.status, await moved.clone().text()).toBe(200);
+      expect([await boundTo(s), at('serving-acme-next').get(s)]).toEqual([target, notes('kept', 'late')]);
+      // Nothing is asked between the seal and the route change.
+      expect(order.slice(order.indexOf('seal'))).toEqual(['seal', 'leave', 'release']);
     });
 
     it('onto another app without its data is asked again right before the route flips too', async () => {

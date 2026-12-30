@@ -227,6 +227,7 @@ export {
   assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, releaseReconciledCopy, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
   settleExpiredScopeScriptCopies, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
+export { MOVE_SEAL_TIMES, type MoveSealTimes } from './scope-move-seal.js';
 export { scopeDeployment, versionReachedAt } from './scope-deployment.js';
 // #1705 PR 2: the cross-vertical phase's reach for a control plane whose scopes live elsewhere.
 export { hostedCrossVerticalReach } from './cross-vertical.js';

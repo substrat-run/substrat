@@ -137,6 +137,8 @@ declare namespace Cloudflare {
     /** Two scripts of one app a scope is moved between — moved-scope-reconcile.test.ts. */
     MOVED_FROM_SCOPE: DurableObjectNamespace;
     MOVED_TO_SCOPE: DurableObjectNamespace;
+    MOVE_WINDOW_A_SCOPE: DurableObjectNamespace;
+    MOVE_WINDOW_B_SCOPE: DurableObjectNamespace;
     /** #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts. */
     SCOPE_TYPES_SCOPE: DurableObjectNamespace;
     /** K-74: scopes over the recording broker, over the holding broker, and with none bound; the two brokers. */

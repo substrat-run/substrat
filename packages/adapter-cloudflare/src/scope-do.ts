@@ -849,6 +849,8 @@ import {
   type WatchedCheck,
 } from '@substrat-run/kernel';
 import type { ScopeWorkTrigger } from '@substrat-run/kernel';
+import { isScopeMovingRefusal, scopeMovingRefusal } from '@substrat-run/contracts';
+import { judgeMoveSeal, moveSealInForce, type MoveSeal, type MoveSealAnswer, type MoveSealCall } from '@substrat-run/kernel';
 import { COPY_RESTORE_FENCE_LAPSED, copyRestoreFenceLapsed, orphanSweepVersionRefusal, type CopyRestoreFence } from '@substrat-run/kernel';
 import type {
   DrainedEvent,
@@ -1344,6 +1346,8 @@ const REAPED_MARKER = '_substrat_reaped';
  * scope runs elsewhere, when it marked this store a kept copy (#1722), and `isKeptCopy` reads that.
  */
 export const SCOPE_SERVED_KEY = 'substrat:scope-served';
+/** What this store is held still for (`MoveSeal`): the move under way, or the one that took the scope away. No dump carries it. */
+const MOVE_SEAL_KEY = 'substrat:move-seal';
 const SERVED_ELSEWHERE = '';
 
 /**
@@ -1983,6 +1987,8 @@ type ImportDumpOptions = {
    *  inside the load's transaction: past `notAfter`, the load is refused and nothing is
    *  written, since a sweep, reap or erasure may already have settled the move. */
   fence?: CopyRestoreFence;
+  /** The tombstone of a scope moved to another script (`wipeCarried`), which a source's seal lets in. */
+  wipesMovedSource?: boolean;
   /** Track B (scope-facets.md §6): a scope class move's fencing token (`ScopeTransitionClaim.fence`).
    *  Inside the load's transaction, a token lower than the highest this object has admitted, or than
    *  the last its own claim issued, is a superseded attempt's: refused as `lapsed`, nothing written. */
@@ -2559,8 +2565,8 @@ class WriteRevision {
     runtime: SqlStorage,
     private readonly storage: DurableObjectStorage,
     private readonly suspended: () => boolean,
-    /** Why this store takes no write at all right now, or null (a `carried_away` copy, #1722). */
-    private readonly refusal: () => string | null,
+    /** Why this store takes no write at all right now, or null (a `carried_away` copy, #1722; a move's seal). */
+    private readonly refusal: () => Error | null,
     /** Run before every write statement (#2450: an idle capture's triggers go before the write). */
     private readonly beforeWrite: () => void = () => undefined,
     /**
@@ -2606,7 +2612,7 @@ class WriteRevision {
       }
       if (write && !this.suspended()) {
         const refused = this.refusal();
-        if (refused) throw substratError('conflict', refused);
+        if (refused) throw refused;
         if (!this.covered) {
           if (this.txDepth === 0 || !this.writesOrNothing(query)) this.bump();
           else {
@@ -3625,6 +3631,10 @@ function scopeClass(
      * restore, ends it. Read on every wake and after every load.
      */
     private carriedAwayCopy = false;
+    /** What this store is held still for (`MOVE_SEAL_KEY`), as last written: read on every wake and after every load. */
+    private moveSeal: MoveSeal | null = null;
+    /** Inside `pastMoveSeal`: the writes a sealed store takes all the same. */
+    private pastSeal = 0;
     /** Track B: a move's load in pieces is begun here and not finished (`STAGED_LOAD_KEY`): serve nothing. */
     private loadInPieces = false;
     /**
@@ -3772,7 +3782,7 @@ function scopeClass(
         ctx.storage.sql,
         ctx.storage,
         () => this.revisionSuspended,
-        () => (this.carriedAwayCopy ? CARRIED_AWAY_WRITE_REFUSAL : null),
+        () => (this.carriedAwayCopy ? substratError('conflict', CARRIED_AWAY_WRITE_REFUSAL) : this.moveSealRefusal()),
         () => this.expireIdleCaptures(),
         this.scopeWork ? (runtime) => this.scopeWork!.counting(runtime) : undefined,
       );
@@ -3786,6 +3796,7 @@ function scopeClass(
       this.revision.transactionSync(() => carryWireNoncesIn(this.switchSql(), Math.floor(Date.now() / 1000), this.wireNonceMemo));
       this.revisionSuspended = false;
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
+      this.moveSeal = ctx.storage.kv.get<MoveSeal>(MOVE_SEAL_KEY) ?? null;
       this.loadInPieces = ctx.storage.kv.get(STAGED_LOAD_KEY) !== undefined;
       // #2450: the triggers and tables an expiry emptied but could not drop go here, if no capture
       // is open, before any request runs.
@@ -4097,6 +4108,8 @@ function scopeClass(
      * the app's own tables asks for the migration again itself, and is refused there.
      */
     async migrate(): Promise<number | null> {
+      // A copy a move left is still read by the platform (a kept one, by staff), as it stands. A call into it is told at its own entry.
+      if (this.moveSeal?.left) return null;
       this.refuseMovedCopy();
       const applied = await this.ensureMigrations('skip');
       await this.armDueFacetMove();
@@ -7792,6 +7805,12 @@ function scopeClass(
           // was armed for stays recorded, and `releaseKeptCopy` arms the alarm again if it turns out to be the live
           // store. What still runs here is an owed erasure (above) and closing a live socket whose time is up.
           if (this.isKeptCopy()) return;
+          // Nor does a source a move holds still: it comes back when the seal ends at the latest. One a move left never does.
+          const seal = moveSealInForce(this.moveSeal, Date.now());
+          if (seal?.side === 'source') {
+            if (!seal.left) await this.armAlarmBy(seal.until + HOLD_END_SLACK_MS);
+            return;
+          }
           await this.runScopeWake();
           await this.retryHandoff();
           // A held scope with a migration pending does nothing of the two below (`heldBehind`): what they were armed
@@ -13057,6 +13076,7 @@ function scopeClass(
      * (`scope-class:` as its `to`): the scope stays in this script, so there is nowhere new to send it.
      */
     private refuseMovedCopy(): void {
+      if (this.moveSeal?.left) throw scopeMovedRefusal();
       if (!this.carriedAwayCopy) return;
       const away = this.metaValue(CARRIED_AWAY_KEY);
       if (away !== null && !(JSON.parse(away) as CarriedAway).to.startsWith(CLASS_MOVE_PREFIX)) throw scopeMovedRefusal();
@@ -13378,7 +13398,11 @@ function scopeClass(
           : this.applyPendingMigrations(whenHeld);
         // K-69: only after the pass SUCCEEDED — a scope failing closed asks for nothing, and the
         // rejection passes through untouched.
-        const mine: Promise<boolean | 'held'> = pass.then(async (applied) => {
+        const mine: Promise<boolean | 'held'> = pass.catch((err: unknown) => {
+          // A move's seal refused it, for seconds: not remembered, so the next call runs the pass.
+          if (isScopeMovingRefusal(err) && this.migrationPromise === mine) this.migrationPromise = undefined;
+          throw err;
+        }).then(async (applied) => {
           if (applied === 'held') {
             // Not a later one's place: a load or a retry may have forgotten this pass already.
             if (this.migrationPromise === mine) this.migrationPromise = undefined;
@@ -13709,6 +13733,9 @@ function scopeClass(
       }
       this.migrationRuns += 1;
       await this.queue.enqueue(async () => {
+        // Before anything of it runs, so a move's seal is no failed migration.
+        const sealed = this.moveSealRefusal();
+        if (sealed) throw sealed;
         // #286: bookmark the instant before an UPGRADE migrates live data — the
         // backout's rewind point. Skipped on first provision (`applied` empty: an
         // empty scope has nothing to rewind to) and where PITR does not exist
@@ -15911,6 +15938,7 @@ function scopeClass(
         servingObjects,
         onSchemaLoss,
         copy,
+        wipesMovedSource,
       }: ImportDumpOptions = {},
       stageId?: string,
     ): Promise<SwitchedOff[]> {
@@ -15974,7 +16002,7 @@ function scopeClass(
           // tombstone's load (a carry's or a move's wipe): the store it leaves serves nothing and takes no write, so an
           // owed pass there could only fail, and with it every call the object still answers.
           if (!isCarriedAwayDump(replayable)) this.oweErasures(this.lateErasures(Date.now()), undefined);
-          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, servingObjects, onSchemaLoss, copy, markCopy }, stageId, objects);
+          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, servingObjects, onSchemaLoss, copy, markCopy, wipesMovedSource }, stageId, objects);
           // A whole load replaces a load begun in pieces and never finished (`loadStagedStep`).
           this.dropUnfinishedLoad(stageId);
           this.loadRows(replayable);
@@ -16032,7 +16060,7 @@ function scopeClass(
      */
     private loadOpen(
       replayable: LoadTable[],
-      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, servingObjects, onSchemaLoss, copy, markCopy }: ImportDumpOptions,
+      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, servingObjects, onSchemaLoss, copy, markCopy, wipesMovedSource }: ImportDumpOptions,
       stageId: string | undefined,
       objects: DumpObjectsPlan,
     ): LoadOpened {
@@ -16044,6 +16072,11 @@ function scopeClass(
         throw lapsed;
       }
       if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
+      // A store a move holds still takes no load: the source's is what the move copied, and the target's is what the
+      // route is about to change to. The tombstone a source gets once the route has changed is the one exception, and
+      // staff's resolution of a kept copy the other.
+      const sealed = moveSealInForce(this.moveSeal, Date.now());
+      if (sealed && !sealed.left && !resolveKept && !(wipesMovedSource && sealed.side === 'source')) throw scopeMovingRefusal();
       // #2450: the staged load is still the one this commit names: a later carry's first page
       // replaces a stage, and a load that already committed dropped its own.
       if (stageId !== undefined && this.stageHead()?.stageId !== stageId) {
@@ -16289,6 +16322,8 @@ function scopeClass(
       // #2450: the staged rows are in, so the stage goes, with the load: a load refused or
       // rolled back after this keeps it, for a retry of the same commit.
       if (stageId !== undefined) this.dropStage();
+      // What a move held still, or left, was the store before this load.
+      if (this.moveSeal) this.ctx.storage.kv.delete(MOVE_SEAL_KEY);
       // A move's last step: from now this object holds the scope, and the rewind points of the storage it came from are not its own.
       if (movedPeerCap !== undefined) this.ctx.storage.kv.put(HELD_SINCE_KEY, new Date().toISOString());
       // #1738: a dump's `provisioned_for` names the scope (and tenant) it was captured from,
@@ -16421,6 +16456,7 @@ function scopeClass(
     /** After a load commits: what this object holds in memory about its store, read again. */
     private async afterLoad(): Promise<void> {
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
+      this.moveSeal = this.ctx.storage.kv.get<MoveSeal>(MOVE_SEAL_KEY) ?? null;
       // The loaded outbox has not been looked through for what the module consumers are owed.
       this.consumersSettledAt = null;
       // #2450: the drops took any capture with them; its clock is read again at the next write.
@@ -17406,16 +17442,19 @@ function scopeClass(
     ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
       if (!this.metaValue(KEPT_DIVERGENT_KEY)) return { refused: 'not-kept' };
       await this.armAlarmBy(Date.now());
-      return this.revision.transactionSync(() => {
+      const released = this.revision.transactionSync(() => {
         const now = this.keptCopy();
         if (!now) return { refused: 'not-kept' } as const;
         if (mark ? !isSameKeptMark(now, mark) : this.metaValue(WRITE_REVISION_KEY) !== revision) return { refused: 'changed' } as const;
         if (loadStamp !== undefined && this.metaValue(LOAD_STAMP_KEY) !== loadStamp) return { refused: 'changed' } as const;
-        this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, KEPT_DIVERGENT_KEY);
+        this.ctx.storage.kv.delete(MOVE_SEAL_KEY);
+        this.pastMoveSeal(() => this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, KEPT_DIVERGENT_KEY));
         this.servedHereAgain();
         if (markCopy) this.revision.bookkeeping(() => markCopyOrigin(this.switchSql(), new Date().toISOString()));
         return { released: true } as const;
       });
+      if ('released' in released) this.moveSeal = null;
+      return released;
     }
 
     /**
@@ -17449,6 +17488,40 @@ function scopeClass(
     /** What a carry's restore into this store expects to find unchanged (#1722): see `LoadMarker`. */
     loadMarker(): LoadMarker {
       return { loadStamp: this.metaValue(LOAD_STAMP_KEY), revision: this.metaValue(WRITE_REVISION_KEY) };
+    }
+
+    /**
+     * Hold this store still for a move, or let it go (`MoveSealCall`). Queued with the operations, so none is half way,
+     * and judged and written in one synchronous step: a write is before the seal, and in what the move compares, or
+     * after it, and refused.
+     */
+    moveSealPlatform(call: MoveSealCall): Promise<MoveSealAnswer> {
+      return this.queue.enqueue(() => {
+        const judged = judgeMoveSeal(this.moveSeal, this.loadMarker(), call, Date.now());
+        if ('refused' in judged) return judged;
+        if (judged.seal) this.ctx.storage.kv.put(MOVE_SEAL_KEY, judged.seal);
+        else this.ctx.storage.kv.delete(MOVE_SEAL_KEY);
+        this.moveSeal = judged.seal;
+        return { done: true };
+      });
+    }
+
+    /** Why a move's seal refuses a write here now, or null. A target takes writes: only its loads are held (`loadOpen`). */
+    private moveSealRefusal(): Error | null {
+      if (this.moveSeal === null || this.pastSeal > 0) return null;
+      const seal = moveSealInForce(this.moveSeal, Date.now());
+      if (seal?.side !== 'source') return null;
+      return seal.left ? scopeMovedRefusal() : scopeMovingRefusal();
+    }
+
+    /** The writes a sealed store takes: an erasure, which waits for no move, and a kept copy's own mark. */
+    private pastMoveSeal<T>(body: () => T): T {
+      this.pastSeal++;
+      try {
+        return body();
+      } finally {
+        this.pastSeal--;
+      }
     }
 
     /** This store's load stamp (#1722), or null when no load has written one. */
@@ -17555,7 +17628,7 @@ function scopeClass(
           // #2005: a copy wiped is still a copy. The drop-and-replay takes the copy-origin row
           // with everything else, so it is written again, or the tombstone would read as primary.
           markCopy: copy,
-          ...(transitionFence !== undefined ? { transitionFence } : {}),
+          ...(transitionFence !== undefined ? { transitionFence } : { wipesMovedSource: true }),
         });
         const stage = dropStage ? this.stageHead() : null;
         if (stage) this.discardStagedDump(stage.stageId);
@@ -17585,21 +17658,21 @@ function scopeClass(
           // the revision, so a release that read either before this (staff's the revision, the
           // platform's own the marker), when the scope still routed here, fails its compare-and-set
           // rather than clearing the marker of a copy the scope has just left.
-          this.revision.transactionSync(() => {
+          this.pastMoveSeal(() => this.revision.transactionSync(() => {
             const raw = this.metaValue(KEPT_DIVERGENT_KEY);
             if (!raw) return;
             const kept = { ...(JSON.parse(raw) as KeptCopy), leftAgain: { to: carriedAway.to, at: carriedAway.at } };
             this.sql.exec(`UPDATE _substrat_meta SET value = ? WHERE key = ?`, JSON.stringify(kept), KEPT_DIVERGENT_KEY);
             // Only a caller that reads the route again after a refusal may stop the store's work.
             if (protectIfChanged) this.servedElsewhere();
-          });
+          }));
           return false;
         }
         if (code !== 'precondition_failed') throw toRpcError(e);
         // Refused. When nothing was LOADED here since the export (the stamp is the one read) but
         // the store was WRITTEN (the revision moved), the copy holds a write the carry never
         // copied: protect it in the store itself, decided again inside its own transaction.
-        this.revision.transactionSync(() => {
+        this.pastMoveSeal(() => this.revision.transactionSync(() => {
           const now = this.loadMarker();
           const writtenSince =
             expectRevision !== undefined && now.loadStamp === expectLoadStamp && now.revision !== expectRevision;
@@ -17622,7 +17695,7 @@ function scopeClass(
             const settled: KeptCopy = { ...kept, clearedOnly: { revision: this.metaValue(WRITE_REVISION_KEY) } };
             this.sql.exec(`UPDATE _substrat_meta SET value = ? WHERE key = ?`, JSON.stringify(settled), KEPT_DIVERGENT_KEY);
           }
-        });
+        }));
         return false;
       }
     }
@@ -19657,8 +19730,15 @@ function scopeClass(
     /** `redactSubject` once a move left nothing of the scope outside this object, under its claim. */
     private async redactSubjectHeld(subjectId: string): Promise<SubjectRedactionCounts | { failure: WireFailure }> {
       // #2068: the module half reaches the scope's own tables, so they have to exist. On a held scope too: an
-      // erasure waits for no lifecycle.
-      await this.ensureMigrations('migrate');
+      // erasure waits for no lifecycle. Nor for a copy a move left, which nothing else migrates: no call enters it.
+      if (this.moveSeal?.left) {
+        this.pastSeal++;
+        try {
+          await this.ensureMigrations('migrate');
+        } finally {
+          this.pastSeal--;
+        }
+      } else await this.ensureMigrations('migrate');
       // One instant for the whole erasure — the intent tombstones must not disagree with
       // each other about when a person was erased.
       const at = new Date().toISOString();
@@ -19744,7 +19824,11 @@ function scopeClass(
     }
 
     /** The body of `redactSubject`, inside its transaction. */
-    private redactSubjectInTransaction(subjectId: string, at: string, { owed = false }: { owed?: boolean } = {}): SubjectRedactionCounts {
+    private redactSubjectInTransaction(subjectId: string, at: string, opts: { owed?: boolean } = {}): SubjectRedactionCounts {
+      return this.pastMoveSeal(() => this.redactSubjectPastSeal(subjectId, at, opts));
+    }
+
+    private redactSubjectPastSeal(subjectId: string, at: string, { owed = false }: { owed?: boolean }): SubjectRedactionCounts {
       // #37: before anything else, so the mark stands or falls with the erasure's transaction. An owed pass marks
       // at the end of the same transaction, only where it changed a row, counted or not: the storage before it held
       // the person, so it is an erasure of its own. One that found nothing leaves the real erasure's time standing,
@@ -21381,7 +21465,7 @@ const OWED_ERASURE_PASSES: ReadonlySet<string> = new Set([
   'stageDumpPage', 'stageDumpChanges', 'commitStagedDumpChecked', 'commitStagedDumpJudged', 'discardStagedDump',
   'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'discardStagedDumpPlatform',
   'stageOwedErasures', 'wipeCarried', 'wipeCarriedPlatform', 'keptCopy', 'keptCopyPlatform', 'releaseKeptCopy', 'releaseKeptCopyPlatform',
-  'destroyStorage', 'scopeClassHere', 'claimScopeTransition', 'releaseScopeTransition', 'loadMarker', 'loadMarkerPlatform', 'moveCheck',
+  'destroyStorage', 'scopeClassHere', 'claimScopeTransition', 'releaseScopeTransition', 'loadMarker', 'loadMarkerPlatform', 'moveSealPlatform', 'moveCheck',
   'migrate', 'retryMigrations', 'migrationFailure', 'migrationAttemptsOnInstance', 'reservationHere',
 ]);
 

@@ -180,6 +180,20 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   overlap. A carry whose bind landed never wipes its own destination either: whatever moved the
   route off that live store carried out of it, and wipes it under its own fence.
 
+  A move changes the route only onto its own copy, and only where that holds what the source
+  confirmed. Its last steps go through `POST /internal/move-seal`, on both stores
+  (`packages/control-plane-api/src/scope-move-seal.ts`):
+  - The source is sealed in the step that reads it last. It answers reads and refuses a write with a
+    503 (`scope_moving`), to be sent again. A source that changed since the export is copied again.
+  - The directory changes the route within 30 seconds of that or not at all (`notAfter` on the
+    confirmed move). The source then takes no write again, and answers `scope_moved`.
+  - A move that ends earlier lets both stores go. One that died says nothing: a store lets itself go
+    60 seconds after it was sealed, by its own clock.
+  - A script built before the seal is read right before the route changes and not held, and the answer
+    says so (`sourceNotSealed`). A copy that took a write after the move is kept for staff.
+
+  A move back onto a script is refused while the copy left there changed after the scope left it.
+
   A copy into a scope's store is refused before its first page when the source is larger than
   `COPY_MAX_BYTES` (4 GiB, `copyMaxBytes` on the control-plane API). The refusal is 413 and names
   the size. The limit is structural: while the destination commits, it holds the staged rows and

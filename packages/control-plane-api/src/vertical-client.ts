@@ -243,7 +243,7 @@ import {
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
 import type { OutboxAlarmPruned, OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswer, SettledMailAnswer, StoredMailMode } from '@substrat-run/kernel';
-import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
+import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, MoveSealAnswer, MoveSealCall, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
 import { settledMailAnswer, outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
@@ -3217,6 +3217,20 @@ export class VerticalClient {
       throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
     }
     return { loadStamp: loadStamp as string | null, revision: revision as string | null };
+  }
+
+  /**
+   * Hold this deployment's store of a scope still while a move changes its route, or let it go (`MoveSealCall`).
+   * `'unfenced'` on `wipeCarriedCopy`'s terms: the deployment predates the route, and holds nothing still.
+   */
+  async moveSeal(scopeId: ScopeId, call: MoveSealCall): Promise<MoveSealAnswer | 'unfenced'> {
+    const verb = 'move-seal';
+    const answer = await this.routeAnswer(verb, FENCED, () => this.postRaw('/internal/move-seal', { scopeId, ...call }));
+    if (answer === PREDATES) return 'unfenced';
+    const { done, refused } = (answer ?? {}) as { done?: unknown; refused?: unknown };
+    if (done === true) return { done };
+    if (refused === 'changed' || refused === 'busy') return { refused };
+    throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
   }
 
   /**

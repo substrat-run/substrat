@@ -186,6 +186,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/stage-changes': () => none.stageScopeChangesLocal(s, 'stage-1', 1, []),
       '/internal/restore-staged': () => none.restoreStagedScopeLocal(s, 'stage-1', { tenantId: t }),
       '/internal/load-marker': () => none.loadMarkerLocal(s),
+      '/internal/move-seal': () => none.moveSealLocal(s, { act: 'release', moveId: 'm1' }),
       '/internal/wipe-carried': () => none.wipeCarriedLocal(s, null, { to: 'script-b', at: '2026-01-01T00:00:00.000Z' }, {}),
       '/internal/kept-copy': () => none.keptCopyLocal(s),
       '/internal/kept-copy/release': () => none.releaseKeptCopyLocal(s, null),

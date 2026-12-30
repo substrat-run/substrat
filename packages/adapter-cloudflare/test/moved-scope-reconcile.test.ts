@@ -16,7 +16,7 @@ import {
   type ConnectionId, type PrincipalId, type Scope, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { CONNECTION_REVOCATIONS_MAX, MOVED_RECONCILE_MS, resendConnectionRevocations, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient } from '@substrat-run/control-plane-api';
+import { CONNECTION_REVOCATIONS_MAX, MOVED_RECONCILE_MS, retryScopeScriptCopies, resendConnectionRevocations, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient } from '@substrat-run/control-plane-api';
 import { heldVersion, scheduleMod } from '@substrat-run/contract-tests';
 import { mountPlatformSurface, type PlatformSurfaceDeps } from '@substrat-run/vertical-host';
 import { DELIVERY_MODE_KEY, DELIVERY_HANDOFF_KEY } from '../src/delivery-handoff.js';
@@ -55,6 +55,18 @@ const ranByAlarm = async (ns: DurableObjectNamespace, s: ScopeId) => {
   return (await rows(ns, s, `SELECT schedule_op FROM _substrat_schedule_state WHERE kind = 'schedule' AND last_run_at <> ? ORDER BY schedule_op`, LONG_AGO)).map((r) => r['schedule_op']);
 };
 
+/** As `ranByAlarm`, whatever the copy decided earlier about when it is next to look. */
+const ranWhenDue = async (ns: DurableObjectNamespace, s: ScopeId) => {
+  await runInDurableObject(stub(ns, s), async (_i, state) => {
+    const at = await state.storage.get<Record<string, unknown>>(PURGE_ALARM_KEY);
+    if (!at) return;
+    const { notBefore: _notBefore, metAt: _metAt, ...rest } = at;
+    await state.storage.put(PURGE_ALARM_KEY, rest);
+    if (await state.storage.getAlarm() !== null) await state.storage.setAlarm(Date.now() + 365 * 86_400_000);
+  });
+  return ranByAlarm(ns, s);
+};
+
 /** The truths a reconcile carries, as one copy of the scope holds them. */
 const holds = async (ns: DurableObjectNamespace, s: ScopeId, connection: ConnectionId) => {
   const grants = await rows(ns, s, `SELECT relation, object FROM _substrat_tuples WHERE subject = ? AND revoked_at IS NULL ORDER BY relation, object`, `connection:${connection}`);
@@ -86,6 +98,9 @@ describe('a moved scope is reconciled at its new script', () => {
   let api: ReturnType<typeof createControlPlaneApi>;
   /** How long a move waits for its reconcile: the default, but in the one test about it. */
   let waitMs: number | undefined;
+
+  /** Whether the scripts can seal their store for a move. */
+  let seals = false;
 
   /** What runs as one request reaches a script, by route: before the app sees it, or once it has answered. */
   type Step = (path: string, ref: string, s: ScopeId | undefined) => Promise<void>;
@@ -120,6 +135,8 @@ describe('a moved scope is reconciled at its new script', () => {
         const s = await scopeOf(req);
         sent.push({ path, ref, ...(s ? { scopeId: s } : {}) });
         await steps.before?.(path, ref, s);
+        // Scripts that cannot seal, so a removal can still land after the move's last look at the copy it leaves.
+        if (path === '/internal/move-seal' && !seals) return new Response(null, { status: 404 });
         const app = s && kinds.get(s) === 'no-owner-record' ? apps.none : apps.record;
         const res = await app.fetch(req, { CADENCE_DUE_SCOPE: ref === pushed ? FROM : TO });
         await steps.after?.(path, ref, s);
@@ -267,6 +284,56 @@ describe('a moved scope is reconciled at its new script', () => {
       delete steps.after;
     }
     expect(copies).toBeGreaterThan(1);
+  });
+
+  it('refuses a removal while a sealed copy is left, to be sent again, and it lands on the new copy', async () => {
+    const at = await install();
+    const take = () => dir.admin.revokeFromConnection(staff, { connectionId: at.connection, permission: KEY, node: at.node, revokedBy: staff });
+    seals = true;
+    try {
+      await moveWith(at.node, async () => {
+        await expect(take()).rejects.toMatchObject({ status: 503, message: expect.stringContaining('send it again') });
+      });
+    } finally {
+      seals = false;
+    }
+    await take();
+    expect(await holds(TO, at.s, at.connection)).toMatchObject({ scopeWide: [], onEntity: ['doc:d1'] });
+  });
+
+  it('runs a due schedule in the new copy alone after a sealed move, and moves back over the old one', async () => {
+    const at = await install();
+    const ticks = async (ns: DurableObjectNamespace) => (await rows(ns, at.s, 'SELECT COUNT(*) AS n FROM sched_ticks'))[0]!['n'];
+    expect(await ranWhenDue(FROM, at.s)).not.toEqual([]);
+    const before = await ticks(FROM);
+    seals = true;
+    try {
+      await moveWith(at.node);
+      // Before any clean-up has looked at the old copy.
+      expect([await ranWhenDue(FROM, at.s), await ticks(FROM)]).toEqual([[], before]);
+      expect(await ranWhenDue(TO, at.s)).not.toEqual([]);
+      await retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) });
+      expect((await dir.admin.listScopeScriptCopies(staff, { tenantId: at.t, scopeId: at.s })).map((c) => c.state)).toEqual(['done', 'done']);
+      expect(await dir.admin.listOpsFailures(staff, { scopeId: at.s })).toEqual([]);
+      // Another app of the tenant, served from the script the scope left.
+      const back = `back-${ulid().toLowerCase()}`;
+      const id = ulid();
+      await dir.admin.registerVertical(staff, { slug: back, name: 'Back', source: 'cli', ownerTenant: home });
+      await dir.admin.publishVersion(staff, await heldVersion({
+        id, verticalSlug: back, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${back}-${id.toLowerCase()}`,
+        manifestJson: JSON.stringify({
+          version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
+          bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+          digests: { manifest: 'm', permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
+        }),
+      }));
+      await dir.admin.setVerticalServing(staff, back, { ref: pushed, versionId: id, doClasses: [], migrationTag: 't1' });
+      const moved = await api.request(`/tenants/${at.t}/scopes/${at.s}/rebind-vertical`, { method: 'POST', headers: auth, body: JSON.stringify({ vertical: back }) });
+      expect(moved.status, await moved.clone().text()).toBe(200);
+      expect(await ranWhenDue(FROM, at.s)).not.toEqual([]);
+    } finally {
+      seals = false;
+    }
   });
 
   it('takes off a withdrawn connection\'s sealing key and every grant it had', async () => {

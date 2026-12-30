@@ -510,6 +510,8 @@ import {
   type CarriedAway,
   type KeptCopy,
   type LoadMarker,
+  type MoveSealAnswer,
+  type MoveSealCall,
   KEPT_COPY_REFUSAL,
   capabilityTokenHash,
   checkBecomeInput,
@@ -3058,6 +3060,7 @@ interface ScopeStubRpc {
   commitStagedDumpCheckedPlatform: ScopeStubRpc['commitStagedDumpChecked'];
   commitStagedDumpJudgedPlatform: ScopeStubRpc['commitStagedDumpJudged'];
   loadMarkerPlatform(): Promise<LoadMarker>;
+  moveSealPlatform(call: MoveSealCall): Promise<MoveSealAnswer>;
   wipeCarriedPlatform(
     scopeId: ScopeId,
     expectLoadStamp: string | null,
@@ -6407,6 +6410,11 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async loadMarkerLocal(scopeId: ScopeId): Promise<LoadMarker> {
     return this.scopeStub(scopeId).loadMarkerPlatform();
+  }
+
+  /** Hold this scope's store still while a move changes its route, or let it go (`MoveSealCall`), behind `/internal/move-seal`. */
+  async moveSealLocal(scopeId: ScopeId, call: MoveSealCall): Promise<MoveSealAnswer> {
+    return this.scopeStub(scopeId).moveSealPlatform(call);
   }
 
   /**

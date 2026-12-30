@@ -7312,6 +7312,8 @@ export interface ScopeCopyMoveConfirmation {
   moveId: string;
   source: 'eligible' | 'retained';
   sourceMarker?: { loadStamp: string | null; revision: string | null };
+  /** The bind lands only before this instant, inside the lease too: what a move that holds both stores still names (`MOVE_FLIP_MS`). */
+  notAfter?: string;
 }
 
 /** Directory inventory of one script's copy of a scope (#1722). */

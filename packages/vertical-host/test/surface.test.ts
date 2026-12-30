@@ -761,6 +761,21 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(older.calls).toHaveLength(0);
   });
 
+  it('hands a move its hold on the store behind the gate, and 501s on a host that has none', async () => {
+    const seen: unknown[] = [];
+    const host = fakeHost({ moveSealLocal: async (...args: unknown[]) => { seen.push(args); return { done: true }; } });
+    const ask = (h: typeof host, body: object, headers = authed()) =>
+      appWith(h).request('/internal/move-seal', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ scopeId: SCOPE, ...body }) }, ENV);
+    const seal = { act: 'seal', moveId: 'm1', ms: 60_000, expect: { loadStamp: 'st', revision: null } };
+    expect(await (await ask(host, seal)).json()).toEqual({ done: true });
+    expect(seen).toEqual([[SCOPE, seal]]);
+    expect((await ask(host, seal, {} as ReturnType<typeof authed>)).status).toBe(403);
+    // Longer than a store may be asked to hold.
+    expect((await ask(host, { ...seal, ms: 5 * 60_000 + 1 })).status).toBe(400);
+    expect(seen).toHaveLength(1);
+    expect((await ask(fakeHost(), seal)).status).toBe(501);
+  });
+
   it('hands a restore that says it carries attachment text to the host as such, whole and staged (#5260)', async () => {
     const seen: unknown[] = [];
     const host = fakeHost({

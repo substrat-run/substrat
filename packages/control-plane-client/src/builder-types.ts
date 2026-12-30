@@ -420,6 +420,8 @@ export interface RebindReview<M> {
 }
 
 export interface AdoptServingResult {
+  /** The deployment the scope left predates the seal a move puts on it: it was read right before the route changed, and not held. */
+  sourceNotSealed?: true;
   servingRef?: string;
   alreadyAdopted?: boolean;
   tables?: number;
@@ -436,6 +438,8 @@ export interface RebindVerticalResult {
   alreadyBound?: boolean;
   tables?: number;
   dataAbandoned?: boolean;
+  /** As `AdoptServingResult.sourceNotSealed`. */
+  sourceNotSealed?: true;
 }
 
 export interface ProvisionScopeResult {
