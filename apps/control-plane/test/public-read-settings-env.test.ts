@@ -26,6 +26,11 @@ describe('the D-86 control-plane settings: unset reads as blank (row 32)', () =>
     expect(read({ EGRESS_ANALYTICS_DATASET: '', PASS_PUBLIC_READS_SERVICE: '' })).toEqual(unset);
   });
 
+  it('the reader counts the lines of this environment’s own namespaces, the apps’ first', () => {
+    expect(observabilityOptionsFor(base)!.namespaces).toEqual(['substrat-verticals']);
+    expect(observabilityOptionsFor({ ...base, OUTSIDE_CONNECTOR_NAMESPACE: 'further' } as WorkerEnv)!.namespaces).toEqual(['substrat-verticals', 'further']);
+  });
+
   it('production config, this suite’s environment, states neither, so a secret can', () => {
     expect(env).not.toHaveProperty('EGRESS_ANALYTICS_DATASET');
     expect(env).not.toHaveProperty('PASS_PUBLIC_READS_SERVICE');

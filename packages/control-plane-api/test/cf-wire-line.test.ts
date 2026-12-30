@@ -654,3 +654,19 @@ describe('the unproven relay calls: per route and app, every origin, and what na
     expect(counts).toMatchObject({ sampled: false, complete: true });
   });
 });
+
+describe('given the environment’s namespaces, the up-call counts read the control plane of its kind', () => {
+  it.each([
+    ['apps', 'substrat-control-plane'],
+    ['apps-test', 'substrat-control-plane-test'],
+  ])('%s: %s alone', async (namespace, service) => {
+    const fetch = vi.fn(async (_url: string, _init: { body: string }) => new Response(JSON.stringify({ success: true, result: { calculations: [{ series: [] }] } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    const reader = createCfObservabilityReader({ accountId: 'acct', apiToken: 't', namespaces: [namespace] });
+    const window = { since: '2026-12-02T00:00:00.000Z', until: '2026-12-09T00:00:00.000Z' };
+    await reader.wireUpCallCounts!({ ...window, deploymentRefs: ['dep-a'] });
+    await reader.relayUnprovenCounts!(window);
+    const named = fetch.mock.calls.map(([, init]) => [...new Set(init.body.match(/substrat-control-plane(-test)?/g))]);
+    expect(named).toEqual(Array.from({ length: 5 }, () => [service]));
+  });
+});

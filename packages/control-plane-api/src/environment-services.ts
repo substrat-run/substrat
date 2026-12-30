@@ -22,8 +22,11 @@ export interface EnvironmentServices {
    */
   ownRow(row: { service: string; namespace: string | null }): boolean;
   /**
-   * The lines that are this environment's, by the same rule, and how many were left out because nothing
-   * places them: an app's line names its namespace, so one that names none is no environment's for sure.
+   * A log line is judged as a metrics row is. A line that names a dispatch namespace is this environment's
+   * when the namespace is. A line that names none is this environment's only when its service is one of the
+   * platform's own workers here, which run in no namespace. Any other line is left out, and the answer says
+   * so: it is marked incomplete, and it carries the number of lines that named no namespace (`unplaced`;
+   * a platform worker of the other kind is placed by its name, and is not counted).
    */
   ownLines<L extends { service: string | null; namespace?: string }>(lines: readonly L[]): { own: L[]; unplaced: number };
 }
@@ -47,18 +50,21 @@ export const SERVICE_WINDOW_HOURS_MAX = 72;
 
 const TEST = '-test';
 
+/** The platform's own workers in the environment whose apps run in `appNamespace`. */
+export const ownPlatformWorkers = (appNamespace: string): string[] =>
+  [...PLATFORM_SCRIPT_NAMES].filter((name) => name.endsWith(TEST) === appNamespace.endsWith(TEST));
+
 export function environmentServices(deps: EnvironmentServicesDeps): EnvironmentServices {
   const { namespaces } = deps;
-  const isTest = namespaces[0].name.endsWith(TEST);
+  const workers = new Set(ownPlatformWorkers(namespaces[0].name));
   const isOwn = (namespace: string | null) => namespaces.some((n) => n.name === namespace);
-  const ownPlatformWorker = (name: string) => PLATFORM_SCRIPT_NAMES.has(name) && name.endsWith(TEST) === isTest;
 
   const ownRow: EnvironmentServices['ownRow'] = ({ service, namespace }) =>
-    namespace === null ? ownPlatformWorker(service) : isOwn(namespace);
+    namespace === null ? workers.has(service) : isOwn(namespace);
 
   /** The names, of those given, that are this environment's own. */
   const ownOf = async (names: readonly string[]): Promise<ReadonlySet<string>> => {
-    const own = new Set(names.filter(ownPlatformWorker));
+    const own = new Set(names.filter((name) => workers.has(name)));
     // A platform worker's name is no app's to take, so it is never looked for in a namespace.
     let open = [...new Set(names)].filter((name) => !PLATFORM_SCRIPT_NAMES.has(name));
     if (open.length > 0 && deps.counted) {

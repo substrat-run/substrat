@@ -61,9 +61,21 @@ user worker at upload.
 One account may hold more than one environment, so the control plane's reads by script name
 (`/observability/logs`, `/observability/metrics-series`, `/platform/do-namespaces`) answer for this
 environment's own services: a script in one of its dispatch namespaces, or a platform worker of its
-kind. Any other name is refused (`environment-services.ts`). Each row and log line is placed by the
-namespace it names; a platform worker's names none. An app's line that names none is left out, and the
-answer says how many were.
+kind. Any other name is refused (`environment-services.ts`). A log line is judged as a metrics row is.
+A line that names a dispatch namespace is this environment's when the namespace is. A line that names
+none is this environment's only when its service is one of the platform's own workers here, which run in
+no namespace. Any other line is left out, and the answer says so: it is marked incomplete, and it
+carries the number of lines that named no namespace.
+
+The staff counts over every app's lines (`/observability/peer-calls`, `/observability/log-counts`) hold to
+the same rule in the query itself, so a page of groups is this environment's alone. What the control plane
+writes (`deploy-build`, `up-call`) is read from this environment's control plane. The lines that name no
+namespace and are no platform worker's are counted apart as `unplaced`: with any, a peer-call window is not
+`clear`, and the app counts of that kind of line are not `complete`. What is taken from a count is read
+before it and the whole last, so a line that arrives during the read can only add to `unplaced`. Both
+reads also hold their rows to the number of lines this environment's namespaces and platform workers are
+counted to have written. A log count that holds fewer, as with a line that names our namespace and no
+service, is not `complete`, and a peer-call window that holds fewer is not `clear`.
 
 **Workers Analytics Engine** — custom datapoints (1 index + 20 blobs + 20 doubles),
 3-month retention, SQL-over-HTTP read API, adaptive sampling *per index value*. The
