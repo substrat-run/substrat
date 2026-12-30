@@ -253,11 +253,11 @@ export interface WebhookFaultCounter {
 export async function countWebhookFault(
   admission: WebhookAdmission,
   counter: WebhookFaultCounter | undefined,
-  call: { source: string; connectionId: ConnectionId; now: number },
+  call: { source: string; connectionId: ConnectionId; now: () => number },
   ingress: ConnectorWebhookIngress,
 ): Promise<string | null> {
   const { source, connectionId, now } = call;
-  if (!ingress.callersFault || !counter || admission.isStopped(source, connectionId, now)) return null;
+  if (!ingress.callersFault || !counter || admission.isStopped(source, connectionId, now())) return null;
   let within: boolean;
   try {
     within = (await counter.limit({ key: `${source} ${connectionId}` })).success;
@@ -265,8 +265,10 @@ export async function countWebhookFault(
     return `${connectionId}: the shared count of refused calls could not be asked; this copy's own limit holds`;
   }
   // Asked again: several calls may have been under way when the first of them was told.
-  if (within || admission.isStopped(source, connectionId, now)) return null;
-  admission.stop(source, connectionId, now);
+  // The clock is read now: a call may have taken longer than the stop holds.
+  const at = now();
+  if (within || admission.isStopped(source, connectionId, at)) return null;
+  admission.stop(source, connectionId, at);
   return `${connectionId}: one caller is over the shared limit of refused calls and is stopped at this connection for a while`;
 }
 

@@ -10855,7 +10855,7 @@ export default {
         console.log(`[connector-webhook] ${ingress.log}`);
         // After the answer, so no caller waits for the count.
         c.executionCtx.waitUntil(
-          countWebhookFault(WEBHOOK_ADMISSION, c.env.CONNECTOR_WEBHOOK_FAULTS, { ...call, connectionId }, ingress).then((line) => {
+          countWebhookFault(WEBHOOK_ADMISSION, c.env.CONNECTOR_WEBHOOK_FAULTS, { source: call.source, connectionId, now: () => Date.now() }, ingress).then((line) => {
             if (line !== null) console.warn(`[connector-webhook] ${line}`);
           }),
         );

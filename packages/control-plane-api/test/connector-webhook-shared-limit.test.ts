@@ -105,7 +105,7 @@ function copiesOver(counter: (at: { now: number }) => WebhookFaultCounter | unde
     if ('refused' in entered) return { ingress: entered.refused, counted: Promise.resolve() };
     const headers = new Headers({ 'x-hub-signature-256': `sha256=${signature}`, ...(big === 'declared' ? { 'content-length': String(CONNECTOR_WEBHOOK_MAX_BODY_BYTES + 1) } : {}) });
     const ingress = await receiveConnectorWebhook(deps, { ...entered, body: big === 'read' ? async () => 'too-large' : body, headers, admission });
-    const counted = countWebhookFault(admission, shared, { ...call, connectionId: entered.connectionId }, ingress).then((line) => void (line !== null && lines.push(line)));
+    const counted = countWebhookFault(admission, shared, { source: from, connectionId: entered.connectionId, now: () => at.now }, ingress).then((line) => void (line !== null && lines.push(line)));
     return { ingress, counted };
   };
   /** `count` calls, `together` at a time; how many got each answer. */
@@ -239,6 +239,24 @@ describe('the shared limit on refused webhook calls (#4806)', () => {
     open.mockRestore();
     expect(await w.send(1)).toEqual({ 404: 1 });
     expect(w.asked()).toEqual([`ip:203.0.113.7 ${busy}`]);
+  });
+
+  it('times the stop from when it is recorded, however long the count took', async () => {
+    const stopFor = WEBHOOK_ADMISSION_DEFAULTS.stopForMs;
+    const w = copiesOver((at) => ({ limit: async () => { at.now += stopFor + 1; return { success: false }; } }), { copies: 1 });
+    await w.send(1);
+    w.at.now += stopFor - 1;
+    expect(await w.send(1)).toEqual({ 429: 1 });
+  });
+
+  it('never shortens the time a verified call counts for, when an older call finishes last', () => {
+    const { verifiedForMs } = WEBHOOK_ADMISSION_DEFAULTS;
+    const admission = new WebhookAdmission();
+    const older = admission.enter('a', 'c', START)!;
+    admission.enter('a', 'c', START + 1_000)!.verified();
+    older.verified();
+    admission.stop('a', 'c', START + verifiedForMs);
+    expect(admission.enter('a', 'c', START + verifiedForMs + 500)).toBeDefined();
   });
 
   it('forgets the oldest stop when it holds too many', () => {

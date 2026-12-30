@@ -125,7 +125,9 @@ export class WebhookAdmission {
     return window && {
       verified: () => {
         window.count--;
-        put(this.#verified, pair, now + this.#options.verifiedForMs, this.#options.maxKeys);
+        // Only forward: an older call may finish last.
+        const until = Math.max(this.#verified.get(pair) ?? 0, now + this.#options.verifiedForMs);
+        put(this.#verified, pair, until, this.#options.maxKeys);
       },
     };
   }
