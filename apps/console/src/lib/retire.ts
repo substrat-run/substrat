@@ -35,6 +35,56 @@ export async function retireScope(
   return retireOutcomeOf(await plane.reapScope(scope.tenantId, scope.id, { backup: true, plan, releaseNames: true }), scope.id, 'reaped');
 }
 
+/** A dialog that confirms a retirement plan, while it is open: the plan read for it, null while reading. */
+export interface PlanRead {
+  plan: RetirePlan | null;
+}
+
+/** The archive dialog's: also what moved, if the plan it sent last was refused. */
+export interface ArchiveAsk extends PlanRead {
+  changes: string[];
+}
+
+/**
+ * The dialog once the read its opening `opened` asked for has answered; `plan` null closes that opening. A
+ * dialog since cancelled, opened again or showing a newer plan is left as it is.
+ */
+export const answerPlanRead =
+  <A extends PlanRead>(opened: A, plan: RetirePlan | null) =>
+  (ask: A | null): A | null =>
+    ask !== opened ? ask : plan && { ...opened, plan };
+
+/**
+ * Archive one scope held to the plan the person was shown (#5537). Answers null when it archived. When the
+ * plane refused because the plan had moved, it answers the plan as it is now and what moved, for the person
+ * to confirm; any other refusal is thrown.
+ */
+export async function archiveAsConfirmed(
+  plane: Pick<Api, 'archiveScope'>,
+  scope: Pick<Scope, 'id' | 'tenantId'>,
+  plan: RetirePlan,
+): Promise<ArchiveAsk | null> {
+  try {
+    await plane.archiveScope(scope.tenantId, scope.id, { plan });
+    return null;
+  } catch (e) {
+    const moved = movedPlanIn((e as { body?: unknown }).body);
+    if (!moved) throw e;
+    return moved;
+  }
+}
+
+/** The plan and the changes a `plan_changed` refusal carries, from the problem body as the transport keeps it (text). */
+function movedPlanIn(body: unknown): ArchiveAsk | null {
+  if (typeof body !== 'string') return null;
+  try {
+    const said = JSON.parse(body) as { reason?: unknown; plan?: RetirePlan; changes?: string[] } | null;
+    return said?.reason === 'plan_changed' && said.plan ? { plan: said.plan, changes: said.changes ?? [] } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What a reap or a fork's delete left, read from its answer (#5537), so the console never shows it as a plain
  * success when it is not one:
