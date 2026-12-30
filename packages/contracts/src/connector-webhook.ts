@@ -90,10 +90,13 @@ export const CONNECTOR_WEBHOOK_FORWARDED_HEADERS: Readonly<Record<ConnectorWebho
   'slack-v0': ['content-type', 'x-slack-request-timestamp', 'x-slack-retry-num', 'x-slack-retry-reason'],
 };
 
-/** The route a provider is pointed at, one per connection: `/connectors/webhooks/<connectionId>`. */
-export const CONNECTOR_WEBHOOK_ROUTE = '/connectors/webhooks/:connectionId';
-export function connectorWebhookPath(connectionId: string): string {
-  return `/connectors/webhooks/${encodeURIComponent(connectionId)}`;
+/**
+ * The route a provider is pointed at, one address per connection: `/connectors/webhooks/<connectionId>.<mark>`.
+ * Only the control plane can make the mark, so an address is read from its answers, never put together.
+ */
+export const CONNECTOR_WEBHOOK_ROUTE = '/connectors/webhooks/:address';
+export function connectorWebhookPath(connectionId: string, mark: string): string {
+  return `/connectors/webhooks/${encodeURIComponent(connectionId)}.${encodeURIComponent(mark)}`;
 }
 
 /**

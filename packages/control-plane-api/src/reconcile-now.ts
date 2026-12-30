@@ -9,12 +9,13 @@
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { isPrimaryScope, type HostAdmin } from '@substrat-run/kernel';
 import { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, type ReconcileGatherAdmin, type SwitchCarryAdmin } from './reconcile.js';
+import { releaseReconciledCopy, type LiveCopyAdmin } from './scope-copy-cleanup.js';
 import { versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /** What one reconcile reads and writes. */
 export interface ReconcileNowDeps {
-  admin: ReconcileGatherAdmin & SwitchCarryAdmin & Pick<HostAdmin, 'listConnectionGrants' | 'getScopeRecord' | 'verticalServing' | 'reassertSystemSwitches' | 'markScopeProvisioned'>;
+  admin: ReconcileGatherAdmin & SwitchCarryAdmin & LiveCopyAdmin & Pick<HostAdmin, 'listConnectionGrants' | 'getScopeRecord' | 'verticalServing' | 'reassertSystemSwitches' | 'markScopeProvisioned'>;
   actor: PlatformActorId;
   /** The deployment that serves the scope, by the ladder every reconcile climbs. */
   deploymentFor: (scope: Scope) => Promise<ScopeDeployment | undefined>;
@@ -47,6 +48,7 @@ export async function reconcileNow(
       ...carry,
     }),
   );
+  await releaseReconciledCopy({ admin, actor }, scope, reached, result);
   // As the provision route and the sweep write it (#1172), so neither does the same reconcile again.
   if (ranAs) {
     await admin.markScopeProvisioned(actor, node.tenantId, node.scopeId, ranAs, {

@@ -130,6 +130,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   directoryCopyReference: [(c) => c.directoryCopyReference(), 'GET', '/directory/backups/reference'],
   backupDirectory: [(c) => c.backupDirectory(), 'POST', '/directory/backups'],
   deleteScope: [(c) => c.deleteScope(T as never, S as never), 'DELETE', `/tenants/${T}/scopes/${S}`],
+  deleteScopeAfterCopy: [(c) => c.deleteScopeAfterCopy(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/delete`, {}],
   listRoles: [(c) => c.listRoles({ tenantId: T as never, source: 'vertical' }), 'GET', `/roles?tenantId=${T}&source=vertical`],
   assignRole: [(c) => c.assignRole(T as never, { principalId: 'p-1' as never, roleKey: 'admin' }), 'POST', `/tenants/${T}/role-assignments`, { principalId: 'p-1', roleKey: 'admin' }],
   unassignRole: [(c) => c.unassignRole(T as never, { principalId: 'p-1' as never, roleKey: 'admin' }), 'DELETE', `/tenants/${T}/role-assignments`, { principalId: 'p-1', roleKey: 'admin' }],

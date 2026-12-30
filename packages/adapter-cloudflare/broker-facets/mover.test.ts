@@ -224,6 +224,21 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
     expect((await brokerOf(t).marks(t, m.scopeId)).intent).toBe(m.id);
   });
 
+  it('back as an object, the instance that moved says nothing more: only the new form says it has arrived', async () => {
+    const { t } = await objectBroker();
+    await moved(t, 'facet');
+    // Between the record of the move and the instance's end, for as long as the disk takes to confirm it.
+    await inside(t, ({ storage }) => {
+      const sync = storage.sync.bind(storage);
+      storage.sync = async () => {
+        await sync();
+        await pause(100);
+      };
+    });
+    await brokerOf(t).askMove('object', ASKED);
+    expect(await until(() => brokerOf(t).moveState(), (s) => s.last?.to === 'object')).toMatchObject({ form: 'object', moving: null, last: { result: 'moved' } });
+  });
+
   it('a page answered to a move that was given up is not written into the next one', async () => {
     const { t, done } = await objectBroker();
     await moved(t, 'facet');

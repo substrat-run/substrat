@@ -17,6 +17,7 @@ import {
   DeployUploadError,
   DEV_ACTOR_HEADER,
   LOGS_INCOMPLETE_HEADER,
+  LOGS_EMPTY_REASON_HEADER,
   REQUEST_SEARCH_NOT_COUNTED,
   TENANT_SERIES_SCOPE_CAP,
   UNSAFE_devPlatformActorAuth,
@@ -7532,6 +7533,89 @@ describe('control-plane API — observability proxy', () => {
     } finally {
       logsAnswer = { events: [], incomplete: false };
     }
+  });
+
+  describe('why an empty read of one script is empty', () => {
+    /** Upload records as the uploader writes them: with the platform's entry, and left off for the app's own line. */
+    const scripts: Record<string, string | null> = {
+      wrapped: null,
+      'own-line': 'the bundle writes the invocation line with a kernel that predates the platform stamp',
+    };
+    /** Scripts the invocation counts know, with what they counted; `uncounted` is a failed count read. */
+    const counted: Record<string, number> = { wrapped: 3, 'own-line': 3, unrecorded: 3 };
+    const seriesAsked: unknown[] = [];
+    const counting = {
+      ...reader,
+      serviceMetricsSeries: async ({ hours, services }: { hours: number; services?: string[] }) => {
+        seriesAsked.push({ hours, services });
+        const service = services![0]!;
+        if (service === 'uncounted') throw new Error('analytics is away');
+        return counted[service] ? [{ service, namespace: 'apps', start: '', bucketMinutes: 60, requests: counted[service]!, errors: 0 }] : [];
+      },
+    };
+    const reasonFor = async (query: string, observability: typeof reader = counting) =>
+      (await appWith(observability).request(`/observability/logs?${query}`, { headers: asStaff })).headers.get(LOGS_EMPTY_REASON_HEADER);
+
+    beforeAll(async () => {
+      await host.admin.registerVertical(staff, { slug: 'quiet-vert', name: 'Quiet Vert', source: 'builtin' });
+      for (const [deploymentRef, entrySkipped] of Object.entries({ ...scripts, idle: null, uncounted: null })) {
+        await host.admin.recordWireAuth!(staff, {
+          deploymentRef,
+          verticalSlug: 'quiet-vert',
+          versionId: null,
+          record: {
+            envelope: entrySkipped === null ? 2 : null,
+            entrySkipped,
+            state: 'legacy-only',
+            audience: null,
+            routerKids: [],
+            platformKids: [],
+            withheld: 'unconfigured',
+          },
+          recordedAt: new Date().toISOString(),
+        });
+      }
+    });
+
+    it.each([
+      ['wrapped', 'mounted-with-calls'],
+      ['own-line', 'unknown'],
+      ['idle', 'no-calls'],
+      ['never-seen', 'no-calls'],
+      ['unrecorded', 'unknown'],
+      ['uncounted', 'unknown'],
+    ])('%s: %s', async (service, reason) => {
+      expect(await reasonFor(`service=${service}`)).toBe(reason);
+    });
+
+    it('counts that one script over the window the log read used, and reaches the staff client', async () => {
+      const app = appWith(counting);
+      const client = new ControlPlaneStaffClient({
+        baseUrl: 'http://cp.local',
+        actor: staff,
+        fetch: ((input: RequestInfo | URL, init?: RequestInit) => app.request(String(input), init)) as typeof fetch,
+      });
+      expect(await client.recentLogsRead({ service: 'idle', hours: 6 })).toEqual({ events: [], incomplete: false, emptyReason: 'no-calls' });
+      expect(seriesAsked.at(-1)).toEqual({ hours: 6, services: ['idle'] });
+    });
+
+    it('says unknown where the plane cannot count invocations', async () => {
+      expect(await reasonFor('service=wrapped', reader)).toBe('unknown');
+    });
+
+    it('says nothing for a read that is filtered, not of one script, incomplete or not empty', async () => {
+      for (const query of ['service=wrapped&level=error', 'service=wrapped&search=x', 'service=wrapped&service=idle', '']) {
+        expect(await reasonFor(query)).toBeNull();
+      }
+      try {
+        logsAnswer = { events: [], incomplete: true };
+        expect(await reasonFor('service=wrapped')).toBeNull();
+        logsAnswer = { events: [{ timestamp: 1, message: 'a line' } as RecentLogEvent], incomplete: false };
+        expect(await reasonFor('service=wrapped')).toBeNull();
+      } finally {
+        logsAnswer = { events: [], incomplete: false };
+      }
+    });
   });
 
   it('accepts a repeated service param — one query over a whole set of deployed units', async () => {

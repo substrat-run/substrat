@@ -20,6 +20,7 @@ import {
   type ConnectorWebhookSeen,
 } from '@substrat-run/contracts';
 import type { WebhookAdmission, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';
+import { connectionOfWebhookAddress, markedWebhookPath } from './connector-webhook-address.js';
 import { fileDeliveryOutcome } from './connector-webhook-failures.js';
 import { openVerticalConnection, runVerticalConnectorWebhook, webhookFactsOf, type VerticalConnectorDeps, type WebhookNoted, type WebhookRunReport } from './vertical-connectors.js';
 
@@ -157,14 +158,14 @@ async function rememberDelivery(deps: Pick<VerticalConnectorDeps, 'host'>, conne
 export interface ConnectorWebhookIngress {
   status: 200 | 404 | 413 | 429 | 503;
   body: Record<string, unknown>;
-  /** Why, for the log; never sent. */
-  log: string;
+  /** Why, for the log; never sent, and never the address, which holds a mark. Null: no line, as a flood would write one a call. */
+  log: string | null;
   /** Hand the verified delivery to the app. Absent: nothing of the app's runs. */
   run?: () => Promise<WebhookRunReport>;
 }
 
 const refused = (log: string): ConnectorWebhookIngress => ({ status: 404, body: { error: 'not found' }, log });
-const limited = (log: string): ConnectorWebhookIngress => ({ status: 429, body: { error: 'too many requests' }, log });
+const limited = (log: string | null): ConnectorWebhookIngress => ({ status: 429, body: { error: 'too many requests' }, log });
 const tooLarge = (log: string): ConnectorWebhookIngress => ({ status: 413, body: { error: 'too large' }, log });
 
 /** The headers the app is handed: the scheme's forwarded ones, never the signature. */
@@ -210,10 +211,34 @@ async function webhookTargetOf(deps: VerticalConnectorDeps, id: ConnectionId): P
 }
 
 /**
- * One call to `/connectors/webhooks/:connectionId`, judged: a declared length past the bound first, the
+ * The address a provider is pointed at for connection `id`, or null for one that takes no webhook now.
+ * Calculated each time it is asked for, and stored nowhere.
+ */
+export async function connectorWebhookAddress(deps: VerticalConnectorDeps, marks: { boxKey: Uint8Array; origin: string }, id: ConnectionId): Promise<string | null> {
+  if ('refused' in (await webhookTargetOf(deps, id))) return null;
+  return new URL(await markedWebhookPath(marks.boxKey, id), marks.origin).href;
+}
+
+/**
+ * The first judgement of a call to `/connectors/webhooks/:address`, asking nobody: the mark, and only then
+ * which count the call belongs to, so a right mark is never refused for what invented addresses used up.
+ * Every address without a right mark is answered alike, a live connection's id among them. No `boxKey`:
+ * no address is right.
+ */
+export async function enterConnectorWebhook(
+  admission: WebhookAdmission,
+  call: { boxKey: Uint8Array | undefined; address: string | undefined; source: string; now: number },
+): Promise<{ connectionId: ConnectionId; place: WebhookPlace } | { refused: ConnectorWebhookIngress }> {
+  const connectionId = call.boxKey && (await connectionOfWebhookAddress(call.boxKey, call.address));
+  if (!connectionId) return { refused: admission.admitUnmarked(call.source, call.now) ? refused('an address without a right mark') : limited(null) };
+  const place = admission.enter(call.source, connectionId, call.now);
+  return place ? { connectionId, place } : { refused: limited(null) };
+}
+
+/**
+ * One call to a rightly marked address ({@link enterConnectorWebhook}), judged: a declared length past the bound first, the
  * same for every id; then, under `admission`'s limits, the connection id is held to the ids the directory
- * recently did not know and to its own limit, which counts the calls that verified (the caller holds the
- * source to its own first of all, and hands on its `place`); then the connection must be a live app-defined one, owned by no named environment, whose serving version declares a webhook; `admission` holds such a connection for a minute. The
+ * recently did not know and to its own limit, which counts the calls that verified; then the connection must be a live app-defined one, owned by no named environment, whose serving version declares a webhook; `admission` holds such a connection for a minute. The
  * credential is opened for every call, so a revoked connection admits nothing from the moment it is
  * revoked. Only then is the body read, when `body` is a reader, and the call must verify against the
  * secret its credential holds. The delivery is built and
@@ -227,7 +252,7 @@ export async function receiveConnectorWebhook(
     body: Uint8Array | (() => Promise<Uint8Array | 'too-large'>);
     headers: Headers;
     admission?: WebhookAdmission;
-    /** The call's place under its source's limits (`enterSource`), given back once it verifies. */
+    /** The call's place among those of its source and connection, given back once it verifies. */
     place?: WebhookPlace;
   },
 ): Promise<ConnectorWebhookIngress> {
@@ -263,7 +288,7 @@ export async function receiveConnectorWebhook(
   const now = Date.parse(deps.now());
   const verdict = await verifyConnectorWebhook({ scheme: webhook.scheme, secret, body, headers: input.headers, now });
   if (!verdict.ok) return refusedFor(verdict.reason);
-  if (input.place && !input.place.verified(now)) return limited(`${id.data}: its source is over its limit of verified calls`);
+  input.place?.verified();
   if (input.admission?.admitConnection(id.data, now) === false) return overLimit();
   // Slack's handshake: answered by the platform, after the signature, and never the app's.
   if (verdict.challenge !== undefined) return { status: 200, body: { challenge: verdict.challenge }, log: `${connection.id}: url_verification answered` };

@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeSignIn } from '@substrat-run/contracts';
-import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
-import { deliveredSignIn, deliverSignIn, SIGN_IN_BUSY, SIGN_IN_DELIVERY_DEADLINE_MS } from '../src/sign-in-record.js';
+import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { deliveredSignIn, deliverSignIn, MOVE_WAIT_MS, SCOPE_MOVING, SIGN_IN_BUSY, SIGN_IN_DELIVERY_DEADLINE_MS, whileNotMoving } from '../src/sign-in-record.js';
 
 /**
  * K-67: a delivery of `substrat:auth` records the sign-in it names in the directory, which the
@@ -159,5 +159,51 @@ describe('a delivery into one version’s deployment names that version to the d
     const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
     await deliverSignIn({ admin, actor }, t, s, [oidc()], async () => undefined, 'v-pushed');
     expect(calls).toEqual([['begin', 'v-pushed'], ['record', 'v-pushed']]);
+  });
+});
+
+describe('whileNotMoving: a delivery marks its scope and waits only for a move', () => {
+  const actor = platformActorId.parse(ulid());
+  const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+  const bound = { versionId: 'v1', servingRef: 'ref-1' };
+  /** A directory whose scope is being moved for the first `moving` asks. */
+  const directory = (moving: number, release: () => Promise<void> = async () => undefined) => {
+    const calls: string[] = [];
+    const admin = {
+      markScopeSettings: async () => {
+        calls.push('ask');
+        return moving-- > 0 ? null : { mark: 'settings:1', ...bound };
+      },
+      releaseScopeSettings: async (_a: unknown, _t: unknown, _s: unknown, mark: string) => {
+        calls.push(`release ${mark}`);
+        await release();
+      },
+    } as unknown as HostAdmin;
+    return { calls, deps: { admin, actor, moveWaitMs: 400 } };
+  };
+
+  it('runs under a mark, is told what the scope was bound to, and releases it after a success, a failure, and a release that fails', async () => {
+    const ok = directory(0, async () => { throw new Error('the directory did not answer'); });
+    expect(await whileNotMoving(ok.deps, t, s, async (mark) => (ok.calls.push('run'), mark))).toMatchObject(bound);
+    expect(ok.calls).toEqual(['ask', 'run', 'release settings:1']);
+    const failed = directory(0);
+    await expect(whileNotMoving(failed.deps, t, s, async () => { throw new ControlPlaneError(422, 'not taken'); })).rejects.toThrow('not taken');
+    expect(failed.calls).toEqual(['ask', 'release settings:1']);
+  });
+
+  it('waits for a move that ends, and refuses with a 409 one that does not, having run nothing', async () => {
+    const ends = directory(2);
+    expect(await whileNotMoving(ends.deps, t, s, async () => 'delivered')).toBe('delivered');
+    expect(ends.calls).toEqual(['ask', 'ask', 'ask', 'release settings:1']);
+    // 100 and 200 ms, then the 100 left of the 400.
+    const stays = directory(Infinity);
+    let ran = false;
+    await expect(whileNotMoving(stays.deps, t, s, async () => { ran = true; })).rejects.toMatchObject({ status: 409, message: SCOPE_MOVING });
+    expect([ran, stays.calls]).toEqual([false, ['ask', 'ask', 'ask', 'ask']]);
+  });
+
+  it('waits five seconds unless a host says otherwise, and runs as before on a host that moves no scope', async () => {
+    expect(MOVE_WAIT_MS).toBe(5_000);
+    expect(await whileNotMoving({ admin: {} as HostAdmin, actor }, t, s, async (mark) => mark)).toBeNull();
   });
 });

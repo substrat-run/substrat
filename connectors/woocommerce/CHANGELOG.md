@@ -1,5 +1,15 @@
 # @substrat-run/connector-woocommerce
 
+## 0.1.0
+
+### Minor Changes
+
+- 8346f3e: The connector call contract gains an optional `prepare` role, made in the platform's own process only: a connector finishes the credential a person entered before it is checked and stored. WooCommerce serves it.
+
+### Patch Changes
+
+- 6876d0e: What a store or shop says in an error is repeated with the connection's own credential masked, should the answer quote it. A key pasted where the address goes is masked too.
+
 ## 0.0.20
 
 ### Patch Changes
