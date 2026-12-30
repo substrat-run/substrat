@@ -3516,7 +3516,11 @@ export type CostDimension = z.infer<typeof costDimension>;
  *   `tenant:<id>` for a tenant the directory holds: a tenant's directory object (`TenantDirectoryDO`,
  *   `idFromName('tenant:' + tenantId)`). Only the platform's code names objects in its own scripts,
  *   so the name is the platform's fact, never a vertical's. A platform object with any other name
- *   (`registry`, `control-plane`) stays `platform`: it serves every tenant.
+ *   (`registry`, `control-plane`) stays `platform`: it serves every tenant. In the builder's script,
+ *   two more of its objects serve one tenant each: a `BuilderAgent` by its name (`<id>`, or
+ *   `scope:<id>:<scope id>`), and a `Sandbox` or `BuildSandbox` by the tenant label of the container
+ *   that ran as it that day. Both tenants must be ones the directory holds. Any other builder object,
+ *   the studio's own scope among them, stays `platform`.
  * - `installation`: an object of a class that holds no scope (a SweeperDO, SubstratDeliveryBrokerDO,
  *   ConfigDO, IdentityDO) in a vertical's script, where the directory records the scopes of exactly
  *   one tenant in that script (`scopes`, and `_substrat_scope_objects` for a reaped one): that

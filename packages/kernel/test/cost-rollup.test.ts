@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { COST_UNNAMED_LABEL, platformActorId, R2_ACCOUNT_BUCKET, type CloudflareUsageDay } from '@substrat-run/contracts';
+import { COST_UNNAMED_LABEL, platformActorId, R2_ACCOUNT_BUCKET, UNBILLED_ATTRIBUTIONS, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { runPlatformSweep, type PlatformSweepOptions } from '../src/platform-sweep.js';
 import {
   attributeCostDay,
@@ -295,6 +295,106 @@ describe('the Cloudflare cost rollup', () => {
     recordCostDayRows(sql, { day: '2026-11-21', attemptedAt: NOW, usage: { ...day, day: '2026-11-21', doObjects: [] } });
     expect(rows()).toContain(`4 SweeperDO installation ${INSTALLER}`);
     expect(rows()).toContain('5 ScopeDO unmapped -');
+  });
+
+  it("names the team each builder object serves, an agent by its name and a sandbox by its container's label, and bills nothing more (#3316)", () => {
+    const object = (namespaceId: string, c: string, name?: string) =>
+      ({ namespaceId, objectId: hex(c), ...(name ? { name } : {}), rowsRead: 10, rowsWritten: 3, storageWriteUnits: 0, duration: 0.5 });
+    const box = { applicationId: 'app-1', cpuTimeSec: 2, allocatedMemory: 0, allocatedDisk: 0, txBytes: 0 };
+    const day = (builderScript: string): CloudflareUsageDay => ({
+      day: DAY, workers: [], doInvocations: [],
+      doObjects: [
+        object('ns-agent', '1', OWNER),
+        object('ns-agent', '2', `scope:${INSTALLER}:${LIVE}`),
+        // A tenant this directory does not hold, the old shared agent, and names the builder never gives.
+        object('ns-agent', '3', '01J00000000000000000000T99'),
+        object('ns-agent', '4', 'studio'),
+        object('ns-agent', '5', `${OWNER}:${LIVE}`),
+        object('ns-agent', '6', `scope:${OWNER}`),
+        // Sandboxes: one whose container ran that day labelled, one whose container ran unlabelled, one
+        // whose container did not run, and one labelled with a tenant this directory does not hold.
+        object('ns-sandbox', '7'),
+        object('ns-sandbox', '8'),
+        object('ns-sandbox', '9'),
+        object('ns-build', 'e', 'build:x'),
+        object('ns-sandbox', 'f'),
+        // The studio's own scope serves every team.
+        object('ns-studio', '0', 'studio-scope'),
+        // A vertical's object of a sandbox class, its id a labelled container's: a vertical script is not the
+        // builder's, so the label is not read and the installation rule stands.
+        object('ns-vertical', '7'),
+      ],
+      namespaces: [
+        { id: 'ns-agent', script: builderScript, class: 'BuilderAgent' },
+        { id: 'ns-sandbox', script: builderScript, class: 'Sandbox' },
+        { id: 'ns-build', script: builderScript, class: 'BuildSandbox' },
+        { id: 'ns-studio', script: builderScript, class: 'ScopeDO' },
+        { id: 'ns-vertical', script: STABLE, class: 'Sandbox' },
+      ],
+      containers: [
+        { ...box, instanceId: hex('7'), tenant: OWNER, app: 'tenant-a/crm' },
+        { ...box, instanceId: hex('8'), tenant: null, app: null },
+        { ...box, instanceId: hex('e'), tenant: INSTALLER, app: null },
+        { ...box, instanceId: hex('f'), tenant: '01J00000000000000000000T99', app: null },
+      ],
+    });
+    // The day as main read it: the same objects in another platform script, where no builder rule applies.
+    const before = { sql: directory(), usage: day('substrat-control-plane') };
+    const after = { sql: directory(), usage: day('substrat-builder') };
+    const read = ({ sql: { db, sql }, usage }: typeof before) => {
+      let statements = 0;
+      let rowsReturned = 0;
+      const counted: RedactionSql = (q, p) => {
+        const rows = sql(q, p);
+        statements += 1;
+        rowsReturned += rows.length;
+        return rows;
+      };
+      const changes = () => (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
+      const start = changes();
+      recordCostDayRows(counted, { day: DAY, attemptedAt: NOW, usage });
+      return { rows: listCostDayRows(sql), statements, rowsReturned, rowsWritten: changes() - start };
+    };
+    const was = read(before);
+    const is = read(after);
+
+    const agentsAndSandboxes = is.rows
+      .filter((r) => r.script === 'substrat-builder' && r.dimension === 'do_rows_read')
+      .map((r) => `${r.objectId!.slice(0, 1)} ${r.objectClass} ${r.attribution} ${r.tenantId ?? '-'}`);
+    expect(agentsAndSandboxes).toEqual([
+      `e BuildSandbox object ${INSTALLER}`,
+      `1 BuilderAgent object ${OWNER}`,
+      `2 BuilderAgent object ${INSTALLER}`,
+      '3 BuilderAgent platform -',
+      '4 BuilderAgent platform -',
+      '5 BuilderAgent platform -',
+      '6 BuilderAgent platform -',
+      `7 Sandbox object ${OWNER}`,
+      '8 Sandbox platform -',
+      '9 Sandbox platform -',
+      'f Sandbox platform -',
+      '0 ScopeDO platform -',
+    ]);
+    expect(is.rows.find((r) => r.script === STABLE && r.objectClass === 'Sandbox')).toMatchObject({ attribution: 'installation', tenantId: INSTALLER });
+    // Every builder row named a tenant is one billing leaves out.
+    expect(is.rows.filter((r) => r.script === 'substrat-builder' && r.tenantId !== null).every((r) => UNBILLED_ATTRIBUTIONS.has(r.attribution))).toBe(true);
+
+    // What a team is billed for is what it was billed for: the same billed rows, so the same sum per dimension.
+    const billed = (rows: typeof is.rows) =>
+      rows
+        .filter((r) => r.tenantId !== null && !UNBILLED_ATTRIBUTIONS.has(r.attribution))
+        .map((r) => [r.script, r.objectClass, r.objectId, r.dimension, r.attribution, r.tenantId, r.quantity].join(' '))
+        .sort();
+    expect(billed(is.rows)).toEqual(billed(was.rows));
+    expect(billed(is.rows).length).toBeGreaterThan(0);
+    // The budget: the same rows written (a tenant set where it was null is no extra row, and no extra
+    // index entry: both tables' keys hold no tenant), the same rows read, the same statements.
+    expect(is.rows.length).toBe(was.rows.length);
+    expect({ statements: is.statements, rowsReturned: is.rowsReturned, rowsWritten: is.rowsWritten }).toEqual({
+      statements: was.statements,
+      rowsReturned: was.rowsReturned,
+      rowsWritten: was.rowsWritten,
+    });
   });
 
   it('counts the dispatch scripts per stem and kind, each count going to the stem owner (wfp_script_days)', () => {
