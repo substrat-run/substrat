@@ -27,7 +27,7 @@ const made = (madeInBuilder?: boolean): ProjectRepositoryStatus => ({ state: 'ar
 const github: ProjectRepositoryStatus = { state: 'github', projectId: PROJECT, owner: 'acme', repo: 'app', branch: 'main', directory: '.' };
 
 type As = 'admin' | 'member' | 'staff-as-admin' | 'dashboard' | 'cli-admin' | 'cli-member' | 'push-token' | 'staff' | 'service';
-interface Version { permission?: string; migration?: string; project?: string | null; manifest?: object }
+interface Version { label?: string; permission?: string; migration?: string; project?: string | null; manifest?: object }
 
 describe('who publishes a version of an app made in the builder', () => {
   const staff = platformActorId.parse(ulid());
@@ -108,7 +108,7 @@ describe('who publishes a version of an app made in the builder', () => {
 
   const publish = async (v: Version = {}, of = slug): Promise<string> => {
     const id = ulid();
-    const version = `1.0.${id.toLowerCase()}`;
+    const version = v.label ?? `1.0.${id.toLowerCase()}`;
     const project = v.project === undefined ? PROJECT : v.project;
     await host.admin.publishVersion(staff, await heldVersion({
       id, verticalSlug: of, version, manifestDigest: `m-${id}`, permissionDigest: v.permission ?? 'p', migrationDigest: v.migration ?? 'g',
@@ -237,6 +237,28 @@ describe('who publishes a version of an app made in the builder', () => {
       await host.admin.promoteVersion(staff, slug, 'prod', named, await acked(named) as never);
       expect((await host.admin.verticalServing(staff, slug))?.versionId).toBe(served);
       expect(await refusalOf(await promote('member', await publish({ permission: 'p2' })))).toMatchObject({ status: 403, needed: ['permissions'] });
+    });
+
+    it('into an earlier major is compared with what that major runs, not with prod', async () => {
+      await host.admin.setVerticalListed(staff, slug, true);
+      const one = await live({ label: '1.0.0' });
+      const two = await publish({ label: '2.0.0', permission: 'p2' });
+      await host.admin.promoteVersion(staff, slug, 'prod', two, await acked(two) as never, { servesMajors: true });
+      await host.admin.setVerticalServing(staff, slug, {
+        ref: 'serving-acme-todo-2', versionId: two, doClasses: ['ScopeDO'], migrationTag: 't',
+      }, await host.admin.verticalServing(staff, slug), { supersede: { major: 1, supersededAt: '2026-12-01T00:00:00.000Z', endsAt: '2099-01-01T00:00:00.000Z' } } as never);
+      // Listed only to have a second major: a listed app's version also needs a digest of its bytes.
+      await host.admin.setVerticalListed(staff, slug, false);
+      const into = (as: As, versionId: string) =>
+        post(as, `/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId, earlierMajor: 1 });
+      const runs = async () => (await host.admin.listVerticals(staff)).find((v) => v.slug === slug)?.earlierMajors?.map((m) => m.versionId);
+      const changes = await publish({ label: '1.1.0', permission: 'p2' });
+      expect(await refusalOf(await into('member', changes))).toMatchObject({ status: 403, needed: ['permissions'] });
+      expect(await runs()).toEqual([one]);
+      const same = await publish({ label: '1.0.1' });
+      const out = await into('member', same);
+      expect(out.status, await out.clone().text()).toBe(200);
+      expect(await runs()).toEqual([same]);
     });
 
     it('over a version that stored no manifest cannot be compared, and needs one', async () => {
@@ -440,11 +462,14 @@ describe('who publishes a version of an app made in the builder', () => {
       await host.admin.promoteVersion(staff, next, 'prod', target);
       await host.admin.setVerticalServing(staff, next, { ref: 'serving-acme-next', versionId: target, doClasses: ['ScopeDO'], migrationTag: 't' });
       const rebind = (as: As) => post(as, `/tenants/${team}/scopes/${s}/rebind-vertical`, { vertical: next });
+      const copied = vi.fn();
+      onCopy = copied;
       expect(await refusalOf(await rebind('member'))).toMatchObject({ status: 403, needed: ['permissions'] });
-      expect(await boundTo(s)).toBe(v1);
+      expect([await boundTo(s), copied.mock.calls.length]).toEqual([v1, 0]);
       // Asked again right before the route flips, after the data was copied.
-      onCopy = () => admins.delete(adminPerson);
+      onCopy = () => { copied(); admins.delete(adminPerson); };
       expect((await rebind('admin')).status).toBe(403);
+      expect(copied).toHaveBeenCalled();
       expect(await boundTo(s)).toBe(v1);
       onCopy = () => {};
       admins.add(adminPerson);
