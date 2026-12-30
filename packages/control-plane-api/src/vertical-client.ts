@@ -1577,7 +1577,7 @@ export class VerticalClient {
     /** Who asked (#1686) — the vertical records it as the claim link's minter. */
     actor?: PlatformActorId;
   }): Promise<OwnerClaimLink> {
-    return ownerClaimLink.parse(await this.postInternal<unknown>('/internal/owner-claim', input, 'owner-claim'));
+    return ownerClaimLink.parse(await this.postInternal<unknown>('/internal/owner-claim', input, 'owner-claim', AUDITED_CALL_DEADLINE_MS));
   }
 
   /**

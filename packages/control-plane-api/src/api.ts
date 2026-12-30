@@ -475,7 +475,7 @@ import { rollupReads } from './rollup-history.js';
 import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
 import { AdminArchiveReadRefused, readAdminArchive } from './directory-lake-admin-archive.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
-import { deliverSignIn } from './sign-in-record.js';
+import { changePeople, deliveredSignIn, deliverSettings, followBinding, whileNotMoving, type DeliveryDeps, type ScopeMark } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
@@ -1624,6 +1624,8 @@ export interface ControlPlaneApiOptions {
    * short/empty.
    */
   provisionRetryDelaysMs?: readonly number[];
+  /** How long a delivery to an app waits for a move of that app to end before it is refused. Default `MOVE_WAIT_MS`. */
+  settingsMoveWaitMs?: number;
   /**
    * Resolves the platform actor from the request. No default: an unauthenticated
    * control plane is not a sensible fallback, and a package that shipped one
@@ -5041,12 +5043,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
-  // K-67: a held sign-in delivery (`deliverSignIn` hands it a deadline) gets one attempt inside that
-  // budget. An attempt that failed may still land at the instance, so a retry that succeeded would
-  // release the hold as if nothing else could; failing instead abandons the hold, which taints the
-  // deliveries after it. An unheld one retries as before.
-  const retryUnlessHeld = <T>(deadlineMs: number | undefined, fn: (deadlineMs: number | undefined) => Promise<T>): Promise<T> =>
-    deadlineMs === undefined ? retryTransient(() => fn(undefined)) : fn(deadlineMs);
+  /** What every delivery to an app needs of this request (`deliverSettings`, `whileNotMoving`). */
+  const deliveryDeps = (c: ReqCtx): DeliveryDeps => ({ admin: c.var.admin, actor: c.get('actor'), moveWaitMs: options.settingsMoveWaitMs });
+
+  // K-67: a held sign-in delivery (`deliverSettings`) gets one attempt. An attempt that failed may still
+  // land at the instance, so a retry that succeeded would release the hold as if nothing else could;
+  // failing instead abandons the hold, which taints the deliveries after it. An unheld one retries as
+  // before, each attempt a delivery of its own.
+  const retryUnlessHeld = <T>(admin: HostAdmin, entries: readonly { key: string; value: string }[], fn: () => Promise<T>): Promise<T> =>
+    deliveredSignIn(entries) === undefined || !admin.beginScopeSignIn ? retryTransient(fn) : fn();
 
   // One error boundary for every route: adapters throw plain Errors, and each
   // one is a fail-closed refusal that must reach the caller as a status, not a
@@ -8136,17 +8141,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return actors;
   };
 
+  /** The deployment of `scope` as a call under a mark finds it (`followBinding`). */
+  const scopeFollowed = (c: ReqCtx, scope: Scope, vertical: VerticalClient) =>
+    followBinding({ admin: c.var.admin, actor: c.get('actor') }, scope, vertical, (now) => verticalForScope(c, now));
+
   /** What `managed-sign-in.ts` needs, for this request (#3261). */
   const managedSignInDeps = (c: ReqCtx): ManagedSignInDeps => ({
+    ...deliveryDeps(c),
     admin: c.var.admin,
-    actor: c.get('actor'),
     resolveVerticalForScope: (scope) => verticalForScope(c, scope),
   });
 
   /** What `app-machine-client.ts` needs, for this request (#3134). */
   const appMachineClientDeps = (c: ReqCtx): AppMachineClientDeps => ({
+    ...deliveryDeps(c),
     admin: c.var.admin,
-    actor: c.get('actor'),
     resolveVerticalForScope: (scope) => verticalForScope(c, scope),
   });
 
@@ -8172,6 +8181,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             provisioner: options.provisionHostname,
           }),
         deploymentOf: (scope) => verticalForScope(c, scope),
+        delivery: deliveryDeps(c),
       },
       tenantId,
       scopeId,
@@ -12251,7 +12261,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuse(c, 'conflict', `scope ${scopeId} has no hostname bound — a claim link needs an address to open on`);
     }
     try {
-      return c.json(await vertical.mintOwnerClaim({ tenantId, scopeId, origin, actor }), 201);
+      const link = await changePeople(deliveryDeps(c), tenantId, scopeId, scopeFollowed(c, scope, vertical),
+        (instance) => instance.mintOwnerClaim({ tenantId, scopeId, origin, actor }));
+      return c.json(link, 201);
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
@@ -12294,7 +12306,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!scope) return { refusal: refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`) } as const;
     const vertical = await verticalForScope(c, scope);
     if (!vertical) return { refusal: refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, actor, scope)) } as const;
-    return { tenantId, scopeId, actor, vertical, person: memberPerson(principal) } as const;
+    return { tenantId, scopeId, actor, vertical, at: scopeFollowed(c, scope, vertical), person: memberPerson(principal) } as const;
   };
 
   /**
@@ -12327,11 +12339,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return ok(done.result, { operationId });
   };
 
-  /** Run one audited member change: intent, the vertical's call, then the outcome row. */
+  /**
+   * Run one audited member change: intent, the vertical's call, then the outcome row. The app is asked where it
+   * runs now, and never while it is being moved (`changePeople`): that is a 409, audited as refused.
+   */
   const auditedMemberChange = <T,>(
     c: Context<{ Variables: Vars }>,
-    entry: Omit<MemberChangeAudit, 'phase' | 'operationId' | 'error'>,
-    run: () => Promise<T>,
+    entry: Omit<MemberChangeAudit, 'phase' | 'operationId' | 'error'> & { tenantId: TenantId; scopeId: ScopeId },
+    at: (mark: ScopeMark | null) => Promise<VerticalClient>,
+    change: (vertical: VerticalClient) => Promise<T>,
     applied: (result: T) => Partial<MemberChangeAudit>,
   ): Promise<AuditedChange<T>> => {
     const actor = c.get('actor');
@@ -12339,7 +12355,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return auditedChange({
       flow: 'member-change',
       operationId,
-      run,
+      run: () => changePeople(deliveryDeps(c), entry.tenantId, entry.scopeId, at, change),
       // A 4xx is the vertical's refusal: nothing was written there.
       refused: (e) => e instanceof ControlPlaneError && e.status < 500,
       record: (row) =>
@@ -12377,7 +12393,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedMemberChange(
       c,
       { tenantId, scopeId, change: 'invite', caller: person, roleKey: body.roleKey },
-      () => target.vertical.inviteMember({ tenantId, scopeId, caller: person, origin, roleKey: body.roleKey, email: body.email ?? null }),
+      target.at,
+      (vertical) => vertical.inviteMember({ tenantId, scopeId, caller: person, origin, roleKey: body.roleKey, email: body.email ?? null }),
       (link) => ({ principal: link.principal }),
     );
     return auditedAnswer(c, done, 'the invite', (link, audit) => c.json({ ...link, ...audit }, 201));
@@ -12393,7 +12410,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedMemberChange(
       c,
       { tenantId, scopeId, change: 'role', caller: person, principal: member, from: body.from, to: body.to },
-      () => target.vertical.changeMemberRole({ tenantId, scopeId, caller: person, principal: member, from: body.from, to: body.to }),
+      target.at,
+      (vertical) => vertical.changeMemberRole({ tenantId, scopeId, caller: person, principal: member, from: body.from, to: body.to }),
       () => ({}),
     );
     return auditedAnswer(c, done, 'the role change', (_, audit) => c.json({ principal: member, from: body.from, to: body.to, ...audit }));
@@ -12408,7 +12426,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedMemberChange(
       c,
       { tenantId, scopeId, change: 'remove', caller: person, principal: member },
-      () => target.vertical.removeMember({ tenantId, scopeId, caller: person, principal: member }),
+      target.at,
+      (vertical) => vertical.removeMember({ tenantId, scopeId, caller: person, principal: member }),
       (removal) => ({ revoked: removal.revoked }),
     );
     return auditedAnswer(c, done, 'the removal', (removal, audit) => c.json({ ...removal, ...audit }));
@@ -12449,7 +12468,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!scope) return { refusal: refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`) } as const;
     const vertical = await verticalForScope(c, scope);
     if (!vertical) return { refusal: refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, actor, scope)) } as const;
-    return { tenantId, scopeId, vertical } as const;
+    return { tenantId, scopeId, vertical, at: scopeFollowed(c, scope, vertical) } as const;
   };
 
   app.get('/tenants/:tenantId/scopes/:scopeId/role-seats', async (c) => {
@@ -12471,7 +12490,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedMemberChange(
       c,
       { tenantId, scopeId, change: 'take-back', principal: body.principal, roleKey: body.roleKey, ...(body.systemHeld ? { systemHeld: true as const } : {}) },
-      () => target.vertical.takeBackRoleSeat({ tenantId, scopeId, ...body }),
+      target.at,
+      (vertical) => vertical.takeBackRoleSeat({ tenantId, scopeId, ...body }),
       (taken) => ({ revoked: [taken.roleKey] }),
     );
     return auditedAnswer(c, done, 'the seat take-back', (taken, audit) => c.json({ ...taken, ...audit }));
@@ -12507,7 +12527,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const done = await auditedChange({
       flow: 'owner-transfer',
       operationId,
-      run: () => vertical.transferOwner({ tenantId, scopeId, ...body }),
+      run: () => changePeople(deliveryDeps(c), tenantId, scopeId, scopeFollowed(c, scope, vertical),
+        (instance) => instance.transferOwner({ tenantId, scopeId, ...body })),
       // Only the vertical's 409 is a refusal: anything else may have stopped part-way.
       refused: (e) => e instanceof ControlPlaneError && e.status === 409,
       record: (row) =>
@@ -12547,10 +12568,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const vertical = await options.resolveRegionalConfig?.(scope) ?? await verticalForScope(c, scope);
+    const deployedAt = async (s: Scope) => (await options.resolveRegionalConfig?.(s)) ?? (await verticalForScope(c, s));
+    const vertical = await deployedAt(scope);
     if (!vertical) {
       return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
     }
+    const at = followBinding({ admin: c.var.admin, actor: c.get('actor') }, scope, vertical, deployedAt);
     // What the instance says it enforces (#4395), passed back so the dashboard can decide what is safe
     // to deliver next. A regional deliverer that answers nothing passes on nothing.
     let enforces: string[] = [];
@@ -12560,12 +12583,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const remove = input.remove?.length ? input.remove : undefined;
     try {
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
-      await deliverSignIn({ admin: c.var.admin, actor: c.get('actor') }, tenantId, scopeId, input.entries,
-        async (deadlineMs) => {
-          const answer = await vertical.configureInstance({ tenantId, scopeId, entries: input.entries, ...(remove ? { remove } : {}), ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs });
+      await deliverSettings(deliveryDeps(c), tenantId, scopeId, input.entries,
+        async (deadlineMs, mark) => {
+          const answer = await (await at(mark)).configureInstance({ tenantId, scopeId, entries: input.entries, ...(remove ? { remove } : {}), ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs: deadlineMs() });
           enforces = enforcesOf(answer?.enforces);
           if (remove) removed = removedOf(answer?.removed, remove);
-        });
+        }, { removes: remove !== undefined });
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
@@ -14045,8 +14068,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // A request holds both for every app of the chain; the pass only what an app is missing (`stillToHold`).
     const { dependents, ownDataOf } = walk === 'new' ? await stillToHold(c, tenantId, subjectId, chain) : { dependents: chain, ownDataOf: chain };
     const eraseAt = erasePersonAtScope({
+      ...deliveryDeps(c),
       admin: c.var.admin,
-      actor: c.get('actor'),
       deploymentOf: (dependent) => verticalForScope(c, dependent),
     });
     /** Each dependent's own data, held as owed beside its door (below), by scope. */
@@ -24153,8 +24176,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /** The preview-login seam (#1704, `preview-auth.ts`): the directory, and each issuer's deployment. */
   const previewAuthDeps = (c: ReqCtx): PreviewAuthDeps => ({
+    ...deliveryDeps(c),
     admin: c.var.admin,
-    actor: c.get('actor'),
     issuerClient: (scope) => verticalForScope(c, scope),
     retry: retryTransient,
   });
@@ -24575,13 +24598,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       const deliverTo = target;
       const requested = new Set(keys);
-      const values = await retryTransient(() => sourceClient.readPreviewConfig({ tenantId, scopeId: parent.id, keys }));
-      const entries = values.filter((entry) => requested.has(entry.key));
-      if (entries.length > 0) {
-        await deliverSignIn({ admin: c.var.admin, actor }, tenantId, previewId, entries,
-          (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })),
-          deliveredVersion);
-      }
+      const carried = async () =>
+        (await sourceClient.readPreviewConfig({ tenantId, scopeId: parent.id, keys })).filter((entry) => requested.has(entry.key));
+      // Read first, so a source with nothing to carry marks nothing, and again once the preview is marked:
+      // what is delivered is what the source holds then.
+      const found = await retryTransient(carried);
+      if (found.length === 0) return;
+      await retryUnlessHeld(c.var.admin, found, () => whileNotMoving(deliveryDeps(c), tenantId, previewId, async (under) => {
+        const entries = await carried();
+        await deliverSettings({ ...deliveryDeps(c), under }, tenantId, previewId, entries,
+          (deadlineMs) => entries.length === 0 ? Promise.resolve() : deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs: deadlineMs() }),
+          { versionId: deliveredVersion });
+      }));
     };
 
     // #4322: the app's service accounts. Their roles are in the copied data, but which principal acts as
@@ -24645,28 +24673,42 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     let settingsNote: string | null = null;
     const deliverOwnSettings = async (previewId: ScopeId): Promise<void> => {
       if (!environment) return;
-      // Read when delivered, not when the serve began, so a setting removed meanwhile is not delivered again.
-      const current = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === opts.tag);
-      const own = Object.entries(current?.settings ?? {});
-      const secretKeys = current?.secrets ?? [];
-      if (own.length === 0 && secretKeys.length === 0) return;
+      const heldNow = async () => {
+        const current = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === opts.tag);
+        return { own: Object.entries(current?.settings ?? {}), secretKeys: current?.secrets ?? [] };
+      };
+      const first = await heldNow();
+      if (first.own.length === 0 && first.secretKeys.length === 0) return;
       const manifest = await c.var.admin.versionManifest(actor, slug, opts.versionId);
       const declaration = slug.endsWith('/auth-server') ? await verticalOf(c.var.admin, actor, slug) : undefined;
       const issuer = usesInstallerSetup(slug, declaration?.provides, declaration?.envSpec);
-      const opening = secretKeys.filter((key) => typeof environmentSettingKind(manifest, key, issuer) === 'string');
-      const opened = opening.length === 0 ? {}
-        : await c.var.admin.openEnvironmentSecrets(actor, { tenantId, vertical: slug, name: opts.tag }, opening);
-      const entries = [...own.filter(([key]) => environmentSettingKind(manifest, key, issuer) === 'plain'), ...Object.entries(opened)]
-        .map(([key, value]) => ({ key, value }));
-      if (entries.length === 0) return;
+      const deliverable = (held: typeof first) => ({
+        plain: held.own.filter(([key]) => environmentSettingKind(manifest, key, issuer) === 'plain'),
+        opening: held.secretKeys.filter((key) => typeof environmentSettingKind(manifest, key, issuer) === 'string'),
+      });
+      const wanted = deliverable(first);
+      if (wanted.plain.length === 0 && wanted.opening.length === 0) return;
       const deliverTo = target;
       if (!deliverTo) throw new ControlPlaneError(501, `no deployment resolves for this version to deliver the environment '${opts.tag}' its own settings`);
-      await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
+      // Read when delivered, once the scope is marked, not when the serve began, so a setting removed meanwhile is
+      // not delivered again.
+      const entries = await retryTransient(() => whileNotMoving(deliveryDeps(c), tenantId, previewId, async (under) => {
+        const { plain, opening } = deliverable(await heldNow());
+        const opened = opening.length === 0 ? {}
+          : await c.var.admin.openEnvironmentSecrets(actor, { tenantId, vertical: slug, name: opts.tag }, opening);
+        const now = [...plain, ...Object.entries(opened)].map(([key, value]) => ({ key, value }));
+        if (now.length > 0) {
+          await deliverSettings({ ...deliveryDeps(c), under }, tenantId, previewId, now,
+            (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries: now }, { deadlineMs: deadlineMs() }), { versionId: deliveredVersion });
+        }
+        return now;
+      }));
+      if (entries.length === 0) return;
       // The one rule after a delivery (`correctEnvironmentDelivery`): a setting removed between the read
       // above and this delivery, its retries included, is taken off again.
       const preview = await c.var.admin.getScopeRecord(actor, tenantId, previewId);
       const fix = await correctEnvironmentDelivery(c, tenantId, slug, opts.tag,
-        { vertical: deliverTo, scopeId: previewId, versionId: opts.versionId, forkedFrom: preview?.forkedFrom ?? null },
+        { at: async () => deliverTo, scopeId: previewId, versionId: opts.versionId, forkedFrom: preview?.forkedFrom ?? null },
         { set: entries.map((e) => e.key), removed: [] });
       if (fix.failed.length) {
         settingsNote = `Settings: ${fix.failed.map((k) => `'${k}'`).join(', ')} was removed while this serve delivered it, and the ` +
@@ -24693,9 +24735,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           deliver: async (entries) => {
             const deliverTo = target;
             if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
-            await deliverSignIn({ admin: c.var.admin, actor }, tenantId, previewId, entries,
-              (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })),
-              deliveredVersion);
+            await retryUnlessHeld(c.var.admin, entries, () => deliverSettings(deliveryDeps(c), tenantId, previewId, entries,
+              (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs: deadlineMs() }),
+              { versionId: deliveredVersion }));
           },
         });
       } catch (e) {
@@ -24791,9 +24833,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
       const seededAuth = [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }];
-      await deliverSignIn({ admin: c.var.admin, actor }, tenantId, previewId, seededAuth,
-        (deadline) => retryUnlessHeld(deadline, (deadlineMs) => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }, { deadlineMs })),
-        deliveredVersion);
+      await retryUnlessHeld(c.var.admin, seededAuth, () => deliverSettings(deliveryDeps(c), tenantId, previewId, seededAuth,
+        (deadlineMs) => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }, { deadlineMs: deadlineMs() }),
+        { versionId: deliveredVersion }));
       const offered = personas.filter((p) => p.sub);
       return {
         status: 'personas',
@@ -26115,6 +26157,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ name, target, pair: null, changed: out.changed, before: out.before });
   });
 
+  /** Where one named environment's settings go. */
+  interface EnvironmentInto {
+    /** The deployment to change, found under a mark (`followBinding`): the scope's own, or a serve's. */
+    readonly at: (mark: ScopeMark | null) => Promise<VerticalClient>;
+    readonly scopeId: ScopeId;
+    readonly versionId: string;
+    readonly forkedFrom: ScopeId | null;
+  }
+
   /**
    * Take a named environment's own value for one setting off an app (#3530): production's value in its
    * place for a key both versions let it carry (`previewCarryKeys`, as a serve carries it), a removal
@@ -26124,7 +26175,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const takeSettingOffIn = async (
     c: ReqCtx, tenantId: TenantId, slug: string,
-    into: { vertical: VerticalClient; scopeId: ScopeId; versionId: string; forkedFrom: ScopeId | null },
+    into: EnvironmentInto,
     key: string,
   ): Promise<{ removedFromApp: boolean; fromProduction?: true; cause?: string }> => {
     if (!/^[A-Z][A-Z0-9_]*$/.test(key)) return { removedFromApp: false };
@@ -26137,14 +26188,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (parent && carried) {
         const source = await verticalForScope(c, parent);
         if (!source) return { removedFromApp: false, cause: 'production cannot be read for the value it carries' };
-        const value = (await source.readPreviewConfig({ tenantId, scopeId: parent.id, keys: [key] })).find((e) => e.key === key)?.value;
-        if (value !== undefined) {
-          await into.vertical.configureInstance({ tenantId, scopeId: into.scopeId, entries: [{ key, value }] });
-          return { removedFromApp: true, fromProduction: true };
-        }
+        const replaced = await whileNotMoving(deliveryDeps(c), tenantId, into.scopeId, async (under) => {
+          const value = (await source.readPreviewConfig({ tenantId, scopeId: parent.id, keys: [key] })).find((e) => e.key === key)?.value;
+          if (value === undefined) return false;
+          const entries = [{ key, value }];
+          await deliverSettings({ ...deliveryDeps(c), under }, tenantId, into.scopeId, entries, async (deadlineMs, mark) =>
+            (await into.at(mark)).configureInstance({ tenantId, scopeId: into.scopeId, entries }, { deadlineMs: deadlineMs() }));
+          return true;
+        });
+        if (replaced) return { removedFromApp: true, fromProduction: true };
       }
-      const answer = await into.vertical.configureInstance({ tenantId, scopeId: into.scopeId, entries: [], remove: [key] });
-      return { removedFromApp: removedOf(answer?.removed, [key]).length === 1 };
+      let removed: string[] = [];
+      await deliverSettings(deliveryDeps(c), tenantId, into.scopeId, [], async (deadlineMs, mark) => {
+        const answer = await (await into.at(mark)).configureInstance({ tenantId, scopeId: into.scopeId, entries: [], remove: [key] }, { deadlineMs: deadlineMs() });
+        removed = removedOf(answer?.removed, [key]);
+      }, { removes: true });
+      return { removedFromApp: removed.length === 1 };
     } catch (e) {
       if (!(e instanceof ControlPlaneError)) throw e;
       return { removedFromApp: false, cause: e.message };
@@ -26154,14 +26213,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /** Where a named environment's settings are delivered now: its scope, through the deployment it is bound to. */
   const environmentTarget = async (
     c: ReqCtx, tenantId: TenantId, slug: string, name: string,
-  ): Promise<{ vertical: VerticalClient; scopeId: ScopeId; versionId: string; forkedFrom: ScopeId | null } | { cause: string }> => {
+  ): Promise<EnvironmentInto | { cause: string }> => {
     const actor = c.get('actor');
     const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
     const scope = env?.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, tenantId, env.scopeIds[0]) : undefined;
     if (!scope?.verticalVersionId) return { cause: `the environment '${name}' serves no version` };
     const vertical = await verticalForScope(c, scope);
     if (!vertical) return { cause: await diagnoseUnboundScope(c.var.admin, actor, scope) };
-    return { vertical, scopeId: scope.id, versionId: scope.verticalVersionId, forkedFrom: scope.forkedFrom ?? null };
+    return { at: scopeFollowed(c, scope, vertical), scopeId: scope.id, versionId: scope.verticalVersionId, forkedFrom: scope.forkedFrom ?? null };
   };
 
   /**
@@ -26173,14 +26232,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const correctEnvironmentDelivery = async (
     c: ReqCtx, tenantId: TenantId, slug: string, name: string,
-    into: { vertical: VerticalClient; scopeId: ScopeId; versionId: string; forkedFrom: ScopeId | null },
+    into: EnvironmentInto,
     delivered: { set: readonly string[]; removed: readonly string[] },
   ): Promise<{ corrected: string[]; failed: string[] }> => {
     const actor = c.get('actor');
-    const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
-    const settings = env?.settings ?? {};
-    const secrets = env?.secrets ?? [];
-    const holds = (key: string) => key in settings || secrets.includes(key);
+    const heldNow = async () => {
+      const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
+      return { settings: env?.settings ?? {}, secrets: env?.secrets ?? [] };
+    };
+    const now = await heldNow();
+    const holds = (key: string) => key in now.settings || now.secrets.includes(key);
     const corrected: string[] = [];
     const failed: string[] = [];
     for (const key of delivered.set.filter((k) => !holds(k))) {
@@ -26189,13 +26250,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const back = delivered.removed.filter(holds);
     if (back.length > 0) {
       try {
-        const sealed = back.filter((key) => !(key in settings));
-        const opened = sealed.length ? await c.var.admin.openEnvironmentSecrets(actor, { tenantId, vertical: slug, name }, sealed) : {};
-        const entries = back.flatMap((key) => {
-          const value = key in settings ? settings[key] : opened[key];
-          return value === undefined ? [] : [{ key, value }];
+        // The values are read again under the mark: one may have been set, or removed, while this waited for a move.
+        const entries = await whileNotMoving(deliveryDeps(c), tenantId, into.scopeId, async (under) => {
+          const { settings, secrets } = await heldNow();
+          const sealed = back.filter((key) => !(key in settings) && secrets.includes(key));
+          const opened = sealed.length ? await c.var.admin.openEnvironmentSecrets(actor, { tenantId, vertical: slug, name }, sealed) : {};
+          const values = back.flatMap((key) => {
+            const value = key in settings ? settings[key] : opened[key];
+            return value === undefined ? [] : [{ key, value }];
+          });
+          if (values.length) {
+            await deliverSettings({ ...deliveryDeps(c), under }, tenantId, into.scopeId, values, async (deadlineMs, mark) =>
+              (await into.at(mark)).configureInstance({ tenantId, scopeId: into.scopeId, entries: values }, { deadlineMs: deadlineMs() }));
+          }
+          return values;
         });
-        if (entries.length) await into.vertical.configureInstance({ tenantId, scopeId: into.scopeId, entries });
         for (const key of back) (entries.some((e) => e.key === key) ? corrected : failed).push(key);
       } catch (e) {
         if (!(e instanceof ControlPlaneError)) throw e;
@@ -26242,19 +26311,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     let delivered = false;
     let note: string | undefined;
     const vertical = await verticalForScope(c, scope);
-    if (!vertical) {
+    const at = vertical && scopeFollowed(c, scope, vertical);
+    if (!at) {
       note = `held, but not delivered: ${await diagnoseUnboundScope(c.var.admin, actor, scope)}. The environment's next serve delivers it`;
     } else {
       try {
-        await vertical.configureInstance({ tenantId, scopeId: scope.id, entries: [{ key, value: parsed.data.value }] });
+        const entries = [{ key, value: parsed.data.value }];
+        await deliverSettings(deliveryDeps(c), tenantId, scope.id, entries, async (deadlineMs, mark) =>
+          (await at(mark)).configureInstance({ tenantId, scopeId: scope.id, entries }, { deadlineMs: deadlineMs() }));
         delivered = true;
       } catch (e) {
         if (!(e instanceof ControlPlaneError)) throw e;
         note = `held, but not delivered (${e.message}). The environment's next serve delivers it`;
       }
     }
-    if (delivered && vertical) {
-      const into = { vertical, scopeId: scope.id, versionId: scope.verticalVersionId, forkedFrom: scope.forkedFrom ?? null };
+    if (delivered && at) {
+      const into = { at, scopeId: scope.id, versionId: scope.verticalVersionId, forkedFrom: scope.forkedFrom ?? null };
       const fix = await correctEnvironmentDelivery(c, tenantId, slug, name, into, { set: [key], removed: [] });
       if (fix.corrected.length) {
         delivered = false;

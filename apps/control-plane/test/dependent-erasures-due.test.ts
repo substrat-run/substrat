@@ -220,6 +220,33 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     }
   });
 
+  it('does not wait for an app that is being moved: nothing is sent, each row stays owed, and it is asked once the move is over', async () => {
+    const subjects = [ulid(), ulid()];
+    doorOf.set(flip, 'up');
+    for (const subject of subjects) await host().admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: flip }]);
+    const due = async () => { for (const subject of subjects) await dueIn(subject, { door: -1_000 }); };
+    const kept = async () => (await doorsOf(t)).filter((d) => subjects.includes(d.subjectId));
+    // A door that was down above keeps the mark of its call for a while, which holds a move back.
+    const unmark = () => runInDurableObject(directory(), (_i, state) => void state.storage.sql.exec("DELETE FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = ''", flip));
+    await unmark();
+    expect(await runInDurableObject(directory(), (plane) => (plane as unknown as ControlPlaneDO).markScopeMove(t, flip))).toHaveProperty('mark');
+    await due();
+    asked.length = 0;
+    const started = Date.now();
+    await fire(t);
+    // A request waits up to 5 s for a move; a run waits for neither row.
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(asked).toEqual([]);
+    expect(await kept()).toMatchObject(subjects.map(() => ({ attempts: 1 })));
+    expect((await kept()).map((d) => JSON.stringify(d))).toEqual(subjects.map(() => expect.stringContaining('is being moved')));
+
+    await unmark();
+    await due();
+    await fire(t);
+    expect(asked).toEqual(['up', 'up']);
+    expect(await kept()).toEqual([]);
+  });
+
   it("leaves the own data due with its door when a run stops between the door's answer and the own data, and the next run tries it once", async () => {
     const subject = ulid();
     doorOf.set(flip, 'down');

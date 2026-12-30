@@ -713,7 +713,7 @@ import {
   sameSignIn,
   signInElsewhereIn,
   signInFlipUntil,
-  signInHoldOfIn,
+  markSettingsIn, markMoveIn, releaseMarkIn, type MoveMarked, type SettingsMarked, signInHoldOfIn,
   signInRecordOfIn,
   undetached,
   type RecordedSignIn,
@@ -8580,6 +8580,33 @@ export class ControlPlaneDO extends DurableObject {
       return this.scopeStep(tenantId, () => this.scopeFirst<null>(tenantId, { kind: 'signInAbandon', scopeId, hold })).then(() => undefined);
     }
     abandonSignInIn(this.sql, tenantId, scopeId, hold, Date.now());
+  }
+
+  /**
+   * The scope's delivery lock (`directory-tenant-sign-in.ts`): mark a settings delivery as under way, until
+   * `releaseScopeMark` or `SCOPE_MARK_MS`. Any number at once, none while the scope is being moved. Answers
+   * what the scope was bound to in the same call. No admin row: it changes nothing the directory records.
+   * K-68 step 3e (#4133): in the tenant's own object, for a tenant whose scopes are cut over.
+   */
+  markScopeSettings(tenantId: string, scopeId: string): SettingsMarked | Promise<SettingsMarked> {
+    if (this.scopesCutOver(tenantId)) return this.scopeStep(tenantId, () => this.scopeFirst<SettingsMarked>(tenantId, { kind: 'settingsMark', scopeId }));
+    return this.ctx.storage.transactionSync(() => markSettingsIn(this.sql, tenantId, scopeId, Date.now()));
+  }
+
+  /** The lock's other side: mark the scope as being moved, refused while a delivery or another move is under way. */
+  markScopeMove(tenantId: string, scopeId: string): MoveMarked | Promise<MoveMarked> {
+    const flippedAt = cutoverFlagIn(this.sql, tenantId)?.changedAt ?? null;
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, () => this.scopeFirst<MoveMarked>(tenantId, { kind: 'moveMark', scopeId, flippedAt }));
+    }
+    return this.ctx.storage.transactionSync(() => markMoveIn(this.sql, tenantId, scopeId, Date.now(), flippedAt));
+  }
+
+  releaseScopeMark(tenantId: string, scopeId: string, mark: string): void | Promise<void> {
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, () => this.scopeFirst<null>(tenantId, { kind: 'markRelease', scopeId, mark })).then(() => undefined);
+    }
+    releaseMarkIn(this.sql, tenantId, scopeId, mark);
   }
 
   /**
