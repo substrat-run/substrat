@@ -1478,7 +1478,8 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
      * K-58 step 7 (W3): the control plane's `up-call` lines admitted on the shared credential from a
      * public origin, over the window. Per script named and path (a `deploymentRef` the line names), and
      * the fleet's lines naming none: a group-by drops a line whose field is null, so those are the
-     * fleet's total less what the fleet's per-script groups hold, never a group of their own.
+     * fleet's total less what the fleet's per-script groups hold, never a group of their own. The groups
+     * are read before the total, so a line that arrives in between never hides one that names no script.
      */
     async wireUpCallCounts({ since, until, deploymentRefs }) {
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
@@ -1509,10 +1510,10 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         return { rows, complete: points < GROUP_PAGE };
       };
       const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
-      const [page, total, attributed] = await Promise.all([
+      const attributed = await grouped(onCredential, ['deploymentRef']);
+      const [page, total] = await Promise.all([
         deploymentRefs.length > 0 ? grouped([...onCredential, anyOf('deploymentRef', deploymentRefs)], ['deploymentRef', 'path']) : Promise.resolve({ rows: [], complete: true }),
         grouped(onCredential, ['admitted']),
-        grouped(onCredential, ['deploymentRef']),
       ]);
       const rows: WireUpCallCountRow[] = [];
       for (const r of page.rows) {
@@ -1530,7 +1531,8 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
      * The control plane's `up-call` lines with no proven caller, over the window, by path and by the app
      * and script serving the named scope, every origin included: each is a call `RELAY_REQUIRE_CALLER`
      * would refuse on a route it named. A group-by drops a line whose field is null, so what the per-app
-     * groups do not hold of a path's total is that path's row with no app.
+     * groups do not hold of a path's total is that path's row with no app. The per-app groups are read
+     * before the totals, so a line that arrives in between never hides one that names no app.
      */
     async relayUnprovenCounts({ since, until }) {
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
@@ -1564,7 +1566,8 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         }
         return { rows: [...counts.values()], complete: points < GROUP_PAGE };
       };
-      const [byPath, byApp] = await Promise.all([grouped(['path']), grouped(['path', 'vertical', 'deploymentRef'])]);
+      const byApp = await grouped(['path', 'vertical', 'deploymentRef']);
+      const byPath = await grouped(['path']);
       const rows = [...byApp.rows];
       for (const total of byPath.rows) {
         const attributed = byApp.rows.reduce((n, r) => (r.path === total.path ? n + r.count : n), 0);
