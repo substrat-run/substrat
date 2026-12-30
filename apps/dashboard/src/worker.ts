@@ -123,7 +123,7 @@ import { reconcileProjections } from './projection-reconcile.js';
 import { convertScopeMembership, takeUnmatchedSeat, type ConvertTuple, type ScopeMembershipConvertDeps } from './scope-membership-convert.js';
 import { membershipCopiesOwedPage, redriveOwedCopy, type MembershipCopiesOwedDeps, type RedriveCopyDeps } from './scope-membership-owed.js';
 import { directoryFor } from './directory-shadow.js';
-import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes } from './bound-scopes.js';
+import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes, WITHOUT_COPY_PHRASE } from './bound-scopes.js';
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { sendServingNotice } from './billing-notices.js';
@@ -5710,8 +5710,8 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
   return (await installChoicesOn(controlPlaneFor(c.env, node.tenantId, node.principal), verticalSlug, 'contracts')).contracts;
 }
 
-/** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. */
-async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOffered: boolean): Promise<string | null> {
+/** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. `onDataLeft` as `deleteApp`'s. */
+async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOffered: boolean, onDataLeft: () => void): Promise<string | null> {
   // Resolve the app to its scope id + hostname from the team's OWN apps only — the
   // id is theirs or it does not exist to them (list-apps is tenant-scoped).
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
@@ -5742,12 +5742,16 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOff
     appRow.app_scope_id,
     await teamIssuersFor(host, cp, apps),
   );
-  return deleteApp(host, {
-    node,
-    appScopeId: scopeId.parse(appRow.app_scope_id),
-    controlPlane: cp,
-    ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
-  });
+  return deleteApp(
+    host,
+    {
+      node,
+      appScopeId: scopeId.parse(appRow.app_scope_id),
+      controlPlane: cp,
+      ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
+    },
+    onDataLeft,
+  );
 }
 
 /**
@@ -7487,13 +7491,30 @@ async function moveScopesIn(
   return asHttp(() => moveBoundScopes(cp, { vertical: slug, ...body }));
 }
 
-async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: string[]; confirm: string; exportOffered?: boolean }) {
+async function retireScopesIn(
+  ctx: TeamContext,
+  slug: string,
+  body: {
+    scopeIds: string[];
+    confirm: string;
+    exportOffered?: boolean;
+    withoutCopy?: { scopeId: string; acknowledge: string; reason: string };
+  },
+) {
+  // #5537: re-checked here as `confirm` is, before anything is read or written.
+  if (body.withoutCopy && body.withoutCopy.acknowledge !== WITHOUT_COPY_PHRASE) {
+    throw new HTTPException(400, { message: `type “${WITHOUT_COPY_PHRASE}” to delete a snapshot fork without a copy — nothing was deleted` });
+  }
   const { cp, dash } = await boundScopesIn(ctx, slug, true);
   // D-84, as `removeAppIn` asks of a single delete, and by the same reading (`pluginInstalls`): a plugin's
   // data goes with it, so retiring one carries the confirmation that its export was offered. Judged before
   // the first install is taken down, so the answer changes nothing. It is an answer and not an error: the
   // dialog lists the plugins and offers each one's export, and an older page shows the failure's words.
-  const { exportOffered, ...retire } = body;
+  const { exportOffered, withoutCopy, ...rest } = body;
+  const retire = {
+    ...rest,
+    ...(withoutCopy ? { withoutCopy: { scopeId: withoutCopy.scopeId, reason: withoutCopy.reason } } : {}),
+  };
   if (!exportOffered) {
     const plugins = await cp.pluginInstalls();
     const asked = [...new Set(retire.scopeIds)].filter((id) => plugins.has(id));
@@ -8055,8 +8076,9 @@ const routeHandlers = {
   // Each write that can change a delegation grant re-delivers the team's (#3161).
   'dashboard/install-app': async (ctx, body) => thenSyncDelegations(ctx, installAppIn(ctx, body)),
   'dashboard/remove-app': async (ctx, { id, exportOffered }) => {
-    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id, exportOffered === 'true'));
-    return { removed: true as const, ...(dataKept === null ? {} : { dataKept }) };
+    let dataLeft = false;
+    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id, exportOffered === 'true', () => { dataLeft = true; }));
+    return { removed: true as const, ...(dataKept === null ? {} : { dataKept }), ...(dataLeft ? { dataLeft: true as const } : {}) };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed, peopleMaster, contracts }) =>
     thenSyncDelegations(ctx, retryAppIn(ctx, failed, peopleMaster, contracts)),

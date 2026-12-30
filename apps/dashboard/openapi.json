@@ -34022,6 +34022,10 @@
                     },
                     "dataKept": {
                       "type": "string"
+                    },
+                    "dataLeft": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": [
@@ -35202,6 +35206,28 @@
                   },
                   "exportOffered": {
                     "type": "boolean"
+                  },
+                  "withoutCopy": {
+                    "type": "object",
+                    "properties": {
+                      "scopeId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "acknowledge": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      }
+                    },
+                    "required": [
+                      "scopeId",
+                      "acknowledge",
+                      "reason"
+                    ]
                   }
                 },
                 "required": [
@@ -35237,6 +35263,14 @@
                             },
                             "message": {
                               "type": "string"
+                            },
+                            "copyRefused": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "unanswered": {
+                              "type": "boolean",
+                              "const": true
                             }
                           },
                           "required": [

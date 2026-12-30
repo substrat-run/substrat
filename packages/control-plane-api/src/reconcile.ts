@@ -268,7 +268,7 @@ export const CONNECTION_REVOCATIONS_MAX = 100;
 const RESEND_ROUNDS = 3;
 
 /** The waits before a key given again is delivered a second and a third time. */
-const REGIVE_RETRY_MS: readonly number[] = [100, 400];
+export const REGIVE_RETRY_MS: readonly number[] = [100, 400];
 
 /**
  * Take off the scope's serving copy each connection key the directory holds a removal of on this scope and has
@@ -290,6 +290,7 @@ export async function resendConnectionRevocations(
   node: { tenantId: TenantId; scopeId: ScopeId },
   client: ConnectionRevocationClient,
   max: number = CONNECTION_REVOCATIONS_MAX,
+  regiveWaitsMs: readonly number[] = REGIVE_RETRY_MS,
 ): Promise<void> {
   const readTakenBack = () => admin.listConnectionGrants(actor, node.tenantId, { takenBackOn: node.scopeId });
   const keyOf = (g: { connectionId: string; permission: string }) => `${g.connectionId}\n${g.permission}`;
@@ -314,7 +315,7 @@ export async function resendConnectionRevocations(
         failed = { err };
       }
       left -= sent.size;
-      const again = await deliverGivenAgain(admin, actor, node, client, (g) => sent.has(keyOf(g)));
+      const again = await deliverGivenAgain(admin, actor, node, client, (g) => sent.has(keyOf(g)), regiveWaitsMs);
       if (failed) throw failed.err;
       if (owed.length > sent.size) {
         throw new ControlPlaneError(503, `${owed.length - sent.size} more connection grants taken back on scope ${node.scopeId} are still held there; the next reconcile takes them off`);
@@ -335,6 +336,7 @@ async function deliverGivenAgain(
   node: { tenantId: TenantId; scopeId: ScopeId },
   client: ConnectionRevocationClient,
   which: (g: { connectionId: string; permission: string }) => boolean,
+  waitsMs: readonly number[],
 ): Promise<boolean> {
   const live = (await admin.listConnectionGrants(actor, node.tenantId))
     .filter((g) => which(g) && (g.scopeId === null || g.scopeId === node.scopeId));
@@ -345,7 +347,7 @@ async function deliverGivenAgain(
         await (g.entity ? client.connectorEntityGrant({ ...grant, entity: g.entity }) : client.connectorGrant(grant));
         break;
       } catch (err) {
-        const wait = REGIVE_RETRY_MS[attempt];
+        const wait = waitsMs[attempt];
         if (wait === undefined || (err instanceof ControlPlaneError && err.status > 0 && err.status < 500)) throw err;
         await new Promise((resolve) => setTimeout(resolve, wait));
       }

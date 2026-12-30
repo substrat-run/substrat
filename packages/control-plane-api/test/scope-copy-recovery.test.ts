@@ -1307,6 +1307,36 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(await statusOf(sid)).toBe('active');
     });
 
+    it('a fork’s delete refuses a kept copy before anything goes, and deleting without a copy wipes both stores', async () => {
+      await servingOnce();
+      const prod = await install();
+      const fork = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: fork, vertical: slug, forkedFrom: prod, kind: 'archive' });
+      await host.admin.activateScope(staff, t, fork);
+      const from = refOf.get(versions.v1)!;
+      await host.admin.setScopeServingRef(staff, t, fork, SERVING);
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, fork, from, move, { role: 'source', leaseMs: SCOPE_COPY_LEASE_MS });
+      await host.admin.settleScopeScriptCopy(staff, t, fork, from, move, 'kept');
+      storesOf(SERVING).set(fork, { tables: notes('serving'), loadStamp: ulid(), revision: '1' });
+      storesOf(from).set(fork, { tables: notes('kept', 'late write'), loadStamp: ulid(), revision: '2' });
+      keptIn.add(`${from} ${fork}`);
+      const del = (body: unknown) => backed().request(`/tenants/${t}/scopes/${fork}/delete`, { method: 'POST', headers: asStaff, body: JSON.stringify(body) });
+
+      const refused = await del({});
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ reason: 'kept_copy', copyRefused: true });
+      expect(await statusOf(fork)).toBe('active');
+      expect(storeOf(SERVING, fork).tables).toEqual(notes('serving'));
+      expect(storeOf(from, fork).tables).toEqual(notes('kept', 'late write'));
+      expect(await backupsOf(fork)).toEqual([]);
+
+      const deleted = await del({ withoutCopy: { reason: 'the kept copy is not wanted' } });
+      expect(deleted.status, await deleted.clone().text()).toBe(200);
+      expect(await host.admin.getScopeRecord(staff, t, fork)).toBeUndefined();
+      expect([storesOf(SERVING).has(fork), storesOf(from).has(fork)]).toEqual([false, false]);
+    });
+
     it('refuses while a kept copy is in another script, saying how many, and backup=false is the way past', async () => {
       const { sid, from } = await keptElsewhere();
 

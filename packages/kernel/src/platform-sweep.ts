@@ -167,6 +167,11 @@ export interface ConnectorSweepAnswer {
    */
   failed: readonly { scopeId: string; error: string; said?: string; whole?: true; waitsForPerson?: ConnectorPersonWait }[];
   unsupported?: readonly { scopeId: string; reason: string }[];
+  /**
+   * How often the connection asks to be swept, as the app's own connector declares it: the shortest over
+   * its bindings. Absent where one of them declares none, or has more to read now.
+   */
+  sweepEveryMinutes?: number;
 }
 
 /**
@@ -203,7 +208,7 @@ const waitsForPersonOf = (value: unknown): { waitsForPerson?: ConnectorPersonWai
 /** {@link ConnectorSweepAnswer} out of whatever a sweeper resolved with, or null when it says neither. */
 export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | null {
   if (typeof result !== 'object' || result === null) return null;
-  const { found, failed, unsupported } = result as { found?: unknown; failed?: unknown; unsupported?: unknown };
+  const { found, failed, unsupported, sweepEveryMinutes } = result as { found?: unknown; failed?: unknown; unsupported?: unknown; sweepEveryMinutes?: unknown };
   if (typeof found !== 'number' || !Array.isArray(failed)) return null;
   return {
     found,
@@ -220,6 +225,7 @@ export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | 
         ...(f.whole === true ? { whole: true as const } : {}),
         ...waitsForPersonOf(f.waitsForPerson),
       })),
+    ...(typeof sweepEveryMinutes === 'number' ? { sweepEveryMinutes } : {}),
   };
 }
 
@@ -5052,6 +5058,8 @@ const CONNECTOR_PERSON_WAIT_MS = 24 * 3_600_000;
 
 /** The interval a provider with none of its own is taken to be swept at, for the failure back-off. */
 const CONNECTOR_FAILURE_BASE_MS = 15 * 60_000;
+/** Passes do not start to the second: a sweep due within this is due now, not a whole pass later. */
+const CONNECTOR_INTERVAL_SLACK_MS = 60_000;
 
 /**
  * How long an open attempt marker stands for a sweep still running, in shares of the connection's time
@@ -5377,7 +5385,9 @@ async function sweepConnections(
     const personWait = connectionPersonWaitOf(c);
     // Read before the sweep, so what changes while it runs ends the wait at the next pass. Only for a
     // connection already failing: a first failure is not waited out, so it costs a healthy one nothing.
-    const before = failing ? await stateNow() : undefined;
+    // And for one whose connector asked for an interval, which holds only while the same is true.
+    const every = options.sweepEveryMinutes?.[c.provider] ? undefined : marker.marker?.every;
+    const before = failing || every ? await stateNow() : undefined;
     if (failing) {
       const [newestOk] = await host.admin
         .listSweepRuns(options.actor, { kind: 'connector', unit: c.id, outcome: 'ok', limit: 1 })
@@ -5507,6 +5517,16 @@ async function sweepConnections(
       }
     } catch (err) {
       report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read which of the connection's scopes are active: ${message(err)}`, ...factsOf(err) });
+    }
+    // The interval the app's own connector declares. Held only after a sweep that went well, and only while
+    // the credential, the bindings, the grants and the versions are what that sweep ran against. No
+    // `onNextAttempt`, as for a wait above: the connection's own alarm keeps its cadence and sees a change.
+    if (every?.against !== undefined && every.against === before && !openAttempt && !failing && !progressed && landingFailed.length === 0) {
+      const last = Date.parse(marker.marker?.lastPolledAt ?? '');
+      if (clock() - last < every.minutes * 60_000 - CONNECTOR_INTERVAL_SLACK_MS) {
+        report.connectionsSkipped += 1;
+        return;
+      }
     }
     const everyMinutes = options.sweepEveryMinutes?.[c.provider];
     // The last sweep that polled, from the marker's close where it says (an OK row may be held back for
@@ -5663,7 +5683,8 @@ async function sweepConnections(
       await record('ok', row);
       // It works again, whether or not this sweep had to call the provider to know.
       if (personWait) await host.admin.recordConnectionUse(c.id, { ok: true }, { tenantId: c.tenantId }).catch(() => undefined);
-      await closeAttempt({ outcome: 'ok', landed: landedCount });
+      const minutes = answer?.sweepEveryMinutes;
+      await closeAttempt({ outcome: 'ok', landed: landedCount, every: minutes ? { minutes, ...(before ? { against: before } : {}) } : null });
     }
   });
 

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeBackup, type ScopeDumpTable, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ControlPlaneError, type RetirePlan, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createR2BackupStore, type ScopeBackupStore } from '../src/index.js';
+import { ControlPlaneError, FORK_DELETE_COPY_DAYS, type RetirePlan, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createR2BackupStore, type ScopeBackupStore } from '../src/index.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 
 /**
@@ -32,12 +32,17 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
   const bound = async (t: TenantId, s: ScopeId) => (await host.admin.listHostnames(staff, { tenantId: t, scopeId: s })).map((h) => h.hostname);
   const statusOf = async (t: TenantId, s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))?.status;
 
-  /** One live scope with one name, a backup store whose commit runs `onCommit`, and a vertical recording its wipe. */
-  async function world(opts: { status?: 'active' | 'archived'; onCommit?: (s: ScopeId) => Promise<void>; failCopy?: boolean; failWipes?: number } = {}) {
+  /** One live scope with one name, a backup store whose commit runs `onCommit`, and a vertical recording its wipe. `fork`: a fork of another scope. */
+  async function world(opts: { status?: 'active' | 'archived'; onCommit?: (s: ScopeId) => Promise<void>; failCopy?: boolean; failWipes?: number; fork?: boolean } = {}) {
     const t = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: `rp-${t.toLowerCase()}`, name: 'retire plan' });
     const s = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'demo-vert' });
+    const parent = scopeId.parse(ulid());
+    if (opts.fork) await host.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: 'demo-vert' });
+    await host.provisionScope(staff, {
+      tenantId: t, scopeId: s, vertical: 'demo-vert',
+      ...(opts.fork ? { forkedFrom: parent, forkedAt: new Date().toISOString() } : {}),
+    });
     await host.admin.activateScope(staff, t, s);
     const hostname = `rp-${s.toLowerCase()}.example.com`;
     await host.admin.bindHostname(staff, { hostname, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: true });
@@ -75,7 +80,10 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': vertical }, scopeBackups: store });
     const post = (path: string, body: unknown) => api.request(`/tenants/${t}/scopes/${s}/${path}`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
     const plan = async () => (await (await api.request(`/tenants/${t}/scopes/${s}/retire-plan`, { headers: auth })).json()) as RetirePlan;
-    return { t, s, hostname, order, post, plan };
+    const del = (body?: unknown) =>
+      api.request(`/tenants/${t}/scopes/${s}`, { method: 'DELETE', headers: auth, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const delCopied = (body: unknown) => post('delete', body);
+    return { t, s, hostname, order, post, plan, del, delCopied, store };
   }
 
   it('the reap takes the copy with the names bound, then releases exactly them, then wipes', async () => {
@@ -248,5 +256,88 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     expect(again.status, await again.clone().text()).toBe(200);
     expect(await bound(w.t, w.s)).toEqual([]);
     expect(await statusOf(w.t, w.s)).toBe('reaped');
+  });
+
+  // #5537: a fork's delete takes what an archive takes, a confirmed plan and a copy first.
+  it('a fork’s delete on the copy route takes it with the names bound, then releases them, wipes and removes the row', async () => {
+    const w = await world({ fork: true });
+    const confirmed = await w.plan();
+    const from = Date.now();
+    const res = await w.delCopied({ plan: confirmed });
+    const to = Date.now();
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await res.json()).toMatchObject({ deleted: w.s, backup: { scopeId: w.s } });
+    expect(w.order).toEqual(['copy:1 name(s) bound', 'wipe:0 name(s) bound']);
+    expect(await statusOf(w.t, w.s)).toBeUndefined();
+    // The copy is ended as long from the delete as people are told.
+    const [copy] = await w.store.list({ tenantId: w.t, scopeId: w.s });
+    const endedAt = Date.parse(copy!.expiresAt!) - FORK_DELETE_COPY_DAYS * 86_400_000;
+    expect(endedAt).toBeGreaterThanOrEqual(from);
+    expect(endedAt).toBeLessThanOrEqual(to);
+  });
+
+  it('a fork’s plain DELETE takes no copy, as before', async () => {
+    const w = await world({ fork: true });
+    expect((await w.del()).status).toBe(200);
+    expect(w.order).toEqual(['wipe:0 name(s) bound']);
+    expect(await statusOf(w.t, w.s)).toBeUndefined();
+  });
+
+  type World = Awaited<ReturnType<typeof world>>;
+  const late = (w: { t: TenantId; s: ScopeId }) =>
+    host.admin.bindHostname(staff, { hostname: `late-${w.s.toLowerCase()}.example.com`, tenantId: w.t, scopeId: w.s, surface: 'app', region: null, canonical: false });
+
+  it.each<[string, Parameters<typeof world>[0], (w: World) => Promise<RetirePlan | undefined>, string]>([
+    ['whose copy fails', { failCopy: true }, async () => undefined, 'backup_failed'],
+    ['whose plan moved', {}, async (w) => { const p = await w.plan(); await late(w); return p; }, 'plan_changed'],
+    [
+      'archived with its stores fenced by an earlier try',
+      { status: 'archived' },
+      async (w) => { await host.admin.markScopeStoresFenced(staff, w.t, w.s); return undefined; },
+      'delete_started',
+    ],
+  ])('a fork’s delete %s is refused with its data, row and names kept', async (_, opts, before, reason) => {
+    const w = await world({ ...opts, fork: true });
+    const confirmed = await before(w);
+    const was = await statusOf(w.t, w.s);
+    const res = await w.delCopied(confirmed ? { plan: confirmed } : {});
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    const answer = (await res.json()) as { reason: string; copyRefused?: true };
+    expect(answer.reason).toBe(reason);
+    // Marked only where the copy is what refused, so nothing else offers to delete without one.
+    expect(answer.copyRefused).toBe(reason === 'plan_changed' ? undefined : true);
+    expect(w.order).not.toContain('wipe:0 name(s) bound');
+    expect(await statusOf(w.t, w.s)).toBe(was);
+    expect(await bound(w.t, w.s)).toContain(w.hostname);
+  });
+
+  it('a name bound while a fork’s copy is taken refuses the delete after it', async () => {
+    const w: World = await world({ fork: true, onCommit: async () => { await late(w); } });
+    const res = await w.delCopied({ plan: await w.plan() });
+    expect(res.status).toBe(409);
+    expect(w.order).toEqual(['copy:1 name(s) bound']);
+    expect(await bound(w.t, w.s)).toHaveLength(2);
+  });
+
+  it('after a refused copy, deleting without one takes none and keeps the reason in the audit entry', async () => {
+    const w = await world({ fork: true, failCopy: true });
+    expect((await w.delCopied({ plan: await w.plan() })).status).toBeGreaterThanOrEqual(500);
+    const res = await w.delCopied({ plan: await w.plan(), withoutCopy: { reason: '  it will not copy  ' } });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await res.json()).not.toHaveProperty('backup');
+    expect(w.order).toEqual(['wipe:0 name(s) bound']);
+    const [entry] = await host.admin.auditLog(staff, { scopeId: w.s, action: 'deleteSnapshot' });
+    expect(entry!.after).toMatchObject({ withoutCopy: { reason: 'it will not copy' } });
+  });
+
+  it.each<[string, boolean, unknown, number]>([
+    ['with a key the route does not take', true, { backup: false }, 400],
+    ['with a blank reason', true, { withoutCopy: { reason: '   ' } }, 400],
+    ['of a scope that is not a fork', false, { withoutCopy: { reason: 'x' } }, 409],
+  ])('a delete without a copy %s is refused, with nothing done', async (_, fork, body, status) => {
+    const w = await world({ fork });
+    expect((await w.delCopied(body)).status).toBe(status);
+    expect(w.order).toEqual([]);
+    expect(await statusOf(w.t, w.s)).toBe('active');
   });
 });

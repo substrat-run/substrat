@@ -654,19 +654,23 @@ export function App() {
       if (deletingRef.current) return;
       deletingRef.current = true;
       try {
+        // #5537: the words for stored data the plane could not delete, or nothing.
+        let dataLeft = '';
         if (DEV_MOCK) setApps((a) => a.filter((x) => x.id !== app.id));
         else {
-          const { dataKept: why } = await teamClient().removeApp({ id: app.id, ...(opts?.exportOffered ? { exportOffered: 'true' as const } : {}) });
+          const answer = await teamClient().removeApp({ id: app.id, ...(opts?.exportOffered ? { exportOffered: 'true' as const } : {}) });
+          const why = answer.dataKept;
+          if (answer.dataLeft) dataLeft = ' Some of its stored data could not be deleted; we have recorded it.';
           await reloadApps();
           if (why !== undefined) {
             if (!opts?.stay) go('/apps');
-            setDataKept({ app, why });
+            setDataKept({ app, why: why + dataLeft });
             return;
           }
         }
         // #3614: a plugin deleted from its host's page leaves the reader there.
         if (!opts?.stay) go('/apps');
-        setToast({ status: 'success', title: `${app.name} deleted`, detail: 'Its hostname is offline; audit history is retained.' });
+        setToast({ status: dataLeft ? 'warning' : 'success', title: `${app.name} deleted`, detail: `Its hostname is offline; audit history is retained.${dataLeft}` });
       } catch (e) {
         // D-84: the server found a plugin the page did not know was one; the dialog then asks for the export.
         if (isApiError(e) && e.status === 412 && JSON.stringify(e.body ?? '').includes('plugin_export_not_offered')) return 'export-first';

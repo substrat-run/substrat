@@ -346,6 +346,7 @@ import {
   reconcileEnvironmentScope,
   reconcilePayloadFor,
   reconcileOutcomeOf,
+  releaseReconciledCopy,
   reconcileThenReassert,
   reconcilePendingHostnames,
   runHostnameIssuance,
@@ -4876,6 +4877,7 @@ function socialRelayDepsFor(env: Env, relay: SocialRelayOptions): ScopeReconcile
         provisioner: provisionHostnameFor(env),
       }),
     deploymentOf: async (scope) => (await scopeDeployment(ladder, SWEEP_ACTOR, scope))?.client,
+    delivery: { admin, actor: SWEEP_ACTOR },
   };
 }
 
@@ -6180,7 +6182,8 @@ async function handOverTenantDueWork(
   const before = index
     ? await readTenantDueIndexRows(index, [...byTenant.keys()], (err) => console.error('tenant due index read failed', { site, err }))
     : undefined;
-  const coverage = index ? tenantDueCoverage() : undefined;
+  // The reap site's rows are the directory's own writes' to arm (a copy's removal), so a tenant whose row was not held is named there.
+  const coverage = index ? tenantDueCoverage({ nameUnheld: site === 'reap' }) : undefined;
   let failures = 0;
   for (const [tenant, items] of byTenant) {
     try {
@@ -6266,11 +6269,13 @@ async function armOwedErasuresMet(env: Env, due: readonly { tenantId: string; ne
 /** A `now` past every next try the ladder can set: the due read with it answers a tenant's earliest row. */
 const OWED_ERASURE_EARLIEST_NOW = '9999-12-31T23:59:59.999Z';
 
-/** K-63 (#3624): how the pass and the tenant's alarm ask a dependent's door: the API's own ladder, the dispatch rungs in its order. */
+/** K-63 (#3624): how the pass and the tenant's alarm ask a dependent's door: the API's own ladder, the dispatch rungs in its order.
+ *  An app being moved is not waited for: the rows behind it would wait too, and its row is tried again anyway. */
 function dependentEraseFor(env: Env, host: ReturnType<typeof hostFor>) {
   return erasePersonAtScope({
     admin: host.admin,
     actor: SWEEP_ACTOR,
+    moveWaitMs: 0,
     deploymentOf: async (scope) => (await scopeDeployment(scopeDeploymentLadderFor(env), SWEEP_ACTOR, scope))?.client,
   });
 }
@@ -6855,7 +6860,7 @@ async function reconcileOneScope(
     // #2071: the version just asserted reached, so the shapes are that version's reviewed ones.
     expected,
   );
-  return reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, client, payload);
+  return reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, client, payload, { scope: rec, reached });
 }
 
 /**
@@ -6866,10 +6871,12 @@ async function reconcileOneScope(
  * Exported so the sweep's own path is tested, not only the helper it goes through.
  */
 export async function reconcileReachedScope(
-  admin: Parameters<typeof reconcileThenReassert>[0],
+  admin: Parameters<typeof reconcileThenReassert>[0] & Parameters<typeof releaseReconciledCopy>[0]['admin'],
   node: { tenantId: TenantId; scopeId: ScopeId },
   client: Pick<VerticalClient, 'reconcileInstance'> & Parameters<typeof reconcileThenReassert>[3],
   payload: Awaited<ReturnType<typeof reconcilePayloadFor>>,
+  /** How the deployment was chosen, by which a mark it answers on the scope's live store is settled. */
+  chosen?: { scope: Parameters<typeof releaseReconciledCopy>[1]; reached: Parameters<typeof releaseReconciledCopy>[2] },
 ): Promise<'unsupported' | ReconcileOutcome> {
   const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, client, (carry) =>
     reconcileOrUnsupported(() =>
@@ -6888,6 +6895,7 @@ export async function reconcileReachedScope(
       }),
     ),
   );
+  if (chosen) await releaseReconciledCopy({ admin, actor: SWEEP_ACTOR }, chosen.scope, chosen.reached, outcome);
   // #2185: with whether it finished the version's retirements, for the receipt the sweep writes.
   return outcome === 'unsupported' ? 'unsupported' : reconcileOutcomeOf(payload.entityGrants, outcome, payload.entitlements);
 }

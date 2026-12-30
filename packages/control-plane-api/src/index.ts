@@ -67,6 +67,7 @@ export {
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
 export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
+export { copyRefusalOf, FORK_DELETE_COPY_DAYS, type CopyRefusal } from './copy-refusal.js';
 export { connectorReconnectRequest, mintConnectorReconnect } from './connector-oauth-reconnect.js';
 export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
@@ -223,7 +224,7 @@ export {
   CATALOG_SCRIPT_FRESH_DAYS, catalogScriptsOnDay, createCatalogScriptReader, readCatalogScripts, type CatalogScripts,
 } from './catalog-scripts.js';
 export {
-  assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
+  assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, releaseReconciledCopy, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
   settleExpiredScopeScriptCopies, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
 export { scopeDeployment, versionReachedAt } from './scope-deployment.js';
@@ -720,6 +721,7 @@ export {
   SETTLE_GRACE_MS,
   UNRECORDED_OUTCOME_LOG,
 } from './audited-change.js';
+export { UNDER_MARK_MS } from './sign-in-record.js';
 export type { AuditedChange, AuditedChangeSpec, AuditedRow, SettleAdmin, SettleOptions, SettleResult } from './audited-change.js';
 export {
   createCustomHostnameProvisioner,
@@ -764,6 +766,7 @@ export type {
   ServiceMetricsRow,
   RecentLogEvent,
   RecentLogs,
+  LogsEmptyReason,
   TenantMetricsBucket,
   ConnectorCallsBucket,
   PublicReadRow,
@@ -802,6 +805,7 @@ export {
   REQUEST_SEARCH_NOT_COUNTED,
   LOG_PATTERN_TOP,
   LOGS_INCOMPLETE_HEADER,
+  LOGS_EMPTY_REASON_HEADER,
   INVOCATION_KINDS,
   invocationKindOf,
   outboundCallsOf,

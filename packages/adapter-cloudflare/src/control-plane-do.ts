@@ -713,7 +713,7 @@ import {
   sameSignIn,
   signInElsewhereIn,
   signInFlipUntil,
-  signInHoldOfIn,
+  markSettingsIn, markMoveIn, releaseMarkIn, type MoveMarked, type SettingsMarked, signInHoldOfIn,
   signInRecordOfIn,
   undetached,
   type RecordedSignIn,
@@ -2708,6 +2708,8 @@ interface CopiedTableDef {
   reference?: DirectoryReferenceKind | null;
   horizon?: number | null;
   row_count?: number | null;
+  /** Set when rows of a by-reference table were replaced while this copy was open (`markReferenceReplaced`). */
+  touched?: number | null;
 }
 
 function decodeDirectoryDumpCursor(cursor: string): DirectoryDumpCursor {
@@ -2915,14 +2917,22 @@ export class ControlPlaneDO extends DurableObject {
     return dueAt <= 8.64e15 ? dueAt : undefined;
   }
 
-  private armSnapshotReap(scopeId: string, expiresAt: string | null): void {
+  /**
+   * A temporary copy's removal, due on its tenant's alarm at its expiry. Armed from the write itself: the tenant
+   * is the one the write named and the expiry is the one it wrote, so a directory row that did not land (or a
+   * read of it that finds none) leaves the alarm armed all the same. The alarm judges the row again when it
+   * wakes, and a scope that is not a copy answers `done`, so a row armed for one holds nothing. A scope with no
+   * expiry arms nothing.
+   */
+  private armSnapshotReap(tenantId: string, scopeId: string, expiresAt: string | null): void {
     if (expiresAt === null) return;
-    const row = this.sql.exec<{ tenant_id: string }>(
-      "SELECT tenant_id FROM scopes WHERE scope_id = ? AND (forked_from IS NOT NULL OR kind = 'preview')",
-      scopeId,
-    ).toArray()[0];
     const dueAt = Date.parse(expiresAt);
-    if (row && Number.isFinite(dueAt)) this.armTenantDueWork(row.tenant_id, [{ kind: 'snapshot', unit: scopeId, dueAt }]);
+    if (Number.isFinite(dueAt)) this.armTenantDueWork(tenantId, [{ kind: 'snapshot', unit: scopeId, dueAt }]);
+  }
+
+  /** A provision's own record says whether the scope is a temporary copy: a fork, or a preview. */
+  private armProvisionedSnapshotReap(tenantId: string, scopeId: string, record: { kind: string; forkedFrom: string | null; expiresAt: string | null }): void {
+    if (record.forkedFrom !== null || record.kind === 'preview') this.armSnapshotReap(tenantId, scopeId, record.expiresAt);
   }
 
   constructor(ctx: DurableObjectState, env: unknown) {
@@ -4428,6 +4438,9 @@ export class ControlPlaneDO extends DurableObject {
     const defs = (this.sql
       .exec(`SELECT * FROM ${COPY_TABLES_TABLE} WHERE ord >= ? ORDER BY ord`, at.ord)
       .toArray() as unknown as CopiedTableDef[]);
+    // Every table not read to its end yet, not only this page's: a paused copy then ends on the page it resumes
+    // with, and its taker starts a new one at once.
+    if (mode === 'on') this.assertReferencesNotReplaced(defs);
     const tables: ScopeDumpTable[] = [];
     const remaining: { table: string; rows: number }[] = [];
     let bytes = 0;
@@ -4521,6 +4534,27 @@ export class ControlPlaneDO extends DurableObject {
     }
   }
 
+  /**
+   * Rows of a by-reference table were deleted and written again. The new rows may take the rowids the old ones
+   * had, in another order, so pages read before and after would carry one key twice and another never, with the
+   * count unchanged. Marked in the copy's own list, in the writer's transaction; with no copy open nothing is written.
+   */
+  private markReferenceReplaced(table: string): void {
+    if (!tableExists(this.sql, COPY_TABLES_TABLE)) return;
+    // `SELECT *`: a copy begun by earlier code has no such column, and reads this table from its snapshot.
+    const def = this.sql.exec(`SELECT * FROM ${COPY_TABLES_TABLE} WHERE name = ?`, table).toArray()[0] as unknown as CopiedTableDef | undefined;
+    if (!def?.reference || def.touched !== null) return;
+    this.sql.exec(`UPDATE _directory_copy_tables SET touched = 1 WHERE ord = ?`, def.ord);
+  }
+
+  /** No by-reference table among `defs` had rows replaced since the copy began (`markReferenceReplaced`). */
+  private assertReferencesNotReplaced(defs: readonly CopiedTableDef[]): void {
+    const replaced = defs.find((d) => d.touched);
+    if (replaced) {
+      throw substratError('conflict', `directory table ${replaced.name} had rows replaced while this copy was read; start again`);
+    }
+  }
+
   /** The rows a by-reference table holds now under its horizon: one count, a row read for each of them. */
   private referenceRemaining(def: CopiedTableDef): number {
     const { n } = this.sql
@@ -4594,7 +4628,7 @@ export class ControlPlaneDO extends DurableObject {
       this.sql.exec(`INSERT INTO _directory_copy (copy_id, captured_at, mode) VALUES (?, ?, ?)`, copyId, capturedAt, mode);
       this.sql.exec(
         `CREATE TABLE ${COPY_TABLES_TABLE} (ord INTEGER PRIMARY KEY, name TEXT NOT NULL, ddl TEXT NOT NULL, columns TEXT NOT NULL,
-           reference TEXT, horizon INTEGER, row_count INTEGER)`,
+           reference TEXT, horizon INTEGER, row_count INTEGER, touched INTEGER)`,
       );
       const defs = this.dumpTableDefs();
       defs.forEach(({ name, sql }, ord) => {
@@ -6115,7 +6149,7 @@ export class ControlPlaneDO extends DurableObject {
     // Idempotency is on the scope_id (§3.3: idempotent and journaled — safe to re-run), so an existing
     // scope short-circuits before the slug check: re-provisioning must not collide with itself.
     const created = provisionScopeIn(this.scopeStore(), tenantId, scopeId, record, createdAt, this.inheritedServingRef(record));
-    if (created) this.armSnapshotReap(scopeId, record.expiresAt);
+    if (created) this.armProvisionedSnapshotReap(tenantId, scopeId, record);
     return created;
   }
 
@@ -6188,7 +6222,7 @@ export class ControlPlaneDO extends DurableObject {
         if (isSubstratError(err) && (routed || this.abandonedScopeRoute(tenantId, scopeId))) unrouteScopeIn(this.sql, scopeId);
         throw err;
       }
-      if (created) this.armSnapshotReap(scopeId, record.expiresAt);
+      if (created) this.armProvisionedSnapshotReap(tenantId, scopeId, record);
       return created;
     });
   }
@@ -8394,7 +8428,11 @@ export class ControlPlaneDO extends DurableObject {
     // D-83: an expiry on a named environment's active preview is refused in the write that would set it,
     // answered as `environment:<name>` (the host builds the refusal), so an environment stays pinned.
     const armed = (written: boolean | string): boolean | string => {
-      if (written === true) this.armSnapshotReap(scopeId, expiresAt);
+      if (written === true && expiresAt !== null) {
+        // The host names the tenant in the entry it writes. An entry that names none leaves only this copy to say whose the scope is.
+        const owner = audit.tenantId ?? this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0]?.tenant_id;
+        if (owner) this.armSnapshotReap(owner, scopeId, expiresAt);
+      }
       return written;
     };
     const cut = this.scopeCutOverTenant(scopeId, 'setScopeExpiresAt', audit.tenantId);
@@ -8557,6 +8595,33 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
+   * The scope's delivery lock (`directory-tenant-sign-in.ts`): mark a settings delivery as under way, until
+   * `releaseScopeMark` or `SCOPE_MARK_MS`. Any number at once, none while the scope is being moved. Answers
+   * what the scope was bound to in the same call. No admin row: it changes nothing the directory records.
+   * K-68 step 3e (#4133): in the tenant's own object, for a tenant whose scopes are cut over.
+   */
+  markScopeSettings(tenantId: string, scopeId: string): SettingsMarked | Promise<SettingsMarked> {
+    if (this.scopesCutOver(tenantId)) return this.scopeStep(tenantId, () => this.scopeFirst<SettingsMarked>(tenantId, { kind: 'settingsMark', scopeId }));
+    return this.ctx.storage.transactionSync(() => markSettingsIn(this.sql, tenantId, scopeId, Date.now()));
+  }
+
+  /** The lock's other side: mark the scope as being moved, refused while a delivery or another move is under way. */
+  markScopeMove(tenantId: string, scopeId: string): MoveMarked | Promise<MoveMarked> {
+    const flippedAt = cutoverFlagIn(this.sql, tenantId)?.changedAt ?? null;
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, () => this.scopeFirst<MoveMarked>(tenantId, { kind: 'moveMark', scopeId, flippedAt }));
+    }
+    return this.ctx.storage.transactionSync(() => markMoveIn(this.sql, tenantId, scopeId, Date.now(), flippedAt));
+  }
+
+  releaseScopeMark(tenantId: string, scopeId: string, mark: string): void | Promise<void> {
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, () => this.scopeFirst<null>(tenantId, { kind: 'markRelease', scopeId, mark })).then(() => undefined);
+    }
+    releaseMarkIn(this.sql, tenantId, scopeId, mark);
+  }
+
+  /**
    * The end of the window after the tenant's last flip of its directory cut-over, in which neither side
    * sees the holds the other kept (`directory-tenant-sign-in.ts`); null for a tenant never flipped. Read
    * from the stored flag whatever the switch: a directory restarted with it off has no cut-over built,
@@ -8587,7 +8652,7 @@ export class ControlPlaneDO extends DurableObject {
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntryInput): boolean | Promise<boolean> {
     const now = new Date().toISOString();
     const armed = (written: boolean): boolean => {
-      if (written) this.armSnapshotReap(scopeId, expiresAt);
+      if (written) this.armSnapshotReap(tenantId, scopeId, expiresAt);
       return written;
     };
     if (this.scopesCutOver(tenantId)) {
@@ -10204,7 +10269,15 @@ export class ControlPlaneDO extends DurableObject {
   // -- the daily Cloudflare cost rollup (#3316) — kernel `cost-rollup.ts` -----------
   // Attributed through the directory inside the transaction that records the day.
   recordCostDay(input: CostDayReadInput): { recorded: number } {
-    return { recorded: this.ctx.storage.transactionSync(() => recordCostDayRows(doRedactionSql(this.sql), input)) };
+    return {
+      recorded: this.ctx.storage.transactionSync(() => {
+        // A successful read replaces the rows its day holds: those an earlier pass's script count left.
+        const replaces = !('error' in input) && this.sql.exec(`SELECT 1 FROM _substrat_cost_days WHERE day = ? LIMIT 1`, input.day).toArray().length > 0;
+        const recorded = recordCostDayRows(doRedactionSql(this.sql), input);
+        if (replaces) this.markReferenceReplaced('_substrat_cost_days');
+        return recorded;
+      }),
+    };
   }
 
   recordCostContainers(input: CostContainersInput): CostContainersResult {
