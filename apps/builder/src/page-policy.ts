@@ -3,7 +3,7 @@
  *
  * The studio shows an app somebody generated beside the person who is signed in. The preview is a
  * frame on another origin with a sandbox of its own (web/src/PreviewFrame.tsx); this is the page's
- * half: what the page itself may load, that it frames https alone, and that nothing frames it, a
+ * half: what the page itself may load, that it frames https pages alone, and that nothing frames it, a
  * preview that redirects here included.
  */
 
@@ -25,7 +25,10 @@ export const PAGE_POLICY = [
 	"img-src 'self' data:",
 	// The editor starts its language workers from a blob that imports the source above.
 	"worker-src 'self' blob:",
-	'frame-src https:',
+	// `data:` as well: Web Awesome fetches the icons built into its components from data addresses.
+	"connect-src 'self' data:",
+	// The schemes besides https are links that open another program: a refused one would replace the app with an error page.
+	'frame-src https: mailto: tel:',
 	"frame-ancestors 'none'",
 	"object-src 'none'",
 	"base-uri 'none'",
@@ -42,7 +45,8 @@ export function withPagePolicy<A extends unknown[]>(fetch: (...args: A) => Respo
 	return async (...args) => {
 		const answer = await fetch(...args);
 		const response = new Response(answer.body, answer);
-		response.headers.set('content-security-policy', PAGE_POLICY);
+		// Added to one the answer already has: a browser holds a page to every policy it carries.
+		response.headers.append('content-security-policy', PAGE_POLICY);
 		return response;
 	};
 }

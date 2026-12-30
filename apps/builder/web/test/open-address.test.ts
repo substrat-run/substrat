@@ -25,6 +25,7 @@ describe('the preview’s "open a URL yourself" field', () => {
 		['/acme', /whole address/],
 		['https://builder.example/acme', /cannot open itself/],
 		['https://BUILDER.example:443/', /cannot open itself/],
+		['https://builder.example./', /cannot open itself/],
 		['https:\\\\builder.example', /cannot open itself/],
 		// The studio's name before the @ is a user name, and the host another.
 		['https://builder.example@app.example/', /before the @/],
@@ -35,7 +36,10 @@ describe('the preview’s "open a URL yourself" field', () => {
 
 	it('local also opens http, and still neither itself nor a script', () => {
 		expect(openAddress('http://localhost:5273', LOCAL)).toEqual({ url: 'http://localhost:5273/' });
-		expect(openAddress('http://LOCALHOST:5279/', LOCAL)).toEqual({ refused: expect.stringMatching(/cannot open itself/) });
+		for (const own of ['http://LOCALHOST:5279/', 'http://127.0.0.1:5279', 'http://[::1]:5279']) {
+			expect(openAddress(own, LOCAL)).toEqual({ refused: expect.stringMatching(/cannot open itself/) });
+		}
+		expect(openAddress('http://127.0.0.1:5273', LOCAL)).toEqual({ url: 'http://127.0.0.1:5273/' });
 		expect(openAddress('javascript:alert(1)', LOCAL)).toEqual({ refused: expect.stringMatching(/http:\/\/ or https:\/\//) });
 	});
 });

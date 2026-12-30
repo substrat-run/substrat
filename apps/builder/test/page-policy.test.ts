@@ -90,6 +90,11 @@ it.each<[string, number, () => Promise<Response>]>([
 	expect(answer.headers.get('content-security-policy')).toBe(PAGE_POLICY);
 });
 
+it('keeps a policy the answer already has, beside its own', async () => {
+	assets.mockResolvedValue(new Response('x', { headers: { 'content-security-policy': "default-src 'none'" } }));
+	expect((await send('/', page)).headers.get('content-security-policy')).toBe(`default-src 'none', ${PAGE_POLICY}`);
+});
+
 it('hands a streamed turn on piece by piece, its other headers and a cancel with it', async () => {
 	let turn!: ReadableStreamDefaultController<Uint8Array>;
 	const cancelled = vi.fn();
