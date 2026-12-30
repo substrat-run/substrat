@@ -885,6 +885,40 @@ describe('a moved scope is reconciled at its new script', () => {
       expect(await door.held(TO, at)).toBe(false);
     });
 
+    describe('from a sealed copy', () => {
+      const door = DOORS['a role seat taken back']!;
+      beforeAll(() => { seals = true; });
+      afterAll(() => { seals = false; });
+
+      it('is made in the new copy once the route has changed, and the old copy is cleaned up', async () => {
+        const at = await place();
+        await cleared(async () => {
+          let move: Awaited<ReturnType<typeof heldMove>>;
+          onRemoval('before', at, door, async () => { move = await heldMove(at); });
+          onRemoval('after', at, door, async () => { expect((await move.finish()).status).toBe(200); });
+          const res = await door.ask(at);
+          expect(res.ok, await res.clone().text()).toBe(true);
+          expect(askedAt(at, door)).toEqual([pushed, live]);
+        });
+        expect(await door.held(TO, at)).toBe(false);
+        await retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) });
+        expect((await dir.admin.listScopeScriptCopies(staff, { tenantId: at.t, scopeId: at.s })).map((c) => c.state)).toEqual(['done', 'done']);
+      });
+
+      it('is told as not made while the route has not changed, refuses that move, and is made when it is sent again', async () => {
+        const at = await place();
+        const move = await heldMove(at);
+        await cleared(async () => {
+          const res = await door.ask(at);
+          expect(res.status, await res.clone().text()).toBe(503);
+        });
+        expect((await move.finish()).ok).toBe(false);
+        expect((await door.ask(at)).ok).toBe(true);
+        expect((await adopt(at.node)).status).toBe(200);
+        expect([await servingRef(at), await door.held(TO, at)]).toEqual([live, false]);
+      });
+    });
+
     // The new copy was made after the removal, so each app there finds nothing left and says so in its own way.
     it.each(doors)('%s and the whole move made before it answers: still a success', async (_name, door) => {
       const at = await place();
