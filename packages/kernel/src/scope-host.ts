@@ -163,6 +163,7 @@ import type {
   HostnameBinding,
   HostnameStatus,
   PromoteSafetyCopy,
+  PublishApproval,
   PromotionAcknowledgement,
   BindAcknowledgement,
   StoredVersionInput,
@@ -3194,6 +3195,12 @@ export interface HostAdmin {
    *
    * **`safetyCopies` (K-79)** are the copies the caller took of the installs this promote migrates. They
    * are recorded on its admin row as given, so the row names what the data can be restored from.
+   *
+   * **`judgedBase`** is the version the caller judged this promote against (null: none). When what it
+   * is judged against here is another one, it is refused as stale, before any other gate that compares.
+   *
+   * **`approval`** says who approved this version and why that was needed. Recorded on the admin row as
+   * given: the caller judged it, and this call is not asked to.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -3201,7 +3208,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[] },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[]; judgedBase?: string | null; approval?: PublishApproval },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the
@@ -3299,6 +3306,8 @@ export interface HostAdmin {
        * and recorded on this bind's admin row, so it never counts for another environment.
        */
       environmentAcknowledge?: EnvironmentServeAcknowledgement;
+      /** Who approved this version for the scope, and why that was needed. Recorded on the admin row as given. */
+      approval?: PublishApproval;
     },
   ): Promise<void>;
   /**

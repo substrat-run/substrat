@@ -121,6 +121,8 @@ import {
   type HeldScopeCopy,
   type HeldScopeUnverified,
   type PromoteSafetyCopy,
+  PUBLISH_APPROVAL_REASONS,
+  type PublishApproval,
   dumpObjectsPlan,
   type DumpObjectsPlan,
   type ScopeDumpObject,
@@ -444,6 +446,7 @@ import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import { dependentErasure, owedErasure, shredErasedNoteOf, shredStillOwedNoteOf, shredUnconfirmedAppOf, type ShredUnconfirmedApp, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus, type StrandedCopy } from '@substrat-run/contracts';
+import { approvalFor, PublishApprovalRefused, projectsOf, publishNeeds, teamsNamed, type PublishPerson, type PublishSide } from './publish-approval.js';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -1644,7 +1647,19 @@ export interface ControlPlaneApiOptions {
    */
   authenticateBuilder?: BuilderAuth;
   /** Private dashboard decision for person installs and updates, using the verified login subject. */
-  appManagement?: { allowed(team: string, subject: string): Promise<boolean> };
+  appManagement?: {
+    allowed(team: string, subject: string): Promise<boolean>;
+    /** Whether a person is an owner or admin of the team now, and as which principal (`publish-approval.ts`). */
+    mayApprove?(team: string, person: PublishPerson): Promise<unknown>;
+  };
+  /**
+   * The teams in which an owner or admin publishes the first version of an app made in the builder, and
+   * every version that changes its permissions or data: exact team ids, comma-separated
+   * (`publish-approval.ts`). Unset: nobody is asked and nothing is read.
+   */
+  publishApprovalTeams?: string;
+  /** How long one question about such a publish may take. Default 5000. */
+  publishApprovalTimeoutMs?: number;
   /**
    * Resolves a TENANT-SCOPED SERVICE principal — the dashboard's own credential
    * (tenant-token.ts, #977). Tried FIRST, before staff: a credential that carries its
@@ -4602,6 +4617,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ...(builder.scope ? { scope: builder.scope } : {}),
           ...(builder.build ? { build: builder.build } : {}),
           ...(builder.person ? { person: builder.person } : {}),
+          ...(builder.signedInAs ? { signedInAs: builder.signedInAs } : {}),
         };
       }
     }
@@ -5075,6 +5091,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return problem(c, { status: 400, body: toProblem(err, c.req.path) });
     }
     if (err instanceof ExportBreakRefused) return refuse(c, 'conflict', err.message, exportBreaksOf(err));
+    if (err instanceof PublishApprovalRefused) {
+      c.set('failure', err);
+      return refuse(c, err.code, err.message, {
+        reason: err.code === 'forbidden' ? PUBLISH_APPROVAL_REASONS.needed : PUBLISH_APPROVAL_REASONS.unanswered,
+        needed: err.needed,
+      });
+    }
     if (err instanceof CarrySourceChanged) {
       return refuse(c, 'conflict', err.message, { carrySourceChanged: { scopeId: err.scopeId, from: err.from, to: err.to, attempts: err.attempts } });
     }
@@ -9061,6 +9084,89 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return person !== null && person === p.actor;
   };
 
+  // -- who may publish an app made in the builder (`publish-approval.ts`) --------------------
+  const publishTeams = teamsNamed(options.publishApprovalTeams);
+  const approvesPublish = (team: TenantId | null | undefined): team is TenantId =>
+    publishTeams.state === 'selected' && !!team && publishTeams.teams.has(team);
+
+  /**
+   * The person this request's credential names, in `team`. A push token, a build, a scope builder's sign-in
+   * and the service token name none, and neither does a member's credential staff are acting through.
+   */
+  const publishPersonOf = (p: Principal, team: TenantId): PublishPerson | null => {
+    if (confinedTenant(p) !== team) return null;
+    if (p.kind === 'builder') return p.signedInAs && !p.scope && !p.build ? { subject: p.signedInAs.id } : null;
+    if (p.kind !== 'tenant' || !p.onBehalfOf || p.onBehalfOf.impersonation || p.onBehalfOf.tenantId !== team) return null;
+    return { principal: p.onBehalfOf.principal };
+  };
+
+  /** Judge moving `team`'s app from the versions in `runs` to `versionId`: who approved it, or a refusal. */
+  const approvePublish = async (
+    c: Context<{ Variables: Vars }>,
+    q: { team: TenantId; versionId: string; runs: readonly (string | null | undefined)[]; apps: readonly string[] },
+  ): Promise<PublishApproval | undefined> => {
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    const side = async (id: string): Promise<PublishSide | null> => {
+      try {
+        const v = await admin.getVersion(actor, id);
+        if (!v) return null;
+        const { permissionDigest, migrationDigest } = v;
+        return { id, permissionDigest, migrationDigest, manifestJson: await admin.versionManifest(actor, v.verticalSlug, id) };
+      } catch (e) {
+        // One that cannot be read is compared as such, which an owner or admin may still publish.
+        console.warn('publish approval: a version could not be read', { versionId: id, error: messageOfThrow(e) });
+        return null;
+      }
+    };
+    const ids = [...new Set(q.runs.filter((id): id is string => !!id))];
+    const [incoming, ...runs] = await Promise.all([q.versionId, ...ids].map(side));
+    const p = c.get('principal');
+    const { appManagement, sourceBuilds } = options;
+    return approvalFor(
+      { team: q.team, needed: publishNeeds(runs, incoming!), apps: q.apps, projects: projectsOf([incoming!, ...runs]) },
+      {
+        person: publishPersonOf(p, q.team),
+        staff: async () => {
+          const person = p.kind === 'staff' && options.humanStaffActor ? await options.humanStaffActor(c.req.raw) : null;
+          return person !== null && person === p.actor ? person : null;
+        },
+        ...(appManagement ? { mayApprove: async (team, person) => appManagement.mayApprove!(team, person) } : {}),
+        ...(sourceBuilds?.repository ? { repository: async (team, app) => (await sourceBuilds.repository!(team, app, undefined, { madeInBuilder: true })).status } : {}),
+        timeoutMs: options.publishApprovalTimeoutMs ?? 5000,
+      },
+    );
+  };
+
+  /**
+   * The judgement of an install's move to `versionId`. A move to what the same app's prod names is an
+   * install or an update to what is already published, and is never held. Only the team's own apps count,
+   * and one built for a scope keeps that scope's rule (D-94).
+   */
+  const approveInstallMove = async (c: Context<{ Variables: Vars }>, scope: Scope, versionId: string): Promise<PublishApproval | undefined> => {
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    const team = scope.tenantId;
+    if (!approvesPublish(team) || !isPrimaryScope(scope)) return undefined;
+    const target = (await admin.getVersion(actor, versionId))?.verticalSlug;
+    // An unknown version is the bind's to refuse.
+    if (!target) return undefined;
+    if ((scope.vertical ?? target) === target) {
+      const prod = (await admin.listChannels(actor, target)).find((ch) => ch.channel === 'prod');
+      if (prod?.versionId === versionId) return undefined;
+    }
+    const touched = new Set([scope.vertical ?? target, target]);
+    const own = (await admin.listVerticals(actor)).filter((v) => touched.has(v.slug) && v.ownerTenant === team && !v.builtForScope);
+    if (own.length === 0) return undefined;
+    const serving = scope.vertical ? await admin.verticalServing(actor, scope.vertical) : null;
+    return approvePublish(c, {
+      team,
+      versionId,
+      runs: [scope.verticalVersionId, servedVersionOf(scope, serving)],
+      apps: own.map((v) => v.slug),
+    });
+  };
+
   /** What a restore of a copy does not put back, for the promote's answer and its audit row. Throws where it would refuse the copy. */
   const leftOutOf = (objects: () => DumpObjectsPlan, unreadableIndexes: readonly { name: string }[] = []): string[] | 'not known' => {
     let plan: DumpObjectsPlan;
@@ -9331,7 +9437,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     tenantId: TenantId,
     scopeId: ScopeId,
     target: string,
-    opts: { ackMigrations?: boolean; abandonData?: boolean; acknowledge?: RebindAcknowledgement },
+    opts: {
+      ackMigrations?: boolean; abandonData?: boolean; acknowledge?: RebindAcknowledgement;
+      /** Who approved putting this version under the scope (`approveInstallMove`); it throws the refusal. */
+      approve: (scope: Scope, versionId: string) => Promise<PublishApproval | undefined>;
+    },
   ): Promise<{
     servingRef: string;
     versionId: string;
@@ -9374,6 +9484,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId });
       return { servingRef: serving.ref, versionId: serving.versionId, alreadyBound: true };
     }
+    // Judged before anything is copied, and again right before the route flips.
+    let approval = await opts.approve(scope, serving.versionId);
     // #2347: the review binding is the rebind's own; what the host's bind takes is the rest.
     const { review, ...bindAck } = opts.acknowledge ?? {};
     // #1756: within one lineage this is an adopt, and judged as one before anything moves. A
@@ -9409,13 +9521,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       try {
         const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, tenantId, scopeId);
+        approval = await opts.approve(scope, serving.versionId);
         await c.var.admin.setScopeServingRef(actor, tenantId, scopeId, serving.ref, {
           ...move, expectedErasureEpoch: erasureEpoch, ...(moveId ? { confirmMove: { moveId, source: 'retained' } } : {}),
         }).catch(relayHostRefusal);
       } finally {
         if (moveId) await c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, sourceRef!, moveId, 'retained');
       }
-      await c.var.admin.bindScopeVersion(actor, tenantId, scopeId, serving.versionId, move).catch(relayHostRefusal);
+      await c.var.admin.bindScopeVersion(actor, tenantId, scopeId, serving.versionId, { ...move, ...(approval ? { approval } : {}) }).catch(relayHostRefusal);
       return { servingRef: serving.ref, versionId: serving.versionId, dataAbandoned: true };
     }
     // The frontier gate. Digest equality proves the target's migration set is exactly
@@ -9460,6 +9573,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         versionId: serving.versionId,
         expectedVersionId: scope.verticalVersionId ?? null,
         expectedServing: { vertical: target, ref: serving.ref, versionId: serving.versionId },
+        approve: () => opts.approve(scope, serving.versionId),
       },
     });
     return { servingRef: serving.ref, versionId: serving.versionId, tables: restored.tables };
@@ -9490,7 +9604,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     routeOpts: {
       acknowledge?: BindAcknowledgement;
       /** #2347: bind the scope in the SAME write that flips its route, conditional on both sides. */
-      bind?: { versionId: string; expectedVersionId: string | null; expectedServing?: ExpectedServing };
+      bind?: {
+        versionId: string; expectedVersionId: string | null; expectedServing?: ExpectedServing;
+        /** Who approved the version for this scope, asked right before the bind. A throw stops the move, as any failure before it does. */
+        approve?: () => Promise<PublishApproval | undefined>;
+      };
       /**
        * K-65 (#3539 part 3): taken once the data has landed on the destination and before the route
        * flips, and again when the data is copied again. A throw there stops the move as any failure
@@ -9650,10 +9768,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
           continue;
         }
+        const approval = await bind?.approve?.();
         binding = { moveId, restored };
         await (bind
           ? c.var.admin.bindScopeVersion(actor, tenantId, scopeId, bind.versionId, {
             ...flip, servingRef, expectedVersionId: bind.expectedVersionId, expectedServing: bind.expectedServing,
+            ...(approval ? { approval } : {}),
           })
           : c.var.admin.setScopeServingRef(actor, tenantId, scopeId, servingRef, flip)
         ).catch((e: unknown) => {
@@ -10395,6 +10515,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       /** The same carry again, from a fresh export (#1722 r12): what step 0 runs when the source
        *  changed after this one's export. Without it, a changed source refuses the bind. */
       recarry?: () => Promise<Carried | null>;
+      /** Who approved the version for this scope, for the bind's admin row. */
+      approval?: PublishApproval;
     } = {},
   ): Promise<void> => {
     const actor = c.get('actor');
@@ -10446,6 +10568,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         .bindScopeVersion(actor, scope.tenantId, scope.id, versionId, {
           acknowledge: opts.acknowledge,
           ...(opts.environmentAcknowledge ? { environmentAcknowledge: opts.environmentAcknowledge } : {}),
+          ...(opts.approval ? { approval: opts.approval } : {}),
           ...(opts.snapshot ? { snapshot: true } : {}),
           expectedVersionId: scope.verticalVersionId ?? null,
           ...(carried ? { expectedErasureEpoch: carried.erasureEpoch } : {}),
@@ -17557,6 +17680,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ackMigrations,
         abandonData,
         acknowledge,
+        approve: (moved, versionId) => approveInstallMove(c, moved, versionId),
       });
       return c.json({ rebound: scopeId, vertical, ...r });
     } catch (e) {
@@ -17973,6 +18097,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
       if (pruned) throw pruned;
     }
+    // Judged before anything moves, and again right before the bind when something was copied in between.
+    let approval = scope ? await approveInstallMove(c, scope, versionId) : undefined;
     // Read before anything moves, off the version it runs now. An install's carry is refused instead (`carryEnds`).
     const behind = scope && !isPrimaryScope(scope) ? await uncarriedStateRefusal(c.var.admin, actor, scope) : undefined;
     // A refusal throws a ControlPlaneError, which the app's error boundary relays with its
@@ -17992,8 +18118,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await c.var.admin.bindScopeVersion(actor, tenantId, scopeId, versionId, opts).catch(relayHostRefusal);
         return;
       }
+      if (carried || snapshot) {
+        try {
+          approval = await approveInstallMove(c, scope, versionId);
+        } catch (e) {
+          if (carried) await dropUnboundCopy(c, scope, versionId, carried);
+          throw e;
+        }
+      }
       await bindAfterCarry(c, scope, versionId, carried, {
         ...opts,
+        ...(approval ? { approval } : {}),
         clearServingRef: repairPreviewPin,
         recarry: () => carryOntoVersion(c, scope, versionId, { dropServingRef: repairPreviewPin }),
       });
@@ -18673,6 +18808,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   app.post('/verticals', async (c) => {
     const input = registerVerticalInput.parse(await c.req.json());
     const p = c.get('principal');
+    // D-94: a push by a person let in for one scope records it, from their credential.
+    if (p.kind !== 'staff' && input.builtForScope != null) {
+      return refuse(c, 'forbidden', 'builtForScope is recorded by the platform when a person builds in the studio for one scope; it is not set here');
+    }
     if (p.kind === 'builder') {
       // The bare `--slug` becomes `<tenantSlug>/<name>`; claim it or re-register one this
       // tenant already owns (a slug owned by another tenant is refused — unreachable via
@@ -21468,6 +21607,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // #3612: a listed app's version that no admission vouches bytes for is refused before anything moves.
     const incoming = await c.var.admin.getVersion(c.get('actor'), versionId, slug);
+    // Whether the team's owner or admin has to make this publish, and whether the caller is one: before a
+    // copy or an upload, and again after the copies, which may take minutes. The base it was judged
+    // against goes to the host, which refuses as stale once the channel names another.
+    const judgePublish = async (): Promise<{ judgedBase?: string | null; approval?: PublishApproval }> => {
+      if (publishTeams.state !== 'selected') return {};
+      const v = await verticalOf(c.var.admin, c.get('actor'), slug);
+      if (!v || !approvesPublish(v.ownerTenant) || v.builtForScope) return {};
+      const judgedBase = earlierMajor !== undefined
+        ? (v.earlierMajors?.find((m) => m.major === earlierMajor)?.versionId ?? null)
+        : ((await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === channel)?.versionId ?? null);
+      const served = earlierMajor !== undefined ? null : ((await c.var.admin.verticalServing(c.get('actor'), slug))?.versionId ?? null);
+      const approval = await approvePublish(c, { team: v.ownerTenant, versionId, runs: [judgedBase, served], apps: [slug] });
+      return { judgedBase, ...(approval ? { approval } : {}) };
+    };
+    // A version of another app is the host's to refuse, below.
+    let judged = incoming ? await judgePublish() : {};
     const undigested = incoming && await undigestedListedRefusal(c.var.admin, c.get('actor'), slug, incoming);
     if (undigested) throw undigested;
     // Track B: a version without the supervisor class is refused while installs on the script it would
@@ -21529,6 +21684,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // K-65 (#3539): and an earlier major's release on that major's own script.
           ...(earlierMajor !== undefined ? { earlierMajor } : {}),
           ...(safetyCopies.length > 0 ? { safetyCopies } : {}),
+          ...judged,
         });
         return null;
       } catch (err) {
@@ -21818,6 +21974,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const noCopyCounted = noCopyTaken ?? { installs: 0, teams: 0 };
     const noted = givenNoCopy ? { ...withoutNoCopy, noCopy: { installs: givenNoCopy.installs, teams: givenNoCopy.teams, counted: noCopyCounted } } : withoutNoCopy;
     const recorded = acknowledge === undefined ? undefined : skippedIds.length > 0 ? { ...noted, copySkipped: skippedIds } : noted;
+    if (safetyCopies.length > 0) judged = await judgePublish();
     const refusedByHost = await askHost(false, recorded);
     if (refusedByHost) return refusedByHost;
     // The in-place serve (#286), prod only, AFTER every promote gate has passed —

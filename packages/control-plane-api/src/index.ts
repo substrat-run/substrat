@@ -575,6 +575,7 @@ export {
   type SupervisorSignedPath,
 } from './supervisor-signed-setting.js';
 export type { AppSelection } from './app-selection.js';
+export { teamsNamed, type PublishPerson, type TeamSelection } from './publish-approval.js';
 export {
   LAKE_CUTOFF_SKEW_MS,
   LAKE_PASS_NET_NAMED,

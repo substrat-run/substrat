@@ -140,7 +140,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     ['servingRef', 'version', 'versionId'],
     [
       'versionId', 'vertical', 'version', 'via', 'servingRef', 'expectedVersionId', 'expectedServing.ref', 'expectedServing.versionId',
-      'expectedServing.vertical', 'acknowledged',
+      'expectedServing.vertical', 'acknowledged', 'approval.needed',
     ],
   ),
   markScopeProvisioned: after('versionId', 'withheldVersionId', 'withheldFor', 'retirementsFinished', 'boundShapes'),
@@ -204,7 +204,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   pruneVersionBundle: both(['bundlePrunedAt'], ['versionId', 'deploymentRef', 'bundlePrunedAt']),
   unpruneVersionBundle: both(['versionId', 'bundlePrunedAt'], ['bundlePrunedAt']),
   deleteStoreScript: both(['quietSince'], ['scriptName', 'driver', 'vertical']),
-  promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged']),
+  // Why an approval was needed, never who gave it.
+  promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged', 'approval.needed']),
   setVerticalServing: both(['ref', 'versionId'], ['vertical', 'ref', 'versionId']),
   setVerticalListed: both(['listed'], ['listed']),
   setVerticalInstallsBlocked: both(['installsBlocked'], ['installsBlocked']),
