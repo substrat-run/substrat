@@ -202,7 +202,7 @@ export async function studioInstallFor(deps: StudioInstallDeps, tenantId: Tenant
     await call(`${slugPath}/instances`, 'POST', {
       tenantId,
       scopeId,
-      owner: await ownerOf(scopeId),
+      owner: await studioOwnerOf(scopeId),
       slug,
       name: app.name,
       ownerEmail: login.verifiedEmail,
@@ -292,7 +292,7 @@ async function installOf(deps: StudioInstallDeps, tenantId: TenantId, app: strin
 const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 /** The owner principal of the plugin's install: the same for the same scope, so a repeated provision seats no second owner. */
-async function ownerOf(scopeId: ScopeId): Promise<PrincipalId> {
+export async function studioOwnerOf(scopeId: ScopeId): Promise<PrincipalId> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`studio-install-owner:${scopeId}`)));
   let out = ULID_ALPHABET[digest[0]! & 7]!;
   for (let i = 1; i < 26; i++) out += ULID_ALPHABET[digest[i]! & 31]!;

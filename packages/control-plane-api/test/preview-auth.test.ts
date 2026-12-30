@@ -1737,6 +1737,16 @@ describe('only whoever may create the preview triggers any of it (#1704)', () =>
     });
     expect(owner.status).toBe(201);
     expect(((await owner.json()) as Created).auth.status).toBe('wired');
+    // A push token names no person and no owner, and makes both kinds: the fork above, a copy of
+    // production's data, and a clean room.
+    const clean = await app.request('/verticals/desk/previews', {
+      method: 'POST',
+      headers: asOwner,
+      body: JSON.stringify({ tag: 'pr-8', versionId: versions[1], empty: true }),
+    });
+    expect(clean.status).toBe(201);
+    const previews = (await host.admin.listScopes(staff, { tenantId: tenant })).filter((s) => s.kind === 'preview');
+    expect(previews.map((s) => Boolean(s.forkedFrom)).sort()).toEqual([false, true]);
   });
 
   it('another team cannot reap the preview, so it cannot delete its client either', async () => {

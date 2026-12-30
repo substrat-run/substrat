@@ -1239,14 +1239,18 @@ export async function resumeApp(
   let provisioned: ProvisionOutcome;
   try {
     if (input.controlPlane) {
-      const settings = await pendingSettings(host, input, input.appScopeId);
+      const done = await provisionedAlready(input.controlPlane, await walkAll(scope, 'dashboard/install-steps', { appScopeId: input.appScopeId }), input.appScopeId);
+      // Settings ride with the provision call: with no call to make, the sealed ones are not opened.
+      const settings = done ? {} : await pendingSettings(host, input, input.appScopeId);
       provisioned = await provisionOnPlane(input.controlPlane, {
         ...input,
         ...settings,
         issuer: input.issuer ?? input.verticalSlug === 'auth-server',
         owner: input.node.principal,
+        ...(done ? { alreadyProvisioned: true } : {}),
       }, step, true);
-      await takeOffRemovedDuringInstall(host, input.node, input.controlPlane, input.appScopeId, settings.appConfig ?? []);
+      // Settings ride with the provision call, so there is nothing to take off when it was not made.
+      if (!done) await takeOffRemovedDuringInstall(host, input.node, input.controlPlane, input.appScopeId, settings.appConfig ?? []);
     } else {
       provisioned = await provisionEmbedded(host, input, step);
     }
@@ -1269,6 +1273,19 @@ export async function resumeApp(
     ...(provisioned.hostname ? { hostname: provisioned.hostname } : {}),
     ...(provisioned.provisionResult ? { provisionResult: provisioned.provisionResult } : {}),
   });
+}
+
+/**
+ * Whether an earlier attempt already provisioned this install: its step is recorded done and its scope is
+ * active. The call is not made again then. A running app may refuse it, and what is left to do is after it.
+ */
+async function provisionedAlready(
+  controlPlane: TenantNarrowedControlPlane,
+  recorded: ReadonlyArray<{ step: string; status: string }>,
+  appScopeId: ScopeId,
+): Promise<boolean> {
+  if (!recorded.some((s) => s.step === 'provision' && s.status === 'done')) return false;
+  return (await controlPlane.scopeRecord(appScopeId))?.status === 'active';
 }
 
 /**
@@ -1325,14 +1342,16 @@ export async function finishFailedApp(
   let provisioned: ProvisionOutcome = { hostname: null };
   if (!tailDone) {
     try {
-      const settings = await pendingSettings(host, input, input.appScopeId);
+      const done = await provisionedAlready(input.controlPlane, recorded, input.appScopeId);
+      const settings = done ? {} : await pendingSettings(host, input, input.appScopeId);
       provisioned = await provisionOnPlane(input.controlPlane, {
         ...input,
         ...settings,
         issuer: input.issuer ?? input.verticalSlug === 'auth-server',
         owner: input.node.principal,
+        ...(done ? { alreadyProvisioned: true } : {}),
       }, step, true);
-      await takeOffRemovedDuringInstall(host, input.node, input.controlPlane, input.appScopeId, settings.appConfig ?? []);
+      if (!done) await takeOffRemovedDuringInstall(host, input.node, input.controlPlane, input.appScopeId, settings.appConfig ?? []);
     } catch (e) {
       if (e instanceof UnsupportedIssuerVersion) throw e;
       const reason = e instanceof Error ? e.message : String(e);
