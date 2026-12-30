@@ -1058,28 +1058,48 @@ export class BillingNotices extends WorkerEntrypoint<Env> {
 // address per isolate. Membership and permissions are resolved on every call.
 const studioScopes = new Map<TenantId, ScopeId>();
 
-// Private service binding. The builder supplies its verified OIDC subject, never a browser principal.
+/** Whether `principal` passes `gate` in the team's own dashboard scope, `known` when their identity names it. */
+async function passesInTeam(
+  host: CloudflareScopeHost, id: TenantId, principal: PrincipalId, known: ScopeId | null | undefined, gate: Parameters<typeof assertMay>[2],
+): Promise<boolean> {
+  let dashboard = known ?? studioScopes.get(id);
+  if (!dashboard) {
+    const [scope] = await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL });
+    if (!scope) return false;
+    dashboard = scope.id;
+    studioScopes.set(id, dashboard);
+  }
+  try {
+    await assertMay(host, { tenantId: id, scopeId: dashboard, principal }, gate);
+    return true;
+  } catch (error) {
+    if (errorCodeOf(error) === 'permission_denied') return false;
+    if (!known) studioScopes.delete(id);
+    throw error;
+  }
+}
+
+// Private service binding. The caller supplies a subject or a principal it verified, never one a browser sent.
 export class StudioAccess extends WorkerEntrypoint<Env> {
   async allowed(team: string, subject: string): Promise<boolean> {
     const host = hostFor(this.env);
     const id = tenantId.parse(team);
     const identity = await host.admin.resolveIdentity(id, PROVIDER, subject);
-    if (!identity) return false;
-    let dashboard = identity.scopeId ?? studioScopes.get(id);
-    if (!dashboard) {
-      const [scope] = await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL });
-      if (!scope) return false;
-      dashboard = scope.id;
-      studioScopes.set(id, dashboard);
-    }
-    try {
-      await assertMayManageApps(host, { tenantId: id, scopeId: dashboard, principal: identity.principal });
-      return true;
-    } catch (error) {
-      if (errorCodeOf(error) === 'permission_denied') return false;
-      if (!identity.scopeId) studioScopes.delete(id);
-      throw error;
-    }
+    return !!identity && passesInTeam(host, id, identity.principal, identity.scopeId, 'dashboard/authorize-scope-change');
+  }
+
+  /**
+   * Whether this person is an owner or admin of the team now, and as which principal. The control plane
+   * asks it of the person its own credential names, before a publish that needs one of them.
+   */
+  async mayApprove(team: string, person: { subject: string } | { principal: string }): Promise<{ allowed: boolean; principal?: string }> {
+    const host = hostFor(this.env);
+    const id = tenantId.parse(team);
+    const identity = 'subject' in person
+      ? await host.admin.resolveIdentity(id, PROVIDER, person.subject)
+      : { principal: principalId.parse(person.principal), scopeId: undefined };
+    if (!identity || !await passesInTeam(host, id, identity.principal, identity.scopeId, 'dashboard/authorize-publish')) return { allowed: false };
+    return { allowed: true, principal: identity.principal };
   }
 }
 
@@ -6535,6 +6555,7 @@ async function assertMay(
     | 'dashboard/authorize-event-lake-read'
     | 'dashboard/authorize-dead-letters'
     | 'dashboard/authorize-support-grants'
+    | 'dashboard/authorize-publish'
     | 'dashboard/authorize-support-trace-read',
 ): Promise<void> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);

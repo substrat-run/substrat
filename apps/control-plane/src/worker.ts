@@ -3,7 +3,7 @@ import './object-work-als.js';
 import { projectClone } from './project-clone.js';
 import { differingTablesOf, directoryCopyFaultCauseOf, fileDirectoryCopyFault } from './directory-copy-fault.js';
 import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
-import type { VerticalConnectorDeps } from '@substrat-run/control-plane-api';
+import type { PublishPerson, VerticalConnectorDeps } from '@substrat-run/control-plane-api';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { selectableModel } from '@substrat-run/model-providers';
 import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
@@ -1619,7 +1619,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   [PASS_SETTLED_MAIL]?: SettledMailTally;
   [KICK_CARRIED]?: CarriedScope;
   SOURCE_BUILDER?: Fetcher;
-  STUDIO_ACCESS?: { allowed(team: string, subject: string): Promise<boolean> };
+  STUDIO_ACCESS?: {
+    allowed(team: string, subject: string): Promise<boolean>;
+    mayApprove(team: string, person: PublishPerson): Promise<{ allowed: boolean; principal?: string }>;
+  };
+  /** The teams where an owner or admin publishes what needs one: exact team ids, comma-separated. Set in no environment. */
+  PUBLISH_APPROVAL_TEAMS?: string;
   GITHUB_APP_ID?: string;
   GITHUB_APP_SLUG?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
@@ -8418,6 +8423,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
       : {}),
     tenantTokenSecret: env.TENANT_TOKEN_SECRET,
     appManagement: env.STUDIO_ACCESS,
+    publishApprovalTeams: env.PUBLISH_APPROVAL_TEAMS,
     // #4599: a model setting on an install from the CLI is judged against the platform's list.
     selectableModel,
     resolveRegionalConfig: (scope) => regionalConfig(env.AUTH_DB, scope, env),

@@ -937,6 +937,9 @@ const authorizeDeadLettersOp = checkOnly(DASHBOARD_PERM.manageDeadLetters);
 /** D-92 Q3: whether the caller may give and revoke the team's support grants. The grant and its admin row are the plane's. */
 const authorizeSupportGrantsOp = checkOnly(DASHBOARD_PERM.giveSupportAccess);
 
+/** Whether the caller is an owner or admin of the team, who may publish what a member may not. The publish and its admin row are the plane's. */
+const authorizePublishOp = checkOnly(DASHBOARD_PERM.manageMembers);
+
 /** D-92 Q3: whether the caller may read another team's trace under a support grant. The grant is judged by the plane. */
 const authorizeSupportTraceReadOp = checkOnly(DASHBOARD_PERM.readSupportTraces);
 
@@ -2436,6 +2439,13 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
     impersonation: 'refused',
   },
+  'dashboard/authorize-publish': {
+    summary: 'Answer whether the caller may publish an app’s first version, or one that changes its permissions or data',
+    permission: DASHBOARD_PERM.manageMembers,
+    output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
+  },
   'dashboard/authorize-support-trace-read': {
     summary: 'Answer whether the caller may read another team’s trace under a support grant',
     permission: DASHBOARD_PERM.readSupportTraces,
@@ -2737,6 +2747,7 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/authorize-subject-access': authorizeSubjectAccessOp,
     'dashboard/authorize-dead-letters': authorizeDeadLettersOp,
     'dashboard/authorize-support-grants': authorizeSupportGrantsOp,
+    'dashboard/authorize-publish': authorizePublishOp,
     'dashboard/authorize-support-trace-read': authorizeSupportTraceReadOp,
     'dashboard/authorize-rewind': authorizeRewindOp,
     'dashboard/mark-app-failed': markAppFailedOp,

@@ -9482,6 +9482,26 @@ export function scopeHostContractSuite(
         expect((await recorded()).map((e) => e.after)).toMatchObject([{ acknowledged: ack, safetyCopies }]);
       });
 
+      it('a promote judged against another base is refused as stale, and what it was approved by is recorded as given', async () => {
+        const { slug, put, a } = await fresh();
+        const [b, c] = [await put('pA', 'gA', []), await put('pA', 'gA', [])];
+        const approval = { needed: ['data' as const], by: { principal: principalId.parse(ulid()) }, team: tenantId.parse(ulid()) };
+        const rowsOf = async (action: string) => (await host.admin.auditLog(staff, {})).filter((e) => e.action === action && JSON.stringify(e.after).includes(b));
+        for (const judgedBase of [c, null]) {
+          expect((await refusal(host.admin.promoteVersion(staff, slug, 'prod', b, undefined, { judgedBase, approval }))).kind).toBe('stale');
+        }
+        expect([await prodOf(slug), await rowsOf('promoteVersion')]).toEqual([a, []]);
+        await host.admin.promoteVersion(staff, slug, 'prod', b, undefined, { judgedBase: a, approval });
+        expect(await prodOf(slug)).toBe(b);
+        expect((await rowsOf('promoteVersion')).map((e) => e.after)).toMatchObject([{ versionId: b, approval }]);
+
+        const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+        await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Acme' });
+        await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+        await host.admin.bindScopeVersion(staff, t, s, b, { approval });
+        expect((await rowsOf('bindScopeVersion')).filter((e) => e.scopeId === s).map((e) => e.after)).toMatchObject([{ versionId: b, approval }]);
+      });
+
       it('a permission change needs a bound review', async () => {
         const { slug, put } = await fresh();
         const p = await put('pP', 'gA', []);

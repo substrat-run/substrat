@@ -176,6 +176,11 @@ interface ProjectEntry {
 	currentChatId?: string;
 	/** The hosted repository it built from before the owner re-pointed it (project-repository.ts). */
 	hostedBefore?: HostedBefore;
+	/**
+	 * Somebody worked on it here: an agent turn, or a file saved in the editor. Set only by this agent
+	 * and never cleared. A project from before the field is judged by its chats (`#madeHere`).
+	 */
+	madeHere?: true;
 }
 
 interface Registry {
@@ -394,7 +399,10 @@ export class BuilderAgent extends DurableObject<Env> {
 	async #putEntry(entry: ProjectEntry, revoked?: AbortSignal): Promise<void> {
 		const reg = await this.#registry();
 		revoked?.throwIfAborted();
-		reg.projects = reg.projects.map((p) => p.id === entry.id && p.repository.kind === entry.repository.kind ? entry : p);
+		reg.projects = reg.projects.map((p) => p.id === entry.id && p.repository.kind === entry.repository.kind
+			// A copy read before the project was worked on here does not take that back.
+			? (p.madeHere ? { ...entry, madeHere: true as const } : entry)
+			: p);
 		await this.#save(reg);
 	}
 
@@ -521,6 +529,22 @@ export class BuilderAgent extends DurableObject<Env> {
 		);
 	}
 
+	/** Record that somebody works on the project here. Written once. */
+	async #markMadeHere(entry: ProjectEntry): Promise<void> {
+		if (entry.madeHere) return;
+		entry.madeHere = true;
+		await this.#putEntry(entry);
+	}
+
+	/** Whether anybody has worked on the project here; one from before the mark is judged by its turns. */
+	async #madeHere(entry: ProjectEntry): Promise<boolean> {
+		if (entry.madeHere) return true;
+		for (const chat of withChats(entry).entry.chats ?? []) {
+			if ((await this.#state(chat.id)).turnNo > 0) return true;
+		}
+		return false;
+	}
+
 	/** The current project and its current chat — every studio route works on that pair. */
 	async #current(): Promise<{ entry: ProjectEntry; chat: ChatEntry }> {
 		const reg = await this.#registry();
@@ -591,7 +615,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					return refuse(502, 'Could not issue repository access.');
 				}
 			}
-			return json(200, { outcome: 'unchanged', status: repositoryStatus(project) });
+			return json(200, { outcome: 'unchanged', status: repositoryStatus(project, project && await this.#madeHere(project)) });
 		}
 		if (req.method !== 'PUT') return refuse(405, 'method not allowed');
 		const body = await req.json().catch(() => null) as { slug?: unknown; name?: unknown; association?: unknown } | null;
@@ -1233,6 +1257,7 @@ export class BuilderAgent extends DurableObject<Env> {
 		this.#abort = new AbortController();
 		const signal = this.#abort.signal;
 		state.turnNo += 1;
+		await this.#markMadeHere(entry);
 		const actor = req.headers.get('x-substrat-actor');
 		// #4379: who typed it, as the record and this agent's history keep it, so erasing them reaches both.
 		const sender = actor ? await studioSenderOf(actor) : null;
@@ -1940,6 +1965,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				if (building) return building;
 				this.#occupy(`saving a file in project "${entry.name}"`);
 				try {
+					await this.#markMadeHere(entry);
 					const pair = this.#sandboxPair(entry);
 					await this.#restoreProject(pair, entry, chat);
 					await this.#projectWs(pair.sb, entry.dir).writeFile(rel, content);

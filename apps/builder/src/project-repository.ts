@@ -38,13 +38,16 @@ export interface HostedBefore {
 	until: string;
 }
 
-/** Which repository `project` builds from, or `none` when the vertical has no project. */
-export function repositoryStatus(project: Project | undefined): ProjectRepositoryStatus {
+/**
+ * Which repository `project` builds from, or `none` when the vertical has no project. `madeHere` is
+ * whether a hosted one was worked on in the builder, where the caller asked.
+ */
+export function repositoryStatus(project: Project | undefined, madeHere?: boolean): ProjectRepositoryStatus {
 	if (!project) return { state: 'none' };
 	const r = project.repository;
 	return r.kind === 'github'
 		? { state: 'github', projectId: project.id, owner: r.owner, repo: r.repo, branch: r.branch, directory: r.directory }
-		: { state: 'artifacts', projectId: project.id, branch: r.branch };
+		: { state: 'artifacts', projectId: project.id, branch: r.branch, ...(madeHere === undefined ? {} : { madeInBuilder: madeHere }) };
 }
 
 /**

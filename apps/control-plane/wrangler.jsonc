@@ -231,6 +231,10 @@
 		// /verticals/:slug/deploy without `Prefer: respond-async` is answered 426 and builds nothing (a client
 		// that asked and could not be accepted is still built for). Turn it on only once the `deploy-build`
 		// lines show no `waited` client and STUDIO_ASYNC_BUILD is on. Only the value `refuse` does anything.
+		// Off until set: PUBLISH_APPROVAL_TEAMS=<team id>,<team id> has an owner or admin of each named team
+		// publish the first version of an app made in the builder, and every version that changes its
+		// permissions or data. Exact team ids only; anything else selects no team and reads as `unrecognised`.
+		// Deploy the dashboard and the builder first: an older one gives no answer, and then nothing is published.
 		// Off until set (D-88, 2026-12-21): BILLING_ALLOWANCE_PAUSE=on pauses the background work of every
 		// tenant a payer with no `payment-method` entitlement pays for once the payer's month reaches its free
 		// allowance (5 USD): connector sweeps, this plane's scheduled runs and inbound mail delivery wait,

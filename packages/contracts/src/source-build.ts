@@ -132,7 +132,11 @@ export type RepositoryAssociationRequest = z.infer<typeof repositoryAssociationR
 export const projectRepositoryStatus = z.discriminatedUnion('state', [
   z.object({ state: z.literal('none') }),
   z.object({ state: z.literal('github'), projectId: z.string().min(1), owner: z.string(), repo: z.string(), branch: z.string(), directory: z.string() }),
-  z.object({ state: z.literal('artifacts'), projectId: z.string().min(1), branch: z.string() }),
+  z.object({
+    state: z.literal('artifacts'), projectId: z.string().min(1), branch: z.string(),
+    /** Whether the project was made or worked on in the builder. Absent from a builder that does not say. */
+    madeInBuilder: z.boolean().optional(),
+  }),
 ]);
 export type ProjectRepositoryStatus = z.infer<typeof projectRepositoryStatus>;
 
