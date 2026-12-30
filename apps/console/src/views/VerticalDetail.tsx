@@ -1270,8 +1270,8 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         />
       </Dialog>
 
-      {/* Retire one bound scope — the reap, made visible. Names every hostname it will
-          release, and arms behind a type-the-slug confirm because retiring a primary scope
+      {/* Retire one bound scope — the reap, made visible. Names every hostname that
+          goes offline, and arms behind a type-the-slug confirm because retiring a primary scope
           reaps its storage (a fork is hard-deleted). Both take a copy first; only a primary's can be restored. */}
       <Dialog
         open={retire !== null}
@@ -1280,7 +1280,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         description={
           retire?.scope.forkedFrom
             ? 'Deletes this snapshot fork — its storage, hostnames, and directory row — once a copy is taken and checked (if none can be made, you are asked whether to delete without one). Irreversible: the copy is held for up to ' + FORK_DELETE_COPY_DAYS + ' days, and the console and the API cannot restore a deleted fork’s copy.'
-            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped after a copy is taken, which is kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it). The wipe itself is irreversible.'
+            : 'Archives the scope, then reaps it. Its platform addresses are kept for its team, and its other hostnames are released. Its storage is wiped after a copy is taken, which is kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it). The wipe itself is irreversible.'
         }
         confirmLabel={retire?.scope.forkedFrom ? 'Delete snapshot' : 'Retire scope'}
         confirmDisabled={retireInput !== retire?.scope.slug}
@@ -1430,7 +1430,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         open={bulkRetire !== null}
         danger
         title={bulkRetire ? `Retire ${bulkRetire.scopes.length} scope${bulkRetire.scopes.length === 1 ? '' : 's'}` : ''}
-        description="For each scope: unbinds its hostnames, then archives and reaps it (a snapshot fork is hard-deleted). Storage is wiped after a copy is taken, kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it), except a deleted fork’s copy, which the console and the API cannot restore. The wipe itself is irreversible."
+        description="For each scope: archives it, then reaps it (a snapshot fork is hard-deleted). An archived app’s platform addresses are kept for its team; every other hostname is released. Storage is wiped after a copy is taken, kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it), except a deleted fork’s copy, which the console and the API cannot restore. The wipe itself is irreversible."
         confirmLabel="Retire scopes"
         confirmDisabled={bulkArmed !== String(bulkRetire?.scopes.length ?? 0)}
         busy={bulkBusy}
