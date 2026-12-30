@@ -27,10 +27,10 @@ interface Registry<T extends Listed> {
  * removing the last leaves none, for the host to start a fresh one as it does
  * on first boot.
  */
-export function withoutProject<T extends Listed>(
-	reg: Registry<T>,
+export function withoutProject<T extends Listed, R extends Registry<T> = Registry<T>>(
+	reg: R & Registry<T>,
 	id: string,
-): { registry: Registry<T>; removed: T } | null {
+): { registry: R; removed: T } | null {
 	const removed = reg.projects.find((p) => p.id === id);
 	if (!removed) return null;
 	const projects = reg.projects.filter((p) => p.id !== id);
@@ -38,7 +38,7 @@ export function withoutProject<T extends Listed>(
 	if (currentId === id || !projects.some((p) => p.id === currentId)) {
 		currentId = projects.reduce<T | null>((a, p) => (!a || p.updatedAt > a.updatedAt ? p : a), null)?.id ?? null;
 	}
-	return { registry: { currentId, projects }, removed };
+	return { registry: { ...reg, currentId, projects }, removed };
 }
 
 /**

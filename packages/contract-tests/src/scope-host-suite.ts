@@ -5683,6 +5683,15 @@ export function scopeHostContractSuite(
         await expect(host.admin.exportScope(staff, t1, snapId)).rejects.toThrow();
       });
 
+      it('a delete without a copy keeps its reason in the audit entry, and one that says nothing carries none', async () => {
+        const [chosen, plain] = [await host.snapshotScope(staff, t1, s1), await host.snapshotScope(staff, t1, s1)];
+        await host.deleteSnapshot(staff, t1, chosen, { withoutCopy: { reason: 'too large to copy' } });
+        await host.deleteSnapshot(staff, t1, plain);
+        const entry = async (s: ScopeId) => (await host.admin.auditLog(staff, { scopeId: s, action: 'deleteSnapshot' }))[0]!.after;
+        expect(await entry(chosen)).toMatchObject({ forkedFrom: s1, withoutCopy: { reason: 'too large to copy' } });
+        expect(await entry(plain)).not.toHaveProperty('withoutCopy');
+      });
+
       it('refuses to delete a primary scope (forkedFrom is null)', async () => {
         await expectRefusal(host.deleteSnapshot(staff, t1, s1), 'forbidden', /not a fork/);
         // Still there, still readable.
@@ -7176,6 +7185,7 @@ export function scopeHostContractSuite(
       it('answers what was taken back on one scope, less what was given there again', async () => {
         const takenBack = async (s: ScopeId) => (await host.admin.listConnectionGrants(staff, gt, { takenBackOn: s })).map((g) => g.permission);
         const grant = { connectionId: gconn, permission: READ, node: { tenantId: gt, scopeId: gs } };
+        await host.admin.grantToConnection(staff, { ...grant, grantedBy: staff });
         expect(await takenBack(gs)).toEqual([]);
         await host.admin.revokeFromConnection(staff, { ...grant, revokedBy: staff });
         expect(await takenBack(gs)).toEqual([READ]);
@@ -9470,6 +9480,26 @@ export function scopeHostContractSuite(
         expect(await prodOf(slug)).toBe(c);
         // With the copies it was handed, as they were handed to it.
         expect((await recorded()).map((e) => e.after)).toMatchObject([{ acknowledged: ack, safetyCopies }]);
+      });
+
+      it('a promote judged against another base is refused as stale, and what it was approved by is recorded as given', async () => {
+        const { slug, put, a } = await fresh();
+        const [b, c] = [await put('pA', 'gA', []), await put('pA', 'gA', [])];
+        const approval = { needed: ['data' as const], by: { principal: principalId.parse(ulid()) }, team: tenantId.parse(ulid()) };
+        const rowsOf = async (action: string) => (await host.admin.auditLog(staff, {})).filter((e) => e.action === action && JSON.stringify(e.after).includes(b));
+        for (const judgedBase of [c, null]) {
+          expect((await refusal(host.admin.promoteVersion(staff, slug, 'prod', b, undefined, { judgedBase, approval }))).kind).toBe('stale');
+        }
+        expect([await prodOf(slug), await rowsOf('promoteVersion')]).toEqual([a, []]);
+        await host.admin.promoteVersion(staff, slug, 'prod', b, undefined, { judgedBase: a, approval });
+        expect(await prodOf(slug)).toBe(b);
+        expect((await rowsOf('promoteVersion')).map((e) => e.after)).toMatchObject([{ versionId: b, approval }]);
+
+        const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+        await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Acme' });
+        await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+        await host.admin.bindScopeVersion(staff, t, s, b, { approval });
+        expect((await rowsOf('bindScopeVersion')).filter((e) => e.scopeId === s).map((e) => e.after)).toMatchObject([{ versionId: b, approval }]);
       });
 
       it('a permission change needs a bound review', async () => {

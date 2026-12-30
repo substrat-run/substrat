@@ -1,5 +1,16 @@
 # @substrat-run/connector-stripe
 
+## 0.6.0
+
+### Minor Changes
+
+- 336d558: A Stripe checkout served as a connector call answers a refusal as its result, with the status and words the app is shown, and any other failure as a failed call, rather than throwing either. `runStripeCall` no longer takes `rethrow`.
+- 4cd2b57: Stripe serves the connector call contract's `prepare` role: the key a person entered is pinned to its account over the contract before it is checked and stored. A replacement is judged by the stored credential's account alone.
+
+### Patch Changes
+
+- 3c9cb2a: A Checkout Session whose opening was never answered, and that then only expired, lands nothing once its reference is held by another checkout. File payments by `checkoutId`, not by `reference` alone: one reference may be charged through more than one checkout.
+
 ## 0.5.0
 
 ### Minor Changes

@@ -395,6 +395,57 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(calls).toHaveLength(3);
   });
 
+  describe('how often a connector asks to be swept', () => {
+    const swept = () => verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
+    const perBinding = (minutes: Record<string, number | undefined>, more: string[] = []) => {
+      const plain = declaration;
+      answer = async (request) => ok({ result: request.role === 'sweep-connection'
+        ? { scopes: [], more: more.includes('whole') }
+        : { landed: 0, more: request.role === 'sweep' && more.includes(request.binding.scopeId) } });
+      const resolve = fakeTarget;
+      return verticalConnectorSweeper({ ...deps(), resolve: async (input) => {
+        const every = minutes[input.scopeId ?? 'whole'];
+        return { ...(await resolve(input)), declaration: { ...plain, ...(every ? { sweepEveryMinutes: every } : {}) } };
+      } }, row)(host, row.id, { fetch: FETCH });
+    };
+
+    it('answers the shortest interval over its bindings, and none where one names none or has more to read', async () => {
+      await bind(a);
+      await bind(b);
+      expect(await perBinding({ [a]: 120, [b]: 60 })).toEqual({ found: 2, failed: [], landed: 0, sweepEveryMinutes: 60 });
+      expect(await perBinding({ [a]: 120 })).toEqual({ found: 2, failed: [], landed: 0 });
+      expect(await perBinding({ [a]: 120, [b]: 60 }, [a])).toEqual({ found: 2, failed: [], landed: 0 });
+      // Another sweep holds one of them, and what it finds is not known here.
+      await host.admin.putConnectorState(row.id, `vc:sweep:${b}`, { holder: 'other', until: '2026-06-15T12:10:00.000Z' });
+      expect(await perBinding({ [a]: 120, [b]: 60 })).toEqual({ found: 2, failed: [], landed: 0 });
+    });
+
+    it("counts a whole connection's one call beside the installs on another version", async () => {
+      declaration = declare({ sweepsConnection: true });
+      onServing = new Set([a]);
+      await bind(a);
+      await bind(b);
+      expect(await perBinding({ whole: 30, [a]: 30, [b]: 60 })).toMatchObject({ sweepEveryMinutes: 30 });
+      expect(await perBinding({ whole: 30, [a]: 30, [b]: 60 }, ['whole'])).not.toHaveProperty('sweepEveryMinutes');
+      expect(await perBinding({ [b]: 60 })).not.toHaveProperty('sweepEveryMinutes');
+      await host.admin.putConnectorState(row.id, 'vc:sweep:-', { holder: 'other', until: '2026-06-15T12:10:00.000Z' });
+      expect(await perBinding({ whole: 30, [a]: 30, [b]: 60 })).not.toHaveProperty('sweepEveryMinutes');
+    });
+
+    it('holds the scheduled pass for the interval, and never a poll asked for', async () => {
+      declaration = declare({ sweepEveryMinutes: 60 });
+      await bind(a);
+      answer = async () => ok({ result: { landed: 0, more: false } });
+      await pass();
+      await pass();
+      await pass();
+      expect(calls).toHaveLength(2);
+      await verticalConnectorScopeSync(deps())(host, row, a);
+      expect(calls).toHaveLength(3);
+      expect(await swept()).toMatchObject({ sweepEveryMinutes: 60 });
+    });
+  });
+
   it('holds only the scheduled pass back after failures: a poll asked for and a webhook still call the connector', async () => {
     onServing = new Set([a]); // a webhook carries only the scopes that run the serving version
     // A whole-connection sweep, whose failure proves nothing was landed: the platform lands what it answers.

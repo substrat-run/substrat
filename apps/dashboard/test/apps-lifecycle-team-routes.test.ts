@@ -292,6 +292,26 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       expect(await resumed.json()).toMatchObject({ app_scope_id: theirs.stuck, status: 'active' });
       expect((await byScope(tenant, mine.stuck))?.status).toBe('provisioning');
     });
+
+    it('a delete that left some stored data behind says so in its answer (#5537)', async () => {
+      const rowB = (await appsOf(second)).find((a) => a.app_scope_id === theirs.active)!;
+      const fork = ulid();
+      let gone = false;
+      const svc = env.CONTROL_PLANE_SVC as { fetch: (url: string | URL | Request, init?: RequestInit) => Promise<Response> };
+      env.CONTROL_PLANE_SVC = {
+        fetch: async (url: string | URL | Request, init?: RequestInit) => {
+          const path = new URL(String(url)).pathname;
+          if (path.endsWith(`/scopes/${theirs.active}/snapshots`)) return Response.json(gone ? [] : [{ id: fork }]);
+          if (path.endsWith(`/scopes/${fork}`) && init?.method === 'DELETE') {
+            gone = true;
+            return Response.json({ deleted: fork, storageStranded: true });
+          }
+          return svc.fetch(url, init);
+        },
+      };
+      const removed = await send('DELETE', `/api/teams/${second}/apps/${rowB.id}`, { cookieTeam: tenant });
+      expect(await removed.json()).toEqual({ removed: true, dataLeft: true });
+    });
   });
 
   // #4245: every write that names a new app names it under this deployment's own domain.

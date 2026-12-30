@@ -411,6 +411,8 @@ describe('AI-written text in the dashboard (#1749)', () => {
       const writes = Object.entries(dashboardRoutes).filter(([, d]) => d.http.method !== 'GET').map(([name]) => toolNameOf(name));
       for (const w of writes) expect(offered).not.toContain(w);
       for (const r of Object.keys(ASK_UNEXPOSED)) expect(offered).not.toContain(toolNameOf(r));
+      // #4806: a webhook address holds a mark, and goes to the person who asks for it alone.
+      expect(offered).not.toContain(toolNameOf('dashboard/connection-webhook-address'));
       // The team, observability, deployments and findings are all reachable.
       for (const t of ['list_members', 'list_team_audit', 'observability_logs', 'app_requests', 'list_deployments', 'list_findings']) expect(offered).toContain(t);
     });

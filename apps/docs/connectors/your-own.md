@@ -275,6 +275,25 @@ work from their own copy, so a key both of them write is last-writer-wins: give 
 Throw `ConnectorRefusal` for a failure retrying cannot fix (a revoked password): a dispatch then
 fails for good and a probe answers `refused`. Any other throw is retried.
 
+### How often it is swept
+
+The platform sweeps a connection about every quarter of an hour. A provider that changes once a day
+does not need that. Say so with `sweepEveryMinutes`, a whole number from 15 to 1440 (a day):
+
+```ts
+'acme.docbox': {
+  // …
+  sweepEveryMinutes: 240,
+  sweep,
+}
+```
+
+The interval starts at a sweep that went well. A sweep that failed is tried again as if there were no
+interval, and so is one that returned `more: true`. The next sweep does not wait for the interval when a
+binding, a credential or a grant is new, or when a new version of your app is installed. A sync somebody asks
+for, **Test connection** and webhooks never wait for it. A push refuses a number outside the range, and an
+interval on a connector without a `sweep`.
+
 ### When only a person can fix it
 
 Some failures end only when somebody does something at the provider. Throw `ConnectorWaitsForPerson`

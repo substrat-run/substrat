@@ -22,6 +22,7 @@ export type {
   ConnectorCallsBucket,
   EgressReport,
   IssuesQuery,
+  LogsEmptyReason,
   MembersReading,
   ObservedEgressRow,
   OpsFailuresQuery,

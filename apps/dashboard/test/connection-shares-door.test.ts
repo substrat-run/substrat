@@ -123,6 +123,11 @@ describe("the door over a team connection's share list (D-99)", () => {
             changes.push(`reconnect ${again[1]} by ${asked.requestedBy} back to ${asked.returnPath}`);
             return Response.json({ url: 'https://cp.example/connect-oauth/start?token=t', expiresAt: '2026-12-29T12:00:00.000Z', vertical: VERTICAL });
           }
+          const address = path.match(/^\/tenants\/[^/]+\/connections\/([^/]+)\/webhook-address$/);
+          if (address && method === 'GET') {
+            changes.push(`address of ${address[1]}`);
+            return Response.json({ address: `https://cp.example/connectors/webhooks/${address[1]}.mark` });
+          }
           const list = path.match(/^\/tenants\/[^/]+\/connections\/([^/]+)\/shares(?:\/([^/]+))?$/);
           if (list) {
             const at = { scopeId: apps.shared, sharedBy: principals.owner, sharedAt: '2026-12-20T10:00:00.000Z' };
@@ -195,5 +200,18 @@ describe("the door over a team connection's share list (D-99)", () => {
     expect(started.status, await started.clone().text()).toBe(200);
     expect(await started.json()).toEqual({ url: 'https://cp.example/connect-oauth/start?token=t' });
     expect(changes).toEqual([`reconnect ${signedIn} by ${principals.admin} back to /acme/integrations`]);
+  });
+
+  it("answers a team connection's webhook address to a person who manages integrations, and to a viewer or for an app's own connection asks nobody", async () => {
+    const address = (sub: string, connection: string) =>
+      app.request(`/api/teams/${tenant}/integrations/connections/${connection}/webhook-address`, { headers: { cookie: `sb_session=${sub}` } }, env);
+    expect((await address('viewer', signedIn)).status).toBe(403);
+    expect((await address('admin', signedInByApp)).status).toBe(404);
+    expect(changes).toEqual([]);
+    const read = await address('admin', signedIn);
+    expect(read.status, await read.clone().text()).toBe(200);
+    expect(read.headers.get('cache-control')).toBe('no-store');
+    expect(await read.json()).toEqual({ address: `https://cp.example/connectors/webhooks/${signedIn}.mark` });
+    expect(changes).toEqual([`address of ${signedIn}`]);
   });
 });

@@ -192,6 +192,7 @@ export class MovableBroker {
   // -- the move -----------------------------------------------------------------------------
 
   moveState(): BrokerMoveState {
+    if (this.#left()) throw new BrokerMoving();
     const m = this.#moving;
     return {
       form: this.#form,

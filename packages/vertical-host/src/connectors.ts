@@ -29,6 +29,7 @@ import {
   connectorCallRequest,
   connectorCallResponse,
   connectorConnectionSweepResult,
+  connectorSweepEveryMinutes,
   connectorSweepResult,
   sourcePresignAnswer,
   type ProviderUploadLimits,
@@ -119,6 +120,13 @@ export interface ConnectorDefinition {
    * connector defining this one defines `sweep` too.
    */
   sweepConnection?(ctx: ConnectionSweepContext): Promise<ConnectionSweepOutput>;
+  /**
+   * How often the platform sweeps the connection, in whole minutes from 15 to 1440 (a day); without it, at the
+   * platform's own cadence. The interval runs after a sweep that went well and answered no `more: true`. A
+   * failed one is tried again at the platform's cadence, and a new binding, credential, grant or version of the
+   * app is swept at the next pass whatever is left of the interval.
+   */
+  sweepEveryMinutes?: number;
   /** One routed event. */
   dispatch?(ctx: ScopedConnectionContext, event: DomainEvent): Promise<void>;
   /**
@@ -322,6 +330,11 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
     if (def.sweepConnection && !def.sweep) {
       throw new Error(`defineConnectors: ${provider} defines sweepConnection but no sweep — the platform still sweeps one binding at a time for an install on an earlier major, a named environment's own connection, and a connection with more than 100 bindings`);
     }
+    if (def.sweepEveryMinutes !== undefined) {
+      const every = connectorSweepEveryMinutes.safeParse(def.sweepEveryMinutes);
+      if (!every.success) throw new Error(`defineConnectors: ${provider}: ${every.error.issues[0]!.message}`);
+      if (!def.sweep) throw new Error(`defineConnectors: ${provider}: sweepEveryMinutes says how often sweep runs, and this connector defines no sweep`);
+    }
     const routed = (def.events ?? []).length > 0;
     if (routed && !def.dispatch) {
       throw new Error(`defineConnectors: ${provider} routes events (${def.events!.join(', ')}) but defines no dispatch`);
@@ -368,6 +381,7 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           sweeps: typeof d.sweep === 'function',
           // Present only when true, so a manifest without the hook is byte-for-byte the one before it.
           ...(typeof d.sweepConnection === 'function' ? { sweepsConnection: true as const } : {}),
+          ...(d.sweepEveryMinutes !== undefined ? { sweepEveryMinutes: d.sweepEveryMinutes } : {}),
           binds: typeof d.bind === 'function',
           dispatches: typeof d.dispatch === 'function',
           // Present only when set, so a connector that holds its credential declares what it did before.

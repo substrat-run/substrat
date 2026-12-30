@@ -1,5 +1,11 @@
 # @substrat-run/connector-scrive
 
+## 0.26.1
+
+### Patch Changes
+
+- ad22f70: A withdrawal delivered without the event payload reads the signing instance from the event's entity, and still cancels the document.
+
 ## 0.26.0
 
 ### Minor Changes

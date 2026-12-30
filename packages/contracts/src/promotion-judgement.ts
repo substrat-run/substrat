@@ -1,3 +1,4 @@
+import type { PlatformActorId, PrincipalId, TenantId } from './ids.js';
 import { SUPERVISED_SCOPE_CLASS } from './manifest.js';
 import { reviewLine } from './review-text.js';
 
@@ -33,6 +34,32 @@ export function promotionNeeds(base: JudgedVersion | null | undefined, incoming:
     migrationChange: base.migrationDigest !== incoming.migrationDigest,
   };
 }
+
+/**
+ * Why a version may need a team admin before it is published. `first`: nothing of the app is published
+ * yet. `permissions` and `data`: what it asks for, or what it stores and how, differs from what runs.
+ * `source`: it was built from another project than what is published. `unknown`: a side could not be read.
+ */
+export type PublishApprovalKind = 'first' | 'permissions' | 'data' | 'source' | 'unknown';
+
+/**
+ * Who approved one version, recorded on the admin row of the call that moved it. The call is the
+ * approval: it is given for that version alone, and nothing is stored that could be used later.
+ */
+export interface PublishApproval {
+  needed: readonly PublishApprovalKind[];
+  by: { principal: PrincipalId } | { staff: PlatformActorId };
+  /** The team that owns the app, or whose install moved. */
+  team: TenantId;
+}
+
+/** The machine-readable `reason` of a publish that was refused for want of an approval. */
+export const PUBLISH_APPROVAL_REASONS = {
+  /** An owner or admin of the team has to publish it. `needed` says why. */
+  needed: 'publish_approval_needed',
+  /** Whether that is so, or whether this person is one, could not be answered. */
+  unanswered: 'publish_approval_unanswered',
+} as const;
 
 /** The Durable Object classes a version declares over another's. */
 export type StoreClassDiff =

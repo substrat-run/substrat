@@ -100,6 +100,26 @@ export const LOGS_INCOMPLETE_HEADER = 'x-substrat-logs-incomplete';
 export const logsIncompleteOf = (headers: Headers): boolean => headers.get(LOGS_INCOMPLETE_HEADER) === '1';
 
 /**
+ * Why a list from `GET /observability/logs` is empty, as far as the platform knows. Sent only beside an
+ * empty, complete read of one script with no level or search filter, to a caller not confined to a tenant.
+ *
+ * - `no-calls`: no invocation of the script was counted in the window. It speaks of the script, not of
+ *   its app's traffic.
+ * - `mounted-with-calls`: the upload carried the line and invocations were counted, so why is not known.
+ *   A call the router did not vouch for writes no line.
+ * - `unknown`: what the platform holds does not say.
+ */
+export const LOGS_EMPTY_REASON_HEADER = 'x-substrat-logs-empty-reason';
+const LOGS_EMPTY_REASONS = ['no-calls', 'mounted-with-calls', 'unknown'] as const;
+export type LogsEmptyReason = (typeof LOGS_EMPTY_REASONS)[number];
+
+/** The reason a response states, or `undefined` when it states none this build knows. */
+export const logsEmptyReasonOf = (headers: Headers): LogsEmptyReason | undefined => {
+  const said = headers.get(LOGS_EMPTY_REASON_HEADER);
+  return LOGS_EMPTY_REASONS.find((reason) => reason === said);
+};
+
+/**
  * One destination a service was OBSERVED reaching (#859, D-46).
  *
  * The counterpart to a version's DECLARED `substrat.outbound`: the declaration says

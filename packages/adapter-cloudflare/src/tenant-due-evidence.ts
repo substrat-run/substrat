@@ -225,7 +225,7 @@ export function readTenantDueEvidence(sql: SqlStorage, query: TenantDueEvidenceQ
 
 /** A handoff site's coverage reading, as one evidence record. */
 export function coverageEvidence(site: string, at: number, report: TenantDueCoverageReport): TenantDueEvidenceEntry {
-  const { named, ...counts } = report;
+  const { named, unheldNamed: _unheldNamed, ...counts } = report;
   return {
     at, source: site,
     counts: { reports: 1, ...counts },

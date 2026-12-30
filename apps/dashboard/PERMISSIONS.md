@@ -76,6 +76,7 @@ shapes.
 | `dashboard/authorize-event-lake-read` | `dashboard:read-event-lake` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-findings-change` | `dashboard:manage-findings` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-findings-read` | `dashboard:read-findings` | the scope | `@substrat-run/dashboard` |
+| `dashboard/authorize-publish` | `dashboard:manage-members` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-restore` | `dashboard:restore-app-data` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-rewind` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-scope-change` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
