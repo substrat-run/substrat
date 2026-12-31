@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { fleetRegionSubmission, platformActorId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { insertRegion } from '../src/fleet-regions.js';
+import { publishRegionDirectories } from '../src/region-directory.js';
 import { masterBinding, regionCredential, regionDeployKeyId } from '../src/region-credentials.js';
 import { diskName, provisionForm, resourceName } from '../src/region-provision/plan.js';
 import { RUN_LABEL, type ProviderClient, type ResourceSpec } from '../src/region-provision/provider.js';
@@ -765,6 +766,22 @@ describe('removing a registered region', () => {
       const finished = await removeRegion(storage, w.deps, runId, { confirmRegion: regionId, token: UNDO_TOKEN_2, tokenExpiresAt: soon(w), actor, deleteBucket: true });
       expect(finished).toMatchObject({ ok: true, run: { status: 'undone', reason: `region removed by ${actor}` }, outcome: { failed: [], remaining: 0, token: 'revoked' } });
       expect(w.cloud.resources.map((r) => r.id)).toEqual(['their-db']); // everything the run made is gone; what it did not make stays
+    });
+  });
+
+  it('a region that answered a publication pass is removed and undone: no row and no machine is left', async () => {
+    const w = world();
+    const regionId = 'run-remove-published';
+    await inObject(regionId, async (storage) => {
+      const runId = await registered(storage, w, regionId);
+      // The scheduled pass itself writes the status row, for a region that accepts its directory. No app is placed, so it reads no directory entry.
+      await publishRegionDirectories(env.AUTH_DB, {} as never, actor, bindings, (async () => new Response(null, { status: 204 })) as typeof fetch);
+      expect(await env.AUTH_DB.prepare('SELECT 1 AS held FROM fleet_region_status WHERE region_id = ? AND accepted_pass_at IS NOT NULL').bind(regionId).first()).toEqual({ held: 1 });
+      expect(await removeRegion(storage, w.deps, runId, { confirmRegion: regionId, token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true }))
+        .toMatchObject({ ok: true, run: { status: 'undone' }, outcome: { failed: [], remaining: 0, token: 'revoked' } });
+      expect(await rowsOf(regionId)).toEqual({ regions: 0, nodes: 0, credentials: 0 });
+      expect(await env.AUTH_DB.prepare('SELECT region_id FROM fleet_region_status WHERE region_id = ?').bind(regionId).first()).toBeNull();
+      expect(w.cloud.resources).toEqual([]);
     });
   });
 
