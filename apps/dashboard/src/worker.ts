@@ -1,3 +1,4 @@
+import type { EgressTenantPolicy } from '@substrat-run/contracts';
 import { connectorOAuthLapsed, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice, type InstallReview } from '@substrat-run/control-plane-api';
 import { installChoiceIn, installChoicesOn } from '@substrat-run/control-plane-api/app-install';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
@@ -6588,6 +6589,7 @@ async function assertMay(
     | 'dashboard/authorize-dead-letters'
     | 'dashboard/authorize-support-grants'
     | 'dashboard/authorize-publish'
+    | 'dashboard/authorize-egress-policy'
     | 'dashboard/authorize-support-trace-read',
 ): Promise<void> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
@@ -7692,6 +7694,23 @@ async function appEmailSenderIn(ctx: TeamContext, appScopeId: string, granted?: 
   return granted === undefined ? cp.emailSender(row.vertical_slug) : cp.setEmailSender(row.vertical_slug, granted);
 }
 
+/**
+ * D-91: the team's own egress policy for one app, read by anyone on the team and set by whoever manages
+ * integrations. Asked by the app the scope runs, off the plane's own row: the name the policy is kept under.
+ */
+async function appEgressPolicyIn(ctx: TeamContext, appScopeId: string, change?: { policy: EgressTenantPolicy | null }) {
+  const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
+  if (change) await assertMay(ctx.host, ctx.node, 'dashboard/authorize-egress-policy');
+  const cp = teamPlane(ctx);
+  const vertical = (await cp.scopeRecord(scopeId.parse(appRow.app_scope_id)))?.vertical;
+  if (!vertical) throw new HTTPException(404, { message: 'app not found' });
+  const [view, mayManage] = await Promise.all([
+    change ? cp.setEgressPolicy(vertical, change.policy) : cp.egressPolicy(vertical),
+    dash.invoke<boolean>('dashboard/may-manage-integrations', {}),
+  ]);
+  return { ...view, mayManage };
+}
+
 /** #3358: the app's trace rates, read by anyone on the team and set by whoever may manage apps. */
 async function appTraceSamplingIn(ctx: TeamContext, appScopeId: string, rates?: VerticalTraceSampling) {
   if (rates !== undefined) await assertMayManageApps(ctx.host, ctx.node);
@@ -7939,6 +7958,8 @@ const routeHandlers = {
     return { versionId: runningId, ...conceptPage(markdown, section, offset), unavailable: null };
   },
   'dashboard/app-email-sender': (ctx, { scopeId }) => appEmailSenderIn(ctx, scopeId),
+  'dashboard/app-egress-policy': (ctx, { scopeId }) => appEgressPolicyIn(ctx, scopeId),
+  'dashboard/set-app-egress-policy': (ctx, { scopeId, policy }) => appEgressPolicyIn(ctx, scopeId, { policy }),
   'dashboard/set-app-email-sender': (ctx, { scopeId, granted }) => appEmailSenderIn(ctx, scopeId, granted),
   'dashboard/app-trace-sampling': (ctx, { scopeId }) => appTraceSamplingIn(ctx, scopeId),
   'dashboard/set-app-trace-sampling': (ctx, { scopeId, serving, previews }) => appTraceSamplingIn(ctx, scopeId, { serving, previews }),

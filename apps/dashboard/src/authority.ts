@@ -1,3 +1,4 @@
+import type { EgressPolicyView, EgressTenantPolicy } from '@substrat-run/contracts';
 import type {
   AdminLogEntry,
   AppMachineClientOutcome,
@@ -2500,6 +2501,17 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   setPeerBinding(scopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null): Promise<AuditedAnswer & { changed: boolean; previous: ScopeId | null }> {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/peer-bindings`, {
       method: 'PUT', body: JSON.stringify({ vertical, targetScopeId }),
+    });
+  }
+
+  /** D-91: the tenant's own egress policy for one app, by the name its scope runs. */
+  egressPolicy(vertical: string): Promise<EgressPolicyView> {
+    return this.call(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(vertical)}/egress-policy`);
+  }
+
+  setEgressPolicy(vertical: string, policy: EgressTenantPolicy | null): Promise<EgressPolicyView> {
+    return this.call(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(vertical)}/egress-policy`, {
+      method: 'PUT', body: JSON.stringify({ policy }),
     });
   }
 
