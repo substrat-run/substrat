@@ -1002,13 +1002,20 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
           expect([await stateOf(A), await owed()]).toEqual(['done', 0]);
           const open = async () => (await ledger(sid)).filter(([, , state]) => state !== 'done').map(([ref]) => ref);
           // Neither down nor not found is gone: only the list says that.
-          signIn.without.set(A, () => new Response('bad gateway', { status: 502 }));
-          await clean(A);
-          expect(await open()).toEqual([A]);
+          for (const [words, list] of [
+            ['bad gateway', async () => ['another']],
+            ['the app says: Worker not found.', async () => ['another', A]],
+            [NOT_FOUND, async () => ['another', A]],
+            [NOT_FOUND, async () => { throw new Error('the list is not whole'); }],
+            [NOT_FOUND, async () => []],
+          ] as const) {
+            removed.set(A, words);
+            listScripts.mockImplementationOnce(list as () => Promise<readonly string[]>);
+            await clean(A);
+            expect(await open(), words).toEqual([A]);
+            listScripts.mockReset().mockResolvedValue(['another']);
+          }
           removed.set(A, NOT_FOUND);
-          listScripts.mockResolvedValueOnce([A]);
-          await clean(A);
-          expect(await open()).toEqual([A]);
           await clean(A);
           expect(await open()).toEqual([]);
         });

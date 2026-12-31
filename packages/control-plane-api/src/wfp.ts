@@ -1216,12 +1216,29 @@ export function createWfpModulesFetcher(
 }
 
 /**
+ * Cloudflare's codes for a script that is not there: 10007 ("This Worker does not exist on your
+ * account"), and 10090 and 10092, which wrangler reads the same way.
+ */
+const NO_SUCH_SCRIPT: ReadonlySet<unknown> = new Set([10007, 10090, 10092]);
+
+function saysNoSuchScript(body: string): boolean {
+  try {
+    const { errors } = JSON.parse(body) as { errors?: { code?: unknown }[] };
+    return Array.isArray(errors) && errors.some((e) => NO_SUCH_SCRIPT.has(e?.code));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Delete a script from the dispatch namespace (D-83, #3530): `DELETE …/scripts/<name>?force=true`.
  * `force` because a vertical's script defines its own Durable Object classes, and Cloudflare refuses
  * to delete a script with a class unless told to delete the class and its storage with it. That is
  * the point of the call, and why it is only ever reached past `environmentScriptDeleteRefusal`, which
- * establishes that nothing on the script is still wanted. A 404 is `deleted: false`: a delete that
- * landed before a crash is retried to the same answer.
+ * establishes that nothing on the script is still wanted. A script the namespace does not hold is
+ * `deleted: false`: a delete that landed before a crash is retried to the same answer. Only Cloudflare's
+ * own code for that says so. Any other 404 (a namespace or an account that is not there) throws, since
+ * callers settle what the script held on this answer.
  */
 export function createWfpScriptDeleter(
   opts: Pick<WfpUploaderOptions, 'accountId' | 'namespace' | 'apiToken'>,
@@ -1231,9 +1248,9 @@ export function createWfpScriptDeleter(
       `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}` +
       `/workers/dispatch/namespaces/${opts.namespace}/scripts/${encodeURIComponent(scriptName)}?force=true`;
     const res = await fetch(url, { method: 'DELETE', headers: { authorization: `Bearer ${opts.apiToken}` } });
-    if (res.status === 404) return { deleted: false };
     if (!res.ok) {
       const body = await res.text().catch(() => '');
+      if (res.status === 404 && saysNoSuchScript(body)) return { deleted: false };
       throw new Error(`WfP script delete failed (${res.status}) for '${scriptName}': ${clip(body)}`);
     }
     return { deleted: true };
