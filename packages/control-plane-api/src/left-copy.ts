@@ -13,6 +13,10 @@ import { isScopeNotHeld, type VerticalClient } from './vertical-client.js';
  */
 export const LEFT_COPY_CALL_DEADLINE_MS = 30_000;
 
+/** The platform cannot tell rows a migration put in from those people did, so whoever confirms has to look. */
+const COMPARE = 'Compare the two counts, tables and servedTables, before you confirm. Rows that a migration puts in count as the app\'s own, ' +
+  'so a served store that is new and otherwise empty is not refused: if it holds less than you expect, this copy may be the only one';
+
 type Retry = <T>(fn: () => Promise<T>) => Promise<T>;
 export interface TableCount { name: string; rows: number }
 
@@ -28,6 +32,8 @@ export interface LeftCopy {
   tables: TableCount[];
   /** The same of the store the scope is served from, to compare; null where it could not say. */
   servedTables: TableCount[] | null;
+  /** What the counts are shown for, in words. */
+  compare: string;
   /** The ledger's entries that name the script. */
   entries: { moveId: string; state: string; role: ScopeCopyRole | null }[];
 }
@@ -149,7 +155,7 @@ export async function leftCopyIn(
     left: {
       marker: at === 'unfenced' || held === 'not-known' ? null : { ...at, signInRecords: records?.digest ?? null },
       discards: [...(data ? ['data' as const] : []), ...(records ? ['sign-in-records' as const] : [])],
-      tables, servedTables, entries: named.map(({ moveId, state, role }) => ({ moveId, state, role })),
+      tables, servedTables, compare: COMPARE, entries: named.map(({ moveId, state, role }) => ({ moveId, state, role })),
     },
     refusal, signInRecords, records,
   };

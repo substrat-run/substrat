@@ -798,7 +798,7 @@ describe('a move whose source changes after its copy was read', () => {
         expect((await move()).status).toBe(409);
         expect(await shown()).toEqual({
           scopeId: sid, script: to, kept: null, routesTo: from, refusal: null, signInRecords: 'none',
-          left: { marker: marker(), discards: ['data'], tables: [{ name: 'books', rows: 2 }], servedTables: [{ name: 'books', rows: 1 }], entries: [{ moveId: died, state: 'retained', role: 'destination' }] },
+          left: { marker: marker(), discards: ['data'], tables: [{ name: 'books', rows: 2 }], servedTables: [{ name: 'books', rows: 1 }], compare: expect.stringMatching(/Compare the two counts.*before you confirm.*a migration puts in/), entries: [{ moveId: died, state: 'retained', role: 'destination' }] },
         });
         const seen = marker();
         const res = await letGo();
