@@ -57,7 +57,7 @@ export async function leftCopyIn(
   const refusal =
     scope.status === 'provisioning' ? `scope ${scope.id} has not come up yet`
     : named.some((c) => c.state === 'pending') ? `a move of scope ${scope.id} that has not ended names '${script}'`
-    : at === 'unfenced' ? `'${script}' keeps no marker of what it holds, so nothing there can be held to what you were shown`
+    : at === 'unfenced' ? `'${script}' keeps no marker of what it holds, so nothing there can be held to what you were shown: push the app again, built with a current kernel, and move the scope onto that version`
     : servedTables === null ? `'${route}', which scope ${scope.id} is served from, could not say what it holds`
     : !holdsData(servedTables) ? `'${route}', which scope ${scope.id} is served from, holds no data of it, so the copy in '${script}' may be the only one`
     : null;

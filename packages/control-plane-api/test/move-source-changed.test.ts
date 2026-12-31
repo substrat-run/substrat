@@ -804,7 +804,7 @@ describe('a move whose source changes after its copy was read', () => {
         ['of a scope with no script on record', (l) => void recordSays(l.sid, () => ({ verticalVersionId: null, servingRef: null })), 409, /no record of the script/],
         ['of a scope that has not come up', (l) => void recordSays(l.sid, () => ({ status: 'provisioning' })), 409, /not come up yet/],
         ['whose store cannot say what it holds', (l) => listing(l.to, down), 503, /app unreachable/],
-        ['whose store keeps no marker', (l) => void (hooks.unmarked = l.to), 409, /keeps no marker/],
+        ['whose store keeps no marker', (l) => void (hooks.unmarked = l.to), 409, /keeps no marker.*push the app again/],
         ['while the served store cannot say what it holds', (l) => listing(l.from, down), 409, /could not say what it holds/],
         ['while the served store is empty', (l) => void (storeOf(l.from, l.sid).ids = []), 409, /holds no data of it/],
         ['that a move can replace by itself', async (l) => {
