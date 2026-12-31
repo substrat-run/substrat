@@ -3953,7 +3953,12 @@ function resolveVerticalFor(
     // A vertical serving in place (#286) provisions into its stable serving script —
     // that's where a new scope's data DO must be born, or the router (which resolves
     // scopes to the serving script) would serve empty storage.
-    const serving = await host.admin.verticalServing(actor, slug).catch(() => null);
+    // Only an app that is not registered has none to name (a bare slug is asked again under its tenant's prefix). A read
+    // that failed is thrown: the version below is another script, and what it says of a scope is not that scope's.
+    const serving = await host.admin.verticalServing(actor, slug).catch((e: unknown) => {
+      if (errorCodeOf(e) === 'not_found') return null;
+      throw e;
+    });
     if (serving) return verticalClientAt(env, dispatch, serving.ref, secret, on);
     const prod = (await host.admin.listChannels(actor, slug)).find((c) => c.channel === 'prod');
     if (!prod) return undefined;
