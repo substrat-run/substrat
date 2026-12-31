@@ -218,11 +218,13 @@ Two adapter implementations behind one interface, mirroring the whole platform:
      still holds what was written there, and is told to staff where it does not.
   8. The clean-up takes the old copy, both stores of it, once the move's lease and the time a router may keep an earlier
      route (`STALE_ROUTE_MS`) are over. It sends on whom the app erased and which sessions it ended there meanwhile. Rows that
-     changed keep the whole copy, and staff are told.
+     changed keep the whole copy, and staff are told. Rows that an earlier move had brought there are what says that it took any
+     along. So before they go, the script that move left is asked whether it says what it holds, while its own copy is still to be
+     settled. Where it does not, staff are told once.
 
   Staff settle a kept copy as one: a discard and a restore forward both take its sign-in rows with it. A restore forward loads the
   scope's data and leaves the sign-in rows of the script the scope runs on as they are, so it is refused where those hold nobody who
-  signs in and the kept copy does. Rows that could not be removed, or whose script does not say what it holds, keep the ledger's entry.
+  signs in and the kept copy does, until one person signs in there or the app is pushed again. Rows that could not be removed, or whose script does not say what it holds, keep the ledger's entry.
 
   No seal holds the sign-in store. Most of what an app writes there it begins in the scope (a newcomer's role, an invite's
   single use, a member's roles taken back), so the seal refuses it, the sign-in store hears nothing, and it is made when it is sent again.
