@@ -72,12 +72,12 @@ export interface EgressPolicySet {
   before: EgressPolicyAnswer;
 }
 
-/** The write of a tenant's egress policy judged on the tenant's row: a reaped tenant keeps none. */
+/** The write of a tenant's egress policy judged on the tenant's row: a reaped tenant takes no new one, and one it still holds can go. */
 export function judgeEgressPolicy(
   row: { status?: string | null; egress_policies?: string | null } | null | undefined,
   tenantId: string, vertical: string, policy: EgressTenantPolicy | null,
 ): EgressPolicyWrite {
-  if (row?.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and keeps no list of outside hosts`);
+  if (policy !== null && row?.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and keeps no list of outside hosts`);
   return egressPolicyWrite(row?.egress_policies ?? null, vertical, policy);
 }
 

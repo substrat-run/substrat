@@ -1390,7 +1390,12 @@
                       ]
                     },
                     "inEffect": {
-                      "type": "boolean"
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "some",
+                        "all"
+                      ]
                     },
                     "mayManage": {
                       "type": "boolean"
@@ -1569,7 +1574,12 @@
                       ]
                     },
                     "inEffect": {
-                      "type": "boolean"
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "some",
+                        "all"
+                      ]
                     },
                     "mayManage": {
                       "type": "boolean"

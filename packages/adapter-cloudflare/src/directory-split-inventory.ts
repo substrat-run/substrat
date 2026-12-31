@@ -173,7 +173,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
   row('deleteVertical', 'writeAndAudit → crossing', 'both', 'projection',
-    'The registry’s rows in G. D-91: each tenant’s own egress policy for the app is removed from its row in D first, with an admin row there, in one step with the delete; an unreachable D refuses it, to be tried again.'),
+    'The registry’s rows in G. D-91: each tenant’s own egress policy for the app is removed from its row in D first, one step for each with an admin row there (deleteVerticalApart); an unreachable D refuses the delete, and the call made again takes the rest.'),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
   row('markVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention: that a version’s archive script was deleted, recorded once on the version’s row in G.'),
   row('recordStoreScriptDeleted', 'writeAndAudit → G', 'registry', 'none', 'D-70 option 1: the store-script retention’s delete, its quiet record removed with the admin row, in G beside the store driver.'),

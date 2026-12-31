@@ -16260,7 +16260,7 @@ export class SqliteScopeHost implements ScopeHost {
         this.directoryWriteAndAudit(() => {
           const row = this.directory.prepare('SELECT egress_policies AS held, status FROM tenants WHERE tenant_id = ?').get(tenantId) as { held: string | null; status: TenantStatus } | undefined;
           if (!row) throw substratError('not_found', `unknown tenant: ${tenantId}`);
-          if (row.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and keeps no list of outside hosts`);
+          if (next !== null && row.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and keeps no list of outside hosts`);
           // One kept for a name no app has would be the next app's of that name.
           if (next !== null && !readVertical(app)) throw substratError('not_found', `unknown app '${app}'`);
           out = egressPolicyWrite(row.held, app, next);

@@ -47,8 +47,8 @@ export function egressPolicyAnswerOf(value: unknown): EgressPolicyAnswer {
 }
 
 /**
- * The control plane's answer for one app's policy. `inEffect` says whether the platform holds the app's
- * calls to it; while the gate is off it is `false`, and a screen says so.
+ * The control plane's answer for one app's policy. `inEffect` says for which of the
+ * app's running installs the platform holds the calls to it: none (always, while the gate is off), some or all.
  */
 export const egressPolicyView = z.object({
   vertical: z.string(),
@@ -57,6 +57,6 @@ export const egressPolicyView = z.object({
   unreadable: z.boolean(),
   /** The hosts the version the tenant's install runs declares (D-46); null when it declared none or none is running. */
   declared: z.array(z.string()).nullable(),
-  inEffect: z.boolean(),
+  inEffect: z.enum(['none', 'some', 'all']),
 });
 export type EgressPolicyView = z.infer<typeof egressPolicyView>;

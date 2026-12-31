@@ -3496,6 +3496,67 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
   });
 
+  describe('an app’s deletion where its tenants keep their own rows (D-91)', () => {
+    const APP = 'acme/crm';
+    const policy = { deny: ['api.example.com'] };
+    /** Two tenants, each with its own object and a list for the app. */
+    const listed = async () => {
+      const { directory, world: { t, other } } = await verified((sql) => sql.exec(`INSERT INTO verticals (slug, name, source, created_at) VALUES (?, ?, 'cli', ?)`, APP, APP, NOW));
+      for (const id of [t, other]) {
+        await flip(directory, id, 'on');
+        await directory.setEgressPolicy(id, APP, policy, entry(id, 'setEgressPolicy') as never);
+      }
+      const held = async () => [await directory.egressPolicyOf(t, APP), await directory.egressPolicyOf(other, APP)];
+      const removals = async () => Promise.all([t, other].map(async (id) => (await actionsOf(directory, id, 'setEgressPolicy')).filter(([, after]) => after.policy === null).length));
+      const app = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT 1 FROM verticals WHERE slug = ?`, APP).toArray().length);
+      const remove = () => directory.deleteVertical(APP, { ...entry(t, 'deleteVertical'), tenantId: null } as never);
+      return { directory, t, other, held, removals, app, remove };
+    };
+
+    it('lets another call in between two tenants, refuses while a list saved there stands, and finishes when asked again', async () => {
+      const { directory, t, other, held, app, remove } = await listed();
+      const later = { deny: ['later.example.com'] };
+      // Sent behind the delete: saves that waited for all of it would find no app to be for.
+      const [deleted, ...saved] = await Promise.allSettled([remove(), ...[t, other].map((id) => directory.setEgressPolicy(id, APP, later, entry(id, 'setEgressPolicy') as never))]);
+      expect(saved.map((s) => s.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect(deleted).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/not deleted.*try again/) }) });
+      expect(await app()).toBe(1);
+      await remove();
+      expect([await app(), await held()]).toEqual([0, [null, null]]);
+    });
+
+    it('is refused naming no tenant while one’s object cannot be reached, and asked again takes only what is left', async () => {
+      const { directory, t, other, held, removals, app, remove } = await listed();
+      const refused = await runInDurableObject(directory, async (instance) => {
+        const cutover = (instance as unknown as { directoryCutover: { scopeWrite: (...a: unknown[]) => Promise<unknown> } }).directoryCutover;
+        const write = cutover.scopeWrite;
+        let writes = 0;
+        cutover.scopeWrite = (...args) => (++writes === 2 ? Promise.reject(new Error(`the object of ${String(args[0])} did not answer`)) : write.apply(cutover, args));
+        try {
+          return await (instance.deleteVertical(APP, { ...entry(t, 'deleteVertical'), tenantId: null } as never) as Promise<void>).then(() => null, (e: { code: string; message: string }) => ({ code: e.code, message: e.message }));
+        } finally {
+          cutover.scopeWrite = write;
+        }
+      });
+      expect(refused).toEqual({ code: 'unavailable', message: `app '${APP}' was not deleted: a team's own row is not yet applied here; try again` });
+      expect(refused!.message).not.toMatch(new RegExp(`${t}|${other}`));
+      expect([await app(), (await held()).filter((p) => p === null).length, (await removals()).sort()]).toEqual([1, 1, [0, 1]]);
+      await remove();
+      expect([await app(), await held(), await removals()]).toEqual([0, [null, null], [1, 1]]);
+    });
+
+    it('drains a bounded number of tenants in the step that deletes, and is refused past it', async () => {
+      const { directory, app, remove } = await listed();
+      const behind = () => runInDurableObject(directory, (_i, state) => Number(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM directory_mirror_cutover_behind`).one()['n']));
+      // Ten are brought level before it, a step each, which leaves it one more than it takes.
+      await runInDurableObject(directory, (_i, state) => { for (let i = 0; i < 21; i++) state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, ulid(), NOW); });
+      await expect(() => remove()).rejects.toThrow(/not deleted.*try again/);
+      expect([await app(), await behind()]).toEqual([1, 11]);
+      await remove();
+      expect([await app(), await behind()]).toEqual([0, 0]);
+    });
+  });
+
   it('a verified tenant’s peer bindings are judged on its scopes, written first in its own object, and invalidated with the scope they name', async () => {
     const { directory, world } = await verified();
     const t = world.t;

@@ -27433,18 +27433,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (installs.length === 0 && answer === null) return refuse(c, 'not_found', 'app not found');
     return { slug, installs, answer };
   };
-  /** Whether the fence holds the calls of every one of `scripts`, the app's own: one directory read for each distinct one, and none while the fence is off. */
-  const egressListsHold = async (c: Context<{ Variables: Vars }>, slug: string, scripts: readonly (string | null)[]): Promise<boolean> => {
+  /** For which of `scripts`, one for each running install (null: one the fence sends nothing for), the fence holds the calls: one directory read for each distinct one, and none while the fence is off. */
+  const egressListsHold = async (c: Context<{ Variables: Vars }>, slug: string, scripts: readonly (string | null)[]): Promise<EgressPolicyView['inEffect']> => {
     const fence = options.gatedFence;
     const { admin } = c.var;
-    if (!fence || !(fence.apps === 'all' || fence.apps.has(slug)) || !admin.listWireAuth) return false;
+    if (!fence || !(fence.apps === 'all' || fence.apps.has(slug)) || !admin.listWireAuth) return 'none';
     const refs = [...new Set(scripts)];
-    if (refs.length === 0 || refs.includes(null)) return false;
     const held = await Promise.all(refs.map(async (deploymentRef) => {
-      const [stored] = await admin.listWireAuth!(c.get('actor'), { reach: { fleet: true }, verticalSlug: slug, deploymentRef: deploymentRef!, limit: 1 });
+      if (deploymentRef === null) return false;
+      const [stored] = await admin.listWireAuth!(c.get('actor'), { reach: { fleet: true }, verticalSlug: slug, deploymentRef, limit: 1 });
       return platformHostBuildState(stored?.record.platformHost?.digest, fence.builds) === 'trusted';
     }));
-    return held.every(Boolean);
+    return !held.includes(true) ? 'none' : held.includes(false) ? 'some' : 'all';
   };
   const egressPolicyAnswer = async (c: Context<{ Variables: Vars }>, slug: string, installs: readonly Scope[], answer: EgressPolicyAnswer): Promise<Response> => {
     const { admin } = c.var;

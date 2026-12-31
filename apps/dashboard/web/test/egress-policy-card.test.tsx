@@ -10,7 +10,7 @@ const client = vi.hoisted(() => ({ appEgressPolicy: vi.fn(), setAppEgressPolicy:
 vi.mock('../src/lib/api', async (original) => ({
   ...(await original<typeof import('../src/lib/api')>()), teamApi: () => client,
 }));
-const NONE = { vertical: 'crm', policy: null, unreadable: false, declared: ['api.example.com'], inEffect: false, mayManage: true };
+const NONE = { vertical: 'crm', policy: null, unreadable: false, declared: ['api.example.com'], inEffect: 'none', mayManage: true };
 let container: HTMLDivElement, root: Root;
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,13 +30,18 @@ const render = async (view: object) => {
 const boxes = () => [...container.querySelectorAll<HTMLElement & { value: string }>('wa-textarea')];
 const save = () => button('Save list', container)!;
 
-it('says the list is not in effect and what the app can still call, only while that is so', async () => {
+it('says the list is not in effect and what the app can still call, for all of its installations or for some, only while that is so', async () => {
   await render({});
   expect(container.textContent).toMatch(/Not in effect yet.*can still call every host its version declares.*Once it does.*from the app’s next call.*api\.example\.com/);
   await act(async () => root.unmount());
   root = createRoot(container);
-  await render({ inEffect: true });
-  expect(container.textContent).not.toContain('Not in effect');
+  await render({ inEffect: 'some' });
+  expect(container.textContent).toMatch(/In effect for some of this app’s installations.*from the app’s next call.*The others can still call every host/);
+  expect(container.textContent).not.toMatch(/Not in effect|does not hold apps/);
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await render({ inEffect: 'all' });
+  expect(container.textContent).not.toMatch(/Not in effect|In effect for some/);
   expect(container.textContent).toContain('A change holds from the app’s next call.');
 });
 

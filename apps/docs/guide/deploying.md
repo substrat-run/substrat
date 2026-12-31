@@ -512,6 +512,9 @@ The dashboard's and the console's Move dialogs read the same review before they 
 migrations, and send each install's token with the acknowledgement. When a version changes under
 them, they read it again and ask again from scratch.
 
+A team's own list of [outside hosts](/platform/dashboard) is kept per app, and a rebind does not take
+it along: the scope runs under the team's list for the app it moved onto, or none.
+
 The compatibility rule is the promote's: `--ack-migrations` without a token is refused when the
 digests differ, and the refusal says to upgrade to a CLI release whose `substrat scope rebind`
 supports `--review`.

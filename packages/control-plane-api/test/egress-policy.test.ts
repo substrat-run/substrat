@@ -92,7 +92,7 @@ describe("a tenant's own egress policy for one app (D-91)", () => {
   it('is none until the tenant sets one, and the write is audited with who made it', async () => {
     const { t, as } = await newTenant();
     await install(t, 'crm');
-    const none = { vertical: 'crm', policy: null, unreadable: false, declared: ['*.files.example.com', 'api.example.com'], inEffect: false };
+    const none = { vertical: 'crm', policy: null, unreadable: false, declared: ['*.files.example.com', 'api.example.com'], inEffect: 'none' };
     expect(await read(t, 'crm', as)).toEqual({ status: 200, body: none });
     const policy = { deny: ['api.example.com'] };
     expect(await write(t, 'crm', as, policy)).toEqual({ status: 200, body: { ...none, policy } });
@@ -196,29 +196,29 @@ describe("a tenant's own egress policy for one app (D-91)", () => {
       await uploaded(script, 'crm', digest('a'));
 
       const off = plane();
-      expect([(await read(t, 'crm', as, off.on)).body.inEffect, (await write(t, 'crm', as, { deny: ['api.example.com'] }, off.on)).body.inEffect, off.asked]).toEqual([false, false, []]);
+      expect([(await read(t, 'crm', as, off.on)).body.inEffect, (await write(t, 'crm', as, { deny: ['api.example.com'] }, off.on)).body.inEffect, off.asked]).toEqual(['none', 'none', []]);
       const other = plane({ apps: new Set(['board']), builds });
-      expect([(await read(t, 'crm', as, other.on)).body.inEffect, other.asked]).toEqual([false, []]);
+      expect([(await read(t, 'crm', as, other.on)).body.inEffect, other.asked]).toEqual(['none', []]);
 
       // Two installs on one script: one read for the page, one for the save.
       const on = plane({ apps: new Set(['crm']), builds });
-      expect([(await read(t, 'crm', as, on.on)).body.inEffect, on.asked]).toEqual([true, [script]]);
-      expect([(await write(t, 'crm', as, null, on.on)).body.inEffect, on.asked]).toEqual([true, [script, script]]);
+      expect([(await read(t, 'crm', as, on.on)).body.inEffect, on.asked]).toEqual(['all', [script]]);
+      expect([(await write(t, 'crm', as, null, on.on)).body.inEffect, on.asked]).toEqual(['all', [script, script]]);
 
-      // One install on its version's own script: a read each, and in effect only when both are held.
+      // One install on its version's own script: a read each, in effect for some while one is held and for all when both are.
       await host.admin.setScopeServingRef(staff, t, s, null);
       on.asked.length = 0;
-      expect((await read(t, 'crm', as, on.on)).body.inEffect).toBe(false);
+      expect((await read(t, 'crm', as, on.on)).body.inEffect).toBe('some');
       expect([...on.asked].sort()).toEqual([script, own].sort());
       await uploaded(own, 'crm', digest('a'));
-      expect((await read(t, 'crm', as, on.on)).body.inEffect).toBe(true);
+      expect((await read(t, 'crm', as, on.on)).body.inEffect).toBe('all');
     });
 
     it.each([['no host of the platform', null], ['a revoked one', digest('b')], ['one this plane does not know', digest('c')]])('is not in effect for a script uploaded on %s', async (_, held) => {
       const { t, bare: as } = await newTenant();
       await install(t, 'board');
       await uploaded('serving-board', 'board', held);
-      expect((await read(t, 'board', as, plane({ apps: 'all', builds }).on)).body.inEffect).toBe(false);
+      expect((await read(t, 'board', as, plane({ apps: 'all', builds }).on)).body.inEffect).toBe('none');
     });
 
     it('is not in effect for a version that declares no hosts, nor for an app with nothing running, and asks for neither', async () => {
@@ -228,7 +228,7 @@ describe("a tenant's own egress policy for one app (D-91)", () => {
       await host.provisionScope(staff, { tenantId: t, scopeId: scopeId.parse(ulid()), vertical: 'crm' });
       const on = plane({ apps: 'all', builds });
       expect([(await read(t, 'undeclared', as, on.on)).body, (await read(t, 'crm', as, on.on)).body, on.asked])
-        .toEqual([expect.objectContaining({ declared: null, inEffect: false }), expect.objectContaining({ inEffect: false }), []]);
+        .toEqual([expect.objectContaining({ declared: null, inEffect: 'none' }), expect.objectContaining({ inEffect: 'none' }), []]);
     });
   });
 });

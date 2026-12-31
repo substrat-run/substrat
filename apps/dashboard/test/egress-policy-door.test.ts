@@ -50,7 +50,7 @@ const [tenant, other] = [tenantId.parse(ulid()), tenantId.parse(ulid())];
 const [appScope, foreignApp] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
 /** What the scope runs; the dashboard's own row still names `acme/shop`. */
 const RUNS = 'acme/store';
-const none = { vertical: RUNS, policy: null, unreadable: false, declared: ['api.example.com'], inEffect: false };
+const none = { vertical: RUNS, policy: null, unreadable: false, declared: ['api.example.com'], inEffect: 'none' };
 let dir: string;
 let host: SqliteScopeHost;
 let written: unknown[];

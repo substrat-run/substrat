@@ -6,15 +6,15 @@ import { card, Eyebrow, HonestyBanner } from '../components/ui';
 
 type View = Awaited<ReturnType<ReturnType<typeof teamApi>['appEgressPolicy']>>;
 
-const MOCK: View = { vertical: 'todo', policy: null, unreadable: false, declared: ['api.example.com'], inEffect: false, mayManage: true };
+const MOCK: View = { vertical: 'todo', policy: null, unreadable: false, declared: ['api.example.com'], inEffect: 'none', mayManage: true };
 
 /** One host per line. Nothing is corrected: a spelling the platform does not take is refused, and shown as it was refused. */
 const hostsOf = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean);
 
 /**
  * The team's own list of the outside hosts one app may call (D-91), in the app's Settings. It narrows what
- * the app's version declares and never widens it. While the platform does not hold calls to it (`inEffect`),
- * the card says that before anything else.
+ * the app's version declares and never widens it. Where the platform does not hold calls to it
+ * (`inEffect`), for all the team's installations or for some, the card says that before anything else.
  */
 export function EgressPolicyCard({ teamId, app }: { teamId: string; app: AppRow }) {
   const [view, setView] = useState<View | null>(null);
@@ -60,12 +60,15 @@ export function EgressPolicyCard({ teamId, app }: { teamId: string; app: AppRow 
     && hostsOf(deny).join() === (view.policy?.deny ?? []).join() && hostsOf(allow).join() === (view.policy?.allow ?? []).join();
   return <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
     <Eyebrow>Outside hosts</Eyebrow>
-    {view && !view.inEffect && <HonestyBanner>
+    {view?.inEffect === 'some' && <HonestyBanner>
+      In effect for some of this app’s installations in your team, and not for the others. Where it is, the saved list and every change to it hold from the app’s next call. The others can still call every host their version declares.
+    </HonestyBanner>}
+    {view?.inEffect === 'none' && <HonestyBanner>
       Not in effect yet. You can save a list here, but the platform does not hold apps to it today: this app can still call every host its version declares. Once it does, the saved list and every change to it hold from the app’s next call.
     </HonestyBanner>}
     <div style={muted}>
       Your team’s own list of the outside hosts this app may call. It can only take away from what the app declares, never add to it. It is kept for every installation and preview of the app in this team, and stays if the app is removed.
-      {view?.inEffect && ' A change holds from the app’s next call.'}
+      {view?.inEffect === 'all' && ' A change holds from the app’s next call.'}
     </div>
     {view && <div style={muted}>
       {view.declared === null ? 'The version your team runs does not declare which hosts it calls.'
