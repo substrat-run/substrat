@@ -1687,7 +1687,7 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
       sql.exec("UPDATE scopes SET kind = 'install', status = 'active', vertical = 'todo' WHERE scope_id = ?", w.scope);
     });
     const on = await flip(directory, t, 'on');
-    expect(await directory.gatedCaller(t, scope, 'todo')).toEqual({ state: 'ok', primary: true });
+    expect(await directory.gatedCaller(t, scope, 'todo')).toEqual({ state: 'ok', primary: true, egressPolicy: null });
     // The suspension is committed in the tenant's object only; the directory's copy is marked behind.
     await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(
       'INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)', t, NOW));
