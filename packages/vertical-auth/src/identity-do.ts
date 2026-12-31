@@ -62,7 +62,7 @@ import {
 export type { InviteRow, MemberBinding } from './member-directory.js';
 import { PEOPLE_DDL, migratePeople, sqlPeopleStore, type CallLoginCopy, type LoginCopy } from './people.js';
 import type { PersonErasure, PersonProfile } from '@substrat-run/contracts';
-import { forgetUnboundRefresh, SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry } from './session-refresh.js';
+import { forgetUnboundRefresh, SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry, type RefreshPut } from './session-refresh.js';
 import { ENDED_SESSION_DDL, sqlEndedSessions } from './ended-sessions.js';
 import type { LogoutToken, SessionRef } from '@substrat-run/oidc-rp';
 
@@ -585,8 +585,8 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
   }
 
   /** `RefreshStore.put`: keep, or replace with a rotated one, a session's refresh token. */
-  async putSessionRefresh(sid: string, entry: RefreshEntry): Promise<void> {
-    return sqlRefreshStore(this.registrySql).put(sid, entry);
+  async putSessionRefresh(sid: string, entry: RefreshEntry, how?: RefreshPut): Promise<void> {
+    return sqlRefreshStore(this.registrySql).put(sid, entry, how);
   }
 
   /** `RefreshStore.delete`: forget a session's refresh token, at logout or when it is refused. */
@@ -669,7 +669,7 @@ export type IdentityStub = {
   personProfile(scopeId: string, principal: string): Promise<PersonProfile | null>;
   savePersonProfile(scopeId: string, principal: string, profile: PersonProfile | null): Promise<void>;
   sessionRefresh(sid: string): Promise<RefreshEntry | null>;
-  putSessionRefresh(sid: string, entry: RefreshEntry): Promise<void>;
+  putSessionRefresh(sid: string, entry: RefreshEntry, how?: RefreshPut): Promise<void>;
   deleteSessionRefresh(sid: string): Promise<void>;
   recordLogout(token: LogoutToken): Promise<void>;
   sessionEndedBy(session: SessionRef): Promise<string[]>;

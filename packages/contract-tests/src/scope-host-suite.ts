@@ -7650,8 +7650,12 @@ export function scopeHostContractSuite(
       await expectRefusal(host.admin.beginScopeScriptReap(staff, t1, s), 'precondition_failed');
       await host.admin.settleScopeScriptCopy(staff, t1, s, ref, next, 'retained');
       const beforeClaim = await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s });
+      expect(await host.admin.scopeReapClaimedAt(staff, t1, s)).toBeNull();
       await host.admin.beginScopeScriptReap(staff, t1, s);
+      const claimedAt = await host.admin.scopeReapClaimedAt(staff, t1, s);
+      expect(claimedAt).toEqual(expect.any(String));
       await host.admin.beginScopeScriptReap(staff, t1, s); // retry the same claim
+      expect(await host.admin.scopeReapClaimedAt(staff, t1, s)).toBe(claimedAt);
       await expectRefusal(host.admin.recordScopeScriptCopy(staff, t1, s, ref, ulid()), 'precondition_failed');
       await host.admin.recordScopeScriptCopy(staff, t1, other, ref, ulid());
       // The reap claim lives on the directory row, never in the ledger: every listing, scoped or

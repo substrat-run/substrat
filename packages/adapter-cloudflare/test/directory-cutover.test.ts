@@ -1608,7 +1608,9 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const revision = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT 1 FROM lifecycle_revisions WHERE subject = ?`, `scope:${a}`).toArray());
     expect(revision).toHaveLength(1);
     await directory.markScopeStoresFenced(t, a, false);
+    expect(await directory.scopeReapClaimedAt(t, a)).toBeNull();
     expect(await directory.beginScopeScriptReap(t, a)).toBe('claimed');
+    expect(await directory.scopeReapClaimedAt(t, a)).toEqual(expect.any(String));
 
     // A provisioning fork removed, with what is held of it. Its receipt, its count of transitions (#1713) and,
     // with the tenant's storage windows cut over, its failed object-id read are the object's. Their removal is
