@@ -38,14 +38,15 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
   const kept = new Set<string>();
   /** Scripts that cannot remove a copy under a fence, so that it stays where a scope left it. */
   const unfenced = new Set<string>();
-  /** Scripts that are no longer there: the platform's own words for one, whatever is asked. */
-  const removed = new Set<string>();
+  /** Scripts the dispatch does not find: the runtime's own words for one, whatever is asked, by what puts them on the wire. */
+  const removed = new Map<string, string>();
   const tables = (ids: string[]): ScopeDumpTable[] => [{ name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: ids.map((id) => [id]) }];
   const hooks: { loaded?: (ref: string) => void; seat?: string } = {};
   const deployment = (ref: string): VerticalClient => {
     const client = deployed(ref);
-    if (!removed.has(ref)) return client;
-    const none = async () => { throw new ControlPlaneError(502, 'app unreachable: Worker not found.'); };
+    const words = removed.get(ref);
+    if (words === undefined) return client;
+    const none = async () => { throw new ControlPlaneError(502, words); };
     return Object.fromEntries(Object.entries(client).map(([key, of]) => [key, typeof of === 'function' ? none : of])) as unknown as VerticalClient;
   };
   const deployed = (ref: string): VerticalClient =>
@@ -791,13 +792,15 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
         for (const to of [b, c]) expect((await bind(sid, to)).status).toBe(200);
         const [A, B] = [of.ref(a), of.ref(b)];
         const gone = new Set<string>();
+        /** The dispatch namespace's own list of its scripts. */
+        const listScripts = vi.fn(async (): Promise<readonly string[]> => ['another', B]);
         const clean = (...scripts: string[]) => sweepScopeScriptCopies(
-          { admin: host.admin, actor: staff, resolveRef: async (ref) => (gone.has(ref) ? undefined : deployment(ref)) },
+          { admin: host.admin, actor: staff, resolveRef: async (ref) => (gone.has(ref) ? undefined : deployment(ref)), listScripts },
           { tenantId: t, scopeId: sid, now: new Date(Date.now() + SCOPE_COPY_LEASE_MS + STALE_ROUTE_MS), skip: (copy) => !scripts.includes(copy.scriptRef) });
         const stateOf = async (script: string) => (await ledger(sid)).find(([ref, role]) => ref === script && role === 'source')![2];
         const told = async () => (await rowsFor(sid)).map((r) => [r.stage, r.reference]);
         const firstMove = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).find((copy) => copy.scriptRef === A)!.moveId;
-        return { sid, a, A, B, gone, clean, stateOf, told, row: ['sign-in-not-compared', firstMove] };
+        return { sid, a, A, B, gone, listScripts, clean, stateOf, told, row: ['sign-in-not-compared', firstMove] };
       };
 
       it.each(['first', 'last'])('is told to staff once when its script does not say what it holds, cleaned %s', async (order) => {
@@ -925,13 +928,54 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
           expect([await stateOf(A), await holds(A), await owed()]).toEqual(['done', false, 0]);
         });
 
-        it('ends once the script is no longer there', async () => {
-          const { A, clean, stateOf, retry, owed } = await erasedWhileSilent();
+        const NOT_FOUND = 'app unreachable during sign-in-records read: Worker not found.';
+
+        it('ends once the script is no longer there, by the list of the scripts there are', async () => {
+          const { A, clean, stateOf, retry, owed, listScripts } = await erasedWhileSilent();
           await clean(A);
-          removed.add(A);
+          expect(listScripts).not.toHaveBeenCalled();
+          removed.set(A, NOT_FOUND);
           await clean(A);
           await retry();
-          expect([await stateOf(A), await owed()]).toEqual(['done', 0]);
+          expect([await stateOf(A), await owed(), listScripts.mock.calls.length]).toEqual(['done', 0, 1]);
+        });
+
+        it.each<[string, string, (A: string) => Promise<readonly string[]>]>([
+          ['is on the list, as one just uploaded is that is not found everywhere yet', NOT_FOUND, async (A) => ['another', A]],
+          ['is on the list, and answers those words itself', 'kept-copy: the app said Worker not found', async (A) => [A]],
+          ['is on a list that cannot be read', NOT_FOUND, async () => { throw new Error('the list is not whole'); }],
+          ['is not on a list that is empty', NOT_FOUND, async () => []],
+        ])('stays named while the script is not found but %s, and ends once it answers', async (_what, words, list) => {
+          const { A, clean, stateOf, retry, holds, owed, listScripts } = await erasedWhileSilent();
+          listScripts.mockImplementation(() => list(A));
+          removed.set(A, words);
+          await clean(A);
+          await retry();
+          expect([await stateOf(A), await holds(A), await owed(), listScripts.mock.calls.length]).toEqual(['eligible', true, 1, 1]);
+          removed.clear();
+          signIn.without.clear();
+          await clean(A);
+          await retry();
+          expect([await stateOf(A), await holds(A), await owed()]).toEqual(['done', false, 0]);
+        });
+
+        it('asks for that list once in a run, whatever it says and however many wait for it', async () => {
+          const one = await erasedWhileSilent();
+          const two = await erasedWhileSilent();
+          for (const { A } of [one, two]) removed.set(A, NOT_FOUND);
+          const listScripts = vi.fn(async () => { throw new Error('the list is not whole'); });
+          await sweepScopeScriptCopies(
+            { admin: host.admin, actor: staff, resolveRef: async (ref) => deployment(ref), listScripts },
+            { tenantId: t, skip: (copy) => ![one.A, two.A].includes(copy.scriptRef), now: new Date(Date.now() + SCOPE_COPY_LEASE_MS + STALE_ROUTE_MS) });
+          expect(listScripts).toHaveBeenCalledTimes(1);
+          expect([await one.stateOf(one.A), await two.stateOf(two.A)]).toEqual(['eligible', 'eligible']);
+        });
+
+        it('stays named where no list can be asked for', async () => {
+          const { sid, A, stateOf } = await erasedWhileSilent();
+          removed.set(A, NOT_FOUND);
+          await sweep(sid);
+          expect(await stateOf(A)).toBe('eligible');
         });
 
         it('does not stop a move back there once it says so again', async () => {
@@ -949,7 +993,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
         });
 
         it('ends with the app, whose removal goes on naming the script until that is gone', async () => {
-          const { sid, A, clean, stateOf, retry, owed } = await erasedWhileSilent();
+          const { sid, A, clean, stateOf, retry, owed, listScripts } = await erasedWhileSilent();
           await clean(A);
           await host.admin.archiveScope(staff, t, sid);
           const res = await post(`/tenants/${t}/scopes/${sid}/reap`, { backup: false });
@@ -957,11 +1001,14 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
           await retry();
           expect([await stateOf(A), await owed()]).toEqual(['done', 0]);
           const open = async () => (await ledger(sid)).filter(([, , state]) => state !== 'done').map(([ref]) => ref);
-          // Down is not gone: only the word that no such script is there ends it.
+          // Neither down nor not found is gone: only the list says that.
           signIn.without.set(A, () => new Response('bad gateway', { status: 502 }));
           await clean(A);
           expect(await open()).toEqual([A]);
-          removed.add(A);
+          removed.set(A, NOT_FOUND);
+          listScripts.mockResolvedValueOnce([A]);
+          await clean(A);
+          expect(await open()).toEqual([A]);
           await clean(A);
           expect(await open()).toEqual([]);
         });

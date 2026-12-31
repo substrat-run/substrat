@@ -317,6 +317,7 @@ import {
   readCatalogScripts,
   listDispatchScripts,
   listAllDispatchScripts,
+  type ListNamespaceScriptsFn,
   type EnvironmentNamespace,
   createCfDoNamespaceReader,
   createR2AccessLogSink,
@@ -3998,6 +3999,13 @@ function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, se
   return new VerticalClient({ fetch, platformSecret: secret, scriptRef: ref });
 }
 
+/** The names of every script in the namespace `DISPATCH` is bound to (`DISPATCH_NAMESPACE` is stated to match it). */
+function namespaceScriptsFor(env: Env): ListNamespaceScriptsFn | undefined {
+  const { CF_ACCOUNT_ID: accountId, CF_API_TOKEN: apiToken, DISPATCH_NAMESPACE: namespace } = env;
+  if (!accountId || !apiToken || !namespace) return undefined;
+  return () => listAllDispatchScripts({ accountId, apiToken, namespace, fetch: globalFetch });
+}
+
 /** Resolve a vertical by a KNOWN dispatch script name (#286) — scopes on the stable
  *  serving script are reached directly; no channel or version lookup can disagree. */
 function resolveVerticalRefFor(
@@ -6492,7 +6500,8 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       // object counts it, and from the third such run in a row staff are told, or at once for a pending copy whose
       // move began long ago (`tellCopyFailures`).
       const failed: FailedCopy[] = [];
-      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, {
+      const listScripts = namespaceScriptsFor(env);
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef, ...(listScripts ? { listScripts } : {}) }, {
         tenantId: t,
         onCopy: (copy, outcome) => {
           if (outcome === 'failed') failed.push({ scopeId: copy.scopeId, moveId: copy.moveId, pending: copy.state === 'pending' });
@@ -8537,9 +8546,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     humanStaffActor: humanStaffActorFor(env),
     fetchVerticalModules: fetchVerticalModulesFor(env),
     deleteVerticalScript: deleteVerticalScriptFor(env),
-    ...(env.CF_API_TOKEN && env.CF_ACCOUNT_ID && env.DISPATCH_NAMESPACE
-      ? { listNamespaceScripts: () => listAllDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: env.DISPATCH_NAMESPACE!, fetch: globalFetch }) }
-      : {}),
+    ...(namespaceScriptsFor(env) ? { listNamespaceScripts: namespaceScriptsFor(env)! } : {}),
     ...(env.OUTSIDE_CONNECTOR_NAMESPACE ? { furtherNamespaces: [outsideConnectorScriptsOf(env, env.OUTSIDE_CONNECTOR_NAMESPACE)] } : {}),
     // #4107: only with the platform's CF credential.
     ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),

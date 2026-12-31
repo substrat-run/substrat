@@ -5,12 +5,18 @@ import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
 import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn, type LeftRecords } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
+import type { ListNamespaceScriptsFn } from './pruned-marks.js';
 import type { VerticalClient } from './vertical-client.js';
 
 export interface ScopeCopyCleanup {
   admin: HostAdmin;
   actor: PlatformActorId;
   resolveRef: (scriptRef: string, on: ClientScope | null) => Promise<VerticalClient | undefined>;
+  /**
+   * Every script in the namespace `resolveRef` reaches into: what says that one is gone (`noLongerThere`). Without it
+   * none is taken to be, and what waits for a script goes on waiting.
+   */
+  listScripts?: ListNamespaceScriptsFn;
 }
 
 /**
@@ -291,8 +297,10 @@ async function clearOwedSignInRecords(input: ScopeCopyCleanup, copy: ScopeScript
   const holder = await input.resolveRef(scriptRef, { tenantId, id: scopeId });
   if (!holder) throw new Error(`copy script '${scriptRef}' cannot be reached`);
   // A script that is gone took them with it, and settling the entry as it was deleted may have failed.
-  const cleared = await clearSignInRecords(input, tenantId, scopeId, holder, scriptRef)
-    .catch((e: unknown) => { if (isScriptGone(e)) return true; throw e; });
+  const cleared = await clearSignInRecords(input, tenantId, scopeId, holder, scriptRef).catch(async (e: unknown) => {
+    if (await noLongerThere(input, scriptRef, e)) return true;
+    throw e;
+  });
   if (!cleared) {
     // To the back of the queue: it may be long before this one answers.
     await input.admin.touchScopeScriptCopy(input.actor, tenantId, scopeId, scriptRef, moveId);
@@ -419,12 +427,32 @@ export async function erasureMayWaitFor(
   return owed && !(await scriptKeepsNoSignInStore(admin, actor, scope, ref));
 }
 
+const saysNotFound = (e: unknown): boolean => e instanceof ControlPlaneError && /\bWorker not found\b/.test(e.message);
+
 /**
- * The dispatch runtime's own words for a script its namespace does not hold, as `VerticalClient.reach` carries them
- * in its 502 ("app unreachable during kept-copy: Worker not found."). A removed script, not a down one: nothing
- * will answer for it later.
+ * Whether script `ref`, which failed with `e`, is gone from the dispatch namespace. The runtime's words for one it does
+ * not find only raise the question: it says them of a script just uploaded too, for as long as that is not found
+ * everywhere (K-29), and an app can answer them itself. The namespace's own list answers it. One that cannot be read, or
+ * is empty, says nothing, and the script is then not taken to be gone.
  */
-export const isScriptGone = (e: unknown): boolean => e instanceof ControlPlaneError && e.status === 502 && /\bWorker not found\b/.test(e.message);
+async function noLongerThere(input: Pick<ScopeCopyCleanup, 'listScripts'>, ref: string, e: unknown): Promise<boolean> {
+  if (!input.listScripts || !saysNotFound(e)) return false;
+  try {
+    const scripts = await input.listScripts();
+    return scripts.length > 0 && !scripts.includes(ref);
+  } catch (err) {
+    console.error('scope-copy cleanup: a script was not found, and the list of scripts could not be read; its entry stays', { ref, err });
+    return false;
+  }
+}
+
+/** `input` whose list of scripts is read once at most, a failed read included: for one run over many copies. */
+function listingOnce(input: ScopeCopyCleanup): ScopeCopyCleanup {
+  const { listScripts } = input;
+  if (!listScripts) return input;
+  let read: Promise<readonly string[]> | undefined;
+  return { ...input, listScripts: () => (read ??= listScripts()) };
+}
 
 /** `retryScopeScriptCopy`, telling a wipe this runner made from one it found already made (#3540's receipts). */
 async function retryEligibleCopy(
@@ -445,10 +473,8 @@ async function retryEligibleCopy(
   try {
     left = await leftRecordsOf(records);
   } catch (e) {
-    // A script that is gone took its storage with it. Its entry would fail for good, and an owed erasure with it. The
-    // script asked last may have been another, so this one is asked itself.
-    if (!isScriptGone(e) || !(await holder.keptCopy(copy.scopeId).then(() => false, isScriptGone))
-      || !(await erasureMayWaitFor(input, scope, copy.scriptRef))) throw e;
+    // A script that is gone took its storage with it. Its entry would fail for good, and an owed erasure with it.
+    if (!saysNotFound(e) || !(await erasureMayWaitFor(input, scope, copy.scriptRef)) || !(await noLongerThere(input, copy.scriptRef, e))) throw e;
     await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId, 'done');
     return 'done';
   }
@@ -522,12 +548,13 @@ export async function retryScopeScriptCopies(
   if (scopeId !== undefined && tenantId === undefined) throw new TypeError('a scope copy retry requires the tenant');
   const listed = await input.admin.listScopeScriptCopies(input.actor, { state: 'eligible', limit, tenantId, scopeId });
   const copies = skip ? listed.filter((copy) => !skip(copy)) : listed;
+  const run = listingOnce(input);
   let done = 0;
   let failed = 0;
   for (const copy of copies) {
     let outcome: ScopeCopyOutcome;
     try {
-      outcome = await retryEligibleCopy(input, copy, now ?? new Date());
+      outcome = await retryEligibleCopy(run, copy, now ?? new Date());
       if (outcome === 'done' || outcome === 'foundWiped') done++;
       if (tenantId && outcome === 'skipped') {
         await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);

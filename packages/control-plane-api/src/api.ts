@@ -464,7 +464,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, outlastBind, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, isScriptGone, listAllScopeScriptCopies, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, holdsStillOrRefused, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -4197,6 +4197,12 @@ async function answeredMessage(res: Response): Promise<string> {
   return detail ?? error ?? str('title') ?? `HTTP ${res.status}`;
 }
 
+/**
+ * The dispatch runtime's own words for a script its namespace does not hold, as `VerticalClient.reach`
+ * carries them in its 502 ("app unreachable during kept-copy: Worker not found."). A removed script, not
+ * a down one: nothing will answer for it later.
+ */
+const SCRIPT_GONE = /\bWorker not found\b/;
 /** No deployment answers for a script by its name, and none will: 404. */
 class ScriptGone extends ControlPlaneError {
   constructor(script: string, why = '') {
@@ -5353,7 +5359,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // A script that could not hand over an app's sign-in records is asked once more; while one still holds
       // them, the tenant does not end.
       if (options.resolveVerticalRef) {
-        await retryScopeScriptCopies({ admin: c.var.admin, actor, resolveRef: options.resolveVerticalRef }, 100, tenantId);
+        await retryScopeScriptCopies({
+          admin: c.var.admin, actor, resolveRef: options.resolveVerticalRef, ...(options.listNamespaceScripts ? { listScripts: options.listNamespaceScripts } : {}),
+        }, 100, tenantId);
       }
       await assertNoSignInRecordsLeft(c.var.admin, actor, tenantId);
       // #4379: before the tenant ends, never after, so a failure to arm leaves it `deleting` for a retry.
@@ -18372,7 +18380,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     try {
       return { holder, kept: await holder.keptCopy(scopeId) };
     } catch (e) {
-      if (isScriptGone(e)) {
+      if (e instanceof ControlPlaneError && e.status === 502 && SCRIPT_GONE.test(e.message)) {
         throw new ScriptGone(script, ': the dispatch namespace has no such script');
       }
       throw e;
