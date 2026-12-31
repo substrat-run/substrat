@@ -52,7 +52,7 @@ describe('a move whose source changes after its copy was read', () => {
   ];
   /** `found`: a scope with data in every script but the one it runs on. `listing`: its tables are asked for.
    *  What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
-  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void> } = {};
+  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void> } = {};
   /** The copies a reconcile reached, as `<script> <scope>`. */
   const reconciled: string[] = [];
   const deployment = (ref: string): VerticalClient =>
@@ -70,7 +70,8 @@ describe('a move whose source changes after its copy was read', () => {
       },
       databaseSize: async () => 1024,
       listScopeTables: async (sid: string) => {
-        if (sid === hooks.scope) hooks.listing?.(ref);
+        const during = sid === hooks.scope ? hooks.listing?.(ref) : undefined;
+        if (during) await during;
         return [{ name: 'books', rowCount: storeOf(ref, sid).ids.length, system: false }];
       },
       loadMarker: async (sid: string) => {
@@ -410,6 +411,22 @@ describe('a move whose source changes after its copy was read', () => {
       const uploads = vi.mocked(fetch).mock.calls.length;
       await refused(await go(), late, /holds data of .*no move/);
       expect(vi.mocked(fetch).mock.calls.length).toBe(uploads);
+    });
+
+    it('a move that another one overtook says so, and staff get no row of what that one serves', async () => {
+      const { slug, v1, v2 } = await pushed();
+      const sid = await scopeOn(slug, v1);
+      const two = await refOf(slug, v2);
+      hooks.scope = sid;
+      hooks.listing = async (ref) => {
+        if (ref !== two) return;
+        delete hooks.listing;
+        storeOf(two, sid).ids = ['first', 'later'];
+        await host.admin.bindScopeVersion(staff, t, sid, v2);
+      };
+      const res = await post(`/tenants/${t}/scopes/${sid}/version`, { versionId: v2 });
+      expect([res.status, await res.text()]).toEqual([412, expect.stringMatching(/re-pointed while/)]);
+      expect([await told(sid), storeOf(two, sid).ids]).toEqual([[], ['first', 'later']]);
     });
 
     /** An install on its first version's own script, and the scripts of both. */

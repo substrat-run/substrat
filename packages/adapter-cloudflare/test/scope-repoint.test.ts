@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type ScopeTable } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { scopeRepointContractSuite } from '@substrat-run/contract-tests';
 import {
@@ -250,7 +250,9 @@ describe('preview fork and carry re-point on real DO namespaces (#1869)', () => 
             expect: opts?.expect,
           }),
         ),
-      listScopeTables: (sid: ScopeId) => relay(() => host.introspectScopeTables(sid)),
+      // As the storage says it: a store these tests fill by a load alone has no receipt that says it holds the scope.
+      listScopeTables: (sid: ScopeId) =>
+        relay(() => (host as unknown as { scopeStub(id: ScopeId): { introspectTables(): Promise<ScopeTable[]> } }).scopeStub(sid).introspectTables()),
       loadMarker: (sid: ScopeId) => relay(() => host.loadMarkerLocal(sid)),
       keptCopy: (sid: ScopeId) => relay(() => host.keptCopyLocal(sid)),
       releaseKeptCopy: (input: { scopeId: ScopeId; revision: string | null; markCopy?: ScopeLineage; loadStamp?: string | null }) =>

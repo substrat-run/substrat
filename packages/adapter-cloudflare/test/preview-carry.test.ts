@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { errorCodeOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type TenantId } from '@substrat-run/contracts';
+import { errorCodeOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type ScopeTable, type TenantId } from '@substrat-run/contracts';
 import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, type CopyRestoreFence, type KeptCopy, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
@@ -26,7 +26,7 @@ import { warmControlPlane } from './do-warmup.js';
  * a scope the script holds nothing for (#2544), and a staged destination or a wiped copy is one.
  */
 const tablesOrNone = (host: CloudflareScopeHost, sid: ScopeId) =>
-  (host as unknown as { scopeStub(id: ScopeId): { introspectTables(): Promise<{ name: string }[]> } }).scopeStub(sid).introspectTables();
+  (host as unknown as { scopeStub(id: ScopeId): { introspectTables(): Promise<ScopeTable[]> } }).scopeStub(sid).introspectTables();
 /** What a copy left staged in a store, by table; none once it landed or was given up. */
 const stagedIn = async (host: CloudflareScopeHost, sid: ScopeId) =>
   (await tablesOrNone(host, sid)).map((x) => x.name).filter((n) => n.startsWith('_substrat_stage'));
@@ -230,7 +230,8 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
             input.scopeId, input.revision, { to: input.carriedTo, at: input.at }, input.markCopy, input.loadStamp,
           ),
         ),
-      listScopeTables: (sid: ScopeId) => relay(() => host.introspectScopeTables(sid)),
+      // As the storage says it: a store these tests fill by a load alone has no receipt that says it holds the scope.
+      listScopeTables: (sid: ScopeId) => relay(() => tablesOrNone(host, sid)),
       loadMarker: async (sid: ScopeId) => {
         await hooks.marker?.(ref, sid);
         if (unfenced.has(ref)) return 'unfenced';

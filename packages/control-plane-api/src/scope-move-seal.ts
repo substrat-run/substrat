@@ -263,6 +263,15 @@ export async function judgeMoveTarget(
     );
   }
   if (filled) {
+    // A move that landed since this one read the scope: what is there is what it serves now.
+    const now = await admin.getScopeRecord(actor, scope.tenantId, scope.id);
+    if (!now || (now.verticalVersionId ?? null) !== (scope.verticalVersionId ?? null) || (now.servingRef ?? null) !== (scope.servingRef ?? null)) {
+      throw new InstallLeft(
+        412,
+        `scope ${scope.id} was re-pointed while it was being moved to '${script}', so nothing was moved or bound. Reload the scope and retry`,
+        'another move of it landed meanwhile, so this one left it as it is; promote this version again',
+      );
+    }
     await tellStaffOfHeldTarget(input, scope, script);
     throw new TargetHoldsData(scope.id, script);
   }
