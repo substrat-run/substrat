@@ -86,28 +86,43 @@ export async function anotherMoveGoesTo(
 
 /**
  * Run an erasure's redaction in a script the scope left. It writes to the copy there, and the clean-up keeps a copy
- * written to since its move read it. So where the copy is as the move read it, and the redaction is the one write it
- * takes, the entry says from now on what the copy holds. Anything else written meanwhile makes it more than one, and
- * the copy is kept as before. An entry that cannot be brought along leaves the copy kept too, and the erasure stands.
+ * written to since its move read it. So where the copy is as the move read it, and nothing but an erasure can have
+ * written to it since, the entry says from now on what the copy holds.
+ *
+ * The proof is the store's own: one a move left takes no write but an erasure's (`MoveSealCall`, `leave`), and once it
+ * is opened again that move cannot leave it a second time. So the same move named before the first reading and after
+ * the last says it stood shut in between. The revision alone would not: a redaction that finds nothing need not move
+ * it, and one other write would then look like it. It is still held to one step, so whatever else moved it is seen.
+ * A store that was not left, or cannot say so, is kept as before; so is one whose entry cannot be brought along, and
+ * the erasure stands.
  */
 export async function redactingLeftCopy<T>(
   { admin, actor }: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, copies: readonly ScopeScriptCopy[], script: string,
-  holder: Pick<VerticalClient, 'loadMarker'>, redact: () => Promise<T>,
+  holder: Pick<VerticalClient, 'loadMarker'> & Partial<Pick<VerticalClient, 'moveSeal'>>, redact: () => Promise<T>,
 ): Promise<T> {
   const entries = copies.filter((c) => c.scriptRef === script && c.state === 'eligible' && c.revision !== null && c.moveId !== SIGN_IN_RECORDS_MOVE_ID);
   const marker = () => holder.loadMarker(entries[0]!.scopeId);
-  const before = entries.length > 0 ? await marker().catch(() => null) : null;
+  const left = entries.length > 0 ? await leftBy(holder, entries[0]!.scopeId).catch(() => null) : null;
+  const before = left !== null ? await marker().catch(() => null) : null;
   const redacted = await redact();
   if (!before || before === 'unfenced') return redacted;
   const asRead = entries.filter((c) => c.loadStamp === before.loadStamp && c.revision === before.revision);
   try {
     const after = asRead.length > 0 ? await marker() : null;
     if (!after || after === 'unfenced' || after.loadStamp !== before.loadStamp || Number(after.revision) !== Number(before.revision) + 1) return redacted;
+    if ((await leftBy(holder, entries[0]!.scopeId)) !== left) return redacted;
     for (const c of asRead) await admin.settleScopeScriptCopy(actor, c.tenantId, c.scopeId, script, c.moveId, 'eligible', after);
   } catch (err) {
     console.error('erasure: the copy a move left was redacted, and its entry could not be brought along; it is kept for staff', { scopeId: entries[0]!.scopeId, err });
   }
   return redacted;
+}
+
+/** Which move left this store shut, or null: none did, it was opened since, or its deployment cannot say. Changes nothing. */
+async function leftBy(holder: Partial<Pick<VerticalClient, 'moveSeal'>>, scopeId: ScopeId): Promise<string | null> {
+  if (typeof holder.moveSeal !== 'function') return null;
+  const asked = await holder.moveSeal(scopeId, { act: 'open', moveId: null });
+  return asked !== 'unfenced' && 'left' in asked ? asked.left ?? null : null;
 }
 
 /** The directory's current routing decision, with no fallback to a different script. */
@@ -156,12 +171,12 @@ export async function openServedStore(
   routeNow?: () => Promise<string | null>,
 ): Promise<boolean> {
   if (typeof holder.moveSeal !== 'function') return false;
-  const asked = await holder.moveSeal(scopeId, { act: 'open', moveId: null });
-  if (asked === 'unfenced' || !('left' in asked) || asked.left === undefined) return false;
+  const left = await leftBy(holder, scopeId);
+  if (left === null) return false;
   const scope = routeNow ? null : await admin.getScopeRecord(actor, tenantId, scopeId);
   const route = routeNow ? await routeNow() : scope ? await routeOfScope({ admin, actor }, scope) : null;
   if (route !== script) return false;
-  const opened = await holder.moveSeal(scopeId, { act: 'open', moveId: asked.left });
+  const opened = await holder.moveSeal(scopeId, { act: 'open', moveId: left });
   return opened !== 'unfenced' && 'done' in opened;
 }
 
