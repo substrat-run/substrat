@@ -431,6 +431,9 @@ export async function retryScopeScriptCopies(
  * An expired entry has no confirmed bind (the confirmation settles every entry of the move in
  * the bind's own write). So for each one:
  * - the scope routes to its script: that store is live, and the route reaches it (`done`);
+ * - a destination of a scope with no script on record, or of a move that names none it read from: `retained`. The
+ *   scope may run in that store or have its only data there, and the sweep never wipes a script the scope resolves to,
+ *   by its pin, its version or its app's slug;
  * - a destination another open move is going to: `retained`, that move's to settle;
  * - a destination the scope does not route to: its restore, if it ever landed, is wiped, fenced
  *   on the load stamp the move recorded before restoring. The wipe loads the tombstone over the
@@ -493,6 +496,12 @@ async function tookSignIn(input: ScopeCopyCleanup, copy: ScopeScriptCopy, scope:
   return !source || keepsSignInRecords(source, copy.tenantId, copy.scopeId);
 }
 
+/** Whether the ledger names the script this entry's move read the scope from: another one than it goes to. */
+async function namesSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<boolean> {
+  return (await listAllScopeScriptCopies(admin, actor, copy.tenantId, copy.scopeId))
+    .some((c) => c.moveId === copy.moveId && c.role === 'source');
+}
+
 /** `dead`: the moves this pass claimed, none of which can land any more. */
 async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, dead: readonly string[]): Promise<'done' | 'retained'> {
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
@@ -500,6 +509,9 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, de
   const route = await routeOf(input, copy.tenantId, copy.scopeId);
   if (route === copy.scriptRef) return 'done';
   if (copy.role !== 'destination' || !copy.loadStamp) return 'retained';
+  // With no script on record the scope may run in this one, as its app resolves by slug. And a move that names no script
+  // it read from may have read this one: then it is the scope's own store, whatever it was bound to since.
+  if (route === null || !(await namesSource(input, copy))) return 'retained';
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
   // First, and whatever the rest answers: this move can no longer land, so the sign-in records it brought are nobody's.

@@ -235,8 +235,8 @@ Two adapter implementations behind one interface, mirroring the whole platform:
 
   A scope with no script on record runs where its app resolves by slug. A version's bind and a rebind ask that store first, before
   anything is written: one that holds data is a 409, and one that cannot be asked a 503, to be sent again. A store that holds nothing, and
-  a bind to the very script it is in, go on. The way out is the app's own served version: an adopt onto the script the scope is already in
-  leaves nothing behind, so it goes through whatever else that version holds.
+  a bind to the very script it is in, go on. After that 409, platform staff look at where the scope's data is before it moves. An adopt onto the
+  script the scope is already in leaves nothing behind, so it goes through whatever else that version holds.
 
   Every move that loads a scope into a script first asks what that script holds of it. The load replaces it, so it has to be
   nothing, or a copy the ledger accounts for: one an earlier move left there, or one a move that ended early loaded, known by the
