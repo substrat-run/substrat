@@ -619,6 +619,86 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect((await rowsFor(sid)).map((r) => r.stage)).toContain('sign-in-copy-left');
     });
 
+    describe('kept, and restored forward', () => {
+      /** Moved, then written to where it was, so that the sweep keeps the copy there. */
+      const keptOne = async (late: (move: Move) => void = () => {}) => {
+        const move = await adopt();
+        expect((await move.go()).status).toBe(200);
+        storeOf(move.from, move.sid).ids.push('late');
+        storeOf(move.from, move.sid).revision++;
+        late(move);
+        await sweep(move.sid);
+        const state = async () => (await ledger(move.sid)).find(([ref]) => ref === move.from)![2];
+        expect(await state()).toBe('kept');
+        const forward = () => post(`/tenants/${t}/scopes/${move.sid}/kept-copy/resolve`,
+          { script: move.from, action: 'restore-forward', acknowledge: { replacesLiveWritesSince: '2026-10-03T00:00:00.000Z' } });
+        return { ...move, state, forward };
+      };
+
+      it('takes its sign-in records away with it, and those the scope runs on stand', async () => {
+        const { sid, from, to, state, forward } = await keptOne();
+        signIn.set(to, t, sid, 'GREETING', 'newer');
+        const res = await forward();
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(storeOf(to, sid).ids).toEqual(['first', 'late']);
+        expect(await signIn.held(from, t, sid)).toEqual({ people: [], settings: {}, marks: { arrived: null, left: null } });
+        expect(await signIn.held(to, t, sid)).toMatchObject({ people: ['member', 'owner'], settings: { GREETING: 'newer' } });
+        expect([await state(), await rowsFor(sid)]).toEqual(['done', []]);
+      });
+
+      it.each([
+        ['nothing', () => {}],
+        ['a setting and nobody who signs in', ({ to, sid }: Move) => signIn.set(to, t, sid, 'GREETING', 'delivered since')],
+      ] as const)('is refused with nothing loaded where the script the scope runs on holds %s of them', async (_what, since) => {
+        const { sid, from, to, state, forward } = await keptOne((move) => {
+          for (const table of ['identity', 'owner_of_record', 'scope_config', 'site', 'substrat_scope_carry']) signIn.run(move.to, t, `DELETE FROM ${table} WHERE scope_id = ?`, move.sid);
+          since(move);
+        });
+        const res = await forward();
+        expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(/may be the only ones/)]);
+        expect([storeOf(to, sid).ids, storeOf(from, sid).ids, await state()]).toEqual([['first'], ['first', 'late'], 'kept']);
+        expect((await signIn.held(from, t, sid)).people).toEqual(['member', 'owner']);
+      });
+
+      it.each(['their removal fails', 'they change meanwhile', 'its script no longer says what it holds'])('stays named, and staff are told, when %s', async (what) => {
+        const { sid, from, to, state, forward } = await keptOne();
+        if (what === 'its script no longer says what it holds') signIn.without.set(from, () => new Response('not found', { status: 404 }));
+        signIn.before = (ref, op) => {
+          if (ref !== from || op !== 'clear') return;
+          if (what === 'they change meanwhile') signIn.set(from, t, sid, 'GREETING', 'just now');
+          else throw new ControlPlaneError(503, 'app unreachable');
+        };
+        const res = await forward();
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        signIn.without.clear();
+        expect([storeOf(to, sid).ids, (await signIn.held(from, t, sid)).people]).toEqual([['first', 'late'], ['member', 'owner']]);
+        expect([await state(), (await rowsFor(sid)).map((r) => r.stage)]).toEqual(['kept', ['sign-in-copy-left']]);
+      });
+    });
+
+    it.each(TWO)('that %s wrote stays named when an earlier version, which cannot say what it holds, is uploaded over it', async (_what, make) => {
+      const { sid, from, to, go } = await make();
+      const target = async () => (await ledger(sid)).filter(([ref]) => ref === to).map(([, , state]) => state);
+      hooks.loaded = () => {
+        signIn.unsealed.add(to);
+        signIn.without.set(to, () => new Response('not found', { status: 404 }));
+      };
+      expect((await go()).status).toBe(409);
+      expect([await routed(sid), await target()]).toEqual([from, ['retained']]);
+      expect((await rowsFor(sid)).map((r) => r.stage)).toEqual(['sign-in-copy-left']);
+    });
+
+    it.each(TWO)('that %s wrote stays named when its mover is gone and an earlier version is uploaded over it', async (_what, make) => {
+      const { sid, to, go } = await make();
+      vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(() => new Promise(() => {}));
+      void go();
+      await vi.waitFor(() => expect(host.admin.bindScopeVersion).toHaveBeenCalled());
+      vi.restoreAllMocks();
+      signIn.without.set(to, () => new Response('not found', { status: 404 }));
+      await sweep(sid);
+      expect((await ledger(sid)).filter(([ref]) => ref === to).map(([, , state]) => state)).toEqual(['retained']);
+    });
+
     it('stays for a later sweep while its script cannot answer', async () => {
       const { sid, from, go } = await adopt();
       expect((await go()).status).toBe(200);

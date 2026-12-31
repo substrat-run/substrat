@@ -465,8 +465,8 @@ import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaveMovedSource, MOVE_SEAL_TIMES, outlastBind, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, openServedStore, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
-import { cannotHoldStill, openSignInMove, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
-import { SignInRecordsRefused } from './sign-in-records.js';
+import { cannotHoldStill, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
+import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -18326,19 +18326,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return c.json({ scopeId, script: body.script, action: 'release', revisionBefore });
     }
 
-    if (body.action === 'discard') {
-      // The scope's sign-in records in this script are of the same copy, and go with it: as they stand now.
-      // A store that refuses to say what it holds does not stop this: they are named as still there.
-      const records = await signInRecordsIn(holder, tenantId, scopeId).catch((e: unknown) => {
+    // The scope's sign-in records in this script are of the same copy, and go with it: as they stand now. A store that
+    // refuses to say what it holds, or no longer says it of records that left it with a move, does not stop this: they
+    // are named as still there.
+    const keptSignIn = async (): Promise<SignInRecords | SignInRecordsRefused | null> => {
+      try {
+        const held = await signInRecordsIn(holder, tenantId, scopeId);
+        if (held !== null) return held;
+        for (const copy of owed) {
+          if (await recordsWentWith({ admin: c.var.admin, actor, copy, resolveRef: async (ref) => options.resolveVerticalRef?.(ref, scope) })) {
+            return new SignInRecordsRefused(409, 'no-answer', 'the script no longer says what it holds');
+          }
+        }
+        return null;
+      } catch (e) {
         if (e instanceof SignInRecordsRefused) return e;
         throw e;
-      });
-      const out = await holder.discardKeptCopy({ scopeId, revision: revisionBefore, carriedTo: route!, at, ...markCopy, ...stampFence });
-      if ('refused' in out) {
-        return refuse(c, 'precondition_failed', `the kept copy of scope ${scopeId} ${out.refused === 'changed' ? 'changed since it was read' : 'is no longer kept'}; nothing was discarded`);
       }
-      const revisionAfter = await revisionOf(holder);
-      await record('discard', revisionAfter);
+    };
+    /** Once the scope's own copy is gone: its sign-in records go too, and only then is the ledger's entry settled. */
+    const endKeptSignIn = async (records: Awaited<ReturnType<typeof keptSignIn>>, how: string): Promise<void> => {
       try {
         if (records instanceof SignInRecordsRefused) throw records;
         if (records && !records.empty) await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'digest', digest: records.digest } });
@@ -18347,9 +18354,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // The ledger goes on naming the script, for a reap and an erasure.
         recordFailure({
           actor, operation: 'scope.carry', stage: 'sign-in-copy-left', tenantId: null, scopeId, status: mapError(e).status,
-          message: `scope ${scopeId}'s kept copy in '${body.script}' was discarded, and its sign-in records there are still there`,
+          message: `scope ${scopeId}'s kept copy in '${body.script}' was ${how}, and its sign-in records there are still there`,
         }, e);
       }
+    };
+
+    if (body.action === 'discard') {
+      const records = await keptSignIn();
+      const out = await holder.discardKeptCopy({ scopeId, revision: revisionBefore, carriedTo: route!, at, ...markCopy, ...stampFence });
+      if ('refused' in out) {
+        return refuse(c, 'precondition_failed', `the kept copy of scope ${scopeId} ${out.refused === 'changed' ? 'changed since it was read' : 'is no longer kept'}; nothing was discarded`);
+      }
+      const revisionAfter = await revisionOf(holder);
+      await record('discard', revisionAfter);
+      await endKeptSignIn(records, 'discarded');
       return c.json({ scopeId, script: body.script, action: 'discard', revisionBefore, revisionAfter });
     }
 
@@ -18391,6 +18409,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!(await bindingHeld())) return moved();
     if ((await isCarriedAway(live, scope)) || (await live.keptCopy(scopeId))) {
       return refuse(c, 'conflict', `the store scope ${scopeId} routes to in '${liveScript}' is not a live store (wiped or kept); nothing was resolved`);
+    }
+    // The scope's sign-in records are not restored forward: those of the script it runs on stand, and the kept ones go
+    // with the copy. So they have to be there. A preview's or a fork's own never came along, and ask nothing.
+    const keptRecords = await keptSignIn();
+    if (keptRecords && !(keptRecords instanceof SignInRecordsRefused) && isPrimaryScope(scope)
+      && onlyInKeptCopy(keptRecords, await signInRecordsIn(live, tenantId, scopeId))) {
+      return refuse(c, 'conflict', `the script scope ${scopeId} runs on ('${liveScript}') holds no sign-in records of the people who sign in to it, and the kept copy in ` +
+        `'${body.script}' does: they may be the only ones, and a restore forward removes them. Nothing was loaded, and the copy stays kept`);
     }
     // #2450: a page at a time into the live store's stage, so a kept copy of any size goes forward.
     // Unstamped: the kept copy is only read. A write it takes meanwhile is caught up on through the
@@ -18440,7 +18466,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `stays kept: read it again and resolve it again`,
       );
     }
-    await settleLedger();
+    await endKeptSignIn(keptRecords, 'restored forward');
     return c.json({ scopeId, script: body.script, action: 'restore-forward', liveScript, revisionBefore, revisionAfter });
   });
 

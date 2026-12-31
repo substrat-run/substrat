@@ -3,7 +3,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
-import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, leftRecordsOf, signInMissing } from './sign-in-move.js';
+import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, leftRecordsOf, signInMissing } from './sign-in-move.js';
 import type { VerticalClient } from './vertical-client.js';
 
 export interface ScopeCopyCleanup {
@@ -469,6 +469,19 @@ export async function settleExpiredScopeScriptCopies(
   return { claimed: claimed.length, settled, failed };
 }
 
+/**
+ * Whether this dead move may have brought sign-in records to its destination, for a script there that does not say
+ * what it holds: the script it left keeps some.
+ */
+async function tookSignIn(input: ScopeCopyCleanup, copy: ScopeScriptCopy, scope: Scope): Promise<boolean> {
+  if (!isPrimaryScope(scope)) return false;
+  const left = (await listAllScopeScriptCopies(input.admin, input.actor, copy.tenantId, copy.scopeId))
+    .find((c) => c.moveId === copy.moveId && c.role === 'source')?.scriptRef;
+  if (!left) return false;
+  const source = await input.resolveRef(left, scope);
+  return !source || keepsSignInRecords(source, copy.tenantId, copy.scopeId);
+}
+
 /** `dead`: the moves this pass claimed, none of which can land any more. */
 async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, dead: readonly string[]): Promise<'done' | 'retained'> {
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
@@ -479,7 +492,7 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, de
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
   // First, and whatever the rest answers: this move can no longer land, so the sign-in records it brought are nobody's.
-  const dropped = await dropArrivedRecords(holder, copy.tenantId, copy.scopeId, copy.moveId);
+  const dropped = (await dropArrivedRecords(holder, copy.tenantId, copy.scopeId, copy.moveId)) ?? !(await tookSignIn(input, copy, scope));
   if (await anotherMoveGoesTo(input.admin, input.actor, copy, copy.scriptRef, dead)) return 'retained';
   const result = await holder.wipeCarriedCopy({
     scopeId: copy.scopeId,
