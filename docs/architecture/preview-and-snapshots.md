@@ -220,6 +220,10 @@ Two adapter implementations behind one interface, mirroring the whole platform:
      route (`STALE_ROUTE_MS`) are over. It sends on whom the app erased and which sessions it ended there meanwhile. Rows that
      changed keep the whole copy, and staff are told.
 
+  Staff settle a kept copy as one: a discard and a restore forward both take its sign-in rows with it. A restore forward loads the
+  scope's data and leaves the sign-in rows of the script the scope runs on as they are, so it is refused where those hold nobody who
+  signs in and the kept copy does. Rows that could not be removed, or whose script does not say what it holds, keep the ledger's entry.
+
   No seal holds the sign-in store. Most of what an app writes there it begins in the scope (a newcomer's role, an invite's
   single use, a member's roles taken back), so the seal refuses it, the sign-in store hears nothing, and it is made when it is sent again.
   What an app writes there alone, an owner's claim by address or an erasure, is what steps 7 and 8 are for.
