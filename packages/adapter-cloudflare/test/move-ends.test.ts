@@ -105,6 +105,18 @@ describe('the store a move left', () => {
     expect(await runInDurableObject(w.objectOf(n, 'A'), (_i, state) => state.storage.getAlarm())).toBeNull();
   });
 
+  it("carries out a person's erasure, also after it restarted and refused to migrate", async () => {
+    const { n, old } = await moved();
+    // As a script with a migration this copy has not run: its next call would run the pass.
+    await runInDurableObject(w.objectOf(n, 'A'), (_i, state) => void state.storage.sql.exec("DELETE FROM _substrat_migrations WHERE module_id = '@test/move-window'"));
+    await runInDurableObject(w.objectOf(n, 'A'), (_i, state) => void state.storage.sql.exec('DROP TABLE mw_notes'));
+    await restart(n, 'A');
+    const again = async () => await (w.objectOf(n, 'A') as unknown as { retryMigrations(): Promise<unknown> }).retryMigrations();
+    await expect(again()).rejects.toThrow('no longer the one served');
+    expect(await w.clientFor(old).redactSubject(n.s, n.owner)).toMatchObject({ events: expect.any(Number) });
+    expect(isScopeMovedRefusal(await answerIn(n, old, 'save'))).toBe(true);
+  });
+
   it('opens by the staff door once the app is routed to it again, and not before', async () => {
     const { n, old } = await moved();
     expect((await w.resolve(n, old)).status).toBe(409);
