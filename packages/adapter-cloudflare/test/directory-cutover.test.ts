@@ -2849,6 +2849,46 @@ describe('directory cut-over, script copies (K-68 step 3e)', () => {
     expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
   });
 
+  it('a verified tenant’s move changes its route within its own time and lease or not at all, judged where the route is written', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const a = ulid();
+    await directory.provisionScope(t, a, scopeRecord('alpha'), NOW);
+    await directory.transitionScopeOrRefusal(t, a, ['provisioning'], 'active', 'activate');
+    const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+    const open = async (moveId: string) => {
+      await directory.recordScopeScriptCopy(t, a, 'script-1', moveId, 'source');
+      await directory.recordScopeScriptCopy(t, a, 'script-2', moveId, 'destination');
+    };
+    const routed = async () => (await directory.getScopeRecord(t, a))?.serving_ref ?? null;
+    const through = (moveId: string, notAfter: string) =>
+      directory.setScopeServingRef(a, 'script-2', undefined, { moveId, source: 'eligible', notAfter } as never);
+    // The directory's call as the object gets it, whatever the directory judged before it: one may arrive after a restart.
+    const late = async (moveId: string, notAfter: string, copies = true) =>
+      (await (tenantObject(t).tupleFirst as (...args: unknown[]) => Promise<{ result?: unknown }>)(tenantOwnerOf(t), 'global', {
+        version: Date.now(), tenantId: t,
+        op: { kind: 'scope', op: {
+          kind: 'move', scopeId: a, set: { servingRef: 'script-2' }, cond: {}, audit: null,
+          confirm: { move: { moveId, source: 'eligible', notAfter }, at: at(0), ...(copies ? { copies: true } : {}) },
+        } },
+      })).result;
+
+    await open('move-1');
+    expect(await through('move-1', at(-1))).toBe(false);
+    expect(await late('move-1', at(-1))).toEqual({ scope: { value: false } });
+    // Where the directory still holds the ledger, the time is the object's to judge all the same.
+    expect(await late('move-1', at(-1), false)).toEqual({ scope: { value: false } });
+    // Settled as not made, so its source may take writes again: the call that arrives then changes nothing.
+    await directory.settleScopeScriptCopy(t, a, 'script-2', 'move-1', 'retained', null, null, undefined, undefined, true);
+    expect(await late('move-1', at(60_000))).toEqual({ scope: { value: false } });
+    expect(await routed()).toBeNull();
+    await directory.settleScopeScriptCopy(t, a, 'script-1', 'move-1', 'retained', null, null);
+    await open('move-2');
+    expect(await through('move-2', at(60_000))).toBe(true);
+    expect(await routed()).toBe('script-2');
+  });
+
   it('a copy the object opened whose fallback never landed still holds off the scope’s reap', async () => {
     const { directory, world } = await verified();
     const t = world.t;

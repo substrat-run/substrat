@@ -9159,14 +9159,16 @@ export class ControlPlaneDO extends DurableObject {
     cond: { expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation; expectedServing?: ExpectedServing },
     audit: AdminEntryInput | undefined, judge: ((tenantId: string | undefined) => void | Promise<void>) | undefined,
   ): Promise<boolean> {
-    const now = new Date().toISOString();
+    let now = '';
     const moved = await this.scopeStep(tenantId, async () => {
       await judge?.(tenantId);
+      now = new Date().toISOString(); // the step may have waited its turn
       // K-68 step 3f: each half where its rows are, never this directory's copy of the scope: the lineage's
       // serving script on this directory's own `verticals`, the copy move's lease on the ledger that holds it.
       // The scope itself is the object's compare-and-set's to find.
       if (cond.expectedServing !== undefined && !this.servesNow(cond.expectedServing)) return false;
       if (cond.confirmMove !== undefined) {
+        if (cond.confirmMove.notAfter !== undefined && now >= cond.confirmMove.notAfter) return false;
         const live = this.copiesCutOver(tenantId)
           ? await this.copyRead<boolean>(tenantId, { kind: 'moveLive', scopeId, moveId: cond.confirmMove.moveId, now })
           : copyMoveLiveIn(this.sql, tenantId, scopeId, cond.confirmMove.moveId, now);

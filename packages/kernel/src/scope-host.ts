@@ -10,6 +10,7 @@ import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
 import type { ContractBindingTo, ContractBindingsOfTarget, JudgedBinding } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
+import type { MoveUnheld } from './scope-move-seal.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { ScriptHolds } from './script-holds.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
@@ -7336,10 +7337,13 @@ export type ScopeCopyRole = 'source' | 'destination';
  * settle `done` (the route reaches them) and the source entries settle as the `source` field
  * says, with `sourceMarker` as the marker a later fenced wipe expects.
  */
-export interface ScopeCopyMoveConfirmation {
+/** What it did not hold still (`MoveUnheld`) goes on the bind's row in the admin log. */
+export interface ScopeCopyMoveConfirmation extends MoveUnheld {
   moveId: string;
   source: 'eligible' | 'retained';
   sourceMarker?: { loadStamp: string | null; revision: string | null };
+  /** The bind lands only before this instant, inside the lease too: what a move that holds both stores still names (`MOVE_FLIP_MS`). */
+  notAfter?: string;
 }
 
 /** Directory inventory of one script's copy of a scope (#1722). */
@@ -7371,8 +7375,8 @@ export interface KeptCopyResolution {
   script: string;
   /** The script the scope routes to, which a restore forward replaced; null for a discard. */
   liveScript: string | null;
-  /** When the copy was kept, from its marker. */
-  keptAt: string;
+  /** When the copy was kept, from its marker; null for a store a move had left, which carries none. */
+  keptAt: string | null;
   /** The kept copy's write revision the operator acted on. */
   revisionBefore: string | null;
   /** The write revision of the store the resolution changed, after it. */

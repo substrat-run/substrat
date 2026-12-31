@@ -411,6 +411,7 @@ export interface MoveReviewRow {
   migrations: { baseline: "version" | "none" | "unavailable"; added: ({ moduleId: string; version: string; sql: string | null; moves?: Record<string, string>; discards?: Record<string, string>; declarationsLeftOut?: true; edited?: "sql" | "declarations" })[]; changed: ({ moduleId: string; version: string; sql: string | null; moves?: Record<string, string>; discards?: Record<string, string>; declarationsLeftOut?: true; edited?: "sql" | "declarations" })[]; total: number; truncated: boolean } | null;
   classes: { known: true; added: string[]; removed: string[]; relisted: boolean } | { known: false; unrecorded: "serving" | "incoming" | "both" } | null;
   migrationsWithheld: boolean;
+  storesNotMoved?: string[];
   review: { base: string | null; digest: string };
 }
 

@@ -308,12 +308,12 @@ import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddres
 import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
-import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, JudgedBinding, LoadMarker, LoadSchemaRecord, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, JudgedBinding, LoadMarker, LoadSchemaRecord, MailSender, MoveUnheld, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import type { DumpObjectRow } from '@substrat-run/contracts';
 import { rebindRaceRefusal, rebindReviewRefusalOf, schemaObjectsGone, setSweepFailing, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
-import { SCOPE_COPY_LEASE_MS, ulidTime, COPY_RESTORE_FENCE_LAPSED, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
+import { SCOPE_COPY_LEASE_MS, ulidTime, COPY_RESTORE_FENCE_LAPSED, copyRestoreFence, moveUnheldOf, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
 import { answerQuestion, assistantAskInput, type StaffAssistant } from './assistant.js';
@@ -462,7 +462,9 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
-import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
+import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
+import { endMove, InstallLeft, leaveMovedSource, MOVE_SEAL_TIMES, outlastBind, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, openServedStore, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, familyRefusal, leftBehindNote, uncarriedStateRefusal } from './uncarried-state.js';
 import {
   MODEL_USAGE_HISTORY,
@@ -1227,6 +1229,9 @@ export interface ControlPlaneApiOptions {
   /** #1722: how long a copy move owns its ledger entries, and so how long its restore may land
    *  (`CopyRestoreFence`). `SCOPE_COPY_LEASE_MS` unless a test needs a lease it can outlive. */
   copyLeaseMs?: number;
+  /** How long a move holds its two stores still, and how long within that its route may change. `MOVE_SEAL_TIMES`
+   *  unless a test needs times it can outlive. */
+  moveSealTimes?: MoveSealTimes;
   /** How long a move waits before its second and its third copy of a scope that was written to while it was
    *  being moved. `MOVE_RETRY_WAITS_MS` unless a test must not wait. */
   moveRetryWaitsMs?: readonly number[];
@@ -2226,17 +2231,6 @@ class CarrySourceChanged extends ControlPlaneError {
   }
 }
 
-/**
- * A move that stopped for a reason of its own (`moveOntoServing`): nothing was routed or bound and the scope is
- * served as it was. A class of its own so a promote's adoption names the install it left, with `why`, and goes on
- * (`adoptAndRebindOwnedScopes`).
- */
-class InstallLeft extends ControlPlaneError {
-  constructor(status: number, message: string, readonly why: string, detail?: { code: 'precondition_failed'; cause: unknown }) {
-    super(status, message, undefined, detail);
-  }
-}
-
 /** The source took a write after each of the copies was read. */
 const sourceBusy = (scopeId: ScopeId, attempts: number): InstallLeft => new InstallLeft(
   409,
@@ -2251,6 +2245,13 @@ const copyAtWork = (scopeId: ScopeId): InstallLeft => new InstallLeft(
   `the new copy of scope ${scopeId} was written to before it was served, so nothing was moved or bound and the scope is ` +
     'served as it was. Try again',
   'its new copy was written to before it was served, so it is served as it was; promote this version again',
+);
+
+/** Another move of the scope is at its last steps. */
+const anotherMoveUnderWay = (scopeId: ScopeId): InstallLeft => new InstallLeft(
+  409,
+  `another move of scope ${scopeId} is changing where it is served, so this one moved and bound nothing. Try again in a minute`,
+  'another move of it was under way; promote this version again',
 );
 
 /** The move outlasted its lease, in the words `e` refused it with. */
@@ -4253,6 +4254,7 @@ export type ControlPlaneApi = Hono<{ Variables: Vars }> & {
 export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlPlaneApi {
   const { host, authenticate, authenticateBuilder, authenticateTenantService } = options;
   const copyLeaseMs = options.copyLeaseMs ?? SCOPE_COPY_LEASE_MS;
+  const moveSealTimes = options.moveSealTimes ?? MOVE_SEAL_TIMES;
   const moveRetryWaitsMs = options.moveRetryWaitsMs ?? MOVE_RETRY_WAITS_MS;
   const moveWaitsCapMs = options.moveWaitsCapMs ?? MOVE_WAITS_CAP_MS;
   const acceptedSourceBytesMax = options.acceptedSourceBytesMax ?? ACCEPTED_SOURCE_BYTES_MAX;
@@ -8631,7 +8633,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     tenantId: TenantId,
     scopeId: ScopeId,
     opts: { acknowledge?: BindAcknowledgement; waits?: MoveWaits } = {},
-  ): Promise<{ servingRef: string; alreadyAdopted?: boolean; tables?: number }> => {
+  ): Promise<{ servingRef: string; alreadyAdopted?: boolean; tables?: number } & MoveUnheld> => {
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) {
@@ -8690,7 +8692,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `scope ${scopeId}, or the version '${scope.vertical}' serves, changed while it was being moved onto the serving script. ` +
           'It is still served as it was, and nothing was moved. Try again');
     });
-    return { servingRef: serving.ref, tables: restored.tables };
+    return { servingRef: serving.ref, tables: restored.tables, ...moveUnheldOf(restored) };
   };
 
   /** Reap one fork the platform itself took (K-65, #3539 part 3): its storage first, then its row, as DELETE does. */
@@ -8884,7 +8886,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw e;
     }
     const snapshot = rollbackPoint.taken();
-    return { ...(snapshot ? { snapshot } : {}), tables: restored.tables };
+    return { ...(snapshot ? { snapshot } : {}), tables: restored.tables, ...moveUnheldOf(restored) };
   };
 
   /**
@@ -9328,7 +9330,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // the promoted one, which the promote gate judged only from the channel's previous version:
     // an install lagging behind that is judged again, and passes on the promote's ack or not at all.
     acknowledge?: BindAcknowledgement,
-  ): Promise<{ refused: ExportBreak[]; refusal?: string; notMoved?: InstallNotMoved[] }> => {
+  ): Promise<{ refused: ExportBreak[]; refusal?: string; notMoved?: InstallNotMoved[]; unheld?: InstallMovedUnheld[] }> => {
     const actor = c.get('actor');
     const none = { refused: [] };
     const serving = await c.var.admin.verticalServing(actor, slug);
@@ -9350,6 +9352,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // promote that answered 502 now would hide that and stop the others.
     // One a later promote or a bind reached first is named too (`overtaken`), and left to it.
     const notMoved: InstallNotMoved[] = [];
+    const unheld: InstallMovedUnheld[] = [];
     const waits: MoveWaits = { leftMs: moveWaitsCapMs };
     for (const s of owned) {
       try {
@@ -9357,7 +9360,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // Adopt: export from the scope's current (un-rebound) dispatch → serving script,
           // then bind to the serving version. Data-first, so a failure here leaves the
           // scope intact on its old script for the next promote to retry.
-          await adoptScopeOntoServing(c, s.tenantId, s.id, { acknowledge, waits });
+          unheld.push(...unheldInstall(s.id, await adoptScopeOntoServing(c, s.tenantId, s.id, { acknowledge, waits })));
         } else if (s.verticalVersionId !== versionId) {
           // Already on the serving script (born there, or adopted earlier): routing is
           // pinned to servingRef, so advancing the version pointer only affects Update
@@ -9418,7 +9421,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         } else throw e;
       }
     }
-    return { refused, ...(refusal ? { refusal } : {}), ...(notMoved.length > 0 ? { notMoved } : {}) };
+    return { refused, ...(refusal ? { refusal } : {}), ...(notMoved.length > 0 ? { notMoved } : {}), ...(unheld.length > 0 ? { unheld } : {}) };
   };
 
   /**
@@ -9476,7 +9479,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     alreadyBound?: boolean;
     tables?: number;
     dataAbandoned?: boolean;
-  }> => {
+  } & MoveUnheld> => {
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) {
@@ -9525,6 +9528,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Also where the data is to be left behind: that says so of the scope's data, not of what else its version holds.
     await refuseUncarriedState(c, scope);
     await refuseSplitFamily(c, scope, serving.ref);
+    // An install moved onto another app keeps nothing in the tenant's stores under the old one. One moved without its data has none.
+    const from = scope.vertical !== target && !opts.abandonData ? await verticalForScope(c, scope) : undefined;
+    const storesStayEmpty = async (): Promise<void> => {
+      const refusal = from && storesNotMovedRefusal(scope, target, await storesNotMoved(c.var.admin, actor, scope, from));
+      if (refusal) throw refusal;
+    };
+    await storesStayEmpty();
     const move = { acknowledge: bindAck };
     if (opts.abandonData) {
       // Data is left behind only for a scope that never came up. One in use would be provisioned on the
@@ -9602,9 +9612,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         expectedVersionId: scope.verticalVersionId ?? null,
         expectedServing: { vertical: target, ref: serving.ref, versionId: serving.versionId },
         approve: () => opts.approve(scope, serving.versionId),
+        ...(from ? { lastCheck: storesStayEmpty } : {}),
       },
     });
-    return { servingRef: serving.ref, versionId: serving.versionId, tables: restored.tables };
+    return { servingRef: serving.ref, versionId: serving.versionId, tables: restored.tables, ...moveUnheldOf(restored) };
   };
 
   /**
@@ -9617,9 +9628,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    *
    * The old source is then `eligible`, as a carry's is: the scheduled sweep wipes it, fenced on
    * the stamp and revision this export read, so a copy that took a write since is kept for staff
-   * rather than deleted. A write that reaches it before the flip is not left there: the source is read
-   * again right before, and the data copied again, a bounded number of times (`sourceBusy`), with a short
-   * wait before each. Every copy is a move of its own, with its own id, load stamp and lease: a store that
+   * rather than deleted. The scope is served from a copy that holds what the source confirmed: the source is
+   * sealed in the step that reads it last (`sealMove`), and one that changed since the export is copied
+   * again, a bounded number of times (`sourceBusy`), with a short wait before each. Every copy is a move of its own, with its own id, load stamp and lease: a store that
    * refuses a load tells a lost answer by the stamp alone, so two loads never share one.
    * The old copy is not a backout; rollback is an explicit snapshot or backup taken before the
    * move (the decided policy). A source whose deployment predates the
@@ -9627,6 +9638,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * never confirmed keeps its source too: the catch below settles both ends `retained`.
    */
   type MoveWaits = { leftMs: number };
+  /** One install of several, moved with an end that was read and not held still. */
+  type InstallMovedUnheld = { scopeId: ScopeId } & MoveUnheld;
+  const unheldInstall = (scopeId: ScopeId, moved: MoveUnheld): InstallMovedUnheld[] => {
+    const unheld = moveUnheldOf(moved);
+    return Object.keys(unheld).length > 0 ? [{ scopeId, ...unheld }] : [];
+  };
+  /** Told where the store a move left could not be told so: a write a stale route sends it after its hold ended keeps it for staff. */
+  const sourceNotLeft = (c: ReqCtx, scope: Pick<Scope, 'tenantId' | 'id'>, moveId: string) => (e: unknown): void => {
+    const why = e instanceof Error ? e.message : String(e);
+    recordFailure({
+      actor: c.get('actor'), operation: 'scope.move', stage: 'source-not-left', tenantId: null, scopeId: scope.id, reference: moveId, status: mapError(e).status,
+      message: `scope ${scope.id} moved, and the store it left could not be told so (${why}). It holds still for up to ` +
+        `${Math.round(moveSealTimes.sealMs / 1000)} s more, and takes a write after that; a copy that took one is kept for staff by its clean-up: GET /tenants/` +
+        `${scope.tenantId}/scopes/${scope.id}/copies says so`,
+    }, e);
+  };
   const moveOntoServing = async (
     c: ReqCtx, scope: Scope, source: VerticalClient, dest: VerticalClient, servingRef: string,
     routeOpts: {
@@ -9636,6 +9663,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         versionId: string; expectedVersionId: string | null; expectedServing?: ExpectedServing;
         /** Who approved the version for this scope, asked right before the bind. A throw stops the move, as any failure before it does. */
         approve?: () => Promise<PublishApproval | undefined>;
+        /** Judged once the source is sealed, so what it finds is what the route changes over. A throw stops the move too. */
+        lastCheck?: () => Promise<void>;
       };
       /**
        * K-65 (#3539 part 3): taken once the data has landed on the destination and before the route
@@ -9647,7 +9676,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       /** What the moves of one request have left to wait between copies; absent for a move alone. */
       waits?: MoveWaits;
     },
-  ): ReturnType<VerticalClient['restoreScope']> => {
+  ): Promise<Awaited<ReturnType<VerticalClient['restoreScope']>> & MoveUnheld> => {
     const actor = c.get('actor');
     const { tenantId, id: scopeId } = scope;
     // K-74: the version the scope will run on this script, judged before the data is restored or the route flips. The bind names it
@@ -9665,6 +9694,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await kernelFreeGate(c.var.admin, actor, { slug: targetSlug, versionId: targetVersionId }, [scope]);
     }
     const sourceRef = await routeOf(c, scope);
+    const leftThere = sourceRef !== servingRef ? await refuseOverChangedCopy({ admin: c.var.admin, actor }, scope, servingRef, dest) : undefined;
     const settle = (ref: string, moveId: string, state: 'done' | 'retained') =>
       c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, ref, moveId, state, undefined, { ifPending: true });
     /** The moves of this call whose entries are not settled: the copy under way, and one it is replacing. */
@@ -9690,18 +9720,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await settleReplaced(move.moveId);
       return move;
     };
-    type Bound = { moveId: string | null; restored: Awaited<ReturnType<VerticalClient['restoreScope']>> };
+    type Bound = {
+      moveId: string | null; restored: Awaited<ReturnType<VerticalClient['restoreScope']>>;
+      /** The copy whose stores are sealed; absent where one store is at both ends. */
+      copy?: MoveCopy;
+      /** Until when its route may change. */
+      notAfter?: string;
+    } & MoveUnheld;
     /** The bind that was asked for, and the copy it serves: what is left to tell when no answer came back. */
     let binding: Bound | undefined;
     /** The bind that landed. */
     let bound: Bound;
+    const routeNow = async (): Promise<string | null> => {
+      const now = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+      return now ? routeOf(c, now) : null;
+    };
+    /** Whether the ledger says that bind landed: it names the source's marker, which nothing else that settles a move does. */
+    const boundInLedger = async ({ moveId, copy }: Bound): Promise<boolean> => {
+      if (!sourceRef || !copy || copy.sourceMarker.loadStamp === null) return true;
+      const entries = await listAllScopeScriptCopies(c.var.admin, actor, tenantId, scopeId).catch(() => []);
+      return entries.some((e) => e.moveId === moveId && e.role === 'source' && e.loadStamp !== null);
+    };
     try {
       for (let attempt = 1; ; attempt++) {
         const { moveId, restoredStamp, recordedAt } = await beginCopy();
         const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, tenantId, scopeId);
         // What the destination holds, read before the scope's data is: the restore sends it back, and the
         // store refuses the load if anything was loaded or written there since. Staging moves neither.
-        const destMarker = await retryTransient(() => dest.loadMarker(scopeId));
+        // A copy an earlier move left there is held to what that move read.
+        const destMarker = attempt === 1 && leftThere ? leftThere : await retryTransient(() => dest.loadMarker(scopeId));
         // #2450: a page at a time into the destination's stage, so a scope of any size moves.
         const { dump, loadStamp: sourceStamp, revision: sourceRevision, meta } = await transferScope(
           source, dest, { from: scopeId }, { retry: retryTransient, maxBytes: copyMaxBytes },
@@ -9764,15 +9811,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           await abandonStage();
           throw e;
         });
-        const flip = {
-          acknowledge: routeOpts.acknowledge, expectedErasureEpoch: erasureEpoch,
-          ...(moveId ? { confirmMove: sourceStamp
-            ? { moveId, source: 'eligible' as const, sourceMarker: { loadStamp: sourceStamp, revision: sourceRevision } }
-            : { moveId, source: 'retained' as const } } : {}),
-        };
         const { bind } = routeOpts;
-        // The source, read again right before the flip, as a carry reads it before its bind: what reached it
-        // since the export is not in the copy, so the copy is made again. Asked before the rollback point too, which
+        // The source, read again: what reached it since the export is not in the copy, so the copy is made again. The
+        // last reading is the seal's own, right before the flip; asked before the rollback point too, which
         // copies the whole scope. One store at both ends is the copy that is served, and is not asked.
         // Any write counts, the platform's own among them: a delivery that keeps failing writes once an attempt. The
         // dashboard's deletion of a team is the known one with no last attempt (at most five minutes apart, in the
@@ -9788,6 +9829,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           await routeOpts.rollbackPoint.take();
           changedSince = await sourceChanged();
         }
+        let approval: PublishApproval | undefined;
+        let sealed: Exclude<Awaited<ReturnType<typeof sealMove>>, { refused: unknown }> | undefined;
+        const copy: MoveCopy | undefined = moveId && !oneStore
+          ? { scopeId, moveId, source, dest, sourceMarker: { loadStamp: sourceStamp, revision: sourceRevision }, restoredStamp }
+          : undefined;
+        if (restored !== null && !changedSince) {
+          approval = await bind?.approve?.();
+          const last = copy && await sealMove(copy, moveSealTimes, retryTransient);
+          if (last && 'refused' in last) {
+            if (last.refused === 'busy') throw anotherMoveUnderWay(scopeId);
+            if (last.refused === 'not-own-copy') throw changed();
+            changedSince = true;
+          } else sealed = last;
+          if (sealed && bind?.lastCheck) await bind.lastCheck().catch(async (e: unknown) => {
+            await unsealMove(copy!, retryTransient); // no bind is sent
+            throw e;
+          });
+        }
         if (restored === null || changedSince) {
           if (attempt >= CARRY_EXPORT_ATTEMPTS) throw sourceBusy(scopeId, attempt);
           const { waits } = routeOpts;
@@ -9796,8 +9855,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
           continue;
         }
-        const approval = await bind?.approve?.();
-        binding = { moveId, restored };
+        const flip = {
+          acknowledge: routeOpts.acknowledge, expectedErasureEpoch: erasureEpoch,
+          ...(moveId ? { confirmMove: { moveId, ...(sealed ? { notAfter: sealed.notAfter, ...moveUnheldOf(sealed) } : {}), ...(sourceStamp
+            ? { source: 'eligible' as const, sourceMarker: { loadStamp: sourceStamp, revision: sourceRevision } }
+            : { source: 'retained' as const }) } } : {}),
+        };
+        binding = { moveId, restored, ...(copy ? { copy } : {}), ...(sealed ? { notAfter: sealed.notAfter, ...moveUnheldOf(sealed) } : {}) };
         await (bind
           ? c.var.admin.bindScopeVersion(actor, tenantId, scopeId, bind.versionId, {
             ...flip, servingRef, expectedVersionId: bind.expectedVersionId, expectedServing: bind.expectedServing,
@@ -9806,7 +9870,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           : c.var.admin.setScopeServingRef(actor, tenantId, scopeId, servingRef, flip)
         ).catch((e: unknown) => {
           // The directory has one sentence for every condition of a bind, a lease that ran out among them.
-          if (moveId && errorCodeOf(e) === 'precondition_failed' && Date.now() >= recordedAt + copyLeaseMs) throw leaseLapsed(e as Error);
+          if (moveId && errorCodeOf(e) === 'precondition_failed'
+            && (Date.now() >= recordedAt + copyLeaseMs || (sealed && Date.now() >= Date.parse(sealed.notAfter)))) throw leaseLapsed(e as Error);
           return relayHostRefusal(e);
         });
         bound = binding;
@@ -9820,7 +9885,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         return { id, wasPending: dest!.status === 'fulfilled' ? dest!.value : undefined };
       }));
       // Not pending any more: the bind settled it, whatever the route says by now.
-      const landed = !!binding?.moveId && settled.find((e) => e.id === binding!.moveId)?.wasPending === false;
+      const wasPending = settled.find((e) => e.id === binding?.moveId)?.wasPending;
+      // The clean-up settles a move whose lease ran out too, and names no marker of its source where it does.
+      const landed = !!binding?.moveId && wasPending === false && await boundInLedger(binding);
+      if (binding?.copy) {
+        // The ledger and the route may be two objects' to write, so only its time is sure to stop a bind that gave no answer.
+        if (!landed && wasPending !== false && mapError(error).status >= 500) await outlastBind(binding);
+        await endMove(binding.copy, sourceRef, routeNow, retryTransient, sourceNotLeft(c, scope, binding.copy.moveId));
+      }
       const now = landed ? await c.var.admin.getScopeRecord(actor, tenantId, scopeId).catch(() => undefined) : undefined;
       if (!landed || now?.servingRef !== servingRef || (routeOpts.bind && now.verticalVersionId !== routeOpts.bind.versionId)) {
         if (!landed) await routeOpts.rollbackPoint?.dropUnlessMoved();
@@ -9829,6 +9901,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       bound = binding!; // its answer was lost: what follows a move runs for it too
     }
     // Outside the catch above: what fails here no longer touches the rollback point, since the scope has moved.
+    if (bound.copy) await leaveMovedSource(bound.copy, retryTransient, sourceNotLeft(c, scope, bound.copy.moveId));
     // A clean-up pass that read the route before it moved may have marked this copy between its load and now.
     if (bound.moveId) await releaseLiveCopy({ admin: c.var.admin, actor }, { tenantId, scopeId }, servingRef, dest).catch((e: unknown) => {
       const why = e instanceof Error ? e.message : String(e);
@@ -9845,7 +9918,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     } finally {
       if (bound.moveId) await reconcileMoved(c, { tenantId, scopeId }, bound.moveId);
     }
-    return bound.restored;
+    return { ...bound.restored, ...moveUnheldOf(bound) };
   };
 
   /** The milliseconds a request has left to reconcile the scopes it moves: each reconcile takes off what it used. */
@@ -10285,6 +10358,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     restoredStamp: string;
     /** Epoch ms the move's lease was last recorded or renewed at: its restore fence counts from here. */
     leasedAt: number;
+    /** What the destination held where it is the copy an earlier move left there (`refuseOverChangedCopy`). */
+    destMarker?: LoadMarker;
     /** The scope's binding and pin as the carry read them; the restore is refused if either moved. */
     expected: { versionId: string | null; servingRef: string | null };
   };
@@ -10300,6 +10375,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!ends) return null;
     const { source, dest, from, to } = ends;
     const actor = c.get('actor');
+    const destMarker = await refuseOverChangedCopy({ admin: c.var.admin, actor }, scope, to, dest);
     // Before exporting or restoring anything, retain the script identity in the directory, so a
     // failed carry stays named for reap and erasure. Both entries are leased to this move: if this
     // request dies, a sweep settles them once the lease runs out, and the move can then no longer
@@ -10318,7 +10394,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         { role: 'destination', loadStamp: restoredStamp, leaseMs: copyLeaseMs });
       const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, scope.tenantId, scope.id);
       return {
-        moveId, erasureEpoch, from, to, source, dest, restoredStamp, leasedAt: recordedAt,
+        moveId, erasureEpoch, from, to, source, dest, restoredStamp, leasedAt: recordedAt, ...(destMarker ? { destMarker } : {}),
         expected: { versionId: scope.verticalVersionId ?? null, servingRef: scope.servingRef ?? null },
       };
     } catch (error) {
@@ -10370,7 +10446,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // sends it back and is refused if the store moved since: another carry into the same script
       // loaded it, or it went live under another carry's bind and took a write. That is a CI retry
       // of the same version, held before its restore while the first run bound and served.
-      const destMarker = await retryTransient(() => dest.loadMarker(scope.id));
+      const destMarker = move.destMarker ?? await retryTransient(() => dest.loadMarker(scope.id));
       const now = await c.var.admin.getScopeRecord(actor, scope.tenantId, scope.id);
       if (
         !now ||
@@ -10575,23 +10651,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       /** Who approved the version for this scope, for the bind's admin row. */
       approval?: PublishApproval;
     } = {},
-  ): Promise<void> => {
+  ): Promise<MoveUnheld> => {
     const actor = c.get('actor');
-    // 0. The source, read again right before the bind (Codex #2008 r12). A store that changed since
+    // 0. The source, sealed right before the bind in the step that reads it last (`sealMove`). A store that changed since
     //    the export (a write, a load, or a staff clear of its copy marker) holds something the
     //    destination does not, so binding now would serve the stale export. The carry is run
     //    again from a fresh export, a bounded number of times, and then refused with a typed 409.
-    //    What changes after this read is the source wipe's to fence (`keepOrWipeSource`).
+    //    One that cannot seal is read, and what changes after is the source wipe's to fence (`keepOrWipeSource`).
+    let sealed: Exclude<Awaited<ReturnType<typeof sealMove>>, { refused: unknown }> | undefined;
     for (let attempt = 1; carried; attempt++) {
       const stale: Carried = carried;
-      let now: LoadMarker | 'unfenced';
       try {
-        now = await retryTransient(() => stale.source.loadMarker(scope.id));
+        const last = await sealMove(moveCopyOf(scope, stale), moveSealTimes, retryTransient);
+        if (!('refused' in last)) {
+          sealed = last;
+          break;
+        }
+        if (last.refused === 'busy') throw anotherMoveUnderWay(scope.id);
+        if (last.refused === 'not-own-copy') {
+          throw new ControlPlaneError(412, `the copy of scope ${scope.id} in '${stale.to}' is another move's by now, so nothing was bound. Reload the scope and retry`);
+        }
       } catch (e) {
         await dropUnboundCopy(c, scope, versionId, stale); // no bind follows
         throw e;
       }
-      if (now === 'unfenced' || (now.loadStamp === stale.sourceStamp && now.revision === stale.sourceRevision)) break;
       let next: Carried | null = null;
       if (attempt < CARRY_EXPORT_ATTEMPTS && opts.recarry) {
         try {
@@ -10612,14 +10695,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // #1722: the write that moves the route confirms the move, while its lease is live. That is the
     // bind itself, unless a pin still routes the scope to the source until it is cleared below.
-    // The source is confirmed `retained`, not `eligible`: `settleCarriedSource` may still have to
-    // carry it again (an overtaken destination), and promotes it only once that is ruled out, so
-    // no sweep can wipe it first. A request that dies in between leaves it kept, not swept.
+    // Where the destination was held, no other load can have reached it, so the source is confirmed `eligible` and its
+    // clean-up wipes it whether or not this request goes on. Where it was not, the source is confirmed `retained`:
+    // `settleCarriedSource` may still have to carry it again (an overtaken destination), and promotes it only once
+    // that is ruled out, so no sweep can wipe it first. A request that dies in between leaves it kept, not swept.
     const unpins = Boolean(opts.clearServingRef && scope.servingRef);
     const confirmMove = carried
-      ? { confirmMove: { moveId: carried.moveId, source: 'retained' as const,
+      ? { confirmMove: { moveId: carried.moveId, source: sealed && !sealed.targetNotHeld && carried.sourceStamp ? 'eligible' as const : 'retained' as const,
+          ...(sealed ? { notAfter: sealed.notAfter, ...moveUnheldOf(sealed) } : {}),
           sourceMarker: { loadStamp: carried.sourceStamp, revision: carried.sourceRevision } } }
       : {};
+    const unanswered = (e: unknown) => (sealed && mapError(e).status >= 500 ? { unanswered: sealed } : {});
     try {
       await c.var.admin
         .bindScopeVersion(actor, scope.tenantId, scope.id, versionId, {
@@ -10633,7 +10719,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         })
         .catch(relayHostRefusal);
     } catch (e) {
-      if (carried) await dropUnboundCopy(c, scope, versionId, carried);
+      // While a pin still routes the scope to the source, no answer from this bind leaves its route in doubt.
+      if (carried) await dropUnboundCopy(c, scope, versionId, carried, unpins ? {} : unanswered(e));
       throw e;
     }
     if (unpins) {
@@ -10641,10 +10728,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await c.var.admin.setScopeServingRef(actor, scope.tenantId, scope.id, null,
           carried ? { expectedErasureEpoch: carried.erasureEpoch, ...confirmMove } : undefined).catch(relayHostRefusal);
       } catch (e) {
-        if (carried) await dropUnboundCopy(c, scope, versionId, carried);
+        if (carried) await dropUnboundCopy(c, scope, versionId, carried, unanswered(e));
         throw e;
       }
     }
+    if (carried) await leaveMovedSource(moveCopyOf(scope, carried), retryTransient, sourceNotLeft(c, scope, carried.moveId));
     try {
       await c.var.admin.reassertSystemSwitches(
         actor,
@@ -10658,7 +10746,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Last: the settle above may load the destination once more, and that copy is the one it runs in.
     if (carried) await reconcileMoved(c, { tenantId: scope.tenantId, scopeId: scope.id }, carried.moveId);
+    return sealed ? moveUnheldOf(sealed) : {};
   };
+
+  const moveCopyOf = (scope: Scope, carried: Carried): MoveCopy => ({
+    scopeId: scope.id, moveId: carried.moveId, source: carried.source, dest: carried.dest, restoredStamp: carried.restoredStamp,
+    sourceMarker: { loadStamp: carried.sourceStamp, revision: carried.sourceRevision },
+  });
 
   /** Settle a carry that a fresh carry into the same script replaced. Best effort, recorded. */
   const supersedeMove = async (c: ReqCtx, scope: Scope, versionId: string, stale: Carried): Promise<void> => {
@@ -10671,27 +10765,39 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /**
    * The copy a carry restored for a bind that did not land, wiped unless the scope routes to
-   * that script now. Best effort: it never throws, and a failure is recorded.
+   * that script now, or another open move is going there. Best effort: it never throws, and a failure is recorded.
    *
    * `bound`: the bind DID land, and the route has moved off this carry's destination since (#3230).
    * That store was live, so whatever moved the route away from it carried out of it, and wipes it
    * under its own fence once its destination is known to hold the data. This carry leaves it alone:
    * its own wipe, fenced only on its own load stamp (an export is a read and moves no stamp), would
    * pass while that mover is still reading the store, a tombstone re-carry included.
+   *
+   * `unanswered`: the bind gave no answer, and may land until its time is up. Nothing is let go or wiped before.
    */
   const dropUnboundCopy = async (
-    c: ReqCtx, scope: Scope, versionId: string, carried: Carried, opts: { bound?: boolean } = {},
+    c: ReqCtx, scope: Scope, versionId: string, carried: Carried, opts: { bound?: boolean; unanswered?: { notAfter: string } & MoveUnheld } = {},
   ): Promise<void> => {
     let route: string | null = null;
     try {
+      // Settled before the route is read, so a bind whose answer was lost has landed by then or never does.
+      if (!opts.bound) {
+        const wasPending = await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.to, carried.moveId, 'retained', undefined, { ifPending: true });
+        if (opts.unanswered && wasPending) await outlastBind(opts.unanswered);
+      }
       route = await currentRoute(c, scope, versionId, carried);
+      const read = route;
+      if (!opts.bound) await endMove(moveCopyOf(scope, carried), carried.from, async () => read, retryTransient, sourceNotLeft(c, scope, carried.moveId));
       if (route === carried.to || opts.bound) {
         // The bind settled this entry `done` already; a destination the route reached is the
         // concern of the move that left it, which names it as its own source.
         await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.to, carried.moveId, 'done');
         return;
       }
-      const wiped = await wipeCarriedCopy(carried.dest, scope, { loadStamp: carried.restoredStamp }, route ?? carried.from);
+      // The target is emptied only where the copy in it is this carry's own (its stamp) and no other move is going there.
+      const wiped = await anotherMoveGoesTo(c.var.admin, c.get('actor'), { tenantId: scope.tenantId, scopeId: scope.id }, carried.to, [carried.moveId])
+        ? 'refused'
+        : await wipeCarriedCopy(carried.dest, scope, { loadStamp: carried.restoredStamp }, route ?? carried.from);
       // Refused (a load since) or pre-fence (#3230): the copy stays, named for reap and erasure.
       await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.to, carried.moveId,
         wiped === 'wiped' ? 'done' : 'retained');
@@ -10790,6 +10896,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // A script built before the fence is never wiped (#3230): its copy stays, reached by reap
       // and erasure, so a rollback onto it can never meet a wipe that this carry decided earlier.
       await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'retained', expect);
+      return;
+    }
+    // The clean-up got there first: the source is already the tombstone.
+    if (await isCarriedAway(carried.source, scope)) {
+      await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
       return;
     }
     // A rollback that restored into it since made it the live store again: it is no kept copy, and
@@ -16027,8 +16138,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const recarry = () => carryOntoVersion(c, scope, versionId, { dropServingRef: true });
     const carried = await recarry();
-    await bindAfterCarry(c, scope, versionId, carried, { clearServingRef: true, recarry });
-    return { repaired: { from: carried?.from ?? scope.servingRef!, to: bound.deploymentRef, tables: carried?.tables ?? 0 } };
+    const unheld = await bindAfterCarry(c, scope, versionId, carried, { clearServingRef: true, recarry });
+    return { repaired: { from: carried?.from ?? scope.servingRef!, to: bound.deploymentRef, tables: carried?.tables ?? 0, ...unheld } };
   };
   app.post('/previews/repair-serving-pins', async (c) => {
     if (!options.resolveVerticalVersion || !options.resolveVerticalRef) {
@@ -16037,7 +16148,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { cursor, limit, dryRun } = await readJsonBody(c, repairServingPinsBody);
     const actor = c.get('actor');
     const page = await c.var.admin.listScopes(actor, { status: ['active'], cursor, limit: REPAIR_SCAN_PAGE });
-    const repaired: { tenantId: string; scopeId: string; from: string; to: string; tables: number }[] = [];
+    const repaired: ({ tenantId: string; scopeId: string; from: string; to: string; tables: number } & MoveUnheld)[] = [];
     const candidates: { tenantId: string; scopeId: string; servingRef: string }[] = [];
     const skipped: { tenantId: string; scopeId: string; reason: string }[] = [];
     const failed: { tenantId: string; scopeId: string; status: number; error: string }[] = [];
@@ -17724,12 +17835,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const alreadyAdopted: string[] = [];
     // An install a move would leave something of behind stays where it is, and the rest still move.
     const left: InstallNotMovable[] = [];
+    const unheld: InstallMovedUnheld[] = [];
     const waits: MoveWaits = { leftMs: moveWaitsCapMs };
     try {
       for (const s of owned) {
         try {
           const r = await adoptScopeOntoServing(c, s.tenantId, s.id, { acknowledge, waits });
           (r.alreadyAdopted ? alreadyAdopted : adopted).push(s.id);
+          unheld.push(...unheldInstall(s.id, r));
         } catch (e) {
           if (!(e instanceof InstallNotMovable)) throw e;
           left.push(e);
@@ -17745,7 +17858,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       throw e;
     }
-    return c.json({ vertical: slug, adopted, alreadyAdopted });
+    return c.json({ vertical: slug, adopted, alreadyAdopted, ...(unheld.length > 0 ? { installsMovedUnheld: unheld } : {}) });
   });
 
   // Rebind ONE scope onto a different vertical lineage (#389) — the update-rebind that
@@ -17815,6 +17928,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { base, target: incoming } = await rebindSidesOf(c, scope, target, serving.versionId);
     const p = c.get('principal');
     const withheld = (await notOwned(p, scope.vertical)) || (await notOwned(p, target));
+    // What the rebind would refuse over, read the same way.
+    const source = scope.vertical === target ? undefined : await verticalForScope(c, scope);
     const review: PromotionReviewBinding = {
       base: scope.verticalVersionId ?? null,
       digest: await rebindReviewDigest(
@@ -17831,6 +17946,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // version every class is listed, as every migration is.
       classes: withheld ? null : storeClassDiff(base ? base.doClasses : [], incoming.doClasses),
       migrationsWithheld: withheld,
+      storesNotMoved: source ? await storesNotMoved(c.var.admin, actor, scope, source) : [],
       review,
     });
   });
@@ -17968,6 +18084,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     const { holder, kept } = await keptCopyIn(body.script, scope, scopeId);
+    // `release` opens a store too that a move left and the scope is routed to again (`openServedStore`).
+    if (!kept && body.action === 'release' && await openServedStore({ admin: c.var.admin, actor }, { tenantId, scopeId }, body.script, holder)) {
+      const at = await holder.loadMarker(scopeId);
+      const revision = at === 'unfenced' ? null : at.revision;
+      await c.var.admin.recordKeptCopyResolution(actor, tenantId, scopeId, {
+        action: 'release', script: body.script, liveScript: null, keptAt: null, revisionBefore: revision, revisionAfter: revision,
+      });
+      return c.json({ scopeId, script: body.script, action: 'release', revisionBefore: revision });
+    }
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${body.script}'`);
     const route = await routeOf(c, scope);
     // `release` is for a kept copy the scope routes to (a rollback bound it after a carry kept
@@ -18204,6 +18329,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // binds through the carry tail (#1722): compare-and-set on the binding read above, the pin
     // cleared after it, the OFF positions re-asserted where it now routes (#1674), and the copy
     // the carry left in the old script wiped.
+    let moved: MoveUnheld = {};
     const bind = async (opts: { acknowledge?: BindAcknowledgement; snapshot?: boolean }): Promise<void> => {
       if (!scope) {
         await c.var.admin.bindScopeVersion(actor, tenantId, scopeId, versionId, opts).catch(relayHostRefusal);
@@ -18217,7 +18343,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           throw e;
         }
       }
-      await bindAfterCarry(c, scope, versionId, carried, {
+      moved = await bindAfterCarry(c, scope, versionId, carried, {
         ...opts,
         ...(approval ? { approval } : {}),
         clearServingRef: repairPreviewPin,
@@ -18227,6 +18353,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const answer = async () => ({
       ...(await c.var.admin.getScopeRecord(actor, tenantId, scopeId)),
       ...(carried && behind ? { leftBehind: leftBehindNote(behind) } : {}),
+      ...moved,
     });
     if (snapshot) {
       if (!scope) {
@@ -20733,8 +20860,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     major?: number;
     snapshot?: ScopeId;
     /** K-64: the preview's children this serve moved onto the script after it. */
-    children?: { scopeId: ScopeId; tables: number; snapshot?: ScopeId }[];
-  };
+    children?: ({ scopeId: ScopeId; tables: number; snapshot?: ScopeId } & MoveUnheld)[];
+  } & MoveUnheld;
 
   /**
    * Serve `versionId` on a named environment's own script, in place (D-83, #3530 step 4), and move
@@ -21035,6 +21162,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(newMajor ? { major: newMajor.major } : {}),
       ...(snapshot ? { snapshot } : {}),
       ...(children.length ? { children } : {}),
+      ...moveUnheldOf(restored),
     };
   };
 
@@ -21077,7 +21205,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(leavingOwn ? { rollbackPoint } : {}),
       });
       const snapshot = rollbackPoint.taken();
-      moved.push({ scopeId: child.id, tables: restored.tables, ...(snapshot ? { snapshot } : {}) });
+      moved.push({ scopeId: child.id, tables: restored.tables, ...(snapshot ? { snapshot } : {}), ...moveUnheldOf(restored) });
     }
     return moved;
   };
@@ -22082,7 +22210,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
     };
     let backfill: { minted: MintedStore[]; error?: string } = { minted: [] };
-    let adopted: { refused: ExportBreak[]; refusal?: string; notMoved?: InstallNotMoved[] } = { refused: [] };
+    let adopted: { refused: ExportBreak[]; refusal?: string; notMoved?: InstallNotMoved[]; unheld?: InstallMovedUnheld[] } = { refused: [] };
     let people: PeopleAfterPromote = { dryRun: true, settled: [] };
     let machineClients: MachineClientsAfterPromote = { settled: [], failed: [] };
     if (channel === 'prod') {
@@ -22211,6 +22339,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ...(adopted.refused.length > 0 ? { exportBreaks: { affected: adopted.refused } } : {}),
           // The installs left behind for the marked copy beside it, so that refusal does not hide them.
           ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
+          ...(adopted.unheld ? { installsMovedUnheld: adopted.unheld } : {}),
           // Narrowed as the success answer's is: a builder never reads another tenant's id here.
           ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
           ...peopleBindingsAnswer(people, confinedTenant(c.get('principal'))),
@@ -22248,6 +22377,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(noCopyTaken ? { noCopyTaken } : {}),
       // The installs it did not move onto the new version, each with why.
       ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
+      // The installs it moved between deployments of which one could not be held still for it.
+      ...(adopted.unheld ? { installsMovedUnheld: adopted.unheld } : {}),
       // #2446: scopes whose deployment predates the role-state read were moved unjudged, in counts.
       ...(roles.unread > 0 ? { roleStateUnread: { scopes: roles.unread, note: ROLE_STATE_UNREAD_NOTE } } : {}),
       ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
@@ -25749,9 +25880,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // #527 has its inherited serving_ref cleared, so routing follows the bound version (its
       // per-version script) and not the prod serving script; the OFF positions are re-asserted
       // there (#1674); and the copy left in the old script is wiped.
+      let unheld: MoveUnheld = {};
       try {
         const scope = carryScope;
-        await bindAfterCarry(c, scope, opts.versionId, carried, {
+        unheld = await bindAfterCarry(c, scope, opts.versionId, carried, {
           clearServingRef: true,
           ...(opts.acknowledge ? { environmentAcknowledge: opts.acknowledge } : {}),
           recarry: () => carryOntoVersion(c, scope, opts.versionId, { dropServingRef: true }),
@@ -25795,6 +25927,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         url: `https://${hostname}`,
         versionId: opts.versionId,
         reused: true,
+        ...unheld,
         auth,
         // The carry's loss window, said where the person pushing reads it (the CLI prints
         // every note): a reviewer who clicked around during the push would otherwise just

@@ -1014,6 +1014,8 @@ export const moveReviewRow = z.object({
   classes: orNull(storeClassDiffOut, 'moveReview.classes'),
   /** The SQL is shown only to an owner of both verticals; the digests and the binding still are. */
   migrationsWithheld: z.boolean(),
+  /** What the install keeps under its app's name that a move onto another app leaves, and is refused over. */
+  storesNotMoved: z.array(z.string()).optional(),
   review: reviewBindingOut,
 });
 

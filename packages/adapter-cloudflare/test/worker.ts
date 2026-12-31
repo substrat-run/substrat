@@ -83,6 +83,7 @@ import { DirectoryRegistryDO } from '../src/directory-objects.js';
 import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache } from '../src/route-resolver.js';
 import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
+import { moveWindowMod } from './move-window-module.js';
 import { erasureCursorMod } from './erasure-cursor-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
@@ -434,6 +435,10 @@ export const SpineDropScopeDO = defineScopeDO([spineDropMod], {});
 
 /** #113: a migration-free module set, so a wiped copy's writes reach `WriteRevision` (test/wiped-copy-module.ts). */
 export const WipedCopyScopeDO = defineScopeDO([wipedCopyMod], {});
+
+/** Two deployed scripts a scope is moved between (test/move-window-fixture.ts). Identical classes, as `PreviewV1ScopeDO`'s are. */
+export const MoveWindowAScopeDO = defineScopeDO([moveWindowMod], {});
+export const MoveWindowBScopeDO = defineScopeDO([moveWindowMod], {});
 
 /**
  * #2263: `peerMod` as a later version ships it — the caller narrowed, or dropped. A DO closes over

@@ -1,3 +1,4 @@
+import { scopeMovingOf } from '@substrat-run/contracts';
 import { scopeMovedOf } from './scope-moved.js';
 import type {
   EgressTenantPolicy,
@@ -401,6 +402,7 @@ import {
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
+  moveUnheldOf,
   prePromoteSnapshotExpiresAt,
   jobSystemKeysOf,
   jobKeySeats,
@@ -513,6 +515,8 @@ import {
   type CarriedAway,
   type KeptCopy,
   type LoadMarker,
+  type MoveSealAnswer,
+  type MoveSealCall,
   KEPT_COPY_REFUSAL,
   capabilityTokenHash,
   checkBecomeInput,
@@ -3064,6 +3068,7 @@ interface ScopeStubRpc {
   commitStagedDumpCheckedPlatform: ScopeStubRpc['commitStagedDumpChecked'];
   commitStagedDumpJudgedPlatform: ScopeStubRpc['commitStagedDumpJudged'];
   loadMarkerPlatform(): Promise<LoadMarker>;
+  moveSealPlatform(call: MoveSealCall): Promise<MoveSealAnswer>;
   wipeCarriedPlatform(
     scopeId: ScopeId,
     expectLoadStamp: string | null,
@@ -6415,6 +6420,11 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.scopeStub(scopeId).loadMarkerPlatform();
   }
 
+  /** Hold this scope's store still while a move changes its route, or let it go (`MoveSealCall`), behind `/internal/move-seal`. */
+  async moveSealLocal(scopeId: ScopeId, call: MoveSealCall): Promise<MoveSealAnswer> {
+    return this.scopeStub(scopeId).moveSealPlatform(call);
+  }
+
   /**
    * Wipe the copy a carry left in THIS deployment (#1722), behind the vertical's
    * `/internal/wipe-carried`: only if nothing was loaded into the scope's DO since the stamp
@@ -8342,7 +8352,7 @@ export class CloudflareScopeHost implements ScopeHost {
       } catch {
         // deliberately swallowed — the rethrow below is the real signal
       }
-      throw scopeMovedOf(err) ?? err;
+      throw scopeMovedOf(err) ?? scopeMovingOf(err) ?? err;
     }
   }
 
@@ -12602,6 +12612,7 @@ export class CloudflareScopeHost implements ScopeHost {
             // #3638: an environment's acknowledgement is recorded with this bind, as a serve's is with its record.
             ...(ack.exportBreak || envAck ? { acknowledged: { ...ack, ...envAck } } : {}),
             ...(opts?.approval ? { approval: opts.approval } : {}),
+            ...moveUnheldOf(opts?.confirmMove),
           });
         // #3638: through `reply`, so an environment's checkpoint refusal arrives with its code and reason.
         if (!await this.directory('bindScopeVersionJudged', scopeId, versionId, v.vertical_slug, opts?.expectedVersionId,
@@ -12883,7 +12894,7 @@ export class CloudflareScopeHost implements ScopeHost {
         if (!await this.cp.setScopeServingRef(scopeId, servingRef, opts?.expectedErasureEpoch, opts?.confirmMove,
           this.adminEntry(actor, 'setScopeServingRef', { tenantId, scopeId },
             { servingRef: scope.serving_ref ?? null },
-            { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}) }))) {
+            { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}), ...moveUnheldOf(opts?.confirmMove) }))) {
           throw substratError('precondition_failed', 'scope erasure or reap changed; reload and retry');
         }
         if (opts?.confirmMove) await this.deliverLifecycles(actor, { tenantId, scopeId, moved: true });

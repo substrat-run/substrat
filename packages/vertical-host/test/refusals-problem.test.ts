@@ -48,6 +48,7 @@ const event = ulid();
 /** [route, method, body] — the body is just enough to get past parsing to the refusal. */
 const NOT_IMPLEMENTED: readonly (readonly [string, 'GET' | 'POST', Record<string, unknown>])[] = [
   ['/internal/load-marker', 'GET', {}],
+  ['/internal/move-seal', 'POST', { scopeId: s, act: 'release', moveId: 'm1' }],
   // #2450: the paged copy verbs.
   ['/internal/export-page', 'GET', {}],
   ['/internal/stage', 'POST', { scopeId: s, stageId: 'stage-1', seq: 0, tables: [] }],

@@ -33,6 +33,9 @@ import {
   type RoleState,
   type KeptCopy,
   type LoadMarker,
+  MOVE_SEAL_MAX_MS,
+  type MoveSealAnswer,
+  type MoveSealCall,
   ATTACHMENT_TEXT_TAKE_MAX_ROWS,
   type AttachmentTextCarryPage,
   type AttachmentTextCarryRow,
@@ -349,6 +352,7 @@ import {
   SCOPE_DUMP_PAGE_MAX_BYTES,
   jsonTables,
   scopeDumpRows,
+  scopeMovingOf,
 } from '@substrat-run/contracts';
 
 /** What a load in this deployment answers (`restoreScopeLocal`, `restoreStagedScopeLocal`). */
@@ -574,6 +578,8 @@ export interface VerticalScopeHost {
   /** #1722: what a carry's restore into this store expects to find unchanged. Optional, like
    *  `wipeCarriedLocal`; the route answers 501 without it, and the platform then cannot fence. */
   loadMarkerLocal?(scopeId: ScopeId): Promise<LoadMarker>;
+  /** Hold the scope's store still while a move changes its route, or let it go. Optional: the route answers 501 without it. */
+  moveSealLocal?(scopeId: ScopeId, call: MoveSealCall): Promise<MoveSealAnswer>;
   /**
    * #1722: wipe the copy a carry left in this deployment, only if nothing was loaded into the
    * scope since the stamp the carry read. Optional, like `redrainCountLocal`: a host built
@@ -1416,6 +1422,15 @@ const discardKeptBody = z.object({
   /** #1722 (Codex #2008 r13): the load stamp read with `revision`; absent from an older platform. */
   loadStamp: z.string().min(1).nullable().optional(),
 });
+
+const storeMark = z.string().min(1).nullable();
+const moveSealMs = z.number().int().positive().max(MOVE_SEAL_MAX_MS);
+const moveSealBody = z.discriminatedUnion('act', [
+  z.object({ scopeId: scopeIdOf, act: z.literal('seal'), moveId: z.string().min(1), ms: moveSealMs, expect: z.object({ loadStamp: storeMark, revision: storeMark }) }),
+  z.object({ scopeId: scopeIdOf, act: z.literal('hold'), moveId: z.string().min(1), ms: moveSealMs, expect: z.object({ loadStamp: storeMark }) }),
+  z.object({ scopeId: scopeIdOf, act: z.enum(['release', 'leave']), moveId: z.string().min(1) }),
+  z.object({ scopeId: scopeIdOf, act: z.literal('open'), moveId: z.string().min(1).nullable() }),
+]);
 
 const wipeCarriedBody = z.object({
   scopeId: scopeIdOf,
@@ -2650,6 +2665,15 @@ export function mountPlatformSurface<Env extends object>(
       return refuseStatus(c, 501, 'this deployment cannot fence a carry\'s restore (#1722) — redeploy it');
     }
     return c.json(await host.loadMarkerLocal(scopeIdOf.parse(c.req.query('scopeId'))));
+  });
+
+  // A move's two stores held still while its route changes: the source takes no write, the target no other load, until
+  // the time asked for has passed or the move says how it ended (`MoveSealCall`, judged in the store).
+  app.post('/internal/move-seal', async (c) => {
+    const { scopeId, ...call } = moveSealBody.parse(await c.req.json());
+    const host = await signedHostFor(c);
+    if (!host.moveSealLocal) return refuseStatus(c, 501, 'this deployment cannot hold a scope still for a move — redeploy it');
+    return c.json(await host.moveSealLocal(scopeId, call));
   });
 
   // #1722 (Codex #2008 r7): a kept copy, one the carry's wipe refused because it took a write the
@@ -5036,7 +5060,8 @@ export function mountPlatformSurface<Env extends object>(
   //    an uncaught throw with the runtime's bare "Internal Server Error" and the control
   //    plane relays that with no diagnosis. Here every failure becomes { error: <message> },
   //    which vertical-client.refusal() passes through intact. Registered LAST so it wins. ──
-  app.onError((err, c) => {
+  app.onError((thrown, c) => {
+    const err = scopeMovingOf(thrown) ?? thrown;
     // The shared vocabulary (`./errors.ts`) decides the status. It also answers "no
     // opinion", which THIS surface turns into the caller's 400 — the control plane
     // relays the status verbatim and retries 5xx, so an unrecognised throw must not
