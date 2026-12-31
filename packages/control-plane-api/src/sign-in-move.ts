@@ -154,7 +154,8 @@ export const NAMING_TABLES: readonly string[] = [...PERSON_TABLES, 'pending_owne
 export function onlyErasuresBetween(before: SignInRows, after: SignInRows): boolean {
   const erased = new Set(erasedIn(after));
   // Where the unclaimed seat was theirs, its claim link and reserved address go with it (`closeSeat`).
-  const closed = before['pending_owner']?.some((row) => erased.has(String(row['principal']))) ?? false;
+  const waits = (rows: SignInRows) => rows['pending_owner']?.some((row) => erased.has(String(row['principal']))) ?? false;
+  const closed = waits(before) && !waits(after);
   const expected: SignInRows = !closed ? before : {
     ...before,
     owner_claim_capability: [],

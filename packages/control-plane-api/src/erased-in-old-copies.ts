@@ -81,10 +81,10 @@ async function markIn(
   const waiting = (rows: SignInRecords['rows']) => rows['pending_owner']?.some((row) => row['principal'] === principal) ?? false;
   if (!left && !waiting(before.rows)) return;
   const after = await holder.signInRecords('read', tenantId, scopeId, {});
-  // A script from before the mark closed an unclaimed owner seat takes the mark and leaves the seat, which a sign-in
-  // could still claim. The erasure stays owed until the app is pushed again.
-  if (waiting(after.rows)) throw new SignInRecordsRefused(409, 'not-stored', 'the owner seat of a person erased is still open');
   if (left && onlyErasuresBetween(before.rows, after.rows)) {
     await holder.signInRecords('look', tenantId, scopeId, { digest: after.digest, leaving: left.moveId });
   }
+  // A script from before the mark closed an unclaimed owner seat takes the mark and leaves the seat, which a sign-in
+  // could still claim. The erasure stays owed until the app is pushed again.
+  if (waiting(after.rows)) throw new SignInRecordsRefused(409, 'not-stored', 'the owner seat of a person erased is still open');
 }
