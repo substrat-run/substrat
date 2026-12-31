@@ -2,9 +2,9 @@
  * The rows `signed-arguments.test.ts` holds the supervisor to: for each held method, the signed door call,
  * the arguments that call asks for, and one change per compared field (see that file).
  */
-import { entityObjectRef } from '@substrat-run/contracts';
+import { entityObjectRef, jsonTables } from '@substrat-run/contracts';
 import { recordedOffFromWire, type SwitchCarryWire } from '@substrat-run/kernel';
-import { post, type Call } from './signed-support.js';
+import { CELLS, post, type Call } from './signed-support.js';
 
 export type Args = unknown[];
 
@@ -45,6 +45,7 @@ export const without = (args: Args, index: number, key: string): Args => {
 const TABLE = { name: 'notes', ddl: 'CREATE TABLE notes (id TEXT)', columns: ['id'], rows: [] };
 const OTHER_TABLE = { ...TABLE, name: 'other' };
 const WHEN = '2026-01-01T00:00:00.000Z';
+const KEPT_MARK = { carriedTo: 'script-b', keptAt: WHEN, revision: 'r0', leftAgain: { to: 'script-b', at: WHEN } };
 const SAMPLE = { fraction: 0.5 };
 const MARKER = { loadStamp: 'l1', revision: 'r1' };
 
@@ -67,8 +68,16 @@ const readRow = (method: string, path: string, params: Record<string, string>, a
 const bare = (method: string, path: string): Row => ({ method, call: get(q(path)), args: () => [], vary: {} });
 const LIFECYCLE = { scope: 'active', tenant: 'active', at: WHEN, revision: { epoch: 1, scope: 1, tenant: 1 } };
 
+/**
+ * The subjects a restore owes, as the body carries them: a list the whole restore names, a stage (staged
+ * first by the platform, as a long list is) the staged restore names, so each route holds each field.
+ */
+type Owed = { readonly owedErasures: readonly string[] } | { readonly owedStage: string };
+const OWED_LIST: Owed = { owedErasures: ['subject-1', 'subject-2'] };
+const OWED_STAGE: Owed = { owedStage: 'owed-stage-1' };
+
 /** The restore's signed options (`loadLocal`'s), and the arguments the door builds from them. */
-const load = (t: string) => ({
+const load = (t: string, owed: Owed) => ({
   sourceScopeId: 'source-1',
   exact: true,
   loadStamp: 'l1',
@@ -76,9 +85,11 @@ const load = (t: string) => ({
   expect: MARKER,
   fence: 'fence-1',
   carriesAttachmentText: true,
+  acceptSchemaLoss: { reason: 'r1' },
   switchedOff: ['module-a'],
   tenantHeld: ['module-a'],
   tenantId: t,
+  ...owed,
 });
 const loadOptions = (t: string, body: ReturnType<typeof load>) => ({
   sourceScopeId: body.sourceScopeId,
@@ -89,7 +100,9 @@ const loadOptions = (t: string, body: ReturnType<typeof load>) => ({
   expect: body.expect,
   fence: body.fence,
   carriesAttachmentText: true,
+  acceptSchemaLoss: body.acceptSchemaLoss,
   switchOff: { ...recordedOffFromWire(body as SwitchCarryWire), at: new Date().toISOString() },
+  ...('owedStage' in body ? { owedStage: body.owedStage } : { owedErasures: body.owedErasures }),
 });
 /** The changes that hold for a load's options at `index` (and for the tenant of the role repair, when judged). */
 const varyLoad = (index: number, judged: boolean): Row['vary'] => ({
@@ -100,42 +113,61 @@ const varyLoad = (index: number, judged: boolean): Row['vary'] => ({
   expect: (a) => within(a, index, 'expect', { ...MARKER, revision: 'r2' }),
   fence: (a) => within(a, index, 'fence', 'fence-2'),
   carriesAttachmentText: (a) => without(a, index, 'carriesAttachmentText'),
+  acceptSchemaLoss: (a) => within(a, index, 'acceptSchemaLoss', { reason: 'r2' }),
   switchedOff: (a) => within(a, index, 'switchOff', { ...(a[index] as { switchOff: object }).switchOff, moduleIds: ['module-b'] }),
   tenantHeld: (a) => within(a, index, 'switchOff', { ...(a[index] as { switchOff: object }).switchOff, tenantHeld: ['module-b'] }),
   tenantId: (a, t) => within(a, index, 'provisionedFor', `${t}x`),
 });
+/** The changes that hold for the owed erasures a load carries: another value, left out though signed, the other one added. */
+const varyOwed = (index: number, owed: Owed): Row['vary'] =>
+  'owedStage' in owed
+    ? {
+        owedStage: (a) => within(a, index, 'owedStage', 'owed-stage-2'),
+        'owedStage left out': (a) => without(a, index, 'owedStage'),
+        'owedErasures added': (a) => within(a, index, 'owedErasures', ['subject-1']),
+      }
+    : {
+        owedErasures: (a) => within(a, index, 'owedErasures', ['subject-1', 'subject-3']),
+        'owedErasures left out': (a) => without(a, index, 'owedErasures'),
+        'owedStage added': (a) => within(a, index, 'owedStage', 'owed-stage-1'),
+      };
 
 /** What a load's arguments leave to the scope: the time the host took the carried switch-off at, and the app's own role repair. */
 const loadFree = (judged: boolean): Record<string, string> => ({
   ...(judged ? { '3+': "the role repair is the app's own roles, which the scope judges" } : {}),
 });
 
-const stageBody = (_t: string, s: string) => ({ scopeId: s, stageId: 'stage-1', seq: 0, tables: [TABLE] });
+const withCell = (row: number, v: unknown) => ({ ...CELLS, rows: CELLS.rows.map((r, i) => (i === row ? [r[0], v] : r)) });
+const stageBody = (_t: string, s: string) => ({ scopeId: s, stageId: 'stage-1', seq: 0, tables: jsonTables([TABLE, CELLS]) });
 const stageRow = (method: string, route: string): Row => ({
   method,
   call: posted(route, stageBody),
-  args: () => ['stage-1', 0, [TABLE]],
+  args: () => ['stage-1', 0, [TABLE, CELLS]],
   vary: {
     stageId: (a) => at(a, 0, 'stage-2'),
     seq: (a) => at(a, 1, 1),
-    tables: (a) => at(a, 2, [OTHER_TABLE]),
+    tables: (a) => at(a, 2, [OTHER_TABLE, CELLS]),
+    // What a comparison of the cells as plain JSON would take for the signed ones.
+    'other bytes, as a buffer': (a) => at(a, 2, [TABLE, withCell(0, new Uint8Array([9]).buffer)]),
+    'null for an infinite number': (a) => at(a, 2, [TABLE, withCell(1, null)]),
   },
 });
 const stagedRestore = (method: string, judged: boolean): Row => ({
   method,
-  call: posted('/internal/restore-staged', (t, s) => ({ scopeId: s, stageId: 'stage-1', ...load(t) })),
-  args: (t, s) => ['stage-1', s, loadOptions(t, load(t)), ...(judged ? [{ tenantId: t }] : [])],
-  vary: { stageId: (a) => at(a, 0, 'stage-2'), ...varyLoad(2, judged) },
+  call: posted('/internal/restore-staged', (t, s) => ({ scopeId: s, stageId: 'stage-1', ...load(t, OWED_STAGE) })),
+  args: (t, s) => ['stage-1', s, loadOptions(t, load(t, OWED_STAGE)), ...(judged ? [{ tenantId: t }] : [])],
+  vary: { stageId: (a) => at(a, 0, 'stage-2'), ...varyLoad(2, judged), ...varyOwed(2, OWED_STAGE) },
   free: loadFree(judged),
 });
 const wholeRestore = (method: string, judged: boolean): Row => ({
   method,
-  call: posted('/internal/restore', (t, s) => ({ scopeId: s, tables: [], ...load(t) })),
-  args: (t, s) => [null, s, loadOptions(t, load(t)), ...(judged ? [{ tenantId: t }] : [])],
+  call: posted('/internal/restore', (t, s) => ({ scopeId: s, tables: jsonTables([CELLS]), ...load(t, OWED_LIST) })),
+  args: (t, s) => [null, s, loadOptions(t, load(t, OWED_LIST)), ...(judged ? [{ tenantId: t }] : [])],
   vary: {
     // The dump travels once, in the body: a call carrying one of its own is refused.
     tables: (a) => at(a, 0, []),
     ...varyLoad(2, judged),
+    ...varyOwed(2, OWED_LIST),
   },
   free: loadFree(judged),
 });
@@ -233,6 +265,12 @@ const BOOKKEEPING_ROWS: readonly Row[] = [
     call: posted('/internal/mark-drained', (_t, s) => ({ scopeId: s, eventIds: [E1], drainedAt: WHEN })),
     args: () => [[E1], WHEN],
     vary: { eventIds: (a) => at(a, 0, [E2]), drainedAt: (a) => at(a, 1, '2026-01-02T00:00:00.000Z') },
+  },
+  {
+    method: 'acknowledgeOutboxPruneReport',
+    call: posted('/internal/prune-report-ack', (_t, s) => ({ scopeId: s, upTo: 7 })),
+    args: () => [7],
+    vary: { upTo: (a) => at(a, 0, 8) },
   },
   {
     method: 'redrainEventsPlatform',
@@ -394,9 +432,14 @@ export const ROWS: readonly Row[] = [
   { method: 'keptCopyPlatform', call: get((s) => `/internal/kept-copy?scopeId=${s}`), args: () => [], vary: {} },
   {
     method: 'releaseKeptCopyPlatform',
-    call: posted('/internal/kept-copy/release', (_t, s) => ({ scopeId: s, revision: 'r1', loadStamp: 'l1', markCopy: true })),
-    args: () => ['r1', true, 'l1'],
-    vary: { revision: (a) => at(a, 0, 'r2'), loadStamp: (a) => at(a, 2, 'l2'), markCopy: (a) => at(a, 1, false) },
+    call: posted('/internal/kept-copy/release', (_t, s) => ({ scopeId: s, revision: 'r1', loadStamp: 'l1', markCopy: true, mark: KEPT_MARK })),
+    args: () => ['r1', true, 'l1', KEPT_MARK],
+    vary: {
+      revision: (a) => at(a, 0, 'r2'),
+      loadStamp: (a) => at(a, 2, 'l2'),
+      markCopy: (a) => at(a, 1, false),
+      mark: (a) => at(a, 3, { ...KEPT_MARK, leftAgain: { to: 'script-b', at: '2026-01-02T00:00:00.000Z' } }),
+    },
   },
   {
     method: 'discardKeptCopy',

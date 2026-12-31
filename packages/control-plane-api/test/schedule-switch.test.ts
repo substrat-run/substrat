@@ -594,8 +594,8 @@ describe('the repair route re-asserts the switch after the deployment reconciles
  * deployment's own provision, and its seat recreates a wiped scope's system grants live
  * exactly as a reconcile's does. The route is idempotent (K-31), so an already-bound scope
  * can come back through it, and it writes the provisioned receipt, so no sweep follows. The
- * directory's OFF has to be re-asserted here too. A brand-new install has no directory row
- * yet (the console writes it after), and nothing is re-asserted for it.
+ * directory's OFF has to be re-asserted here too. A first install is recorded and not yet
+ * active, with nothing switched off, and nothing is re-asserted for it.
  */
 describe('the install route re-asserts the switch after the deployment provisions (#1674)', () => {
   const t = tenantId.parse(ulid());
@@ -606,6 +606,8 @@ describe('the install route re-asserts the switch after the deployment provision
 
   /** The deployment's provision: seats `tick:run` on a scope the directory knows. */
   const reseatingDeployment = {
+    // An installed app keeps its owner of record, apart from the scope's own storage.
+    ownerSeat: async () => ({ state: 'claimed', owner: null, firstSignIn: null, claimLink: null }),
     provisionInstance: async (input: { tenantId: string; scopeId: string; owner: string }) => {
       const s = scopeId.parse(input.scopeId);
       if (await host.admin.getScopeRecord(staff, t, s)) {
@@ -669,8 +671,9 @@ describe('the install route re-asserts the switch after the deployment provision
     expect(await host.runDueSchedules(TICK, t, s)).toMatchObject({ fired: 1 });
   });
 
-  it('twin: a brand-new install, with no directory row yet, re-asserts nothing and still succeeds', async () => {
+  it('twin: a first install, recorded and not yet active, re-asserts nothing and still succeeds', async () => {
     const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'tick-vertical' });
     expect((await install(s)).status).toBe(201);
     expect(await host.admin.auditLog(staff, { scopeId: s, action: ['reassertSystemSwitch'] })).toEqual([]);
   });
@@ -735,6 +738,8 @@ describe('the record is carried into the deployment and its in-unit move audited
       });
       return { tenantId: input.tenantId, scopeId: input.scopeId, owner: ulid(), ...report(input.switchedOff, input.switchedOffPeers) };
     },
+    // An installed app keeps its owner of record, apart from the scope's own storage.
+    ownerSeat: async () => ({ state: 'claimed', owner: null, firstSignIn: null, claimLink: null }),
     provisionInstance: async (input: { tenantId: string; scopeId: string; owner: string; switchedOff?: string[] }) => {
       bodies.push({ verb: 'provision', scopeId: input.scopeId, switchedOff: input.switchedOff });
       return { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner, ...report(input.switchedOff) };
@@ -814,7 +819,7 @@ describe('the record is carried into the deployment and its in-unit move audited
     }
     bodies.length = 0;
     expect((await app().request(`/tenants/${t}/scopes/${s}/provision`, { method: 'POST', headers: asStaff })).status).toBe(200);
-    const dump = { tenantId: t, scopeId: s, capturedAt: new Date().toISOString(), tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], rows: [] }] };
+    const dump = { tenantId: t, scopeId: s, capturedAt: new Date().toISOString(), tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], objects: [], rows: [] }] };
     expect((await app().request(`/tenants/${t}/scopes/${s}/restore`, { method: 'POST', headers: asStaff, body: JSON.stringify(dump) })).status).toBe(200);
     expect(bodies).toEqual([
       { verb: 'reconcile', scopeId: s, switchedOff: [TICK, TENANT_ONLY], tenantHeld: [TENANT_ONLY] },
@@ -853,6 +858,7 @@ describe('the record is carried into the deployment and its in-unit move audited
     const off = await wipedScope(true);
     expect((await install(off, { switchedOff: [FORGED] })).status).toBe(201);
     const fresh = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: fresh, vertical: 'tick-vertical' });
     expect((await install(fresh, { switchedOff: [TICK] })).status).toBe(201);
     expect(bodies).toEqual([
       { verb: 'provision', scopeId: off, switchedOff: [TICK] },
@@ -863,7 +869,7 @@ describe('the record is carried into the deployment and its in-unit move audited
 
   it('the staff restore route carries the record into the deployment restore, and audits its move', async () => {
     const off = await wipedScope(true);
-    const dump = { tenantId: t, scopeId: off, capturedAt: new Date().toISOString(), tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], rows: [] }] };
+    const dump = { tenantId: t, scopeId: off, capturedAt: new Date().toISOString(), tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], objects: [], rows: [] }] };
     const res = await app().request(`/tenants/${t}/scopes/${off}/restore`, { method: 'POST', headers: asStaff, body: JSON.stringify(dump) });
     expect(res.status).toBe(200);
     expect(bodies).toEqual([{ verb: 'restore', scopeId: off, switchedOff: [TICK] }]);

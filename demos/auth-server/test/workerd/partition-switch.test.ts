@@ -38,6 +38,13 @@ async function partitionPeople(scope: string): Promise<{ email: string; role: st
 const ownUsers = (scope: string) =>
   runInDurableObject(stubOf(scope), (_i, state) => Number([...state.storage.sql.exec('SELECT count(*) AS n FROM user')][0]!.n));
 
+/** The two times of `src/erasure-mark.ts`, as a read of the table shows them. */
+const erasureMark = (stub: DurableObjectStub<AuthServerDO>) =>
+  runInDurableObject(stub, async (issuer) => {
+    const { rows } = await issuer.introspectTable('config', 200, 0);
+    return Object.fromEntries(rows.filter(([key]) => key === 'erasures_recorded_since' || key === 'last_erased_at')) as Record<string, unknown>;
+  });
+
 /** What a wiped object holds: its tables and its alarm. */
 const left = (stub: DurableObjectStub<AuthPartitionDO> | DurableObjectStub<AuthServerDO>) =>
   runInDurableObject(stub as DurableObjectStub, async (_i, state) => ({
@@ -172,6 +179,10 @@ describe('the partition switch', () => {
 
     await expect(() => stub.setInstanceConfig([{ key: 'substrat:partitions', value: '4' }])).rejects.toThrow(/re-splitting is not built/);
     await expect(() => stub.exportDump()).rejects.toThrow(/export is not built/);
+    // Its people are deleted in other objects, so it claims no record of that, after a restart either.
+    expect(await erasureMark(stub)).toEqual({});
+    await evictDurableObject(stub as unknown as DurableObjectStub);
+    expect(await erasureMark(stub)).toEqual({});
   });
 
   it('refuses an issuer that already holds people, and leaves it on its own SQLite', async () => {
@@ -184,5 +195,12 @@ describe('the partition switch', () => {
     // Its schema too: a client's registrant is still held to a person in this object.
     const held = await runInDurableObject(stub, (_i, state) => [...state.storage.sql.exec('PRAGMA foreign_key_list("oauth_client")')].map((r) => `${String(r.from)} -> ${String(r.table)}`));
     expect(held).toEqual(['user_id -> user']);
+    // It records when it deletes a person, from its first start on.
+    const first = await erasureMark(stub);
+    expect(first).toEqual({ erasures_recorded_since: expect.stringMatching(/^\d{4}-.*Z$/) });
+    await evictDurableObject(stub as unknown as DurableObjectStub);
+    expect(await erasureMark(stub)).toEqual(first);
+    await runInDurableObject(stub, (_i, state) => void state.storage.sql.exec('DELETE FROM user'));
+    expect(await erasureMark(stub)).toEqual({ ...first, last_erased_at: expect.stringMatching(/^\d{4}-.*Z$/) });
   });
 });

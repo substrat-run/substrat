@@ -61,8 +61,8 @@ describe('a move whose paused copy gets no further', () => {
     });
     expect([await routed.scopeClassLocal(s), await count(routed, t as never, s as never), stopLines(spy)]).toEqual(['object', 2, 1]);
     // A wake after the stop tries nothing and says nothing again.
-    await runInDurableObject(stub(s), (_i, state) => state.storage.setAlarm(Date.now()));
-    await runDurableObjectAlarm(stub(s));
+    await runInDurableObject(stub(s), (_i, state) => state.storage.setAlarm(Date.now() + 3_600_000));
+    expect(await runDurableObjectAlarm(stub(s))).toBe(true);
     expect([(await registrationOf(s))?.attempts, stopLines(spy)]).toEqual([2, 1]);
   });
 

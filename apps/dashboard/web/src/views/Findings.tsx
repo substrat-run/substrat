@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useAutoRefresh } from '@substrat-run/ui';
 import { Badge, Button, Dialog, Input, Select, Tabs } from '@substrat-run/ui/wa';
 import { ApiError, type FindingEntry, type FindingRuleEntry } from '../lib/api.generated';
+import { reads, refreshLive, useLive } from '../lib/live';
 import { relativeTime, untilTime } from '../lib/format';
 import { card } from '../components/ui';
 import { AiText, useAiOffered } from '../components/AiText';
@@ -64,12 +64,22 @@ type Load =
 
 const STATUSES = FINDING_TABS.map((t) => t.value);
 
-/**
- * How often an open page asks again (#4454). One look is six requests, and findings are the failure record,
- * which nobody waits for by the second: the clock of the other failure reads (`SELDOM` in `lib/live.ts`).
- * Nothing is asked while the tab is hidden, and coming back to it asks at once.
- */
-const LOOK_EVERY_MS = 300_000;
+/** The first page of every tab, and the active rules: what the live store asks for (#4454). */
+const FIRST_PAGES = STATUSES.map((status) => reads.listFindings({ status }));
+const ACTIVE_RULES = reads.listFindingRules({ active: true });
+
+type FirstPage = Awaited<ReturnType<FindingsClient['listFindings']>>;
+
+/** The page's list from the first pages of every tab and the active rules. */
+const loadOf = (pages: readonly FirstPage[], rules: readonly FindingRuleEntry[]): Load =>
+  pages.some((p) => !p.available)
+    ? { state: 'unavailable' }
+    : {
+        state: 'ready',
+        entries: pages.reduce<FindingEntry[]>((all, p) => mergeFindings(all, p.entries), []),
+        cursors: Object.fromEntries(STATUSES.map((status, i) => [status, { next: pages[i]!.nextCursor ?? null, cut: pages[i]!.cut === true }])) as FindingCursors,
+        rules: [...rules],
+      };
 
 export function Findings({
   client,
@@ -105,37 +115,76 @@ export function Findings({
   const [loadingMore, setLoadingMore] = useState<FindingStatus | null>(null);
   const [moreError, setMoreError] = useState('');
 
+  /** The re-read after a change, made by the page itself (`reload`): the first page of every tab, so each can say whether its walk is already over (an exact count) or has more behind it (Load more). */
   const read = useCallback(async (): Promise<Load> => {
     try {
-      // The first page of every tab, so each can say whether its walk is already over (an exact
-      // count) or has more behind it (Load more).
       const [pages, rules] = await Promise.all([
         Promise.all(STATUSES.map((status) => client.listFindings({ status }))),
         client.listFindingRules({ active: true }),
       ]);
-      if (pages.some((p) => !p.available)) return { state: 'unavailable' };
-      return {
-        state: 'ready',
-        entries: pages.reduce<FindingEntry[]>((all, p) => mergeFindings(all, p.entries), []),
-        cursors: Object.fromEntries(STATUSES.map((status, i) => [status, { next: pages[i]!.nextCursor ?? null, cut: pages[i]!.cut === true }])) as FindingCursors,
-        rules: rules.entries,
-      };
+      return loadOf(pages, rules.entries);
     } catch (e) {
       return { state: 'error', message: findingsError(e, 'read') };
     }
   }, [client]);
 
-  // Only the newest read may land: a slow answer to an older one is dropped.
+  /*
+   * What keeps the page current (#4454): the live store asks for the first pages and the rules when the page
+   * opens, when the tab is looked at again, and on the clock of the other failure reads (`SELDOM` in
+   * `lib/live.ts`), and nothing while the tab is hidden. One clock for the whole dashboard.
+   */
+  // Hooks in a list of fixed length, in one order on every render.
+  const pageStates = FIRST_PAGES.map((r) => useLive(r));
+  const rulesState = useLive(ACTIVE_RULES);
+  const states = [...pageStates, rulesState];
+  const answered = states.every((s) => s.status === 'ready' && !s.refreshing);
+  const asking = states.some((s) => s.status === 'loading' || (s.status === 'ready' && s.refreshing));
+  const failure = states.find((s) => s.status === 'failed' || s.status === 'refused')?.error;
+  // When the store began to ask: an answer is the page's only if no change started or ended since, and no
+  // re-read or new opening of the page came after it. An ask the page never saw begin (it was answered within
+  // one render) began after the last answer was taken, so that moment stands in for it: stricter, never looser.
+  const askedAt = useRef<{ writes: number; latest: number } | null>(null);
+  const lastTaken = useRef({ writes: 0, latest: 0 });
+  if (asking && askedAt.current === null) askedAt.current = { writes: writes.current, latest: latest.current };
+  const shown = useRef<unknown[]>([]);
+
+  // Opened, or Refresh pressed: what is shown is thrown away, and the store is asked again.
+  const first = useRef(true);
   useEffect(() => {
-    const mine = ++latest.current;
+    latest.current += 1;
+    lastTaken.current = { writes: writes.current, latest: latest.current };
     setLoad({ state: 'loading' });
     setMoreError('');
     walked.current = new Set();
-    void read().then((l) => mine === latest.current && setLoad(l));
-    return () => {
-      latest.current += 1;
-    };
-  }, [read, nonce]);
+    shown.current = [];
+    if (first.current) first.current = false;
+    else {
+      askedAt.current = null;
+      refreshLive();
+    }
+  }, [client, nonce]);
+
+  const answers = states.map((s) => s.data);
+  useEffect(() => {
+    if (load.state === 'loading' && failure !== undefined && !asking) {
+      setLoad({ state: 'error', message: findingsError(failure, 'read') });
+      return;
+    }
+    if (!answered) return;
+    const at = askedAt.current ?? lastTaken.current;
+    askedAt.current = null;
+    lastTaken.current = { writes: writes.current, latest: latest.current };
+    if (answers.every((a, i) => a === shown.current[i])) return;
+    shown.current = answers;
+    const next = loadOf(answers.slice(0, STATUSES.length) as FirstPage[], (answers[STATUSES.length] as { entries: FindingRuleEntry[] }).entries);
+    // Nothing shown yet (opened, Refresh, or a first answer that failed): the answer is the list.
+    if (load.state !== 'ready') {
+      setLoad(next);
+      return;
+    }
+    look(next, at);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answered, asking, failure, ...answers]);
 
   /**
    * Re-read after a change that already succeeded. A failure here must not blank the list the
@@ -150,18 +199,14 @@ export function Findings({
   };
 
   /**
-   * A look at the page while it is open. What came in is merged over what is shown: a page the person walked
+   * A look at the page while it is open: the store's answer, merged over what is shown. A page the person walked
    * with "Load more" stays, and so does the cursor behind it, since the first pages say nothing of what lies
    * past them. A tab whose walk was never started takes the fresh cursor. A failure, or a look while a change
    * is in flight, leaves the page as it is and says nothing: nobody asked for it.
    */
-  const look = useCallback(async () => {
-    if (busy.size > 0) return;
-    const mine = latest.current;
-    const wrote = writes.current;
-    const next = await read();
-    // A change made while the look was in flight wins: the look's answers may predate it.
-    if (next.state !== 'ready' || mine !== latest.current || wrote !== writes.current) return;
+  function look(next: Load, at: { writes: number; latest: number }): void {
+    // A change made, or a re-read begun, while the look was in flight wins: the look's answers may predate it.
+    if (busy.size > 0 || next.state !== 'ready' || at.latest !== latest.current || at.writes !== writes.current) return;
     setLoad((l) =>
       l.state !== 'ready'
         ? l
@@ -172,8 +217,7 @@ export function Findings({
             rules: next.rules,
           },
     );
-  }, [read, busy]);
-  useAutoRefresh(look, { intervalMs: LOOK_EVERY_MS });
+  }
 
   /**
    * The next page of one tab, appended and de-duplicated by id. A failure keeps what is loaded

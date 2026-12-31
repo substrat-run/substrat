@@ -133,9 +133,9 @@ const ROOTS = ['demos', 'engines', 'apps'];
  * which owns those links (#878) — the same call every `pnpm -r typecheck`/`test` reach on
  * this file makes first. This tool makes the identical call before importing.
  */
-const TEMPLATE_SUBSTRAT = () =>
+const TEMPLATE_SUBSTRAT = (kind: 'sample' | 'blank') =>
   (
-    JSON.parse(packageJson('template')) as {
+    JSON.parse(packageJson('template', kind)) as {
       substrat: { permissions: string; runtimeNeeds: { entry?: string; stores: { binding?: string; class?: string }[] } };
     }
   ).substrat;
@@ -255,14 +255,15 @@ export function deployables(): Deployable[] {
       found.push({ dir, permissionsEntry, entry, stores: pkg.substrat.runtimeNeeds?.stores ?? [] });
     }
   }
-  // Every template `npm create substrat` writes (`templates()`). They are
+  // Every template `npm create substrat` writes (`templates()`, the blank one too, #4590). They are
   // materialized here, not deferred to the loop below, so a template with no `src`
   // (syncTemplate's own failure mode) is exit 2 before any offense is collected —
   // the same "cannot do its job" distinction every other early exit in this file draws.
   for (const t of templates()) {
-    const substrat = TEMPLATE_SUBSTRAT();
+    const substrat = TEMPLATE_SUBSTRAT(t.kind);
     const entry = deployedEntryOf(t.rel, substrat);
-    if (!existsSync(join(t.rel, entry))) continue;
+    // Not skipped when missing: a template with no deployed entry is a template nothing here has read.
+    if (!existsSync(join(t.rel, entry))) cannot(`${t.rel} has no deployed entry at ${entry}`);
     found.push({ dir: t.dir, permissionsEntry: substrat.permissions, entry, stores: substrat.runtimeNeeds.stores });
   }
   return found;

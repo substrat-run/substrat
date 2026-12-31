@@ -16,6 +16,7 @@ import {
   storedVerticalCopyContractSuite,
   connectLinkContractSuite,
   connectionsEndingContractSuite,
+  scopeReturnedContractSuite,
   causedByContractSuite,
   scopeCausedByContractSuite,
   membershipExecutorContractSuite,
@@ -42,6 +43,9 @@ import {
   type OrphanSweepFixture,
   attachmentBytesContractSuite,
   fileEventSubjectContractSuite,
+  subjectFileAccessContractSuite,
+  subjectRunAccessContractSuite,
+  subjectRequestAccessContractSuite,
   attachmentRefusalContractSuite,
   entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
@@ -112,7 +116,9 @@ import {
   subjectAccessContractSuite,
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
+  schemaCarryContractSuite,
   generatedColumnsContractSuite,
+  dumpValuesContractSuite,
   manyMigrationsContractSuite,
   scopeTypesContractSuite,
   childScopesContractSuite,
@@ -310,6 +316,18 @@ connectLinkContractSuite(
 );
 
 // #4315 (§5.8): a revoke, a team's delete and an app's archive first run the work done as the connection.
+scopeReturnedContractSuite('adapter-sqlite', async (options) => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-scope-returned-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, ...options });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
 connectionsEndingContractSuite('adapter-sqlite', async (options) => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-connections-ending-'));
   const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, permissions: SCOPE_TYPE_PERMISSIONS, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)), ...options });
@@ -1000,6 +1018,29 @@ attachmentBytesContractSuite('adapter-sqlite', attachmentHostFixture);
 
 // A kernel-written file event's subject: the record's person, else the person who acted.
 fileEventSubjectContractSuite('adapter-sqlite', attachmentHostFixture);
+subjectFileAccessContractSuite('adapter-sqlite', attachmentHostFixture);
+subjectRequestAccessContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-subject-requests-'));
+  const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+subjectRunAccessContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-subject-runs-'));
+  const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
 
 // #1575: attachment text — extraction, the FTS5 index and the search gate on node SQLite.
 attachmentTextContractSuite('adapter-sqlite', async (options = {}) => {
@@ -1505,6 +1546,19 @@ bindingInviteContractSuite(
   },
 );
 
+// A copied scope keeps its tables, indexes, triggers and views.
+schemaCarryContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-schema-carry-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}, [], { lateModules: true });
+
 // #2820: a module's own index and triggers across a restore.
 moduleObjectsContractSuite(
   'adapter-sqlite',
@@ -1525,6 +1579,19 @@ moduleObjectsContractSuite(
 // A table with generated columns across export, restore and copy.
 generatedColumnsContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-generated-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// Each kind of value SQLite stores, across export, restore, copy and snapshot.
+dumpValuesContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-dump-values-'));
   const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
   return {
     host,

@@ -1,6 +1,6 @@
 {
   "name": "create-substrat",
-  "version": "0.21.48",
+  "version": "0.22.3",
   "description": "Scaffold a Substrat vertical — `npm create substrat <dir>`.",
   "license": "Apache-2.0",
   "repository": {
@@ -28,7 +28,8 @@
     "project-files.js",
     "project-files.d.ts",
     "windows.js",
-    "template"
+    "template",
+    "template-blank"
   ],
   "engines": {
     "node": ">=20"

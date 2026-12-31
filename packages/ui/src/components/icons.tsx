@@ -12,6 +12,8 @@ export type SubIconName =
   | 'globe'
   | 'plus'
   | 'moon'
+  | 'sun'
+  | 'monitor'
   | 'menu'
   | 'close'
   | 'pulse'
@@ -34,6 +36,7 @@ export function SubIcon({ d, size = 16, style }: SubIconProps) {
       height={size}
       fill="none"
       stroke="currentColor"
+      aria-hidden
       strokeWidth="1.5"
       strokeLinecap="round"
       strokeLinejoin="round"
@@ -62,6 +65,8 @@ export const SubIcons: Record<SubIconName, string> = {
     '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+  monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
   menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
   close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   pulse: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',

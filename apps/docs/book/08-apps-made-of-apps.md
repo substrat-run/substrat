@@ -333,13 +333,17 @@ The mechanism is an OAuth token exchange (RFC 8693) in five steps:
    guards and derived handlers. The call can do at most what the person holds **and** what was
    delegated.
 
-The plugin opts in by declaring it, in its manifest:
+The plugin opts in by offering a contract, in its manifest, which the first app uses as the
+person:
 
 ```ts
-delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write', 'item-note:read'], channels: ['peer'] }]
+offers: [{ contract: '@notes/notepad@1', permissions: ['note:read', 'note:write', 'item-note:read'] }]
 ```
 
-The declaration travels in the permission registry, so it appears in `PERMISSIONS.md` and in a
+The plugin names no app: the tenant binds the first app's install to the plugin's for the
+contract, and only that install may call with these keys, and only for a person. (A `delegations`
+entry naming the first app on the `peer` channel said the same before; the offer replaces it,
+D-89.) The offer travels in the permission registry, so it appears in `PERMISSIONS.md` and in a
 promote's permission diff. Letting another app act for your people is a widening, and chapter
 6's checkpoint reads it like any other.
 

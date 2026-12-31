@@ -181,6 +181,11 @@ schedules: [
 ],
 ```
 
+A schedule without `input` hands its operation nothing at all. An operation that declares an
+input, even an empty `z.object({})`, refuses that on every run: write `input: {}`, or declare
+the operation's input optional with `inputOptional: true`. `substrat push` and `push --check`
+refuse a schedule whose operation does not accept what it is handed.
+
 The [platform sweep](/concepts/platform#scheduled-work) enumerates every live scope of
 the app and invokes the operation on each due one. Two things make it safe to run
 unattended:

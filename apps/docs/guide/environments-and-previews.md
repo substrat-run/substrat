@@ -196,6 +196,10 @@ other app's `test`. The call is served there as an environment, so it causes no 
 of its own. When the other app has no environment of that name, the call is refused rather than
 sent to production. Any other preview still makes no peer calls.
 
+A **queued** peer call, the kind an operation or a schedule asks the platform to deliver, goes the
+same way: the platform delivers it to the same environment of the other app, never to its
+production. A queued call from any other preview is settled without being delivered.
+
 When your app uses a contract another app offers, an environment is bound for it the way your
 installed app is, to that environment of the other app and never to its production. It is bound only
 for the contracts your installed app is bound for, and never takes more personal data, or acts for a
@@ -219,9 +223,6 @@ A connection the environment stores itself, such as a Scrive account, takes effe
 Some of what an environment can do is being switched on in stages, and each part starts off for
 every app:
 
-- **Queued peer calls**, the kind an operation or a schedule asks the platform to deliver. Until
-  this is on, such a call is settled without being delivered. A synchronous call already
-  reaches its pair, as described above.
 - **Connector calls answered from a recording.** Give the environment a scrubbed recording of a
   connector's calls, and its connections answer from it instead of the provider:
 
@@ -250,7 +251,7 @@ every app:
   A call the recording does not hold is refused, and nothing is ever sent to the other app's
   production. The scrub removes credential fields and e-mail addresses only, so read the file
   before you send it. Until this is on, such a call is refused as described above. A queued
-  call is answered from the recording too, once queued peer calls (above) are on as well.
+  call is answered from the recording too.
 - **Pairing with an environment of another name.** Your environment can call another
   environment of the other app, whatever it is named, in place of the one with the same name:
 
@@ -456,23 +457,25 @@ substrat environment unset test SUPPORT_EMAIL                # no longer deliver
 It is never production's value, and production never sees it. On every serve the environment gets
 it after anything your app carries from production (`previewCarry`), so its own value wins. A key
 the version being served does not declare is kept but not delivered, and `substrat environment ls`
-lists the keys an environment holds. Unsetting stops the delivery. The running app keeps the value
-it was last given until a serve replaces it: with production's value for a key your app carries,
-otherwise with nothing.
+lists the keys an environment holds. Unsetting stops the delivery and takes the value off the
+running app at once: a key your app carries from production gets production's value, any other key
+is removed. Unsetting again asks the app again, and setting a new value replaces it there at once.
+A removal covers the settings the app reads through `door.settings`: an app that keeps its own copy
+in memory has the old value until it restarts.
 
 A setting your app declares **secret** is given without `=value`, so it stays out of your shell's
 history; written as `API_TOKEN=…` it is refused and nothing is stored. It is stored encrypted and no
 command or page shows it again: `substrat environment ls` lists its name. Give an environment a
 credential made for testing. Production's secrets are never carried to an environment. Unsetting one
-stops the delivery, but the running app keeps the value it has, so revoke it at its provider if it
-must stop working now.
+removes it from the running app as well; where the app does not confirm that, set a new value or
+revoke the old one at its provider.
 
 In the dashboard, pick the environment in the app's switcher and open **Settings**: each setting it
 can hold is listed with production's value beside it. **Save** gives the environment its own value,
-and **Follow production** stops delivering it: as with unsetting, the running app keeps the value
-until another delivery replaces it, which a serve does only for a key your app carries from production.
-A secret is shown as set or not set, with a field that replaces it and **Remove**, which stops
-delivering it.
+and **Follow production** stops delivering it and takes it off the running app, as unsetting does:
+production's value for a key your app carries from production, otherwise none.
+A secret is shown as set or not set, with a field that replaces it and **Remove**, which removes it
+here and from the running app. The page says when the app did not confirm a removal.
 
 **Who may change them.** `substrat environment set`, `unset`, `pair`, `record` and
 `connector-recording` take a sign-in as a person (`substrat login`), and each change is recorded under

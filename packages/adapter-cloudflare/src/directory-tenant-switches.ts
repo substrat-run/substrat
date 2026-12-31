@@ -13,6 +13,7 @@
  */
 import {
   clearSwitchOwed,
+  DEPENDENT_ERASURE_CLAIM_SQL,
   DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
   DEPENDENT_ERASURE_SETTLE_SQL,
@@ -141,9 +142,20 @@ export function recordDependentErasuresIn(store: SwitchStore, tenantId: string, 
 /** Hold each dependent as owed, before the master's erasure runs. A row already owed is kept. */
 export function holdDependentErasuresIn(store: SwitchStore, tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[], now: string): void {
   for (const d of dependents) {
-    store.sql.exec(DEPENDENT_ERASURE_HOLD_SQL, tenantId, subjectId, d.scopeId, d.vertical, now, now);
+    store.sql.exec(DEPENDENT_ERASURE_HOLD_SQL, tenantId, subjectId, d.scopeId, d.vertical, nextDependentErasureAt(now, 1), now);
     store.touched?.(DEPENDENT_ERASURES, [tenantId, subjectId, d.scopeId]);
   }
+}
+
+/**
+ * Claim a due owed dependent erasure for one try (K-69): its next try moves to `until` and its attempts on by
+ * one, only while it still holds the `next_at` the starter read. Run where the tenant's ledger is written, so
+ * the copy the due read came from follows it.
+ */
+export function claimDependentErasureIn(store: SwitchStore, tenantId: string, subjectId: string, scopeId: string, readNextAt: string, until: string): boolean {
+  const claimed = store.sql.exec(DEPENDENT_ERASURE_CLAIM_SQL, until, tenantId, subjectId, scopeId, readNextAt).toArray().length > 0;
+  if (claimed) store.touched?.(DEPENDENT_ERASURES, [tenantId, subjectId, scopeId]);
+  return claimed;
 }
 
 // -- step 3e: the units a cut-over tenant's object runs first -----------------
@@ -154,9 +166,11 @@ export type SwitchOp =
   | { kind: 'restore'; call: SwitchSubject & { operationId: string }; prior: SwitchRecordPrior; clearOwed: boolean }
   | { kind: 'clearOwed'; subject: SwitchSubject; fence: string }
   | { kind: 'erasures'; subjectId: string; outcomes: DependentErasure[]; audit: SwitchAdminEntry & { at: string } }
-  | { kind: 'holdErasures'; subjectId: string; dependents: { vertical: string; scopeId: string }[]; now: string };
+  | { kind: 'holdErasures'; subjectId: string; dependents: { vertical: string; scopeId: string }[]; now: string }
+  | { kind: 'claimErasure'; subjectId: string; scopeId: string; readNextAt: string; until: string };
 
-export type SwitchOpResult = { prior: SwitchRecordPrior };
+/** `claimed` answers a `claimErasure`; an object that predates it answers none. */
+export type SwitchOpResult = { prior: SwitchRecordPrior; claimed?: boolean };
 
 const sameTenant = (tenantId: string, named: string): void => {
   if (named !== tenantId) throw new Error(`a switch of ${named} is not ${tenantId}'s`);
@@ -183,6 +197,8 @@ export function runSwitchOp(store: SwitchStore, tenantId: string, op: SwitchOp, 
     case 'holdErasures':
       holdDependentErasuresIn(store, tenantId, op.subjectId, op.dependents, op.now);
       return { prior: null };
+    case 'claimErasure':
+      return { prior: null, claimed: claimDependentErasureIn(store, tenantId, op.subjectId, op.scopeId, op.readNextAt, op.until) };
     default:
       throw new Error(`unknown switch op ${(op as { kind: string }).kind}`);
   }

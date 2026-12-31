@@ -229,9 +229,9 @@ if (projectDir !== undefined) {
 
   if (verticals.length === 0) cannot(`no package under demos/ or apps/ declares substrat.permissions.`);
 
-  // Each scaffold template, read from the package.json `create-substrat` writes for it.
+  // Each scaffold template, read from the package.json `create-substrat` writes for it (the blank one too, #4590).
   for (const t of templates()) {
-    const pkgJson = JSON.parse(packageJson(t.name)) as { name: string; substrat: { permissions: string } };
+    const pkgJson = JSON.parse(packageJson(t.name, t.kind)) as { name: string; substrat: { permissions: string } };
     verticals.push({ rel: t.rel, dir: t.dir, outDir: join(root, t.rel), entry: pkgJson.substrat.permissions, pkg: pkgJson.name, ownerGrants: [] });
   }
 }

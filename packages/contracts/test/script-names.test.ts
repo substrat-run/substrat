@@ -54,9 +54,14 @@ function scriptNamesIn(text: string, label: string): string[] {
 
 const scriptNamesOf = (path: URL): string[] => scriptNamesIn(readFileSync(path, 'utf8'), path.pathname);
 
-/** Every platform worker config: each app, and the shared issuer. */
+/** The router's regional entry, which celld runs: no script of the provider's account carries its name. */
+const RUN_ELSEWHERE = new Set(['wrangler.celld.jsonc']);
+
+/** Every platform worker config: each app's, with any second one beside it, and the shared issuer's. */
 function platformConfigs(): URL[] {
-  const apps = readdirSync(new URL('apps/', ROOT)).map((d) => new URL(`apps/${d}/wrangler.jsonc`, ROOT));
+  const apps = readdirSync(new URL('apps/', ROOT), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .flatMap((d) => readdirSync(new URL(`apps/${d.name}/`, ROOT)).filter((f) => /^wrangler\..*jsonc$/.test(f) && !RUN_ELSEWHERE.has(f)).map((f) => new URL(`apps/${d.name}/${f}`, ROOT)));
   return [...apps, new URL('demos/auth-server/wrangler.jsonc', ROOT)].filter((u) => existsSync(u));
 }
 
@@ -64,7 +69,7 @@ describe('platform script names (#1923)', () => {
   it('reserves every name a platform wrangler config deploys under', () => {
     const deployed = platformConfigs().flatMap(scriptNamesOf);
     // The parse found the workers, rather than vacuously agreeing with an empty list.
-    expect(deployed).toEqual(expect.arrayContaining(['substrat-router', 'substrat-router-test', 'substrat-control-plane']));
+    expect(deployed).toEqual(expect.arrayContaining(['substrat-router', 'substrat-router-test', 'substrat-control-plane', 'substrat-outside-connector-egress-test']));
     for (const name of deployed) expect(PLATFORM_SCRIPT_NAMES.has(name), name).toBe(true);
   });
 

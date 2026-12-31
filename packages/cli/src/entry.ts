@@ -23,12 +23,12 @@
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { deployedEntryOf } from '@substrat-run/boundary-lint';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deployedEntryOf, entryWarnings, type ENTRY_KEYS } from '@substrat-run/boundary-lint';
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
 import { committedClientSource } from './client.js';
-import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, SUPERVISED_SCOPES } from './push.js';
+import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, resolveFromApp, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -51,6 +51,12 @@ export interface EntryDeclaration {
   host?: string;
   /** A module exporting `mcpAppRoutes(c)`, the register of the person's other apps at /api/mcp (#4532). */
   mcpApps?: string;
+  /**
+   * `true`: the entry mounts the module `substrat.connectors` names, the providers the app defines itself
+   * (#3525). Written out rather than read off `substrat.connectors`, so an app that already declares both
+   * keeps the entry it has until it asks.
+   */
+  connectors?: true;
   /** The key the vertical's service accounts are recorded under, roles from `SERVICE_ROLES` (#3524). */
   services?: string;
   /**
@@ -65,7 +71,7 @@ export interface EntryDeclaration {
    * (#4578), the operation making their record, and the
    * declared setting each install opens or closes it with.
    */
-  signUp?: { role?: string; admits?: string; record?: string; setting?: string };
+  signUp?: { role?: string; admits?: string; record?: string; setting?: string; rateSetting?: string };
   /**
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
    * facet (#3466, Track B), for an app with no scopes yet. `"new-supervised"`: both classes, so every
@@ -75,8 +81,9 @@ export interface EntryDeclaration {
   scopes?: 'supervised' | 'new-supervised';
   /**
    * `"supervised"`: the delivery broker is served through the platform's supervisor too, its facet the
-   * packaged broker (#3466). Off by default and only beside `scopes: "supervised"`. A push carries the
-   * broker's facet only to a plane that says it ships one (scope-facets.md §8).
+   * packaged broker (#3466). Off by default and only beside `scopes: "supervised"` or
+   * `"new-supervised"`; beside the second, a broker object that already holds rows stays an object. A
+   * push carries the broker's facet only to a plane that says it ships one (scope-facets.md §8).
    */
   broker?: 'supervised';
   /**
@@ -95,11 +102,19 @@ export interface EntryDeclaration {
   platformHost?: true;
 }
 
+/** `true` when `keys` lists every key of `T` and no other: a key added to one side alone does not compile. */
+type Lists<T, K extends readonly string[]> = [keyof Required<T>, K[number]] extends [K[number], keyof Required<T>] ? true : false;
+true satisfies Lists<EntryDeclaration, (typeof ENTRY_KEYS)['entry']>;
+true satisfies Lists<NonNullable<EntryDeclaration['people']>, (typeof ENTRY_KEYS)['people']>;
+true satisfies Lists<NonNullable<EntryDeclaration['signUp']>, (typeof ENTRY_KEYS)['signUp']>;
+
 interface Pkg {
   substrat?: {
     name?: string;
     slug?: string;
     permissions?: string;
+    /** The module of the app's own connectors, which a push reads the declarations from. */
+    connectors?: unknown;
     calls?: string[];
     people?: { master?: string; ttlSeconds?: number };
     dependencies?: unknown;
@@ -359,6 +374,21 @@ export async function emitEntry(
   // #4532 (D-96 step 6): the master half of the MCP chain, the register of the person's other apps.
   const mcpApps = await ownModule('mcpApps', 'register of the apps a person reaches over MCP', 'mcpAppRoutes', 'function');
 
+  // The app's own connectors (#3525): the module a push already reads their declarations from.
+  let connectors: string | undefined;
+  if (decl.connectors !== undefined) {
+    if (decl.connectors !== true) throw new CannotRun('substrat.entry.connectors is true or absent; the module is the one substrat.connectors names');
+    if (typeof s.connectors !== 'string' || !s.connectors) {
+      throw new CannotRun('substrat.entry.connectors mounts the module substrat.connectors names, and it names none');
+    }
+    await assertMountsConnectors(dir);
+    const mod = await load('substrat.connectors', s.connectors);
+    if (typeof (mod.connectors as { declarations?: unknown } | undefined)?.declarations !== 'function') {
+      throw new CannotRun(`substrat.connectors names ${s.connectors}, which exports no connectors (defineConnectors(...))`);
+    }
+    connectors = specifierFor(out, s.connectors);
+  }
+
   // The vertical's service accounts (#3524): one per role the provision module exports as
   // SERVICE_ROLES, each a role it defines, recorded under the declared key.
   if (decl.services !== undefined) {
@@ -468,9 +498,9 @@ export async function emitEntry(
 
   // Open sign-up (#3378): a role the provision module defines, never the owner's or a service
   // account's, for a vertical that owns its people; and a record operation it declares, taking no input.
-  let signUp: { role: string; admits?: string; record?: string; setting?: string } | undefined;
+  let signUp: { role: string; admits?: string; record?: string; setting?: string; rateSetting?: string } | undefined;
   if (decl.signUp !== undefined) {
-    const { role, admits, record, setting } = decl.signUp ?? {};
+    const { role, admits, record, setting, rateSetting } = decl.signUp ?? {};
     if (typeof role !== 'string' || !role) throw new CannotRun(`substrat.entry.signUp names the role a newcomer is given: { "role": "<role>" }`);
     if (!roles.includes(role)) throw new CannotRun(`substrat.entry.signUp gives '${role}', which no role in ${s.permissions} defines (${roles.join(', ')})`);
     if (role === decl.ownerRole) throw new CannotRun(`substrat.entry.signUp gives the owner's role '${role}'; a newcomer never takes the owner seat`);
@@ -495,7 +525,11 @@ export async function emitEntry(
       const why = signUpSettingRefusal(setting, provision.envSpec, s.permissions!);
       if (why) throw new CannotRun(why);
     }
-    signUp = { role, ...(admits !== undefined ? { admits } : {}), ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
+    if (rateSetting !== undefined) {
+      const why = signUpRateSettingRefusal(rateSetting, provision.envSpec, s.permissions!);
+      if (why) throw new CannotRun(why);
+    }
+    signUp = { role, ...(admits !== undefined ? { admits } : {}), ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}), ...(rateSetting !== undefined ? { rateSetting } : {}) };
   }
 
   // Track B (#3466): the supervisor serves scopes that started behind it, and names its facet's isolate
@@ -558,6 +592,7 @@ export async function emitEntry(
     ...(door !== undefined ? { door } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(mcpApps !== undefined ? { mcpApps } : {}),
+    ...(connectors !== undefined ? { connectors } : {}),
     ...(decl.services !== undefined ? { services: decl.services } : {}),
     ...(people !== undefined ? { people } : {}),
     ...(delegated ? { delegations: true } : {}),
@@ -596,6 +631,7 @@ export async function emitEntry(
     ['door', doorDeclaration !== undefined ? undefined : door, "applies an app's own door options"],
     ['host', host, "configures the host an app declares"],
     ['mcpApps', mcpApps, "lists the person's other apps at an app's MCP endpoint"],
+    ['connectors', connectors, "mounts an app's own connectors"],
     ['services', decl.services, "mints an app's service accounts"],
     ['people', people?.resolve, "takes a dependent's people from its master"],
     ['people.profile', people?.profile, "keeps the platform's copy of a dependent's people's names"],
@@ -648,6 +684,12 @@ export async function emitEntry(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.setting.\n  Remedy: upgrade it to a release that lets each install close sign-up.`,
     );
   }
+  // And one that ignores the rate would deploy sign-up with no limit where an install set one.
+  if (signUp?.rateSetting !== undefined && !content.includes(`rateSetting: '${signUp.rateSetting}'`) && !content.includes(`"rateSetting":${q(signUp.rateSetting)}`)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.rateSetting.\n  Remedy: upgrade it to a release that lets each install limit its sign-ups.`,
+    );
+  }
   // #4578: an emitter that drops `admits` would open sign-up to everyone the declaration meant to narrow.
   if (signUp?.admits !== undefined && !content.includes(`admits: (scope) => scope.invoke(${q(signUp.admits)})`) && !content.includes(`admits: (scope) => scope.invoke('${signUp.admits}')`) && !content.includes(`"admits":${q(signUp.admits)}`)) {
     throw new CannotRun(
@@ -674,6 +716,14 @@ export async function emitEntry(
   if (supervisor?.broker && !content.includes('defineDeliveryBrokerSupervisorDO')) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.broker.\n  Remedy: upgrade it to a release that serves the broker through the supervisor.`,
+    );
+  }
+
+  // Both scope classes and the broker: an emitter that does not keep the broker objects would run every
+  // broker through the supervisor, whose fence refuses each one that already holds rows.
+  if (supervisor?.broker && supervisor.newScopesOnly && !content.includes('keepObjectBrokers')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.broker beside scopes: "new-supervised".\n  Remedy: upgrade it to a release that keeps a broker holding rows as an object.`,
     );
   }
 
@@ -866,6 +916,36 @@ export async function worldDeclarationFor(dir: string, world: string): Promise<u
   return made.declaration;
 }
 
+/** The first `@substrat-run/vertical-host` whose `./connectors` the generated entry mounts connectors from (#3525). */
+const CONNECTORS_VERTICAL_HOST = '0.164.0';
+
+/**
+ * Refuses `substrat.entry.connectors` where the `@substrat-run/vertical-host` the app pins has no
+ * `./connectors`: the app's own module imports `defineConnectors` from it and the entry imports
+ * `declareConnectorEvents`, so either would fail in the bundler's words, naming no version.
+ */
+async function assertMountsConnectors(dir: string): Promise<void> {
+  const host = '@substrat-run/vertical-host';
+  if ((await resolveFromApp(dir, `${host}/connectors`)) !== null) return;
+  const entry = await resolveFromApp(dir, host);
+  const version = entry !== null ? versionAt(pathToFileURL(entry).href, host) : undefined;
+  throw new CannotRun(
+    `substrat.entry.connectors: ${host}${version ? ` ${version}` : ''} ${entry === null ? `does not resolve from ${dir}` : 'mounts no connectors'}.\n` +
+      `  Remedy: the app needs ${host} ${CONNECTORS_VERTICAL_HOST} or later, the first that does.`,
+  );
+}
+
+/**
+ * What the project's `substrat.entry` declares that nothing will act on ({@link entryWarnings}): what
+ * `substrat entry`, `push` and `serve` print before they judge the entry, so a misspelt key is named
+ * also when the refusal that follows is about its absence. None for a project that declares no entry.
+ */
+export function entryDeclarationWarnings(dirArg: string): string[] {
+  const dir = resolve(dirArg);
+  if (declaredEntry(dir) === undefined) return [];
+  return entryWarnings(dir, (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Pkg).substrat!).map((w) => `⚠ ${w}`);
+}
+
 /** The `substrat.entry` a project's package.json declares, or undefined when it declares none or cannot be read. */
 function declaredEntry(dir: string): EntryDeclaration | undefined {
   const pkgPath = join(dir, 'package.json');
@@ -907,6 +987,28 @@ export function signUpSettingRefusal(setting: unknown, envSpec: unknown, provisi
     );
   }
   if (declared.secret === true) return `substrat.entry.signUp.setting names '${setting}', a secret; whether sign-up is open is no secret`;
+  return null;
+}
+
+/**
+ * Why `substrat.entry.signUp.rateSetting` cannot be the setting each install limits its sign-ups with
+ * (#2773), or null: a key the provision module's `envSpec` declares, no secret, of `kind: 'count'` so a
+ * malformed value is refused where it is written rather than read as no limit.
+ */
+export function signUpRateSettingRefusal(setting: unknown, envSpec: unknown, provision: string): string | null {
+  if (typeof setting !== 'string' || !setting) {
+    return 'substrat.entry.signUp.rateSetting names the declared setting each install limits its sign-ups per minute with, or is absent';
+  }
+  const specs = Array.isArray(envSpec) ? (envSpec as Array<{ key?: unknown; secret?: unknown; kind?: unknown }>) : [];
+  const declared = specs.find((spec) => spec?.key === setting);
+  if (!declared) {
+    return (
+      `substrat.entry.signUp.rateSetting names '${setting}', which no envSpec in ${provision} declares.\n` +
+      `  Remedy: declare it, e.g. { key: '${setting}', kind: 'count', description: 'New people admitted per minute', default: '' }.`
+    );
+  }
+  if (declared.secret === true) return `substrat.entry.signUp.rateSetting names '${setting}', a secret; a rate is no secret`;
+  if (declared.kind !== 'count') return `substrat.entry.signUp.rateSetting names '${setting}', which is not \`kind: 'count'\`; a malformed number would be accepted there`;
   return null;
 }
 
@@ -976,11 +1078,11 @@ export function routesFacetRefusal(decl: EntryDeclaration | undefined): string |
 export function supervisedBrokerDeclarationRefusal(decl: EntryDeclaration | undefined): string | null {
   if (decl?.broker === undefined) return null;
   if (decl.broker !== 'supervised') return 'substrat.entry.broker is "supervised" or absent';
-  if (decl.scopes !== 'supervised') {
+  if (decl.scopes !== 'supervised' && decl.scopes !== 'new-supervised') {
     return (
-      'substrat.entry.broker is "supervised", and substrat.entry.scopes is not: the broker\'s supervisor reaches the app\'s ' +
-      'scopes through their supervisor and loads its facet through the same loader.\n' +
-      '  Remedy: declare substrat.entry.scopes: "supervised" beside it, or remove substrat.entry.broker.'
+      'substrat.entry.broker is "supervised", and substrat.entry.scopes is neither "supervised" nor "new-supervised": the ' +
+      'broker\'s supervisor reaches the app\'s scopes through their supervisor and loads its facet through the same loader.\n' +
+      '  Remedy: declare substrat.entry.scopes beside it, or remove substrat.entry.broker.'
     );
   }
   return null;
@@ -1034,10 +1136,16 @@ export function supervisedBrokerRefusal(decl: EntryDeclaration | undefined): str
  * Resolves to the line to print when the entry is current; throws an `Error` naming the remedy
  * otherwise, including when the check itself cannot run (no model-emit pinned, a declaration the
  * modules do not bear out), since a declared entry nobody can re-emit is not one to ship.
+ * `warn` takes each {@link entryDeclarationWarnings} line first, on stderr by default.
  */
-export async function assertGeneratedEntryCurrent(dirArg: string, verb: 'push' | 'serve'): Promise<string | undefined> {
+export async function assertGeneratedEntryCurrent(
+  dirArg: string,
+  verb: 'push' | 'serve',
+  warn: (message: string) => void = console.error,
+): Promise<string | undefined> {
   const dir = resolve(dirArg);
   if (declaredEntry(dir) === undefined) return undefined;
+  entryDeclarationWarnings(dir).forEach((w) => warn(w));
   const refused = (why: string) =>
     new Error(`substrat ${verb} refused: the worker entry substrat.entry declares is not current.\n  ${why}`);
   let result: EntryResult;

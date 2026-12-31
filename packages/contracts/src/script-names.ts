@@ -9,7 +9,7 @@
  * to be the platform's alone: a slug that would deploy under one is refused when it is
  * registered and again when it is deployed, from this one list.
  *
- * `test/script-names.test.ts` holds the list to every `apps/*` wrangler config and the shared
+ * `test/script-names.test.ts` holds the list to every `apps/*` wrangler config, a second one beside the first included, and the shared
  * issuer's, so a new platform worker cannot ship without its name being reserved here.
  */
 
@@ -27,6 +27,8 @@ export const PLATFORM_SCRIPT_NAMES: ReadonlySet<string> = new Set([
   'substrat-dashboard',
   'substrat-dashboard-test',
   'substrat-docs',
+  'substrat-outside-connector-egress',
+  'substrat-outside-connector-egress-test',
   'substrat-social-relay',
   'substrat-social-relay-test',
   'substrat-vertical-egress',

@@ -1,7 +1,12 @@
-import type { OpsFailureEntry, PlatformActorId } from '@substrat-run/contracts';
+import {
+  ARCHIVE_SCOPE_KIND, CONNECT_CREDENTIAL_KIND, CONNECT_LINK_SEND_KIND, CONNECT_PROVIDER_KIND, CONNECTOR_DISPATCH_KIND_PREFIX,
+  DELIVER_LOGOUT_KIND, MODEL_USAGE_KIND, PEER_INVOKE_KIND, PROVISION_CHILD_KIND, PROVISION_RECONCILE_KIND, PROVISION_SIBLING_KIND,
+  PROVISION_TENANT_KIND, RELAY_WRITE_KINDS, SEND_EMAIL_KIND, SET_ENTITLEMENTS_KIND, SET_PAYMENT_STANDING_KIND, SWEEP_RUNS_KIND,
+  connectionProvider, errorCode, type OpsFailureEntry, type PlatformActorId,
+} from '@substrat-run/contracts';
 import type { EmailAddress, EmailTransport } from '@substrat-run/adapter-email';
 import type { HostAdmin, PlatformSweepReport } from '@substrat-run/kernel';
-import { SYNC_OPERATION_PREFIX, supersededUnknowns } from '@substrat-run/control-plane-api';
+import { supersededUnknowns } from '@substrat-run/control-plane-api';
 
 /**
  * The staff failure digest (#1416, first slice) — the one thing in the observability
@@ -29,19 +34,18 @@ import { SYNC_OPERATION_PREFIX, supersededUnknowns } from '@substrat-run/control
  *     that has not asked for mail gets none, exactly the posture the retention
  *     windows and the backup phase take.
  *
- * The watermark is the previous pass's sweep-run trace (#1232) — the durable mark
- * every pass leaves — so "since the previous pass" is read from storage rather than
- * remembered by an isolate that does not persist. It is read BEFORE the sweep runs
- * (`failureDigestWatermark`, then `sendFailureDigest` after): a drained CP-less
- * batch written during this pass carries the `at` its vertical stamped, which can
- * sit later than the previous pass's own rows, and reading it as "the previous
- * pass" would move the window past failures nobody has mailed. It is capped from
- * below at one cron interval before this pass began: with no sweep-run rows at all
- * (a deployment with nothing to sweep) the window would otherwise be unbounded, and
- * the same failures would be re-sent every quarter hour. The residual imprecision
- * is at the edge and is deliberate in the alerting direction — a failure recorded
- * in the previous pass's tail, after its last sweep-run row, is reported twice,
- * never zero times. The ledger, not the mail, is the record.
+ * The window starts where the last digest that went stopped reading (`DigestMark`): when it read the
+ * ledger, and the rows it saw in the last few minutes before that. It moves on only when a digest
+ * went, so a failure is mailed once whatever is written between two passes, two passes close together
+ * repeat nothing, and a pass that died before its digest, or whose mail was refused, leaves its window
+ * to the next one. A pass that dies between the mail and the mark repeats that mail: twice, never zero.
+ * It is one key in the object that holds the pass's claim, beside it and gone with it (K-69).
+ *
+ * With no mark (the first pass, a deployment without that object) the window starts at the previous
+ * pass's own `platform-request` row, read BEFORE the sweep writes this pass's, and never earlier than
+ * one cron interval before this pass. No other sweep-run row is read: an app's schedule outcomes and a
+ * connection's sweeps are written between passes, and read as the previous pass they would move the
+ * window past a failure filed before them (#1232, #2672, #3324). The ledger, not the mail, is the record.
  */
 
 /** The cron cadence in `wrangler.jsonc` (`*\/15 * * * *`) — the first-run and no-rows fallback window. */
@@ -51,15 +55,37 @@ export const SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 const DIGEST_ROW_CAP = 50;
 
 /**
- * How many of the most recently WRITTEN sweep-run rows the watermark considers. A
- * row's id is a ULID stamped at write time while its `at` may be older (a drained
- * batch carries the pass time its vertical stamped), so the newest row by id is not
- * always the newest `at`; the max over the previous pass's tail is.
+ * How far before the mark the next digest reads again. A row is stamped where the failure is caught and
+ * lands after a call to the directory, so one stamped just before a digest read may land just after it.
  */
-const WATERMARK_ROWS = 25;
+export const DIGEST_OVERLAP_MS = 5 * 60_000;
+
+/** The oldest a window reaches, however long no digest went: one mail about a day, not about a month. */
+export const DIGEST_LOOKBACK_MS = 24 * 60 * 60_000;
+
+/** How many seen rows a mark names. Past it the oldest are forgotten, and may be mailed again. */
+const DIGEST_SEEN_MAX = 500;
+
+/** How many of the newest pass rows are looked through for one of a pass that came to its digest. */
+const PASS_ROWS = 5;
+
+/** The mark's key, in the scheduled pass's instance (`SCHEDULED_PASS_OBJECT`). */
+export const DIGEST_MARK_KEY = 'failure-digest-mark';
+
+/** Where the last digest that went stopped: when it read the ledger, and the rows it saw in the overlap before that. */
+export interface DigestMark {
+  at: string;
+  seen: string[];
+}
+
+/** The claim object's half of the mark (`PlatformDrainKickDO`). */
+export interface DigestMarkStore {
+  failureDigestMark(): Promise<DigestMark | null>;
+  keepFailureDigestMark(mark: DigestMark): Promise<void>;
+}
 
 /** The ledger a digest reads, and the one it writes its own failures to. */
-export type FailureDigestAdmin = Pick<HostAdmin, 'listOpsFailures' | 'listSweepRuns' | 'recordOpsFailure' | 'auditedOperations'>;
+export type FailureDigestAdmin = Pick<HostAdmin, 'listOpsFailures' | 'listSweepRuns' | 'listVerticals' | 'recordOpsFailure' | 'auditedOperations'>;
 
 export interface FailureDigestOptions {
   admin: FailureDigestAdmin;
@@ -68,8 +94,10 @@ export interface FailureDigestOptions {
   from: EmailAddress;
   /** The raw `STAFF_ALERT_EMAIL` value — comma-separated addresses; blank/unset ⇒ skipped. */
   recipients: string | undefined;
-  /** The lower bound of the window — `failureDigestWatermark`, read before the sweep. */
+  /** Where the window starts when there is no mark — `failureDigestWatermark`, read before the sweep. */
   since: string;
+  /** Where the mark is kept; without it every window starts at `since`. */
+  marks?: DigestMarkStore;
   /** The pass's own per-unit failures, which live in memory only until they are mailed. */
   reportErrors: PlatformSweepReport['errors'];
   /** Where the digest says the reader can look — the console origin, when known. */
@@ -84,12 +112,11 @@ export type FailureDigestOutcome =
   | { status: 'failed'; since: string; error: string };
 
 /**
- * The lower bound of this pass's window, read BEFORE the sweep so nothing this pass
- * writes can be mistaken for the previous one: the newest `at` among the last few
- * sweep-run rows written, floored at one cron interval before the pass. A read that
- * fails falls back to the floor rather than failing the phase — one interval of
- * failures is still mailed — and is recorded as a ledger row of its own, so the
- * digest it feeds carries it.
+ * Where this pass's window starts when no digest has left a mark, read BEFORE the sweep so this pass's
+ * own row is not taken for the previous one: the newest `platform-request` row with totals, which every
+ * pass that comes to its digest writes before it, floored at one cron interval before the pass. A read
+ * that fails falls back to the floor rather than failing the phase, and is recorded as a ledger row of
+ * its own, so the digest it feeds carries it.
  */
 export async function failureDigestWatermark(opts: {
   admin: FailureDigestAdmin;
@@ -98,32 +125,27 @@ export async function failureDigestWatermark(opts: {
   passStartedAt: Date;
 }): Promise<string> {
   const floor = new Date(opts.passStartedAt.getTime() - SWEEP_INTERVAL_MS).toISOString();
-  let previous: string | undefined;
   try {
-    // #3324: the pass's `platform-request` row too, written on every pass before its digest. The
-    // connector rows below are written after it, and a pass writes about two per connection, so
-    // they can fill the tail; this row still marks the previous pass when they do.
-    const [rows, passRows] = await Promise.all([
-      opts.admin.listSweepRuns(opts.actor, { limit: WATERMARK_ROWS }),
-      opts.admin.listSweepRuns(opts.actor, { kind: 'platform-request', limit: 1 }),
-    ]);
-    for (const row of [...rows, ...passRows]) {
-      // #2672: a poll a vertical requested is written between passes, so it marks no pass: read as
-      // the previous pass, it would move the window past a failure filed since that pass. The
-      // sweep-run read cannot exclude them, so more than WATERMARK_ROWS of them since the pass leave
-      // no pass row in the tail, and the window falls back to the floor: mailed twice, never zero.
-      if (row.operation?.startsWith(SYNC_OPERATION_PREFIX)) continue;
-      // #3324: the connector sweep runs after the digest, so its rows are later than what that
-      // digest covered: read as the previous pass, a connector row would move the window past a
-      // connector failure filed before it in the same sweep, and that failure would never be mailed.
-      if (row.kind === 'connector' || row.kind === 'connector-attempt') continue;
-      if (previous === undefined || row.at > previous) previous = row.at;
-    }
+    const rows = await opts.admin.listSweepRuns(opts.actor, { kind: 'platform-request', limit: PASS_ROWS });
+    // A pass that threw wrote its row without totals and never came to its digest: read as the previous
+    // pass, it would move the window past what was filed while it ran.
+    const previous = rows.find((row) => row.platformRequests != null);
+    return previous !== undefined && previous.at > floor ? previous.at : floor;
   } catch (err) {
     await recordOwnFailure(opts, 'watermark', messageOf(err));
-    previous = undefined;
+    return floor;
   }
-  return previous !== undefined && previous > floor ? previous : floor;
+}
+
+/** The mark, `null` when no digest has left one, `undefined` when it is not kept here or cannot be read. */
+async function readMark(marks: DigestMarkStore | undefined): Promise<DigestMark | null | undefined> {
+  if (!marks) return undefined;
+  try {
+    return await marks.failureDigestMark();
+  } catch (err) {
+    console.error('failure digest: its mark was not read; the window starts at the previous pass', messageOf(err));
+    return undefined;
+  }
 }
 
 /**
@@ -167,16 +189,37 @@ export async function sendFailureDigest(opts: FailureDigestOptions): Promise<Fai
   if (to.length === 0) return { status: 'skipped', reason: 'no-recipient' };
 
   const now = opts.now ?? (() => new Date());
-  const { since } = opts;
+  // Read here, not when the pass began: a pass that overlapped this one may have mailed since.
+  const mark = await readMark(opts.marks);
+  const readAt = now();
+  const oldest = new Date(readAt.getTime() - DIGEST_LOOKBACK_MS).toISOString();
+  const since = !mark ? opts.since : mark.at > oldest ? mark.at : oldest;
+  const from = mark && since === mark.at ? new Date(Date.parse(since) - DIGEST_OVERLAP_MS).toISOString() : since;
+  const keep = async (next: DigestMark) => {
+    await opts.marks!.keepFailureDigestMark(next).catch((err: unknown) =>
+      console.error('failure digest: its mark was not kept; the next digest may repeat this one', messageOf(err)));
+  };
+  // A digest that did not go leaves its window to the next one: an older mark stays as it is, and where there
+  // is none yet, one is left at this window's start, since the next pass's fallback starts at this pass's row.
+  const leaveWindow = async () => {
+    if (mark === null) await keep({ at: since, seen: [] });
+  };
   let failures: OpsFailureEntry[];
+  let seen: string[];
   try {
-    failures = await opts.admin.listOpsFailures(opts.actor, { since, order: 'asc' });
+    const listed = await opts.admin.listOpsFailures(opts.actor, { since: from, order: 'asc' });
+    const recent = new Date(readAt.getTime() - DIGEST_OVERLAP_MS).toISOString();
+    seen = listed.filter((f) => f.at >= recent).map((f) => f.id).slice(-DIGEST_SEEN_MAX);
+    const mailed = new Set(mark?.seen);
+    // In the overlap, a row the last digest saw is told already; one it did not see landed after it read.
+    failures = listed.filter((f) => !mailed.has(f.id));
   } catch (err) {
     // A ledger that cannot be read is itself a failure worth a row — but the mail is
     // what cannot be trusted now, so say so rather than sending a digest that reads
     // "nothing happened" over a read that failed.
     const error = messageOf(err);
     await recordOwnFailure(opts, 'read', error);
+    await leaveWindow();
     return { status: 'failed', since, error };
   }
 
@@ -187,11 +230,18 @@ export async function sendFailureDigest(opts: FailureDigestOptions): Promise<Fai
   failures = pairedFailuresMerged(failures.filter((f) => !superseded.has(f.id)));
 
   if (failures.length === 0 && opts.reportErrors.length === 0) {
+    // A quiet pass writes nothing where a mark is held: its window is empty, so the next may start where it did.
+    if (mark === null) await keep({ at: readAt.toISOString(), seen });
     return { status: 'skipped', reason: 'nothing-to-report' };
   }
 
+  // The slugs the directory holds: a row's app can be what a request's path said. Unread, no app is named.
+  const apps = new Set(
+    failures.length === 0 ? [] : await opts.admin.listVerticals(opts.actor).then((all) => all.map((v) => v.slug), () => []),
+  );
   const message = failureDigestEmail({
     to,
+    apps,
     from: opts.from,
     since,
     until: now().toISOString(),
@@ -204,8 +254,11 @@ export async function sendFailureDigest(opts: FailureDigestOptions): Promise<Fai
   } catch (err) {
     const error = messageOf(err);
     await recordOwnFailure(opts, 'send', error);
+    await leaveWindow();
     return { status: 'failed', since, error };
   }
+  // A mark that could not be read is left as it is.
+  if (mark !== undefined) await keep({ at: readAt.toISOString(), seen });
   return { status: 'sent', since, failures: failures.length, reportErrors: opts.reportErrors.length, to };
 }
 
@@ -243,40 +296,46 @@ export interface FailureDigestInput {
   until: string;
   failures: readonly OpsFailureEntry[];
   reportErrors: PlatformSweepReport['errors'];
+  /** The app slugs the directory holds: the only ones the mail names. */
+  apps: ReadonlySet<string>;
   consoleUrl?: string;
+}
+
+/** One line of the mail, and where it links to. */
+interface DigestLine {
+  said: string;
+  href?: string;
 }
 
 /**
  * The message. Both parts always (the transport port enforces it); the text part is
  * the one a pager-style reader sees, so it carries every fact the html does. Each
- * row is one failure: when, what operation and stage, which vertical, how it was
- * refused (status/code) and the message — the same columns the Issues view groups
- * by, so a reader can find the row again.
+ * row is one failure: when, what operation and stage, how it was refused (status/code)
+ * and a link to the console, which shows the reason.
  */
 export function failureDigestEmail(input: FailureDigestInput) {
   const total = input.failures.length + input.reportErrors.length;
   const subject = `[substrat] ${total} failure${total === 1 ? '' : 's'} since ${input.since}`;
 
-  const failureLines = input.failures.slice(0, DIGEST_ROW_CAP).map(failureLine);
-  const errorLines = input.reportErrors.slice(0, DIGEST_ROW_CAP).map(
-    (e) => `${e.kind} ${e.id}: ${e.error}`,
-  );
+  const failureLines = input.failures.slice(0, DIGEST_ROW_CAP).map((f) => failureLine(f, input.apps, input.consoleUrl));
+  const errorLines = input.reportErrors.slice(0, DIGEST_ROW_CAP).map(sweepErrorLine);
   const failuresMore = Math.max(0, input.failures.length - DIGEST_ROW_CAP);
   const errorsMore = Math.max(0, input.reportErrors.length - DIGEST_ROW_CAP);
 
   const textSections: string[] = [
     `The platform sweep recorded ${total} failure${total === 1 ? '' : 's'} between ${input.since} and ${input.until}.`,
   ];
+  const errorsTitle = `Sweep errors this pass (${input.reportErrors.length}), with their reasons in the platform-sweep log line`;
   if (input.failures.length > 0) {
     textSections.push(
       `Ops failures (${input.failures.length}):`,
-      ...failureLines.map((l) => `  - ${l}`),
+      ...failureLines.map((l) => `  - ${l.said}${l.href ? ` ${l.href}` : ''}`),
       ...(failuresMore > 0 ? [`  … and ${failuresMore} more`] : []),
     );
   }
   if (input.reportErrors.length > 0) {
     textSections.push(
-      `Sweep errors this pass (${input.reportErrors.length}):`,
+      `${errorsTitle}:`,
       ...errorLines.map((l) => `  - ${l}`),
       ...(errorsMore > 0 ? [`  … and ${errorsMore} more`] : []),
     );
@@ -287,8 +346,9 @@ export function failureDigestEmail(input: FailureDigestInput) {
   );
   const text = textSections.join('\n\n');
 
-  const list = (lines: string[], more: number) =>
-    `<ul>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}${
+  const item = (l: DigestLine) => (l.href ? `<a href="${escapeAttr(l.href)}">${escapeHtml(l.said)}</a>` : escapeHtml(l.said));
+  const list = (lines: DigestLine[], more: number) =>
+    `<ul>${lines.map((l) => `<li>${item(l)}</li>`).join('')}${
       more > 0 ? `<li>… and ${more} more</li>` : ''
     }</ul>`;
   const html = [
@@ -297,7 +357,7 @@ export function failureDigestEmail(input: FailureDigestInput) {
       ? `<p><strong>Ops failures (${input.failures.length})</strong></p>${list(failureLines, failuresMore)}`
       : '',
     input.reportErrors.length > 0
-      ? `<p><strong>Sweep errors this pass (${input.reportErrors.length})</strong></p>${list(errorLines, errorsMore)}`
+      ? `<p><strong>${errorsTitle}</strong></p>${list(errorLines.map((said) => ({ said })), errorsMore)}`
       : '',
     input.consoleUrl
       ? `<p><a href="${escapeAttr(input.consoleUrl)}">${escapeHtml(input.consoleUrl)}</a></p>`
@@ -308,23 +368,62 @@ export function failureDigestEmail(input: FailureDigestInput) {
   return { to: input.to, from: input.from, subject, text, html };
 }
 
-function failureLine(f: OpsFailureEntry): string {
-  const where = [f.operation, f.stage].filter(Boolean).join('/');
-  const refusal = [f.status !== null ? String(f.status) : null, f.code, f.origin].filter(Boolean).join(' ');
-  const parts = [
-    f.at,
-    where,
-    f.vertical ? `vertical=${f.vertical}` : null,
-    f.tenantId ? `tenant=${f.tenantId}` : null,
-    refusal ? `[${refusal}]` : null,
-    truncate(f.message, 200),
-    f.reference ? `reference=${f.reference}` : null,
-  ];
-  return parts.filter((p): p is string => typeof p === 'string' && p.length > 0).join(' ');
+/** A code of the platform's own, `unknown` for any other, nothing where there is none. */
+const codeSaid = (code: string | null | undefined) => (code == null ? null : errorCode.safeParse(code).success ? code : 'unknown');
+
+/**
+ * A unit the pass stepped over: what failed, where, and its status and code. The reason only where the sweep
+ * wrote it (`own`). Before the first `:` of an entry's id is an id the platform minted, a day, or a word of
+ * the sweep's. What is past it can come from an app, so the mail says the entry's `name` instead.
+ */
+function sweepErrorLine(e: PlatformSweepReport['errors'][number]): string {
+  const unit = e.id.split(':')[0]!;
+  const refusal = [e.status, codeSaid(e.code)].filter((v) => v != null).join(' ');
+  return `${e.kind} ${/^[\w*-]+$/.test(unit) ? unit : 'unknown'}${e.name ? ` ${e.name}` : ''}${refusal ? ` [${refusal}]` : ''}${e.own ? `: ${e.error}` : ''}`;
 }
 
-function truncate(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+/** A reference that reads as an id (a ULID, a provider's trace handle), and not as a word a text spelled there. */
+const opaqueReference = (reference: string | null) =>
+  reference !== null && /^(?=.*\d)[a-z0-9]{12,64}$/i.test(reference) ? reference : undefined;
+
+/** The intent kinds the platform runs. An app enqueues a kind as a string, so any other is `unknown` in the mail. */
+const INTENT_KINDS: ReadonlySet<string> = new Set([
+  PROVISION_SIBLING_KIND, PROVISION_CHILD_KIND, PROVISION_TENANT_KIND, PROVISION_RECONCILE_KIND, ARCHIVE_SCOPE_KIND,
+  SET_ENTITLEMENTS_KIND, SET_PAYMENT_STANDING_KIND, PEER_INVOKE_KIND, MODEL_USAGE_KIND, SWEEP_RUNS_KIND, SEND_EMAIL_KIND,
+  DELIVER_LOGOUT_KIND, CONNECT_PROVIDER_KIND, CONNECT_LINK_SEND_KIND, CONNECT_CREDENTIAL_KIND, ...RELAY_WRITE_KINDS, 'undecodable',
+]);
+
+/** The operations filed from a connection's own row, whose provider follows the colon. */
+const CONNECTION_OPERATIONS: ReadonlySet<string> = new Set(['sweep.connector', 'webhook.connector']);
+
+/** A ledger row's operation, less what the directory or the platform did not say of it. A route's own `:param` follows a space. */
+function operationSaid(operation: string, apps: ReadonlySet<string>): string {
+  const intent = /^intent\.(.*)$/s.exec(operation)?.[1];
+  if (intent !== undefined) return INTENT_KINDS.has(intent) ? operation : `intent.${intent.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX) ? 'connector' : 'unknown'}`;
+  const [, word, name] = /^([\w.-]+):(.*)$/s.exec(operation) ?? [];
+  if (word === undefined) return operation;
+  // The provider of a connection's own row, and an installed app.
+  const known = CONNECTION_OPERATIONS.has(word) ? connectionProvider.safeParse(name).success : word === 'sweep.vertical-events' && apps.has(name!);
+  return known ? operation : word;
+}
+
+/**
+ * A row of the failure ledger, and the console page that shows its reason: by its reference, which also shows
+ * the row filed beside it, or by its own id (the console's `failureLink` reads both). Never its text, and an app by its slug only where the directory holds it.
+ */
+function failureLine(f: OpsFailureEntry, apps: ReadonlySet<string>, consoleUrl: string | undefined): DigestLine {
+  const refusal = [f.status, codeSaid(f.code), f.origin].filter((v) => v != null).join(' ');
+  const reference = opaqueReference(f.reference);
+  const said = [
+    f.at,
+    // A stage is one word of the platform's; a sentence there is dropped.
+    [operationSaid(f.operation, apps), /^[\w.-]+$/.test(f.stage ?? '') ? f.stage : null].filter(Boolean).join('/'),
+    f.vertical !== null && apps.has(f.vertical) ? `vertical=${f.vertical}` : null,
+    f.tenantId ? `tenant=${f.tenantId}` : null,
+    refusal ? `[${refusal}]` : null,
+    reference ? `reference=${reference}` : null,
+  ].filter(Boolean).join(' ');
+  return { said, ...(consoleUrl ? { href: `${consoleUrl.replace(/\/+$/, '')}/failures/${reference ?? `row/${f.id}`}` } : {}) };
 }
 
 function messageOf(err: unknown): string {

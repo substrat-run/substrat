@@ -1,5 +1,100 @@
 # @substrat-run/elements
 
+## 0.15.3
+
+### Patch Changes
+
+- d83129b: `<sub-assistant>` keeps following an answer for a reader who scrolls to just short of its end.
+- 901018d: `<sub-assistant>`'s text box is at least 16px on a touch screen, so Safari on a phone does not zoom in on it.
+- Updated dependencies [840f478]
+- Updated dependencies [93ba9b1]
+- Updated dependencies [7499e3b]
+- Updated dependencies [b1c6735]
+- Updated dependencies [8346f3e]
+- Updated dependencies [76e9c05]
+- Updated dependencies [812b9cc]
+- Updated dependencies [d636999]
+- Updated dependencies [66a4ba3]
+- Updated dependencies [509b768]
+- Updated dependencies [ad31b8b]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [e8185ac]
+- Updated dependencies [753904b]
+- Updated dependencies [d636999]
+- Updated dependencies [6eb27f5]
+- Updated dependencies [f019d66]
+- Updated dependencies [d636999]
+- Updated dependencies [4061bd6]
+- Updated dependencies [96f0143]
+- Updated dependencies [330e1b2]
+- Updated dependencies [d636999]
+- Updated dependencies [f4dc41d]
+- Updated dependencies [8bd0a23]
+  - @substrat-run/contracts@0.297.0
+
+## 0.15.2
+
+### Patch Changes
+
+- Updated dependencies [0a1a47f]
+- Updated dependencies [b3ce7d0]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [a0ed486]
+- Updated dependencies [8be06d9]
+  - @substrat-run/contracts@0.296.0
+
+## 0.15.1
+
+### Patch Changes
+
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [7d695f3]
+- Updated dependencies [8393ef7]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [7b36667]
+- Updated dependencies [d57ed61]
+  - @substrat-run/contracts@0.295.0
+
+## 0.15.0
+
+### Minor Changes
+
+- 9374b9c: `<sub-activity>`: one record's timeline, newest first, a page at a time — what happened, when and by whom. The app's read is passed as a function (`source.load`); an entry is `{ id, type, occurredAt, who? }` with `who` the words to show, decided by the app's operation per caller, and an entry without one reads "Someone", and an event type without a label from the app reads "made a change". At `@substrat-run/elements/activity` and `/activity-model`; `ActivityLabels` and `registerActivityLabels` for its words.
+- ede3f7e: `<sub-app-shell>`: the frame of an app on Web Awesome's `wa-page`, with a header carrying `<sub-user-menu>`, a sidebar or top navigation that becomes a drawer on a narrow screen, and the page area; `AppShellLabels` and `registerAppShellLabels` for its words, at `@substrat-run/elements/app-shell` only, not in the root import, with its logic at `/app-shell-model`.
+- 39f0070: `<sub-attachments>`: one record's files — the list, an upload through a link the app mints, a preview for a fixed list of safe types, and a remove. The app's list route and mint operation are passed as functions (`source`); each upload mints right before it, a 410 mints once more, and 413, 415, 410, 403 and a lost network each say so on their file. At `@substrat-run/elements/attachments` and `/attachments-model`; `AttachmentsLabels` and `registerAttachmentsLabels` for its words.
+- 985a6a6: `<sub-chart>` and `<sub-stat-tile>`: a bar or line chart and a one-number tile with its trend, drawn as SVG with no charting library. The app's own aggregate is passed as a function (`source.load`); values stay decimal strings, the same numbers are always a table, series differ by dash, pattern and mark as well as colour, and a chart past its limits says so instead of dropping points. At `@substrat-run/elements/chart`, `/chart-model` and `/stat-tile`; `registerChartLabels` and `registerStatTileLabels` for their words.
+- ae30017: `@substrat-run/elements/controls/<name>` for `accordion`, `drawer`, `toast`, `tooltip`, `pagination` and `number-input`: each registers one Web Awesome control and its item, from the copy this package depends on. `/controls` is unchanged.
+- 14d9eb4: `<sub-entity-detail>`: one record's read view, with its fields as label/value pairs in the table's kinds and formatting, its related lists as embedded `<sub-entity-table>`s and the table's `RowAction`s on it; loading, not found, not allowed and failed are told apart. At `@substrat-run/elements/entity-detail` only, not in the root import, with its logic at `/entity-detail-model`; `EntityDetailLabels` and `registerEntityDetailLabels` for its words.
+- b99d21e: `<sub-filter-bar>`: the views, equality filters and search of a read, bound to a `TableQuery` and usable outside the table. It is the table's own toolbar, moved out so the table draws it rather than a copy; the table looks and behaves as before, and also takes a `query` set after its first read. It keeps no query: it sends the next one (`sub-filter-change`) for whoever holds the state. At `@substrat-run/elements/filter-bar` and `/filter-bar-model`; `FilterBarLabels` and `registerFilterBarLabels` for its words.
+- 1b262e0: `SubstratElementsJsx` at `@substrat-run/elements/jsx`: every `sub-*` element's properties and attributes as a JSX type an app opts into with one line, read off the elements' own `HTMLElementTagNameMap` entries. `<sub-activity>`, `<sub-chart>`, `<sub-row-menu>` and `<sub-stat-tile>` now declare theirs.
+- 7b8491f: `RowAction.confirm`: one rule for whether the table asks before an action runs. `true` asks from the row's buttons, "More", the bulk bar (once, with the count) and the row menu; `false` asks nowhere; absent keeps today's behaviour (the menu asks for a danger action, the buttons do not).
+- 610c984: `<sub-entity-table context-menu>`: a menu of the row's actions at a right-click, the menu key or a long touch press, with the browser's own menu kept for links, inputs and selected text, and a danger action asking first (the row's buttons do not ask, so an app that asks inside `run()` asks twice from the menu). `RowAction.allowed(row)` (synchronous) narrows it per row. `<sub-row-menu>` at `@substrat-run/elements/row-menu` and `/row-menu-model`; `registerRowMenuLabels` for its words.
+- 721fb23: A sign-in that gives someone no access here ends on the host's own page (who they are signed in as, what to do) instead of back on an app page that still says "sign in"; `noAccessPage: false` opts out.
+  With `unbound`, `/api/me` answers `no-access` (with `ownerSeatUnclaimed`, `ownerAddressReserved`) to a signed-in person an unclaimed owner seat did not seat, instead of `needs-setup`.
+  `<sub-auth-gate>` says when the owner seat is reserved for the address the app was installed with, without naming it.
+  A scaffolded project opts in to `unbound` through `src/door.ts`.
+
+### Patch Changes
+
+- 10de5af: `<sub-attachments>`: every upload is told to the app however it ends — `sub-attachment-uploaded` and the new `sub-attachment-failed` carry the file's name (and the reason) and the `source` it was added under, so a file added before the element was bound to another record still reaches the app. A retry after a lost reply reads the list first and does not send a file the list already holds a record of with the same `sha256`.
+- 14d9eb4: A table cell's link is drawn only for a web, mail or phone address.
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/contracts@0.294.0
+
 ## 0.14.13
 
 ### Patch Changes

@@ -82,6 +82,8 @@ export {
 export {
   defineDeliveryBrokerSupervisorDO,
   registerSupervisedDeliveryBroker,
+  chooseBrokerForm,
+  type SupervisedDeliveryBrokerOptions,
   brokerFacetEntrySource,
   brokerFacetCodeFrom,
   BROKER_FACET_EXPORT,
@@ -194,7 +196,7 @@ export {
   type RoutesLiveAsk,
   type RoutesLiveHandle,
 } from './routes-live.js';
-export type { DirectoryInventory } from './control-plane-do.js';
+export type { DirectoryArmedWork, DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {
   DirectoryRegistryDO,
@@ -266,6 +268,7 @@ export {
   type TenantDueKind,
   type TenantDueRecheck,
   type TenantDueRow,
+  type TenantDueState,
   type TenantDueWorkDo,
 } from './tenant-due-work-do.js';
 // K-69's safety net (#3540): which tenants' due-work objects are overdue, read from one index.
@@ -399,3 +402,4 @@ export {
 export type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 
 export { signV4 } from './directory-object-export.js';
+export { SCOPE_WAKE_LAKE_HOLD_MS } from './scope-wake.js';

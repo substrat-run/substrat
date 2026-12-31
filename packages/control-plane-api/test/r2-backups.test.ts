@@ -55,6 +55,14 @@ describe('r2 scope-backup store (#493)', () => {
     expect(held?.header.unreadableIndexes).toEqual([left]);
   });
 
+  it('writes nothing of a copy holding a value that was lost before it got here', async () => {
+    const { bucket, objects } = fakeBucket();
+    const dump = dumpAt('2026-08-06T10:00:00.000Z');
+    const lost = { ...dump, tables: [{ ...dump.tables[0]!, rows: [['c1', {}]] }] };
+    await expect(putDump(createR2BackupStore(bucket), null, lost)).rejects.toThrow('table "customers", column "email" was read as a value no database column can hold');
+    expect([...objects.keys()]).toEqual([]);
+  });
+
   it('stores a backup as entries under a manifest written last, and reads each entry back (#2839)', async () => {
     const { bucket, objects } = fakeBucket();
     const store = createR2BackupStore(bucket);
@@ -244,8 +252,9 @@ describe('r2 access-log sink (K-24)', () => {
     const { ref } = await sink.ship(batch);
 
     // The key is the batch's own id range — which is also its time range, since a ULID
-    // sorts chronologically. "Which file holds this row" needs no manifest.
-    expect(ref).toBe(`access-log/${ulidLike('1')}-${ulidLike('2')}.ndjson`);
+    // sorts chronologically. "Which file holds this row" needs no manifest. The digest of
+    // its ids after it makes the name this batch's alone.
+    expect(ref).toMatch(new RegExp(`^access-log/${ulidLike('1')}-${ulidLike('2')}-[0-9a-f]{16}\\.ndjson$`));
 
     const stored = objects.get(ref)!;
     // Trailing newline included: every line is complete, so a truncated object still
@@ -280,6 +289,19 @@ describe('r2 access-log sink (K-24)', () => {
     expect([...objects.keys()]).toHaveLength(1);
   });
 
+  it('two overlapping passes with the same first and last id write two objects, so a late row is in one of them', async () => {
+    const { bucket, objects } = fakeBucket();
+    const sink = createR2AccessLogSink(bucket);
+    const [a, late, c] = [entry(ulidLike('1'), '2026-08-01T00:00:00.000Z'), entry(ulidLike('2'), '2026-08-01T00:01:00.000Z'), entry(ulidLike('3'), '2026-08-01T00:02:00.000Z')];
+    // One pass read before the late row landed, the other after; the smaller batch is written last.
+    const larger = await sink.ship([a, late, c]);
+    const smaller = await sink.ship([a, c]);
+    expect(smaller.ref).not.toBe(larger.ref);
+    expect(objects.size).toBe(2);
+    const held = [...objects.values()].flatMap((o) => o.body.trimEnd().split('\n').map((l) => (JSON.parse(l) as AccessLogEntry).id));
+    expect(held).toContain(late.id);
+  });
+
   it('refuses an empty batch instead of returning a ref to nothing', async () => {
     const { bucket, objects } = fakeBucket();
     const sink = createR2AccessLogSink(bucket);
@@ -298,6 +320,8 @@ describe('r2 access-log sink (K-24)', () => {
  */
 describe('stored-copy retention (#557)', () => {
   const NOW = () => new Date('2026-08-08T00:00:00.000Z');
+  /** A store's clock before every end these cases file, where what is listed is not the question. */
+  const BEFORE_ENDS = () => new Date('2026-07-31T00:00:00.000Z');
 
   it('drops scope copies older than the window and keeps the rest', async () => {
     const { bucket, objects } = fakeBucket(2); // page size 2: the walk must paginate
@@ -347,7 +371,7 @@ describe('stored-copy retention (#557)', () => {
 
     it('goes at its own end, whole, and no copy without one is ever reached', async () => {
       const { bucket, objects } = fakeBucket(1); // page size 1: every walk must paginate
-      const store = createR2BackupStore(bucket);
+      const store = createR2BackupStore(bucket, { now: NOW });
       const kept = '2026-01-01T00:00:00.000Z'; // a person's backup or a reap's, older than anything here
       await ending(store, kept, undefined);
       const ended = await ending(store, '2026-07-08T00:00:00.000Z', '2026-08-07T00:00:00.000Z');
@@ -356,9 +380,13 @@ describe('stored-copy retention (#557)', () => {
       expect(ended).toMatchObject({ expiresAt: '2026-08-07T00:00:00.000Z' });
       expect((await store.list({ tenantId: 'ten1', scopeId: 'sc1' })).map((b) => [b.capturedAt, b.expiresAt])).toEqual([
         ['2026-07-10T00:00:00.000Z', '2026-08-09T00:00:00.000Z'],
-        ['2026-07-08T00:00:00.000Z', '2026-08-07T00:00:00.000Z'],
         [kept, undefined],
       ]);
+      // Past its end, the copy is not read either, though its bytes are there until the pass.
+      const at = { tenantId: 'ten1', scopeId: 'sc1', capturedAt: ended!.capturedAt };
+      expect(await store.get(at)).toBeNull();
+      await expect(store.verify!(at)).rejects.toThrow('it has ended');
+      expect(objects.has(`scopes/ten1/sc1/${at.capturedAt}.json`)).toBe(true);
 
       // Two ended: the finished copy and the one that never got its manifest.
       expect(await pruneEndedScopeBackups(bucket, { now: NOW })).toBe(2);
@@ -368,9 +396,22 @@ describe('stored-copy retention (#557)', () => {
       expect(await pruneEndedScopeBackups(bucket, { now: NOW })).toBe(0);
     });
 
+    it('holds a copy no reader is given, until its bytes are deleted', async () => {
+      const { bucket } = fakeBucket(1);
+      const store = createR2BackupStore(bucket, { now: NOW });
+      const scope = { tenantId: 'ten1', scopeId: 'sc1' };
+      expect(await store.holds(scope)).toBe(false);
+      // It never got its manifest, and its end has passed.
+      await ending(store, '2026-07-07T00:00:00.000Z', '2026-08-06T00:00:00.000Z', false);
+      expect(await store.list(scope)).toEqual([]);
+      expect(await store.holds(scope)).toBe(true);
+      expect(await pruneEndedScopeBackups(bucket, { now: NOW })).toBe(1);
+      expect(await store.holds(scope)).toBe(false);
+    });
+
     it('a pass deletes at most its share, the oldest end first, and keeps a marker it cannot read', async () => {
       const { bucket, objects } = fakeBucket();
-      const store = createR2BackupStore(bucket);
+      const store = createR2BackupStore(bucket, { now: BEFORE_ENDS });
       await bucket.put('scope-backup-expiry/soon/ten1/sc1/x', '');
       for (const day of ['03', '01', '02']) await ending(store, `2026-07-${day}T00:00:00.000Z`, `2026-08-${day}T00:00:00.000Z`);
       expect(await pruneEndedScopeBackups(bucket, { now: NOW, limit: 2 })).toBe(2);
@@ -388,7 +429,7 @@ describe('stored-copy retention (#557)', () => {
 
   it('ends every copy of one scope: finished, cut off, or a legacy whole dump, and keeps a sooner end (K-84)', async () => {
     const { bucket, objects } = fakeBucket(1); // page size 1: the walk must paginate
-    const store = createR2BackupStore(bucket);
+    const store = createR2BackupStore(bucket, { now: BEFORE_ENDS });
     const [sooner, end, later] = ['2026-08-01T00:00:00.000Z', '2026-08-07T00:00:00.000Z', '2026-08-20T00:00:00.000Z'];
     const scope = { tenantId: 'ten1', scopeId: 'sc1' };
     const begin = (capturedAt: string, scopeId: string, expiresAt?: string) => {
@@ -425,7 +466,7 @@ describe('stored-copy retention (#557)', () => {
   it('an end whose marker could not be written is filed by the retry at the date the listing already names (K-84)', async () => {
     let down = true;
     const { bucket, objects } = fakeBucket(100, { failOn: (key) => down && key.startsWith('scope-backup-expiry/') });
-    const store = createR2BackupStore(bucket);
+    const store = createR2BackupStore(bucket, { now: BEFORE_ENDS });
     const at = { tenantId: 'ten1', scopeId: 'sc1' };
     await putDump(store, null, dumpAt('2026-07-01T00:00:00.000Z', at.tenantId, at.scopeId));
     await expect(store.endAll({ ...at, expiresAt: '2026-08-01T00:00:00.000Z' })).rejects.toThrow();
@@ -472,13 +513,20 @@ describe('stored-copy retention (#557)', () => {
     const first = ulidAt('2025-03-01T00:00:00.000Z', 'C1');
     const last = ulidAt('2025-03-02T00:00:00.000Z', 'C2');
     await bucket.put(`access-log/${first}-${last}.ndjson`, '{}\n');
+    // The same, in the form with the batch's digest after the range.
+    const digestedFirst = ulidAt('2025-04-01T00:00:00.000Z', 'D1');
+    const digestedLast = ulidAt('2025-04-02T00:00:00.000Z', 'D2');
+    await bucket.put(`access-log/${digestedFirst}-${digestedLast}-0123456789abcdef.ndjson`, '{}\n');
+    // A digest of another length is no name of either form: undatable, kept.
+    await bucket.put(`access-log/${digestedFirst}-${digestedLast}-0123.ndjson`, '{}\n');
     // Undatable: no metadata and no ULID pair in the name. Kept.
     await bucket.put('access-log/manual-export.ndjson', '{}\n');
 
-    expect(await pruneAccessLogBatches(bucket, { olderThanDays: 365, now: NOW })).toBe(2);
+    expect(await pruneAccessLogBatches(bucket, { olderThanDays: 365, now: NOW })).toBe(3);
     const kept = [...objects.keys()];
     expect(kept).toContain('access-log/manual-export.ndjson');
+    expect(kept).toContain(`access-log/${digestedFirst}-${digestedLast}-0123.ndjson`);
     expect(kept.some((k) => k.includes('B1'))).toBe(true);
-    expect(kept.some((k) => k.includes('A1') || k.includes('C1'))).toBe(false);
+    expect(kept.some((k) => k.includes('A1') || k.includes('C1') || k.endsWith('-0123456789abcdef.ndjson'))).toBe(false);
   });
 });

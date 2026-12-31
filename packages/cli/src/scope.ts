@@ -4,14 +4,17 @@ import {
   DUMP_OBJECTS_QUERY,
   dumpObjectsOf,
   isRuntimeTable,
+  jsonDump,
   type DumpObjectRow,
   replayDumpObjects,
   problemDetail,
   rebindReviewReasonIn,
   scopeId,
   scopeStoreDump,
+  tablesFromJson,
   tenantId,
   type MigrationDiff,
+  plainIntegers,
 } from '@substrat-run/contracts';
 /**
  * `substrat scope pull <scopeId>` — bring a scope's data to the local inner loop
@@ -52,6 +55,8 @@ interface Backup {
   capturedAt?: string;
   /** Present when the file named scope stores. Absent leaves them untouched on restore. */
   stores?: { binding: string; driver: string; tables: DumpTable[] }[];
+  /** A `.dump.json`'s own word on whether it is masked, sent on as the file has it. */
+  masked?: unknown;
 }
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
@@ -77,11 +82,14 @@ export async function resolveTenantId(
   return match.id;
 }
 
-/** SQLite bind values are null/string/number/bigint; anything else stringifies. */
-const bindable = (v: unknown): null | string | number | bigint =>
-  v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint'
-    ? (v as null | string | number | bigint)
+/** SQLite bind values are null/string/number/bigint/bytes; anything else stringifies. */
+const bindable = (v: unknown): null | string | number | bigint | Uint8Array =>
+  v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint' || v instanceof Uint8Array
+    ? v
     : JSON.stringify(v);
+
+/** Bytes of no length, which `node:sqlite` binds as NULL: written into the statement instead. */
+const isEmptyBytes = (v: unknown): boolean => v instanceof Uint8Array && v.length === 0;
 
 /** Write the dump as a real SQLite file. False when node:sqlite is unavailable. */
 async function writeSqlite(path: string, dump: PulledDump): Promise<boolean> {
@@ -111,9 +119,13 @@ async function writeSqlite(path: string, dump: PulledDump): Promise<boolean> {
       db.prepare(t.ddl).run();
       if (t.rows.length === 0) continue;
       const cols = t.columns.map((c) => `"${c}"`).join(', ');
-      const marks = t.columns.map(() => '?').join(', ');
-      const stmt = db.prepare(`INSERT INTO "${t.name}" (${cols}) VALUES (${marks})`);
-      for (const row of t.rows) stmt.run(...row.map(bindable));
+      const stmts = new Map<string, ReturnType<typeof db.prepare>>();
+      for (const row of t.rows) {
+        const marks = t.columns.map((_, i) => (isEmptyBytes(row[i]) ? "x''" : '?')).join(', ');
+        const stmt = stmts.get(marks) ?? db.prepare(`INSERT INTO "${t.name}" (${cols}) VALUES (${marks})`);
+        stmts.set(marks, stmt);
+        stmt.run(...row.filter((v) => !isEmptyBytes(v)).map(bindable));
+      }
     }
     // #2820: the module tables' own indexes and triggers, after every row they judge.
     replayDumpObjects(objects, (ddl) => db.prepare(ddl).run());
@@ -135,8 +147,8 @@ export async function pullScope(opts: {
     () => planeFor(opts.controlPlaneUrl, opts.header).exportScope(opts.tenantId, opts.scopeId, opts.full),
     (e) => new Error(problemDetail(refusalBody(e)) ?? `pull refused: ${e.status} ${e.statusText}`),
   );
-  // #2820: a masked pull carries no module indexes or triggers, which masked values would break.
-  const dump = pulled.masked ? { ...pulled, tables: pulled.tables.map(({ objects: _, ...t }) => t) } : pulled;
+  // #2820: a masked pull carries none of the module's indexes, triggers and views, and says nothing about them.
+  const dump = pulled.masked ? { ...pulled, tables: pulled.tables.map(({ objects: _o, objectKinds: _k, ...t }) => t) } : pulled;
   // The WHOLE rule, checked before EITHER writer, so the node-<22.13 JSON fallback
   // cannot leave a dump on disk that a later `scope restore` would then have to
   // refuse. Names alone would not do it: `writeSqlite` returns before its own check
@@ -162,7 +174,7 @@ export async function pullScope(opts: {
     // leaves the previous complete `.dump.json` instead of a truncated one.
     const staged = `${file}.${process.pid}.tmp`;
     try {
-      writeFileSync(staged, JSON.stringify(dump, null, 2));
+      writeFileSync(staged, JSON.stringify(jsonDump(dump), null, 2));
       renameSync(staged, file);
     } catch (e) {
       rmSync(staged, { force: true });
@@ -182,12 +194,16 @@ export async function pullScope(opts: {
   }
   if (dump.masked) {
     console.log('  pseudonymized: recognized PII columns carry deterministic fake values,');
-    console.log('    not real ones. Free text and national identifiers read [masked], and a');
-    console.log('    column the heuristic does not recognize is untouched.');
+    console.log('    not real ones. Free text and national identifiers read [masked]. A column,');
+    console.log('    or a field in an event or request payload, not recognized by name is kept');
+    console.log('    as it is. Stored results and job records are not in the file.');
     console.log('    Still personal data — a rare combination can re-identify. Pass --full');
     console.log('    for a break-glass pull of the real values.');
-    console.log('  masked pulls carry no module indexes or triggers: a restore from this file');
-    console.log('    puts none back.');
+    console.log('  for looking, not for putting back: a masked pull carries no module indexes,');
+    console.log('    triggers, stored results or jobs, so a restore from this file puts none back.');
+    console.log('  ids are kept as they are: an app that uses an address as an id shows it in the file.');
+    console.log('  a masked file does not restore over a live app’s data; it loads into a preview,');
+    console.log('    a named environment or a local world.');
   } else {
     console.log('  ⚠ FULL-FIDELITY pull: this file contains real customer data.');
     console.log('    Treat it as production data — do not share it, delete it when done.');
@@ -203,6 +219,7 @@ async function readDump(file: string): Promise<Backup> {
     // AND the schema text — ends up in SQL on the server's loader. Refuse a crafted
     // one here rather than forwarding it: the server refuses it too, but a dump that
     // never leaves the machine is the property this end is claiming.
+    parsed.tables = tablesFromJson(parsed.tables);
     assertReplayableDump(parsed.tables);
     // FK-order before we POST — the server inserts in the order it receives, and an
     // older control plane defers no FK check, so parents must arrive before children.
@@ -224,7 +241,7 @@ async function readDump(file: string): Promise<Backup> {
       if (!parsedStores.success) throw new Error(`${file} has an invalid stores list`);
       stores = parsedStores.data;
     }
-    return { tables: orderTablesByForeignKeys(parsed.tables), origin, capturedAt, stores };
+    return { tables: orderTablesByForeignKeys(parsed.tables), origin, capturedAt, stores, masked: (parsed as { masked?: unknown }).masked };
   }
   let DatabaseSync: (typeof import('node:sqlite'))['DatabaseSync'];
   try {
@@ -236,22 +253,28 @@ async function readDump(file: string): Promise<Backup> {
   try {
     const tables: DumpTable[] = [];
     // #2820: the module tables' own indexes and triggers ride with them, as an export carries them.
-    const objects = dumpObjectsOf(db.prepare(DUMP_OBJECTS_QUERY).all() as DumpObjectRow[]);
-    const rows = db
-      .prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`)
-      .all() as { name: string; sql: string }[];
-    for (const t of rows.filter((r) => !isRuntimeTable(r.name))) {
+    const rows = (
+      db.prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`).all() as { name: string; sql: string }[]
+    ).filter((r) => !isRuntimeTable(r.name));
+    const objects = dumpObjectsOf(db.prepare(DUMP_OBJECTS_QUERY).all() as DumpObjectRow[], rows.map((r) => r.name));
+    for (const t of rows) {
       // `sqlite_master` is data in the file we were handed, so its names are as
       // untrusted as a JSON dump's — check before interpolating, not after.
       assertSqlIdentifier(t.name, 'table name');
       const cols = (db.prepare(`PRAGMA table_info("${t.name}")`).all() as { name: string }[]).map((c) => c.name);
       for (const c of cols) assertSqlIdentifier(c, `column name in table ${JSON.stringify(t.name)}`);
-      const data = db.prepare(`SELECT * FROM "${t.name}"`).all() as Record<string, unknown>[];
-      tables.push({ name: t.name, ddl: t.sql, columns: cols, rows: data.map((r) => cols.map((c) => r[c])), ...objects(t.name) });
+      const read = db.prepare(`SELECT * FROM "${t.name}"`);
+      // Read as numbers, an integer past 2^53 fails the read.
+      read.setReadBigInts(true);
+      const data = read.all() as Record<string, unknown>[];
+      tables.push({ name: t.name, ddl: t.sql, columns: cols, rows: plainIntegers(data.map((r) => cols.map((c) => r[c]))), ...objects(t.name) });
     }
     // A file holding none (a pull from before they were written, or a masked one) carries no
     // `objects` at all, so the restore records them as not carried rather than as none.
     if (!tables.some((t) => t.objects?.length)) for (const t of tables) delete t.objects;
+    // Nor does it say it looked for views when it holds none: a file pulled before views were carried
+    // cannot be told from one that had none, so the restore refuses it only when the app's migrations make one.
+    if (!tables.some((t) => t.objects?.some((o) => o.type === 'view'))) for (const t of tables) delete t.objectKinds;
     const namedOrigin = /^([0-9A-HJKMNP-TV-Z]{26})__([0-9A-HJKMNP-TV-Z]{26})\.sqlite$/i.exec(basename(file));
     const origin = namedOrigin
       ? { tenantId: tenantId.parse(namedOrigin[1]!.toUpperCase()), scopeId: scopeId.parse(namedOrigin[2]!.toUpperCase()) }
@@ -276,8 +299,12 @@ export async function restoreScope(opts: {
   tenantId: string;
   scopeId: string;
   file: string;
+  /** A person's word to load a dump the platform refuses for its schema; the admin log records the reason. */
+  acceptSchemaLoss?: { reason: string };
+  /** Platform staff's word to load the cells the dump has no value for as NULL; the admin log records the reason. */
+  acceptEmptyCells?: { reason: string };
 }): Promise<void> {
-  const { tables, origin, capturedAt, stores } = await readDump(opts.file);
+  const { tables, origin, capturedAt, stores, masked } = await readDump(opts.file);
   const source = origin ?? { tenantId: opts.tenantId, scopeId: opts.scopeId };
   const rows = tables.reduce((n, t) => n + t.rows.length, 0);
   await viaPlane(
@@ -290,6 +317,9 @@ export async function restoreScope(opts: {
         capturedAt: capturedAt ?? new Date().toISOString(),
         tables,
         ...(stores === undefined ? {} : { stores }),
+        ...(masked === undefined ? {} : { masked }),
+        ...(opts.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
+        ...(opts.acceptEmptyCells ? { acceptEmptyCells: opts.acceptEmptyCells } : {}),
       }),
     (e) => {
       // The control plane's 422 for a dump it could not load is `{ detail: <the loader's complaint>,

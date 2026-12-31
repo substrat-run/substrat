@@ -347,7 +347,7 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([both], 'provisionInstance', 'configureInstance', 'readPreviewConfig', 'serviceAccounts', 'carryServiceAccounts', 'seedWorld', 'personas', 'reconcileInstance', 'seatEnvironment',
       'mintOwnerClaim', 'inviteMember', 'changeMemberRole', 'removeMember', 'transferOwner', 'connectorInvoke', 'connectorOpenAttachment',
       'connectorOpenAttachmentStream', 'connectorGrants', 'roleState', 'checkPreviewClient', 'mintPreviewClient', 'retirePreviewClients',
-      'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'ensureMachineClient', 'pauseMachineClient', 'removeMachineClient', 'deleteScope', 'erasePerson', 'personLogins',
+      'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'ensureMachineClient', 'pauseMachineClient', 'removeMachineClient', 'issuerRewindState', 'checkIssuerRewind', 'takeIssuerPoint', 'startIssuerRewind', 'settleIssuerRewind', 'endIssuerRewind', 'deleteScope', 'erasePerson', 'personLogins',
       'answerPlatformContract', 'sweepOrphanAttachments', 'verticalInvoke', 'verticalRunStatus', 'exportedEvents', 'importState', 'importEvents', 'importCursorMove'),
     ...each([T, S], 'ownerSeat', 'listMembers', 'listRoleSeats', 'listPlatformRequests', 'issuerDeliveryMode', 'listPlatformRequestHistory', 'routeDueDeliveries'),
     ...each([T, S, X, 'x'], 'getPendingPlatformRequest', 'retryPlatformRequest', 'retryExecutorDelivery'),
@@ -379,7 +379,10 @@ describe('every call a client makes, resolved for a scope', () => {
     undrainedEvents: [S, 5],
     markEventsDrained: [S, [X], at],
     pruneDrainedEvents: [S, at, 5],
+    pruneDrainedEventsReporting: [S, at, 5],
+    acknowledgeOutboxPruneReport: [S, 7],
     pruneDrainedEventsCompared: [S, at, 5],
+    takeOutboxPruneHandOff: [S, { versionId: X, leaseMs: 5 }, at, 5],
     redrainEvents: [S, at],
     rollbackScopeFromFacet: [T, S],
     sourceReadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsr_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, itemId: 'a.pdf' }],
@@ -388,9 +391,9 @@ describe('every call a client makes, resolved for a scope', () => {
     sourceUploadSettle: [{ scopeId: S, sessionId: Y, event: { kind: 'ended', outcome: 'aborted' } }],
     staffRead: [{ tenantId: T, scopeId: S, name: 'agent-feedback', query: { since: '2026-12-01' } }],
   };
-  /** The methods that send nothing of their own: each is reached through the ones above. */
-  const HELPERS = ['seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
-    'attachmentReadUrl', 'previewClientCall', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
+  /** The methods that send nothing of their own: each is reached through the ones above (`scriptRef` is a getter, #5537). */
+  const HELPERS = ['scriptRef', 'seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
+    'attachmentReadUrl', 'previewClientCall', 'issuerRewindCall', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
     'parseInternal', 'crossVerticalCall', 'postInternal', 'getInternal', 'getInternalWithin', 'getInternalResponse', 'facetMoveAnswer', 'owedErasureFields'];
 
   it('names its tenant and its scope in its envelope, a new method included: one left out of the table is red', async () => {

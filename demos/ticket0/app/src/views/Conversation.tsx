@@ -25,7 +25,6 @@ import {
 import { agentName, agents, assignableStaff } from '../agents.js';
 import { everyPage } from '../staff.js';
 import { isAnonymous, nameOf } from '../contacts.js';
-import { LIVE_MODE } from '../live-mode.js';
 import { Avatar, EventDivider, OwnerPicker, StateBadge, Unassigned, ago, clock } from '../ui.js';
 import {
   useConversationData,
@@ -38,10 +37,6 @@ import {
   type Usage,
   type WidgetSession,
 } from './conversation-data.js';
-import { useLegacyConversationData } from './legacy/conversation-data.js';
-
-/** Chosen once: a page never changes path while it is open (`live-mode.ts`). */
-const useConversation = LIVE_MODE === 'feed' ? useLegacyConversationData : useConversationData;
 
 export function ConversationView({
   id,
@@ -55,7 +50,7 @@ export function ConversationView({
   go: (v: View) => void;
 }) {
   const { conv, messages, turns, usage, visitor, tags, vocabulary, csat, who, participants, people, error: readError, after } =
-    useConversation(id, caps?.money);
+    useConversationData(id, caps?.money);
   /** Why the last thing done here was refused. A failed read says so through `readError`. */
   const [actError, setActError] = useState<string | null>(null);
   const error = actError ?? readError;

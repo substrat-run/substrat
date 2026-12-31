@@ -174,7 +174,7 @@ export function oidcBuilderReader(host: CloudflareScopeHost, env: OidcEnv): Buil
     if (!chosen && install) throw substratError('forbidden', 'Installing or updating apps requires app management permission in this workspace.');
     if (!chosen) return null;
 
-    const builder = { actor: await builderActorFor(user.id), tenantId: chosen.id, tenantSlug: chosen.slug };
+    const builder = { actor: await builderActorFor(user.id), tenantId: chosen.id, tenantSlug: chosen.slug, signedInAs: { id: user.id } };
     if (!install) return builder;
     // #4599: the person, for an install's owner seat — their address only where their issuer verified it.
     const verifiedEmail = user.email && emailRefusalOf(user) === null ? user.email : undefined;

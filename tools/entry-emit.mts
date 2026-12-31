@@ -43,7 +43,7 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from '
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EntryEmitError, renderEntry, type EntryOperationsImport } from '../packages/model-emit/src/emit-entry.js';
-import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
+import { deployedEntryOf, entryWarnings } from '../packages/boundary-lint/dist/index.js';
 import { foldDependencies } from '../packages/contracts/dist/index.js';
 import { packageJson } from '../packages/create-substrat/project-files.js';
 import { templates } from './template-sync.mjs';
@@ -71,6 +71,8 @@ interface EntryDeclaration {
   host?: string;
   /** A module exporting `mcpAppRoutes(c)`, the register of the person's other apps at /api/mcp (#4532). */
   mcpApps?: string;
+  /** `true`: mount the module `substrat.connectors` names, the providers the app defines itself (#3525). */
+  connectors?: true;
   services?: string;
   people?: { resolve?: string; profile?: string };
   refreshTokens?: boolean;
@@ -98,6 +100,7 @@ interface Pkg {
     name?: string;
     slug?: string;
     permissions?: string;
+    connectors?: unknown;
     calls?: string[];
     people?: { master?: string; ttlSeconds?: number };
     /** D-89: one entry per app this one depends on, folded into `calls` and `people` as a push folds it. */
@@ -171,11 +174,13 @@ for (const group of ['demos', 'apps']) {
 // where `@substrat-run/*` resolves, and the entry is written back into the template. The header
 // names `bikeshop`, which `create-substrat` replaces with the project's name, as `substrat entry`
 // in the scaffold would write it.
-// Every template `npm create substrat` writes (`templates()`).
+// Every template `npm create substrat` writes (`templates()`): the sample, and the blank one (#4590).
 for (const t of templates()) {
-  const pkg = JSON.parse(packageJson(t.name)) as Pkg;
+  const pkg = JSON.parse(packageJson(t.name, t.kind)) as Pkg;
   const decl = pkg.substrat?.entry;
-  if (decl) opted.push({ rel: t.rel, dir: t.dir, outDir: join(ROOT, t.rel), name: t.name, pkg, decl });
+  // A template that declares no entry is not skipped: its generated entry is the file this tool exists to hold.
+  if (!decl) cannot(`${t.rel}: the package.json create-substrat writes for it declares no \`substrat.entry\``);
+  opted.push({ rel: t.rel, dir: t.dir, outDir: join(ROOT, t.rel), name: t.name, pkg, decl });
 }
 
 if (opted.length === 0) {
@@ -188,6 +193,8 @@ if (opted.length === 0) {
 const drifted: string[] = [];
 for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   const s = pkg.substrat!;
+  // Declared and acted on by nothing: a misspelt key, or connectors the entry does not mount. The CLI warns from the same list.
+  for (const w of entryWarnings(dir, s)) console.error(`entry-emit: ⚠ ${rel}: ${w}`);
   for (const field of ['out', 'model', 'operations', 'ownerRole'] as const) {
     if (!decl[field] || (Array.isArray(decl[field]) && decl[field].length === 0)) {
       cannot(`${rel}: substrat.entry is missing \`${field}\``);
@@ -300,6 +307,18 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     if (typeof mod.mcpAppRoutes !== 'function') {
       cannot(`${rel}: substrat.entry.mcpApps names ${decl.mcpApps}, which exports no mcpAppRoutes function`);
     }
+  }
+
+  // The app's own connectors (#3525), from the module a push reads their declarations from.
+  let connectors: string | undefined;
+  if (decl.connectors !== undefined) {
+    if (decl.connectors !== true) cannot(`${rel}: substrat.entry.connectors is true or absent; the module is the one substrat.connectors names`);
+    if (typeof s.connectors !== 'string' || !s.connectors) cannot(`${rel}: substrat.entry.connectors mounts the module substrat.connectors names, and it names none`);
+    const mod = await load(rel, dir, 'substrat.connectors', s.connectors);
+    if (typeof (mod.connectors as { declarations?: unknown } | undefined)?.declarations !== 'function') {
+      cannot(`${rel}: substrat.connectors names ${s.connectors}, which exports no connectors (defineConnectors(...))`);
+    }
+    connectors = specifierFor(out, s.connectors);
   }
 
   // The vertical's service accounts (#3524): one per role the provision module exports as
@@ -449,10 +468,12 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     if (typeof s.slug !== 'string' || !s.slug) cannot(`${rel}: substrat.entry.scopes: "${decl.scopes}" names the facet's isolate by the app, and substrat.slug declares none`);
     supervisor = { app: s.slug, ...(decl.scopes === 'new-supervised' ? { newScopesOnly: true } : {}) };
   }
-  // As the CLI reads it (`supervisedBrokerDeclarationRefusal`): only beside supervised scopes.
+  // As the CLI reads it (`supervisedBrokerDeclarationRefusal`): only beside supervised scopes, of either spelling.
   if (decl.broker !== undefined) {
     if (decl.broker !== 'supervised') cannot(`${rel}: substrat.entry.broker is "supervised" or absent`);
-    if (decl.scopes !== 'supervised') cannot(`${rel}: substrat.entry.broker is "supervised", and substrat.entry.scopes is not`);
+    if (decl.scopes !== 'supervised' && decl.scopes !== 'new-supervised') {
+      cannot(`${rel}: substrat.entry.broker is "supervised", and substrat.entry.scopes is neither "supervised" nor "new-supervised"`);
+    }
     supervisor = { ...supervisor, broker: true };
   }
 
@@ -503,6 +524,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       ...(decl.door !== undefined ? { door: specifierFor(out, decl.door) } : {}),
       ...(decl.host !== undefined ? { host: specifierFor(out, decl.host) } : {}),
       ...(decl.mcpApps !== undefined ? { mcpApps: specifierFor(out, decl.mcpApps) } : {}),
+      ...(connectors !== undefined ? { connectors } : {}),
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
       ...(delegated ? { delegations: true } : {}),

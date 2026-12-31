@@ -14,12 +14,15 @@
  *   A sample-data slot is signed into from "Sign in as…" (#3145): the frame is
  *   cross-site, so the app's own sign-in cannot reach the persona picker there.
  *
- * The manual URL field stays as an escape hatch for apps the user runs in their
- * own terminal.
+ * The manual URL field stays as an escape hatch for an app opened by address. The
+ * hosted studio takes https alone, which is all its page may frame; the local one
+ * also takes http, for an app the user runs in their own terminal.
  */
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { api, type StudioDataPreview, type StudioPersona, type StudioPreview, type StudioPreviewBuilding } from './api.js';
 import { retryWhileBusy } from './busy-retry.js';
+import { openAddress } from './open-address.js';
+import { PreviewFrame } from './PreviewFrame.js';
 import { browserStore, followedBuild, followRemembered, type FollowedAt, type FollowedBuild } from './followed-build.js';
 
 type DevState = 'stopped' | 'starting' | 'running' | 'error';
@@ -28,11 +31,28 @@ export function PreviewPane(props: { hosted: boolean; project: string }) {
 	return props.hosted ? <HostedPreview project={props.project} /> : <LocalPreview />;
 }
 
+/** The address field both previews have: Enter opens what was typed, or says why it does not. */
+function AddressField(props: { hosted: boolean; placeholder: string; onOpen: (url: string) => void; onRefused: (why: string | null) => void }) {
+	const [typed, setTyped] = useState('');
+	function open(): void {
+		if (!typed.trim()) return;
+		const address = openAddress(typed, { hosted: props.hosted, origin: window.location.origin });
+		if ('refused' in address) props.onRefused(address.refused);
+		else props.onOpen(address.url);
+	}
+	function type(text: string): void {
+		setTyped(text);
+		props.onRefused(null);
+	}
+	return <input value={typed} onChange={(e) => type(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && open()} placeholder={props.placeholder} />;
+}
+
 function LocalPreview() {
 	const [state, setState] = useState<DevState>('stopped');
 	const [url, setUrl] = useState<string | null>(null);
 	const [log, setLog] = useState<string[]>([]);
-	const [manual, setManual] = useState('');
+	/** Why the address typed in the field was not opened. */
+	const [refused, setRefused] = useState<string | null>(null);
 	const [src, setSrc] = useState<string | null>(null);
 	const [frame, reloadFrame] = useReducer((n: number) => n + 1, 0);
 	const polling = useRef(false);
@@ -90,19 +110,15 @@ function LocalPreview() {
 					{state}
 					{url ? ` · ${url}` : ''}
 				</span>
-				<input
-					value={manual}
-					onChange={(e) => setManual(e.target.value)}
-					onKeyDown={(e) => e.key === 'Enter' && setSrc(manual)}
-					placeholder="…or open a URL you started yourself"
-				/>
+				<AddressField hosted={false} placeholder="…or open a URL you started yourself" onOpen={setSrc} onRefused={setRefused} />
 				{src && <button className="pill" onClick={reloadFrame}>reload</button>}
 			</div>
+			{refused && <pre className="dev-log" role="alert">{refused}</pre>}
 			{state === 'error' && log.length > 0 && (
 				<pre className="dev-log">{log.slice(-20).join('\n')}</pre>
 			)}
 			{src ? (
-				<iframe key={frame} src={src} title="preview" />
+				<PreviewFrame key={frame} src={src} />
 			) : (
 				<div className="empty">
 					{state === 'starting'
@@ -133,7 +149,8 @@ function HostedPreview(props: { project: string }) {
 	/** Ends that wait: the person's "stop waiting", or the pane going away. */
 	const waitAbort = useRef<AbortController | null>(null);
 	useEffect(() => () => waitAbort.current?.abort(), []);
-	const [manual, setManual] = useState('');
+	/** Why the address typed in the field was not opened. */
+	const [refused, setRefused] = useState<string | null>(null);
 	const [src, setSrc] = useState<string | null>(null);
 	const [frame, reloadFrame] = useReducer((n: number) => n + 1, 0);
 	/** Each slot as last read or run, so switching kind shows that slot's app. */
@@ -329,22 +346,18 @@ function HostedPreview(props: { project: string }) {
 						open in new tab
 					</a>
 				)}
-				<input
-					value={manual}
-					onChange={(e) => setManual(e.target.value)}
-					onKeyDown={(e) => e.key === 'Enter' && setSrc(manual)}
-					placeholder="…or open a URL yourself"
-				/>
+				<AddressField hosted={true} placeholder="…or open a URL yourself" onOpen={setSrc} onRefused={setRefused} />
 				{src && <button className="pill" onClick={reload}>reload</button>}
 			</div>
 			{personaNote && <pre className="dev-log note">{personaNote}</pre>}
 			{error && <pre className="dev-log" role="alert">{error}</pre>}
+			{refused && <pre className="dev-log" role="alert">{refused}</pre>}
 			{/* The plane's sign-in note describes the picker page; once "Sign in as…" is up, the menu says it. */}
 			{note && personas.length === 0 && <pre className="dev-log note">{note}</pre>}
 			{/* Why production data is unavailable, only while it is the one chosen; the option's label says it, since a disabled option cannot be chosen to show this. */}
 			{kind === 'production' && fork && !fork.ok && <pre className="dev-log note">Production data: {fork.reason}</pre>}
 			{src ? (
-				<iframe key={frame} src={src} title="preview" />
+				<PreviewFrame key={frame} src={src} />
 			) : (
 				<div className="empty">
 					{busy

@@ -331,10 +331,12 @@ signature and issuer. What else it checks depends on whose issuer it is.
 - **One of your team's auth servers.** Every app on the team signs in there, and so can any client
   that registers itself. So a token that verifies says who signed it, not which app it is for. An
   app bound to a team auth server accepts only its **own** tokens: its own `id_token` (`aud` is
-  its client id), a token issued to its client (`azp` or `client_id` is its client id), or an access
-  token for its own MCP endpoint (`aud` is `https://<host>/api/mcp`, whichever client requested it).
-  Another app's `id_token`, or a token minted for another app's MCP endpoint, is a `401`, even
-  when the app's own client is the one it was issued to. A token carrying `act` (another app acting
+  its client id), a token issued to its client (`azp` or `client_id` is its client id), an access
+  token for its own MCP endpoint (`aud` is `https://<host>/api/mcp`, whichever client requested it),
+  or one for its own API (`aud` is `https://<host>/api`), which the auth server gives only to an
+  [outside app](/guide/signing-in-from-outside) on the app's list. Another app's `id_token`, or a
+  token minted for another app's MCP endpoint or API, is a `401`, even when the app's own client is
+  the one it was issued to. A token carrying `act` (another app acting
   for the user) is a `401` too, unless the app has opted in to [delegated
   calls](/concepts/mcp#a-call-made-for-a-user-by-another-app), and the token exchange's
   intermediate assertion is a `401` on every issuer. An app also takes one on a peer call: a plugin
@@ -483,7 +485,8 @@ status (the same status read, at its scope) says in `remainingNotes` what its er
 per plugin, `erased`, `owed` with the reason (it is retried until it lands, and holds up no other
 app), or `nothing-declared` when the plugin's running version declares no erasure of its own. An
 `owed` line carries its `kind`: `door-down` and `erasure` pass on a later try. A door that is down
-goes first, strictly: the plugin's own data waits until it answers. `door-missing` means the
+goes first, strictly: the plugin's own data waits until it answers, without counting a try, and is
+due with the door's next try, so it is erased in the try the door answers in. `door-missing` means the
 plugin's deployment runs no people door (it was pushed before the door existed, or its version
 wires none). Such a plugin cannot let the person in again, since its people come from the other
 app, whose door is closed first, so its own data is erased at once. A sign-in it answered before
@@ -540,11 +543,59 @@ before dependent apps' own data was erased reads `done-here` that way where it r
 which is the truth: the app's own data was not erased then, and asking the erasure again erases it.
 An app uninstalled since, or a scope gone from the directory, holds nothing, and is not named.
 
+A dependent line's own-data counts are its newest round's. Where the erasure took more than one round
+there (an app with no people door is erased at once, again, and once more when its door first answers),
+`ownData.allRounds` adds them up: every receipt at that app since the erasure began, which is its
+first try at the master, or the app's first door line since the person's previous erasure there where
+that is older; when the master's first try failed or stopped, the app can have been erased before the
+master's receipt. A try that failed before its receipt left no counts, so it is not in the sum, and an erasure
+of the person asked at the app directly in that time is a receipt there, so it is. The totals are left
+out when the record could not be read back to the start.
+A line still owed carries the rounds that have landed so far as `ownData.erasedSoFar`, with the
+same fields, and the kind and reason of the newest answer: a row held and never tried (still
+reading `not asked yet`) gives way to a door line written since. The master's own receipt is its last try's: if an earlier try failed partway,
+what that try erased is in no count, and the note says so.
+
+`at` on a status is when the erasure landed at that scope, also once it is `done`. A `done` status adds
+`finishedEverywhereAt`, the newest of what finished it: the scope's receipt, each fork's receipt, each
+dependent's door answer and each own-data receipt of the erasure. It is left out when a fork's receipt
+was not within the rows read back, rather than named too early. A door answer names the tenant, not the master, so
+an erasure of the same person from another scope of the tenant can make it later, never earlier.
+
+Each app under `unconfirmed` is named again under `stillOwed.unconfirmedApps`, in the same order, with
+its slug (`vertical`, and `via` where the line has one), a `reason` and `next`, what to do about it:
+`not-found` (nothing was found there under the person's id, and the newest records that would show
+an earlier find were read in full: do not wait for `done`, and check the id first, since the app between
+may know the person by an id of its own), `earlier-record-not-read` (nothing was found there now, but
+those records came back at their limit, so an earlier find may lie beyond them: `recordUnread` says so,
+and the person's earlier receipts or the admin log are where to look) or `own-data-unknown` (the app's
+own data is not known to be erased: ask the erasure again at the scope the status is about). An
+`erased` status opens its note the same way when something is still open.
+`unconfirmed` keeps its bare ids for a reader that knows only them. A `done-here` status's `note` opens
+with the same facts in words: that this scope is done, that the erasure is not finished, and what is
+still owed, not confirmed or not known, each with the `stillOwed` field that has the detail.
+
 The status reads the record back page by page, 200 rows a page and 25 pages at most, so other
 people's erasures do not push the person's out of view. When a busy tenant's record is longer than
 those 5,000 rows, the status answers `done-here` with `stillOwed.recordUnread`, saying what it did
 not read, never `done`; and when the person's receipt at the scope is not among them, it answers
 `unknown` with a gap reaching back from the oldest row it read, never `none`.
+
+A copy of the scope that was removed while the deployment holding its storage could not delete it
+keeps part of what it held, and no erasure reaches it. The receipt names each such copy under
+`stranded`, and the status read names them under `stillOwed.stranded`. A copy counts when any
+record of where it came from leads back to the erased scope, however many copies down, and it is
+named whenever it was made and whatever was erased in it: neither its id nor its records say when
+its data was taken. The erased scope itself is named the same way when it was removed afterwards
+and part of what it held was left. Where that cannot be told (a read fails, a copy's origin is not recorded, the
+line back is longer than the walk follows), both say so under `strandedUnread`, never nothing. The
+status is never `done` while either is present.
+
+That has a price, chosen on purpose: an erasure can read as not done for a person who was never in
+that copy, and an erasure that read `done` before can read not done once such a copy is found, until
+that storage is dealt with. A false alarm is preferred to a hidden one, and such copies are expected
+to be few. The pass that retries owed erasures holds nothing for them, since nothing can reach them,
+so keeping them costs nothing while they wait.
 
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →

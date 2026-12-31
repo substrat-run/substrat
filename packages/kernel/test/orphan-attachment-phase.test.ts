@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import type { AdminLogEntry, OrphanSweepAudit, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
-import { runPlatformSweep, ORPHAN_SWEEP_DRY_RUN_WINDOW_MS } from '../src/platform-sweep.js';
+import { runPlatformSweep, ORPHAN_ATTACHMENT_PASS_EVERY_MS, ORPHAN_ATTACHMENT_SWEEP_BATCH, ORPHAN_ATTACHMENT_SWEEP_EVERY_MS, ORPHAN_SWEEP_DRY_RUN_WINDOW_MS } from '../src/platform-sweep.js';
 import type { OrphanAttachmentOutcome, OrphanAttachmentSweepOptions, PlatformSweepOptions } from '../src/platform-sweep.js';
 import type { OrphanSweepReport } from '../src/attachment-sweep.js';
 import type { FetchLike } from '../src/connector-transport.js';
@@ -59,7 +59,7 @@ const report = (over: Partial<OrphanSweepReport> = {}): OrphanSweepReport => ({
   listed: 0, candidates: 0, orphans: 0, deleted: 0, keys: [], dryRun: true, ...over,
 });
 
-/** Only the phase under test: every other phase is off or finds nothing. */
+/** Only the phase under test: every other phase is off or finds nothing. `everyMs: 0`, so each pass visits. */
 function opts(phase: Partial<OrphanAttachmentSweepOptions> & Pick<OrphanAttachmentSweepOptions, 'sweepScopeFn'>): PlatformSweepOptions {
   return {
     actor: ACTOR,
@@ -69,7 +69,7 @@ function opts(phase: Partial<OrphanAttachmentSweepOptions> & Pick<OrphanAttachme
     gcSnapshots: false,
     reconcileMigrations: false,
     runSchedules: false,
-    orphanAttachments: { mode: 'dry-run', now: () => NOW, rng: () => 0, ...phase },
+    orphanAttachments: { mode: 'dry-run', now: () => NOW, everyMs: 0, ...phase },
   };
 }
 
@@ -280,26 +280,55 @@ describe('runPlatformSweep · orphan attachments (#2314)', () => {
     const ids = [1, 2, 3, 4, 5, 6, 7].map(sid);
     const scopes = ids.map((id) => ({ id, tenantId: T }));
 
-    it('takes at most `batch`, wrapping past the end of the id order', async () => {
-      const { host } = fakeHost([...scopes].reverse());
-      const seen: string[] = [];
-      const r = await runPlatformSweep(host, {
-        ...opts({ batch: 3, rng: () => 5.5 / 7, sweepScopeFn: async (_t, s) => (seen.push(s), { swept: report() }) }),
-        concurrency: 1,
-      });
-      expect(seen).toEqual([ids[5], ids[6], ids[0]]);
-      expect(r.orphanAttachments).toMatchObject({ eligible: 7, visited: 3, deferred: 4 });
+    /** The scopes each of `count` passes visits, a slot apart from `from` on. */
+    async function passes(fleet: FakeScope[], from: number, count: number, over: Partial<OrphanAttachmentSweepOptions> = {}) {
+      const slot = over.passEveryMs ?? ORPHAN_ATTACHMENT_PASS_EVERY_MS;
+      const { host } = fakeHost(fleet);
+      const visits: { at: number; ids: string[] }[] = [];
+      for (let n = 0; n < count; n++) {
+        const at = from + n * slot;
+        const ids: string[] = [];
+        await runPlatformSweep(host, opts({ now: () => new Date(at).toISOString(), sweepScopeFn: async (_t, s) => (ids.push(s), { swept: report() }), ...over }));
+        visits.push({ at, ids: ids.sort() });
+      }
+      return visits;
+    }
+    /** The times each scope was visited at. */
+    const timesOf = (visits: { at: number; ids: string[] }[]) => {
+      const times = new Map<string, number[]>();
+      for (const v of visits) for (const id of v.ids) times.set(id, [...(times.get(id) ?? []), v.at]);
+      return times;
+    };
+    const START = Date.parse(NOW);
+
+    it('visits each scope once a day by default, on whichever pass its slot falls', async () => {
+      expect([ORPHAN_ATTACHMENT_SWEEP_EVERY_MS, ORPHAN_ATTACHMENT_PASS_EVERY_MS]).toEqual([DAY, 900_000]);
+      // Three rounds of 97 quarter hours.
+      const times = timesOf(await passes(scopes, START, 3 * 97, { everyMs: undefined }));
+      expect([...times.keys()].sort()).toEqual([...ids].sort());
+      for (const at of times.values()) expect(at.slice(1).map((t, i) => t - at[i]!)).toEqual([DAY + 900_000, DAY + 900_000]);
     });
 
-    it('reaches every scope over enough passes', async () => {
-      const { host } = fakeHost(scopes);
-      const seen = new Set<string>();
-      let pass = 0;
-      for (; pass < 3; pass++) {
-        const start = (pass * 3 + 0.5) / 7;
-        await runPlatformSweep(host, opts({ batch: 3, rng: () => start, sweepScopeFn: async (_t, s) => (seen.add(s), { swept: report() }) }));
-      }
-      expect([...seen].sort()).toEqual([...ids].sort());
+    it('keeps two visits an interval apart when scopes join and leave between them', async () => {
+      const over = { everyMs: 4_000, passEveryMs: 1_000, batch: 3 };
+      const first = await passes(scopes, START, 5, over);
+      const later = await passes([...scopes.slice(3), { id: sid(10), tenantId: T }], START + 5_000, 15, over);
+      const times = timesOf([...first, ...later]);
+      expect(Math.min(...[...times.values()].flatMap((at) => at.slice(1).map((t, i) => t - at[i]!)))).toBeGreaterThanOrEqual(4_000);
+    });
+
+    it('a slot holding more than `batch` takes the next ones each round, wrapping in id order', async () => {
+      const [round] = await passes([...scopes].reverse(), 0, 1, { batch: 3 });
+      expect(round!.ids).toEqual([ids[0], ids[1], ids[2]]);
+      const next = await passes(scopes, ORPHAN_ATTACHMENT_PASS_EVERY_MS, 2, { batch: 3 });
+      expect(next.map((v) => v.ids)).toEqual([[ids[3], ids[4], ids[5]], [ids[0], ids[1], ids[6]]]);
+    });
+
+    it('gets round some 50 scopes a slot, as 5,000 are at the defaults, in three rounds and never past `batch` in a pass', async () => {
+      const fleet = Array.from({ length: 1_000 }, (_, i) => ({ id: sid(i + 1), tenantId: T }));
+      const visits = await passes(fleet, START, 3 * 20, { everyMs: 19 * ORPHAN_ATTACHMENT_PASS_EVERY_MS });
+      expect(timesOf(visits).size).toBe(1_000);
+      expect(Math.max(...visits.map((v) => v.ids.length))).toBe(ORPHAN_ATTACHMENT_SWEEP_BATCH);
     });
 
     it('`0` pauses: nothing is visited, and every scope is deferred', async () => {
@@ -325,13 +354,15 @@ describe('runPlatformSweep · orphan attachments (#2314)', () => {
     expect(log).toEqual([]);
     expect(handed.map((w) => w.map((s) => s.id).sort())).toEqual([[sid(1), sid(2), sid(3)]]);
     expect(r.orphanAttachments).toMatchObject({ eligible: 3, visited: 3, handedOver: 2, dryRuns: 0 });
-    expect(r.errors).toEqual([{ kind: 'attachment-sweep', id: sid(2), error: expect.stringMatching(/alarm could not be armed/) }]);
+    expect(r.errors).toEqual([{ kind: 'attachment-sweep', id: sid(2), error: expect.stringMatching(/alarm could not be armed/), own: true }]);
   });
 
   it('refuses a garbled batch or mode before any phase runs', async () => {
     const { host } = fakeHost([{ id: sid(1), tenantId: T }]);
     const fn = async () => ({ swept: report() });
     await expect(runPlatformSweep(host, opts({ batch: 1.5, sweepScopeFn: fn }))).rejects.toThrow(/orphanAttachments.batch/);
+    await expect(runPlatformSweep(host, opts({ everyMs: -1, sweepScopeFn: fn }))).rejects.toThrow(/orphanAttachments.everyMs/);
+    await expect(runPlatformSweep(host, opts({ passEveryMs: 0, sweepScopeFn: fn }))).rejects.toThrow(/orphanAttachments.passEveryMs/);
     await expect(runPlatformSweep(host, opts({ mode: 'yes' as never, sweepScopeFn: fn }))).rejects.toThrow(/orphanAttachments.mode/);
   });
 });

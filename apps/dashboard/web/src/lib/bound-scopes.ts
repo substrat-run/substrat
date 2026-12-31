@@ -22,6 +22,9 @@ interface DeploymentLike {
  * that lies; the server refusing is the guard, this is what keeps the dialog honest about it.
  */
 
+/** What a person types to delete a snapshot fork without a copy (#5537). The worker's twin re-checks it. */
+export const WITHOUT_COPY_PHRASE = 'delete without a copy';
+
 /** Whether what was typed arms retiring `count` scopes: the count itself, in digits. */
 export function isRetireArmed(typed: string, count: number): boolean {
   return count > 0 && typed.trim() === String(count);

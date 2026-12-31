@@ -297,7 +297,6 @@ them**, which is why this lives in the kernel and not in a query helper.
       filterable: ['status'],             // ?status=… , and an index behind it
     },
     order: 'desc',
-    total: true,
   },
   http: { method: 'GET', path: '/customers' },
 },
@@ -306,13 +305,13 @@ them**, which is why this lives in the kernel and not in a query helper.
 Your handler asks `ctx.page` for the rows and keeps the projection:
 
 ```ts
-const page = ctx.page<CustomerRow>('customer', { ...input, total: true });
+const page = ctx.page<CustomerRow>('customer', input);
 return mapPage(page, (c) => ({ ...c, facilities: facilitiesOf(ctx, c.id) }));
 ```
 
-`mapPage` re-shapes the entries and leaves the walk alone — the cursor and the total survive
-it. Note what the page also bought you: that `facilitiesOf` call now runs once per customer
-**on the page**, where an unbounded list ran it once per customer in the scope.
+`mapPage` re-shapes the entries and leaves the walk alone — the cursor survives it, and so does a
+total where you asked for one. Note what the page also bought you: that `facilitiesOf` call now runs
+once per customer **on the page**, where an unbounded list ran it once per customer in the scope.
 
 A page with no projection at all, the entity's own rows behind declared filters, is one the
 platform writes for you: declare [`derive: 'list'`](#derived) and drop the handler.
@@ -441,8 +440,12 @@ sort or order with a `400` whose problem carries `reason: "cursor_restart"`: rea
 page again, without a cursor (K-44).
 
 `total` is opt-in because a keyset page cannot produce one for free: it costs a second
-query per request, and it counts the **same filter** the page ran under. Say `true`
-where a screen renders `1–20 of 340`.
+query per request, and it counts the **same filter** the page ran under. That query counts every
+row the filter matches, on every page and every refresh, so it costs more as the list grows while
+the page itself does not. Declare `total: true` in `paged`, and pass it to `ctx.page`, only where a
+screen shows the number, as in `1–20 of 340`. Leave it out of a read that runs in a loop, on a
+schedule, or [kept current](/reference/app-client) while a page is open, which counts again at every
+refresh. To know whether there is a next page, read the cursor.
 
 See [What a good API looks like](/concepts/api-design#lists-are-pages-not-dumps) for why it
 is keyset rather than offset. K-41 records why the kernel owns the composition — the index

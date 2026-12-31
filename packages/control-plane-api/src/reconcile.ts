@@ -25,7 +25,8 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { seatedEntitlementsOf, switchSubjectOf, type ContractBindingTo, type HostAdmin, type ReconcileOutcome } from '@substrat-run/kernel';
-import { connectionEntityGrantsForScope, connectionGrantsForScope } from './vertical-client.js';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { connectionEntityGrantsForScope, connectionGrantsForScope, isRouteMiss, type VerticalClient } from './vertical-client.js';
 
 /** The slice of `HostAdmin` a gather needs. Narrow on purpose: this reads, never writes. */
 export interface ReconcileGatherAdmin {
@@ -230,6 +231,9 @@ export async function switchCarryFor(
  * deployment built before the field, and it is idempotent: it finds the carried modules
  * already off, and audits the moves the deployment reported instead (`appliedInUnit`).
  *
+ * And after it, the connection grants the directory took back on the scope (`resendConnectionRevocations`):
+ * the call seats the live ones and takes none away.
+ *
  * Every caller of `reconcileInstance`, and every `provisionInstance` whose directory row
  * already exists, goes through this, so no path can forget either half. A re-assert failure
  * throws, so a caller that records a receipt does not record one for a scope it left on.
@@ -237,14 +241,117 @@ export async function switchCarryFor(
  * Its own narrow admin slice: unlike the gather above, this one writes.
  */
 export async function reconcileThenReassert<T extends { switchedOff?: SwitchedOffInUnit[] } | 'unsupported'>(
-  admin: Pick<HostAdmin, 'reassertSystemSwitches'> & SwitchCarryAdmin,
+  admin: Pick<HostAdmin, 'reassertSystemSwitches' | 'listConnectionGrants'> & SwitchCarryAdmin,
   actor: PlatformActorId,
   node: { tenantId: TenantId; scopeId: ScopeId },
+  client: ConnectionRevocationClient,
   reconcile: (carry: SwitchCarry) => Promise<T>,
 ): Promise<T> {
   const result = await reconcile(await switchCarryFor(admin, actor, node));
   // What the deployment reported switching off in the unit, for the re-assert to audit.
   const appliedInUnit = result === 'unsupported' ? undefined : result.switchedOff;
   await admin.reassertSystemSwitches(actor, node, { appliedInUnit });
+  await resendConnectionRevocations(admin, actor, node, client);
   return result;
+}
+
+/** What `resendConnectionRevocations` asks the deployment serving the scope. */
+export type ConnectionRevocationClient = Pick<VerticalClient, 'connectorGrants' | 'connectorRevoke' | 'connectorGrant' | 'connectorEntityGrant'>;
+
+/**
+ * How many removals one `resendConnectionRevocations` sends, all its rounds together. More than that fail it, so a
+ * reconcile leaves no receipt and the next one goes on. A move whose reconcile failed calls it once more: 200 at most.
+ */
+export const CONNECTION_REVOCATIONS_MAX = 100;
+
+/** How often it looks at the copy: the first time, and again after each time it delivered a key given again. */
+const RESEND_ROUNDS = 3;
+
+/** The waits before a key given again is delivered a second and a third time. */
+export const REGIVE_RETRY_MS: readonly number[] = [100, 400];
+
+/**
+ * Take off the scope's serving copy each connection key the directory holds a removal of on this scope and has
+ * not given again. A reconcile seats the live scope-wide keys and cannot tell one that was taken back from one it
+ * was never told of, so a copy read before the removal would keep it: the directory's tombstones are the proof.
+ *
+ * Nothing is asked of the deployment when nothing was taken back, and only keys the copy still holds are sent. A
+ * deployment built before either route is left as it is: `revokeFromConnection` refuses a removal it cannot take.
+ *
+ * The copy is read first and the record after it, so a key given again by then is not taken off. One given again
+ * later may have reached the copy before its removal did. A grant is recorded before it is delivered, so the record
+ * is read once more after the last removal, also when one failed, and whatever is live there by then is delivered
+ * again, and tried again: no later reconcile lifts the mark a removal left. That key may have been taken back once
+ * more while it was delivered, so then the copy is looked at again.
+ */
+export async function resendConnectionRevocations(
+  admin: Pick<HostAdmin, 'listConnectionGrants'>,
+  actor: PlatformActorId,
+  node: { tenantId: TenantId; scopeId: ScopeId },
+  client: ConnectionRevocationClient,
+  max: number = CONNECTION_REVOCATIONS_MAX,
+  regiveWaitsMs: readonly number[] = REGIVE_RETRY_MS,
+): Promise<void> {
+  const readTakenBack = () => admin.listConnectionGrants(actor, node.tenantId, { takenBackOn: node.scopeId });
+  const keyOf = (g: { connectionId: string; permission: string }) => `${g.connectionId}\n${g.permission}`;
+  let takenBack = await readTakenBack();
+  if (takenBack.length === 0) return;
+  let left = max;
+  try {
+    for (let round = 1; round <= RESEND_ROUNDS; round += 1) {
+      const held = new Set((await client.connectorGrants(node)).map(keyOf));
+      if (!takenBack.some((t) => held.has(keyOf(t)))) return;
+      takenBack = await readTakenBack();
+      const owed = takenBack.filter((t) => held.has(keyOf(t)));
+      if (owed.length === 0) return;
+      const sent = new Set<string>();
+      let failed: { err: unknown } | undefined;
+      try {
+        for (const g of owed.slice(0, left)) {
+          sent.add(keyOf(g)); // before the call: one that failed may have landed
+          await client.connectorRevoke({ ...node, connectionId: g.connectionId, permission: g.permission } as Parameters<ConnectionRevocationClient['connectorRevoke']>[0]);
+        }
+      } catch (err) {
+        failed = { err };
+      }
+      left -= sent.size;
+      const again = await deliverGivenAgain(admin, actor, node, client, (g) => sent.has(keyOf(g)), regiveWaitsMs);
+      if (failed) throw failed.err;
+      if (owed.length > sent.size) {
+        throw new ControlPlaneError(503, `${owed.length - sent.size} more connection grants taken back on scope ${node.scopeId} are still held there; the next reconcile takes them off`);
+      }
+      if (!again) return;
+    }
+    throw new ControlPlaneError(503, `connection grants on scope ${node.scopeId} were given again each time they were taken off; the next reconcile compares them once more`);
+  } catch (e) {
+    if (e instanceof ControlPlaneError && (e.status === 501 || isRouteMiss(e))) return;
+    throw e;
+  }
+}
+
+/** Deliver the live connection grants on the scope that `which` names, each tried again when it fails. Whether there was one. */
+async function deliverGivenAgain(
+  admin: Pick<HostAdmin, 'listConnectionGrants'>,
+  actor: PlatformActorId,
+  node: { tenantId: TenantId; scopeId: ScopeId },
+  client: ConnectionRevocationClient,
+  which: (g: { connectionId: string; permission: string }) => boolean,
+  waitsMs: readonly number[],
+): Promise<boolean> {
+  const live = (await admin.listConnectionGrants(actor, node.tenantId))
+    .filter((g) => which(g) && (g.scopeId === null || g.scopeId === node.scopeId));
+  for (const g of live) {
+    const grant = { ...node, connectionId: g.connectionId, permission: g.permission, ...(g.expiresAt ? { expiresAt: g.expiresAt } : {}) } as Parameters<ConnectionRevocationClient['connectorGrant']>[0];
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await (g.entity ? client.connectorEntityGrant({ ...grant, entity: g.entity }) : client.connectorGrant(grant));
+        break;
+      } catch (err) {
+        const wait = waitsMs[attempt];
+        if (wait === undefined || (err instanceof ControlPlaneError && err.status > 0 && err.status < 500)) throw err;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
+  }
+  return live.length > 0;
 }

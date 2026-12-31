@@ -39,7 +39,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'storeScriptQuiet', 'noteStoreScriptQuiet', 'clearStoreScriptQuiet', 'recordStoreScriptDeleted',
   'beginStoreDriverRollout', 'finishStoreDriverRollout', 'storeDriverRebuild', 'claimStoreDriverRebuild',
   'advanceStoreDriverRebuild', 'provisionScope', 'setMigrationState', 'listScopes', 'appInstallsMark', 'listFleetScopes', 'scopeTypesHeldBy',
-  'provisionedVersionsOf', 'getScopeRecord', 'reply', 'validateScopeAccess', 'scopeAccessRefusal',
+  'provisionedVersionsOf', 'getScopeRecord', 'scopeLifecycleRevisions', 'reply', 'validateScopeAccess', 'scopeAccessRefusal',
   'transitionScope', 'transitionScopeOrRefusal', 'archiveScopeFamilyOrRefusal', 'childScopeIds', 'defineRole',
   'defineRoleOrRefusal', 'listRoles', 'getRole', 'writeTenantTuple', 'assignTenantRole',
   'writeOrgTenantTuple', 'writeTenantSystemGrant', 'readHostname', 'resolveVerticalInstance',
@@ -53,7 +53,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'updateVerticalEmailSender', 'updateVerticalTraceSampling', 'countScopesForVertical', 'deleteVertical', 'installIntentTruth',
   'listVerticalOwners', 'listVerticals', 'readVersion', 'insertVersion', 'verticalScopeStores',
   'readVersionMigrations', 'setVerticalServing', 'setEarlierMajorServing', 'readMigrationsExtracted',
-  'recordMigrationsExtracted', 'recordWireAuth', 'listWireAuth', 'deploymentPlatformHost', 'recordWireWalk', 'wireDownChannel', 'outsideConnectorReleases', 'studioAdmission', 'studioAdmittedScopes', 'passReceiptPrior', 'storeDriverAttestation', 'storeDriverGoodRollout', 'wireWalkPasses', 'setScopeServingRef', 'setScopeExpiresAt', 'recordScopeSignIn', 'beginScopeSignIn', 'abandonScopeSignIn',
+  'recordMigrationsExtracted', 'recordWireAuth', 'listWireAuth', 'deploymentPlatformHost', 'recordWireWalk', 'wireDownChannel', 'outsideConnectorReleases', 'studioAdmission', 'studioAdmittedScopes', 'passReceiptPrior', 'storeDriverAttestation', 'storeDriverGoodRollout', 'wireWalkPasses', 'setScopeServingRef', 'setScopeExpiresAt', 'recordScopeSignIn', 'beginScopeSignIn', 'abandonScopeSignIn', 'markScopeSettings', 'markScopeMove', 'releaseScopeMark',
   'keepAlivePendingScopeCopy', 'deploymentPage', 'versionSummary', 'listVersions', 'setAdmission', 'admitVersion', 'rejectVersion', 'setVersionRetirement', 'markVersionBundlePruned', 'clearVersionBundlePruned',
   'bindScopeVersionJudged', 'bindScopeVersion', 'servesNow', 'putTenantStoreAndAudit', 'putBlobStoreAndAudit',
   'recordStoreDriverReleaseAndAudit', 'beginStoreDriverRolloutAndAudit', 'finishStoreDriverRolloutAndAudit',
@@ -64,9 +64,10 @@ export const CONTROL_PLANE_RPC_METHODS = [
   // #3917: the secret box's canary row and its first-wrapped-secret probe.
   'readSecretBoxCanary', 'insertSecretBoxCanary', 'oldestWrappedSecret',
   'linkIdentityAndAudit', 'unlinkIdentityAndAudit', 'markAccessLogDrainedAndAudit', 'pruneAccessLogAndAudit',
+  'deleteShippedAccessLog',
   'writeImpersonationAndAudit', 'endImpersonationAndAudit', 'setIssueStatusAndAudit',
   'recordDependentErasures', 'holdDependentErasures', 'dueDependentErasures', 'scopeErasureEpoch', 'bumpScopeErasureEpoch',
-  'holdOwedErasure', 'recordOwedErasure', 'dueOwedErasures', 'claimOwedErasure', 'owedErasures',
+  'holdOwedErasure', 'recordOwedErasure', 'dueOwedErasures', 'claimOwedErasure', 'claimDependentErasure', 'owedErasures',
   'claimSubjectErasure', 'recordScopeScriptCopy', 'backfillScopeScriptCopy', 'renewScopeScriptCopy',
   'claimExpiredScopeScriptCopies', 'markScopeStoresFenced', 'scopeStoresFencedAt', 'beginScopeScriptReap',
   'settleScopeScriptCopy', 'touchScopeScriptCopy', 'nextScopeCopyDue', 'listDueScopeCopyTenants',
@@ -98,11 +99,13 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'readAdminArchiveKey', 'readAdminArchiveKeys', 'insertAdminArchiveKey', 'shredAdminArchiveKey', 'writeImpersonation', 'readImpersonation', 'endImpersonation', 'listImpersonations',
   'recordAdmin', 'auditLog', 'lifecycleTargets', 'raiseLifecycleEpoch', 'recordTenantAsks',
   'recordLifecycleReceipt', 'recordLifecycleFailure', 'recordOpsFailure', 'settleUnrecordedOutcome',
-  'auditedOperations', 'redactSubjectText', 'listOpsFailures', 'recordSweepRun', 'recordSweepPulses', 'listSweepRuns',
+  'auditedOperations', 'redactSubjectText', 'listOpsFailures', 'recordSweepRun', 'recordSweepPulses', 'listSweepRuns', 'listConnectorSweepStreaks',
   'pruneTelemetry', 'pruneFindings', 'listFindings', 'setFindingStatus', 'createFindingRule',
   'revokeFindingRule', 'listFindingRules', 'giveSupportGrant', 'revokeSupportGrant', 'listSupportGrants', 'openSupportRead', 'listIssues', 'setIssueStatus', 'recordModelUsage',
   'recordBuildUsage', 'listTenantBuildUsage', 'listModelUsage', 'insertMarkupRowAndAudit', 'listMarkupRows',
   'listTenantModelUsageMeter',
+  // The staff read of the alarm and what it waits on (a plain read).
+  'armedWork',
 ] as const;
 
 export type ControlPlaneRpcMethod = (typeof CONTROL_PLANE_RPC_METHODS)[number];

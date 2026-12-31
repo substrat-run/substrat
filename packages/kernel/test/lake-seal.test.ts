@@ -96,7 +96,7 @@ describe('createSubjectKeys under concurrency (#3464)', () => {
   });
 });
 
-describe('drainScopeEvents with sealEventPayloads (#3464)', () => {
+describe('drainScopeEvents seals what it ships (#3464)', () => {
   const tenantId = ulid() as never;
   const scopeId = ulid() as never;
   const event = (over: Partial<DrainedEvent> = {}): DrainedEvent =>
@@ -135,7 +135,7 @@ describe('drainScopeEvents with sealEventPayloads (#3464)', () => {
     } as unknown as ScopeHost;
     const sink: EventSink = { ship: async (_scope, batch) => (shipped.push(batch), { ref: 'r' }) };
     const drain = (brokerHoldFrom?: string, brokerOverdueBefore?: string) =>
-      drainScopeEvents(host, { actor: ulid() as never, sealEventPayloads: true }, sink, { tenantId, scopeId, budget: 200, brokerHoldFrom, brokerOverdueBefore });
+      drainScopeEvents(host, { actor: ulid() as never }, sink, { tenantId, scopeId, budget: 200, brokerHoldFrom, brokerOverdueBefore });
     return { shipped, marked, sealCalls, drain };
   }
 

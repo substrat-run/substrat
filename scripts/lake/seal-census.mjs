@@ -1,6 +1,6 @@
 /**
  * #3464 (K-74): the lake seal census. These are the aggregate queries a person runs over
- * `kernel.events` once `LAKE_PAYLOAD_SEAL` is on, and the verdict on the counts they return. There
+ * `kernel.events` for the time since sealing was on, and the verdict on the counts they return. There
  * is no I/O, so the rules are tested on their own (`seal-census.test.mjs`). The CLI around it is
  * `scripts/lake-seal-census.mjs`.
  *
@@ -8,16 +8,16 @@
  *
  * - The drain decides at SHIP time whether to seal (`drainScopeEvents`, packages/kernel/src/platform-sweep.ts).
  *   A classified payload ships sealed (`{"__sealed":{keyId,ciphertext}}`, `lakeSealedPayload`) or
- *   `null` (a tombstoned subject, or a classified event without one). So with the switch on, every
+ *   `null` (a tombstoned subject, or a classified event without one). So with sealing on, every
  *   copy of a classified row with a payload is sealed or null. A `clear` one shipped without it.
  * - `occurred_at` is the event's COMMIT time, and a row ships after it commits. No column holds the
  *   ship time. So a clear classified copy with `occurred_at` at or after the cutover `T` shipped
  *   after `T` in the clear. That is a definite failure. A clean `[T, until)` proves only that no
  *   clear copy of a row in that cohort is STORED. It does not prove that every event reached the
- *   lake (a stalled scope's events are absent, and absent is not plaintext), nor that the switch was
+ *   lake (a stalled scope's events are absent, and absent is not plaintext), nor that sealing was
  *   on for the whole ship window, nor anything about rows committed before `T`.
  * - `T` is a person's input, from verified rollout evidence. Nothing in the data records it
- *   (`apps/control-plane/src/lake-seal.ts` reads an env var). The census takes it as `asserted` and
+ *   (it was an env var of the control plane until sealing became the only way). The census takes it as `asserted` and
  *   never reports it as verified.
  * - The counts are of physical row COPIES: a redrain re-ships an older row sealed and leaves its
  *   clear copy beside it. Distinct (tenant, scope, id) events come from a separate, optional query.
