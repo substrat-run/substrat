@@ -478,11 +478,17 @@ describe('a person erased, in the script an app runs on and one a move left', ()
   })).state;
 
   it.each([
-    ['as the move read them', false, 'left'],
-    ['changed since', true, 'changed'],
-  ])('marks them erased there, and rows %s still read so to the sweep', async (_what, written, state) => {
-    const [served, left] = [script(`erase-served-${written}`), script(`erase-left-${written}`)];
+    ['as the move read them', false, false, 'left'],
+    ['changed since', true, false, 'changed'],
+    ['as the move read them, their owner seat unclaimed,', false, true, 'left'],
+  ])('marks them erased there, and rows %s still read so to the sweep', async (_what, written, open, state) => {
+    const [served, left] = [script(`erase-served-${written}-${open}`), script(`erase-left-${written}-${open}`)];
     const { t, sc } = await moved(served, left);
+    if (open) {
+      await left.store(t, 'run', 'INSERT INTO pending_owner (scope_id, principal, claim_until) VALUES (?, ?, ?)', [sc, 'P-ann', 9e12]);
+      await left.store(t, 'run', 'INSERT INTO owner_address (scope_id, email) VALUES (?, ?)', [sc, 'ann@acme.example']);
+      await left.store(t, 'run', 'INSERT INTO owner_claim_capability (scope_id, capability_id, token_hash, expires_at) VALUES (?, ?, ?, ?)', [sc, 'C-ann', 'h', 9e12]);
+    }
     await leaving(left, t, sc);
     if (written) await left.store(t, 'recordSite', sc, 'later', 'Later');
     await erase(t, sc, served, left);
@@ -492,6 +498,15 @@ describe('a person erased, in the script an app runs on and one a move left', ()
     // Nobody else's rows there.
     expect((await rows(left, t, sc, ['identity', 'invite'])).every((n) => n === 1)).toBe(true);
     expect(await swept(served, left, t, sc)).toBe(state);
+  });
+
+  it('stays owed where a store from before erasure marks holds nothing of theirs but an unclaimed owner seat', async () => {
+    const served = script('erase-old-seat');
+    const { t, sc } = await installed();
+    await host.admin.bindScopeVersion(staff, t, sc, await versionOn(served));
+    await served.store(t, 'setPendingOwner', sc, 'P-ann');
+    await served.store(t, 'run', 'DROP TABLE person_erased', []);
+    await expect(erase(t, sc, served)).rejects.toThrow(/not erased yet/);
   });
 
   it('leaves rows something else wrote while the mark was taken reading as changed to the sweep', async () => {

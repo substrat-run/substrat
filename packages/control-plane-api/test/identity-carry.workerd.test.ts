@@ -356,6 +356,61 @@ describe('one scope’s identity rows, from one script to another', () => {
     expect(await b.sql('SELECT principal FROM person_erased ORDER BY principal')).toEqual([{ principal: 'P-ann' }, { principal: 'P-bob' }]);
   });
 
+  /** A seat nobody has claimed, with a claim link and the address it is reserved for. */
+  const openSeat = async (s: Script, scopeId: string, principal: string) => {
+    await s.store('setPendingOwner', scopeId, principal);
+    await s.sql('INSERT INTO owner_address (scope_id, email) VALUES (?, ?)', scopeId, 'owner@acme.example');
+    await s.sql('INSERT INTO owner_claim_capability (scope_id, capability_id, token_hash, expires_at) VALUES (?, ?, ?, ?)', scopeId, `C-${principal}`, 'h', 9e12);
+  };
+  const seats = async (s: Script) => ({
+    pending: await s.sql('SELECT principal FROM pending_owner ORDER BY principal'),
+    links: await s.sql('SELECT capability_id FROM owner_claim_capability ORDER BY capability_id'),
+    addresses: await s.sql('SELECT scope_id, email FROM owner_address ORDER BY scope_id'),
+  });
+  const OTHER = `${SCOPE.slice(0, -1)}${SCOPE.endsWith('Z') ? 'Y' : 'Z'}`;
+
+  it("an erasure mark closes an erased owner's unclaimed seat, and drops the tokens of a login nobody else holds", async () => {
+    const b = script('b-seat');
+    await openSeat(b, SCOPE, 'P-owner');
+    await openSeat(b, OTHER, 'P-other');
+    for (const [scopeId, sub, principal] of [[SCOPE, 'sub|ann', 'P-ann'], [SCOPE, 'sub|both', 'P-ann'], [OTHER, 'sub|both', 'P-x'], [SCOPE, 'sub|bob', 'P-bob']]) {
+      await b.sql('INSERT INTO identity (scope_id, sub, principal) VALUES (?, ?, ?)', scopeId, sub, principal);
+    }
+    // A login already unbound here, which only the copy of the master's answer still names.
+    await b.sql('INSERT INTO person_login (scope_id, sub, principal, status, expires_at) VALUES (?, ?, ?, ?, ?)', SCOPE, 'sub|cached', 'P-ann', 'in', '2027-01-01');
+    for (const sub of ['sub|ann', 'sub|both', 'sub|cached', 'sub|bob']) {
+      await b.sql('INSERT INTO session_refresh (sid, sub, refresh_token, updated_at) VALUES (?, ?, ?, ?)', `sid-${sub}`, sub, 'token', '2026-12-01');
+    }
+    // Erasing somebody else leaves the seat still waited for, its link and its address.
+    const waiting = await seats(b);
+    expect((await b.call('append', { scopeId: SCOPE, erased: ['P-gone'] })).status).toBe(200);
+    expect(await seats(b)).toEqual(waiting);
+    expect((await b.call('append', { scopeId: SCOPE, erased: ['P-owner', 'P-ann'] })).status).toBe(200);
+    expect(await seats(b)).toEqual({
+      pending: [{ principal: 'P-other' }],
+      links: [{ capability_id: 'C-P-other' }],
+      addresses: [{ scope_id: SCOPE, email: null }, { scope_id: OTHER, email: 'owner@acme.example' }].sort((x, y) => x.scope_id.localeCompare(y.scope_id)),
+    });
+    expect(await b.store('resolvePrincipal', SCOPE, 'sub|stranger')).toBeNull();
+    expect(await b.sql('SELECT sub FROM session_refresh ORDER BY sub')).toEqual([{ sub: 'sub|bob' }, { sub: 'sub|both' }]);
+  });
+
+  it("a move does not bring an erased owner's unclaimed seat back", async () => {
+    const [a, b] = [script('a-seat-move'), script('b-seat-move')];
+    await openSeat(a, SCOPE, 'P-owner');
+    await b.sql('INSERT INTO person_erased (scope_id, principal) VALUES (?, ?)', SCOPE, 'P-owner');
+    const there = await read(b);
+    expect((await b.call('replace', carried((await read(a))['rows'], 'M1', { kind: 'digest', digest: there['digest'] }))).status).toBe(200);
+    expect(await seats(b)).toEqual({ pending: [], links: [], addresses: [{ scope_id: SCOPE, email: null }] });
+    expect(await b.sql('SELECT principal FROM owner_of_record')).toEqual([{ principal: 'P-owner' }]);
+    // Where somebody else is the erased one, the seat arrives whole.
+    const c = script('c-seat-move');
+    await c.sql('INSERT INTO person_erased (scope_id, principal) VALUES (?, ?)', SCOPE, 'P-gone');
+    const empty = await read(c);
+    expect((await c.call('replace', carried((await read(a))['rows'], 'M1', { kind: 'digest', digest: empty['digest'] }))).status).toBe(200);
+    expect(await seats(c)).toEqual(await seats(a));
+  });
+
   it('an ended session is added, and the later end wins from either side', async () => {
     const b = script('b7');
     const end = (value: string, ended_at: string, recorded_at: string) => ({ kind: 'sub', value, issuer: 'https://issuer.example', ended_at, recorded_at });

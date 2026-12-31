@@ -62,7 +62,7 @@ import {
 export type { InviteRow, MemberBinding } from './member-directory.js';
 import { PEOPLE_DDL, migratePeople, sqlPeopleStore, type CallLoginCopy, type LoginCopy } from './people.js';
 import type { PersonErasure, PersonProfile } from '@substrat-run/contracts';
-import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry } from './session-refresh.js';
+import { forgetUnboundRefresh, SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry } from './session-refresh.js';
 import { ENDED_SESSION_DDL, sqlEndedSessions } from './ended-sessions.js';
 import type { LogoutToken, SessionRef } from '@substrat-run/oidc-rp';
 
@@ -481,13 +481,17 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
    * binding was there. `unbindMember` in `places.ts` pairs it with telling the identity pool.
    */
   async unbind(scopeId: string, sub: string): Promise<boolean> {
-    return unbindSubjectRow(this.registrySql, scopeId, sub);
+    const had = unbindSubjectRow(this.registrySql, scopeId, sub);
+    if (had) forgetUnboundRefresh(this.registrySql, [sub]);
+    return had;
   }
 
   /** Remove all of a principal's bindings in this scope, returning their subjects so the
    * caller can report each absent place. A removal cannot miss a login behind a scan cap. */
   async unbindPrincipal(scopeId: string, principal: string): Promise<string[]> {
-    return unbindPrincipalRow(this.registrySql, scopeId, principal);
+    const subs = unbindPrincipalRow(this.registrySql, scopeId, principal);
+    forgetUnboundRefresh(this.registrySql, subs);
+    return subs;
   }
 
   /** The subjects bound in this scope, at most `limit` — the whole set a places repair sends. */
@@ -541,7 +545,15 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
 
   /** `PeopleStore.forget` (K-63): a person's login and seat rows, removed when their master erased them. */
   async forgetPerson(scopeId: string, principal: string): Promise<PersonErasure> {
-    return sqlPeopleStore(this.registrySql).forget(scopeId, principal);
+    // The logins the copies of the master's answers know them by, read before those rows go.
+    const logins = [...this.registrySql.exec(
+      `SELECT sub FROM person_login WHERE scope_id = ? AND principal = ?
+       UNION SELECT sub FROM person_call_login WHERE scope_id = ? AND principal = ?`,
+      scopeId, principal, scopeId, principal,
+    )].map((r) => r.sub as string);
+    const removed = await sqlPeopleStore(this.registrySql).forget(scopeId, principal);
+    forgetUnboundRefresh(this.registrySql, logins);
+    return removed;
   }
 
   /** `PeopleStore.markErased` (K-63): the master erased this person; a late admission write is refused. */

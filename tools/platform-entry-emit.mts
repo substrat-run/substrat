@@ -123,8 +123,11 @@ const IDENTITY_SOURCE = 'packages/control-plane-api/platform-entry/identity-carr
 const IDENTITY_CLASS = 'IdentityDO';
 /** The identifier the uploader replaces with the name the bundle binds the store under. */
 const IDENTITY_BINDING = '__SUBSTRAT_IDENTITY_BINDING__';
-/** It imports nothing but the app's entry (18 920 bytes when written); this refuses one that grew a dependency. */
-const IDENTITY_CEILING_BYTES = 20_000;
+/**
+ * It imports nothing but the app's entry; this refuses one that grew a dependency. 20 488 bytes today, the ceiling about
+ * 800 above.
+ */
+const IDENTITY_CEILING_BYTES = 21_300;
 /** #3476 M3: the egress gate, packaged for no upload yet. */
 const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
 /**

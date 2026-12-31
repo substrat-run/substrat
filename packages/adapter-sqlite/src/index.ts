@@ -511,6 +511,7 @@ import {
   type AsyncLinePass,
   type InvocationLineSink,
   resolveCapabilitySession,
+  revokeLinksOfErased,
   revokeCapabilityAsPlatform,
   assertReadOnlyQuery,
   attachmentBlobKey,
@@ -21124,6 +21125,8 @@ export class SqliteScopeHost implements ScopeHost {
     const db = rt.db;
     const scopeId = rt.scopeId;
     const scopeSql = redactionSqlOf(db);
+    // The links the person made, and those that would make somebody else them.
+    revokeLinksOfErased(spineSql(db), subjectId, at);
     return {
       // The module half first (#2068): the declared entities, then each hook, with the
       // search indexes over them under FTS5 secure-delete. The spine half follows in the same

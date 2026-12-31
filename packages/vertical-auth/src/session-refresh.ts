@@ -94,6 +94,16 @@ export function sqlRefreshStore(sql: RegistrySql, options: SqlRefreshStoreOption
   };
 }
 
+/**
+ * Delete the refresh tokens kept for these logins, where a login is bound to nobody in this directory any more.
+ * For the identity DO's storage, which holds `identity` beside `session_refresh`.
+ */
+export function forgetUnboundRefresh(sql: RegistrySql, subs: readonly string[]): void {
+  for (const sub of subs) {
+    sql.exec('DELETE FROM session_refresh WHERE sub = ? AND NOT EXISTS (SELECT 1 FROM identity WHERE sub = ?)', sub, sub);
+  }
+}
+
 /** A {@link RefreshStore} over the tenant's identity DO, for a hosted worker. */
 export function identityRefreshStore(
   directory: Pick<IdentityStub, 'putSessionRefresh' | 'sessionRefresh' | 'deleteSessionRefresh'>,

@@ -7,7 +7,7 @@ import type { PlatformActorId, Scope } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { isNamelessSnapshot } from './scope-copy-cleanup.js';
-import { PERSON_TABLES, onlyErasuresBetween, scriptKeepsNoSignInStore } from './sign-in-move.js';
+import { NAMING_TABLES, onlyErasuresBetween, scriptKeepsNoSignInStore } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -71,7 +71,7 @@ async function markIn(
     await holder.signInRecords('append', tenantId, scopeId, { erased: [principal] });
   } catch (e) {
     // A store from before erasure marks can take none. It holds nobody up where it holds nothing about them.
-    const holds = PERSON_TABLES.some((table) => before.rows[table]?.some((row) => row['principal'] === principal));
+    const holds = NAMING_TABLES.some((table) => before.rows[table]?.some((row) => row['principal'] === principal));
     if (e instanceof SignInRecordsRefused && e.why === 'missing-table' && !holds) return;
     throw e;
   }

@@ -143,7 +143,9 @@ const erasedIn = (rows: SignInRows): string[] => (rows[ERASED_TABLE] ?? []).map(
 const onlyErasureMarks = (rows: SignInRows): boolean => Object.entries(rows).every(([table, of]) => table === ERASED_TABLE || of.length === 0);
 
 /** The tables an `append` of an erasure removes a person's rows from (`platform-entry/identity-carry.ts`). */
-export const PERSON_TABLES: readonly string[] = ['person_seat', 'person_profile', LOGINS_TABLE, 'invite'];
+const PERSON_TABLES: readonly string[] = ['person_seat', 'person_profile', LOGINS_TABLE, 'invite'];
+/** Those, and the owner seat nobody has claimed yet: each row in one of these names somebody who can still get in. */
+export const NAMING_TABLES: readonly string[] = [...PERSON_TABLES, 'pending_owner'];
 
 /**
  * Whether `after` is `before` less what is held about the people it marks erased, their marks aside. A table this
@@ -151,12 +153,19 @@ export const PERSON_TABLES: readonly string[] = ['person_seat', 'person_profile'
  */
 export function onlyErasuresBetween(before: SignInRows, after: SignInRows): boolean {
   const erased = new Set(erasedIn(after));
+  // Where the unclaimed seat was theirs, its claim link and reserved address go with it (`closeSeat`).
+  const closed = before['pending_owner']?.some((row) => erased.has(String(row['principal']))) ?? false;
+  const expected: SignInRows = !closed ? before : {
+    ...before,
+    owner_claim_capability: [],
+    owner_address: (before['owner_address'] ?? []).map((row) => ({ ...row, email: null })),
+  };
   const others = (rows: SignInRows, table: string) => (rows[table] ?? [])
-    .filter((row) => !(PERSON_TABLES.includes(table) && erased.has(String(row['principal']))))
+    .filter((row) => !(NAMING_TABLES.includes(table) && erased.has(String(row['principal']))))
     .map((row) => JSON.stringify(Object.entries(row).filter(([, value]) => value !== null).sort()))
     .sort()
     .join('\n');
-  return [...new Set([...Object.keys(before), ...Object.keys(after)])].every((table) => table === ERASED_TABLE || others(before, table) === others(after, table));
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].every((table) => table === ERASED_TABLE || others(expected, table) === others(after, table));
 }
 
 /** Judge the move and answer what carries it out. Reads both stores and writes neither. */

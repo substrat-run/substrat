@@ -816,6 +816,7 @@ import {
   asyncLinePass,
   type AsyncLinePass,
   resolveCapabilitySession,
+  revokeLinksOfErased,
   revokeCapabilityAsPlatform,
   readCapabilityPage,
   domainEventOf,
@@ -19882,6 +19883,8 @@ function scopeClass(
       // id, so the outbox predicate names it. Not a copy of the event; not counted.
       const deliveryErrors = this.sql.exec(DELIVERY_ERROR_REDACTION_SQL, REDACTED_DELIVERY_NOTE, REDACTED_DELIVERY_NOTE, subjectId).rowsWritten;
       const sql = doRedactionSql(this.sql);
+      // The links the person made, and those that would make somebody else them.
+      const links = revokeLinksOfErased(doSpineSql(this.sql), subjectId, at);
       const intents = this.redactSubjectIntents(subjectId, at);
       // The job-run tables (#1632) — the kernel's walk, so the pure host runs the
       // identical SQL.
@@ -19899,7 +19902,7 @@ function scopeClass(
       const { sweepRunIntents, ...text } = redactSubjectScopeText(sql, subjectId, at);
       const counts: SubjectRedactionCounts = { events: doomed.length, intents, jobRuns, ...text, vertical };
       // #37: the owed pass's mark (above). The settled job passes are not the person's data and do not count.
-      if (owed && subjectRedactionRows(counts) + deliveryErrors + sweepRunIntents > 0) this.markErasure(subjectId, at);
+      if (owed && subjectRedactionRows(counts) + deliveryErrors + sweepRunIntents + links > 0) this.markErasure(subjectId, at);
       return counts;
     }
 

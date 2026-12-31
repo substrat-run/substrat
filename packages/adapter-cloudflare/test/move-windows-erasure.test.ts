@@ -126,6 +126,17 @@ describe.each(MOVERS)('a person erased around %s', (_name, make) => {
     expect(await stateOf(n, from)).toEqual(['kept']);
   });
 
+  it('who had not claimed the owner seat yet cannot take it on either script, and the old copy goes with nobody told', async () => {
+    const { n, gone, go, from } = await make();
+    await w.identityAt('A', n.t).setPendingOwner(n.s, gone, undefined, 'gone@example.test');
+    await ok(go());
+    await ok(w.shred(n, gone));
+    const claims = (script: Script) => w.identityAt(script, n.t).claimOwnerByAddress(n.s, 'sub|again', 'gone@example.test');
+    expect([await claims('A'), await claims('B')]).toEqual([null, null]);
+    await w.sweep();
+    expect([await stateOf(n, from), await w.told(n), await letIn(n)]).toEqual([['done'], [], [null, null, n.owner]]);
+  });
+
   it.each(['before the move', 'after the clean-up'])('%s stays out where the app is moved back to', async (when) => {
     const { n, gone, go, back } = await make();
     if (when === 'before the move') await ok(w.shred(n, gone));

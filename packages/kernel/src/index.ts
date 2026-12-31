@@ -557,6 +557,7 @@ export {
   redactSecrets,
   redactSecretText,
   resolveCapabilitySession,
+  revokeLinksOfErased,
   revokeCapabilityAsPlatform,
   CAPABILITY_BECOME_MINT_OPERATION,
   becomeMintCheck,

@@ -1930,6 +1930,7 @@ export const INDEX_VALUE_EXPORTS = [
   'revokeCapabilityAsPlatform',
   'revokeConnectLinkRow',
   'revokeFindingRule',
+  'revokeLinksOfErased',
   'revokeScopeRoles',
   'revokeStoreDriverReleaseIn',
   'revokeSupportGrant',

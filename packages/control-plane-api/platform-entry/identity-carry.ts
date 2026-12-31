@@ -257,6 +257,13 @@ function merged(sent: Tables, held: Tables, scopeId: string): Tables {
     if (name === ERASED_TABLE) continue;
     next[name] = PERSON_TABLES.includes(name) ? rows.filter((r) => !erased.has(String(r['principal']))) : rows;
   }
+  // `closeSeat`'s rule, over rows: nothing comes with the move that could claim an erased owner's seat.
+  const pending = next['pending_owner'] ?? [];
+  if (pending.some((r) => erased.has(String(r['principal'])))) {
+    next['pending_owner'] = pending.filter((r) => !erased.has(String(r['principal'])));
+    delete next['owner_claim_capability'];
+    if (next['owner_address']) next['owner_address'] = next['owner_address'].map((r) => ({ ...r, email: null }));
+  }
   if (erased.size > 0) next[ERASED_TABLE] = [...erased].map((principal) => ({ scope_id: scopeId, principal }));
   return next;
 }
@@ -351,6 +358,25 @@ async function replace(storage: CarryStorage, scopes: readonly ReplaceScope[], e
   return { scopes: plans.map((p) => ({ scopeId: p.scope.scopeId, digest: p.digest })) };
 }
 
+/**
+ * An erased owner who had not claimed the seat: the pending row goes, with the claim link and the address it was
+ * reserved for, so no sign-in can become them. The owner of record stays, an id, and the seat reads as claimed.
+ */
+function closeSeat(sql: CarryStorage['sql'], shape: Shape, scopeId: string, principal: string): void {
+  if (!shape.scoped.has('pending_owner')) return;
+  if ([...sql.exec('SELECT 1 AS found FROM pending_owner WHERE scope_id = ? AND principal = ?', scopeId, principal)].length === 0) return;
+  sql.exec('DELETE FROM pending_owner WHERE scope_id = ?', scopeId);
+  if (shape.scoped.has('owner_claim_capability')) sql.exec('DELETE FROM owner_claim_capability WHERE scope_id = ?', scopeId);
+  if (shape.scoped.has('owner_address')) sql.exec('UPDATE owner_address SET email = NULL WHERE scope_id = ?', scopeId);
+}
+
+/** The logins these rows know `principal` by here. */
+function loginsIn(sql: CarryStorage['sql'], shape: Shape, scopeId: string, principal: string): string[] {
+  return ['identity', ...NOT_CARRIED]
+    .filter((name) => shape.scoped.has(name))
+    .flatMap((name) => [...sql.exec(`SELECT sub FROM ${name} WHERE scope_id = ? AND principal = ?`, scopeId, principal)].map((r) => r['sub'] as string));
+}
+
 /** Add ended sessions and erasure marks, and remove what is held about everybody marked. It can only take access away. */
 function append(storage: CarryStorage, scopeId: string, ended: readonly EndedSession[], erased: readonly string[]): Record<string, unknown> {
   const { sql } = storage;
@@ -360,8 +386,17 @@ function append(storage: CarryStorage, scopeId: string, ended: readonly EndedSes
     if (erased.length > 0 && !shape.scoped.has(ERASED_TABLE)) throw new Refusal('missing-table', `this store has no table ${ERASED_TABLE}`);
     for (const principal of erased) {
       sql.exec(`INSERT INTO person_erased (scope_id, principal) VALUES (?, ?) ON CONFLICT DO NOTHING`, scopeId, principal);
+      // Read before the rows go: a refresh token is kept by login, and names neither scope nor person.
+      const logins = loginsIn(sql, shape, scopeId, principal);
       for (const name of PERSON_TABLES) {
         if (shape.scoped.has(name)) sql.exec(`DELETE FROM ${name} WHERE scope_id = ? AND principal = ?`, scopeId, principal);
+      }
+      closeSeat(sql, shape, scopeId, principal);
+      // A login still bound in another scope of this store keeps its tokens: that sign-in is not erased.
+      if (shape.tenant.has('session_refresh')) {
+        for (const login of logins) {
+          sql.exec('DELETE FROM session_refresh WHERE sub = ? AND NOT EXISTS (SELECT 1 FROM identity WHERE sub = ?)', login, login);
+        }
       }
     }
   });
