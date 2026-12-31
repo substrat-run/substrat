@@ -2100,6 +2100,10 @@ const connectionSweepRun = async (env: KickEnv, connection: { id: string }) => {
   const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
   await log.record(`run:${connection.id}`);
   const answer = (await log.lines()).filter((l) => l.startsWith(`answer:${connection.id}=`)).at(-1)?.split('=')[1];
+  if (answer === 'hold') {
+    // Held until the test releases it, so nothing depends on timing.
+    while (!(await log.lines()).includes(`release:${connection.id}`)) await new Promise((r) => setTimeout(r, 5));
+  }
   if (answer === 'throw') throw new Error('the sweep failed');
   if (answer === 'gone') return { gone: true };
   if (answer?.startsWith('notBefore:')) return { notBefore: Number(answer.slice('notBefore:'.length)) };
@@ -2122,6 +2126,52 @@ export const ConnectionSweepUnownedDO = defineConnectionSweepDO<KickEnv>({
   run: connectionSweepRun,
   firstDelayMs: () => 60_000,
 });
+
+/**
+ * The same, with small daily limits: two runs, or ten minutes active with each run charged four. What
+ * it was told at a limit goes into the log; `answer:<id>=hold` above holds a run open.
+ */
+export const ConnectionSweepLimitedDO = defineConnectionSweepDO<KickEnv>({
+  owned: () => true,
+  run: connectionSweepRun,
+  intervalMs: 10 * 60_000,
+  firstDelayMs: () => 60_000,
+  // An alarm due within five minutes counts as overdue: the runtime keeps no alarm in the past to plant.
+  overdueAfterMs: -5 * 60_000,
+  dailyRuns: 2,
+  dailyActiveMs: () => 10 * 60_000,
+  runChargeMs: 4 * 60_000,
+  onError: () => undefined,
+  onLimit: async (env, connection, limit) => {
+    const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
+    // Once, when the test asks: a record that cannot be written.
+    if ((await log.lines()).includes(`limitfails:${connection.id}`) && !(await log.lines()).includes(`limitfailed:${connection.id}`)) {
+      await log.record(`limitfailed:${connection.id}`);
+      throw new Error('the record could not be written');
+    }
+    await log.record(`limit:${connection.id}=${limit.resumesAt}`);
+    await heldOpen(env, 'limit', connection.id);
+  },
+  index: (env) => {
+    const index = dueIndexOf(env as unknown as DueIndexEnv);
+    return {
+      noteConnection: async (...args: Parameters<TenantDueIndexDo['noteConnection']>) => {
+        await heldOpen(env, 'note', args[0].id);
+        return index!.noteConnection(...args);
+      },
+    };
+  },
+});
+
+/** Wait while the log says `<what>hold:<id>` and not yet `<what>release:<id>`. */
+async function heldOpen(env: KickEnv, what: 'limit' | 'note', id: string): Promise<void> {
+  const log = kickLog(env) as unknown as { lines(): Promise<string[]> };
+  for (;;) {
+    const lines = await log.lines();
+    if (!lines.includes(`${what}hold:${id}`) || lines.includes(`${what}release:${id}`)) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
 
 /** K-69's safety net (#3540): the tenant due index, and due-work objects that note into it. */
 export const TenantDueIndexTestDO = defineTenantDueIndexDO();

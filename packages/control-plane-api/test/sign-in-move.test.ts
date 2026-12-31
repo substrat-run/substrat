@@ -619,6 +619,19 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect((await ledger(sid)).map(([, , state]) => state)).toEqual(['done', 'done']);
       expect(await signIn.held(from, t, sid)).toMatchObject({ people: [], settings });
     });
+
+    it.each(['read', 'replace'] as const)('finds the same where the script was away for the %s after its copy was wiped', async (asked) => {
+      const { sid, v2, from, settings } = await copy();
+      hooks.wipe = () => { signIn.before = (ref, op) => { if (ref === from && op === asked) throw new ControlPlaneError(503, 'app unreachable'); }; };
+      expect((await bind(sid, v2)).status).toBe(200);
+      expect((await ledger(sid)).find(([ref]) => ref === from)).toContain('eligible');
+      expect((await signIn.held(from, t, sid)).people).toEqual(['member', 'owner']);
+      delete hooks.wipe;
+      signIn.before = undefined;
+      await sweep(sid);
+      expect((await ledger(sid)).map(([, , state]) => state)).toEqual(['done', 'done']);
+      expect(await signIn.held(from, t, sid)).toMatchObject({ people: [], settings });
+    });
   });
 
   it('a preview leaves a script that cannot hand its records over as it did before', async () => {
