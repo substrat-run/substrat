@@ -317,6 +317,7 @@ import {
   readCatalogScripts,
   listDispatchScripts,
   listAllDispatchScripts,
+  type ListNamespaceScriptsFn,
   type EnvironmentNamespace,
   createCfDoNamespaceReader,
   createR2AccessLogSink,
@@ -3956,7 +3957,12 @@ function resolveVerticalFor(
     // A vertical serving in place (#286) provisions into its stable serving script —
     // that's where a new scope's data DO must be born, or the router (which resolves
     // scopes to the serving script) would serve empty storage.
-    const serving = await host.admin.verticalServing(actor, slug).catch(() => null);
+    // Only an app that is not registered has none to name (a bare slug is asked again under its tenant's prefix). A read
+    // that failed is thrown: the version below is another script, and what it says of a scope is not that scope's.
+    const serving = await host.admin.verticalServing(actor, slug).catch((e: unknown) => {
+      if (errorCodeOf(e) === 'not_found') return null;
+      throw e;
+    });
     if (serving) return verticalClientAt(env, dispatch, serving.ref, secret, on);
     const prod = (await host.admin.listChannels(actor, slug)).find((c) => c.channel === 'prod');
     if (!prod) return undefined;
@@ -3996,6 +4002,13 @@ function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, se
     on,
   );
   return new VerticalClient({ fetch, platformSecret: secret, scriptRef: ref });
+}
+
+/** The names of every script in the namespace `DISPATCH` is bound to (`DISPATCH_NAMESPACE` is stated to match it). */
+function namespaceScriptsFor(env: Env): ListNamespaceScriptsFn | undefined {
+  const { CF_ACCOUNT_ID: accountId, CF_API_TOKEN: apiToken, DISPATCH_NAMESPACE: namespace } = env;
+  if (!accountId || !apiToken || !namespace) return undefined;
+  return () => listAllDispatchScripts({ accountId, apiToken, namespace, fetch: globalFetch });
 }
 
 /** Resolve a vertical by a KNOWN dispatch script name (#286) — scopes on the stable
@@ -6492,7 +6505,8 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       // object counts it, and from the third such run in a row staff are told, or at once for a pending copy whose
       // move began long ago (`tellCopyFailures`).
       const failed: FailedCopy[] = [];
-      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, {
+      const listScripts = namespaceScriptsFor(env);
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef, ...(listScripts ? { listScripts } : {}) }, {
         tenantId: t,
         onCopy: (copy, outcome) => {
           if (outcome === 'failed') failed.push({ scopeId: copy.scopeId, moveId: copy.moveId, pending: copy.state === 'pending' });
@@ -8537,9 +8551,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     humanStaffActor: humanStaffActorFor(env),
     fetchVerticalModules: fetchVerticalModulesFor(env),
     deleteVerticalScript: deleteVerticalScriptFor(env),
-    ...(env.CF_API_TOKEN && env.CF_ACCOUNT_ID && env.DISPATCH_NAMESPACE
-      ? { listNamespaceScripts: () => listAllDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: env.DISPATCH_NAMESPACE!, fetch: globalFetch }) }
-      : {}),
+    ...(namespaceScriptsFor(env) ? { listNamespaceScripts: namespaceScriptsFor(env)! } : {}),
     ...(env.OUTSIDE_CONNECTOR_NAMESPACE ? { furtherNamespaces: [outsideConnectorScriptsOf(env, env.OUTSIDE_CONNECTOR_NAMESPACE)] } : {}),
     // #4107: only with the platform's CF credential.
     ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),

@@ -348,7 +348,7 @@ export async function pruneArchiveScripts(
         // A version an earlier pass marked may already be gone: that delete was the earlier pass's.
         if (deleted || !version.bundlePrunedAt) pass.deleted.push(ref);
         // The script and its storage are gone, so no removed scope's sign-in records are left there.
-        await settleRecordsGoneWithScript(admin, actor, vertical.slug, ref);
+        await settleRecordsGoneWithScript(admin, actor, vertical.slug, ref, { deleted });
       } catch (err) {
         pass.failed.push({ ref, error: err instanceof Error ? err.message : String(err) });
       }

@@ -50,3 +50,29 @@ export const UNVERIFIED: Record<HeldScopeUnverified, { says: string; next: strin
   'no-answer': { says: 'the app did not answer', next: 'Try again' },
   'no-deployment': { says: 'no deployment is bound that could say', next: 'Deploy the app if it is gone, then try again' },
 };
+
+/**
+ * The spine tables whose rows say a scope holds state: adapter-cloudflare's `HOLDS_DATA_TABLES`, the
+ * set a scope object judges itself by. Any other spine row can be in a store that merely woke.
+ */
+export const SPINE_DATA_TABLES: ReadonlySet<string> = new Set(['_substrat_migrations', '_substrat_tuples', '_substrat_outbox', '_substrat_schedule_state']);
+
+/** Whether any row in these dumped tables says the scope they are of holds state, its modules' own included. */
+export const holdsScopeData = (tables: readonly { name: string; rows: readonly unknown[] }[]): boolean =>
+  holdsData(tables.map((t) => ({ name: t.name, rows: t.rows.length })));
+
+/** {@link holdsScopeData}, of tables that were counted rather than dumped. */
+export const holdsData = (tables: readonly { name: string; rows: number }[]): boolean =>
+  tables.some((t) => t.rows > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
+
+/** Whether a store holds data of a scope, as its own table counts say. One that answers that it does not hold the scope holds none. */
+export async function storeHoldsData(
+  holder: Pick<VerticalClient, 'listScopeTables'>, scopeId: ScopeId, retry: <T>(fn: () => Promise<T>) => Promise<T>,
+): Promise<boolean> {
+  try {
+    return holdsData((await retry(() => holder.listScopeTables(scopeId))).map((t) => ({ name: t.name, rows: t.rowCount })));
+  } catch (e) {
+    if (isScopeNotHeld(e, scopeId)) return false;
+    throw e;
+  }
+}

@@ -66,6 +66,7 @@ function deployments() {
       },
       configureInstance: async () => undefined,
       provisionInstance: async (input: { tenantId: string; scopeId: string; owner: string }) => input,
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,

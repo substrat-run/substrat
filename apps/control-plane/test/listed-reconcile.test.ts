@@ -710,6 +710,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       exportScope: async (s: string) => ({ tenantId: t, scopeId: s, capturedAt: new Date().toISOString(), tables: [], stores: [] }),
       // A move exports stamped (#1722); a deployment that predates the stamp answers none.
       exportScopeStamped: async () => ({ tables: [], loadStamp: null, revision: null }),
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       // The copy lands with the grants live and no marker; the carried list (#1742) goes back
       // off in the same event, as the real `/internal/restore` does.

@@ -8,6 +8,7 @@ import { SIGN_IN_RECORDS_MOVE_ID, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import {
+  ControlPlaneError,
   createWfpScriptDeleter,
   createWfpUploader,
   DEV_ACTOR_HEADER,
@@ -16,6 +17,7 @@ import {
   stableDeploymentRefFor,
   UNRECORDED_SERVING_SCRIPT_REASON,
   UNSAFE_devPlatformActorAuth,
+  type VerticalClient,
 } from '../src/index.js';
 
 /**
@@ -122,6 +124,36 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     const v2 = await push('again', '0.1.0');
     const res = await promote(slug, v2.id);
     expect(res.status, await res.clone().text()).toBe(200);
+  });
+
+  it('leaves what a removed scope left on a script not found to the list of scripts, and the team ends by it in one run', async () => {
+    const team = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: team, slug: 'gone-first', name: 'gone-first' });
+    const v = await push('gone-first', '0.1.0');
+    const ref = stableDeploymentRefFor(v.verticalSlug);
+    expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
+    const removed = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: team, scopeId: removed, vertical: v.verticalSlug });
+    await host.admin.archiveScope(staff, team, removed);
+    await host.admin.reapScope(staff, team, removed, { force: true });
+    await host.admin.settleScopeScriptCopy(staff, team, removed, ref, SIGN_IN_RECORDS_MOVE_ID, 'eligible');
+    namespace.delete(ref);
+    expect(await (await del(v.verticalSlug)).json()).toMatchObject({ scripts: { deleted: [], kept: [] } });
+    const left = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: team, scopeId: removed })).map((c) => c.state);
+    expect(await left()).toEqual(['eligible']);
+
+    await host.admin.setTenantStatus(staff, team, 'deleting');
+    const none = async () => { throw new ControlPlaneError(502, 'app unreachable during sign-in-records clear: Worker not found.'); };
+    const listNamespaceScripts = vi.fn(async (): Promise<readonly string[]> => ['another']);
+    const removal = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), listNamespaceScripts,
+      resolveVerticalRef: async () => new Proxy({ scriptRef: ref }, { get: (of, key) => (key in of ? ref : key === 'then' ? undefined : none) }) as unknown as VerticalClient,
+    });
+    const end = () => removal.request(`/tenants/${team}/reap`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ backup: false }) });
+    listNamespaceScripts.mockResolvedValueOnce(['another', ref]);
+    expect([(await end()).ok, await left(), (await host.admin.getTenant(staff, team))?.status]).toEqual([false, ['eligible'], 'deleting']);
+    const ended = await end();
+    expect([ended.status, await left(), (await host.admin.getTenant(staff, team))?.status], await ended.text()).toEqual([200, ['done'], 'reaped']);
   });
 
   it('keeps the scripts of an app older than what the ledger covers, where they hold more than its scopes\' stores', async () => {

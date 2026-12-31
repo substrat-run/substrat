@@ -206,10 +206,9 @@ export async function deleteDeletedAppScripts(
       continue;
     }
     try {
-      if ((await deps.deleteScript(ref)).deleted) {
-        out.deleted.push(ref);
-        await settleRecordsGoneWithScript(admin, actor, slug, ref);
-      }
+      const answer = await deps.deleteScript(ref);
+      if (answer.deleted) out.deleted.push(ref);
+      await settleRecordsGoneWithScript(admin, actor, slug, ref, answer);
     } catch (err) {
       out.kept.push({ ref, reason: `the delete failed: ${err instanceof Error ? err.message : String(err)}` });
     }
