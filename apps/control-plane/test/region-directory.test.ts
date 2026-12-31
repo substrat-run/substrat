@@ -403,17 +403,30 @@ it('encrypts configuration for the placed app only and never falls back when its
   expect(send).toHaveBeenCalledTimes(1);
   const [url, init] = send.mock.calls[0]!;
   expect(url).toBe('https://control.west.example.test/internal/configure');
-  expect(init).toMatchObject({ method: 'POST', redirect: 'error' });
+  expect(init).toMatchObject({ method: 'POST', redirect: 'manual' });
   const key = await fleetConfigureKey('west', fixture.westKey);
   expect((await jwtDecrypt(String(init!.body), key, { audience: 'west' })).payload.config).toMatchObject({
     ...input, vertical: 'todo', deliveryId: expect.any(String),
   });
-  for (const [status, message] of [[400, 'invalid configuration'], [501, 'does not support live configuration']] as const) {
-    send.mockResolvedValueOnce(new Response(input.entries[0]!.value, { status }));
+  for (const [status, message] of [[503, 'configuration unavailable'], [400, 'invalid configuration'], [501, 'does not support live configuration']] as const) {
+    // The 503 row is a redirect's: any status a region has no business answering reads as unavailable.
+    send.mockResolvedValueOnce(new Response(input.entries[0]!.value, { status: status === 503 ? 302 : status }));
     await expect(placed!.configureInstance(input)).rejects.toMatchObject({ status, message: expect.stringContaining(message) });
   }
   send.mockRejectedValueOnce(new Error('offline'));
-  await expect(placed!.configureInstance(input)).rejects.toMatchObject({ status: 503 });
+  await expect(placed!.configureInstance(input)).rejects.toMatchObject({ status: 503, message: 'Regional configuration unavailable.' });
+  // An address that makes no request: nothing is sent, and it is not told as a region that cannot be reached. The tenant
+  // moves to east for it, whose credential (unlike west's) is not tied to its address.
+  const moved = (region: string, domain: string) => db.batch([
+    db.prepare('UPDATE fleet_tenant_regions SET region_id = ? WHERE tenant_id = ?').bind(region, west),
+    db.prepare("UPDATE fleet_regions SET base_domain = ? WHERE id = 'east'").bind(domain),
+  ]);
+  await moved('east', 'not a host');
+  send.mockClear();
+  await expect((await regionalConfig(db, app, secrets, send))!.configureInstance(input))
+    .rejects.toMatchObject({ status: 503, message: 'Regional configuration not sent.' });
+  expect(send).not.toHaveBeenCalled();
+  await moved('west', 'east.example.test');
 });
 
 it('reads a node that lacks the region\'s addresses as incomplete, and a state it does not know as unreachable (what a control plane built before reads of incomplete)', async () => {
@@ -442,10 +455,16 @@ it('accepts only a verified health reply to this poll and isolates failures', as
   const poll = () => pollRegion(region, fixture.secrets, send);
   expect(await poll()).toBe('ready');
   expect(send).toHaveBeenCalledWith('https://control.west.example.test/internal/region-health',
-    expect.objectContaining({ method: 'POST', redirect: 'error' }));
+    expect.objectContaining({ method: 'POST', redirect: 'manual' }));
   send.mockResolvedValueOnce(new Response(reply)).mockRejectedValueOnce(new Error('offline'));
   expect(await poll()).toBe('unreachable');
   expect(await poll()).toBe('unreachable');
+  // A redirect is not an answer, whatever body it carries.
+  send.mockImplementationOnce(async (url, init) => new Response((await send(url, init)).body, { status: 302 }));
+  expect(await poll()).toBe('unreachable');
+  send.mockClear();
+  await expect(pollRegion({ ...region, baseDomain: 'not a host' }, fixture.secrets, send)).rejects.toThrow('not sent');
+  expect(send).not.toHaveBeenCalled();
 });
 
 it('names why a publication failed as a class, and nothing the other side or the store said', async () => {
@@ -471,6 +490,13 @@ it('names why a publication failed as a class, and nothing the other side or the
   expect(await causeOf(answers(async () => new Response(said, { status: 403 })))).toEqual({
     west: 'refused with status 403', east: 'refused with status 403',
   });
+  expect(await causeOf(answers(async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example.test' } })))).toEqual({
+    west: 'refused with status 302', east: 'refused with status 302',
+  });
+  // East's credential is not tied to its address, so the address alone can be made unusable.
+  await db.prepare("UPDATE fleet_regions SET base_domain = 'not a host' WHERE id = 'east'").run();
+  expect(await causeOf(answers(async () => new Response(null, { status: 204 })))).toEqual({ east: 'not sent' });
+  await db.prepare("UPDATE fleet_regions SET base_domain = 'east.example.test' WHERE id = 'east'").run();
   const accepts = answers(async () => new Response(null, { status: 204 }));
   const unreadable = new Proxy(db, {
     get: (target, key) => key === 'prepare'
