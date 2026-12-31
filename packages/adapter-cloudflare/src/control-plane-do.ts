@@ -9515,6 +9515,17 @@ export class ControlPlaneDO extends DurableObject {
     return scope?.stores_fenced_at ?? null;
   }
 
+  scopeReapClaimedAt(tenantId: string, scopeId: string): string | null | Promise<string | null> {
+    // K-68 step 3f: a cut-over tenant's scopes are read in its object.
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeRead<(ScopeRow & { reap_claimed_at?: string | null }) | null>(tenantId, { kind: 'scope', scopeId })
+        .then((r) => r?.reap_claimed_at ?? null);
+    }
+    const scope = this.sql.exec('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
+      .toArray()[0] as { reap_claimed_at: string | null } | undefined;
+    return scope?.reap_claimed_at ?? null;
+  }
+
   /** #3314: `expiredBy` claims only while the expiry is set and due, in the claim's own write. */
   beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string, unlessEnvironment?: boolean): ReapClaim | Promise<ReapClaim> {
     // D-83: a push's claim (`unlessEnvironment`) is refused for a named environment's preview, judged in

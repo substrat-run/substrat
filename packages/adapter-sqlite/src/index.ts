@@ -15115,6 +15115,9 @@ export class SqliteScopeHost implements ScopeHost {
       scopeStoresFencedAt: async (_actor, tenantId, scopeId) => (this.directory
         .prepare('SELECT stores_fenced_at FROM scopes WHERE tenant_id = ? AND scope_id = ?')
         .get(tenantId, scopeId) as { stores_fenced_at: string | null } | undefined)?.stores_fenced_at ?? null,
+      scopeReapClaimedAt: async (_actor, tenantId, scopeId) => (this.directory
+        .prepare('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?')
+        .get(tenantId, scopeId) as { reap_claimed_at: string | null } | undefined)?.reap_claimed_at ?? null,
       beginScopeScriptReap: async (_actor, tenantId, scopeId, opts) => {
         // #3314: `expiredBy` claims only while the expiry is set and due, in the claim's own write.
         const expiredBy = opts?.expiredBy;

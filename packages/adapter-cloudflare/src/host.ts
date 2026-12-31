@@ -1472,6 +1472,7 @@ export interface ControlPlaneStub {
   markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit: AdminEntry,
     deadlines?: { archivedBy?: string; deletingBy?: string }): Promise<void>;
   scopeStoresFencedAt(tenantId: string, scopeId: string): Promise<string | null>;
+  scopeReapClaimedAt(tenantId: string, scopeId: string): Promise<string | null>;
   settleScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string, loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null, ifPending?: boolean): Promise<boolean>;
   touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): Promise<void>;
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs?: number): Promise<{ renewedAt: number; leaseUntil: string } | null>;
@@ -12634,6 +12635,7 @@ export class CloudflareScopeHost implements ScopeHost {
           opts?.archivedBy === undefined && opts?.deletingBy === undefined ? undefined : opts);
       },
       scopeStoresFencedAt: async (_actor, tenantId, scopeId) => this.cp.scopeStoresFencedAt(tenantId, scopeId),
+      scopeReapClaimedAt: async (_actor, tenantId, scopeId) => this.cp.scopeReapClaimedAt(tenantId, scopeId),
       beginScopeScriptReap: async (_actor, tenantId, scopeId, opts) => {
         const result = await this.cp.beginScopeScriptReap(tenantId, scopeId, opts?.expiredBy, opts?.unlessEnvironment);
         if (result.startsWith('environment:')) throw environmentReapRefusal(result.slice('environment:'.length));

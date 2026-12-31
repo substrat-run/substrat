@@ -1478,7 +1478,16 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       hooks.kept = async () => { throw new ControlPlaneError(503, 'the script did not answer'); };
       expect(await listedKept(sid)).toEqual([{ ...row, kept: null }]);
       hooks.kept = async () => { throw new ControlPlaneError(502, 'app is not reachable: Worker not found.'); };
-      expect(await listedKept(sid)).toEqual([{ ...row, kept: null, scriptGone: true }]);
+      // Those words alone say it of a script just uploaded too: only the list of scripts settles it.
+      const saidGone = async (listNamespaceScripts?: () => Promise<string[]>) => {
+        const more = listNamespaceScripts ? { listNamespaceScripts } : {};
+        const asked = await backed(more).request(`/tenants/${t}/scopes/${sid}/kept-copy?script=${from}`, { headers: asStaff });
+        return [await listedKept(sid, more), asked.status];
+      };
+      expect(await saidGone(async () => ['another'])).toEqual([[{ ...row, kept: null, scriptGone: true }], 404]);
+      for (const list of [async () => ['another', from], async () => [], async () => { throw new Error('no list'); }, undefined]) {
+        expect(await saidGone(list)).toEqual([[{ ...row, kept: null }], 502]);
+      }
       delete hooks.kept;
 
       const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {

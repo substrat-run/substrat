@@ -3827,6 +3827,8 @@ export interface HostAdmin {
    * the push ran is never reaped by it. Naming one refuses a preview already claimed, in turn. Only
    * `environment rm --delete-data` reaps an environment's preview, and it claims without it. */
   beginScopeScriptReap(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { expiredBy?: string; unlessEnvironment?: boolean }): Promise<void>;
+  /** When `beginScopeScriptReap` claimed this scope, or null: never, or no such scope. */
+  scopeReapClaimedAt(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
   /**
    * Record, immediately before the first `substrat.fence` on a scope whose row outlives it, that its
    * stores are being fenced (D-71). It cannot be undone, as the fence cannot, and from then on the host
