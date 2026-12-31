@@ -139,6 +139,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       },
       redactSubject: async (sid: string) => {
         redacted.push(`${ref} ${sid}`);
+        // As the scope DO does: a redaction runs the migrations first, and a wiped store takes no write.
+        if (dumpMetaValue(storeOf(ref, sid).tables, CARRIED_AWAY_KEY) !== null) throw new ControlPlaneError(409, 'this copy of the scope was carried away');
         return { events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [],
           vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } };
       },
@@ -293,6 +295,30 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     expect(storesOf(refOf.get(versions.v1)!).has(sid)).toBe(false);
     expect(storesOf(refOf.get(versions.v2)!).has(sid)).toBe(false);
   });
+
+  it.each([
+    ['wiped and still named is not asked, and the erasure lands', { wiped: true }, false, 200],
+    ['named and not wiped is asked', {}, true, 200],
+    ['wiped, whose mark cannot be read, is asked', { wiped: true, unreadable: true }, true, 202],
+    ['wiped and named, that an open move goes to, waits for that move', { wiped: true, open: 'before' }, false, 202],
+    ['wiped and named, that a move begins to go to as it is judged, waits for that move', { wiped: true, open: 'meanwhile' }, false, 202],
+    ['wiped, that the scope is routed to, is asked', { wiped: true, routed: true }, true, 202],
+  ] as [string, { wiped?: true; unreadable?: true; open?: 'before' | 'meanwhile'; routed?: true }, boolean, number][])(
+    'an erasure over a store %s', async (what, { wiped, unreadable, open, routed }, asked, status) => {
+      const sid = await fresh(`erase-${what.length}`);
+      const ref = refOf.get(routed ? versions.v1 : versions.v2)!;
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, sid, ref, move, { role: 'destination', loadStamp: ulid(), leaseMs: 60_000 });
+      await host.admin.settleScopeScriptCopy(staff, t, sid, ref, move, 'retained');
+      const begin = () => host.admin.recordScopeScriptCopy(staff, t, sid, ref, ulid(), { role: 'destination', loadStamp: ulid(), leaseMs: 60_000 });
+      if (open === 'before') await begin();
+      if (open === 'meanwhile') hooks.read = async (r) => { if (r === ref) await begin(); };
+      storesOf(ref).set(sid, { tables: wiped ? carriedAwayDump({ to: 'elsewhere', at: '2026-10-03T00:00:00.000Z' }) : notes('kept'), loadStamp: ulid(), revision: null });
+      if (unreadable) hooks.read = async (r) => { if (r === ref) throw new ControlPlaneError(503, 'app unreachable'); };
+      redacted.length = 0;
+      const res = await shred(sid, ulid());
+      expect([res.status, redacted.includes(`${ref} ${sid}`)], await res.clone().text()).toEqual([status, asked]);
+    });
 
   it('crash after the restore and before the bind: the sweep wipes the unbound copy, and the late bind loses', async () => {
     const sid = await fresh('crash-before-bind');

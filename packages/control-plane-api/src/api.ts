@@ -14805,6 +14805,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     for (const ref of refs) {
       const script = await options.resolveVerticalRef(ref, { tenantId, id: scopeId });
       if (!script) throw new ControlPlaneError(502, `scope ${scopeId}'s copy in '${ref}' cannot be reached for erasure`);
+      // A wiped store that is still named holds none of the scope's data and refuses the redaction, so it is not asked:
+      // unless the scope is routed to it, a move is open to it, or its mark cannot be read. A move that begins after the
+      // ledger was read adds an entry, which the fence refuses. This skips the scope's data alone. The scope's rows in that script's sign-in store are not reached here, and may still be there.
+      const open = copies.some((copy) => copy.scriptRef === ref && copy.state === 'pending');
+      if (ref !== currentRef && !open && (await isCarriedAway(script, scope).catch(() => false))) continue;
       redactions.push(await script.redactSubject(scopeId, subjectId));
     }
     if (bySlug) redactions.push(await bySlug.redactSubject(scopeId, subjectId));
