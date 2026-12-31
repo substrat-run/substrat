@@ -1346,8 +1346,6 @@ const REAPED_MARKER = '_substrat_reaped';
  * scope runs elsewhere, when it marked this store a kept copy (#1722), and `isKeptCopy` reads that.
  */
 export const SCOPE_SERVED_KEY = 'substrat:scope-served';
-/** What this store is held still for (`MoveSeal`): the move under way, or the one that took the scope away. No dump carries it. */
-const MOVE_SEAL_KEY = 'substrat:move-seal';
 const SERVED_ELSEWHERE = '';
 
 /**
@@ -2218,6 +2216,11 @@ type LoadOpened = {
  * serves nothing (`ensureMigrations`): its tables hold part of a scope.
  */
 const STAGED_LOAD_KEY = 'substrat:staged-load';
+/**
+ * What this store is held still for (`MoveSeal`): the move under way, or the one that took the scope away. No dump
+ * carries it. Named under `STAGED_LOAD_KEY`, so a start reads both in the one read it made for that (`readHolds`, D-79).
+ */
+const MOVE_SEAL_KEY = `${STAGED_LOAD_KEY}:move-seal`;
 /**
  * The scope class move's token a stage was opened under (`stagePage`), beside the stage it names: a
  * stage a superseded move or rollback opened is one a later claim may replace. Key-value storage, so
@@ -3796,8 +3799,7 @@ function scopeClass(
       this.revision.transactionSync(() => carryWireNoncesIn(this.switchSql(), Math.floor(Date.now() / 1000), this.wireNonceMemo));
       this.revisionSuspended = false;
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
-      this.moveSeal = ctx.storage.kv.get<MoveSeal>(MOVE_SEAL_KEY) ?? null;
-      this.loadInPieces = ctx.storage.kv.get(STAGED_LOAD_KEY) !== undefined;
+      this.readHolds();
       // #2450: the triggers and tables an expiry emptied but could not drop go here, if no capture
       // is open, before any request runs.
       this.revision.untracked(() => {
@@ -16456,7 +16458,6 @@ function scopeClass(
     /** After a load commits: what this object holds in memory about its store, read again. */
     private async afterLoad(): Promise<void> {
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
-      this.moveSeal = this.ctx.storage.kv.get<MoveSeal>(MOVE_SEAL_KEY) ?? null;
       // The loaded outbox has not been looked through for what the module consumers are owed.
       this.consumersSettledAt = null;
       // #2450: the drops took any capture with them; its clock is read again at the next write.
@@ -16504,7 +16505,14 @@ function scopeClass(
       await this.ctx.storage.delete('continuation:keys');
       const oldPositions = await this.ctx.storage.list<ContinuationPosition>({ prefix: 'continuation:position:' });
       for (const name of oldPositions.keys()) await this.ctx.storage.delete(name);
-      this.loadInPieces = this.ctx.storage.kv.get(STAGED_LOAD_KEY) !== undefined;
+      this.readHolds();
+    }
+
+    /** What holds this store, in one read: a load in pieces not finished, and a move's seal. */
+    private readHolds(): void {
+      const held = new Map(this.ctx.storage.kv.list({ prefix: STAGED_LOAD_KEY }));
+      this.loadInPieces = held.has(STAGED_LOAD_KEY);
+      this.moveSeal = (held.get(MOVE_SEAL_KEY) as MoveSeal | undefined) ?? null;
     }
 
     /**
