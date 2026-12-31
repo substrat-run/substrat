@@ -7,13 +7,17 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { capabilityId, isScopeMovedRefusal, principalId, type PrincipalId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import { MOVE_SEAL_TIMES } from '@substrat-run/control-plane-api';
 import { admitByAddress, MEMBER_INVITE_LABEL } from '@substrat-run/vertical-auth/invite-routes';
 import { erasePerson, identityPeopleStore } from '@substrat-run/vertical-auth/people';
 import { moveWorld, type MoveWorld, type Node, type Script } from './move-window-fixture.js';
 
+/** A bind that gives no answer is waited for until its time is up, so a test of one shortens that (`flipMs`). */
+const times = { ...MOVE_SEAL_TIMES };
 let w: MoveWorld;
-beforeAll(async () => { w = await moveWorld({ signIn: true }); });
+beforeAll(async () => { w = await moveWorld({ signIn: true, moveSealTimes: times }); });
 afterEach(() => {
+  Object.assign(times, MOVE_SEAL_TIMES);
   vi.restoreAllMocks();
   delete w.steps.before;
   delete w.steps.after;
@@ -313,6 +317,7 @@ describe.each(MOVERS)('%s', (_name, make) => {
 
   it('that fails at its bind lets go so that the bind, landing late, changes nothing by the time its source takes writes again', async () => {
     const { n, go, from } = await make();
+    times.flipMs = 300;
     const { admin } = w.dir;
     let late: (() => Promise<unknown>) | undefined;
     for (const verb of ['bindScopeVersion', 'setScopeServingRef'] as const) {
