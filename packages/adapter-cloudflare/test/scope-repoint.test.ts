@@ -250,6 +250,7 @@ describe('preview fork and carry re-point on real DO namespaces (#1869)', () => 
             expect: opts?.expect,
           }),
         ),
+      listScopeTables: (sid: ScopeId) => relay(() => host.introspectScopeTables(sid)),
       loadMarker: (sid: ScopeId) => relay(() => host.loadMarkerLocal(sid)),
       keptCopy: (sid: ScopeId) => relay(() => host.keptCopyLocal(sid)),
       releaseKeptCopy: (input: { scopeId: ScopeId; revision: string | null; markCopy?: ScopeLineage; loadStamp?: string | null }) =>

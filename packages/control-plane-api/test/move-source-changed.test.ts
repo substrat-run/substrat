@@ -381,12 +381,14 @@ describe('a move whose source changes after its copy was read', () => {
       expect([res.status, await res.json()]).toMatchObject([409, { adopted: [moved], installsNotMoved: [{ scopeId: left, intact: true }] }]);
     });
 
-    it('data that reaches the target right after it was judged refuses the load', async () => {
-      const { sid, two, there } = await twoScripts();
+    it.each(MOVES)('%s does not load over data that reaches its target right after it was judged', async (_, make) => {
+      const { sid, go } = await make();
+      const from = await routed(sid);
       hooks.scope = sid;
-      hooks.listing = (ref) => { if (ref === two) queueMicrotask(() => write(two, sid, 'theirs')); };
-      expect((await there()).status).not.toBe(200);
-      expect(storeOf(two, sid).ids).toEqual(['theirs']);
+      const writeOnce = new Set<string>();
+      hooks.listing = (ref) => { if (ref !== from && !writeOnce.has(ref)) queueMicrotask(() => write(ref, sid, 'theirs')); writeOnce.add(ref); };
+      await go();
+      expect([await routed(sid), heldBy(sid)]).toEqual([from, [['first'], ['theirs']]]);
     });
 
     it('data that reaches the target after it was judged is not loaded over, then or on the next try', async () => {
@@ -434,6 +436,7 @@ describe('a move whose source changes after its copy was read', () => {
       ['a copy its own move was to replace', 'destination', 'done', true, 'done', 200],
       ['a move that left no marker', 'source', 'retained', false, 'done', 200],
       ['something else, where a move died before it loaded', 'destination', 'retained', false, 'retained', 409],
+      ['something else, where a copy was removed', 'source', 'done', false, 'done', 409],
       ['something else, where a move loaded nothing', 'destination', 'retained', null, 'retained', 409],
       ['the scope as it was served there', 'destination', 'done', true, 'eligible', 409],
       ['the scope as it ran there, where a move of it died', 'source', 'retained', false, 'retained', 409],

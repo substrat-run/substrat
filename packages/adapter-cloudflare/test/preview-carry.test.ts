@@ -230,6 +230,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
             input.scopeId, input.revision, { to: input.carriedTo, at: input.at }, input.markCopy, input.loadStamp,
           ),
         ),
+      listScopeTables: (sid: ScopeId) => relay(() => host.introspectScopeTables(sid)),
       loadMarker: async (sid: ScopeId) => {
         await hooks.marker?.(ref, sid);
         if (unfenced.has(ref)) return 'unfenced';
