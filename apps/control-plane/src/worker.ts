@@ -138,6 +138,7 @@ import {
   isSnapshotReapDue,
   isTenantReapDue,
   reapTenantThroughScopes,
+  SignInRecordsLeft,
   type OwnedReap,
   runConnectorSweep,
   setSweepFailing,
@@ -197,6 +198,7 @@ import {
   type SettledMailAnswer,
   type StoredMailMode,
   OUTBOX_RETENTION_DAYS,
+  owedForTheMarkAlone,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -263,6 +265,7 @@ import {
   assertNoUnreachableScopeCopies,
   claimScopeScriptReap,
   drainScopeScriptCopies,
+  reapSignInRecords,
   createWfpUploader,
   connectStateKeysOf,
   connectStateKeyProblem,
@@ -314,6 +317,7 @@ import {
   readCatalogScripts,
   listDispatchScripts,
   listAllDispatchScripts,
+  type ListNamespaceScriptsFn,
   type EnvironmentNamespace,
   createCfDoNamespaceReader,
   createR2AccessLogSink,
@@ -4000,6 +4004,13 @@ function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, se
   return new VerticalClient({ fetch, platformSecret: secret, scriptRef: ref });
 }
 
+/** The names of every script in the namespace `DISPATCH` is bound to (`DISPATCH_NAMESPACE` is stated to match it). */
+function namespaceScriptsFor(env: Env): ListNamespaceScriptsFn | undefined {
+  const { CF_ACCOUNT_ID: accountId, CF_API_TOKEN: apiToken, DISPATCH_NAMESPACE: namespace } = env;
+  if (!accountId || !apiToken || !namespace) return undefined;
+  return () => listAllDispatchScripts({ accountId, apiToken, namespace, fetch: globalFetch });
+}
+
 /** Resolve a vertical by a KNOWN dispatch script name (#286) — scopes on the stable
  *  serving script are reached directly; no channel or version lookup can disagree. */
 function resolveVerticalRefFor(
@@ -6494,7 +6505,8 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       // object counts it, and from the third such run in a row staff are told, or at once for a pending copy whose
       // move began long ago (`tellCopyFailures`).
       const failed: FailedCopy[] = [];
-      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, {
+      const listScripts = namespaceScriptsFor(env);
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef, ...(listScripts ? { listScripts } : {}) }, {
         tenantId: t,
         onCopy: (copy, outcome) => {
           if (outcome === 'failed') failed.push({ scopeId: copy.scopeId, moveId: copy.moveId, pending: copy.state === 'pending' });
@@ -6521,8 +6533,18 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       if (!isTenantReapDue(record, days, nowMs)) return { at: Date.parse(due) };
       const deps = retainedReapDepsFor(env, host);
       const deletingBy = retentionCutoff(days, nowMs);
-      await reapTenantThroughScopes(admin, SWEEP_ACTOR, t, (tenant, scope) =>
-        reapRetainedScope(deps, tenant, scope, { whileTenantDeleting: true, deletingBy }), { deletingBy });
+      try {
+        await reapTenantThroughScopes(admin, SWEEP_ACTOR, t, (tenant, scope) =>
+          reapRetainedScope(deps, tenant, scope, { whileTenantDeleting: true, deletingBy }), { deletingBy });
+      } catch (e) {
+        if (!(e instanceof SignInRecordsLeft)) throw e;
+        // The scopes are reaped and stay so. One record for staff, then the team is asked at a growing gap:
+        // only a script uploaded again or removed changes the answer. A record that fails is tried with the run.
+        if (row.heldReason !== 'sign-in-records') {
+          await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'tenant.reap', stage: 'sign-in-records-left', tenantId: t, scopeId: null, code: e.code, message: e.message });
+        }
+        return { at: nowMs + Math.min(24, 2 ** (row.heldRuns ?? 0)) * 3_600_000, held: 'sign-in-records' };
+      }
       return 'done';
     }
     if (row.kind === 'studio') {
@@ -6621,7 +6643,10 @@ export async function reapExpiredSnapshot(
     if (storageStranded) console.warn(`snapshot reap: storage of ${scopeId} stranded in a script without delete-scope (recorded)`);
   } else if (rec?.vertical && rec.verticalVersionId && resolveVersion) {
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
-    if (vertical) await vertical.deleteScope({ tenantId, scopeId });
+    if (vertical) {
+      await vertical.deleteScope({ tenantId, scopeId });
+      await reapSignInRecords({ admin: host.admin, actor }, tenantId, scopeId, vertical, vertical.scriptRef ?? null, [], false);
+    }
   }
   await removeScopeEndingBackups(deps.backups, tenantId, scopeId, () => host.deleteSnapshot(actor, tenantId, scopeId));
 }
@@ -6705,7 +6730,9 @@ async function refuseWhileErasureOwed(admin: Pick<HostAdmin, 'owedErasures'> & P
     for (const child of await unreapedChildrenOf(admin, SWEEP_ACTOR, tenantId, id)) await walk(child.id);
   };
   await walk(scopeId);
-  const n = owed.erasures.filter((r) => family.has(r.scopeId)).length + owed.dependents.filter((r) => family.has(r.scopeId)).length;
+  // A row owed for the mark alone holds nothing: what it waits for is in the scripts this removal clears.
+  const n = owed.erasures.filter((r) => family.has(r.scopeId) && !owedForTheMarkAlone(r.reason)).length +
+    owed.dependents.filter((r) => family.has(r.scopeId)).length;
   if (n > 0) throw new RetentionErasureOwed(scopeId, n);
 }
 
@@ -6792,11 +6819,16 @@ export async function reapRetainedScope(
   await unrouteScope(host.admin, actor, { tenantId, id: scopeId }, deps.provisioner);
   if (resolveRef) {
     // As the snapshot reap above: a stranded script is recorded, then the reap goes on.
-    const { storageStranded } = await drainScopeScriptCopies({ admin: host.admin, actor, resolveRef }, tenantId, scopeId);
+    // A team's removal wipes what staff kept too, and says which; a person's reap refuses instead.
+    const { storageStranded } = await drainScopeScriptCopies({ admin: host.admin, actor, resolveRef }, tenantId, scopeId,
+      { recordKeptWiped: opts.whileTenantDeleting });
     if (storageStranded) console.warn(`retention reap: storage of ${scopeId} stranded in a script without delete-scope (recorded)`);
   } else if (rec?.vertical && rec.verticalVersionId && resolveVersion) {
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
-    if (vertical) await vertical.deleteScope({ tenantId, scopeId });
+    if (vertical) {
+      await vertical.deleteScope({ tenantId, scopeId });
+      await reapSignInRecords({ admin: host.admin, actor }, tenantId, scopeId, vertical, vertical.scriptRef ?? null, [], false);
+    }
   }
   await workspace?.remove(mark);
   // Automated retention / tenant-teardown reap: force past the bound-hostname guard
@@ -8519,9 +8551,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     humanStaffActor: humanStaffActorFor(env),
     fetchVerticalModules: fetchVerticalModulesFor(env),
     deleteVerticalScript: deleteVerticalScriptFor(env),
-    ...(env.CF_API_TOKEN && env.CF_ACCOUNT_ID && env.DISPATCH_NAMESPACE
-      ? { listNamespaceScripts: () => listAllDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: env.DISPATCH_NAMESPACE!, fetch: globalFetch }) }
-      : {}),
+    ...(namespaceScriptsFor(env) ? { listNamespaceScripts: namespaceScriptsFor(env)! } : {}),
     ...(env.OUTSIDE_CONNECTOR_NAMESPACE ? { furtherNamespaces: [outsideConnectorScriptsOf(env, env.OUTSIDE_CONNECTOR_NAMESPACE)] } : {}),
     // #4107: only with the platform's CF credential.
     ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),

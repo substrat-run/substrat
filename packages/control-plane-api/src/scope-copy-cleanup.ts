@@ -1,16 +1,22 @@
 import { errorCodeOf, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
-import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn } from './sign-in-move.js';
-import { SignInRecordsRefused } from './sign-in-records.js';
+import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn, type LeftRecords } from './sign-in-move.js';
+import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
+import type { ListNamespaceScriptsFn } from './pruned-marks.js';
 import type { VerticalClient } from './vertical-client.js';
 
 export interface ScopeCopyCleanup {
   admin: HostAdmin;
   actor: PlatformActorId;
   resolveRef: (scriptRef: string, on: ClientScope | null) => Promise<VerticalClient | undefined>;
+  /**
+   * Every script in the namespace `resolveRef` reaches into: what says that one is gone (`noLongerThere`). Without it
+   * none is taken to be, and what waits for a script goes on waiting.
+   */
+  listScripts?: ListNamespaceScriptsFn;
 }
 
 /**
@@ -84,6 +90,49 @@ export async function anotherMoveGoesTo(
     && c.leaseUntil !== null && Date.parse(c.leaseUntil) > now);
 }
 
+/**
+ * Run an erasure's redaction in a script the scope left. It writes to the copy there, and the clean-up keeps a copy
+ * written to since its move read it. So where the copy is as the move read it, and nothing but an erasure can have
+ * written to it since, the entry says from now on what the copy holds.
+ *
+ * The proof is the store's own: one a move left takes no write but an erasure's (`MoveSealCall`, `leave`), and once it
+ * is opened again that move cannot leave it a second time. So the same move named before the first reading and after
+ * the last says it stood shut in between. The revision alone would not: a redaction that finds nothing need not move
+ * it, and one other write would then look like it. It is still held to one step, so whatever else moved it is seen.
+ * A store that was not left, or cannot say so, is kept as before; so is one whose entry cannot be brought along, and
+ * the erasure stands.
+ */
+export async function redactingLeftCopy<T>(
+  { admin, actor }: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, copies: readonly ScopeScriptCopy[], script: string,
+  holder: Pick<VerticalClient, 'loadMarker'> & Partial<Pick<VerticalClient, 'moveSeal'>>, redact: () => Promise<T>,
+): Promise<T> {
+  const entries = copies.filter((c) => c.scriptRef === script && c.state === 'eligible' && c.revision !== null && c.moveId !== SIGN_IN_RECORDS_MOVE_ID);
+  const marker = () => holder.loadMarker(entries[0]!.scopeId);
+  const left = entries.length > 0 ? await leftBy(holder, entries[0]!.scopeId).catch(() => null) : null;
+  const before = left !== null ? await marker().catch(() => null) : null;
+  const redacted = await redact();
+  if (!before || before === 'unfenced') return redacted;
+  const asRead = entries.filter((c) => c.loadStamp === before.loadStamp && c.revision === before.revision);
+  try {
+    const after = asRead.length > 0 ? await marker() : null;
+    // A redaction that finds nothing moves the revision by one too, but only because a statement of it with a quoted `;`
+    // is counted as a write (`isWriteStatement`). Were it not counted, the entry would already say what the copy holds.
+    if (!after || after === 'unfenced' || after.loadStamp !== before.loadStamp || Number(after.revision) !== Number(before.revision) + 1) return redacted;
+    if ((await leftBy(holder, entries[0]!.scopeId)) !== left) return redacted;
+    for (const c of asRead) await admin.settleScopeScriptCopy(actor, c.tenantId, c.scopeId, script, c.moveId, 'eligible', after);
+  } catch (err) {
+    console.error('erasure: the copy a move left was redacted, and its entry could not be brought along; it is kept for staff', { scopeId: entries[0]!.scopeId, err });
+  }
+  return redacted;
+}
+
+/** Which move left this store shut, or null: none did, it was opened since, or its deployment cannot say. Changes nothing. */
+async function leftBy(holder: Partial<Pick<VerticalClient, 'moveSeal'>>, scopeId: ScopeId): Promise<string | null> {
+  if (typeof holder.moveSeal !== 'function') return null;
+  const asked = await holder.moveSeal(scopeId, { act: 'open', moveId: null });
+  return asked !== 'unfenced' && 'left' in asked ? asked.left ?? null : null;
+}
+
 /** The directory's current routing decision, with no fallback to a different script. */
 async function routeOf(input: ScopeCopyCleanup, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
   const scope = await input.admin.getScopeRecord(input.actor, tenantId, scopeId);
@@ -130,12 +179,12 @@ export async function openServedStore(
   routeNow?: () => Promise<string | null>,
 ): Promise<boolean> {
   if (typeof holder.moveSeal !== 'function') return false;
-  const asked = await holder.moveSeal(scopeId, { act: 'open', moveId: null });
-  if (asked === 'unfenced' || !('left' in asked) || asked.left === undefined) return false;
+  const left = await leftBy(holder, scopeId);
+  if (left === null) return false;
   const scope = routeNow ? null : await admin.getScopeRecord(actor, tenantId, scopeId);
   const route = routeNow ? await routeNow() : scope ? await routeOfScope({ admin, actor }, scope) : null;
   if (route !== script) return false;
-  const opened = await holder.moveSeal(scopeId, { act: 'open', moveId: asked.left });
+  const opened = await holder.moveSeal(scopeId, { act: 'open', moveId: left });
   return opened !== 'unfenced' && 'done' in opened;
 }
 
@@ -242,6 +291,25 @@ export async function releaseReconciledCopy(
   }
 }
 
+/** A removed scope's sign-in records, asked of the script again. Kept named while it does not hand them over. */
+async function clearOwedSignInRecords(input: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<'done' | 'skipped'> {
+  const { tenantId, scopeId, scriptRef, moveId } = copy;
+  const holder = await input.resolveRef(scriptRef, { tenantId, id: scopeId });
+  if (!holder) throw new Error(`copy script '${scriptRef}' cannot be reached`);
+  // A script that is gone took them with it, and settling the entry as it was deleted may have failed.
+  const cleared = await clearSignInRecords(input, tenantId, scopeId, holder, scriptRef).catch(async (e: unknown) => {
+    if (await noLongerThere(input, scriptRef, e)) return true;
+    throw e;
+  });
+  if (!cleared) {
+    // To the back of the queue: it may be long before this one answers.
+    await input.admin.touchScopeScriptCopy(input.actor, tenantId, scopeId, scriptRef, moveId);
+    return 'skipped';
+  }
+  await input.admin.settleScopeScriptCopy(input.actor, tenantId, scopeId, scriptRef, moveId, 'done');
+  return 'done';
+}
+
 /** One eligible source. A changed store is kept, never discarded to satisfy the ledger; a pre-fence one is retained. */
 export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<'done' | 'kept' | 'retained' | 'skipped'> {
   const outcome = await retryEligibleCopy(input, copy);
@@ -346,11 +414,52 @@ async function settleCopyBackInUse(
   return over && live !== 'elsewhere' ? settle('done') : 'skipped';
 }
 
+/**
+ * Whether an erasure of the scope is still owed and this script, which does not say what it holds of the sign-in
+ * records, may be one it waits for. An erasure asks the scripts a live entry names and no others, so an entry
+ * settled now would let it end with the person still held here. It ends once the script takes the mark or hands its
+ * records over (the app pushed again), once the script is gone, or with the app, whose removal names it anew.
+ */
+export async function erasureMayWaitFor(
+  { admin, actor }: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, scope: Scope, ref: string,
+): Promise<boolean> {
+  const owed = (await admin.owedErasures?.(actor, scope.tenantId))?.erasures.some((e) => e.scopeId === scope.id) ?? false;
+  return owed && !(await scriptKeepsNoSignInStore(admin, actor, scope, ref));
+}
+
+const saysNotFound = (e: unknown): boolean => e instanceof ControlPlaneError && /\bWorker not found\b/.test(e.message);
+
+/**
+ * Whether script `ref`, which failed with `e`, is gone from the dispatch namespace. The runtime's words for one it does
+ * not find only raise the question: it says them of a script just uploaded too, for as long as that is not found
+ * everywhere (K-29), and an app can answer them itself. The namespace's own list answers it. One that cannot be read, or
+ * is empty, says nothing, and the script is then not taken to be gone.
+ */
+async function noLongerThere(input: Pick<ScopeCopyCleanup, 'listScripts'>, ref: string, e: unknown): Promise<boolean> {
+  if (!input.listScripts || !saysNotFound(e)) return false;
+  try {
+    const scripts = await input.listScripts();
+    return scripts.length > 0 && !scripts.includes(ref);
+  } catch (err) {
+    console.error('scope-copy cleanup: a script was not found, and the list of scripts could not be read; its entry stays', { ref, err });
+    return false;
+  }
+}
+
+/** `input` whose list of scripts is read once at most, a failed read included: for one run over many copies. */
+function listingOnce(input: ScopeCopyCleanup): ScopeCopyCleanup {
+  const { listScripts } = input;
+  if (!listScripts) return input;
+  let read: Promise<readonly string[]> | undefined;
+  return { ...input, listScripts: () => (read ??= listScripts()) };
+}
+
 /** `retryScopeScriptCopy`, telling a wipe this runner made from one it found already made (#3540's receipts). */
 async function retryEligibleCopy(
   input: ScopeCopyCleanup, copy: ScopeScriptCopy, sweptAt?: Date,
 ): Promise<'done' | 'foundWiped' | 'kept' | 'retained' | 'skipped'> {
   if (copy.state !== 'eligible') return 'skipped';
+  if (copy.moveId === SIGN_IN_RECORDS_MOVE_ID) return clearOwedSignInRecords(input, copy);
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
   if (!scope) return 'skipped'; // a reap must drain before it removes the row
   const route = await routeOf(input, copy.tenantId, copy.scopeId);
@@ -360,7 +469,15 @@ async function retryEligibleCopy(
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
   // The other store of the copy, before anything of it goes: changed there, the copy is kept whole.
   const records = { admin: input.admin, actor: input.actor, copy, holder, primary: isPrimaryScope(scope), resolveRef: (ref: string) => input.resolveRef(ref, scope), route };
-  const left = await leftRecordsOf(records);
+  let left: LeftRecords;
+  try {
+    left = await leftRecordsOf(records);
+  } catch (e) {
+    // A script that is gone took its storage with it. Its entry would fail for good, and an owed erasure with it.
+    if (!saysNotFound(e) || !(await erasureMayWaitFor(input, scope, copy.scriptRef)) || !(await noLongerThere(input, copy.scriptRef, e))) throw e;
+    await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId, 'done');
+    return 'done';
+  }
   // The app's sign-in store has no seal, so a request that comes by an earlier route may still change it. It stays, to be
   // compared again, until none can come: the route changed inside the move's lease, which its entry keeps.
   if (sweptAt && left.state !== 'none' && !(left.state === 'changed' && left.missing)
@@ -412,6 +529,7 @@ async function retryEligibleCopy(
       'retained', { loadStamp: copy.loadStamp, revision: copy.revision });
     return 'retained';
   }
+  if (left.state === 'none' && left.unknown && (await erasureMayWaitFor(input, scope, copy.scriptRef))) return 'skipped';
   await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
     'done', { loadStamp: copy.loadStamp, revision: copy.revision });
   return result.wiped ? 'done' : 'foundWiped';
@@ -430,12 +548,13 @@ export async function retryScopeScriptCopies(
   if (scopeId !== undefined && tenantId === undefined) throw new TypeError('a scope copy retry requires the tenant');
   const listed = await input.admin.listScopeScriptCopies(input.actor, { state: 'eligible', limit, tenantId, scopeId });
   const copies = skip ? listed.filter((copy) => !skip(copy)) : listed;
+  const run = listingOnce(input);
   let done = 0;
   let failed = 0;
   for (const copy of copies) {
     let outcome: ScopeCopyOutcome;
     try {
-      outcome = await retryEligibleCopy(input, copy, now ?? new Date());
+      outcome = await retryEligibleCopy(run, copy, now ?? new Date());
       if (outcome === 'done' || outcome === 'foundWiped') done++;
       if (tenantId && outcome === 'skipped') {
         await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);
@@ -715,12 +834,141 @@ export async function strandScopeScriptCopies(
 }
 
 /**
- * `reapScopeScriptCopies` past its claim: delete through every named script, then settle the ledger. A script
- * that cannot delete the scope leaves its entries `stranded` (`strandScopeScriptCopies`); every other live entry
- * settles `done`.
+ * A copy of another scope that never had a name: a snapshot. Nobody can have signed in to it, so records a script will
+ * not hand over are nobody's: its removal files and owes nothing for them, and an erasure owes no mark there. Asked of
+ * the admin log, which keeps every bind: a reap's own unroute has taken the names by the time a failed one is tried
+ * again. Where the log's window has pruned the bind of an old snapshot that was pinned and named, that snapshot counts
+ * as nameless too.
+ */
+export async function isNamelessSnapshot(
+  admin: Pick<HostAdmin, 'getScopeRecord' | 'auditLog'>, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
+): Promise<boolean> {
+  const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+  if (!scope?.forkedFrom || scope.kind === 'preview') return false;
+  return (await admin.auditLog(actor, { tenantId, scopeId, action: 'bindHostname', limit: 1 })).length === 0;
+}
+
+/**
+ * A reaped scope's sign-in records in one script: who signs in, the invites, the owner's seat and the people, in
+ * the app's sign-in store, which `/internal/delete-scope` leaves. Read, then removed as read; for the team's last
+ * scope in the script, the team's sessions too. A store written to in between is read once more.
+ *
+ * False where they may still be there: the script did not hand them over (one uploaded before the platform's
+ * identity module does not, nor does one that is down) and it binds such a store, or which it binds is not known.
+ * The script then gets an ops record and, with `owe`, its own entry in the copy ledger, which the copy sweep asks
+ * again until it answers or the script itself is removed. A script that answered that it failed throws, so the
+ * reap is tried again.
+ */
+export async function reapSignInRecords(
+  input: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, tenantId: TenantId, scopeId: ScopeId, holder: VerticalClient, ref: string | null,
+  copies: readonly ScopeScriptCopy[],
+  /** False where no sweep reaches a script by name. */
+  owe = true,
+): Promise<boolean> {
+  if (typeof holder.signInRecords !== 'function' || (await clearSignInRecords(input, tenantId, scopeId, holder, ref))) return true;
+  if (await isNamelessSnapshot(input.admin, input.actor, tenantId, scopeId)) return true;
+  await input.admin.recordOpsFailure({
+    actor: input.actor,
+    operation: 'scope.reap',
+    stage: 'sign-in-records-left',
+    tenantId,
+    scopeId,
+    status: 409,
+    message: `scope ${scopeId}'s sign-in records in ${ref ? `'${ref}'` : 'the deployment its app resolves to'} were left in place: ` +
+      'that script did not hand them over, as one that is down or was uploaded before the platform could read them does not' +
+      (ref && owe ? '. It is asked again until it does; removing the script removes them' : ''),
+  });
+  if (ref && owe) await oweSignInRecords(input, tenantId, scopeId, ref, copies);
+  return false;
+}
+
+/**
+ * Name `ref` as still holding the reaped scope's sign-in records. The scope's store there is gone, so its other
+ * entries for the script are done: what is left has one entry, written first, so a failure in between keeps it named.
+ */
+async function oweSignInRecords(
+  { admin, actor }: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, tenantId: TenantId, scopeId: ScopeId, ref: string,
+  copies: readonly ScopeScriptCopy[],
+): Promise<void> {
+  await admin.settleScopeScriptCopy(actor, tenantId, scopeId, ref, SIGN_IN_RECORDS_MOVE_ID, 'eligible');
+  for (const copy of copies) {
+    if (copy.scriptRef === ref && copy.moveId !== SIGN_IN_RECORDS_MOVE_ID && isLiveCopyState(copy.state)) {
+      await admin.settleScopeScriptCopy(actor, tenantId, scopeId, ref, copy.moveId, 'done');
+    }
+  }
+}
+
+async function clearSignInRecords(
+  { admin, actor }: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, tenantId: TenantId, scopeId: ScopeId, holder: VerticalClient, ref: string | null,
+): Promise<boolean> {
+  for (let again = false; ; again = true) {
+    let held: SignInRecords;
+    try {
+      held = await holder.signInRecords('read', tenantId, scopeId, {});
+    } catch (e) {
+      if (!(e instanceof SignInRecordsRefused) || e.why === 'failed') throw e;
+      // Nothing to hand over only where the version on the script is known to keep no sign-in store.
+      const scope = ref === null ? null : await admin.getScopeRecord(actor, tenantId, scopeId);
+      return !!scope && scriptKeepsNoSignInStore(admin, actor, scope, ref!);
+    }
+    const sessions = ref !== null && await lastOfTeamIn(admin, actor, tenantId, scopeId, ref);
+    try {
+      await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'digest', digest: held.digest }, sessions });
+      return true;
+    } catch (e) {
+      if (again || !(e instanceof SignInRecordsRefused) || (e.why !== 'changed' && e.why !== 'unexpected')) throw e;
+    }
+  }
+}
+
+/** The entries of one script a `settleRecordsGoneWithScript` read takes; a full page fails the read. */
+const GONE_SCRIPT_ROWS = 5000;
+
+/**
+ * A deleted script keeps nothing, so the entries naming sign-in records left there are done. The script is
+ * already gone, so a failure here is logged and not thrown: the entry stays, and the copy sweep settles it.
+ * So it is with a delete that found no script (`deleted: false`): that answer does not prove which thing was not
+ * found, and the sweep asks the namespace's own list (`noLongerThere`).
+ */
+export async function settleRecordsGoneWithScript(
+  admin: HostAdmin, actor: PlatformActorId, vertical: string, ref: string, { deleted }: { readonly deleted: boolean },
+): Promise<void> {
+  if (!deleted) return;
+  try {
+    const { copies } = await admin.scriptHolds(actor, { refs: [ref], vertical, limit: GONE_SCRIPT_ROWS });
+    for (const c of copies) {
+      if (c.scriptRef === ref && c.moveId === SIGN_IN_RECORDS_MOVE_ID && isLiveCopyState(c.state)) {
+        await admin.settleScopeScriptCopy(actor, c.tenantId, c.scopeId, ref, c.moveId, 'done');
+      }
+    }
+  } catch (err) {
+    console.error('a deleted script could not be taken off the copy ledger', { ref, err });
+  }
+}
+
+/** The scripts that may still hold a reaped scope's sign-in records, for the answer to its removal. */
+export async function signInRecordsOwedAt(
+  admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
+): Promise<string[]> {
+  return (await listAllScopeScriptCopies(admin, actor, tenantId, scopeId))
+    .filter((c) => c.moveId === SIGN_IN_RECORDS_MOVE_ID && isLiveCopyState(c.state))
+    .map((c) => c.scriptRef);
+}
+
+/**
+ * `reapScopeScriptCopies` past its claim: delete through every named script, the scope's store and its sign-in
+ * records, then settle the ledger. A script that cannot delete the scope leaves its entries `stranded`
+ * (`strandScopeScriptCopies`); one that keeps the records is left named by one `eligible` entry
+ * (`reapSignInRecords`); every other live entry settles `done`.
  */
 export async function drainScopeScriptCopies(
   input: ScopeCopyCleanup, tenantId: TenantId, scopeId: ScopeId,
+  opts: {
+    /** A team's reap by a person: a script that cannot delete the scope refuses it, and nothing is recorded stranded. */
+    refuseUndeletable?: boolean;
+    /** The scheduled team reap, which wipes a kept copy too: each one wiped is named in the admin log. */
+    recordKeptWiped?: boolean;
+  } = {},
 ): Promise<{ storageStranded: boolean }> {
   const copies = await listAllScopeScriptCopies(input.admin, input.actor, tenantId, scopeId);
   const current = await routeOf(input, tenantId, scopeId);
@@ -733,20 +981,37 @@ export async function drainScopeScriptCopies(
   // stranded it may have failed later, and its answer never reached the caller.
   if (current && strandedOnly(copies, current)) stranded.add(current);
   else if (current) refs.add(current);
+  const recordsLeft = new Set<string>();
   for (const ref of refs) {
     const client = await input.resolveRef(ref, { tenantId, id: scopeId });
     if (!client) throw new Error(`copy script '${ref}' cannot be reached for reap`);
+    // The routed script holds the app itself, not a copy kept beside it.
+    const kept = opts.recordKeptWiped && ref !== current ? copies.filter((c) => c.scriptRef === ref && c.state === 'kept') : [];
+    // Read for the row before the wipe takes it. A script that cannot say leaves the time blank, not the copy.
+    const mark = kept.length ? await client.keptCopy?.(scopeId).catch(() => null) : null;
     try {
       await client.deleteScope({ tenantId, scopeId });
     } catch (e) {
-      if (!(e instanceof ControlPlaneError && e.status === 501)) throw e;
+      if (opts.refuseUndeletable || !(e instanceof ControlPlaneError && e.status === 501)) throw e;
       await recordStrandedStorage(input.admin, input.actor, tenantId, scopeId, `'${ref}'`);
       await strandScopeScriptCopies(input, tenantId, scopeId, ref, copies);
       stranded.add(ref);
     }
+    // Named before the clear below, which may settle the kept entries: a retry finds them only until then.
+    if (kept.length && !stranded.has(ref)) {
+      await input.admin.recordKeptCopyResolution(input.actor, tenantId, scopeId, {
+        action: 'discard', script: ref, liveScript: null, keptAt: mark?.keptAt ?? '',
+        revisionBefore: mark?.revision ?? kept[0]!.revision, revisionAfter: null,
+      });
+    }
+    if (!stranded.has(ref) && !(await reapSignInRecords(input, tenantId, scopeId, client, ref, copies))) recordsLeft.add(ref);
+    if (kept.length && !stranded.has(ref)) {
+      // Settled here, so a try that fails later in this scope does not name the copy again.
+      for (const copy of kept) await input.admin.settleScopeScriptCopy(input.actor, tenantId, scopeId, ref, copy.moveId, 'done');
+    }
   }
   for (const copy of copies) {
-    if (isLiveCopyState(copy.state) && !stranded.has(copy.scriptRef)) {
+    if (isLiveCopyState(copy.state) && !stranded.has(copy.scriptRef) && !recordsLeft.has(copy.scriptRef)) {
       await input.admin.settleScopeScriptCopy(input.actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done');
     }
   }

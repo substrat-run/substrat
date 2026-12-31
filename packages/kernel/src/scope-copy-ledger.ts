@@ -338,6 +338,22 @@ export const COPY_STRAND_INSERT_SQL = `
   VALUES (?, ?, ?, '${STRANDED_MOVE_ID}', 'stranded', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`;
 
+/**
+ * The move id of an entry naming a script that may still hold a reaped scope's sign-in records (who signs in,
+ * invites, the owner's seat): written `eligible` when that script could not be asked to clear them, so the copy
+ * sweep asks again, and named in a listing by this id.
+ */
+export const SIGN_IN_RECORDS_MOVE_ID = 'sign-in-records';
+
+/**
+ * That entry, written under a reap claim, where no new entry is otherwise taken: when a settle to `eligible`
+ * under `SIGN_IN_RECORDS_MOVE_ID` found no row. Params: tenantId, scopeId, scriptRef.
+ */
+export const COPY_SIGN_IN_RECORDS_INSERT_SQL = `
+  INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, last_attempt_at)
+  VALUES (?, ?, ?, '${SIGN_IN_RECORDS_MOVE_ID}', 'eligible', strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`;
+
 /** A ledger row as both adapters read it. */
 export interface ScopeScriptCopyRow {
   tenant_id: string;

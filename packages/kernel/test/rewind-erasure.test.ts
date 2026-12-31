@@ -2,6 +2,7 @@ import type { AdminLogEntry, OwedErasureList, PlatformActorId, ScopeId, TenantId
 import { errorCodeOf, instant } from '@substrat-run/contracts';
 import type { AuditLogFilter } from '../src/scope-host.js';
 import { describe, expect, it } from 'vitest';
+import { ERASE_MARK_OWED_REASON } from '../src/owed-erasure.js';
 import { REWIND_ERASURE_MARGIN_MS, rewindCrossesErasure, rewindErasureRefusal } from '../src/rewind-erasure.js';
 
 const actor = 'staff:test' as PlatformActorId;
@@ -58,6 +59,8 @@ describe('rewindErasureRefusal (#37): a rewind across an erasure', () => {
     expect(errorCodeOf(await judge(adminOf([], { erasures: [owed], dependents: [] })))).toBe('conflict');
     expect(errorCodeOf(await judge(adminOf([], { erasures: [], dependents: [{ ...owed, vertical: 'todo' }] })))).toBe('conflict');
     expect(await judge(adminOf([], { erasures: [{ ...owed, scopeId: other }], dependents: [] }))).toBeNull();
+    // Waiting only for the mark in the sign-in records, which are no part of what a rewind returns.
+    expect(await judge(adminOf([], { erasures: [{ ...owed, reason: `${ERASE_MARK_OWED_REASON} 'old' (no-answer)` }], dependents: [] }))).toBeNull();
   });
 
   it('refuses on a tombstone whose erasure the log does not hold, and lets one through whose erasure it holds before', async () => {

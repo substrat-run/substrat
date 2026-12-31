@@ -511,6 +511,7 @@ import {
   type AsyncLinePass,
   type InvocationLineSink,
   resolveCapabilitySession,
+  revokeLinksOfErased,
   revokeCapabilityAsPlatform,
   assertReadOnlyQuery,
   attachmentBlobKey,
@@ -1516,7 +1517,7 @@ import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type R
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
   COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
-  SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
+  SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, COPY_SIGN_IN_RECORDS_INSERT_SQL, SIGN_IN_RECORDS_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { EXPIRING_TUPLES_INDEX_DDL, SETTLED_MAIL_INDEX_DDL, clearSettledMail, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
@@ -15162,6 +15163,9 @@ export class SqliteScopeHost implements ScopeHost {
           if (!settled && state === 'stranded' && moveId === STRANDED_MOVE_ID) {
             return this.directory.prepare(COPY_STRAND_INSERT_SQL).run(tenantId, scopeId, scriptRef, strandedClass).changes > 0;
           }
+          if (!settled && state === 'eligible' && moveId === SIGN_IN_RECORDS_MOVE_ID) {
+            return this.directory.prepare(COPY_SIGN_IN_RECORDS_INSERT_SQL).run(tenantId, scopeId, scriptRef).changes > 0;
+          }
           return settled;
         })(),
       touchScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId) => {
@@ -21121,7 +21125,10 @@ export class SqliteScopeHost implements ScopeHost {
     const db = rt.db;
     const scopeId = rt.scopeId;
     const scopeSql = redactionSqlOf(db);
+    // The links the person made, and those that would make somebody else them.
+    const linksEnded = revokeLinksOfErased(spineSql(db), subjectId, at);
     return {
+      linksEnded,
       // The module half first (#2068): the declared entities, then each hook, with the
       // search indexes over them under FTS5 secure-delete. The spine half follows in the same
       // transaction, so the order between them decides nothing but the reading order.
@@ -21517,10 +21524,10 @@ function owedErasureChanged(r: { redacted: { changes: number }; intentsRedacted:
 
 /**
  * Whether an erasure changed any row of the person's, counted or not: what the owed pass logs (#37). Beside the counted
- * ones, a failed delivery's error text and a queued sweep-runs entry's error. Settled job passes are not the person's data.
+ * ones, a failed delivery's error text, a queued sweep-runs entry's error and the links it ended. Settled job passes are not the person's data.
  */
-function owedErasureTouched(r: Parameters<typeof owedErasureChanged>[0] & { deliveries: { changes: number }; text: { sweepRunIntents: number } }): boolean {
-  return owedErasureChanged(r) || r.deliveries.changes + r.text.sweepRunIntents > 0;
+function owedErasureTouched(r: Parameters<typeof owedErasureChanged>[0] & { linksEnded: number; deliveries: { changes: number }; text: { sweepRunIntents: number } }): boolean {
+  return owedErasureChanged(r) || r.linksEnded + r.deliveries.changes + r.text.sweepRunIntents > 0;
 }
 
 /** #4591: what the directory's tables are called in a read's record and the write notes. */

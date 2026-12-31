@@ -90,13 +90,20 @@ describe("an erasure at the master erases each dependent's own data, after its d
   const onceOnly = new Set<string>();
   /** Its door holds no one under the id: 200 with zero counts. */
   const knowsNone = new Set<string>();
+  /** An old script of it does not answer for its sign-in records. */
+  const unmarkable = new Set<string>();
   let app: ReturnType<typeof createControlPlaneApi>;
 
   /** Every door ask, answered or not. */
   const asks: string[] = [];
   /** The same, as `<scope>:<person>`. */
   const asksFor: string[] = [];
+  const signInRecords = async (op: string, _tenant: string, s: string) => {
+    if (op === 'append') calls.push(`mark:${s}`);
+    return { rows: {}, digest: 'd', empty: false, marks: { arrived: null, left: null }, ended: [], sites: [] };
+  };
   const deployment = {
+    signInRecords,
     erasePerson: async (input: { scopeId: string; principal: string }) => {
       asks.push(input.scopeId);
       asksFor.push(`${input.scopeId}:${input.principal}`);
@@ -114,6 +121,12 @@ describe("an erasure at the master erases each dependent's own data, after its d
       return { events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } };
     },
   } as unknown as VerticalClient;
+  const oldScript = Object.assign(Object.create(deployment), {
+    signInRecords: async (op: string, tenant: string, s: string) => {
+      if (unmarkable.has(s)) throw new ControlPlaneError(503, 'out of reach');
+      return signInRecords(op, tenant, s);
+    },
+  }) as VerticalClient;
 
   const install = async (vertical: string, people?: { master: string }): Promise<ScopeId> => {
     const s = scopeId.parse(ulid());
@@ -195,7 +208,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       verticals: { todo: deployment, notes: deployment, tock: deployment, ticket0: deployment, manyfold: deployment, board: deployment },
-      resolveVerticalRef: async () => deployment,
+      // A script an app left is told apart by name: `unmarkable` scopes refuse there, not where they run.
+      resolveVerticalRef: async (ref) => (ref.endsWith('-old') ? oldScript : deployment),
     });
   });
 
@@ -225,7 +239,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(JSON.stringify(await host.admin.exportScope(staff, t, declaring))).not.toContain('said about Pat in the dependent');
     expect(line(distant)).toMatchObject({ outcome: 'erased', ownData: { outcome: 'owed', kind: 'erasure', reason: expect.stringMatching(/^503: /) } });
     // The master first, then each dependent's door before its own data.
-    expect(calls[0]).toBe(`redact:${master}`);
+    expect(calls.slice(0, 2)).toEqual([`mark:${master}`, `redact:${master}`]);
     for (const s of [declaring, bare]) expect(calls.indexOf(`door:${s}`)).toBeLessThan(calls.indexOf(`redact:${s}`));
     expect(calls).not.toContain(`redact:${distant}`);
     expect(await owedAt(subject)).toEqual([distant]);
@@ -277,6 +291,52 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(calls.indexOf(`door:${declaring}`)).toBeLessThan(calls.indexOf(`redact:${declaring}`));
     expect(await owedAt(subject)).toEqual([]);
     expect(await status(subject)).toMatchObject({ state: 'done' });
+  });
+
+  it("erases a dependent's own data where an old script of it cannot take the mark, and owes that alone, told to staff once", async () => {
+    const x = await tenantOfItsOwn('old-script');
+    const [from, dep] = [await x.at('todo'), await x.at('notes', { master: 'todo' })];
+    await host.admin.recordScopeScriptCopy(staff, x.tn, dep, 'notes-old', 'M1', { role: 'source' });
+    await host.admin.settleScopeScriptCopy(staff, x.tn, dep, 'notes-old', 'M1', 'retained');
+    const subject = dataSubjectId.parse(ulid());
+    unmarkable.add(dep);
+    calls.length = 0;
+    const receipt = await x.post(from, subject);
+    expect(receipt.dependents).toMatchObject([{ scopeId: dep, outcome: 'erased', ownData: { outcome: 'owed', kind: 'erasure', reason: expect.stringMatching(/^502: .*'notes-old'/) } }]);
+    expect(await x.owed(subject)).toEqual([dep]);
+    // The rest of its erasure has landed already, and a later try that meets the same script files nothing more.
+    expect(await host.admin.auditLog(staff, { scopeId: dep, action: 'shredSubject' })).toHaveLength(1);
+    await pass(subject);
+    expect(await x.owed(subject)).toEqual([dep]);
+    expect(await host.admin.listOpsFailures(staff, { operation: 'subject-erasure', scopeId: dep })).toMatchObject([{ stage: 'sign-in-mark-owed' }]);
+    unmarkable.delete(dep);
+    await pass(subject);
+    // Where it runs is marked before its rows are redacted, so they write nothing between.
+    expect(calls.indexOf(`mark:${dep}`)).toBeLessThan(calls.lastIndexOf(`redact:${dep}`));
+    // Where it runs, on the two tries the old script refused; then in both as the late mark lands, and in both
+    // again as the whole erasure runs once more.
+    expect(calls.filter((call) => call === `mark:${dep}`)).toHaveLength(6);
+    expect(await x.owed(subject)).toEqual([]);
+    expect(await x.read(from, subject)).toMatchObject({ state: 'done' });
+  });
+
+  it("keeps a round's own reason where an old script cannot take the mark, so a missing door's two rounds are run once each", async () => {
+    const x = await tenantOfItsOwn('old-script-no-door');
+    const [from, dep] = [await x.at('todo'), await x.at('notes', { master: 'todo' })];
+    await host.admin.recordScopeScriptCopy(staff, x.tn, dep, 'notes-old', 'M1', { role: 'source' });
+    await host.admin.settleScopeScriptCopy(staff, x.tn, dep, 'notes-old', 'M1', 'retained');
+    const subject = dataSubjectId.parse(ulid());
+    noDoor.add(dep);
+    unmarkable.add(dep);
+    try {
+      await x.post(from, subject);
+      for (let i = 0; i < 4; i++) await pass(subject);
+    } finally {
+      noDoor.delete(dep);
+      unmarkable.delete(dep);
+    }
+    expect(await host.admin.auditLog(staff, { scopeId: dep, action: 'shredSubject' })).toHaveLength(2);
+    expect((await host.admin.listOpsFailures(staff, { scopeId: dep })).filter((f) => f.stage === 'sign-in-mark-owed')).toHaveLength(1);
   });
 
   it("holds a dependent's own data in the pass when the request stopped between its door and its own-data row, its door still owed", async () => {
