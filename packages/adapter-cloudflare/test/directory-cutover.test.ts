@@ -3548,8 +3548,11 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     it('asks a bounded number of objects a call and goes on where it stopped, the name held until no list is left', async () => {
       const { directory, held, removals, app, remove } = await listed();
       // Three tenants behind, then the two lists: five objects, two a call.
-      const bound = await runInDurableObject(directory, (instance, state) => {
+      const threeBehind = () => runInDurableObject(directory, (_i, state) => {
         for (let i = 0; i < 3; i++) state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, ulid(), NOW);
+      });
+      await threeBehind();
+      const bound = await runInDurableObject(directory, (instance) => {
         const own = instance as unknown as { appDeleteTenantsMax: () => number };
         const standing = own.appDeleteTenantsMax();
         own.appDeleteTenantsMax = () => 2;
@@ -3570,6 +3573,12 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
       expect([await app(), await left(), await removals()]).toEqual([0, [0, 0], [1, 1]]);
       await again();
       expect(await held()).toEqual([null, null]);
+      // With no list in this copy a tenant still behind may keep one, so it is not deleted either.
+      await threeBehind();
+      await expect(() => remove()).rejects.toThrow(/not deleted.*try again/);
+      expect([await app(), await left()]).toEqual([1, [1, 0]]);
+      await remove();
+      expect(await app()).toBe(0);
     });
   });
 
