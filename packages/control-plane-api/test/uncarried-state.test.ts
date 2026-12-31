@@ -7,8 +7,8 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest, SCOPE_STORE_BINDING } from './held-manifest.js';
-import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
-import { bindsSignInStore, uncarriedClassesOf } from '../src/uncarried-state.js';
+import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { bindsSignInStore, classesLeftBy, classesNotNamedRefusal, uncarriedClassesOf } from '../src/uncarried-state.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
@@ -81,15 +81,15 @@ describe('a scope whose version holds state a move does not carry stays where it
     }) as unknown as VerticalClient;
   const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
 
-  const push = async (name: string, version: string, own: readonly string[] = []) => {
+  const push = async (name: string, version: string, own: readonly string[] = [], more: readonly { type: string; name: string; id: string }[] = [], publisher = 'acme') => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
       version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', ...own],
-      bindings: [SCOPE_STORE_BINDING, ...own.map((cls) => bound('AUTH', cls))],
+      bindings: [SCOPE_STORE_BINDING, ...own.map((cls) => bound('AUTH', cls)), ...more],
       digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
       registry: { permissions: [], roles: [], entityGrants: [] },
     })));
-    fd.set('tenant', 'acme');
+    fd.set('tenant', publisher);
     fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
     const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
@@ -124,14 +124,18 @@ describe('a scope whose version holds state a move does not carry stays where it
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateTenantService: tenantTokenAuth('uncarried-tenant-secret', platformActorId.parse(ulid())),
+      tenantTokenSecret: 'uncarried-tenant-secret',
       deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
       fetchVerticalModules: async () => [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }],
       resolveVerticalRef: async (ref: string) => deployment(ref),
       resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await archiveOf(slug, versionId)),
       scopeBackups: createR2BackupStore(fakeBucket().bucket),
+      platformBaseDomains: ['substrat.run'],
       provisionRetryDelaysMs: [],
     });
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: 'maker', name: 'Maker' });
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
   });
   afterAll(async () => {
@@ -174,6 +178,179 @@ describe('a scope whose version holds state a move does not carry stays where it
       expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining(why)]);
       expect(await where(s)).toEqual(stayed(own.id));
     }
+  });
+
+  it('at a rebind onto another app, while a class its script was given earlier is not named as left; named, it moves and both the answer and the admin log say so', async () => {
+    const own = await push('gazette', '1.1.0');
+    const target = await push('gazette-two', '1.0.0');
+    for (const v of [own, target]) expect((await promote(v.slug, v.id)).status).toBe(200);
+    const script = (await host.admin.verticalServing(staff, own.slug))!.ref;
+    // As the script stands after a 1.0.0 that declared the class: a serve adds to this record and takes nothing off it.
+    await host.admin.setVerticalServing(staff, own.slug, { ref: script, versionId: own.id, doClasses: ['ScopeDO', ...OWN], migrationTag: 'v1' });
+    const s = await installed(own.slug, own.id);
+    expect((await post(`/tenants/${t}/scopes/${s}/adopt-serving`)).status).toBe(200);
+    const before = await where(s);
+    const rebind = (body: object) => post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug, ...body });
+
+    for (const [body, says] of [
+      [{}, /state the platform cannot move \(NotesDO\).*`leaveClasses`/],
+      [{ abandonData: true }, /state the platform cannot move \(NotesDO\)/],
+      [{ leaveClasses: ['NoteDO', ...OWN] }, /`leaveClasses` names NoteDO, and only/],
+      [{ leaveClasses: ['ScopeDO', ...OWN] }, /`leaveClasses` names ScopeDO, and only/],
+    ] as const) {
+      const res = await rebind(body);
+      expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(says)]);
+      expect(await where(s)).toEqual(before);
+    }
+    // Within its app a class is named by the answer, never by the request.
+    const other = await installed(own.slug, own.id);
+    expect((await post(`/tenants/${t}/scopes/${other}/rebind-vertical`, { vertical: own.slug, leaveClasses: OWN })).status).toBe(400);
+
+    const classesLeft = { vertical: own.slug, script, classes: OWN };
+    const moved = await rebind({ leaveClasses: OWN });
+    expect([moved.status, moved.body]).toEqual([200, expect.objectContaining({ tables: 1, classesLeft })]);
+    const rows = await host.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'bindScopeVersion' });
+    expect(rows.filter((r) => (r.after as { classesLeft?: unknown })?.classesLeft)).toEqual([expect.objectContaining({ after: expect.objectContaining({ versionId: target.id, classesLeft }) })]);
+    // The same request again, as a caller sends that never got its answer: the scope is there, and it says so.
+    // It asserts the switches again too, since the first may have ended before it did.
+    const asserts = vi.spyOn(host.admin, 'reassertSystemSwitches');
+    const again = await rebind({ leaveClasses: OWN });
+    expect([again.status, again.body.alreadyBound, asserts.mock.calls.length]).toEqual([200, true, 1]);
+    asserts.mockRestore();
+  });
+
+  it("at a move that goes on, whose answer to a team that installed another's app says only that something stayed", async () => {
+    const [own, next] = [await push('almond', '1.0.0', [], [], 'maker'), await push('almond', '1.1.0', [], [], 'maker')];
+    const target = await push('almond-two', '1.0.0', [], [], 'maker');
+    const ours = await push('almond-three', '1.0.0');
+    for (const v of [own, target, ours]) {
+      expect((await promote(v.slug, v.id)).status).toBe(200);
+      if (v !== ours) await host.admin.setVerticalListed(staff, v.slug, true);
+    }
+    const script = (await host.admin.verticalServing(staff, own.slug))!.ref;
+    await host.admin.setVerticalServing(staff, own.slug, { ref: script, versionId: own.id, doClasses: ['ScopeDO', ...OWN], migrationTag: 'v1' });
+    const { token } = (await post('/tenant-tokens', { tenantId: t })).body;
+    const asTeam = async (path: string, body: object) => {
+      const res = await app.request(path, { method: 'POST', headers: { [SERVICE_TOKEN_HEADER]: token as string, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: res.status, body: (await res.json()) as Record<string, any> };
+    };
+    const onScript = async (opts?: { preview: boolean }) => {
+      const s = await installed(own.slug, own.id, opts);
+      await host.admin.setScopeServingRef(staff, t, s, script);
+      storeOf(script).set(s, ROWS);
+      return s;
+    };
+    const bound = await asTeam(`/tenants/${t}/scopes/${await onScript({ preview: true })}/version`, { versionId: next.id });
+    const moved = await asTeam(`/tenants/${t}/scopes/${await onScript()}/rebind-vertical`, { vertical: target.slug, leaveClasses: OWN });
+    // Onto an app of the team's own: the classes are still of the app it left.
+    const home = await onScript();
+    const taken = await asTeam(`/tenants/${t}/scopes/${home}/rebind-vertical`, { vertical: ours.slug, leaveClasses: OWN });
+    for (const res of [bound, moved, taken]) expect([res.status, res.body.classesLeft], JSON.stringify(res.body)).toEqual([200, { withheld: true }]);
+    const log = await app.request(`/admin-log?tenantId=${t}&scopeId=${home}&action=bindScopeVersion`, { headers: { [SERVICE_TOKEN_HEADER]: token as string } });
+    const row = ((await log.json()) as { entries: { after: Record<string, unknown> }[] }).entries.find((e) => e.after.classesLeft)!;
+    expect(row.after).toMatchObject({ vertical: ours.slug, classesLeft: { withheld: true } });
+  });
+
+  it('at a rebind onto another app, where its script is given a class while the data is copied', async () => {
+    const [own, target] = [await push('herald', '1.0.0'), await push('herald-two', '1.0.0')];
+    for (const v of [own, target]) expect((await promote(v.slug, v.id)).status).toBe(200);
+    const s = await installed(own.slug, own.id);
+    expect((await post(`/tenants/${t}/scopes/${s}/adopt-serving`)).status).toBe(200);
+    const { servingRef, versionId } = await where(s);
+    // As the copy begins, two versions of the app it leaves are served, and the second drops what the first gave.
+    const record = host.admin.recordScopeScriptCopy.bind(host.admin);
+    const given = vi.spyOn(host.admin, 'recordScopeScriptCopy').mockImplementationOnce(async (...copy) => {
+      await host.admin.setVerticalServing(staff, own.slug, { ref: servingRef!, versionId: own.id, doClasses: ['ScopeDO', ...OWN], migrationTag: 'v2' });
+      return record(...copy);
+    });
+    const res = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug });
+    given.mockRestore();
+    expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(/\(NotesDO\).*`leaveClasses`/)]);
+    expect(await where(s)).toMatchObject({ servingRef, versionId });
+  });
+
+  it('at a rebind onto another app, where what its script was given cannot be read; one its version still declares is not let through by its name', async () => {
+    const own = await push('courier', '1.0.0', OWN);
+    const target = await push('courier-two', '1.0.0');
+    for (const v of [own, target]) expect((await promote(v.slug, v.id)).status).toBe(200);
+    const s = await installed(own.slug, own.id);
+    const named = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug, leaveClasses: OWN });
+    expect([named.status, named.body.detail]).toEqual([409, expect.stringContaining(why)]);
+    expect(await where(s)).toEqual(stayed(own.id));
+
+    const at = { id: s, tenantId: t, vertical: own.slug, verticalVersionId: own.id, servingRef: 'a-script' };
+    const environments = [{ earlierMajors: [{ ref: 'a-script', versionId: own.id }] }] as unknown as Awaited<ReturnType<typeof host.admin.listEnvironments>>;
+    const read = vi.spyOn(host.admin, 'listEnvironments').mockResolvedValue(environments);
+    try {
+      const left = await classesLeftBy(host.admin, staff, at);
+      expect(left).toEqual({ vertical: own.slug, script: 'a-script', classes: null });
+      expect(classesNotNamedRefusal(at, left, OWN)?.message).toMatch(/could not be read\. Nothing was moved/);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('at a rebind onto another app, where its version names a database the other does not; one that names it too, and its own app, take it', async () => {
+    const own = await push('almanac', '1.0.0', [], [{ type: 'd1', name: 'PAGES', id: 'db-1' }]);
+    const target = await push('almanac-two', '1.0.0', [], [{ type: 'd1', name: 'PAGES', id: 'db-2' }]);
+    const same = await push('almanac-three', '1.0.0', [], [{ type: 'd1', name: 'LEAVES', id: 'db-1' }]);
+    for (const v of [own, target, same]) expect((await promote(v.slug, v.id)).status).toBe(200);
+    const s = await installed(own.slug, own.id);
+    const res = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug });
+    expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining("the app's own database PAGES")]);
+    expect(await where(s)).toEqual(stayed(own.id));
+
+    const review = async (slug: string) => ((await (await app.request(`/tenants/${t}/scopes/${s}/rebind-review?vertical=${encodeURIComponent(slug)}`, { headers })).json()) as { storesNotMoved: string[] }).storesNotMoved;
+    expect([await review(target.slug), await review(same.slug)]).toEqual([["the app's own database PAGES"], []]);
+
+    for (const [slug, versionId] of [[own.slug, own.id], [same.slug, same.id]] as const) {
+      const moved = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: slug });
+      expect([moved.status, moved.body.tables]).toEqual([200, 1]);
+      expect(await where(s)).toMatchObject({ servingRef: moved.body.servingRef, versionId });
+    }
+  });
+
+  it('but a push onto an existing preview goes on, and says beside the copied data what stayed', async () => {
+    const own = await push('primer', '1.0.0', OWN);
+    const next = await push('primer', '1.1.0');
+    const after = await push('primer', '1.2.0');
+    const preview = await installed(own.slug, own.id, { preview: true });
+    const pushed = async (versionId: string) => {
+      const res = await post(`/verticals/${encodeURIComponent(own.slug)}/previews`, { tenantId: t, tag: 'pr-1', versionId, empty: true });
+      expect([res.status, res.body.scopeId, res.body.reused], JSON.stringify(res.body)).toEqual([200, preview, true]);
+      return (res.body.notes as string[]).find((n) => n.startsWith('Data:'));
+    };
+    expect(await pushed(next.id)).toMatch(/was copied into .*Not copied: version 1\.0\.0 .*\(NotesDO\)\. .*invited again\.$/);
+    // From a version that keeps nothing beside its store, nothing more is said.
+    expect(await pushed(after.id)).toMatch(/while this push ran may be lost\.$/);
+  });
+
+  it.each([
+    ['what the version it leaves declares', 'versionManifest', undefined],
+    ['which classes its script was given', 'listEnvironments', 'pinned-script'],
+  ] as const)('and a push onto an existing preview that cannot read %s puts its copy aside', async (_what, read, pin) => {
+    const own = await push(`folio-${read.toLowerCase()}`, '1.0.0');
+    const next = await push(`folio-${read.toLowerCase()}`, '1.1.0');
+    const preview = await installed(own.slug, own.id, { preview: true });
+    const copy = storeOf(await archiveOf(own.slug, next.id));
+    if (pin) {
+      await host.admin.setScopeServingRef(staff, t, preview, pin);
+      storeOf(pin).set(preview, ROWS);
+    }
+    // Away once the copy has landed, for as long as this push runs. The bind's own read is the only one of the
+    // script's classes; the one before it reads the manifest of a version, which a pinned preview has none of.
+    const real = (host.admin[read] as (...a: unknown[]) => Promise<unknown>).bind(host.admin);
+    let seen = 0;
+    const away = vi.spyOn(host.admin, read as 'versionManifest').mockImplementation(async (...a) => {
+      if (copy.has(preview) && ++seen > (pin ? 1 : 0)) throw new Error('directory away');
+      return (await real(...a)) as string | null;
+    });
+    const res = await post(`/verticals/${encodeURIComponent(own.slug)}/previews`, { tenantId: t, tag: 'pr-1', versionId: next.id, empty: true });
+    away.mockRestore();
+    expect(res.status, JSON.stringify(res.body)).toBe(500);
+    expect((await host.admin.getScopeRecord(staff, t, preview))!.verticalVersionId).toBe(own.id);
+    const copies = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: preview });
+    expect(copies.map((e) => [e.role, e.state]).sort()).toEqual([['destination', 'retained'], ['source', 'done']]);
   });
 
   it("at a bind that would carry an install to another version's script; a preview's goes on, and its answer says what stayed", async () => {
