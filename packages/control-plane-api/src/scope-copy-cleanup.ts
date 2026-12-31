@@ -927,10 +927,13 @@ const GONE_SCRIPT_ROWS = 5000;
 /**
  * A deleted script keeps nothing, so the entries naming sign-in records left there are done. The script is
  * already gone, so a failure here is logged and not thrown: the entry stays, and the copy sweep settles it.
+ * So it is with a delete that found no script (`deleted: false`): that answer does not prove which thing was not
+ * found, and the sweep asks the namespace's own list (`noLongerThere`).
  */
 export async function settleRecordsGoneWithScript(
-  admin: HostAdmin, actor: PlatformActorId, vertical: string, ref: string,
+  admin: HostAdmin, actor: PlatformActorId, vertical: string, ref: string, { deleted }: { readonly deleted: boolean },
 ): Promise<void> {
+  if (!deleted) return;
   try {
     const { copies } = await admin.scriptHolds(actor, { refs: [ref], vertical, limit: GONE_SCRIPT_ROWS });
     for (const c of copies) {

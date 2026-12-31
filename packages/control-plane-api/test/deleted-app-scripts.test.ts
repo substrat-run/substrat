@@ -8,6 +8,7 @@ import { SIGN_IN_RECORDS_MOVE_ID, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import {
+  ControlPlaneError,
   createWfpScriptDeleter,
   createWfpUploader,
   DEV_ACTOR_HEADER,
@@ -16,6 +17,7 @@ import {
   stableDeploymentRefFor,
   UNRECORDED_SERVING_SCRIPT_REASON,
   UNSAFE_devPlatformActorAuth,
+  type VerticalClient,
 } from '../src/index.js';
 
 /**
@@ -36,10 +38,6 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
   /** The namespace: each script's migration tag. */
   const namespace = new Map<string, string | null>();
 
-  const cfError = (status: number, code: number, message: string) => Response.json({ success: false, errors: [{ code, message }] }, { status });
-  const noSuchScript = () => cfError(404, 10007, 'This Worker does not exist on your account.');
-  /** What Cloudflare answers a delete of a script the namespace does not hold. */
-  let notThere = noSuchScript;
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-deleted-app-scripts-'));
     host = new SqliteScopeHost({ dir });
@@ -57,7 +55,7 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
       const script = decodeURIComponent(new URL(url).pathname.split('/scripts/')[1] ?? '');
       if (init?.method === 'DELETE') {
-        if (!namespace.has(script)) return notThere();
+        if (!namespace.has(script)) return new Response('{}', { status: 404 });
         namespace.delete(script);
         return new Response('{}', { status: 200 });
       }
@@ -128,30 +126,34 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     expect(res.status, await res.clone().text()).toBe(200);
   });
 
-  it.each<[string, () => Response, boolean]>([
-    ['settles what a removed scope left on a script that was gone before the app was', noSuchScript, true],
-    ['settles nothing where the namespace is what is not found', () => cfError(404, 10000, 'namespace not found'), false],
-    ['settles nothing where the 404 does not say what is not found', () => new Response('not found', { status: 404 }), false],
-    ['settles nothing where the delete is refused', () => cfError(403, 10000, 'Authentication error'), false],
-  ])('%s', async (_what, answer, settled) => {
-    const v = await push(`gone-first-${ulid().toLowerCase()}`, '0.1.0');
+  it('leaves what a removed scope left on a script not found to the list of scripts, and the team ends by it in one run', async () => {
+    const team = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: team, slug: 'gone-first', name: 'gone-first' });
+    const v = await push('gone-first', '0.1.0');
     const ref = stableDeploymentRefFor(v.verticalSlug);
     expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
     const removed = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: t, scopeId: removed, vertical: v.verticalSlug });
-    await host.admin.archiveScope(staff, t, removed);
-    await host.admin.reapScope(staff, t, removed, { force: true });
-    await host.admin.settleScopeScriptCopy(staff, t, removed, ref, SIGN_IN_RECORDS_MOVE_ID, 'eligible');
+    await host.provisionScope(staff, { tenantId: team, scopeId: removed, vertical: v.verticalSlug });
+    await host.admin.archiveScope(staff, team, removed);
+    await host.admin.reapScope(staff, team, removed, { force: true });
+    await host.admin.settleScopeScriptCopy(staff, team, removed, ref, SIGN_IN_RECORDS_MOVE_ID, 'eligible');
     namespace.delete(ref);
-    notThere = answer;
-    try {
-      expect(await (await del(v.verticalSlug)).json()).toMatchObject({
-        scripts: { deleted: [], kept: settled ? [] : [{ ref, reason: expect.stringMatching(/the delete failed/) }] },
-      });
-    } finally {
-      notThere = noSuchScript;
-    }
-    expect(await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: removed })).toMatchObject([{ state: settled ? 'done' : 'eligible' }]);
+    expect(await (await del(v.verticalSlug)).json()).toMatchObject({ scripts: { deleted: [], kept: [] } });
+    const left = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: team, scopeId: removed })).map((c) => c.state);
+    expect(await left()).toEqual(['eligible']);
+
+    await host.admin.setTenantStatus(staff, team, 'deleting');
+    const none = async () => { throw new ControlPlaneError(502, 'app unreachable during sign-in-records clear: Worker not found.'); };
+    const listNamespaceScripts = vi.fn(async (): Promise<readonly string[]> => ['another']);
+    const removal = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), listNamespaceScripts,
+      resolveVerticalRef: async () => new Proxy({ scriptRef: ref }, { get: (of, key) => (key in of ? ref : key === 'then' ? undefined : none) }) as unknown as VerticalClient,
+    });
+    const end = () => removal.request(`/tenants/${team}/reap`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ backup: false }) });
+    listNamespaceScripts.mockResolvedValueOnce(['another', ref]);
+    expect([(await end()).ok, await left(), (await host.admin.getTenant(staff, team))?.status]).toEqual([false, ['eligible'], 'deleting']);
+    const ended = await end();
+    expect([ended.status, await left(), (await host.admin.getTenant(staff, team))?.status], await ended.text()).toEqual([200, ['done'], 'reaped']);
   });
 
   it('keeps the scripts of an app older than what the ledger covers, where they hold more than its scopes\' stores', async () => {

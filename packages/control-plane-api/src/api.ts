@@ -21701,9 +21701,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       let failed: string | undefined;
       if (kept === null) {
         try {
-          await options.deleteVerticalScript(e.ref);
+          const answer = await options.deleteVerticalScript(e.ref);
           gone.push(e.ref);
-          await settleRecordsGoneWithScript(c.var.admin, actor, slug, e.ref);
+          await settleRecordsGoneWithScript(c.var.admin, actor, slug, e.ref, answer);
         } catch (err) {
           failed = err instanceof Error ? err.message : String(err);
         }
@@ -27067,8 +27067,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           const kept = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref: r, storageStranded, ...after })
             ?? (options.deleteVerticalScript ? null : `the script '${r}' of the environment '${name}' is kept: this control plane deletes no scripts`);
           if (kept === null) {
-            await options.deleteVerticalScript!(r);
-            await settleRecordsGoneWithScript(c.var.admin, actor, gate.slug, r);
+            const answer = await options.deleteVerticalScript!(r);
+            await settleRecordsGoneWithScript(c.var.admin, actor, gate.slug, r, answer);
           }
           console.log(JSON.stringify({ substrat: 'environment-script-delete', vertical: gate.slug, ref: r, outcome: kept === null ? 'deleted' : 'kept' }));
           return kept;
