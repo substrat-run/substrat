@@ -17,6 +17,6 @@
     "imapflow": "^1.0.0",
     "typescript": "catalog:",
     "vitest": "catalog:",
-    "workerd": "1.20261217.1"
+    "workerd": "1.20261223.1"
   }
 }
