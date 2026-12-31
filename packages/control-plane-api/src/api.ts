@@ -2881,7 +2881,11 @@ const SPINE_DATA_TABLES: ReadonlySet<string> = new Set(['_substrat_migrations', 
 
 /** Whether any row in these dumped tables says the scope they are of holds state, its modules' own included. */
 const holdsScopeData = (tables: readonly { name: string; rows: readonly unknown[] }[]): boolean =>
-  tables.some((t) => t.rows.length > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
+  holdsData(tables.map((t) => ({ name: t.name, rows: t.rows.length })));
+
+/** {@link holdsScopeData}, of tables that were counted rather than dumped. */
+const holdsData = (tables: readonly { name: string; rows: number }[]): boolean =>
+  tables.some((t) => t.rows > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
 
 /**
  * The newest copy of `scope` taken since it was archived (and by `until`) that holds its data: the
@@ -8616,6 +8620,39 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (refusal) throw refusal;
   };
 
+  /** Whether a scope with no script on record runs in the script `ref` already, as its app resolves by slug. */
+  const runsUnrecordedIn = async (c: ReqCtx, scope: Scope, ref: string): Promise<boolean> =>
+    (await routeOf(c, scope)) === null && (await verticalForScope(c, scope))?.scriptRef === ref;
+
+  /**
+   * A scope with no script on record has its data where its app resolves by slug, and nothing names that store once
+   * the scope runs on `to`. Refused while the store holds data (`holdsData`), and while it cannot be asked.
+   * Asked by a version's bind and by a rebind, before anything is written.
+   */
+  const refuseLeavingUnrecordedStore = async (c: ReqCtx, scope: Scope, to: string): Promise<void> => {
+    if ((await routeOf(c, scope)) !== null) return;
+    let held: boolean;
+    try {
+      const holder = await verticalForScope(c, scope);
+      if (!holder || holder.scriptRef === to) return;
+      held = holdsData((await retryTransient(() => holder.listScopeTables(scope.id))).map((table) => ({ name: table.name, rows: table.rowCount })));
+    } catch (e) {
+      if (isScopeNotHeld(e, scope.id)) return;
+      throw new ControlPlaneError(
+        503,
+        `the platform has no record of the script scope ${scope.id} runs on, and the one app '${scope.vertical}' is served from ` +
+          `could not say whether it holds the scope's data (${e instanceof Error ? e.message : String(e)}). Nothing was changed. Send this again`,
+      );
+    }
+    if (!held) return;
+    throw new ControlPlaneError(
+      409,
+      `scope ${scope.id} has data in the script app '${scope.vertical}' is served from, and the platform has no record that it runs there, ` +
+        `so it would start without that data. Nothing was changed. Serve the app's own version first, then send this again: promote it to ` +
+        'prod, or ask platform staff to adopt the scope onto its serving script',
+    );
+  };
+
   /** Two refusals of a scope that has sign-in records, asked by an environment's serve before its upload as well. */
   const noScriptOnRecord = (scopeId: string) =>
     new InstallNotMovable(scopeId, 'the platform has no record of the script it runs on, so it cannot move its sign-in records');
@@ -8632,10 +8669,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<SignInMove | undefined> => {
     const { admin } = c.var;
     const actor = c.get('actor');
+    if (to.from === null && to.source.scriptRef === to.ref) return undefined; // one script, and one store: nothing is left
     const state = await stateToMove(admin, actor, scope);
     if (state instanceof InstallNotMovable) throw state;
     if (!state.signIn) return undefined;
-    if (to.from === null && to.source.scriptRef === to.ref) return undefined; // one script, and one store
     if (to.from === null) throw noScriptOnRecord(scope.id);
     const target = to.versionId ? await admin.getVersion(actor, to.versionId) : undefined;
     if (!target || !bindsSignInStore(await admin.versionManifest(actor, target.verticalSlug, target.id))) throw keepsNoSignIn(scope.id, target);
@@ -8689,7 +8726,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       servingRef: serving.ref,
       acknowledge: opts.acknowledge,
     });
-    await refuseUncarriedState(c, scope);
+    // One that runs there already leaves no script, so it leaves nothing behind.
+    if (!(await runsUnrecordedIn(c, scope, serving.ref))) await refuseUncarriedState(c, scope);
     await refuseSplitFamily(c, scope, serving.ref);
     const source = await verticalForScope(c, scope);
     const dest = await options.resolveVerticalRef?.(serving.ref, scope);
@@ -9540,6 +9578,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId });
       return { servingRef: serving.ref, versionId: serving.versionId, alreadyBound: true };
     }
+    await refuseLeavingUnrecordedStore(c, scope, serving.ref);
     // Judged before anything is copied, and again right before the route flips.
     let approval = await opts.approve(scope, serving.versionId);
     // #2347: the review binding is the rebind's own; what the host's bind takes is the rest.
@@ -18522,6 +18561,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const target = await c.var.admin.getVersion(actor, versionId, scope?.vertical ?? undefined);
       const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
       if (pruned) throw pruned;
+      if (scope && target?.deploymentRef && options.resolveVerticalVersion) await refuseLeavingUnrecordedStore(c, scope, target.deploymentRef);
     }
     // Judged before anything moves, and again right before the bind when something was copied in between.
     let approval = scope ? await approveInstallMove(c, scope, versionId) : undefined;
