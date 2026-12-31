@@ -107,6 +107,8 @@ export const moveWorld = async (opts: {
     hostFor: (e: SurfaceEnv) => hostAt(e.ref),
     roles: [{ key: 'boss', permissions: [NOTE_READ, NOTE_WRITE], source: 'vertical' }],
     ownerRoleKey: 'boss',
+    // As the worker's door wires it.
+    ...(opts.signIn ? { onDeleteScope: async (e: SurfaceEnv, s: string, t?: string) => { if (t) await identityAt(e.script, t).deleteScopeConfig(s); } } : {}),
     resolveOwner: async (_e: SurfaceEnv, r: { scopeId: ScopeId }) => owners.get(r.scopeId) ?? null,
   } satisfies PlatformSurfaceDeps<SurfaceEnv>);
   const identityAt = (script: Script, t: string) => env.AUTH.get(env.AUTH.idFromName(`${script}:${t}`)) as DurableObjectStub<IdentityDO>;
@@ -242,6 +244,12 @@ export const moveWorld = async (opts: {
     bind: (n: Node, versionId: string) => send(path(n, 'version'), { versionId }),
     review: async (n: Node, to: App) =>
       (await api.request(`${path(n, 'rebind-review')}?vertical=${to.app}`, { headers: auth })).text(),
+    /** Staff remove a person's data from the install, and the install itself. */
+    shred: (n: Node, subject: string) => send(path(n, `subjects/${subject}/shred`), {}),
+    remove: async (n: Node) => {
+      await dir.admin.archiveScope(staff, n.t, n.s);
+      return send(path(n, 'reap'), { backup: false });
+    },
     /** Who a login signs in as where the app is served, and in one script's own store. */
     signsIn: async (n: Node, sub: string, script?: Script) => identityAt(script ?? scriptOf.get(await refOf(n))!.script, n.t).resolvePrincipal(n.s, sub),
     /** The scheduled clean-up of moved scopes' old copies, at a time when no request comes by an earlier route any more; `at`, at another. */

@@ -239,6 +239,78 @@ describe.each(MOVERS)('%s', (_name, make) => {
     expect([await w.signsIn(n, 'sub|owner', 'B'), await w.signsIn(n, 'sub|owner', 'A'), await w.seen(n)]).toEqual([n.owner, null, ['first']]);
   });
 
+  describe('and an owner who claims their seat by address', () => {
+    const address = 'new@example.test';
+    /** A request of someone signed in, as the worker's door finds out who they are. */
+    const asks = async (n: Node, script: Script, sub: string, email: string) =>
+      (await w.signsIn(n, sub, script)) ?? w.identityAt(script, n.t).claimOwnerByAddress(n.s, sub, email);
+    const awaited = async (n: Node) => {
+      const who = principalId.parse(ulid());
+      await w.identityAt('A', n.t).setPendingOwner(n.s, who, undefined, address);
+      return who;
+    };
+    const oneOwner = async (n: Node, who: string) => {
+      const at = w.identityAt('B', n.t);
+      expect([await at.loginsOf(n.s, who, 10), await at.getOwnerOfRecord(n.s), await at.needsSetup(n.s)]).toEqual([['sub|new'], who, false]);
+    };
+
+    it('on the script it left, after its bind, claims the same seat with their next request, alone, and staff are told once', async () => {
+      const { n, go } = await make();
+      const who = await awaited(n);
+      expect((await go()).status).toBe(200);
+      expect(await asks(n, 'A', 'sub|new', address)).toBe(who);
+      expect(await asks(n, 'B', 'sub|other', 'other@example.test')).toBeNull();
+      expect(await asks(n, 'B', 'sub|new', address)).toBe(who);
+      expect(await asks(n, 'B', 'sub|other', address), 'the seat is taken').toBeNull();
+      await oneOwner(n, who);
+      await w.sweep();
+      await w.sweep();
+      expect(await w.told(n)).toEqual([expect.stringMatching(/^source-copy-kept: /)]);
+      await oneOwner(n, who);
+    });
+
+    it('between its last look and its bind, whose request then dies, does so too, and whom the app erased then is erased', async () => {
+      const { n, go } = await make();
+      const [who, gone] = [await awaited(n), ulid()];
+      await w.identityAt('A', n.t).bindPersona(n.s, 'sub|gone', gone);
+      after(n, 'look A', async () => {
+        await asks(n, 'A', 'sub|new', address);
+        await w.identityAt('A', n.t).markPersonErased(n.s, gone);
+      });
+      let died!: () => void;
+      const dead = new Promise<void>((resolve) => (died = resolve));
+      for (const verb of ['bindScopeVersion', 'setScopeServingRef'] as const) {
+        const real = (w.dir.admin[verb] as (...a: unknown[]) => Promise<unknown>).bind(w.dir.admin);
+        vi.spyOn(w.dir.admin, verb).mockImplementation((async (...args: unknown[]) => { await real(...args); died(); return new Promise(() => {}); }) as never);
+      }
+      void go();
+      await dead;
+      vi.restoreAllMocks();
+      expect(await asks(n, 'B', 'sub|new', address)).toBe(who);
+      await w.sweep();
+      expect([await w.signsIn(n, 'sub|gone', 'B'), await w.told(n)]).toEqual([null, [expect.stringMatching(/^source-copy-kept: /)]]);
+      await oneOwner(n, who);
+    });
+  });
+
+  it('keeps the old copy named until its clean-up, so an erasure and a removal of the app reach it', async () => {
+    const { n, go, from } = await make();
+    expect((await go()).status).toBe(200);
+    await w.sweep(new Date());
+    const entry = async () => (await w.dir.admin.listScopeScriptCopies(w.staff, { tenantId: n.t, scopeId: n.s })).find((c) => c.scriptRef === from)?.state;
+    expect(await entry()).toBe('eligible');
+    const asked: string[] = [];
+    w.steps.before = async (at) => { if (at.s === n.s && at.script === 'A') asked.push(at.path); };
+    const erased = await w.shred(n, ulid());
+    expect(erased.status, erased.text).toBe(200);
+    expect(asked).toContain('/internal/redact-subject');
+    expect(await entry()).toBe('eligible');
+    const removed = await w.remove(n);
+    expect(removed.status, removed.text).toBe(200);
+    expect(asked).toContain('/internal/delete-scope');
+    expect([await w.identityAt('A', n.t).getScopeConfig(n.s), await w.identityAt('B', n.t).getScopeConfig(n.s)]).toEqual([{}, {}]);
+  });
+
   it('that fails at its bind lets go so that the bind, landing late, changes nothing by the time its source takes writes again', async () => {
     const { n, go, from } = await make();
     const { admin } = w.dir;
