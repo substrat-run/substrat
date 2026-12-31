@@ -341,9 +341,12 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
     expect(await forksOf(s)).toEqual([]);
   });
 
-  it('moves an install whose app dropped a class of its own within the major it leaves, and names the class in the answer and the admin log', async () => {
-    const own = 'shelf-e';
-    await host.admin.registerVertical(staff, { slug: own, name: 'Shelf E', source: 'cli', ownerTenant: other, listed: true });
+  // The names are the publisher's and staff's: a tenant that installed another's app is told that something stayed.
+  it.each([
+    ['the publisher, by its name', 'shelf-e', () => installer, true],
+    ["another's installer, without it", 'shelf-f', () => other, false],
+  ] as const)('moves an install whose app dropped a class of its own within the major it leaves, and tells %s', async (_who, own, owner, named) => {
+    await host.admin.registerVertical(staff, { slug: own, name: own, source: 'cli', ownerTenant: owner(), listed: true });
     const one = await publish(own, '1.5.0', [MIGRATION_1]);
     const two = await publish(own, '2.0.0', [MIGRATION_1, MIGRATION_2]);
     const stemE = stableDeploymentRefFor(own);
@@ -352,11 +355,15 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
     const s = await install(own, stemE, one, rows('e'));
     await releaseMajor(own, majorServingRefFor(own, 2), two, 1);
     const res = await post(installer, s, 'adopt-major', { major: 2 }, asInstaller);
-    const classesLeft = { script: stemE, classes: ['NotesDO'] };
+    const names = { vertical: own, script: stemE, classes: ['NotesDO'] };
+    const classesLeft = named ? names : { withheld: true };
     expect([res.status, await res.json()]).toEqual([200, expect.objectContaining({ versionId: two, tables: 1, classesLeft })]);
     expect(await scope(s)).toMatchObject({ servingRef: majorServingRefFor(own, 2), verticalVersionId: two });
-    const binds = await host.admin.auditLog(staff, { tenantId: installer, scopeId: s, action: 'bindScopeVersion' });
-    expect(binds.map((r) => r.after)).toContainEqual(expect.objectContaining({ versionId: two, classesLeft }));
+    const logged = async (headers: Record<string, string>) => {
+      const log = await app.request(`/admin-log?tenantId=${installer}&scopeId=${s}&action=bindScopeVersion`, { headers });
+      return ((await log.json()) as { entries: { after: Record<string, unknown> }[] }).entries.find((e) => e.after.versionId === two)!.after;
+    };
+    expect([(await logged(asStaff)).classesLeft, (await logged(asInstaller)).classesLeft]).toEqual([names, classesLeft]);
   });
 
   // K-65: each install is told about the update within its major after its pointer caught up, from

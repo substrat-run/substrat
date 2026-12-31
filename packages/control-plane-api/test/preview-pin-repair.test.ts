@@ -297,7 +297,7 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
     expect(clear.before).toEqual({ servingRef: SERVING });
     // Neither script here can be held still for a move, nothing on record says which classes the one it left was
     // given beside the version's own, and the row says both.
-    expect(clear.after).toEqual({ servingRef: null, sourceNotSealed: true, targetNotHeld: true, classesLeft: { script: SERVING, classes: null } });
+    expect(clear.after).toEqual({ servingRef: null, sourceNotSealed: true, targetNotHeld: true, classesLeft: { vertical: slug, script: SERVING, classes: null } });
     expect(clear.actor).toBe(staff);
   });
 

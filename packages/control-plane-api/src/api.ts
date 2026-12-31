@@ -8913,7 +8913,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     c: ReqCtx,
     move: MajorMove,
     opts: { acknowledge?: BindAcknowledgement },
-  ): Promise<{ snapshot?: ScopeId; tables: number }> => {
+  ): Promise<{ snapshot?: ScopeId; tables: number } & MoveUnheld> => {
     const actor = c.get('actor');
     const { scope, slug, current, newest, on, source, dest } = move;
     const { tenantId, id: scopeId } = scope;
@@ -9008,8 +9008,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     snapshot?: ScopeId;
     tables?: number;
     /** K-64: the children this call moved after the scope. */
-    children?: { scopeId: ScopeId; snapshot?: ScopeId; tables?: number }[];
-  }> => {
+    children?: ({ scopeId: ScopeId; snapshot?: ScopeId; tables?: number } & MoveUnheld)[];
+  } & MoveUnheld> => {
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) throw new ControlPlaneError(404, `unknown scope for tenant: (${tenantId}, ${scopeId})`);
@@ -9040,7 +9040,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const moving = [judged, ...childMoves].flatMap((move) => ('already' in move ? [] : [move.scope]));
     const held = await scopesFacetRefusal(c.var.admin, actor, moving, await versionClassesOf(c.var.admin, actor, slug, current.versionId));
     if (held) throw held;
-    let own: { from?: { major: number; ref: string; versionId: string }; alreadyOnMajor?: true; snapshot?: ScopeId; tables?: number };
+    let own: { from?: { major: number; ref: string; versionId: string }; alreadyOnMajor?: true; snapshot?: ScopeId; tables?: number } & MoveUnheld;
     if ('already' in judged) {
       // A move retried after its flip landed: re-assert the recorded OFF positions, as adopt-serving does.
       await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId });
@@ -9049,7 +9049,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const { on } = judged;
       own = { from: { major: on.major, ref: on.entry.ref, versionId: on.versionId }, ...(await makeMajorMove(c, judged, opts)) };
     }
-    const followed: { scopeId: ScopeId; snapshot?: ScopeId; tables?: number }[] = [];
+    const followed: ({ scopeId: ScopeId; snapshot?: ScopeId; tables?: number } & MoveUnheld)[] = [];
     for (const move of childMoves) {
       if ('already' in move) continue;
       followed.push({ scopeId: move.scope.id, ...(await makeMajorMove(c, move, opts)) });
@@ -18101,7 +18101,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const { major, acknowledge, review } = await readJsonBody(c, adoptMajorBody);
     try {
-      return c.json({ moved: scopeId, ...(await adoptScopeOntoMajor(c, tenantId, scopeId, { major, acknowledge, review })) });
+      const r = await adoptScopeOntoMajor(c, tenantId, scopeId, { major, acknowledge, review });
+      const children = r.children && await Promise.all(r.children.map((child) => leftShown(c.get('principal'), child)));
+      return c.json({ moved: scopeId, ...(await leftShown(c.get('principal'), r)), ...(children ? { children } : {}) });
     } catch (e) {
       if (e instanceof MajorMoveRefused) return relayRefusal(c, e, { reason: e.reason });
       if (e instanceof ControlPlaneError) return relayRefusal(c, e, exportBreaksOf(e));
@@ -18266,7 +18268,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         acknowledge,
         approve: (moved, versionId) => approveInstallMove(c, moved, versionId),
       });
-      return c.json({ rebound: scopeId, vertical, ...r });
+      return c.json({ rebound: scopeId, vertical, ...(await leftShown(c.get('principal'), r)) });
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e, exportBreaksOf(e));
@@ -18787,7 +18789,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const answer = async () => ({
       ...(await c.var.admin.getScopeRecord(actor, tenantId, scopeId)),
       ...(carried && behind ? { leftBehind: leftBehindNote(behind) } : {}),
-      ...moved,
+      ...(await leftShown(c.get('principal'), moved)),
     });
     if (snapshot) {
       if (!scope) {
@@ -19192,6 +19194,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const pin = confinedTenant(p);
     return pin !== null && (await ownerOf(adminFor(p), p.actor, slug)) !== pin;
   };
+
+  /**
+   * A move's answer, or its row in the admin log, as this caller may read it: what an app keeps of its own is named
+   * to staff and to its publisher, as a rebind review's classes are, and anyone else is told that something stayed.
+   */
+  const leftShown = async <T extends MoveUnheld>(p: Principal, moved: T): Promise<Omit<T, 'classesLeft'> & { classesLeft?: MoveUnheld['classesLeft'] | { withheld: true } }> =>
+    moved.classesLeft && (await notOwned(p, moved.classesLeft.vertical)) ? { ...moved, classesLeft: { withheld: true } } : moved;
 
   /**
    * The READ twin of `notOwned`, for the routes an installed app's own pages ask
@@ -28280,6 +28289,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #3186: a grant's note (staff's reason for a mark), or a rewind's, is staff's: a tenant reading its own log gets the row without it.
     if (c.get('principal').kind !== 'staff') {
       for (const e of resolved) {
+        // A move's row says what it left in the app's own classes, as its answer does.
+        if (e.after && typeof e.after === 'object' && 'classesLeft' in e.after) e.after = await leftShown(c.get('principal'), e.after as MoveUnheld);
         if ((e.action !== 'grantEntitlement' && e.action !== 'rewindIssuer') || !e.after || typeof e.after !== 'object' || !('note' in e.after)) continue;
         const { note: _staffOnly, ...rest } = e.after as Record<string, unknown>;
         e.after = rest;

@@ -7,7 +7,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest, SCOPE_STORE_BINDING } from './held-manifest.js';
-import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { bindsSignInStore, classesLeftBy, classesNotNamedRefusal, uncarriedClassesOf } from '../src/uncarried-state.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -81,7 +81,7 @@ describe('a scope whose version holds state a move does not carry stays where it
     }) as unknown as VerticalClient;
   const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
 
-  const push = async (name: string, version: string, own: readonly string[] = [], more: readonly { type: string; name: string; id: string }[] = []) => {
+  const push = async (name: string, version: string, own: readonly string[] = [], more: readonly { type: string; name: string; id: string }[] = [], publisher = 'acme') => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
       version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', ...own],
@@ -89,7 +89,7 @@ describe('a scope whose version holds state a move does not carry stays where it
       digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
       registry: { permissions: [], roles: [], entityGrants: [] },
     })));
-    fd.set('tenant', 'acme');
+    fd.set('tenant', publisher);
     fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
     const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
@@ -124,6 +124,8 @@ describe('a scope whose version holds state a move does not carry stays where it
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateTenantService: tenantTokenAuth('uncarried-tenant-secret', platformActorId.parse(ulid())),
+      tenantTokenSecret: 'uncarried-tenant-secret',
       deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
       fetchVerticalModules: async () => [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }],
       resolveVerticalRef: async (ref: string) => deployment(ref),
@@ -133,6 +135,7 @@ describe('a scope whose version holds state a move does not carry stays where it
       provisionRetryDelaysMs: [],
     });
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: 'maker', name: 'Maker' });
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
   });
   afterAll(async () => {
@@ -203,14 +206,42 @@ describe('a scope whose version holds state a move does not carry stays where it
     const other = await installed(own.slug, own.id);
     expect((await post(`/tenants/${t}/scopes/${other}/rebind-vertical`, { vertical: own.slug, leaveClasses: OWN })).status).toBe(400);
 
-    const classesLeft = { script, classes: OWN };
+    const classesLeft = { vertical: own.slug, script, classes: OWN };
     const moved = await rebind({ leaveClasses: OWN });
     expect([moved.status, moved.body]).toEqual([200, expect.objectContaining({ tables: 1, classesLeft })]);
     const rows = await host.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'bindScopeVersion' });
     expect(rows.filter((r) => (r.after as { classesLeft?: unknown })?.classesLeft)).toEqual([expect.objectContaining({ after: expect.objectContaining({ versionId: target.id, classesLeft }) })]);
     // The same request again, as a caller sends that never got its answer: the scope is there, and it says so.
+    // It asserts the switches again too, since the first may have ended before it did.
+    const asserts = vi.spyOn(host.admin, 'reassertSystemSwitches');
     const again = await rebind({ leaveClasses: OWN });
-    expect([again.status, again.body.alreadyBound]).toEqual([200, true]);
+    expect([again.status, again.body.alreadyBound, asserts.mock.calls.length]).toEqual([200, true, 1]);
+    asserts.mockRestore();
+  });
+
+  it("at a move that goes on, whose answer to a team that installed another's app says only that something stayed", async () => {
+    const [own, next] = [await push('almond', '1.0.0', [], [], 'maker'), await push('almond', '1.1.0', [], [], 'maker')];
+    const target = await push('almond-two', '1.0.0', [], [], 'maker');
+    for (const v of [own, target]) {
+      expect((await promote(v.slug, v.id)).status).toBe(200);
+      await host.admin.setVerticalListed(staff, v.slug, true);
+    }
+    const script = (await host.admin.verticalServing(staff, own.slug))!.ref;
+    await host.admin.setVerticalServing(staff, own.slug, { ref: script, versionId: own.id, doClasses: ['ScopeDO', ...OWN], migrationTag: 'v1' });
+    const { token } = (await post('/tenant-tokens', { tenantId: t })).body;
+    const asTeam = async (path: string, body: object) => {
+      const res = await app.request(path, { method: 'POST', headers: { [SERVICE_TOKEN_HEADER]: token as string, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: res.status, body: (await res.json()) as Record<string, any> };
+    };
+    const onScript = async (opts?: { preview: boolean }) => {
+      const s = await installed(own.slug, own.id, opts);
+      await host.admin.setScopeServingRef(staff, t, s, script);
+      storeOf(script).set(s, ROWS);
+      return s;
+    };
+    const bound = await asTeam(`/tenants/${t}/scopes/${await onScript({ preview: true })}/version`, { versionId: next.id });
+    const moved = await asTeam(`/tenants/${t}/scopes/${await onScript()}/rebind-vertical`, { vertical: target.slug, leaveClasses: OWN });
+    for (const res of [bound, moved]) expect([res.status, res.body.classesLeft], JSON.stringify(res.body)).toEqual([200, { withheld: true }]);
   });
 
   it('at a rebind onto another app, where what its script was given cannot be read; one its version still declares is not let through by its name', async () => {
@@ -227,7 +258,7 @@ describe('a scope whose version holds state a move does not carry stays where it
     const read = vi.spyOn(host.admin, 'listEnvironments').mockResolvedValue(environments);
     try {
       const left = await classesLeftBy(host.admin, staff, at);
-      expect(left).toEqual({ script: 'a-script', classes: null });
+      expect(left).toEqual({ vertical: own.slug, script: 'a-script', classes: null });
       expect(classesNotNamedRefusal(at, left, OWN)?.message).toMatch(/could not be read\. Nothing was moved/);
     } finally {
       read.mockRestore();

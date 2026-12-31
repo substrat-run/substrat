@@ -444,8 +444,10 @@ export interface MoveUnheldEnds {
   /**
    * Durable Object classes an earlier version of the app gave the script the scope left, which the version it ran no
    * longer declares: what they hold stays on that script. `classes` is null where no record says which there are.
+   * The names are for staff and the app's publisher. Anyone else is told `withheld`: that something the app keeps of
+   * its own stayed behind, or may have.
    */
-  classesLeft?: { script: string; classes: string[] | null };
+  classesLeft?: { vertical: string; script: string; classes: string[] | null } | { withheld: true };
 }
 
 /** One install of several that moved so. */

@@ -49,8 +49,9 @@ export interface MoveUnheld {
   /**
    * Durable Object classes the script it left was given by an earlier version, and the version the scope ran no
    * longer declares: what they hold stays on that script. `classes` is null where no record says which there are.
+   * `vertical` is the app they are of, whose publisher the names are for.
    */
-  classesLeft?: { script: string; classes: string[] | null };
+  classesLeft?: { vertical: string; script: string; classes: string[] | null };
 }
 export const moveUnheldOf = (moved: MoveUnheld | undefined): MoveUnheld => ({
   ...(moved?.sourceNotSealed ? { sourceNotSealed: true } : {}), ...(moved?.targetNotHeld ? { targetNotHeld: true } : {}),

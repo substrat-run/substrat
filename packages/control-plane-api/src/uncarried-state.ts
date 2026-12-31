@@ -122,11 +122,14 @@ async function scriptClassesOf(admin: StateAdmin, actor: PlatformActorId, { tena
 export async function classesLeftBy(admin: StateAdmin, actor: PlatformActorId, scope: RunningScope): Promise<MoveUnheld['classesLeft']> {
   const recorded = await scriptClassesOf(admin, actor, scope);
   if (recorded === undefined) return undefined;
-  const parsed = storedStateOf((await runningManifestOf(admin, actor, scope))?.manifest);
-  if (recorded === null || !parsed) return { script: scope.servingRef!, classes: null };
+  const running = await runningManifestOf(admin, actor, scope);
+  const parsed = storedStateOf(running?.manifest);
+  // By its registered slug: a scope may name its app under the bare spelling (#417), which nobody owns.
+  const at = { vertical: running?.version.verticalSlug ?? scope.vertical!, script: scope.servingRef! };
+  if (recorded === null || !parsed) return { ...at, classes: null };
   const declared = new Set([...(parsed.doClasses ?? []), ...parsed.bindings.filter((b) => !b.script_name).map((b) => b.class_name)]);
   const classes = [...new Set(recorded)].filter((cls) => !declared.has(cls) && !PLATFORM_CLASSES.has(cls)).sort();
-  return classes.length > 0 ? { script: scope.servingRef!, classes } : undefined;
+  return classes.length > 0 ? { ...at, classes } : undefined;
 }
 
 /** What a push's notes say of the classes its move left (`classesLeftBy`), for the scope moved and, by its id, each that followed it. */

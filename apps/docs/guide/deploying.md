@@ -484,8 +484,9 @@ that same id. Within the same app nothing changes.
 
 A script keeps every class it was ever given, with what the class holds, also after a later version of the app
 stops declaring it. A move within the app, such as an update to a new major, goes on and leaves that behind: the
-answer names the class and the script it stays on (`classesLeft`), and so does the move's row in the admin log. A
-rebind onto another app is refused with **409** until its request names each such class in `leaveClasses`:
+answer names the class and the script it stays on (`classesLeft`), and so does the move's row in the admin log.
+Platform staff and the app's publisher read the names; a team that only installed the app reads that something of
+the app's own stayed behind (`{ "withheld": true }`). A rebind onto another app is refused with **409** until its request names each such class in `leaveClasses`:
 
 ```json
 { "vertical": "acme/helpdesk-two", "leaveClasses": ["NotesDO"] }

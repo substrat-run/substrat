@@ -490,7 +490,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(await serve(v12.id, v11.id)).not.toHaveProperty('classesLeft');
     const script = (await host.admin.getScopeRecord(staff, t, env))!.servingRef!;
     const next = await serve(v2.id);
-    expect(next).toMatchObject({ classesLeft: { script, classes: ['NotesDO'] } });
+    expect(next).toMatchObject({ classesLeft: { vertical: slug, script, classes: ['NotesDO'] } });
     expect(next.notes).toContain(`Left behind: what NotesDO holds, which an earlier version declared, stays on the script it left (${script}).`);
     expect(await host.admin.getScopeRecord(staff, t, env)).toMatchObject({ verticalVersionId: v2.id });
   });
