@@ -307,7 +307,7 @@ describe("a child scope follows an environment's preview onto the environment's 
       if (init?.method === 'PUT') uploads.push(url);
       return new Response('{}', { status: 200 });
     }));
-    const holds = await push('2.0.0', ['IdentityDO']);
+    const holds = await push('2.0.0', ['NotesDO']);
     const plain = await push('2.0.1');
     const base = `/verticals/${encodeURIComponent(plain.verticalSlug)}`;
     for (const [name, previewOn, childOn] of [['own', holds, plain], ['child', plain, holds]] as const) {

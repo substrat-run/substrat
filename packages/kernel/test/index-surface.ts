@@ -1484,6 +1484,8 @@ export const INDEX_VALUE_EXPORTS = [
   'moduleMigrations',
   'moduleRowsErased',
   'moveImportCursor',
+  // The mark a move has on its scope in the directory: the control plane releases it by name where the answer that gave it was lost.
+  'moveMarkOf',
   'moveSealInForce',
   'moveSwitch',
   // Which ends of a move were not held still, written on the bind's admin row by both adapters.

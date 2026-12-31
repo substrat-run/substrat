@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { RUNTIME_BASELINE } from '@substrat-run/contracts';
+import { RUNTIME_BASELINE, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import {
   importWireSigningKey,
@@ -20,6 +20,8 @@ import {
   type WireSigningKey,
 } from '@substrat-run/contracts/wire-signing';
 import type { VerticalBundle } from '../src/deploy.js';
+import { platformSignedFetch } from '../src/platform-wire.js';
+import { VerticalClient } from '../src/vertical-client.js';
 import { PLATFORM_ENTRY_MODULE, PLATFORM_IDENTITY_MODULE, PLATFORM_ROUTES_MODULE, withPlatformEntry } from '../src/platform-entry.js';
 
 /**
@@ -64,6 +66,7 @@ const encoder = new TextEncoder();
 
 let app: string;
 let platform: WireSigningKey;
+let platformKey: string;
 let router: WireSigningKey;
 let keys: Record<string, string>;
 const runtimes: Miniflare[] = [];
@@ -81,6 +84,7 @@ beforeAll(async () => {
   app = out.outputFiles[0]!.text;
   const [r, p] = await Promise.all([generateScopeStoreKeyPair(), generateScopeStoreKeyPair()]);
   [router, platform] = await Promise.all([importWireSigningKey(r.privateKey), importWireSigningKey(p.privateKey)]);
+  platformKey = p.privateKey;
   keys = { [WIRE_ROUTER_KEYS_VAR]: r.publicKey, [WIRE_PLATFORM_KEYS_VAR]: p.publicKey };
 });
 afterAll(async () => {
@@ -136,6 +140,16 @@ function script(aud: string, state: string = 'dual', { dir, declared = bindings 
     },
     signed,
     post,
+    /** The control plane's own client of this script, signing or on the shared credential alone. */
+    client: (sign = 'on') => new VerticalClient({
+      baseUrl: ORIGIN,
+      platformSecret: PLATFORM_VALUE,
+      fetch: platformSignedFetch({ sign, key: platformKey, log: () => {} }, aud, (async (input: Request | string, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const res = await mf.dispatchFetch(req.url, { method: req.method, headers: Object.fromEntries(req.headers), body: await req.text() });
+        return new Response(await res.text(), { status: res.status, headers: Object.fromEntries(res.headers) });
+      }) as typeof fetch),
+    }),
     /** One call the platform signed. */
     async call(op: string, input: Record<string, unknown>) {
       const body = JSON.stringify({ tenantId: TENANT, ...input });
@@ -391,6 +405,31 @@ describe('one scope’s identity rows, from one script to another', () => {
     expect((await a.call('clear', { scopeId: OTHER, expect: { kind: 'digest', digest: last }, sessions: true })).status).toBe(200);
     expect(await a.sql('SELECT 1 FROM session_refresh')).toEqual([]);
     expect(await secret()).not.toBe(first);
+  });
+});
+
+describe('the control plane’s own client', () => {
+  it('moves one scope’s rows from script to script, each call signed for it', async () => {
+    const [a, b] = [script('a11'), script('b11')];
+    await filled(a);
+    const [from, to] = [a.client(), b.client()];
+    const [tenant, scope] = [TENANT as TenantId, SCOPE as ScopeId];
+    const held = await from.signInRecords('read', tenant, scope, {});
+    await to.signInRecords('replace', tenant, scope, { scopes: [{ scopeId: SCOPE, moveId: 'M1', expect: { kind: 'none' }, rows: held.rows }], ended: held.ended });
+    expect((await from.signInRecords('look', tenant, scope, { digest: held.digest, leaving: 'M1' })).unchanged).toBe(true);
+    await to.signInRecords('append', tenant, scope, { ended: [], erased: ['P-ann'] });
+    expect(await b.store('resolvePrincipal', SCOPE, 'sub|owner')).toBe('P-owner');
+    await expect(from.signInRecords('clear', tenant, scope, { expect: { kind: 'left', moveId: 'M2', digest: held.digest } })).rejects.toMatchObject({ status: 409, why: 'unexpected' });
+    await from.signInRecords('clear', tenant, scope, { expect: { kind: 'left', moveId: 'M1', digest: held.digest } });
+    expect(await from.signInRecords('read', tenant, scope, {})).toMatchObject({ empty: true, marks: { left: null } });
+  });
+
+  it('is told apart from one that signs nothing, and from an app that answers in the platform’s place', async () => {
+    const a = script('a12');
+    const ask = (s: Script, sign?: string) => s.client(sign).signInRecords('read', TENANT as TenantId, SCOPE as ScopeId, {});
+    await expect(ask(a, 'off')).rejects.toMatchObject({ why: 'not-signed' });
+    // A bundle that binds no such store is given no such routes: the app answers, 200 and a page.
+    await expect(ask(script('plain12', 'dual', { declared: bindings.slice(0, 1) }))).rejects.toMatchObject({ why: 'no-answer' });
   });
 });
 

@@ -404,6 +404,7 @@ import {
 import {
   expiredScopeCopiesQuery, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS, SERVES_NOW_CONDITION, SERVES_NOW_PREDICATE, servesNowParams, type ExpectedServing, servesAsFrom, type ServedFrom,
   copyMoveLiveParams,
+  moveMarkOf,
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
@@ -724,7 +725,7 @@ import {
   sameSignIn,
   signInElsewhereIn,
   signInFlipUntil,
-  markSettingsIn, markMoveIn, releaseMarkIn, type MoveMarked, type SettingsMarked, signInHoldOfIn,
+  markSettingsIn, markMoveIn, moveMarkStandsIn, releaseMarkIn, type MoveMarked, type SettingsMarked, signInHoldOfIn,
   signInRecordOfIn,
   undetached,
   type RecordedSignIn,
@@ -8756,12 +8757,12 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** The lock's other side: mark the scope as being moved, refused while a delivery or another move is under way. */
-  markScopeMove(tenantId: string, scopeId: string): MoveMarked | Promise<MoveMarked> {
+  markScopeMove(tenantId: string, scopeId: string, moveId: string): MoveMarked | Promise<MoveMarked> {
     const flippedAt = cutoverFlagIn(this.sql, tenantId)?.changedAt ?? null;
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<MoveMarked>(tenantId, { kind: 'moveMark', scopeId, flippedAt }));
+      return this.scopeStep(tenantId, () => this.scopeFirst<MoveMarked>(tenantId, { kind: 'moveMark', scopeId, moveId, flippedAt }));
     }
-    return this.ctx.storage.transactionSync(() => markMoveIn(this.sql, tenantId, scopeId, Date.now(), flippedAt));
+    return this.ctx.storage.transactionSync(() => markMoveIn(this.sql, tenantId, scopeId, moveId, Date.now(), flippedAt));
   }
 
   releaseScopeMark(tenantId: string, scopeId: string, mark: string): void | Promise<void> {
@@ -9158,6 +9159,8 @@ export class ControlPlaneDO extends DurableObject {
     const written = this.writeAndAudit(() => {
       const tenant = (this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { tenant_id: string } | undefined)?.tenant_id;
       judge?.(tenant);
+      const marked = cond.confirmMove?.marked ? cond.confirmMove.moveId : undefined;
+      if (marked !== undefined && !moveMarkStandsIn(this.sql, tenant ?? '', scopeId, marked, Date.now())) return false;
       const moved = this.sql.exec(
         `UPDATE scopes SET ${setSql} WHERE scope_id = ?
          ${cond.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
@@ -9180,6 +9183,7 @@ export class ControlPlaneDO extends DurableObject {
           if (audit) this.recordAdmin(detachedClearAudit(audit, before));
         }
       }
+      if (marked !== undefined) releaseMarkIn(this.sql, tenant!, scopeId, moveMarkOf(marked));
       if (cond.confirmMove) {
         confirmCopyMoveIn(this.copyStore(), tenant!, scopeId, cond.confirmMove, now);
         if (cond.confirmMove.source === 'eligible') confirmedTenant = tenant;
