@@ -80,7 +80,9 @@ it('publishes only placed apps to their own region, rechecking rebound names and
     },
   } as unknown as Parameters<typeof publishRegionDirectories>[1];
   const sent = new Map<string, string>();
+  const modes = new Set<string | undefined>();
   const publish = () => publishRegionDirectories(db, admin, actor, secrets, async (url, init) => {
+    if (String(url).endsWith('/internal/region-directory')) modes.add(init?.redirect);
     sent.set(String(url), String(init?.body));
     return new Response(null, { status: 204 });
   });
@@ -90,6 +92,7 @@ it('publishes only placed apps to their own region, rechecking rebound names and
     return fleetDirectory.parse((await jwtDecrypt(token, key, { audience: id })).payload.directory).entries;
   };
   await publish();
+  expect([...modes]).toEqual(['manual']);
   for (const [id, tenant] of [['west', west], ['east', east]] as const) {
     expect(await read(id)).toMatchObject([{ hostname: id, release: 'current', target: {
       tenantId: tenant, hostnames: [id], verticalSlug: 'todo', deploymentRef: 'serving', servingHeldUntil: '2030-01-01T00:00:00.000Z',

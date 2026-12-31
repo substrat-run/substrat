@@ -85,6 +85,18 @@ it('takes a redirect from storage as a failure and asks nowhere else', async () 
   expect(asked).toEqual([expect.stringMatching(/^https:\/\/storage\.example\.test\//)]);
 });
 
+it('says a storage request it cannot build was not sent', async () => {
+  // A trailing space passes the endpoint's own parse and makes no URL once the object's path follows it.
+  const endpoint = region.endpoint + ' ';
+  const auth = JSON.parse(bindings[region.bucketKeyRef] as string);
+  let asked = false;
+  const response = await deployRegion({ ...region, endpoint }, { ...bindings, [region.bucketKeyRef]: JSON.stringify({ ...auth, endpoint }) },
+    await request(null), async () => { asked = true; return new Response(); });
+  expect(response.status).toBe(500);
+  expect(await response.json()).toMatchObject({ detail: expect.stringContaining('not sent') });
+  expect(asked).toBe(false);
+});
+
 it('compares the signed predecessor and refuses a concurrent fleet pointer update', async () => {
   const matched: string[] = [];
   const send: typeof fetch = async (url, init) => {
