@@ -68,17 +68,17 @@ export const PUBLISH_APPROVAL_REASONS = {
  */
 export interface SignInStoreChange {
   store: 'new' | 'returning' | 'left';
-  /** The other classes the served version declares and the incoming one does not. None of them is known to hold sign-in. */
+  /** The other classes the served version binds and the incoming one does not. None of them is known to hold sign-in. */
   dropped: string[];
 }
 
 /** What a release says of {@link SignInStoreChange}: a warning, which refuses nothing. */
 export function signInStoreWarning({ store, dropped }: SignInStoreChange): string {
   const names = dropped.map(reviewLine).join(', ');
-  const also = dropped.length > 0 ? `; the served version declares ${names} and this one does not` : '';
+  const also = dropped.length > 0 ? `; the served version uses ${names} and this one does not` : '';
   if (store === 'left') {
     return `The served version keeps sign-in in IdentityDO and this one does not, so nobody can sign in with the records it has${also}. ` +
-      "The records stay on the app's script, and a later version that declares IdentityDO reads them again.";
+      "The records stay on the app's script, and a later version that uses IdentityDO reads them again.";
   }
   const held = store === 'new'
     ? 'This version keeps sign-in in IdentityDO, which starts empty for the installs already here. Nobody signed in before is known in it'

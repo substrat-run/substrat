@@ -19739,7 +19739,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       digest: await promoteReviewDigest(baseline, incoming),
     };
     const classes = baseline ? storeClassDiff(baseline.doClasses, incoming.doClasses) : undefined;
-    const signIn = classes?.known ? await signInChangeOf(c, slug, incomingId, (m) => m.versionId === base) : undefined;
+    const signIn = classes?.known ? await signInChangeOf(c, slug, incomingId, (m) => m.versionId === base, base) : undefined;
     // #2351: whether the incoming set was read from the version's bundle, or only declared by its
     // push (pushed before the read, or a bundle that exposes no registrations). A version storing none was
     // compared with nothing, whatever it recorded.
@@ -20547,12 +20547,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * What releasing a version changes about where the installs it reaches keep sign-in (`signInStoreChange`): those
    * on the earlier major `released` picks, and otherwise on the serving script, which a new major leaves as it is.
    * It is for a warning, so a read that fails is logged, says nothing and stops nothing.
+   *
+   * A review gives its `base`, and is answered only when that is what production runs, or what its channel names
+   * (the two part after a serve that failed): an environment's is read here too, over the version IT serves.
    */
-  const signInChangeOf = async (c: ReqCtx, slug: string, versionId: string, released: (major: EarlierMajor) => boolean) => {
+  const signInChangeOf = async (c: ReqCtx, slug: string, versionId: string, released: (major: EarlierMajor) => boolean, base?: string) => {
     const [admin, actor] = [c.var.admin, c.get('actor')];
     try {
       const earlier = (await verticalOf(admin, actor, slug))?.earlierMajors?.find(released);
       const served = earlier ?? (await admin.verticalServing(actor, slug));
+      if (base !== undefined && served?.versionId !== base
+        && !(await admin.listChannels(actor, slug)).some((ch) => ch.channel === 'prod' && ch.versionId === base)) return undefined;
       if (!served || (!earlier && (await newMajorOf(admin, actor, slug, versionId, served)))) return undefined;
       return await signInStoreChange(admin, actor, slug, served, versionId);
     } catch (cause) {

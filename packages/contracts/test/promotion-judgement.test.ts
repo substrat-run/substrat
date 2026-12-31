@@ -42,9 +42,9 @@ describe('the Durable Object classes of a review', () => {
   });
 
   it.each([
-    ['new', /starts empty for the installs already here\. Nobody signed in before is known in it; the served version declares ConfigDO and this one does not\. .*save Identity in the dashboard for each install.*does not bring back its owner/],
+    ['new', /starts empty for the installs already here\. Nobody signed in before is known in it; the served version uses ConfigDO and this one does not\. .*save Identity in the dashboard for each install.*does not bring back its owner/],
     ['returning', /holds what an earlier version left there.*save Identity/],
-    ['left', /nobody can sign in with the records it has; the served version declares ConfigDO/],
+    ['left', /nobody can sign in with the records it has; the served version uses ConfigDO/],
   ] as const)('says where sign-in goes when only one of the two versions uses the sign-in store: %s', (store, said) => {
     expect(text({ known: true, added: [], removed: [], relisted: false, signIn: { store, dropped: ['ConfigDO'] } }, false)).toMatch(said);
   });
