@@ -203,7 +203,7 @@ describe('the common part of the daily time', () => {
     const common = sweeps().get(sweeps().idFromName(CONNECTION_SWEEP_COMMON_NAME));
     // A connection that was failing before the common part stopped it.
     await host().admin.recordSweepRun({ kind: 'connector', unit: c.id, connectionId: c.id, tenantId: c.tenantId, outcome: 'failed', error: 'refused' });
-    await runInDurableObject(common, async (_i, state) => state.storage.put('common', { day, usedMs: CONNECTION_SWEEP_DAILY_LIMITS.commonMs, openMs: 0 }));
+    await runInDurableObject(common, async (_i, state) => state.storage.put('common', { day, usedMs: CONNECTION_SWEEP_DAILY_LIMITS.commonMs, open: [] }));
     try {
       await runInDurableObject(stubOf(c.id), async (_i, state) => {
         const object = new ConnectionSweepDO(state, { ...env, CONNECTOR_SWEEP_OWNER: 'connection' } as never);

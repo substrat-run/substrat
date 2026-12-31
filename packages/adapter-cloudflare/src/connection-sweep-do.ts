@@ -70,10 +70,10 @@ export type ConnectionSweepCheck = 'held' | 'started' | 'overdue';
 /** The RPC surface a `defineConnectionSweepDO` class exposes over its stub. */
 export interface ConnectionSweepDo {
   ensure(connection: ConnectionSweepRef): Promise<ConnectionSweepCheck>;
-  /** Asked only of the common part's instance: reserve `ms` of `day` for a run about to start. */
-  takeCommon(day: string, ms: number, guaranteed: boolean): Promise<ConnectionSweepCommonAnswer>;
-  /** Asked only of the common part's instance: replace a run's reservation with what it used. */
-  settleCommon(day: string, reservedMs: number, usedMs: number): Promise<void>;
+  /** Asked only of the common part's instance: reserve `ms` of `day` for a run starting `at` (epoch ms). */
+  takeCommon(day: string, at: number, ms: number, guaranteed: boolean): Promise<ConnectionSweepCommonAnswer>;
+  /** Asked only of the common part's instance: replace that run's reservation with what it used. */
+  settleCommon(day: string, at: number, reservedMs: number, usedMs: number): Promise<void>;
 }
 
 /**
@@ -213,11 +213,11 @@ const KEY = 'connection';
 const DAY_KEY = 'day';
 const COMMON_KEY = 'common';
 
-/** The common part of one UTC day: `usedMs` includes `openMs`, the reservations not yet settled. */
+/** The common part of one UTC day: `usedMs` includes `open`, the reservations not yet settled. */
 interface CommonDay {
   day: string;
   usedMs: number;
-  openMs: number;
+  open: { at: number; ms: number }[];
 }
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -290,18 +290,27 @@ export function defineConnectionSweepDO<Env>(
       }
     }
 
-    async takeCommon(day: string, ms: number, guaranteed: boolean): Promise<ConnectionSweepCommonAnswer> {
+    async takeCommon(day: string, at: number, ms: number, guaranteed: boolean): Promise<ConnectionSweepCommonAnswer> {
       const stored = await this.ctx.storage.get<CommonDay>(COMMON_KEY);
-      const count = stored?.day === day ? stored : { day, usedMs: 0, openMs: 0 };
-      if (!guaranteed && count.usedMs >= commonMs) return count.usedMs - count.openMs >= commonMs ? 'spent' : 'busy';
-      await this.ctx.storage.put(COMMON_KEY, { day, usedMs: count.usedMs + ms, openMs: count.openMs + ms } satisfies CommonDay);
+      // A day already over counts nothing, and must not start a later day's count again.
+      if (stored && day < stored.day) return guaranteed ? 'taken' : 'busy';
+      const count = stored?.day === day ? stored : { day, usedMs: 0, open: [] };
+      // Older than the longest a run may take, a reservation is no open run's: it stays used.
+      const open = count.open.filter((r) => Date.now() - r.at < runChargeMs);
+      if (!guaranteed && count.usedMs >= commonMs) {
+        const ended = count.usedMs - open.reduce((sum, r) => sum + r.ms, 0);
+        return ended >= commonMs ? 'spent' : 'busy';
+      }
+      await this.ctx.storage.put(COMMON_KEY, { day, usedMs: count.usedMs + ms, open: [...open, { at, ms }] } satisfies CommonDay);
       return 'taken';
     }
 
-    async settleCommon(day: string, reservedMs: number, usedMs: number): Promise<void> {
+    async settleCommon(day: string, at: number, reservedMs: number, usedMs: number): Promise<void> {
       const count = await this.ctx.storage.get<CommonDay>(COMMON_KEY);
       if (count?.day !== day) return;
-      await this.ctx.storage.put(COMMON_KEY, { day, usedMs: count.usedMs - reservedMs + usedMs, openMs: count.openMs - reservedMs } satisfies CommonDay);
+      const mine = count.open.findIndex((r) => r.at === at && r.ms === reservedMs);
+      const open = count.open.filter((_r, i) => i !== mine);
+      await this.ctx.storage.put(COMMON_KEY, { day, usedMs: Math.max(0, count.usedMs - reservedMs + usedMs), open } satisfies CommonDay);
     }
 
     /** Arm nothing before the limit's day is over. */
@@ -377,7 +386,7 @@ export function defineConnectionSweepDO<Env>(
         // A count that cannot be read stops only what is above the guaranteed time.
         let answer: ConnectionSweepCommonAnswer | 'unread' = 'unread';
         try {
-          answer = await common.count(this.env).takeCommon(before.day, reserve, guaranteed);
+          answer = await common.count(this.env).takeCommon(before.day, started, reserve, guaranteed);
         } catch (err) {
           console.error('connection sweep: the common part could not be read', { connectionId: connection.id, err });
         }
@@ -407,7 +416,7 @@ export function defineConnectionSweepDO<Env>(
       const ended = Date.now();
       if (common && reserved > 0) {
         try {
-          await common.count(this.env).settleCommon(before.day, reserved, aboveGuaranteed(before.activeMs, before.activeMs + Math.max(0, ended - started)));
+          await common.count(this.env).settleCommon(before.day, started, reserved, aboveGuaranteed(before.activeMs, before.activeMs + Math.max(0, ended - started)));
         } catch (err) {
           console.error('connection sweep: the common part could not be settled; the reservation stands', { connectionId: connection.id, err });
         }
