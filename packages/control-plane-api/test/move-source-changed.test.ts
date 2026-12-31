@@ -790,20 +790,19 @@ describe('a move whose source changes after its copy was read', () => {
       });
 
       type Left = Awaited<ReturnType<typeof leftBehind>>;
+      let altered: { mockRestore(): void } | undefined;
+      const recordSays = (sid: ScopeId, says: () => Partial<NonNullable<Awaited<ReturnType<typeof host.admin.getScopeRecord>>>>) => {
+        const real = host.admin.getScopeRecord.bind(host.admin);
+        return (altered = vi.spyOn(host.admin, 'getScopeRecord').mockImplementation(async (...a) => ({ ...(await real(...a))!, ...(a[2] === sid ? says() : {}) })));
+      };
       const listing = (ref: string, says: () => void) => { hooks.listing = (asked) => { if (asked === ref) says(); }; };
       const down = () => { throw new ControlPlaneError(503, 'app unreachable'); };
       it.each<[string, (l: Left) => unknown, number, RegExp]>([
         ['in the script the scope is served from', (l) => host.admin.setScopeServingRef(staff, t, l.sid, l.to), 409, /is served from/],
         ['that a move under way names', (l) => host.admin.recordScopeScriptCopy(staff, t, l.sid, l.to, ulid(), { role: 'destination' }), 409, /has not ended/],
         ['that a move whose lease ran out names', (l) => host.admin.recordScopeScriptCopy(staff, t, l.sid, l.to, ulid(), { role: 'source', leaseMs: -1 }), 409, /has not ended/],
-        ['of a scope with no script on record', (l) => {
-          const real = host.admin.getScopeRecord.bind(host.admin);
-          vi.spyOn(host.admin, 'getScopeRecord').mockImplementation(async (...a) => ({ ...(await real(...a))!, ...(a[2] === l.sid ? { verticalVersionId: null, servingRef: null } : {}) }));
-        }, 409, /no record of the script/],
-        ['of a scope that has not come up', (l) => {
-          const real = host.admin.getScopeRecord.bind(host.admin);
-          vi.spyOn(host.admin, 'getScopeRecord').mockImplementation(async (...a) => ({ ...(await real(...a))!, ...(a[2] === l.sid ? { status: 'provisioning' as const } : {}) }));
-        }, 409, /not come up yet/],
+        ['of a scope with no script on record', (l) => void recordSays(l.sid, () => ({ verticalVersionId: null, servingRef: null })), 409, /no record of the script/],
+        ['of a scope that has not come up', (l) => void recordSays(l.sid, () => ({ status: 'provisioning' })), 409, /not come up yet/],
         ['whose store cannot say what it holds', (l) => listing(l.to, down), 503, /app unreachable/],
         ['whose store keeps no marker', (l) => void (hooks.unmarked = l.to), 409, /keeps no marker/],
         ['while the served store cannot say what it holds', (l) => listing(l.from, down), 409, /could not say what it holds/],
@@ -817,12 +816,13 @@ describe('a move whose source changes after its copy was read', () => {
       ])('one %s is not let go, and both stores are as they were', async (_, make, status, why) => {
         const l = await leftBehind();
         const expected = l.marker();
-        const spies = await make(l);
+        await make(l);
         const before = l.both();
         let wipes = 0;
         hooks.wiping = () => void wipes++;
         const res = await l.letGo(expected);
-        if (spies === undefined) vi.mocked(host.admin.getScopeRecord).mockRestore?.();
+        altered?.mockRestore();
+        altered = undefined;
         expect([res.status, await res.text()]).toEqual([status, expect.stringMatching(why)]);
         expect([l.both(), wipes, of(l.sid, '')]).toEqual([before, 0, []]);
         expect(await resolutions(l.sid)).toEqual([]);
@@ -856,9 +856,8 @@ describe('a move whose source changes after its copy was read', () => {
         // A rebind that leaves the data behind, onto this script, at its bind.
         const m = await leftBehind();
         await serve(m.slug, m.to, (await record(m.sid)).versionId!);
-        const real = host.admin.getScopeRecord.bind(host.admin);
         let notUp = true;
-        const status = vi.spyOn(host.admin, 'getScopeRecord').mockImplementation(async (...a) => ({ ...(await real(...a))!, ...(a[2] === m.sid && notUp ? { status: 'provisioning' as const } : {}) }));
+        const status = recordSays(m.sid, () => (notUp ? { status: 'provisioning' } : {}));
         let meanwhile: Response | undefined;
         atBind = async (land) => {
           notUp = false;
@@ -884,11 +883,36 @@ describe('a move whose source changes after its copy was read', () => {
         expect([(await signIn.held(l.to, t, l.sid)).people, (await signIn.held(l.from, t, l.sid)).people]).toEqual([[], ['member', 'owner']]);
       });
 
+      it('says so where the sign-in records there could not be removed, and tells staff', async () => {
+        const l = await leftBehind();
+        for (const ref of [l.from, l.to]) signIn.fill(ref, t, l.sid);
+        signIn.before = (_ref, op) => { if (op === 'clear') throw new ControlPlaneError(503, 'no answer'); };
+        const res = await l.letGo().finally(() => { signIn.before = undefined; });
+        expect([res.status, await res.json()]).toMatchObject([200, { signInRecords: 'still-there' }]);
+        expect(l.both()).toEqual([['first'], []]);
+        expect((await host.admin.listOpsFailures(staff, { scopeId: l.sid, limit: 100 })).map((r) => r.stage)).toContain('sign-in-copy-left');
+      });
+
+      it.each(['authenticateTenantService', 'authenticateBuilder'] as const)('is for staff alone: %s reaches none of it', async (door) => {
+        const l = await leftBehind();
+        const as = createControlPlaneApi({ ...options, authenticate: () => null, [door]: () => ({ actor: staff, tenantId: t, tenantSlug: 'acme' }) });
+        const at = `/tenants/${t}/scopes/${l.sid}/kept-copy`;
+        const discard = { script: l.to, action: 'discard', acknowledge: { discard: true }, expect: l.marker() };
+        const asked = [
+          await as.request(`${at}?script=${l.to}`), await as.request(`${at}/export?script=${l.to}`),
+          await as.request(`${at}/resolve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(discard) }),
+        ];
+        expect([asked.map((res) => res.status), l.both()]).toEqual([[403, 403, 403], [['first'], ['theirs', 'more']]]);
+      });
+
       it('is exported under the rules of one marked as kept, and the served store is not by this door', async () => {
         const l = await leftBehind();
         const res = await l.exported(l.to);
         expect([res.status, await res.json()]).toMatchObject([200, { script: l.to, masked: true, kept: null }]);
         expect((await l.exported(l.from)).status).toBe(409);
+        const pinned = recordSays(l.sid, () => ({ jurisdiction: 'eu' }));
+        expect((await l.exported(l.to)).status).toBe(403);
+        pinned.mockRestore();
       });
     });
 

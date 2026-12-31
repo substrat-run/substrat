@@ -1540,6 +1540,11 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
 
     it('resolving the kept copy lifts the refusal, even where its ledger entry was left at kept; a store that cannot answer refuses', async () => {
       const { sid, from } = await keptElsewhere();
+      const shownBefore = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
+        method: 'POST', headers: asStaff,
+        body: JSON.stringify({ script: from, action: 'discard', acknowledge: { discard: true }, expect: { loadStamp: 'another', revision: '1' } }),
+      });
+      expect([shownBefore.status, (await listedKept(sid)).length]).toEqual([412, 1]);
       const settle = vi.spyOn(host.admin, 'settleScopeScriptCopy').mockRejectedValueOnce(new Error('the directory did not answer'));
       const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
         method: 'POST', headers: asStaff, body: JSON.stringify({ script: from, action: 'discard', acknowledge: { discard: true } }),
