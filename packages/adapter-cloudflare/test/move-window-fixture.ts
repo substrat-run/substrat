@@ -4,7 +4,7 @@
  * `/internal/*` surface, and one Durable Object namespace per script. A test runs a step of its own between two of
  * the platform's requests through `steps`; nothing here waits for a clock.
  */
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { Hono } from 'hono';
 import {
   platformActorId, principalId, scopeId, tenantId,
@@ -17,6 +17,8 @@ import {
 } from '@substrat-run/control-plane-api';
 import { heldVersion } from '@substrat-run/contract-tests';
 import { mountPlatformSurface, type PlatformSurfaceDeps } from '@substrat-run/vertical-host';
+import type { IdentityDO } from '@substrat-run/vertical-auth';
+import { identityCarry, IDENTITY_CARRY_PATH, type CarryOp } from '../../control-plane-api/platform-entry/identity-carry.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 import { moveWindowMod, NOTE_READ, NOTE_WRITE } from './move-window-module.js';
@@ -50,11 +52,15 @@ const memoryBucket = () => {
 
 export const moveWorld = async (opts: {
   moveSealTimes?: MoveSealTimes;
+  /** The app keeps who signs in to it: the real `IdentityDO`, one object per script and tenant. */
+  signIn?: boolean;
 } = {}) => {
   await warmControlPlane(env.PC_CONTROL_PLANE);
   const steps: { before?: Step; after?: Step } = {};
   /** Scripts whose deployment predates the seal: they answer its route as any they do not have. */
   const older = new Set<Script>();
+  /** Scripts uploaded before the platform's identity module was in front of an app: the app answers its routes. */
+  const withoutCarry = new Set<Script>();
   const scriptOf = new Map<string, { script: Script; app: string }>();
   const owners = new Map<string, PrincipalId>();
   // The tenant's own stores, by the ref the directory's ledger holds: what `create` mints, empty.
@@ -103,6 +109,13 @@ export const moveWorld = async (opts: {
     ownerRoleKey: 'boss',
     resolveOwner: async (_e: SurfaceEnv, r: { scopeId: ScopeId }) => owners.get(r.scopeId) ?? null,
   } satisfies PlatformSurfaceDeps<SurfaceEnv>);
+  const identityAt = (script: Script, t: string) => env.AUTH.get(env.AUTH.idFromName(`${script}:${t}`)) as DurableObjectStub<IdentityDO>;
+  /** The platform's identity routes, as its module answers them for a call it verified. */
+  const carried = async (script: Script, op: CarryOp, body: { tenantId: string }): Promise<Response> => {
+    const said = await runInDurableObject(identityAt(script, body.tenantId), (_app, state) => identityCarry(state.storage as never, op, body));
+    return said.ok ? Response.json(said.value) : new Response(JSON.stringify({ status: 409, reason: said.reason, detail: said.detail }),
+      { status: 409, headers: { 'content-type': 'application/problem+json' } });
+  };
   const clientFor = (ref: string) => new VerticalClient({
     platformSecret: SECRET,
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -112,7 +125,11 @@ export const moveWorld = async (opts: {
       const { script } = scriptOf.get(ref)!;
       const at = { path: url.pathname, script, s: body?.scopeId ?? (url.searchParams.get('scopeId') as ScopeId | null) ?? undefined, act: body?.act };
       await steps.before?.(at);
-      const res = older.has(script) && url.pathname === '/internal/move-seal' ? new Response(null, { status: 404 }) : await surface.fetch(req, { script, ref });
+      const op = url.pathname.startsWith(IDENTITY_CARRY_PATH) ? url.pathname.slice(IDENTITY_CARRY_PATH.length) as CarryOp : undefined;
+      const missing = op ? withoutCarry.has(script) : older.has(script) && url.pathname === '/internal/move-seal';
+      const res = missing ? new Response(null, { status: 404 })
+        : op ? await carried(script, op, body as unknown as { tenantId: string })
+          : await surface.fetch(req, { script, ref });
       await steps.after?.(at);
       return res;
     }) as typeof fetch,
@@ -145,8 +162,11 @@ export const moveWorld = async (opts: {
       await dir.admin.publishVersion(staff, await heldVersion({
         id, verticalSlug: app, version, manifestDigest: `m${i}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: versionRef(app, id),
         manifestJson: JSON.stringify({
-          version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
-          bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+          version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: opts.signIn ? ['ScopeDO', 'IdentityDO'] : ['ScopeDO'],
+          bindings: [
+            { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' },
+            ...(opts.signIn ? [{ type: 'durable_object_namespace', name: 'AUTH', class_name: 'IdentityDO' }] : []),
+          ],
           ...stores,
           digests: { manifest: `m${i}`, permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
         }),
@@ -188,6 +208,11 @@ export const moveWorld = async (opts: {
     const ready = await send(path(n, 'provision'), {});
     if (ready.status !== 200) throw new Error(`the install did not come up: ${ready.status} ${ready.text}`);
     await save(n, 'first');
+    if (opts.signIn) {
+      const people = identityAt(scriptOf.get(await refOf(n))!.script, n.t);
+      await people.bindPersona(n.s, 'sub|owner', n.owner);
+      await people.setScopeConfig(n.s, [{ key: 'GREETING', value: 'hello' }]);
+    }
     return n;
   };
   const appAt = async (n: Node) => (await hostAt(await refOf(n)).getScope(n.owner, n.t, n.s));
@@ -211,12 +236,14 @@ export const moveWorld = async (opts: {
   const cleanUp = { admin: dir.admin, actor: staff, resolveRef: async (ref: string) => clientFor(ref) };
 
   return {
-    dir, steps, older, publish, install, save, seen, heldIn, recordOf, hostAt, refOf, staff, told, clientFor,
+    dir, steps, older, withoutCarry, identityAt, publish, install, save, seen, heldIn, recordOf, hostAt, refOf, staff, told, clientFor,
     adopt: (n: Node) => send(path(n, 'adopt-serving'), {}),
     rebind: (n: Node, to: App) => send(path(n, 'rebind-vertical'), { vertical: to.app }),
     bind: (n: Node, versionId: string) => send(path(n, 'version'), { versionId }),
     review: async (n: Node, to: App) =>
       (await api.request(`${path(n, 'rebind-review')}?vertical=${to.app}`, { headers: auth })).text(),
+    /** Who a login signs in as where the app is served, and in one script's own store. */
+    signsIn: async (n: Node, sub: string, script?: Script) => identityAt(script ?? scriptOf.get(await refOf(n))!.script, n.t).resolvePrincipal(n.s, sub),
     /** The scheduled clean-up of moved scopes' old copies. */
     sweep: () => retryScopeScriptCopies(cleanUp),
     /** The same, for moves whose request died, at a time past every lease. */

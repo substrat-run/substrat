@@ -442,11 +442,11 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, de
   const route = await routeOf(input, copy.tenantId, copy.scopeId);
   if (route === copy.scriptRef) return 'done';
   if (copy.role !== 'destination' || !copy.loadStamp) return 'retained';
-  if (await anotherMoveGoesTo(input.admin, input.actor, copy, copy.scriptRef, dead)) return 'retained';
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
-  // First, and whatever the wipe answers: this move can no longer land, so the sign-in records it brought are nobody's.
+  // First, and whatever the rest answers: this move can no longer land, so the sign-in records it brought are nobody's.
   const dropped = await dropArrivedRecords(holder, copy.tenantId, copy.scopeId, copy.moveId);
+  if (await anotherMoveGoesTo(input.admin, input.actor, copy, copy.scriptRef, dead)) return 'retained';
   const result = await holder.wipeCarriedCopy({
     scopeId: copy.scopeId,
     expectLoadStamp: copy.loadStamp,

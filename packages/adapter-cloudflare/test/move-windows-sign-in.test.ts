@@ -1,0 +1,191 @@
+/**
+ * An app that keeps who signs in to it, moved to another script: the directory's mark and ledger, each store's seal and
+ * vertical-auth's own `IdentityDO`, as the platform's routes use them together. Everyone signs in where the app is
+ * served, whatever the move meets and wherever it dies, and nowhere else once it is over.
+ */
+import { env, runInDurableObject } from 'cloudflare:test';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { isScopeMovedRefusal } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { moveWorld, type MoveWorld, type Node, type Script } from './move-window-fixture.js';
+
+let w: MoveWorld;
+beforeAll(async () => { w = await moveWorld({ signIn: true }); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  delete w.steps.before;
+  delete w.steps.after;
+  w.older.clear();
+  w.withoutCarry.clear();
+});
+afterAll(() => w.close());
+
+type Going = { n: Node; go: () => Promise<{ status: number; text: string }>; from: string };
+/** The two ways a scope is moved, each from script A to script B. */
+const MOVERS: [string, () => Promise<Going>][] = [
+  ['a move onto a serving script', async () => {
+    const n = await w.install(await w.publish(['A'], 'B'), 'own script');
+    return { n, go: () => w.adopt(n), from: await w.refOf(n) };
+  }],
+  ["a bind onto a version's own script", async () => {
+    const a = await w.publish(['A', 'B'], 'B');
+    const n = await w.install(a, 'own script');
+    return { n, go: () => w.bind(n, a.versions[1]!), from: await w.refOf(n) };
+  }],
+];
+const stepOf = (at: { path: string; script: Script; act: string | undefined }): string | undefined => {
+  if (at.path === '/internal/move-seal') return `${at.act} ${at.script}`;
+  if (at.path.startsWith('/internal/identity-carry/')) return `${at.path.slice('/internal/identity-carry/'.length)} ${at.script}`;
+  return at.path.startsWith('/internal/restore') ? `load ${at.script}` : undefined;
+};
+const marksOf = (n: Node) => runInDurableObject(env.PC_CONTROL_PLANE.get(env.PC_CONTROL_PLANE.idFromName('control-plane')), (_d, state) =>
+  state.storage.sql.exec("SELECT token FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = '' AND taint_until > ?", n.s, new Date().toISOString())
+    .toArray().map((r) => String(r['token'])));
+/** What a mark and a seal do by themselves once their time is over. */
+const timePasses = async (n: Node) => {
+  await runInDurableObject(env.PC_CONTROL_PLANE.get(env.PC_CONTROL_PLANE.idFromName('control-plane')), (_d, state) =>
+    void state.storage.sql.exec("UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ? AND version_id = ''", n.s));
+  const copies = await w.dir.admin.listScopeScriptCopies(w.staff, { tenantId: n.t, scopeId: n.s });
+  for (const { scriptRef, moveId } of copies) await w.clientFor(scriptRef).moveSeal(n.s, { act: 'release', moveId });
+};
+/** Runs `act` once, when `step` of this scope's move has been answered. */
+const after = (n: Node, step: string, act: () => Promise<unknown>) => {
+  w.steps.after = async (at) => {
+    if (at.s !== n.s && !at.path.startsWith('/internal/identity-carry/')) return;
+    if (stepOf(at) !== step) return;
+    delete w.steps.after;
+    await act();
+  };
+};
+const states = async (n: Node) => (await w.dir.admin.listScopeScriptCopies(w.staff, { tenantId: n.t, scopeId: n.s })).map((c) => c.state);
+
+describe.each(MOVERS)('%s', (_name, make) => {
+  it('takes its two locks in one order under one id, looks at both stores under them, and its bind ends the mark', async () => {
+    const { n, go } = await make();
+    const steps: string[] = [];
+    const ids = new Set<string>();
+    const { admin } = w.dir;
+    const mark = admin.markScopeMove!.bind(admin);
+    vi.spyOn(admin, 'markScopeMove').mockImplementation(async (...args) => { steps.push('mark'); ids.add(args[3]); return mark(...args); });
+    for (const verb of ['bindScopeVersion', 'setScopeServingRef'] as const) {
+      const real = (admin[verb] as (...a: unknown[]) => Promise<unknown>).bind(admin);
+      vi.spyOn(admin, verb).mockImplementation((async (...args: unknown[]) => {
+        const confirm = (args[4] as { confirmMove?: { moveId: string; marked?: true; notAfter?: string } } | undefined)?.confirmMove;
+        expect(confirm).toMatchObject({ marked: true, notAfter: expect.any(String) });
+        ids.add(confirm!.moveId);
+        expect(await marksOf(n)).toEqual([`move:${confirm!.moveId}`]);
+        await real(...args);
+        steps.push('bind');
+        expect(await marksOf(n)).toEqual([]);
+      }) as never);
+    }
+    w.steps.before = async (at) => { const step = stepOf(at); if (step) steps.push(step); };
+    const moved = await go();
+    expect(moved.status, moved.text).toBe(200);
+    const from = steps.indexOf('replace B');
+    expect(steps.slice(from, steps.indexOf('bind') + 3)).toEqual(
+      ['replace B', 'load B', 'mark', 'hold B', 'seal A', 'look A', 'bind', 'leave A', 'release B']);
+    expect([...ids]).toEqual([(await w.dir.admin.listScopeScriptCopies(w.staff, { tenantId: n.t, scopeId: n.s }))[0]!.moveId]);
+  });
+
+  it('lets everyone sign in on the script it goes to, and nobody on the one it left once that is cleaned up', async () => {
+    const { n, go, from } = await make();
+    expect((await go()).status).toBe(200);
+    await w.sweep();
+    expect([await w.signsIn(n, 'sub|owner'), await w.signsIn(n, 'sub|owner', 'A'), await w.seen(n)]).toEqual([n.owner, null, ['first']]);
+    const stray = await w.hostAt(from).getScope(n.owner, n.t, n.s).then((app) => app.invoke('mwnote/save', { body: 'stray' } as never)).catch((e: unknown) => e);
+    expect(isScopeMovedRefusal(stray), String(stray)).toBe(true);
+  });
+
+  it.each([['replace B', 'A'], ['load B', 'A'], ['mark', 'A'], ['hold B', 'A'], ['seal A', 'A'], ['look A', 'A'], ['bind', 'B'], ['leave A', 'B']] as const)(
+    'that dies after its step "%s" leaves an app everyone signs in to on script %s, and can be made or goes on', async (step, serves) => {
+      const { n, go } = await make();
+      let died!: () => void;
+      const dead = new Promise<void>((resolve) => (died = resolve));
+      const stop = () => { died(); return new Promise<never>(() => {}); };
+      const { admin } = w.dir;
+      const verbs = step === 'mark' ? ['markScopeMove'] as const : step === 'bind' ? ['bindScopeVersion', 'setScopeServingRef'] as const : [];
+      for (const verb of verbs) {
+        const real = (admin[verb] as (...a: unknown[]) => Promise<unknown>).bind(admin);
+        vi.spyOn(admin, verb).mockImplementation((async (...args: unknown[]) => { await real(...args); return stop(); }) as never);
+      }
+      if (verbs.length === 0) after(n, step, stop);
+      void go();
+      await dead;
+      vi.restoreAllMocks();
+      expect(await w.signsIn(n, 'sub|owner'), 'at once').toBe(n.owner);
+      await timePasses(n);
+      await w.sweepExpired();
+      await w.sweep();
+      expect(await marksOf(n)).toEqual([]);
+      expect(await states(n)).not.toContain('pending');
+      const other = serves === 'A' ? 'B' : 'A';
+      expect([await w.signsIn(n, 'sub|owner', serves), await w.signsIn(n, 'sub|owner', other)], await w.account(n)).toEqual([n.owner, null]);
+      await w.save(n, 'after');
+      if (serves === 'A') expect((await go()).status).toBe(200);
+      expect([await w.signsIn(n, 'sub|owner', 'B'), await w.seen(n)]).toEqual([n.owner, ['first', 'after']]);
+    }, 60_000);
+
+  it.each(['replace B', 'load B', 'look A'])('meets a second move of the scope after its step "%s": the first is made, with the records it wrote', async (step) => {
+    const { n, go } = await make();
+    let second: Awaited<ReturnType<typeof go>> | undefined;
+    after(n, step, async () => { second = await go(); });
+    const first = await go();
+    expect([first.status, second?.status], `${first.text} ${second?.text}`).toEqual([200, 409]);
+    await w.sweep();
+    expect([await w.signsIn(n, 'sub|owner', 'B'), await w.signsIn(n, 'sub|owner', 'A'), await w.seen(n)]).toEqual([n.owner, null, ['first']]);
+  });
+
+  it('brings along a person who was let in between the last look and the bind', async () => {
+    const { n, go } = await make();
+    const late = ulid();
+    after(n, 'look A', () => w.identityAt('A', n.t).bindPersona(n.s, 'sub|late', late));
+    expect((await go()).status).toBe(200);
+    expect(await w.signsIn(n, 'sub|late', 'B')).toBe(late);
+    await w.sweep();
+    expect([await w.signsIn(n, 'sub|late', 'A'), await w.told(n)]).toEqual([null, []]);
+  });
+
+  it.each(['replace B', 'look A'])('brings back nobody who was removed after its step "%s"', async (step) => {
+    const { n, go } = await make();
+    const member = ulid();
+    await w.identityAt('A', n.t).bindPersona(n.s, 'sub|member', member);
+    after(n, step, async () => {
+      await w.identityAt('A', n.t).forgetPerson(n.s, member);
+      await w.identityAt('A', n.t).markPersonErased(n.s, member);
+    });
+    expect((await go()).status).toBe(200);
+    await w.sweep();
+    expect([await w.signsIn(n, 'sub|member', 'B'), await w.identityAt('B', n.t).personErased(n.s, member), await w.signsIn(n, 'sub|owner', 'B')]).toEqual([null, true, n.owner]);
+  });
+
+  describe('with a script uploaded earlier', () => {
+    it.each(['A', 'B'] as const)('is refused and changes nothing where script %s cannot hand sign-in records over', async (script) => {
+      const { n, go } = await make();
+      w.withoutCarry.add(script);
+      const moved = await go();
+      expect([moved.status, moved.text]).toEqual([409, expect.stringContaining('Push the app again')]);
+      expect([await states(n), await w.signsIn(n, 'sub|owner', 'A'), await w.signsIn(n, 'sub|owner', 'B')]).toEqual([[], n.owner, null]);
+      await w.save(n, 'after');
+    });
+
+    it('that is the one it goes to and cannot be held is made, and everyone signs in', async () => {
+      const { n, go } = await make();
+      w.older.add('B');
+      const moved = await go();
+      expect(moved.status, moved.text).toBe(200);
+      expect(moved.text).not.toContain('sourceNotSealed');
+      expect(await w.signsIn(n, 'sub|owner', 'B')).toBe(n.owner);
+    });
+
+    it('that is its source and cannot be sealed is made and says so, with what was saved while it looked at the sign-in records', async () => {
+      const { n, go } = await make();
+      w.older.add('A');
+      after(n, 'look A', () => w.save(n, 'late'));
+      const moved = await go();
+      expect(moved.status, moved.text).toBe(200);
+      expect(await w.signsIn(n, 'sub|owner', 'B')).toBe(n.owner);
+      expect(await w.seen(n), await w.account(n)).toEqual(['first', 'late']);
+    });
+  });
+});

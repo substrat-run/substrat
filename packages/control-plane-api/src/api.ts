@@ -9837,6 +9837,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           const stampedHere = read !== 'unfenced' && sourceStamp !== null && read.loadStamp === sourceStamp;
           oneStore ||= stampedHere;
           const expected = stampedHere ? { loadStamp: sourceStamp, revision: sourceRevision } : destMarker;
+          // Before the data: whoever's records are there has the destination, and a second move is refused with nothing loaded.
+          if (signIn && moveId) await signIn.land(moveId, recordedAt + copyLeaseMs);
           return restoreCarryingSwitches(c.var.admin, actor, dest, tenantId, scopeId, dump, {
             scopeId, exact: true, loadStamp: restoredStamp,
             ...(expected === 'unfenced' ? {} : { expect: expected }),
@@ -9877,10 +9879,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return at !== 'unfenced' && (at.loadStamp !== sourceStamp || at.revision !== sourceRevision);
         };
         if (restored === null) await abandonStage();
-        if (restored !== null && signIn && moveId) {
-          await signIn.land(moveId, recordedAt + copyLeaseMs);
-          await settleReplaced(moveId);
-        }
+        if (signIn && moveId) await settleReplaced(moveId);
         const { waits } = routeOpts;
         let changedSince = restored === null || await sourceChanged();
         if (!changedSince && routeOpts.rollbackPoint) {
@@ -10558,6 +10557,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           mark,
         );
       }
+      // Before the data, as every move does. Refused, the pages this copy staged there go with it.
+      await move.signIn?.land(moveId, move.leasedAt + copyLeaseMs).catch(async (e: unknown) => {
+        if (!Array.isArray(dump)) await abandonCopy({ dest }, { from: scope.id, into: scope.id, stageId: dump.stageId });
+        throw e;
+      });
       const restored = await restoreCarryingSwitches(c.var.admin, actor, dest, scope.tenantId, scope.id, dump, {
         scopeId: scope.id,
         exact: true,
@@ -10567,7 +10571,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         fence: copyRestoreFence(moveId, move.leasedAt, copyLeaseMs, erasureEpoch),
         textFrom: source,
       });
-      await move.signIn?.land(moveId, move.leasedAt + copyLeaseMs);
       return {
         ...(move.signIn ? { signIn: move.signIn } : {}),
         moveId,

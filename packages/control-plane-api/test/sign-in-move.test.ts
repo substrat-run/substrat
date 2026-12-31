@@ -51,7 +51,9 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       },
       databaseSize: async () => 1024,
       loadMarker: async (sid: string) => ({ loadStamp: storeOf(ref, sid).loadStamp, revision: String(storeOf(ref, sid).revision) }),
-      restoreScope: async (_t: string, sid: string, dump: ScopeDumpTable[], opts?: { loadStamp?: string }) => {
+      restoreScope: async (_t: string, sid: string, dump: ScopeDumpTable[], opts?: { loadStamp?: string; expect?: { loadStamp: string | null; revision: string | null } }) => {
+        const at = storeOf(ref, sid);
+        if (opts?.expect && (opts.expect.loadStamp !== at.loadStamp || opts.expect.revision !== String(at.revision))) throw new ControlPlaneError(412, 'the store changed since it was read');
         stores.set(`${ref} ${sid}`, { ids: dump[0]!.rows.map((r) => String(r[0])), loadStamp: opts?.loadStamp ?? null, revision: storeOf(ref, sid).revision + 1 });
         hooks.loaded?.(ref);
         return { tables: dump.length };
@@ -275,9 +277,26 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect((await signIn.held(to, t, sid)).settings['GREETING']).toBe('hello');
     });
 
-    it('sends once more what only takes access away, and tells staff once, when they change between the last look and the bind', async () => {
+    it('brings along what changed between the last look and the bind, and the old copy still goes whole', async () => {
       const { sid, from, to, go } = await make();
       beforeBind(sid, () => {
+        signIn.run(from, t, 'INSERT INTO identity VALUES (?, ?, ?)', sid, 'sub|late', 'late');
+        signIn.run(from, t, "DELETE FROM identity WHERE principal = 'member'");
+        signIn.run(from, t, "INSERT INTO ended_session VALUES ('sid', 's2', 'i', '2026-01-02', '2026-01-02')");
+      });
+      expect((await go()).status).toBe(200);
+      expect((await signIn.held(to, t, sid)).people).toEqual(['late', 'owner']);
+      expect(signIn.run(to, t, 'SELECT value FROM ended_session')).toEqual([{ value: 's2' }]);
+      await sweep(sid);
+      expect((await signIn.held(from, t, sid)).people).toEqual([]);
+      expect((await ledger(sid)).map(([, , state]) => state)).toEqual(['done', 'done']);
+      expect(await rowsFor(sid)).toEqual([]);
+    });
+
+    it('sends once more what only takes access away, and tells staff once, when the script it goes to changed as well', async () => {
+      const { sid, from, to, go } = await make();
+      beforeBind(sid, () => {
+        signIn.set(to, t, sid, 'THEIRS', 'x');
         signIn.run(from, t, 'INSERT INTO person_erased VALUES (?, ?)', sid, 'member');
         signIn.run(from, t, "INSERT INTO ended_session VALUES ('sid', 's2', 'i', '2026-01-02', '2026-01-02')");
         signIn.set(from, t, sid, 'GREETING', 'too late');
@@ -507,13 +526,13 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect(signIn.run(from, t, 'SELECT value FROM config')).toHaveLength(1);
     });
 
-    it.each(TWO)('of %s is kept whole when its sign-in records changed since, and goes whole once staff discard it', async (_what, make) => {
-      const { sid, from, go } = await make();
-      beforeBind(sid, () => signIn.set(from, t, sid, 'GREETING', 'too late'));
+    it.each(TWO)('of %s is kept whole when its sign-in records and those that replace them changed since, and goes whole once staff discard it', async (_what, make) => {
+      const { sid, from, to, go } = await make();
+      beforeBind(sid, () => { for (const ref of [from, to]) signIn.set(ref, t, sid, 'GREETING', `too late, ${ref}`); });
       expect((await go()).status).toBe(200);
       await sweep(sid);
       expect(storeOf(from, sid).ids).toEqual(['first']);
-      expect((await signIn.held(from, t, sid)).settings['GREETING']).toBe('too late');
+      expect((await signIn.held(from, t, sid)).settings['GREETING']).toBe(`too late, ${from}`);
       expect((await ledger(sid)).find(([ref]) => ref === from)).toEqual([from, 'source', 'kept']);
       const res = await post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { script: from, action: 'discard', acknowledge: { discard: true } });
       expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -552,8 +571,8 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     });
 
     it('discarded while its sign-in records cannot be read stays named, and staff are told', async () => {
-      const { sid, from, go } = await adopt();
-      beforeBind(sid, () => signIn.set(from, t, sid, 'GREETING', 'too late'));
+      const { sid, from, to, go } = await adopt();
+      beforeBind(sid, () => { for (const ref of [from, to]) signIn.set(ref, t, sid, 'GREETING', `too late, ${ref}`); });
       expect((await go()).status).toBe(200);
       await sweep(sid);
       signIn.run(from, t, 'CREATE TABLE notes (id TEXT)');

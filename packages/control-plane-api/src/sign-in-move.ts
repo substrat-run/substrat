@@ -12,7 +12,7 @@ import { AUDITED_CALL_DEADLINE_MS, type VerticalClient } from './vertical-client
  * one per team and script, so a move copies them beside the scope's data.
  *
  * Every mover does the same, in this order: {@link openSignInMove} before anything is copied, which refuses
- * what cannot be moved; `land` once the scope's data is in; `unchanged`, the last look, beside the scope's own
+ * what cannot be moved; `land` right before the scope's data is loaded; `unchanged`, the last look, beside the scope's own
  * once its stores are sealed and under the move's mark; the bind; `follow`. No seal covers these records, so what
  * reaches them between the last look and the bind is what `follow` brings along. `undo` takes back what a move that did not land wrote.
  *
@@ -20,7 +20,7 @@ import { AUDITED_CALL_DEADLINE_MS, type VerticalClient } from './vertical-client
  * with one. The destination's own rows give way only where there are none, where they arrived with a move that
  * can no longer become the route, or where they left, nothing changed them since, and the source's own rows
  * arrived with a move. Anything else may be the only copy there is, and is refused. So of two moves of a scope to
- * one script at a time, the first to write its rows there keeps them, and the other is refused.
+ * one script at a time, the first to write its rows there keeps them, and the other is refused before it loads anything.
  */
 
 type SignInAdmin = Pick<HostAdmin,
