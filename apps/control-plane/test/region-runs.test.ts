@@ -284,11 +284,16 @@ describe('the nodes\' sealed keys, held by the shape and by the run (CHECKPOINT:
     // The other registration lands between this one's first check and its insert.
     let raced = false;
     const racing = { prepare: (sql: string) => env.AUTH_DB.prepare(sql), batch: async (statements: D1PreparedStatement[]) => {
-      if (!raced) { raced = true; expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-race-first'), actor)).toBe('inserted'); }
-      return env.AUTH_DB.batch(statements);
+      if (raced) return env.AUTH_DB.batch(statements);
+      raced = true;
+      expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-race-first'), actor)).toBe('inserted');
+      const results = await env.AUTH_DB.batch(statements);
+      // A publication pass reaches both before the later one looks again.
+      await env.AUTH_DB.prepare("INSERT INTO fleet_region_status (region_id, accepted_pass_at) VALUES ('reg-race-first', '2026-01-01T00:00:00.000Z'), ('reg-race-later', '2026-01-01T00:00:00.000Z')").run();
+      return results;
     } } as unknown as D1Database;
     expect(await insertRegion(racing, bindings, submissionOf('reg-race-later'), actor)).toEqual({ refused: 'region reg-race-first already holds this deploy public key: each region needs its own' });
-    for (const table of ['fleet_regions WHERE id', 'fleet_region_nodes WHERE region_id', 'fleet_region_credentials WHERE region_id']) {
+    for (const table of ['fleet_regions WHERE id', 'fleet_region_nodes WHERE region_id', 'fleet_region_credentials WHERE region_id', 'fleet_region_status WHERE region_id']) {
       expect(await env.AUTH_DB.prepare(`SELECT count(*) AS n FROM ${table} = ?`).bind('reg-race-later').first<{ n: number }>()).toEqual({ n: 0 });
       expect(await env.AUTH_DB.prepare(`SELECT count(*) AS n FROM ${table} = ?`).bind('reg-race-first').first<{ n: number }>()).toEqual({ n: 1 });
     }
@@ -830,6 +835,8 @@ describe('removing a registered region', () => {
         env.AUTH_DB.prepare("DELETE FROM fleet_app_placements WHERE tenant_id = 'tenant-a'"),
         env.AUTH_DB.prepare("DELETE FROM fleet_tenant_regions WHERE tenant_id = 'tenant-a'"),
       ]);
+      // The row a publication pass leaves for a region that has answered.
+      await env.AUTH_DB.prepare("INSERT INTO fleet_region_status (region_id, accepted_pass_at) VALUES (?, '2026-01-01T00:00:00.000Z')").bind(regionId).run();
       // Something carrying the run's label under a name it never gave, and a removal that fails once.
       w.cloud.plant({ kind: 'server', id: 'their-db', name: 'their-db', labels: { 'substrat-run': runId } });
       w.cloud.failOnce.add(`remove:${(await stepIds(storage, runId))['server-1']}`);
@@ -839,6 +846,7 @@ describe('removing a registered region', () => {
         outcome: { failed: [{ kind: 'server' }], remaining: 3, token: 'not-revoked', tokenExpiresAt: soon(w), left: [{ id: 'their-db' }] },
       });
       expect(await rowsOf(regionId)).toEqual({ regions: 0, nodes: 0, credentials: 0 });
+      expect(await env.AUTH_DB.prepare('SELECT region_id FROM fleet_region_status WHERE region_id = ?').bind(regionId).first()).toBeNull();
       // No timer goes on with it: an alarm an hour later reaches no provider.
       const before = JSON.stringify(w.cloud.resources);
       w.clock.t += 3600_000;
@@ -912,7 +920,7 @@ describe('removing a registered region', () => {
       const racing = {
         prepare: (sql: string) => db.prepare(sql),
         batch: async (statements: D1PreparedStatement[]) => {
-          if (!landed && statements.length === 3) { // the batch of DELETEs, not placedOn's two reads
+          if (!landed && statements.length === 4) { // the batch of DELETEs, not placedOn's two reads
             landed = true;
             await db.prepare("INSERT INTO fleet_tenant_regions (tenant_id, region_id, added_by) VALUES ('tenant-late', ?, 'staff')").bind(regionId).run();
           }
@@ -1351,8 +1359,8 @@ describe('a removal reads the run again before it writes it', () => {
     const once = async () => { if (!done) done = true, await write(); };
     return new Proxy(env.AUTH_DB, {
       get: (t, p) => {
-        // The delete batch, three statements; the placements read is a batch of two.
-        if (p === 'batch' && at === 'batch') return async (...a: Parameters<D1Database['batch']>) => (a[0].length === 3 && (await once()), t.batch(...a));
+        // The delete batch, four statements; the placements read is a batch of two.
+        if (p === 'batch' && at === 'batch') return async (...a: Parameters<D1Database['batch']>) => (a[0].length === 4 && (await once()), t.batch(...a));
         if (p !== 'prepare' || at !== 'placements') return bound(t, p);
         return (sql: string) => {
           const st = t.prepare(sql);

@@ -119,6 +119,8 @@ async function firstHolderKeeps(db: D1Database, bindings: object, id: string, pu
   const mine = await db.prepare('SELECT rowid FROM fleet_regions WHERE id = ?').bind(id).first<{ rowid: number }>();
   if (after && ('unreadable' in after || !mine || after.rowid < mine.rowid)) {
     await db.batch([
+      // A publication pass may have written this row since the insert; it references the region, so it goes first.
+      db.prepare('DELETE FROM fleet_region_status WHERE region_id = ?').bind(id),
       db.prepare('DELETE FROM fleet_region_nodes WHERE region_id = ?').bind(id),
       db.prepare('DELETE FROM fleet_region_credentials WHERE region_id = ?').bind(id),
       db.prepare('DELETE FROM fleet_regions WHERE id = ?').bind(id),
