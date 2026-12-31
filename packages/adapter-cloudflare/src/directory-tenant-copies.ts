@@ -142,7 +142,7 @@ export function settleScopeCopyIn(store: CopyStore, tenantId: string, key: CopyK
   return touchedBy(store, [ofScope(tenantId, key.scopeId)], () => {
     const strandedClass = to.state === 'stranded' ? (to.strandedClass ?? null) : null;
     const settled = store.sql.exec(
-      `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
+      `UPDATE scope_script_copies SET state = ?, load_stamp = COALESCE(?, CASE role WHEN 'destination' THEN load_stamp END), revision = ?,
          stranded_class = CASE WHEN ? = 'stranded' THEN ? ELSE stranded_class END,
          last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
        WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?

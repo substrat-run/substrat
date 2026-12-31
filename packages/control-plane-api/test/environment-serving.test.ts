@@ -75,6 +75,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
         return { tables: tables.length };
       },
       configureInstance: async () => undefined,
+      listScopeTables: async () => [],
       loadMarker: async (sid: string) => ({ loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: String(loads.get(sid) ?? 0) }),
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,

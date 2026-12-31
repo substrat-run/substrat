@@ -112,6 +112,7 @@ describe('a copy marked as carried away is refused as a source', () => {
         stages.delete(`${ref}|${into}|${stageId}`);
       },
       wipeCarriedCopy: async () => 'unfenced',
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async () => undefined,
