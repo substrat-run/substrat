@@ -48,6 +48,7 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
       exportScope: async (sc: string) => ensure(ref).get(sc) ?? [],
       exportScopeStamped: async (sc: string) => ({ tables: ensure(ref).get(sc) ?? [], loadStamp: null }),
       wipeCarriedCopy: async () => 'unfenced',
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       keptCopy: async () => null,
       readTombstoneTable: async (sid: string) => {

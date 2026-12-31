@@ -238,6 +238,12 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   a bind to the very script it is in, go on. The way out is the app's own served version: an adopt onto the script the scope is already in
   leaves nothing behind, so it goes through whatever else that version holds.
 
+  Every move that loads a scope into a script first asks what that script holds of it. The load replaces it, so it has to be
+  nothing, or a copy the ledger accounts for: one an earlier move left there, or one a move that ended early loaded, known by the
+  stamp of its load. Data that no move on record left there is a 409 before anything is written. Both stores stay as they are,
+  staff get one row for it however often the move is sent, and a person says which of the two is right. A script that cannot say
+  what it holds is a 409 too, to be sent again. A target written to after it was asked refuses the load.
+
   A move back onto a script is refused while the copy left there changed after the scope left it. A
   rebind onto another app is refused, and names the stores, where the install has attached files or a
   tenant database: the directory holds both under the app's name. It is asked before anything is

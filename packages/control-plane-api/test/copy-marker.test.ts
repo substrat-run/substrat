@@ -68,6 +68,7 @@ describe('marking copies as copies, in their own storage (#2005)', () => {
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
       // #1722's carry verbs, as a deployment built before the fence answers them.
       exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,

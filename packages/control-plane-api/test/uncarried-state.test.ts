@@ -68,7 +68,7 @@ describe('a scope whose version holds state a move does not carry stays where it
     ({
       ...NO_SERVICE_ACCOUNTS,
       appliedMigrations: async () => [{ moduleId: 'fixture', version: '0001-fixture', appliedAt: null, durationMs: null, rowsChanged: null }],
-      listScopeTables: async () => [{ name: 'books', rowCount: 1, system: false }],
+      listScopeTables: async (sid: string) => (storeOf(ref).get(sid) ?? []).map((x) => ({ name: x.name, rowCount: x.rows.length, system: false })),
       readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
       exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
