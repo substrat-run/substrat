@@ -289,6 +289,22 @@ describe('an app’s sign-in records when the control plane removes its scope', 
     for (const sc of both) expect(await counts(served, t, sc)).toEqual(nothing);
   });
 
+  it('keeps them for an app put back after its removal failed', async () => {
+    const served = script('put-back');
+    const { t, sc: back } = await installed();
+    const version = await versionOn(served);
+    const removed = await anApp(t);
+    for (const sc of [back, removed]) {
+      await host.admin.bindScopeVersion(staff, t, sc, version);
+      await signedIn(served, t, sc);
+      await host.admin.archiveScope(staff, t, sc);
+    }
+    await host.admin.beginScopeScriptReap(staff, t, back);
+    await host.admin.unarchiveScope(staff, t, back);
+    expect((await reapScope(api(served), t, removed)).status).toBe(200);
+    expect((await rows(served, t, back, [...SCOPED, ...TENANT_WIDE])).every((n) => n > 0)).toBe(true);
+  });
+
   it('a script that cannot hand them over keeps them, named and asked again until it can', async () => {
     const [served, left] = [script('old-served'), script('old-left', { old: true })];
     const { t, sc } = await installed(served, left);

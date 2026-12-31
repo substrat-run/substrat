@@ -1,6 +1,6 @@
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { isLiveCopyState, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import { listAllScopeScriptCopies, routeOfScope, versionOnScript } from './scope-copy-cleanup.js';
 import { leaseLapsed } from './scope-move-seal.js';
 import { SignInRecordsRefused, noSignInAnswer, type SignInExpect, type SignInRecords, type SignInRows } from './sign-in-records.js';
@@ -470,12 +470,16 @@ const COPIES_READ = 100;
  * session of it any more. In doubt it is not the last.
  *
  * One a reap has claimed is on its way out, and does not count. Every reap claims before it asks this, so of two that
- * overlap the later to claim finds the other's claim: each would otherwise leave the sessions for the other.
+ * overlap the later to claim finds the other's claim: each would otherwise leave the sessions for the other. A claim is
+ * never given back, so an install counts as leaving only while it is archived too: one put back after a reap that
+ * failed is there again.
  */
 export async function lastOfTeamIn(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string): Promise<boolean> {
   const leaving = new Set<ScopeId>([scopeId]);
   const stays = async (id: ScopeId): Promise<boolean> => {
     if (leaving.has(id)) return false;
+    const scope = await admin.getScopeRecord(actor, tenantId, id);
+    if (!scope || (isPrimaryScope(scope) && scope.status !== 'archived' && scope.status !== 'reaped')) return true;
     if ((await admin.scopeReapClaimedAt(actor, tenantId, id)) === null) return true;
     leaving.add(id);
     return false;
