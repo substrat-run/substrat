@@ -56,10 +56,11 @@ export function EgressPolicyCard({ teamId, app }: { teamId: string; app: AppRow 
   return <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
     <Eyebrow>Outside hosts</Eyebrow>
     {view && !view.inEffect && <HonestyBanner>
-      Not in effect yet. You can save a list here, but the platform does not hold apps to it today: this app can still call every host its version declares.
+      Not in effect yet. You can save a list here, but the platform does not hold apps to it today: this app can still call every host its version declares. Once it does, the saved list and every change to it hold from the app’s next call.
     </HonestyBanner>}
     <div style={muted}>
       Your team’s own list of the outside hosts this app may call. It can only take away from what the app declares, never add to it. It is kept for every installation and preview of the app in this team, and stays if the app is removed.
+      {view?.inEffect && ' A change holds from the app’s next call.'}
     </div>
     {view && <div style={muted}>
       {view.declared === null ? 'The version your team runs does not declare which hosts it calls.'

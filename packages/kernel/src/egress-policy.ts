@@ -2,7 +2,9 @@
  * A tenant's own egress policy per app (D-91's answer 4), as the directory holds it: one JSON object on the
  * tenant's row (`tenants.egress_policies`), from the app's registered name to its policy, NULL when the
  * tenant narrowed nothing. Per (tenant, app), so every install, preview and named environment of the app
- * answers one policy, and it outlives an install removed and made again. It goes when the tenant is reaped.
+ * answers one policy, and it outlives an install removed and made again. It goes when the tenant is reaped,
+ * and when the app is deleted (`deleteVertical`): a name freed there can be another app's next, and that app
+ * starts with no list.
  *
  * On the tenant's row because the gate's directory read (`gatedCaller`) already joins that row: a call
  * through the gate reads the policy at no extra request and no extra row.
@@ -24,6 +26,12 @@ export function egressPolicyIn(column: string | null, vertical: string): EgressP
   const all = policiesOf(column);
   if (all === null) return 'unreadable';
   return Object.hasOwn(all, vertical) ? egressPolicyAnswerOf(all[vertical]) : null;
+}
+
+/** Whether the column holds an entry for `vertical`, readable or not: one the app's deletion takes away. */
+export function egressPolicyHeld(column: string | null, vertical: string): boolean {
+  const all = column === null ? null : policiesOf(column);
+  return all !== null && Object.hasOwn(all, vertical);
 }
 
 /** One write judged on the column as it stands: what to store, and what the app held before. */

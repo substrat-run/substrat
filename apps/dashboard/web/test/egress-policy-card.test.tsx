@@ -32,11 +32,12 @@ const save = () => button('Save list', container)!;
 
 it('says the list is not in effect and what the app can still call, only while that is so', async () => {
   await render({});
-  expect(container.textContent).toMatch(/Not in effect yet.*can still call every host its version declares.*api\.example\.com/);
+  expect(container.textContent).toMatch(/Not in effect yet.*can still call every host its version declares.*Once it does.*from the app’s next call.*api\.example\.com/);
   await act(async () => root.unmount());
   root = createRoot(container);
   await render({ inEffect: true });
   expect(container.textContent).not.toContain('Not in effect');
+  expect(container.textContent).toContain('A change holds from the app’s next call.');
 });
 
 it('saves the hosts as typed, one per line, and clears the list with none', async () => {

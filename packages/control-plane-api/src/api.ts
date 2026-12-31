@@ -9437,24 +9437,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * D-91: before an install of `from` becomes one of `to`, the tenant's policy for `from` is written for `to`
-   * too, unless the tenant has one there already, which then stands. One that cannot be read stops the move:
-   * the install would otherwise arrive where nothing narrows it. A move that fails afterwards leaves the copy,
-   * which narrows an app the tenant does not run.
-   */
-  const carryEgressPolicy = async (c: ReqCtx, tenantId: TenantId, from: string, to: string): Promise<void> => {
-    const { admin } = c.var;
-    const actor = c.get('actor');
-    if (from === to || !admin.egressPolicyOf || !admin.setEgressPolicy) return;
-    const policy = await admin.egressPolicyOf(actor, tenantId, from);
-    if (policy === null || (await admin.egressPolicyOf(actor, tenantId, to)) !== null) return;
-    if (policy === 'unreadable') {
-      throw new ControlPlaneError(409, `this team's list of outside hosts for '${from}' cannot be read, so it cannot follow the install to '${to}'. Save it again, or clear it, and retry. Nothing was moved`);
-    }
-    await admin.setEgressPolicy(actor, tenantId, to, policy);
-  };
-
-  /**
    * Move ONE scope onto a DIFFERENT vertical lineage's serving script (#389) — the
    * update-rebind behind retiring a platform-owned lineage in favour of a tenant-owned
    * one (`manyfold` → `substrat-9yjbbn/manyfold`). The same data-first shape as
@@ -9536,9 +9518,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     await refuseUncarriedState(c, scope);
     await refuseSplitFamily(c, scope, serving.ref);
     const move = { acknowledge: bindAck };
-    // D-91: the tenant's egress policy follows the install onto the other app, before either path below moves it.
-    const from = scope.vertical;
-    const carryPolicy = () => carryEgressPolicy(c, tenantId, from, target);
     if (opts.abandonData) {
       // Data is left behind only for a scope that never came up. One in use would be provisioned on the
       // target with no owner of record there (`established-install.ts`), so it would stand moved and
@@ -9563,7 +9542,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       try {
         const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, tenantId, scopeId);
         approval = await opts.approve(scope, serving.versionId);
-        await carryPolicy();
         await c.var.admin.setScopeServingRef(actor, tenantId, scopeId, serving.ref, {
           ...move, expectedErasureEpoch: erasureEpoch, ...(moveId ? { confirmMove: { moveId, source: 'retained' } } : {}),
         }).catch(relayHostRefusal);
@@ -9602,7 +9580,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!source || !dest) {
       throw new ControlPlaneError(501, '`rebind-vertical` needs dispatch resolution for both ends');
     }
-    await carryPolicy();
     // #1742, as adopt. Data landed on the target script — only then do routing flip and the
     // pointer cross. `bindScopeVersion` rewrites `scopes.vertical` from the version row, audited.
     // No snapshot is taken here: the old copy is swept once the move is confirmed, so an

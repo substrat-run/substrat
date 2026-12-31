@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { platformActorId, tenantId, type EgressTenantPolicy, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, type EgressTenantPolicy, type TenantId } from '@substrat-run/contracts';
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 
 export interface EgressPolicyFixture {
@@ -21,6 +21,7 @@ export function egressPolicyContractSuite(adapterName: string, makeFixture: () =
       await admin.createTenant(staff, { id, slug: `egress-${id.toLowerCase()}`, name: 'Egress' });
       return id;
     };
+    const register = (slug: string) => admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
     const set = (t: TenantId, policy: EgressTenantPolicy | null, app = APP) => admin.setEgressPolicy!(staff, t, app, policy);
     const held = (t: TenantId, app = APP) => admin.egressPolicyOf!(staff, t, app);
     const audited = async (t: TenantId) =>
@@ -29,6 +30,7 @@ export function egressPolicyContractSuite(adapterName: string, makeFixture: () =
     beforeAll(async () => {
       fixture = await makeFixture();
       admin = fixture.host.admin;
+      for (const slug of [APP, 'acme/board']) await register(slug);
     });
     afterAll(async () => {
       await fixture.cleanup();
@@ -73,6 +75,42 @@ export function egressPolicyContractSuite(adapterName: string, makeFixture: () =
       for (const policy of refused) await expect(set(t, policy as EgressTenantPolicy), JSON.stringify(policy)).rejects.toThrow();
       expect([await held(t), await audited(t)]).toEqual([null, []]);
       await expect(set(tenantId.parse(ulid()), DENY)).rejects.toMatchObject({ code: 'not_found' });
+    });
+
+    it('keeps both of two saves made at once for two apps', async () => {
+      const t = await team();
+      const board = { allow: ['one.example.com'] };
+      expect(await Promise.all([set(t, DENY), set(t, board, 'acme/board')])).toEqual([{ changed: true, before: null }, { changed: true, before: null }]);
+      expect([await held(t), await held(t, 'acme/board')]).toEqual([DENY, board]);
+      expect(await audited(t)).toHaveLength(2);
+    });
+
+    it('goes with the app: one registered later under the same name starts with none, and every other list stays', async () => {
+      const [t, other] = [await team(), await team()];
+      const slug = `acme/gone-${ulid().toLowerCase()}`;
+      await register(slug);
+      await set(t, DENY, slug);
+      await set(t, DENY);
+      await set(other, { allow: ['one.example.com'] }, slug);
+
+      // The app is not deleted while an install stands, and the list stays with it; an uninstall keeps it too.
+      const s = scopeId.parse(ulid());
+      await fixture.host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+      await admin.activateScope(staff, t, s);
+      await expect(admin.deleteVertical(staff, slug)).rejects.toMatchObject({ code: 'conflict' });
+      expect(await held(t, slug)).toEqual(DENY);
+      await admin.archiveScope(staff, t, s);
+      await admin.reapScope(staff, t, s);
+      expect(await held(t, slug)).toEqual(DENY);
+
+      await admin.deleteVertical(staff, slug);
+      // The name is free: nothing is saved for it either, until an app has it again.
+      await expect(set(t, DENY, slug)).rejects.toMatchObject({ code: 'not_found' });
+      await register(slug);
+      expect([await held(t, slug), await held(other, slug), await held(t)]).toEqual([null, null, DENY]);
+      expect(await audited(t)).toContainEqual({ actor: staff, before: { policy: DENY }, after: { vertical: slug, policy: null } });
+      expect((await audited(other))).toHaveLength(2);
+      expect(await set(t, DENY, slug)).toEqual({ changed: true, before: null });
     });
 
     it('goes when the tenant is reaped', async () => {

@@ -857,6 +857,7 @@ import {
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
   egressPolicyIn,
+  egressPolicyHeld,
   egressPolicyWrite,
   type EgressPolicyWrite,
   ENVIRONMENT_SECRETS_DDL,
@@ -14513,6 +14514,13 @@ export class SqliteScopeHost implements ScopeHost {
           this.directory.prepare('DELETE FROM vertical_versions WHERE vertical_slug = ?').run(slug);
           const changed = this.directory.prepare('DELETE FROM verticals WHERE slug = ?').run(slug).changes > 0;
           if (changed) closeVerticalOwnerRow(redactionSqlOf(this.directory), slug, verticalOwnerNow());
+          // D-91: the name is free from here, so no tenant's own egress policy for it is left for the next app of that name.
+          const holding = this.directory.prepare('SELECT tenant_id, egress_policies AS held FROM tenants WHERE egress_policies IS NOT NULL').all() as { tenant_id: TenantId; held: string }[];
+          for (const { tenant_id: tenantId, held } of holding.filter((r) => egressPolicyHeld(r.held, slug))) {
+            const { before, column } = egressPolicyWrite(held, slug, null);
+            this.directory.prepare('UPDATE tenants SET egress_policies = ? WHERE tenant_id = ?').run(column, tenantId);
+            this.recordAdmin(actor, 'setEgressPolicy', { tenantId, vertical: slug }, { policy: before }, { vertical: slug, policy: null });
+          }
           return changed;
         }, () => this.recordAdmin(
           actor,
@@ -16250,6 +16258,8 @@ export class SqliteScopeHost implements ScopeHost {
         this.directoryWriteAndAudit(() => {
           const row = this.directory.prepare('SELECT egress_policies AS held FROM tenants WHERE tenant_id = ?').get(tenantId) as { held: string | null } | undefined;
           if (!row) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+          // One kept for a name no app has would be the next app's of that name.
+          if (next !== null && !readVertical(app)) throw substratError('not_found', `unknown app '${app}'`);
           out = egressPolicyWrite(row.held, app, next);
           return out.changed && this.directory.prepare('UPDATE tenants SET egress_policies = ? WHERE tenant_id = ?').run(out.column, tenantId).changes > 0;
         }, () => this.recordAdmin(actor, 'setEgressPolicy', { tenantId, vertical: app }, { policy: out.before }, { vertical: app, policy: egressPolicyIn(out.column, app) }));

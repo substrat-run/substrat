@@ -338,6 +338,7 @@ it("the directory confirms a gated call's caller by its own rows: tenant, app, s
   expect(await ask(scopeId.parse(ulid()))).toEqual({ state: 'unknown', primary: false });
   // D-91's answer 4: the tenant's policy for the app rides on the answer for each of its scopes of the app, and no other tenant's.
   const policy = { deny: ['api.example.com'] };
+  await host.admin.registerVertical(actor, { slug: 'acme/crm', name: 'CRM', source: 'cli' });
   await host.admin.setEgressPolicy!(actor, tenant, 'acme/crm', policy);
   for (const [scope, primary] of [[install, true], [preview, false], [fork, false]] as const) {
     expect(await ask(scope)).toEqual({ state: 'ok', primary, egressPolicy: policy });
