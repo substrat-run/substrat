@@ -77,8 +77,8 @@ const opened = (sql: BrokerSql, imports: readonly RelayImport[], deliver: (e: Re
 };
 
 describe("K-74's receiver's half, across a broker reopened over its own database", () => {
-  it('waits out a move that holds the receiving scope, as no attempt of an event that is never repeated', async () => {
-    const once: RelayImport[] = [{ from: FROM, type: TYPE, delivery: { attempts: 1, repeatSafe: false } }];
+  it('waits out a move that holds the receiving scope, as no attempt of an event that has only one', async () => {
+    const once: RelayImport[] = [{ from: FROM, type: TYPE, delivery: { attempts: 1 } }];
     const reached: string[] = [];
     let moving = true;
     const broker = opened(sqlOf(new DatabaseSync(':memory:')), once, async (e) => {
