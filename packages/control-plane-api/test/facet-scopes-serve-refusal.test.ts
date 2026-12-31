@@ -46,6 +46,8 @@ describe('a version without the supervisor class is refused while scopes live in
   let onRegister: (() => Promise<void>) | null = null;
   const deployment = {
     databaseSize: async () => 1024,
+    loadMarker: async () => 'unfenced' as const,
+    listScopeTables: async () => [],
     requestFacetMove: async (s: string) => {
       moveCalls.push(`request ${s}`);
       registered.add(s);
