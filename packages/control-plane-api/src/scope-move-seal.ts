@@ -239,7 +239,7 @@ async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor
  * holds of the scope, so that has to be nothing, or a copy the ledger accounts for, as the move that left it read it
  * (`refuseOverChangedCopy`). Anything else is refused and left as it is, and so is a script that cannot say.
  *
- * Answers the marker of what was judged, for the load to be fenced on: a write that comes after it refuses the load.
+ * Answers the marker of what was judged, for the first load to be fenced on: a write that comes after it refuses that load.
  * `undefined` where the script keeps no marker.
  */
 export async function judgeMoveTarget(
