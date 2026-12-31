@@ -79,6 +79,9 @@ import {
   PLATFORM_ENTRY_SOURCE,
   PLATFORM_FACET_EGRESS_MODULE,
   PLATFORM_FACET_EGRESS_SOURCE,
+  PLATFORM_IDENTITY_BINDING,
+  PLATFORM_IDENTITY_CLASS,
+  PLATFORM_IDENTITY_SOURCE,
   PLATFORM_SWEEPER_MODULE,
   PLATFORM_SWEEPER_SOURCE,
   PLATFORM_BROKER_MODULE,
@@ -100,9 +103,8 @@ export {
 };
 
 /**
- * The name of the identity store's module, which a later release puts in front of a bundle that binds the
- * store. Named one release before any upload carries it: a script read back by a release that does not know
- * the name would count the module as the app's own, and its bytes as not the admitted ones.
+ * The identity store's module, in front of a bundle that binds the store. Known by name one release before
+ * the first upload carried it: a release that does not know the name counts the module as the app's own.
  */
 export const PLATFORM_IDENTITY_MODULE = 'substrat-platform-identity.js';
 
@@ -912,6 +914,15 @@ export function platformEntryFlags(declared: readonly string[] | undefined): { f
 }
 
 /**
+ * The name a bundle binds vertical-auth's identity store under, or undefined when it binds none of its own.
+ * Read from the declared bindings, so every upload of a version gives the same answer. A class that only
+ * shares the name is let through: the module's method finds none of the store's tables and says so.
+ */
+export function identityStoreBinding(bindings: VerticalBundle['bindings'] | undefined): string | undefined {
+  return bindings?.find((b) => b.type === 'durable_object_namespace' && b['class_name'] === PLATFORM_IDENTITY_CLASS && b['script_name'] === undefined)?.name;
+}
+
+/**
  * The bundle as uploaded: the platform's entry module added (or refreshed) and named as
  * the script's main module, importing the vertical's own entry — and, when the version's
  * recorded decision says so (`supplySweeper`), the platform's sweeper beside it: its module,
@@ -952,7 +963,14 @@ export function withPlatformEntry<
   const { flags, asyncLocalStorage } = platformEntryFlags(bundle.compatibilityFlags);
   // Module names are paths from the script root, where the platform entry sits too.
   // 25d A: with a routes facet, the platform's routes module stands between the entry and the app's.
-  let source = PLATFORM_ENTRY_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER).join(`./${routes ? PLATFORM_ROUTES_MODULE : bundle.entry}`);
+  // The identity store's module stands in front of whichever of the two that is.
+  const app = `./${routes ? PLATFORM_ROUTES_MODULE : bundle.entry}`;
+  const identityBinding = identityStoreBinding(bundle.bindings);
+  const identitySource =
+    identityBinding === undefined
+      ? undefined
+      : PLATFORM_IDENTITY_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER).join(app).split(PLATFORM_IDENTITY_BINDING).join(JSON.stringify(identityBinding));
+  let source = PLATFORM_ENTRY_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER).join(identitySource === undefined ? app : `./${PLATFORM_IDENTITY_MODULE}`);
   if (!asyncLocalStorage) source = source.split(PLATFORM_ENTRY_ALS_IMPORT).join(PLATFORM_ENTRY_ALS_FALLBACK);
   if (supply) source += `export { ${PLATFORM_SWEEPER_CLASS} } from "./${PLATFORM_SWEEPER_MODULE}";\n`;
   if (broker) source += `export { ${PLATFORM_BROKER_CLASS} } from "./${PLATFORM_BROKER_MODULE}";\n`;
@@ -1004,6 +1022,7 @@ export function withPlatformEntry<
       ...(passes ? [{ name: PLATFORM_PASS_BOX_MODULE, content: encode(PLATFORM_PASS_BOX_SOURCE), contentType: kind }] : []),
       ...(passes && !ownPasses ? [{ name: PLATFORM_PASSES_MODULE, content: encode('export {};\n'), contentType: kind }] : []),
       ...(routesSource !== undefined ? [{ name: PLATFORM_ROUTES_MODULE, content: encode(routesSource), contentType: kind }] : []),
+      ...(identitySource !== undefined ? [{ name: PLATFORM_IDENTITY_MODULE, content: encode(identitySource), contentType: kind }] : []),
       ...(facet ? [{ name: PLATFORM_FACET_EGRESS_MODULE, content: encode(PLATFORM_FACET_EGRESS_SOURCE), contentType: kind }] : []),
       // A facet, or a platform host's data, is the vertical's own module, kept in the archive script; it is
       // always a Text module, whatever type a copy read back from the archive came with.
