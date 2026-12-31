@@ -359,6 +359,9 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
 
   it('a pin that fails to clear after the bind is retried from the still-serving script', async () => {
     const stuck = await legacyPreview('legacy-stuck', v1, 'stuck-row');
+    const usual = app;
+    // The clear's answer may be a lost one, so its copy is wiped once the clear can no longer land.
+    app = createControlPlaneApi({ ...baseOptions(), authenticate: UNSAFE_devPlatformActorAuth(), moveSealTimes: { sealMs: 600, flipMs: 300 } });
     const clear = vi.spyOn(host.admin, 'setScopeServingRef').mockRejectedValueOnce(new Error('pin clear unavailable'));
     try {
       const out = await pass();
@@ -367,6 +370,7 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
       // #1722: the bind landed but the route did not move, so the copy the route reaches stays.
       expect(rowsOf(SERVING, stuck.scopeId)).toEqual([['stuck-row']]);
     } finally {
+      app = usual;
       clear.mockRestore();
     }
     storeOf(SERVING).set(stuck.scopeId, table('stuck-row', 'after-failed-clear'));

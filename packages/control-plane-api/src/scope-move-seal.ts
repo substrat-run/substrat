@@ -119,10 +119,10 @@ const UNANSWERED_MARGIN_MS = 500;
 
 /**
  * Wait until a bind that was sent and gave no answer can no longer land: the write that changes a route judges
- * `notAfter` by its own clock. With neither store held there is nothing to let go too early, and no wait.
+ * `notAfter` by its own clock, whether or not its stores could be held.
  */
-export async function outlastBind(sealed: { notAfter?: string } & MoveUnheld): Promise<void> {
-  if (!sealed.notAfter || (sealed.sourceNotSealed && sealed.targetNotHeld)) return;
+export async function outlastBind(sealed: { notAfter?: string }): Promise<void> {
+  if (!sealed.notAfter) return;
   const ms = Date.parse(sealed.notAfter) + UNANSWERED_MARGIN_MS - Date.now();
   if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
 }
