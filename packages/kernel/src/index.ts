@@ -278,6 +278,7 @@ export {
   SCOPE_SCRIPT_COPY_COLUMNS,
   copyMoveConfirmParams,
   copyMoveLiveParams,
+  moveMarkOf,
   scopeScriptCopyOf,
   isLiveCopyState,
   STRANDED_COPY_STATE,

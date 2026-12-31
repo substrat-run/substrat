@@ -34,7 +34,7 @@ export async function reconcileNow(
   const serving = reached.via === 'serving-script' ? await admin.verticalServing(actor, scope.vertical).catch(() => null) : null;
   const ranAs = versionReachedAt(reached.via, scope, serving);
   const payload = await reconcilePayloadFor(admin, actor, { tenantId: scope.tenantId, id: scope.id, vertical: scope.vertical }, ranAs);
-  const result = await reconcileThenReassert(admin, actor, node, reached.client, (carry) =>
+  const result = await reconcileThenReassert(admin, actor, scope, reached.client, 'reconcile', (carry) =>
     reached.client.reconcileInstance({
       ...node,
       entitlements: payload.entitlements,

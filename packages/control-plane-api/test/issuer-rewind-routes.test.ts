@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -76,7 +76,7 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-issuer-rewind-'));
     host = new SqliteScopeHost({ dir });
     app = createControlPlaneApi({
-      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(SECRET, staff), tenantTokenSecret: SECRET,
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(SECRET, staff), tenantTokenSecret: SECRET, settingsMoveWaitMs: 0,
       verticals: { 'team-auth': fakeIssuer, 'acme/auth': fakeIssuer, desk: {} as VerticalClient }, issuerRewindWaitMs: 1,
     });
     await host.admin.registerVertical(staff, { slug: 'team-auth', name: 'Auth', source: 'builtin', provides: ['oidc-issuer'] });
@@ -166,6 +166,43 @@ describe('/tenants/:t/scopes/:s/issuer-rewind', () => {
     expect(await rows()).toEqual(['rewindIssuer intent', 'rewindIssuer refused']);
     expect(await call('issuer-rewind')).toMatchObject({ body: { todo: null } });
     expect((await call('unsuspend', {})).status).toBe(200);
+  });
+
+  describe('in a directory that marks its scopes', () => {
+    let to: { moving: boolean; servingRef: string | null };
+    beforeEach(() => {
+      to = { moving: false, servingRef: null };
+      host.admin.markScopeSettings = async () => (to.moving ? null : { mark: ulid(), versionId: null, servingRef: to.servingRef });
+      host.admin.releaseScopeSettings = async () => {};
+    });
+    afterEach(() => {
+      delete host.admin.markScopeSettings;
+      delete host.admin.releaseScopeSettings;
+    });
+
+    it('does not go back, and leaves no row, while it is being moved or once it was', async () => {
+      await call('suspend', {});
+      to.moving = true;
+      expect(await call('issuer-rewind', ask)).toMatchObject({ status: 409, body: { detail: expect.stringContaining('being moved') } });
+      to = { moving: false, servingRef: 'elsewhere' };
+      expect(await call('issuer-rewind', ask)).toMatchObject({ status: 409, body: { detail: expect.stringContaining('moved meanwhile') } });
+      expect([started, await rows()]).toEqual([[], []]);
+      to.servingRef = null;
+      expect(await call('issuer-rewind', ask)).toMatchObject({ status: 200, body: { outcome: 'rewound' } });
+      expect((await call('issuer-rewind/end-everything', {})).status).toBe(200);
+    });
+
+    it('is asked neither what became of it nor to end it while it is being moved', async () => {
+      await call('suspend', {});
+      await call('issuer-rewind', ask);
+      asked = [];
+      to.moving = true;
+      expect(await call(`issuer-rewind/${started[0]}/settle`, {})).toMatchObject({ status: 409 });
+      expect(await call('issuer-rewind/end-everything', {})).toMatchObject({ status: 409 });
+      expect(asked).toEqual([]);
+      to.moving = false;
+      expect((await call('issuer-rewind/end-everything', {})).status).toBe(200);
+    });
   });
 
   it('writes one outcome when two ask at the same time what became of it', async () => {

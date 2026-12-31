@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, platformActorId, principalId, tenantId, scopeId, z, jsonTables, toProblem } from '@substrat-run/contracts';
+import { MACHINE_CLIENT_PATH, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, platformActorId, principalId, tenantId, scopeId, z, jsonTables, toProblem } from '@substrat-run/contracts';
 import { releaseRoleSetRefusal, runPlatformSweep, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { VerticalClient, ControlPlaneError } from '../src/index.js';
-import { PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
+import { AUDITED_CALL_DEADLINE_MS, PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
 
 /**
  * The transport seam (#391): a dispatch/cold-start REJECTION (the fetch itself throws)
@@ -2040,6 +2040,19 @@ describe('the paged copy verbs answer within PAGE_CALL_DEADLINE_MS (#2450)', () 
       expect(errors.map((e) => (e as ControlPlaneError).status)).toEqual([504, 504, 504]);
       expect(String(errors[0])).toMatch(/did not answer export-page within 60 s/);
       expect(aborted.sort()).toEqual(['/internal/export-page', '/internal/stage', '/internal/stage/discard']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('so is a change to the clients an auth-server holds, which is made under its mark', async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, aborted } = stalled();
+      const refused = client.removeMachineClient({ tenantId: t, scopeId: s, appScopeId: s }).then(() => null, (e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(AUDITED_CALL_DEADLINE_MS);
+      expect(await refused).toMatchObject({ status: 504 });
+      expect(aborted).toEqual([MACHINE_CLIENT_PATH]);
     } finally {
       vi.useRealTimers();
     }

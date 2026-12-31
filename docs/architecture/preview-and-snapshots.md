@@ -200,6 +200,39 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   - A copy that took a write after the move is kept for staff when the clean-up finds it.
   - An event the broker delivers to a scope held this way waits a few seconds, and that is no attempt.
 
+  An app's sign-in records (its `IdentityDO`: who signs in, open invites, the owner's seat, the settings
+  delivered to it) are in a store of their own, one per team and script, and a move takes the scope's rows there along
+  (`packages/control-plane-api/src/sign-in-move.ts`). The scope is marked in the directory for the last steps
+  (`HostAdmin.markScopeMove`), so no settings delivery and no change to its people is under way in them. The mark, the seals,
+  the ledger's entries and the bind carry one id, the move's, and are taken in one order:
+  1. Both scripts are asked whether they can hand the rows over, and whether their scope's store can be held still. One
+     that cannot do both is a 409, with nothing copied: push the app again. So such an app has no way back to a script that cannot.
+  2. The ledger names the move, and the data is exported to the target's stage. The sign-in rows are written there,
+     then the data is loaded. Of two moves at once the first to write its rows has the target.
+  3. What waits on others: the rollback copy, the publisher's approval.
+  4. The mark (90 seconds, by the directory's clock), then the target's hold, then the source's seal.
+  5. The last look at the sign-in rows in the source. Changed: everything is let go and copied again. A source that could
+     not be sealed, or a target that could not be held, is the same 409 as in step 1: an earlier version was uploaded over it meanwhile.
+  6. The bind, in one write: it lands only on a live ledger entry, a standing mark and before `notAfter`, and ends the mark.
+  7. The source is left sealed. A sign-in change that came after the last look is brought along where the target
+     still holds what was written there, and is told to staff where it does not.
+  8. The clean-up takes the old copy, both stores of it, once the move's lease and the time a router may keep an earlier
+     route (`STALE_ROUTE_MS`) are over. It sends on whom the app erased and which sessions it ended there meanwhile. Rows that
+     changed keep the whole copy, and staff are told.
+
+  Staff settle a kept copy as one: a discard and a restore forward both take its sign-in rows with it. A restore forward loads the
+  scope's data and leaves the sign-in rows of the script the scope runs on as they are, so it is refused where those hold nobody who
+  signs in and the kept copy does. Rows that could not be removed, or whose script does not say what it holds, keep the ledger's entry.
+
+  No seal holds the sign-in store. Most of what an app writes there it begins in the scope (a newcomer's role, an invite's
+  single use, a member's roles taken back), so the seal refuses it, the sign-in store hears nothing, and it is made when it is sent again.
+  What an app writes there alone, an owner's claim by address or an erasure, is what steps 7 and 8 are for.
+
+  A move that fails lets go in the order mark, ledger entry, seals, so its bind can no longer land by the time its source takes writes
+  again, and then takes its sign-in rows back, unless the route read after that says the scope runs on them. One that died leaves each to its own clock, and the sweep takes its
+  rows and its copy. Where the target's script does not say what it holds, its entry stays open: after a failed move always, and in the sweep unless the version there is
+  known to keep no sign-in store and the source's script keeps no rows. A preview's bind carries the data alone. A rebind that leaves the data behind has nothing to hold: it takes the mark and is one write.
+
   A move back onto a script is refused while the copy left there changed after the scope left it. A
   rebind onto another app is refused, and names the stores, where the install has attached files or a
   tenant database: the directory holds both under the app's name. It is asked before anything is

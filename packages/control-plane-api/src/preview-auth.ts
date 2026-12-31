@@ -13,7 +13,7 @@ import {
 } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { deliverSettings, followBinding, whileNotMoving, type ScopeMarks } from './sign-in-record.js';
+import { changeClients, deliverSettings, followBinding, whileNotMoving, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /**
@@ -251,12 +251,13 @@ export async function wirePreviewAuth(deps: PreviewAuthDeps, input: WirePreviewA
 
   const issuer = `https://${claim.hostname}`;
   const address = { tenantId: input.tenantId, scopeId: claim.scope.id, previewScopeId: input.previewId };
+  const issuerAt = followBinding(deps, claim.scope, claim.client, (scope) => deps.issuerClient(scope));
+  const atIssuer = <T>(change: (issuer: VerticalClient) => Promise<T>) => changeClients(deps, input.tenantId, claim.scope.id, issuerAt, change);
   const retireOwn = (minted: MintedPreviewClient) =>
-    claim.client.retirePreviewClients({ ...address, only: minted.clientId }).then(
+    atIssuer((issuer) => issuer.retirePreviewClients({ ...address, only: minted.clientId })).then(
       () => null,
       (e: unknown) => reasonOf(e),
     );
-  const issuerAt = followBinding(deps, claim.scope, claim.client, (scope) => deps.issuerClient(scope));
   /**
    * Deliver a scope's whole set of MCP endpoints, under that scope's own key, at this issuer: every hostname it
    * answers on (`activeHosts`), read once the issuer is marked, or none. Answers the hostnames delivered.
@@ -341,7 +342,7 @@ export async function wirePreviewAuth(deps: PreviewAuthDeps, input: WirePreviewA
         );
       const cleared = await step("clearing this preview's MCP registration", () => registerMcp(input.previewId, 'none'));
       await step('handing back the MCP registration of the newer preview that holds its hostname', handBack);
-      if (cleared) await step("deleting this push's client", () => claim.client.retirePreviewClients(address));
+      if (cleared) await step("deleting this push's client", () => atIssuer((issuer) => issuer.retirePreviewClients(address)));
       else failed.push("its client was kept, so it does not outlive the registration that failed to clear");
       if (failed.length > 0) {
         throw new ControlPlaneError(
@@ -366,14 +367,14 @@ export async function wirePreviewAuth(deps: PreviewAuthDeps, input: WirePreviewA
 
     let minted: MintedPreviewClient;
     try {
-      minted = await claim.client.mintPreviewClient({
+      minted = await atIssuer((issuer) => issuer.mintPreviewClient({
         ...address,
         parentScopeId: parent.id,
         parentRedirectUris,
         redirectUri: callbackUrl,
         postLogoutRedirectUri: `https://${input.previewHostname}/`,
         clientName: `${input.appName} (preview ${input.tag})`,
-      });
+      }));
     } catch (e) {
       throw noLogin(`the auth server ${claim.scope.id} did not mint its client (${reasonOf(e)})`);
     }
@@ -419,7 +420,7 @@ export async function wirePreviewAuth(deps: PreviewAuthDeps, input: WirePreviewA
 
     let older = '';
     try {
-      const retired = await claim.client.retirePreviewClients({ ...address, keep: minted.clientId });
+      const retired = await atIssuer((issuer) => issuer.retirePreviewClients({ ...address, keep: minted.clientId }));
       if (retired.kept === false) continue; // our own client vanished while our version is bound
     } catch (e) {
       // Delivered and bound: the login works. What is left is older clients, which the next
@@ -476,7 +477,7 @@ export async function retireAllPreviewClients(
       if (!predates(e)) throw e;
     });
     try {
-      deleted.push(...(await client.retirePreviewClients({ tenantId, scopeId: scope.id, previewScopeId })).deleted);
+      deleted.push(...(await changeClients(deps, tenantId, scope.id, at, (issuer) => issuer.retirePreviewClients({ tenantId, scopeId: scope.id, previewScopeId }))).deleted);
     } catch (e) {
       if (!predates(e)) throw e;
     }

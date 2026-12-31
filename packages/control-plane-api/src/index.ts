@@ -225,7 +225,7 @@ export {
 } from './catalog-scripts.js';
 export {
   assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, releaseReconciledCopy, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
-  settleExpiredScopeScriptCopies, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
+  settleExpiredScopeScriptCopies, STALE_ROUTE_MS, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
 export { MOVE_SEAL_TIMES, type MoveSealTimes } from './scope-move-seal.js';
 export { scopeDeployment, versionReachedAt } from './scope-deployment.js';

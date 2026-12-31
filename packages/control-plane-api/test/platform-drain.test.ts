@@ -2369,10 +2369,11 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
     const p = { ...payloadFor(ulid(), ulid()), config: { 'app:theme': 'dark' } };
     const outcome = await provisionTenantHandler({ ...deps(), host: markingHost })(ctx, intent('provision-tenant', { payload: p }));
     expect(outcome).toMatchObject({ status: 'done' });
-    // The new scope for its config, then for its sign-in, and the manager's issuer for the client's addresses.
+    // The new scope for its provision, its config and its sign-in, and the manager's issuer for the client and then its addresses.
     const app = p.instance.scopeId;
-    expect(marked).toEqual([app, app, issuerScope]);
-    expect(released).toEqual(marked);
+    expect(marked).toEqual([app, app, app, issuerScope, issuerScope]);
+    // The app's sign-in is marked for as long as its client is ensured.
+    expect(released).toEqual([app, app, issuerScope, app, issuerScope]);
   });
 
   type Payload = ReturnType<typeof payloadFor>;

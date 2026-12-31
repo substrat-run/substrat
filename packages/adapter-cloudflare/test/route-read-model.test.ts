@@ -392,7 +392,7 @@ describe('#3395: the routing read model', () => {
       type Marked = { mark: string } | { refused: string };
       const dir = instance as unknown as Directory & {
         markScopeSettings(tenantId: string, scopeId: string): Marked;
-        markScopeMove(tenantId: string, scopeId: string): Marked;
+        markScopeMove(tenantId: string, scopeId: string, moveId: string): Marked;
         releaseScopeMark(tenantId: string, scopeId: string, mark: string): void;
       };
       const sql = state.storage.sql;
@@ -404,7 +404,7 @@ describe('#3395: the routing read model', () => {
         return marked.mark;
       };
       const settings = () => dir.markScopeSettings(w.tenant, w.scope);
-      const move = () => dir.markScopeMove(w.tenant, w.scope);
+      const move = (moveId = ulid()) => dir.markScopeMove(w.tenant, w.scope, moveId);
       const release = (mark: string) => dir.releaseScopeMark(w.tenant, w.scope, mark);
       const lapse = () => sql.exec(`UPDATE scope_sign_in_detached SET taint_until = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 second') WHERE scope_id = ?`, w.scope);
       const logged = () => sql.exec(`SELECT COUNT(*) AS n FROM _substrat_admin_log`).one()['n'];
@@ -440,7 +440,7 @@ describe('#3395: the routing read model', () => {
       expect(marks()).toHaveLength(1);
 
       expect(logged(), 'a mark is no admin row').toBe(before);
-      expect([dir.markScopeSettings(ulid(), w.scope), dir.markScopeMove(ulid(), w.scope)]).toEqual([{ refused: 'not_found' }, { refused: 'not_found' }]);
+      expect([dir.markScopeSettings(ulid(), w.scope), dir.markScopeMove(ulid(), w.scope, ulid())]).toEqual([{ refused: 'not_found' }, { refused: 'not_found' }]);
       sql.exec(`UPDATE scopes SET status = 'reaped' WHERE scope_id = ?`, w.scope);
       expect([settings(), move()]).toEqual([{ refused: 'not_found' }, { refused: 'not_found' }]);
     });
@@ -451,7 +451,7 @@ describe('#3395: the routing read model', () => {
       type SignIn = { issuer: string; clientId: string };
       const dir = instance as unknown as Directory & {
         markScopeSettings(tenantId: string, scopeId: string): { mark: string };
-        markScopeMove(tenantId: string, scopeId: string): { mark: string };
+        markScopeMove(tenantId: string, scopeId: string, moveId: string): { mark: string };
         beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn, audit: unknown, versionId?: string): { hold: string };
         recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn, audit: unknown, hold: string, versionId?: string): boolean;
         bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string): Promise<boolean>;
@@ -464,7 +464,7 @@ describe('#3395: the routing read model', () => {
         return dir.recordScopeSignIn(w.tenant, w.scope, signIn, audit(), dir.beginScopeSignIn(w.tenant, w.scope, signIn, audit()).hold);
       };
       const recorded = () => sql.exec(`SELECT sign_in_client_id AS c FROM scopes WHERE scope_id = ?`, w.scope).one()['c'];
-      expect((kind === 'settings' ? dir.markScopeSettings(w.tenant, w.scope) : dir.markScopeMove(w.tenant, w.scope)).mark).toMatch(new RegExp(`^${kind}:`));
+      expect((kind === 'settings' ? dir.markScopeSettings(w.tenant, w.scope) : dir.markScopeMove(w.tenant, w.scope, ulid())).mark).toMatch(new RegExp(`^${kind}:`));
       expect(deliver('a')).toBe(true);
       expect(recorded()).toBe('a');
       expect(await dir.bindScopeVersion(w.scope, `${w.vertical}-v2`, w.vertical)).toBe(true);
@@ -475,7 +475,7 @@ describe('#3395: the routing read model', () => {
       // A sign-in hold left behind opens its window for the next sign-in, whatever was marked in between.
       dir.beginScopeSignIn(w.tenant, w.scope, { issuer: 'https://issuer.example.com', clientId: 'b' }, audit());
       sql.exec(`UPDATE scope_sign_in_holds SET until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
-      expect((kind === 'settings' ? dir.markScopeSettings(w.tenant, w.scope) : dir.markScopeMove(w.tenant, w.scope)).mark).toMatch(new RegExp(`^${kind}:`));
+      expect((kind === 'settings' ? dir.markScopeSettings(w.tenant, w.scope) : dir.markScopeMove(w.tenant, w.scope, ulid())).mark).toMatch(new RegExp(`^${kind}:`));
       expect(deliver('b')).toBe(true);
       expect(recorded()).toBeNull();
       // The tests after this one count the whole table.

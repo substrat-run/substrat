@@ -8,9 +8,9 @@ import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { settleAppMachineClient, type AppMachineClientDeps } from '../src/app-machine-client.js';
 import { AUDITED_CALL_DEADLINE_MS } from '../src/vertical-client.js';
-import { unlistManagedTenant, type ManagedSignInDeps } from '../src/managed-sign-in.js';
+import { removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from '../src/managed-sign-in.js';
 import { registerManagedSignIn } from '../src/platform-drain.js';
-import { changePeople, deliverSettings, SCOPE_MOVING, SIGN_IN_DELIVERY_DEADLINE_MS, UNDER_MARK_MS, whileNotMoving } from '../src/sign-in-record.js';
+import { changePeople, deliverSettings, ISSUER_MOVING, SCOPE_MOVING, SIGN_IN_DELIVERY_DEADLINE_MS, seatInstance, UNDER_MARK_MS, whileNotMoving } from '../src/sign-in-record.js';
 import { lex } from '../../../tools/bare-regexp.mjs';
 
 /**
@@ -43,10 +43,12 @@ function directory() {
 }
 
 describe('every call that writes to an app goes through the one door', () => {
-  const WRITES = new Set(['configureInstance', 'inviteMember', 'changeMemberRole', 'removeMember', 'takeBackRoleSeat', 'transferOwner', 'mintOwnerClaim', 'erasePerson']);
-  const DOORS = new Set(['deliverSettings', 'changePeople', 'auditedMemberChange']);
+  const WRITES = new Set(['configureInstance', 'inviteMember', 'changeMemberRole', 'removeMember', 'takeBackRoleSeat', 'transferOwner', 'mintOwnerClaim', 'erasePerson', 'provisionInstance', 'reconcileInstance', 'seatEnvironment',
+    'ensureManagedClient', 'removeManagedClient', 'pauseManagedClient', 'ensureStudioClient', 'removeStudioClient', 'ensureMachineClient', 'removeMachineClient',
+    'pauseMachineClient', 'mintPreviewClient', 'retirePreviewClients', 'startIssuerRewind', 'settleIssuerRewind', 'endIssuerRewind']);
+  const DOORS = new Set(['deliverSettings', 'changePeople', 'changeClients', 'atIssuer', 'auditedMemberChange', 'seatInstance', 'reconcileThenReassert']);
   /** Clients of the control plane's own HTTP routes: the route they reach is the one that marks. */
-  const OVER_HTTP = ['tenant-plane.ts', 'person-install.ts'];
+  const OVER_HTTP = ['tenant-plane.ts', 'person-install.ts', 'app-install.ts'];
 
   /** `file:line: name` of every write in `source` that is not inside the brackets of a door's call. */
   function pastTheDoor(name: string, source: string): string[] {
@@ -64,11 +66,13 @@ describe('every call that writes to an app goes through the one door', () => {
     return found;
   }
 
-  // This package's own source: `apps/control-plane` delivers only through it.
   it('and one that does not is named', () => {
-    const src = join(__dirname, '../src');
-    const files = readdirSync(src).filter((f) => f.endsWith('.ts') && !f.includes('.generated.') && !OVER_HTTP.includes(f));
-    expect(files.flatMap((f) => pastTheDoor(f, readFileSync(join(src, f), 'utf8')))).toEqual([]);
+    const past = ['../src', '../../../apps/control-plane/src'].flatMap((dir) => {
+      const src = join(__dirname, dir);
+      const files = readdirSync(src).filter((f) => f.endsWith('.ts') && !f.includes('.generated.') && !OVER_HTTP.includes(f));
+      return files.flatMap((f) => pastTheDoor(f, readFileSync(join(src, f), 'utf8')));
+    });
+    expect(past).toEqual([]);
     expect(pastTheDoor('a.ts', 'await client.configureInstance({});\nawait changePeople(d, t, s, at, (i) => i.removeMember({}));\nawait whileNotMoving(d, t, s, () => client.erasePerson({}));')).toEqual(['a.ts:1: configureInstance', 'a.ts:3: erasePerson']);
   });
 });
@@ -224,6 +228,41 @@ describe('the routes, while an app is being moved', () => {
   });
 });
 
+describe('seatInstance', () => {
+  const found = (status = 'active', verticalVersionId: string | null = null) =>
+    ({ id: newScope(), tenantId: newTenant(), status, verticalVersionId, servingRef: null }) as unknown as Scope;
+
+  it.each(['provision', 'reconcile'] as const)('a %s waits for a move and is refused while it goes on, and goes nowhere for an app that moved', async (kind) => {
+    const d = directory();
+    const deps = { admin: d.admin, actor, moveWaitMs: 0 };
+    const scope = found();
+    const sent: string[] = [];
+    const seat = () => seatInstance(deps, scope, kind, async () => void sent.push(kind));
+    d.moving.add(scope.id);
+    await expect(seat()).rejects.toMatchObject({ status: 409, message: SCOPE_MOVING });
+    d.moving.clear();
+    d.moved.add(scope.id);
+    await expect(seat()).rejects.toMatchObject({ status: 409 });
+    expect([sent, d.open.size]).toEqual([[], 0]);
+    d.moved.clear();
+    await seat();
+    expect([sent, d.open.size]).toEqual([[kind], 0]);
+  });
+
+  it('a provision of an app in use ends inside its mark, and one nobody answered keeps the mark; a first one and a reconcile do neither', async () => {
+    const seen: unknown[] = [];
+    for (const [kind, status] of [['provision', 'active'], ['provision', 'provisioning'], ['reconcile', 'active']] as const) {
+      const d = directory();
+      await expect(seatInstance({ admin: d.admin, actor }, found(status), kind, async ({ deadlineMs }) => {
+        seen.push([kind, status, deadlineMs === undefined ? null : deadlineMs > UNDER_MARK_MS - 5_000 && deadlineMs <= UNDER_MARK_MS]);
+        throw new ControlPlaneError(504, 'no answer');
+      })).rejects.toMatchObject({ status: 504 });
+      seen.push(d.open.size);
+    }
+    expect(seen).toEqual([['provision', 'active', true], 1, ['provision', 'provisioning', null], 1, ['reconcile', 'active', null], 0]);
+  });
+});
+
 describe('a person erased from an app that is being moved', () => {
   it('is not erased and not counted, stays owed for a reason that passes, and the next try goes where the app runs then', async () => {
     const d = directory();
@@ -268,10 +307,11 @@ describe('a person erased from an app that is being moved', () => {
 });
 
 describe('a secret made for an app', () => {
-  it('is not made while the app is being moved, at an issuer or by a rotation, so the one it holds stays good', async () => {
+  it.each([['the app', 0, SCOPE_MOVING], ['its auth-server', 1, ISSUER_MOVING]] as const)('is not made while %s is being moved, at an issuer or by a rotation, so the one the app holds stays good', async (_what, which, message) => {
     const d = directory();
     const [t, app, issuer] = [newTenant(), newScope(), newScope()];
-    d.moving.add(app);
+    const held = [app, issuer][which]!;
+    d.moving.add(held);
     const made: string[] = [];
     const client = {
       ensureManagedClient: async () => (made.push('managed'), { clientId: 'c', clientSecret: 'x' }),
@@ -282,7 +322,7 @@ describe('a secret made for an app', () => {
       { host: { admin: d.admin as HostAdmin }, actor, moveWaitMs: 0 },
       { issuer: 'https://auth.acme.test', tenantId: t, scopeId: issuer, client, clientAt: async () => client },
       { tenantId: t, scopeId: app, hostname: 'todo.acme.test', name: 'Todo', verticalAt: async () => client },
-    )).rejects.toMatchObject({ status: 409 });
+    )).rejects.toMatchObject({ status: 409, message });
 
     const scopes = new Map([app, issuer].map((id) => [id as string, {
       id, tenantId: t, status: 'active', name: 'Todo', vertical: id === app ? 'todo' : 'auth-server', verticalVersionId: 'v1', servingRef: null, parentScopeId: null,
@@ -302,12 +342,13 @@ describe('a secret made for an app', () => {
       moveWaitMs: 0,
       resolveVerticalForScope: async () => client,
     } as unknown as AppMachineClientDeps;
-    await expect(settleAppMachineClient(deps, t, app, { rotate: true })).rejects.toMatchObject({ status: 409, message: SCOPE_MOVING });
-    expect(made).toEqual([]);
-    // A settle that has nothing to deliver asks the issuer as before, and marks nothing.
+    await expect(settleAppMachineClient(deps, t, app, { rotate: true })).rejects.toMatchObject({ status: 409, message });
+    expect([made, d.open.size]).toEqual([[], 0]);
+    // A settle that has nothing to deliver marks the auth-server alone.
+    d.moving.delete(issuer);
     const marked = d.marks.length;
     expect(await settleAppMachineClient(deps, t, app)).toMatchObject({ status: 'ensured', delivered: false });
-    expect([made, d.marks.length - marked]).toEqual([['machine'], 0]);
+    expect([made, d.marks.slice(marked)]).toEqual([['machine'], [issuer]]);
   });
 });
 
@@ -331,5 +372,40 @@ describe('a tenant taken off its manager’s auth servers', () => {
     } as unknown as ManagedSignInDeps;
     await expect(unlistManagedTenant(deps, t)).rejects.toMatchObject({ failed: [{ issuerScopeId: issuers[0], reason: SCOPE_MOVING }] });
     expect(told).toEqual(issuers.slice(1));
+  });
+
+  it('has its client removed at every one that is not being moved, and is owed the removal where the one that was runs then', async () => {
+    const d = directory();
+    const [manager, t, app] = [newTenant(), newTenant(), newScope()];
+    const issuers = [newScope(), newScope()];
+    d.moving.add(issuers[0]!);
+    const removed: string[] = [];
+    const row = (id: string) => ({ id, tenantId: manager, verticalVersionId: null, servingRef: null });
+    const deps = {
+      admin: {
+        ...d.admin,
+        getTenant: async () => ({ id: t, provisionedByTenant: manager }),
+        listVerticals: async () => [{ slug: 'auth-server', provides: ['oidc-issuer'] }],
+        listScopes: async () => issuers.map(row),
+        getScopeRecord: async (_a: unknown, _t: unknown, id: string) => (id === app ? undefined : { ...row(id), verticalVersionId: 'v2' }),
+      },
+      actor,
+      moveWaitMs: 0,
+      resolveVerticalForScope: async (scope: Scope) => {
+        const runs = scope.verticalVersionId ?? 'v1';
+        return {
+          removeManagedClient: async () => (removed.push(`${scope.id} ${runs}`), { removed: 'c' }),
+          removeStudioClient: async () => ({ removed: null }),
+        } as unknown as VerticalClient;
+      },
+    } as unknown as ManagedSignInDeps;
+    await expect(removeManagedSignIn(deps, t, app)).rejects.toMatchObject({ failed: [{ issuerScopeId: issuers[0], reason: ISSUER_MOVING }] });
+    expect(removed).toEqual([`${issuers[1]} v1`]);
+
+    // It was moved after the retry read it: found again once it is marked.
+    d.moving.clear();
+    d.moved.add(issuers[0]!);
+    expect(await removeManagedSignIn(deps, t, app)).toMatchObject({ reached: issuers });
+    expect(removed.slice(1)).toEqual([`${issuers[0]} v2`, `${issuers[1]} v1`]);
   });
 });

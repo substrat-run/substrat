@@ -29,6 +29,9 @@ export const COPY_MOVE_LIVE_PREDICATE = `
       AND (move.state <> 'pending' OR move.lease_owner IS NOT NULL
         OR move.lease_until IS NULL OR move.lease_until <= ?))`;
 
+/** The mark of the move `moveId` on its scope (`HostAdmin.markScopeMove`): the id its ledger entries, its seal and its bind carry too. */
+export const moveMarkOf = (moveId: string): string => `move:${moveId}`;
+
 /** Past every lease: judged at this time, no entry is live. */
 const NO_LEASE_REACHES = '9999-12-31T23:59:59.999Z';
 

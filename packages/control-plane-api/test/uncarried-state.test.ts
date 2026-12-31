@@ -8,7 +8,7 @@ import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest, SCOPE_STORE_BINDING } from './held-manifest.js';
 import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
-import { uncarriedClassesOf } from '../src/uncarried-state.js';
+import { bindsSignInStore, uncarriedClassesOf } from '../src/uncarried-state.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
@@ -34,6 +34,16 @@ describe('uncarriedClassesOf', () => {
 
   it.each([[null], [undefined], [''], ['{ not json']])('cannot be read: %s', (json) => {
     expect(uncarriedClassesOf(json)).toBeNull();
+    expect(bindsSignInStore(json)).toBe(false);
+  });
+
+  it.each([
+    ['by its class, whatever the binding is called', [bound('WHO', 'IdentityDO')], true],
+    ['not bound twice, where it may hold objects a move does not know of', [bound('WHO', 'IdentityDO'), bound('ALSO', 'IdentityDO')], false],
+    ["not another script's", [bound('WHO', 'IdentityDO', 'peer-script')], false],
+    ['not under another name', [bound('AUTH', 'PeopleDO')], false],
+  ])('the sign-in store is told %s', (_what, more, binds) => {
+    expect(bindsSignInStore(JSON.stringify({ doClasses: ['ScopeDO', 'IdentityDO'], bindings: [SCOPE_STORE_BINDING, ...more] }))).toBe(binds);
   });
 });
 
@@ -48,7 +58,7 @@ describe('a scope whose version holds state a move does not carry stays where it
   const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const t = tenantId.parse(ulid());
   const ROWS: ScopeDumpTable[] = [{ name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: [['a']] }];
-  const OWN = ['IdentityDO'];
+  const OWN = ['NotesDO'];
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
@@ -106,7 +116,7 @@ describe('a scope whose version holds state a move does not carry stays where it
     return { servingRef: r.servingRef ?? null, versionId: r.verticalVersionId, moves: (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: s })).length, stores: [...stores.values()].filter((held) => held.has(s)).length };
   };
   const stayed = (versionId: string) => ({ servingRef: null, versionId, moves: 0, stores: 1 });
-  const why = "holds state the platform cannot move (IdentityDO)";
+  const why = "holds state the platform cannot move (NotesDO)";
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-uncarried-state-'));
@@ -177,7 +187,7 @@ describe('a scope whose version holds state a move does not carry stays where it
 
     const preview = await installed(own.slug, own.id, { preview: true });
     const bound = await post(`/tenants/${t}/scopes/${preview}/version`, { versionId: next.id });
-    expect([bound.status, bound.body.leftBehind]).toEqual([200, expect.stringMatching(/holds state the platform cannot move \(IdentityDO\).*sign in or be invited again/)]);
+    expect([bound.status, bound.body.leftBehind]).toEqual([200, expect.stringMatching(/holds state the platform cannot move \(NotesDO\).*sign in or be invited again/)]);
     expect(await where(preview)).toMatchObject({ versionId: next.id, stores: 2 });
     // From a version that keeps nothing beside its store, nothing is said.
     const again = await post(`/tenants/${t}/scopes/${preview}/version`, { versionId: after.id });
