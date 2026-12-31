@@ -1,6 +1,6 @@
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { isLiveCopyState, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import { listAllScopeScriptCopies, routeOfScope, versionOnScript } from './scope-copy-cleanup.js';
 import { leaseLapsed } from './scope-move-seal.js';
 import { SignInRecordsRefused, noSignInAnswer, type SignInExpect, type SignInRecords, type SignInRows } from './sign-in-records.js';
@@ -363,8 +363,8 @@ export const SIGN_IN_RECORDS_CHANGED = 'sign-in-records-changed';
 /** What the script a scope has left holds of its sign-in records, for whoever is about to wipe its copy there. */
 export type LeftRecords =
   | { state: 'none' }
-  /** As the move read them: they go with the scope's copy (`dropLeftRecords`). */
-  | { state: 'left'; digest: string }
+  /** As the move read them: they go with the scope's copy (`dropLeftRecords`). `arrivedWith`: the move that had brought them here. */
+  | { state: 'left'; digest: string; arrivedWith?: string }
   /**
    * The copy is kept: they changed since, or no move accounts for them. `missing`: the script the scope runs on does
    * not hold what the move brought there, so these may be the only ones.
@@ -383,12 +383,24 @@ export interface LeftRecordsInput {
   route: string | null;
 }
 
-/** Whether the script that move went to says that the scope's sign-in records arrived there with it. */
-export async function recordsWentWith(input: Pick<LeftRecordsInput, 'admin' | 'actor' | 'copy' | 'resolveRef'>): Promise<boolean> {
-  const { admin, actor, copy: { tenantId, scopeId, moveId }, resolveRef } = input;
+/**
+ * Whether the script that move went to says that the scope's sign-in records arrived there with it. One that cannot be
+ * asked is no answer, and this throws, until its own copy was cleaned: that clean-up said what there
+ * was to say (`tellOfSilentSource`), so nothing waits for that script any more.
+ */
+export async function recordsWentWith(input: Pick<LeftRecordsInput, 'admin' | 'actor' | 'copy' | 'resolveRef' | 'route'>): Promise<boolean> {
+  const { admin, actor, copy: { tenantId, scopeId, moveId }, resolveRef, route } = input;
   const to = await destinationOf(admin, actor, input.copy);
-  const dest = to && (await resolveRef(to));
-  return !!dest && (await signInRecordsIn(dest, tenantId, scopeId))?.marks.arrived?.moveId === moveId;
+  if (!to) return false;
+  try {
+    const dest = await resolveRef(to);
+    if (!dest) throw new ControlPlaneError(502, `script '${to}' cannot be reached, so what move ${moveId} of scope ${scopeId} brought there is not known`);
+    return (await signInRecordsIn(dest, tenantId, scopeId))?.marks.arrived?.moveId === moveId;
+  } catch (e) {
+    if (to === route) throw e;
+    if ((await listAllScopeScriptCopies(admin, actor, tenantId, scopeId)).some((c) => c.scriptRef === to && isLiveCopyState(c.state))) throw e;
+    return false;
+  }
 }
 
 const destinationOf = async (admin: HostAdmin, actor: PlatformActorId, { tenantId, scopeId, moveId }: LeftRecordsInput['copy']): Promise<string | undefined> =>
@@ -424,7 +436,7 @@ export async function leftRecordsOf(input: LeftRecordsInput): Promise<LeftRecord
       if (held.ended.length > 0 || erased.length > 0) await dest.signInRecords('append', tenantId, scopeId, { ended: held.ended, erased });
     }
     if (left.digest !== held.digest) return { state: 'changed' };
-    return { state: 'left', digest: held.digest };
+    return { state: 'left', digest: held.digest, ...(held.marks.arrived ? { arrivedWith: held.marks.arrived.moveId } : {}) };
   }
   return held.empty || !primary ? { state: 'none' } : { state: 'changed' };
 }
