@@ -160,7 +160,7 @@ import {
 } from './connect-round.js';
 import { completeFortnoxConsent, fortnoxConsentUrl, FortnoxApiError, FORTNOX_CONSENT_SCOPES } from '@substrat-run/connector-fortnox';
 import type { SendEmailBinding } from '@substrat-run/adapter-email';
-import { notMovedIn, notMovedSentence } from './not-moved.js';
+import { notMovedIn, notMovedSentence, promoteWarningsIn } from './not-moved.js';
 
 /**
  * The selected-team cookie. Identity (who you are) lives on `sb_session`; this
@@ -7342,11 +7342,11 @@ async function promoteDeploymentIn(
       throw substratError('conflict', e.message, { reason: FACET_SCOPES_NEED_CLASS_REASON });
     }
     // A promote that served but could not move one install beside another refusal (an export break)
-    // names the installs it left behind, in the words the success toast uses.
+    // names the installs it left behind and what it warns of, in the words the success toast uses.
     if (e instanceof ControlPlaneError && e.status === 409) {
-      const left = notMovedIn(e.body);
-      if (left.length > 0) {
-        e.message = `${e.message} ${left.map(notMovedSentence).join(' ')}`; // the body stays, for the dialog's own reads
+      const said = [...notMovedIn(e.body).map(notMovedSentence), ...promoteWarningsIn(e.body)];
+      if (said.length > 0) {
+        e.message = `${e.message} ${said.join(' ')}`; // the body stays, for the dialog's own reads
       }
     }
     throw e;
@@ -7355,11 +7355,13 @@ async function promoteDeploymentIn(
   // that the migration runs on it without one.
   const skipped = answer?.safetyCopiesSkipped ?? [];
   const notMoved = answer?.installsNotMoved ?? [];
+  const warnings = promoteWarningsIn(answer);
   return {
     promoted: true,
     ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}),
     ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}),
     ...(answer?.heldInstalls ? { heldInstalls: answer.heldInstalls } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 

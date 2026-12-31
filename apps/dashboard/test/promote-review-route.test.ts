@@ -605,6 +605,10 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       sabotage = (p) => (p.endsWith('/promote') ? Response.json({ heldInstalls }) : undefined);
       const ok = await post({ channel: 'prod', versionId: v.v1 });
       expect(await ok.json()).toEqual({ promoted: true, heldInstalls });
+
+      const warnings = ['This version keeps sign-in somewhere else.'];
+      sabotage = (p) => (p.endsWith('/promote') ? Response.json({ warnings }) : undefined);
+      expect(await (await post({ channel: 'prod', versionId: v.v1 })).json()).toEqual({ promoted: true, warnings });
     });
 
     it('a viewer cannot promote, bound or not', async () => {

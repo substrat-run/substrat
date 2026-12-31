@@ -1543,7 +1543,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
    */
-  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; openRewinds?: string[]; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number } }>;
+  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; openRewinds?: string[]; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number }; warnings?: string[] }>;
 
   /**
    * This team's public reads per app and host (D-86)

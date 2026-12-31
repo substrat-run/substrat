@@ -2627,6 +2627,7 @@ export const dashboardRoutes = defineRoutes({
       safetyCopiesSkipped: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
       installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string(), overtaken: z.boolean().optional(), intact: z.boolean().optional() })).optional(),
       heldInstalls: z.object({ suspended: z.number().int(), archived: z.number().int(), otherTeams: z.number().int() }).optional(),
+      warnings: z.array(z.string()).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/promote' },
   },

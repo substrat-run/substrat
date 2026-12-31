@@ -72,17 +72,20 @@ export interface SignInStoreChange {
   dropped: string[];
 }
 
-/** What a release says of {@link SignInStoreChange}: a warning, which refuses nothing. */
+/**
+ * What a release says of {@link SignInStoreChange}: a warning, which refuses nothing. It is read before the
+ * release and after it, so it never says "the served version".
+ */
 export function signInStoreWarning({ store, dropped }: SignInStoreChange): string {
   const names = dropped.map(reviewLine).join(', ');
-  const also = dropped.length > 0 ? `; the served version uses ${names} and this one does not` : '';
+  const also = dropped.length > 0 ? `; the version it replaces uses ${names} and this one does not` : '';
   if (store === 'left') {
-    return `The served version keeps sign-in in IdentityDO and this one does not, so nobody can sign in with the records it has${also}. ` +
+    return `The version this one replaces keeps sign-in in IdentityDO and this one does not, so nobody can sign in with the records it has${also}. ` +
       "The records stay on the app's script, and a later version that uses IdentityDO reads them again.";
   }
   const held = store === 'new'
     ? 'This version keeps sign-in in IdentityDO, which starts empty for the installs already here. Nobody signed in before is known in it'
-    : 'This version keeps sign-in in IdentityDO, which the served version does not use. It holds what an earlier version left there, and nobody added since is known in it';
+    : 'This version keeps sign-in in IdentityDO, which the version it replaces does not use. It holds what an earlier version left there, and nobody added since is known in it';
   return `${held}${also}. After the release, save Identity in the dashboard for each install: that gives it its sign-in settings. ` +
     'It does not bring back its owner or anyone else who had access.';
 }

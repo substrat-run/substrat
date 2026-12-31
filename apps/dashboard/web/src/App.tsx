@@ -2,7 +2,7 @@ import { BUILD_PAGE } from '@substrat-run/contracts';
 import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget } from '@substrat-run/ui';
-import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
+import { Button, Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, showsSignedOut, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type InstallReview, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
 import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_INSTALL_REVIEW, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
 import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
@@ -590,7 +590,8 @@ export function App() {
   }, [me, route.team]);
 
   useEffect(() => {
-    if (!toast) return;
+    // A warning says what a person has to do, so it stays until they close it.
+    if (!toast || toast.status === 'warning') return;
     const t = setTimeout(() => setToast(undefined), 4500);
     return () => clearTimeout(t);
   }, [toast]);
@@ -777,6 +778,7 @@ export function App() {
       let skipped: SkippedSafetyCopy[] = [];
       let notMoved: SkippedSafetyCopy[] = [];
       let held: HeldInstalls | undefined;
+      let warnings: string[] = [];
       try {
         if (DEV_MOCK) {
           await act(async () => mockPromote(slug, versionId, channel));
@@ -800,6 +802,7 @@ export function App() {
               skipped = answer?.safetyCopiesSkipped ?? [];
               notMoved = answer?.installsNotMoved ?? [];
               held = answer?.heldInstalls;
+              warnings = answer?.warnings ?? [];
             },
             ask: (checkpoint) =>
               new Promise<Acks | null>((resolve) => {
@@ -819,7 +822,7 @@ export function App() {
           }
         }
         await answered(reads.listDeployments({}));
-        setToast(promotedToast(slug, channel, skipped, notMoved, held));
+        setToast(promotedToast(slug, channel, skipped, notMoved, held, warnings));
       } catch (e) {
         setToast({ status: 'danger', ...promoteFailureToast(e) });
       } finally {
@@ -1468,6 +1471,7 @@ export function App() {
       {toast && (
         <div style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 60 }}>
           <Toast status={toast.status} title={toast.title} detail={toast.detail} />
+          {toast.status === 'warning' && <Button size="sm" variant="secondary" onClick={() => setToast(undefined)}>Close</Button>}
         </div>
       )}
     </DashShell>
