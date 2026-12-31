@@ -2182,7 +2182,7 @@ export type PlatformRequestDrainTotalsEntry = z.infer<typeof platformRequestDrai
  */
 export const sweepRunEntry = z.object({
   id: z.string().min(1), // ULID, stamped platform-side; sortable = chronological
-  kind: sweepRunKind,
+  kind: orUnknown(sweepRunKind),
   unit: z.string().min(1),
   outcome: orUnknown(sweepRunOutcome),
   tenantId: tenantId.nullable(),

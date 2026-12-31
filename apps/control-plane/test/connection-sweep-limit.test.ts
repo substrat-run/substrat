@@ -201,6 +201,8 @@ describe('the common part of the daily time', () => {
     const c = await connection();
     const day = new Date().toISOString().slice(0, 10);
     const common = sweeps().get(sweeps().idFromName(CONNECTION_SWEEP_COMMON_NAME));
+    // A connection that was failing before the common part stopped it.
+    await host().admin.recordSweepRun({ kind: 'connector', unit: c.id, connectionId: c.id, tenantId: c.tenantId, outcome: 'failed', error: 'refused' });
     await runInDurableObject(common, async (_i, state) => state.storage.put('common', { day, usedMs: CONNECTION_SWEEP_DAILY_LIMITS.commonMs, openMs: 0 }));
     try {
       await runInDurableObject(stubOf(c.id), async (_i, state) => {
@@ -210,11 +212,18 @@ describe('the common part of the daily time', () => {
         await object.alarm!();
       });
       // Who used the common part, and that it stopped this one: two notices, no sweep's outcome.
-      expect((await rowsOf(c)).map((r) => [r.kind, r.error]).sort()).toEqual([
+      expect((await rowsOf(c)).filter((r) => r.kind !== 'connector').map((r) => [r.kind, r.error]).sort()).toEqual([
         ['connector-limit', expect.stringContaining('stopped: the common part of the daily sweep time is used up (0 runs, 21 minutes')],
         ['connector-limit', expect.stringContaining('using the common part of the daily sweep time: 21 minutes')],
       ]);
       expect(await connectionSweepLimited(host(), c, Date.now())).toBe(true);
+      // No `connector` row was added, so no attempt is settled and the run of failures stands.
+      expect((await rowsOf(c)).filter((r) => r.kind === 'connector')).toHaveLength(1);
+      const streaks = await host().admin.listConnectorSweepStreaks(staff, {
+        connections: [{ id: c.id, tenantId: c.tenantId }],
+        succeededSince: new Date(Date.now() - 24 * 60 * MIN).toISOString(),
+      });
+      expect(streaks).toEqual([expect.objectContaining({ unit: c.id, failures: 1, reason: 'refused' })]);
     } finally {
       await runInDurableObject(common, async (_i, state) => state.storage.deleteAll());
     }
@@ -228,6 +237,16 @@ describe('the common part of the daily time', () => {
     await noticeConnectionSweepCount(h, staff, 61, Date.now());
     await noticeConnectionSweepCount(h, staff, 62, Date.now());
     expect(await notices()).toEqual([expect.stringContaining('sweeps 61 connections on their own schedule, above 60')]);
+  });
+});
+
+describe('a sweep row of a kind this build does not know', () => {
+  it('reads as unknown, and the rest of the page with it', async () => {
+    const unit = ulid();
+    await host().admin.recordSweepRun({ kind: 'schedule', unit, outcome: 'ok' });
+    // What a newer build writes: no writer here can name it.
+    await host().admin.recordSweepRun({ kind: 'made-up' as never, unit, outcome: 'skipped' });
+    expect((await host().admin.listSweepRuns(staff, { unit })).map((r) => r.kind).sort()).toEqual(['schedule', 'unknown']);
   });
 });
 
