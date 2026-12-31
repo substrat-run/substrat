@@ -1,6 +1,6 @@
 import {
   PLATFORM_BROKER_CLASS, PLATFORM_PASS_BOX_CLASS, PLATFORM_SWEEPER_CLASS, SUPERVISED_SCOPE_CLASS,
-  z, type PlatformActorId, type Scope,
+  z, type PlatformActorId, type Scope, type SignInStoreChange,
 } from '@substrat-run/contracts';
 import type { HostAdmin, MoveUnheld } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
@@ -64,6 +64,38 @@ export function bindsSignInStore(manifestJson: string | null | undefined): boole
   if (!uncarriedClassesOf(manifestJson)?.includes(PLATFORM_IDENTITY_CLASS)) return false;
   const { bindings } = storedState.parse(JSON.parse(manifestJson!));
   return bindings.filter((b) => b.type === 'durable_object_namespace' && b.class_name === PLATFORM_IDENTITY_CLASS && !b.script_name).length === 1;
+}
+
+/** The app's classes a stored manifest binds on its own script, once per binding, or null when it cannot be read. */
+const boundClassesOf = (manifestJson: string | null | undefined): string[] | null =>
+  storedStateOf(manifestJson)?.bindings.flatMap((b) => (b.type === 'durable_object_namespace' && b.class_name && !b.script_name ? [b.class_name] : [])) ?? null;
+
+/**
+ * What releasing `incomingId` on the script `served` describes changes about where the installs on it keep
+ * sign-in, or undefined when nothing does, or when either version's manifest cannot be read.
+ *
+ * Judged by the bindings: a version's `doClasses` keep every class its migrations ever named, so a class it
+ * stopped using is still among them. The script's own are what tells whether it was ever given the store.
+ */
+export async function signInStoreChange(
+  admin: Pick<HostAdmin, 'versionManifest' | 'listScopes'>,
+  actor: PlatformActorId,
+  vertical: string,
+  served: { ref: string; versionId: string; doClasses: readonly string[] },
+  incomingId: string,
+): Promise<SignInStoreChange | undefined> {
+  if (served.versionId === incomingId) return undefined;
+  const [before, after] = await Promise.all([served.versionId, incomingId].map((id) => admin.versionManifest(actor, vertical, id)));
+  const [was, is] = [boundClassesOf(before), boundClassesOf(after)];
+  if (!was || !is) return undefined;
+  // Bound more than once it is the store too: the platform's entry reads the first. Only a move needs it bound once.
+  const [had, has] = [was.includes(PLATFORM_IDENTITY_CLASS), is.includes(PLATFORM_IDENTITY_CLASS)];
+  if (had === has) return undefined;
+  const store = had ? 'left' : served.doClasses.includes(PLATFORM_IDENTITY_CLASS) ? 'returning' : 'new';
+  const scopes = await admin.listScopes(actor, { vertical, status: ['active', 'suspended', 'archived'] });
+  if (!scopes.some((s) => s.servingRef === served.ref && !s.forkedFrom && s.kind !== 'preview')) return undefined;
+  const dropped = (uncarriedClassesOf(before) ?? []).filter((cls) => cls !== PLATFORM_IDENTITY_CLASS && was.includes(cls) && !is.includes(cls));
+  return { store, dropped };
 }
 
 /** A move refused because it would leave something of the install behind, or nobody can tell. Nothing was moved. */

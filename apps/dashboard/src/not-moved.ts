@@ -35,6 +35,13 @@ export function notMovedIn(body: unknown): NotMovedInstall[] {
   );
 }
 
+/** What a promote's answer warns of, read off its body (a 409's included), or none. */
+export function promoteWarningsIn(body: unknown): string[] {
+  const parsed = typeof body === 'string' ? safeParse(body) : body;
+  const list = (parsed as { warnings?: unknown } | null | undefined)?.warnings;
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+}
+
 function safeParse(body: string): unknown {
   try {
     return JSON.parse(body);

@@ -682,7 +682,11 @@ const migrationDiff = z.object({
 
 /** The Durable Object classes a version adds or removes (contracts `StoreClassDiff`). */
 const storeClassDiffOut = z.union([
-  z.object({ known: z.literal(true), added: z.array(z.string()), removed: z.array(z.string()), relisted: z.boolean() }),
+  z.object({
+    known: z.literal(true), added: z.array(z.string()), removed: z.array(z.string()), relisted: z.boolean(),
+    // Where the installs keep sign-in, when the release changes it.
+    signIn: z.object({ store: z.enum(['new', 'returning', 'left']), dropped: z.array(z.string()) }).optional(),
+  }),
   z.object({ known: z.literal(false), unrecorded: z.enum(['serving', 'incoming', 'both']) }),
 ]);
 
@@ -2623,6 +2627,7 @@ export const dashboardRoutes = defineRoutes({
       safetyCopiesSkipped: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
       installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string(), overtaken: z.boolean().optional(), intact: z.boolean().optional() })).optional(),
       heldInstalls: z.object({ suspended: z.number().int(), archived: z.number().int(), otherTeams: z.number().int() }).optional(),
+      warnings: z.array(z.string()).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/promote' },
   },

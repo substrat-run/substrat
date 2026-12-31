@@ -932,6 +932,14 @@ describe('installs a promote did not copy because they are suspended or archived
   });
 });
 
+describe('what a promote warns of', () => {
+  it('is a warning in the toast, in the control plane\'s words', () => {
+    expect(promotedToast('acme/helpdesk', 'prod', [], [], undefined, ['Sign-in moved.'])).toEqual({
+      status: 'warning', title: 'Promoted to prod, with a warning', detail: 'acme/helpdesk now serves prod from this version. Sign-in moved.',
+    });
+  });
+});
+
 describe('installs a refused promote left behind', () => {
   it('are read off the 409\'s body, in the sentence the toast uses', () => {
     const left = { scopeId: 's6', reason: 'a mark' };

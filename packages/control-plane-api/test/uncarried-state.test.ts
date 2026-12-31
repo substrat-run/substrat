@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
+import { platformActorId, scopeId, signInStoreWarning, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest, SCOPE_STORE_BINDING } from './held-manifest.js';
 import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { bindsSignInStore, classesLeftBy, classesNotNamedRefusal, uncarriedClassesOf } from '../src/uncarried-state.js';
@@ -81,10 +81,10 @@ describe('a scope whose version holds state a move does not carry stays where it
     }) as unknown as VerticalClient;
   const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
 
-  const push = async (name: string, version: string, own: readonly string[] = [], more: readonly { type: string; name: string; id: string }[] = [], publisher = 'acme') => {
+  const push = async (name: string, version: string, own: readonly string[] = [], more: readonly { type: string; name: string; id: string }[] = [], publisher = 'acme', history: readonly string[] = []) => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
-      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', ...own],
+      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', ...own, ...history],
       bindings: [SCOPE_STORE_BINDING, ...own.map((cls) => bound('AUTH', cls)), ...more],
       digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
       registry: { permissions: [], roles: [], entityGrants: [] },
@@ -166,6 +166,79 @@ describe('a scope whose version holds state a move does not carry stays where it
       adopted: [later], alreadyAdopted: [moved], installsNotMoved: [{ scopeId: left, reason: expect.stringContaining(why), intact: true }],
     })]);
     expect(await where(left)).toEqual(stayed(own.id));
+  });
+
+  it('and a release that changes where installs keep sign-in says so in its review and its answer, and goes through', async () => {
+    // A version keeps every class its migrations named, also one it binds no more.
+    const keeping = (version: string, own: string, history: string[], more: Parameters<typeof push>[3] = []) => push('desk', version, [own], more, 'acme', history);
+    const [config, identity, identityLater, configLater, identityAgain] = [
+      await keeping('1.0.0', 'ConfigDO', []), await keeping('1.1.0', 'IdentityDO', ['ConfigDO']), await keeping('1.2.0', 'IdentityDO', ['ConfigDO'], [bound('ALSO', 'IdentityDO')]),
+      await keeping('1.3.0', 'ConfigDO', ['IdentityDO']), await keeping('1.4.0', 'IdentityDO', ['ConfigDO']),
+    ];
+    const versions = `/verticals/${encodeURIComponent(config.slug)}/versions`;
+    /** Reads the review, then promotes what it showed: what each of the two says of sign-in. */
+    const release = async (from: string, to: string) => {
+      const review = (await (await app.request(`${versions}/${to}/migrations?base=${from}`, { headers })).json()) as Record<string, any>;
+      const res = await post(`/verticals/${encodeURIComponent(config.slug)}/channels/prod/promote`, { versionId: to, acknowledge: { migrationChange: true, review: review.review } });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body.warnings).toEqual(review.classes.signIn ? [signInStoreWarning(review.classes.signIn)] : undefined);
+      return review.classes.signIn;
+    };
+    expect((await promote(config.slug, config.id)).body.warnings).toBeUndefined();
+    // A preview on the script is not an install, so nobody is told of one.
+    const s = await installed(config.slug, config.id, { preview: true });
+    const ref = (await host.admin.verticalServing(staff, config.slug))!.ref;
+    await host.admin.setScopeServingRef(staff, t, s, ref);
+    expect(await release(config.id, identity.id)).toBeUndefined();
+    expect(await release(identity.id, config.id)).toBeUndefined();
+
+    const install = await installed(config.slug, config.id);
+    await host.admin.setScopeServingRef(staff, t, install, ref);
+    storeOf(ref).set(install, ROWS);
+    // The script was given the class above, so it does not start empty here.
+    expect(await release(config.id, identity.id)).toEqual({ store: 'returning', dropped: ['ConfigDO'] });
+    expect(await release(identity.id, identityLater.id)).toBeUndefined();
+    expect(await release(identityLater.id, configLater.id)).toEqual({ store: 'left', dropped: [] });
+    expect(await release(configLater.id, identityAgain.id)).toEqual({ store: 'returning', dropped: ['ConfigDO'] });
+  });
+
+  it('and one onto a script that never had the sign-in store says that it starts empty', async () => {
+    const before = await push('till', '1.0.0', ['ConfigDO']);
+    const next = await push('till', '1.1.0', ['IdentityDO']);
+    await promote(before.slug, before.id);
+    const install = await installed(before.slug, before.id);
+    const script = (await host.admin.verticalServing(staff, before.slug))!.ref;
+    await host.admin.setScopeServingRef(staff, t, install, script);
+    storeOf(script).set(install, ROWS);
+    const said = async (version: string, base: string = before.id) => {
+      const review = await app.request(`/verticals/${encodeURIComponent(before.slug)}/versions/${version}/migrations?base=${base}`, { headers });
+      return ((await review.json()) as Record<string, any>).classes.signIn;
+    };
+    const starts = { store: 'new', dropped: ['ConfigDO'] };
+    expect(await said(next.id)).toEqual(starts);
+
+    // Over a version production does not run, as an environment's review is, nothing is said of the installs here.
+    // It binds the store twice, which is the store too.
+    const later = await push('till', '1.2.0', ['IdentityDO'], [bound('ALSO', 'IdentityDO')]);
+    expect(await said(later.id, next.id)).toBeUndefined();
+    // After a serve that failed the channel names that version, and what runs is still the one before it.
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 500 }));
+    const review = await (await app.request(`/verticals/${encodeURIComponent(before.slug)}/versions/${next.id}/migrations?base=${before.id}`, { headers })).json() as { review: unknown };
+    expect((await post(`/verticals/${encodeURIComponent(before.slug)}/channels/prod/promote`, { versionId: next.id, acknowledge: { migrationChange: true, review: review.review } })).status).toBe(502);
+    expect((await host.admin.verticalServing(staff, before.slug))!.versionId).toBe(before.id);
+    expect(await said(later.id, next.id)).toEqual(starts);
+
+    // A listed app's new major is served from a script of its own (K-65): the installs here stay on theirs, and
+    // a release into their major still reaches them.
+    const major = await push('till', '2.0.0', ['IdentityDO']);
+    await host.admin.setVerticalListed(staff, before.slug, true);
+    expect(await said(major.id)).toBeUndefined();
+    const { ref, versionId, doClasses, migrationTag } = (await host.admin.verticalServing(staff, before.slug))!;
+    await host.admin.setVerticalServing(
+      staff, before.slug, { ref: `${ref}-v2`, versionId: major.id, doClasses: ['ScopeDO', 'IdentityDO'], migrationTag: 'v1' }, { ref, versionId, doClasses, migrationTag },
+      { supersede: supersedeMajor(1, new Date().toISOString()) },
+    );
+    expect(await said(next.id)).toEqual(starts);
   });
 
   it('at a rebind onto another app, with its data or without it', async () => {
