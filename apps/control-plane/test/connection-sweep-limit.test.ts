@@ -6,6 +6,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, connectionSweepName, type ConnectionSweepDo } from '@substrat-run/adapter-cloudflare';
+import { PlanimaMock } from '@substrat-run/connector-planima';
 import { connectionId, permissionKey, platformActorId, scopeId, tenantId, type Connection } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
 import {
@@ -16,7 +17,7 @@ import {
   connectionSweepRefOf,
 } from '../src/connection-sweep.js';
 import { connectionInspectorsFor, connectorSweepReadsLong } from '../src/connectors.js';
-import worker, { armUpsertedConnections } from '../src/worker.js';
+import worker, { armUpsertedConnections, ConnectionSweepDO } from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
 const MIN = 60_000;
@@ -159,5 +160,99 @@ describe("a connection's limits as the worker's object applies them", () => {
     expect(await stoppedAfter('fortnox', 80)).toBe(true);
     expect(await stoppedAfter('planima', 159)).toBe(false);
     expect(await stoppedAfter('planima', 160)).toBe(true);
+  });
+});
+
+describe('over the change of UTC day', () => {
+  it("a planima walk stopped at the long-pass limit goes on from its stored progress, and lands", async () => {
+    const slug = `plan-${ulid().toLowerCase()}`;
+    const t = tenantId.parse(ulid());
+    const sc = scopeId.parse(ulid());
+    const id = connectionId.parse(ulid());
+    const version = ulid();
+    const h = host();
+    await h.admin.registerVertical(staff, { slug, name: 'Plan', source: 'cli' });
+    await h.admin.publishVersion(staff, { id: version, verticalSlug: slug, version: `1.0.${version.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${slug}-v`, manifestJson: '{}' });
+    await h.admin.setVerticalServing(staff, slug, { versionId: version, ref: `${slug}-serving`, doClasses: [], migrationTag: 'v1' });
+    await h.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
+    await h.provisionScope(staff, { tenantId: t, scopeId: sc, vertical: slug, kind: 'served' } as never);
+    await h.admin.activateScope(staff, t, sc);
+    await h.admin.createConnection(staff, { id, tenantId: t, vertical: slug, provider: 'planima', label: 'Planima', secret: { token: 'planima-test-token' } });
+    const row = (await h.admin.listConnections(staff, { tenantId: t }))[0]!;
+    const door = { admin: h.admin, connectionGrantsInScope: async () => [{ connectionId: id, permission: permissionKey.parse('plan:record') }] } as unknown as ScopeHost;
+    await connectionInspectorsFor({})['planima']!.bindScope!(door, row, {
+      tenantId: t, scopeId: sc, vertical: slug, operation: 'maintenance/record-plan', permission: 'plan:record',
+      organizationId: null, currency: 'SEK', horizonYears: 50,
+      // A fixed window: the default one moves with the year, and a moved window starts a walk over.
+      window: { fromYear: 2026, toYear: 2030 },
+    });
+
+    // Three facilities keep each day under the provider's rate window, so nothing sleeps.
+    const planima = new PlanimaMock({
+      facilities: [1, 2, 3].map((n) => ({ id: n, name: `Block ${n}`, organizationId: 1 })),
+      actions: [1, 2, 3].map((n) => ({ id: 1000 + n, name: `Action ${n}`, facility_id: n, year: 2028, status: 'planned', total_price: 1000 })),
+    });
+    let refusing = true;
+    const asked: string[] = [];
+    const landed: unknown[] = [];
+    const bindings = {
+      ...env,
+      DIRECTORY_BACKUPS: undefined,
+      CONNECTOR_SWEEP_OWNER: 'connection',
+      CONNECTOR_SWEEP_CHECK: undefined,
+      PLANIMA_API_BASE: planima.apiBase,
+      PLATFORM_SECRET: 'test-secret',
+      DISPATCH: {
+        get: () => ({
+          fetch: async (input: string | Request, init?: RequestInit) => {
+            const req = new Request(input as string, init);
+            if (new URL(req.url).pathname !== '/internal/connector-invoke') return new Response('not here', { status: 404 });
+            landed.push(await req.json());
+            return Response.json({ result: null });
+          },
+        }),
+      },
+    };
+    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      asked.push(new URL(url).pathname);
+      if (refusing && url.includes('/facilities/3/')) return new Response('no', { status: 404 });
+      return (await planima.fetch(url, init as never)) as unknown as Response;
+    });
+    const alarm = () => runInDurableObject(stubOf(id), async (_i, state) => new ConnectionSweepDO(state, bindings as never).alarm!());
+    const used = (value?: { day: string; runs: number; activeMs: number }) =>
+      runInDurableObject(stubOf(id), async (_i, state) => (value ? state.storage.put('day', value) : undefined));
+    const stored = () => h.admin.listConnectorState(id, '', { tenantId: t });
+    const progress = async () => (await stored()).filter((e) => !e.key.startsWith('platform:'));
+    const spies = quiet();
+    try {
+      await runInDurableObject(stubOf(id), async (_i, state) =>
+        new ConnectionSweepDO(state, bindings as never).ensure(connectionSweepRefOf(row)));
+      // Just short of planima's 160 minutes, far past the 80 another connector has: it still runs.
+      await used({ day: new Date().toISOString().slice(0, 10), runs: 0, activeMs: CONNECTION_SWEEP_DAILY_LIMITS.longPassActiveMs - 1 });
+      await alarm();
+      const resumes = (await alarmOf(row))!;
+      expect(resumes).toBeGreaterThan(Date.now());
+      expect(JSON.stringify(await progress())).toContain('"read":{"1":');
+      expect(landed).toEqual([]);
+      const kept = await progress();
+      const requests = asked.length;
+      await alarm();
+      expect(asked).toHaveLength(requests);
+      expect(await progress()).toEqual(kept);
+
+      vi.useFakeTimers({ toFake: ['Date'], now: resumes + 1 });
+      refusing = false;
+      asked.length = 0;
+      await alarm();
+      // The facility it had not read comes first; the two it had are read again only to be landed.
+      expect(asked.filter((p) => p.endsWith('/buildings'))[0]).toContain('/facilities/3/');
+      expect(landed.length).toBeGreaterThan(0);
+      expect(JSON.stringify(await progress())).toContain('lastSync');
+    } finally {
+      vi.useRealTimers();
+      fetched.mockRestore();
+      spies.forEach((x) => x.mockRestore());
+    }
   });
 });
