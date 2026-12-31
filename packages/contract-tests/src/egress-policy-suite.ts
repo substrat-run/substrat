@@ -85,21 +85,6 @@ export function egressPolicyContractSuite(adapterName: string, makeFixture: () =
       expect(await audited(t)).toHaveLength(2);
     });
 
-    it('copies one app to another only while the first still holds it and the second holds none or the same', async () => {
-      const t = await team();
-      const carry = (policy: EgressTenantPolicy) => admin.setEgressPolicy!(staff, t, 'acme/board', policy, { carriedFrom: APP });
-      await set(t, { deny: ['newer.example.com'] });
-      await expect(carry(DENY)).rejects.toMatchObject({ code: 'conflict' });
-      expect(await held(t, 'acme/board')).toBeNull();
-      await set(t, DENY);
-      expect(await carry(DENY)).toEqual({ changed: true, before: null });
-      expect(await audited(t)).toContainEqual({ actor: staff, before: { policy: null }, after: { vertical: 'acme/board', policy: DENY, carriedFrom: APP } });
-      expect(await carry(DENY)).toMatchObject({ changed: false });
-      await set(t, { deny: ['own.example.com'] }, 'acme/board');
-      await expect(carry(DENY)).rejects.toMatchObject({ code: 'conflict' });
-      expect(await held(t, 'acme/board')).toEqual({ deny: ['own.example.com'] });
-    });
-
     it('goes with the app: one registered later under the same name starts with none, and every other list stays', async () => {
       const [t, other] = [await team(), await team()];
       const slug = `acme/gone-${ulid().toLowerCase()}`;

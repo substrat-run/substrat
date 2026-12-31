@@ -3417,13 +3417,6 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     await directory.setEgressPolicy(other, 'acme/crm', policy, entry(other, 'setEgressPolicy') as never);
     expect([await directory.egressPolicyOf(t, 'acme/crm'), await directory.egressPolicyOf(t, 'acme/board')]).toEqual([policy, board]);
 
-    // A copy made by a move is judged in the object against the list it copies, and its admin row names that app.
-    await directory.setEgressPolicy(t, 'acme/board', null, entry(t, 'setEgressPolicy') as never);
-    await expect(() => directory.setEgressPolicy(t, 'acme/board', board, entry(t, 'setEgressPolicy') as never, 'acme/crm')).rejects.toThrow(/changed while/);
-    await directory.setEgressPolicy(t, 'acme/board', policy, entry(t, 'setEgressPolicy') as never, 'acme/crm');
-    expect((await actionsOf(directory, t, 'setEgressPolicy')).at(-1)).toEqual([{ policy: null }, { vertical: 'acme/board', policy, carriedFrom: 'acme/crm' }]);
-    await directory.setEgressPolicy(t, 'acme/board', board, entry(t, 'setEgressPolicy') as never);
-
     // The app deleted: its entry leaves the object's row and a tenant's here, one admin row each, and a new app of that name has none.
     const before = (await actionsOf(directory, t, 'setEgressPolicy')).length;
     await directory.deleteVertical('acme/crm', { ...entry(t, 'deleteVertical'), tenantId: null } as never);

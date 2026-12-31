@@ -1808,6 +1808,8 @@ needed:
 - Switching the fence on. `GATED_FENCE=on` is set in one step on both workers of the environment: the egress
   worker (`apps/vertical-egress/wrangler.jsonc`), which holds the calls, and the control plane
   (`apps/control-plane/wrangler.jsonc`), which tells a team whether its own list of outside hosts is in effect.
+  It says so for an app named in `FACET_EGRESS_APPS` whose scripts were all uploaded on a trusted host build. Push an
+  app again after naming it there, since the exit is set at the upload.
   It is a var in both files, never a secret, and `pnpm lint:wrangler-config` refuses one without the other. A
   list a team saved before that day holds from the app's next call, so every team that keeps one is told first,
   with the date: the teams are those whose `tenants` row has an `egress_policies`.

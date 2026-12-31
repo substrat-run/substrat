@@ -2729,6 +2729,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   FACET_EGRESS_APPS?: string;
   /**
+   * D-91: `on` says the environment's egress fence is on, as `GATED_FENCE` on the egress worker makes it. Here
+   * it only decides what a team is told: whether its own list of outside hosts is in effect for an app. Set in
+   * one step with the egress worker's, as a var in both wrangler configs (`lint:wrangler-config` refuses one
+   * without the other). Unset, as everywhere: no list is said to be in effect.
+   */
+  GATED_FENCE?: string;
+  /**
    * Track B (#3466): `all`, or exact registry app IDs, comma-separated, whose scope supervisors verify a
    * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
    * release cannot take the path is refused, with the reason in the log, and so is every app where this
@@ -3220,6 +3227,12 @@ function facetEgressUploadOptions(env: Pick<Env, 'FACET_EGRESS_APPS'>): { facetE
     console.warn(`No pushed app's scope facets reach the egress gate. FACET_EGRESS_APPS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { facetEgressApps: selection.apps } : {};
+}
+
+/** D-91: the apps a team's own list of outside hosts can hold for, while the fence is on; none while it is off. */
+export function gatedFenceOptions(env: Pick<Env, 'GATED_FENCE' | 'FACET_EGRESS_APPS' | 'EGRESS_GATE_SERVICE'>): { gatedFence?: { apps: ReadonlySet<string> | 'all' } } {
+  const { facetEgressApps: apps } = facetEgressUploadOptions(env);
+  return env.GATED_FENCE === 'on' && apps && egressGateUploadOptions(env).egressGate ? { gatedFence: { apps } } : {};
 }
 
 const supervisorSignedRefusalLogged = new Set<string>();
@@ -8468,6 +8481,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
     ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
     ...scopeFacetMoveUploadOptions(env),
+    ...gatedFenceOptions(env),
     ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
     ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
     ...(env.ENVIRONMENT_RECORDED_CONNECTIONS === 'on' ? { environmentRecordedConnections: true } : {}),

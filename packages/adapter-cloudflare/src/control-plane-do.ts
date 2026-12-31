@@ -5753,7 +5753,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** D-91: the tenant's own egress policy for one app, set or taken away with its admin row (`HostAdmin.setEgressPolicy`). */
-  setEgressPolicy(tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit?: AdminEntryInput, carriedFrom?: string): EgressPolicySet | Promise<EgressPolicySet> {
+  setEgressPolicy(tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit?: AdminEntryInput): EgressPolicySet | Promise<EgressPolicySet> {
     if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
     // One kept for a name no app has would be the next app's of that name. Asked in the step that writes.
     const judgeApp = () => {
@@ -5763,13 +5763,13 @@ export class ControlPlaneDO extends DurableObject {
       return this.scopeStep(tenantId, async () => {
         judgeApp();
         // Judged here first, so a refusal keeps its code: one thrown in the object crosses the hop as text.
-        judgeEgressPolicy(await this.tenantRowRead(tenantId), tenantId, vertical, policy, carriedFrom);
-        return this.tenantRowFirst<EgressPolicySet>(tenantId, { kind: 'egress', vertical, policy, audit: cutoverEntryOf(audit), ...(carriedFrom ? { carriedFrom } : {}) });
+        judgeEgressPolicy(await this.tenantRowRead(tenantId), tenantId, vertical, policy);
+        return this.tenantRowFirst<EgressPolicySet>(tenantId, { kind: 'egress', vertical, policy, audit: cutoverEntryOf(audit) });
       });
     }
     judgeApp();
     const store = { sql: this.sql, admin: (entry: unknown) => this.recordAdmin(entry as AdminEntryInput) };
-    return this.ctx.storage.transactionSync(() => setEgressPolicyIn(store, tenantId, vertical, policy, cutoverEntryOf(audit), carriedFrom));
+    return this.ctx.storage.transactionSync(() => setEgressPolicyIn(store, tenantId, vertical, policy, cutoverEntryOf(audit)));
   }
 
   /** D-91: the tenant's own egress policy for one app (`HostAdmin.egressPolicyOf`). */

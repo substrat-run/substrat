@@ -1079,7 +1079,7 @@ export interface ControlPlaneStub {
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
   /** D-91: the tenant's own egress policy for one app; called through `reply`. */
-  setEgressPolicy(tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit: AdminEntry, carriedFrom?: string): Promise<{ changed: boolean; before: EgressPolicyAnswer }>;
+  setEgressPolicy(tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit: AdminEntry): Promise<{ changed: boolean; before: EgressPolicyAnswer }>;
   egressPolicyOf(tenantId: string, vertical: string): Promise<EgressPolicyAnswer>;
   backgroundHoldOf(tenantId: string): Promise<string | null>;
   tenantStatusOf(tenantId: string): Promise<string | null>;
@@ -13171,10 +13171,10 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const changed of paused.changed ?? paused.tenants) await this.deliverLifecycles(actor, { tenantId: changed as TenantId });
         return { payer: paused.payer as TenantId, tenants: paused.tenants.map((t) => t as TenantId) };
       },
-      setEgressPolicy: async (actor, tenantId, vertical: string, policy: EgressTenantPolicy | null, opts?: { carriedFrom?: string }) =>
+      setEgressPolicy: async (actor, tenantId, vertical: string, policy: EgressTenantPolicy | null) =>
         // Judged on the stored policies and audited in the DO's one write; it fills `before` and `after`.
         this.directory('setEgressPolicy', tenantId, verticalSlug.parse(vertical), policy === null ? null : egressTenantPolicySchema.parse(policy),
-          this.adminEntry(actor, 'setEgressPolicy', { tenantId, vertical }, null, null), opts?.carriedFrom),
+          this.adminEntry(actor, 'setEgressPolicy', { tenantId, vertical }, null, null)),
       egressPolicyOf: async (_actor, tenantId, vertical: string) => this.cp.egressPolicyOf(tenantId, vertical),
       backgroundPauseOf: async (_actor, tenantId) => this.cp.backgroundPauseOf(tenantId),
       backgroundHoldOf: async (_actor, tenantId) => this.cp.backgroundHoldOf(tenantId),

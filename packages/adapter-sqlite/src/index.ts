@@ -16251,7 +16251,7 @@ export class SqliteScopeHost implements ScopeHost {
         );
         return { payer, tenants };
       },
-      setEgressPolicy: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, policy: EgressTenantPolicy | null, opts?: { carriedFrom?: string }) => {
+      setEgressPolicy: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, policy: EgressTenantPolicy | null) => {
         const app = verticalSlug.parse(vertical);
         const next = policy === null ? null : egressTenantPolicySchema.parse(policy);
         let out!: EgressPolicyWrite;
@@ -16261,9 +16261,9 @@ export class SqliteScopeHost implements ScopeHost {
           if (row.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and keeps no list of outside hosts`);
           // One kept for a name no app has would be the next app's of that name.
           if (next !== null && !readVertical(app)) throw substratError('not_found', `unknown app '${app}'`);
-          out = egressPolicyWrite(row.held, app, next, opts?.carriedFrom);
+          out = egressPolicyWrite(row.held, app, next);
           return out.changed && this.directory.prepare('UPDATE tenants SET egress_policies = ? WHERE tenant_id = ?').run(out.column, tenantId).changes > 0;
-        }, () => this.recordAdmin(actor, 'setEgressPolicy', { tenantId, vertical: app }, { policy: out.before }, { vertical: app, policy: egressPolicyIn(out.column, app), ...(opts?.carriedFrom ? { carriedFrom: opts.carriedFrom } : {}) }));
+        }, () => this.recordAdmin(actor, 'setEgressPolicy', { tenantId, vertical: app }, { policy: out.before }, { vertical: app, policy: egressPolicyIn(out.column, app) }));
         return { changed: out.changed, before: out.before };
       },
       egressPolicyOf: async (_actor: PlatformActorId, tenantId: TenantId, vertical: string) =>

@@ -4400,10 +4400,9 @@ export interface HostAdmin {
    * never widens them. Audited with the policy before and after; a write that changes nothing writes no row.
    * Judged and written in one transaction on the tenant's own row. Optional: a host without it stores
    * none. Unknown tenant, or an app that is not registered: `not_found`; stored policies that cannot be
-   * read, or a reaped tenant: `conflict`. `carriedFrom` is for a move of an install from that app: written
-   * only while that app holds this policy and this one none, else `conflict`, and the admin row names it.
+   * read, or a reaped tenant: `conflict`.
    */
-  setEgressPolicy?(actor: PlatformActorId, tenantId: TenantId, vertical: string, policy: EgressTenantPolicy | null, opts?: { carriedFrom?: string }): Promise<{ changed: boolean; before: EgressPolicyAnswer }>;
+  setEgressPolicy?(actor: PlatformActorId, tenantId: TenantId, vertical: string, policy: EgressTenantPolicy | null): Promise<{ changed: boolean; before: EgressPolicyAnswer }>;
   /** The tenant's own egress policy for the app, null for none, `'unreadable'` when what is stored is not one. Unknown tenant: null. */
   egressPolicyOf?(actor: PlatformActorId, tenantId: TenantId, vertical: string): Promise<EgressPolicyAnswer>;
   /** The background pause on a tenant's own row (`setBackgroundPause`): when it lapses, or null for none. Unknown tenant: null. */

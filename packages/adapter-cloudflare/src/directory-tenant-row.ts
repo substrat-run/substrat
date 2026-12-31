@@ -75,19 +75,19 @@ export interface EgressPolicySet {
 /** The write of a tenant's egress policy judged on the tenant's row: a reaped tenant keeps none. */
 export function judgeEgressPolicy(
   row: { status?: string | null; egress_policies?: string | null } | null | undefined,
-  tenantId: string, vertical: string, policy: EgressTenantPolicy | null, carriedFrom?: string,
+  tenantId: string, vertical: string, policy: EgressTenantPolicy | null,
 ): EgressPolicyWrite {
   if (row?.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and keeps no list of outside hosts`);
-  return egressPolicyWrite(row?.egress_policies ?? null, vertical, policy, carriedFrom);
+  return egressPolicyWrite(row?.egress_policies ?? null, vertical, policy);
 }
 
 /** The tenant's own egress policy for `vertical`, judged on the row and written to it, with its admin row when it changed. */
-export function setEgressPolicyIn(store: TenantRowStore, tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit: CutoverAdminEntry | null, carriedFrom?: string): EgressPolicySet {
+export function setEgressPolicyIn(store: TenantRowStore, tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit: CutoverAdminEntry | null): EgressPolicySet {
   const row = store.sql.exec('SELECT egress_policies, status FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { egress_policies: string | null; status: string } | undefined;
-  const { changed, before, column } = judgeEgressPolicy(row, tenantId, vertical, policy, carriedFrom);
+  const { changed, before, column } = judgeEgressPolicy(row, tenantId, vertical, policy);
   if (!changed) return { changed, before };
   writeRow(store, tenantId, 'egress_policies = ?', '', column, tenantId);
-  if (audit) store.admin({ ...audit, before: { policy: before }, after: { vertical, policy: egressPolicyIn(column, vertical), ...(carriedFrom ? { carriedFrom } : {}) } });
+  if (audit) store.admin({ ...audit, before: { policy: before }, after: { vertical, policy: egressPolicyIn(column, vertical) } });
   return { changed, before };
 }
 
@@ -150,7 +150,7 @@ export type TenantRowOp =
   /** D-88's background pause, as `hold`. */
   | { kind: 'pause'; until: string | null; audit: CutoverAdminEntry | null }
   /** D-91: the tenant's own egress policy for one app. */
-  | { kind: 'egress'; vertical: string; policy: EgressTenantPolicy | null; audit: CutoverAdminEntry | null; carriedFrom?: string }
+  | { kind: 'egress'; vertical: string; policy: EgressTenantPolicy | null; audit: CutoverAdminEntry | null }
   | { kind: 'check'; at: string; notBefore: string }
   | { kind: 'notice'; notice: string }
   | { kind: 'peer'; write: PeerBindingWrite };
@@ -176,7 +176,7 @@ export function runTenantRowOp(store: TenantRowStore, tenantId: string, op: Tena
       return { row: written };
     }
     case 'egress':
-      return { row: setEgressPolicyIn(store, tenantId, op.vertical, op.policy, op.audit, op.carriedFrom) };
+      return { row: setEgressPolicyIn(store, tenantId, op.vertical, op.policy, op.audit) };
     case 'check':
       return { row: claimServingCheckIn(store, tenantId, op.at, op.notBefore) };
     case 'notice':
