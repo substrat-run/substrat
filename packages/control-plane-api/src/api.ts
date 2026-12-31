@@ -8648,8 +8648,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     throw new ControlPlaneError(
       409,
       `scope ${scope.id} has data in the script app '${scope.vertical}' is served from, and the platform has no record that it runs there, ` +
-        `so it would start without that data. Nothing was changed. Serve the app's own version first, then send this again: promote it to ` +
-        'prod, or ask platform staff to adopt the scope onto its serving script',
+        `so it would start without that data. Nothing was changed. Platform staff look at where the scope's data is before it moves: ask them`,
     );
   };
 

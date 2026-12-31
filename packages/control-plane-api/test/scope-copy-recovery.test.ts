@@ -966,7 +966,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       const before = await stateOf(sid, target());
       expect(before).toMatchObject({ there: false, ledger: {} });
       const res = await call(sid);
-      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('Serve the app\'s own version first')]);
+      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/Nothing was changed\. Platform staff look at where the scope's data is before it moves: ask them/)]);
       expect(await stateOf(sid, target())).toEqual(before);
 
       const adopted = await post(sid, 'adopt-serving', {});
@@ -986,7 +986,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       storesOf(SERVING).set(sid, { tables: notes('unrouted'), loadStamp: ulid(), revision: '1' });
       const before = await stateOf(sid, TARGET_SERVING);
       const res = await post(sid, 'rebind-vertical', { vertical: TARGET, abandonData: true });
-      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('Serve the app\'s own version first')]);
+      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/Nothing was changed\. Platform staff look at where the scope's data is before it moves: ask them/)]);
       expect(await stateOf(sid, TARGET_SERVING)).toEqual(before);
     });
 
