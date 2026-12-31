@@ -242,6 +242,7 @@ interface Target {
  * ask, and kept as a promise so concurrent connections share one read.
  */
 export class LandingPass {
+  private readonly scopes = new Map<TenantId, Promise<Scope[]>>();
   private readonly targets = new Map<string, Promise<Target[]>>();
   private readonly held = new Map<string, Promise<ProjectedConnectionGrant[]>>();
   private readonly exclusive = new Map<string, Promise<ExclusiveLandings>>();
@@ -353,13 +354,46 @@ export class LandingPass {
     return out;
   }
 
+  /**
+   * What a sweep of `connection` runs against: the version each install it can land in runs, the
+   * bindings it holds and the keys it is granted. Two equal answers mean a failed sweep would be run
+   * against the same things. Sync cursors and health are left out, since a sweep writes those itself.
+   * A connection a scope owns is swept against that scope, which need not be an install (a named
+   * environment's is not), so its own row says what it runs: a serve binds the version there.
+   */
+  async stateOf(connection: Connection): Promise<string> {
+    const own = connection.ownerScopeId;
+    const targets = (await this.targetsOf(connection.tenantId, connection.vertical)).filter((t) => own === null || t.scope.id === own);
+    const owner = own === null ? undefined : (await this.scopesOf(connection.tenantId)).find((s) => s.id === own);
+    const bindings = (await binderOf(this.input, connection)?.list(this.host, connection)) ?? [];
+    const grants = (await this.host.admin.listConnectionGrants(this.actor, connection.tenantId)).filter(
+      (g) => g.connectionId === connection.id && g.revokedAt === null,
+    );
+    return JSON.stringify([
+      targets.map((t) => `${t.scope.id}@${t.versionId ?? ''}`).sort(),
+      ...(owner ? [[owner.id, owner.verticalVersionId, owner.servingRef ?? null]] : []),
+      bindings.map((b) => [b.scopeId, b.operation, b.permission, (b as { boundAt?: string }).boundAt ?? ''].join('|')).sort(),
+      grants.map((g) => JSON.stringify([g.scopeId, g.permission, g.entity ?? null, g.expiresAt])).sort(),
+    ]);
+  }
+
+  /** Every scope of `tenantId`, read once per pass. */
+  private scopesOf(tenantId: TenantId): Promise<Scope[]> {
+    let found = this.scopes.get(tenantId);
+    if (!found) {
+      found = this.listScopes({ tenantId });
+      this.scopes.set(tenantId, found);
+    }
+    return found;
+  }
+
   /** Every primary, active install of `vertical` in `tenantId`, with what its running version declares. */
   private targetsOf(tenantId: TenantId, vertical: string): Promise<Target[]> {
     const key = `${tenantId}\u0000${vertical}`;
     let found = this.targets.get(key);
     if (!found) {
       found = (async () => {
-        const scopes = (await this.listScopes({ tenantId })).filter(
+        const scopes = (await this.scopesOf(tenantId)).filter(
           (s) => s.vertical === vertical && s.status === 'active' && isPrimaryScope(s),
         );
         if (scopes.length === 0) return [];

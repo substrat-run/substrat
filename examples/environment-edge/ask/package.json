@@ -48,8 +48,8 @@
   },
   "scripts": {
     "entry": "substrat entry",
-    "typecheck": "substrat entry && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
-    "check": "substrat entry && substrat push --check",
+    "typecheck": "substrat entry --check && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "check": "substrat entry --check && substrat push --check",
     "push": "substrat entry && substrat push"
   },
   "dependencies": {

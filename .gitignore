@@ -30,6 +30,9 @@ dist-worker/
 # Filled platform secret files (templates in secrets/*.example stay committed)
 secrets/*.env
 
+# Where scripts/directory-lake-census.mjs keeps a walk's progress (counts and cursors)
+.directory-lake-census.json*
+
 # Builder studio projects — each is its OWN git repo (builder-studio.md §4.6);
 # never part of this repo. The nested .git keeps their history out of ours.
 .builder/
@@ -45,6 +48,7 @@ packages/template-check/tsconfig.worker.json
 packages/template-check/vitest.config.ts
 packages/template-check/GENERATED.md
 packages/template-check/builder/
+packages/template-check/blank/
 
 # ticket0 local model credentials
 demos/*/.env

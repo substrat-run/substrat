@@ -29,7 +29,7 @@ const script = (ref: string, over: Partial<WireReadinessScript> = {}): WireReadi
 const counts = (refused = 0) => ({
   since: W0,
   until: W1,
-  tally: { signedAccepted: 5, legacyAccepted: refused, dualMismatch: 0, fault: 0, refused, noise: 3, unknown: 0 },
+  tally: { signedAccepted: 5, legacyAccepted: refused, dualMismatch: 0, fault: 0, refused, noise: 3, unknown: 0, legacyAcceptedByKind: { route: refused, call: 0, unknown: 0 } },
   sampled: false,
   complete: true,
 });

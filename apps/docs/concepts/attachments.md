@@ -305,8 +305,9 @@ alone stops a row that committed from losing its bytes:
   needs its caller to have checked it (`copiesSettled`).
 
 On the hosted platform the control plane's scheduled pass runs the sweep. It is off until the
-platform turns it on, and it runs as a dry run before any delete. It visits a bounded window of
-scopes per pass. It checks the ledger itself and asks only the deployment that serves the scope.
+platform turns it on, and it runs as a dry run before any delete. It visits a scope at most
+once a day, and a bounded number of scopes per pass. It checks the ledger itself and asks only the
+deployment that serves the scope.
 A scope held by an unsettled copy is counted as refused, never skipped silently. Every pass that
 finds or deletes an orphan leaves a `sweepOrphanAttachments` row in the admin log, with the keys.
 In delete mode, a scope is swept for real only after a dry run of it is in that log from the

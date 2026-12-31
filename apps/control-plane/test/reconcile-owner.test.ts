@@ -1,10 +1,11 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, ControlPlaneDO, tenantDueWorkName, type TenantDueItem, type TenantDueRow } from '@substrat-run/adapter-cloudflare';
-import { RECONCILE_ALARM_ACTOR } from '@substrat-run/control-plane-api';
-import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { ControlPlaneError, RECONCILE_ALARM_ACTOR } from '@substrat-run/control-plane-api';
+import { RUNNING_VERSION_HEADER, platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ROLE_NOT_ON_SCOPE_TYPE, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { RECONCILE_WARMUP_CHECK_MS } from '../src/constants.js';
+import { reconcileFailureReason } from '../src/reconcile-failure.js';
 import { reconcileWarmupName, startReconcileWarmup } from '../src/reconcile-warmup.js';
 import worker, { ReconcileWarmupDO, TenantDueWorkDO } from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -90,6 +91,29 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     return s;
   };
   const record = (s: ScopeId) => host().admin.getScopeRecord(staff, t, s);
+  const failures = (s: ScopeId, operation = 'sweep.provision-reconcile') => host().admin.listOpsFailures(staff, { scopeId: s, operation });
+  /** One alarm per answer, on one install, and how many rows staff hold for it after each. */
+  const told = async (s: ScopeId, answers: (() => Response)[], freshBefore?: number): Promise<number[]> => {
+    const ns = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
+    const counts: number[] = [];
+    await runInDurableObject(ns.get(ns.idFromName(tenantDueWorkName(t))), async (_instance, state) => {
+      const key = `row:reconcile:${s}`;
+      for (const [i, answer] of answers.entries()) {
+        const app = {
+          PLATFORM_SECRET: 'test-secret',
+          DISPATCH: { get: () => ({ fetch: async (url: string) => (new URL(url).pathname === '/internal/reconcile' ? answer() : new Response('{}', { status: 404 })) }) },
+        };
+        const owner = new TenantDueWorkDO(state, { ...env, RECONCILE_OWNER: 'tenant', ...app } as never);
+        await owner.ensure(t, [{ kind: 'reconcile', unit: s, dueAt: Date.now() - 1, ...(i === freshBefore ? { fresh: true } : {}) }]);
+        await state.storage.put(key, { ...(await state.storage.get<TenantDueRow>(key)), nextAt: Date.now() - 1 });
+        await state.storage.setAlarm(Date.now() + 60_000);
+        await owner.alarm();
+        counts.push((await failures(s)).length);
+      }
+      await state.storage.deleteAll();
+    });
+    return counts;
+  };
 
   beforeAll(async () => {
     await warmControlPlane(env.CONTROL_PLANE);
@@ -245,6 +269,118 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     expect(standing!.nextAt).toBeGreaterThanOrEqual(at + 6 * 60 * 60_000);
     expect(await fire(t, s, deployment(501))).toBeUndefined();
     expect((await record(s))?.provisionedVersionId).toBeNull();
+  });
+
+  it('tells staff once a day of an install that fails from the third try in a row, without the words its app answered', async () => {
+    // A version that retires a key: an answer that does not say it finished leaves the install due again.
+    const retiring = ulid();
+    await host().admin.publishVersion(staff, {
+      id: retiring, verticalSlug: slug, version: `1.1.0-${retiring.toLowerCase()}`, manifestDigest: 'm2', permissionDigest: 'p2', migrationDigest: 'g2',
+      deploymentRef: `${slug}-2`,
+      manifestJson: JSON.stringify({
+        version: '1.1.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm2', permission: 'p2', migration: 'g2' },
+        registry: { permissions: [], roles: [], entityGrants: [{ entityType: 'note', permissions: [], retired: ['note:read'], bootstrap: true }] },
+      }),
+    });
+    const refused = () => Response.json({ detail: 'no room for Ada Lovelace', code: 'conflict', reason: 'site_full' }, { status: 409 });
+    const open = () => Response.json({ owner: ulid() });
+    const finished = () => Response.json({ owner: ulid(), retirementsLeftOpen: 0 });
+    const on = async (): Promise<ScopeId> => {
+      const s = await install();
+      await host().admin.bindScopeVersion(staff, t, s, retiring);
+      return s;
+    };
+
+    const failing = await on();
+    expect(await told(failing, [refused, refused, refused, refused, refused])).toEqual([0, 0, 1, 1, 1]);
+    const [row] = await failures(failing);
+    expect(row).toMatchObject({ tenantId: null, scopeId: failing, version: retiring, status: 409 });
+    expect(row!.message).toBe(
+      `scope ${failing}, version ${retiring}, 3 tries in a row: the app's deployment answered 409 (conflict); the log has the words`,
+    );
+    // A run that reconciled ends the count, whether it finished the install or left it owed something.
+    expect(await told(await on(), [refused, refused, finished, refused, refused])).toEqual([0, 0, 0, 0, 0]);
+    expect(await told(await on(), [open, open, open, refused, refused, open, refused, refused])).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+    // So does fresh work: what failed before it says nothing about it.
+    expect(await told(await on(), [refused, refused, refused, refused], 2)).toEqual([0, 0, 0, 0]);
+  });
+
+  const publish = async (): Promise<string> => {
+    const next = ulid();
+    await host().admin.publishVersion(staff, {
+      id: next, verticalSlug: slug, version: `1.2.0-${next.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${slug}-3`,
+    });
+    return next;
+  };
+  /** The app installed in `n` tenants of its own: a row about a version is one for all of them. */
+  const installsOf = async (n: number): Promise<{ t: TenantId; s: ScopeId }[]> => {
+    const installs: { t: TenantId; s: ScopeId }[] = [];
+    for (let i = 0; i < n; i++) {
+      const at = { t: tenantId.parse(ulid()), s: scopeId.parse(ulid()) };
+      await host().admin.createTenant(staff, { id: at.t, slug: `also-${at.t.toLowerCase()}`, name: 'Also owed' });
+      await host().provisionScope(staff, { tenantId: at.t, scopeId: at.s, vertical: slug });
+      await host().admin.activateScope(staff, at.t, at.s);
+      installs.push(at);
+    }
+    return installs;
+  };
+  /** Every install bound to `next`, then each tenant's alarm at the same time, all answered `answer`. */
+  const refusedAtOnce = async (next: string, answer: (running: string) => Response, installs: { t: TenantId; s: ScopeId }[]) => {
+    const app = {
+      PLATFORM_SECRET: 'test-secret',
+      DISPATCH: { get: () => ({ fetch: async (url: string) => (new URL(url).pathname === '/internal/reconcile' ? answer(next) : new Response('{}', { status: 404 })) }) },
+    };
+    for (const { t: of, s } of installs) await host().admin.bindScopeVersion(staff, of, s, next);
+    await Promise.all(installs.map(({ t: of, s }) => fire(of, s, app)));
+  };
+  const cannot = (version: string) => host().admin.listOpsFailures(staff, { operation: 'sweep.provision-cannot-reconcile', vertical: slug, version });
+
+  it('counts an install whose version has no reconcile in the log, and tells staff nothing: nothing failed', async () => {
+    const [install] = await installsOf(1);
+    const version = await publish();
+    const log = vi.spyOn(console, 'log');
+    try {
+      await refusedAtOnce(version, () => Response.json({ detail: 'not for Ada Lovelace' }, { status: 501 }), [install!]);
+      const counted = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('provision-reconcile.unsupported'));
+      expect(counted.map((line) => JSON.parse(line) as unknown)).toEqual([
+        { event: 'provision-reconcile.unsupported', tenantId: install!.t, scopeId: install!.s, versionId: version },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+    expect(await cannot(version)).toEqual([]);
+    expect(await failures(install!.s)).toEqual([]);
+  });
+
+  it('tells staff once per version and scope type of a role that type does not declare', async () => {
+    const installs = await installsOf(3);
+    await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_instance, state) => {
+      for (const { s } of installs.slice(1)) state.storage.sql.exec("UPDATE scopes SET scope_type = 'site' WHERE scope_id = ?", s);
+    });
+    const refused = (running: string) =>
+      Response.json({ detail: "no role 'x' for Ada Lovelace", reason: ROLE_NOT_ON_SCOPE_TYPE }, { status: 403, headers: { [RUNNING_VERSION_HEADER]: running } });
+    const id = await publish();
+    await refusedAtOnce(id, refused, installs);
+    const rows = await cannot(id);
+    expect(rows.map((r) => [r.stage, r.scopeId, r.status]).sort()).toEqual([['home', null, 403], ['site', null, 403]]);
+    expect(rows.find((r) => r.stage === 'site')!.message).toMatch(/scope type site, first met on scope .*seats a role this scope type does not declare/);
+    expect(rows.map((r) => r.message).join()).not.toContain('Ada');
+  });
+
+  it("repeats no word of the app's in a reason: the status, the platform's codes and its own reasons", () => {
+    const answered = (status: number, body: object) =>
+      new ControlPlaneError(status, String((body as { detail?: string }).detail ?? 'x'), undefined, { body: JSON.stringify(body) });
+    const said = "; the log has the words";
+    expect(reconcileFailureReason(answered(409, { detail: 'no owner of record for scope 01J — cannot reconcile; re-run the full install' }))).toMatch(/holds no owner of record.*do not run it again/);
+    expect(reconcileFailureReason(answered(500, { detail: 'Ada Lovelace' }))).toBe(`the app's deployment answered 500${said}`);
+    expect(reconcileFailureReason(answered(409, { code: 'conflict', reason: 'ada_lovelace' }))).toBe(`the app's deployment answered 409 (conflict)${said}`);
+    expect(reconcileFailureReason(answered(403, { code: 'ada_lovelace', reason: ROLE_NOT_ON_SCOPE_TYPE }))).toBe(`the app's deployment answered 403 (${ROLE_NOT_ON_SCOPE_TYPE})${said}`);
+    // What the deployment's code threw comes in the transport's sentence.
+    // Nor is the deployment said to have been silent: a plain error can follow its good answer.
+    const none = 'the run failed';
+    expect(reconcileFailureReason(new ControlPlaneError(0, 'control plane unreachable: Ada Lovelace'))).toBe(`${none}${said}`);
+    expect(reconcileFailureReason(new ControlPlaneError(504, 'Ada Lovelace'))).toBe(`${none} (504)${said}`);
+    expect(reconcileFailureReason(new Error('Ada Lovelace'))).toBe(`${none}${said}`);
   });
 
   it('ends a standing back-off for new work, also when it lands during a run that fails, and for nothing else', async () => {

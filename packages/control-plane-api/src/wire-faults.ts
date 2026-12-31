@@ -8,6 +8,14 @@
  * once over at most a day, and says when the answer is an estimate or was cut short. A person who needs
  * an exact number asks for a shorter window.
  *
+ * **Only this fleet's scripts are counted.** The log store groups by script over the whole account, so a
+ * line may come from a script that is not one of this environment's own. Those are counted apart, under
+ * their own name (`notThisFleet`), and never in the rows or the totals; a line naming no script is among
+ * them. This fleet is the scripts the wire walk reaches (`wireInventory`), listed when the report is read
+ * and kept a few minutes with the counts: a script created since, or one retired inside the window, is counted
+ * apart too. When the fleet cannot be listed, or has more scripts than the listing is bounded to, the faults
+ * are unread, not counted.
+ *
  * **Unread is never zero.** A window that was not read, whatever the reason, answers `unread` and no
  * number at all. Read-only, and advisory: no gate reads it.
  */
@@ -19,10 +27,20 @@ export const WIRE_FAULT_WINDOW_HOURS_MAX = 24;
 /** The most groups an answer lists, the largest first. The totals still count the ones left out. */
 export const WIRE_FAULT_ROWS_MAX = 200;
 
+/** The fleet's list stopped at its bound: the fleet is larger than one request lists, which is not a failed read. */
+export class WireFleetTooLarge extends Error {
+  constructor(readonly bound: string) {
+    super(`the fleet is larger than one request lists (${bound})`);
+    this.name = 'WireFleetTooLarge';
+  }
+}
+
 /** Why the faults were not read: fixed sentences. */
 export const WIRE_FAULT_REASONS = {
   noReader: 'this control plane reads no wire faults',
   unread: 'the wire faults could not be read',
+  fleetTooLarge: 'the wire faults were not counted: the fleet is larger than one request lists',
+  fleetUnread: 'the wire faults could not be read: this fleet\'s scripts could not be listed to tell its lines from others\'',
 } as const;
 
 /** What every answer says about what it cannot count. */
@@ -107,6 +125,8 @@ export interface WireFaultReport {
   readonly complete: boolean;
   /** How many groups were read and are not listed, past {@link WIRE_FAULT_ROWS_MAX}. The totals count them. */
   readonly unlisted: number;
+  /** The fault lines of scripts that are not this fleet's own, or name none: read from the account's log, counted here and nowhere else. */
+  readonly notThisFleet: number;
   readonly totals: { readonly handedOn: number; readonly answered503: number; readonly unknown: number };
   /** The largest first. */
   readonly rows: readonly WireFaultRow[];
@@ -126,8 +146,19 @@ export function wireFaultWindowOf(asked: { readonly hours?: number; readonly unt
   return { hours, until };
 }
 
-/** The faults over the `hours` ending at `until`, or why they could not be read. One query; never throws. */
-export async function readWireFaults(reader: WireFaultReader | undefined, until: Date, hours: number): Promise<WireFaultReport | { readonly unread: string }> {
+/** The names of the scripts that are this environment's own, listed from its directory. */
+export type WireFleetScripts = () => Promise<ReadonlySet<string>>;
+
+/**
+ * The faults over the `hours` ending at `until`, or why they could not be read. One query; never throws.
+ * `fleet` lists this environment's own scripts: a line of any other script is counted in `notThisFleet`.
+ */
+export async function readWireFaults(
+  reader: WireFaultReader | undefined,
+  until: Date,
+  hours: number,
+  fleet: WireFleetScripts,
+): Promise<WireFaultReport | { readonly unread: string }> {
   if (!reader) return { unread: WIRE_FAULT_REASONS.noReader };
   // At most 24 buckets: a quarter of an hour each up to six hours, an hour each above.
   const bucketMinutes = hours <= 6 ? 15 : 60;
@@ -140,13 +171,24 @@ export async function readWireFaults(reader: WireFaultReader | undefined, until:
     // The log store's own text is not echoed: it is not ours to vouch for.
     return { unread: wireUnreadReason(WIRE_FAULT_REASONS.unread, error) };
   }
+  let own: ReadonlySet<string>;
+  try {
+    own = await fleet();
+  } catch (error) {
+    return { unread: error instanceof WireFleetTooLarge ? WIRE_FAULT_REASONS.fleetTooLarge : WIRE_FAULT_REASONS.fleetUnread };
+  }
   // The log store answers finer times than the buckets it was asked for, so each is put in its bucket
   // here. One it dated just before the window is in the window's first.
   const bucketMs = bucketMinutes * 60_000;
   const bucketOf = (at: string) => new Date(from + Math.max(0, Math.floor((Date.parse(at) - from) / bucketMs)) * bucketMs).toISOString();
   const groups = new Map<string, Omit<WireFaultRow, 'count' | 'series'> & { count: number; readonly at: Map<string | null, number> }>();
   const totals = { handedOn: 0, answered503: 0, unknown: 0 };
+  let notThisFleet = 0;
   for (const { at, count, deploymentRef, versionId, state, fault, legacy } of read.points) {
+    if (deploymentRef === null || !own.has(deploymentRef)) {
+      notThisFleet += count;
+      continue;
+    }
     const line = { deploymentRef, versionId, state, fault, legacy };
     const key = JSON.stringify(line);
     const group = groups.get(key) ?? { ...line, answer: wireFaultAnswerOf(line), count: 0, at: new Map() };
@@ -166,6 +208,7 @@ export async function readWireFaults(reader: WireFaultReader | undefined, until:
     sampled: read.sampled,
     complete: read.complete,
     unlisted: Math.max(0, rows.length - WIRE_FAULT_ROWS_MAX),
+    notThisFleet,
     totals,
     rows: rows.slice(0, WIRE_FAULT_ROWS_MAX),
   };

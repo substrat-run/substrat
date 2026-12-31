@@ -6,6 +6,7 @@ export { listedReleaseContractSuite } from './listed-release-suite.js';
 export { directoryLakeContractSuite, type DirectoryLakeFixture } from './directory-lake-suite.js';
 export { accessSummaryContractSuite, type AccessSummaryFixture } from './access-summary-suite.js';
 export { appEnvironmentsContractSuite, type AppEnvironmentsFixture } from './app-environments-suite.js';
+export { heldHostnamesContractSuite, type HeldHostnamesFixture } from './held-hostnames-suite.js';
 export { homeScopeContractSuite } from './home-scope-suite.js';
 export { derivedDigestOf, heldMigrations, heldVersion } from './held-migrations.js';
 export type { ScopeHostFixture, ScopeHostSuiteOptions } from './scope-host-suite.js';
@@ -17,6 +18,9 @@ export { becomeMintContractSuite, type BecomeMintVerbs } from './become-mint-sui
 export { bindingInviteContractSuite, type BindingVerbs } from './binding-invite-suite.js';
 export { bindLinkContractSuite, type BindLinkVerbs } from './bind-link-suite.js';
 export { fileEventSubjectContractSuite } from './file-event-subject-suite.js';
+export { subjectFileAccessContractSuite } from './subject-file-access-suite.js';
+export { subjectRunAccessContractSuite } from './subject-run-access-suite.js';
+export { subjectRequestAccessContractSuite } from './subject-request-access-suite.js';
 export { UPL_CONTENT_TYPES, UPL_MAX_BYTES, UPL_READ, UPL_WRITE, uploadLinkMod } from './upload-link-module.js';
 export { uploadLinkContractSuite } from './upload-link-suite.js';
 export { downloadLinkContractSuite } from './download-link-suite.js';
@@ -147,6 +151,7 @@ export { unreadableScopeRowContractSuite } from './unreadable-scope-row-suite.js
 export { storedVerticalCopyContractSuite } from './stored-vertical-copy-suite.js';
 // connections.md §3.5.4: a vertical's mailed connect link — single-use, revocable, expiring.
 export { connectLinkContractSuite } from './connect-link-suite.js';
+export { scopeReturnedContractSuite, type ScopeReturnedHostOptions } from './scope-returned-suite.js';
 export { connectionsEndingContractSuite, type ConnectionsEndingHostOptions } from './connections-ending-suite.js';
 export { causedByContractSuite, scopeCausedByContractSuite } from './caused-by-suite.js';
 export { causedByMod } from './caused-by-module.js';
@@ -232,6 +237,8 @@ export { facetRecencyContractSuite, type FacetRecencyFixture } from './facet-rec
 export type { GrantExpiryFixture } from './grant-expiry-suite.js';
 export { entityCheckConformanceSuite, planEntityCheckCoverage } from './entity-check-suite.js';
 export type { EntityCheckFixture, EntityCheckSuiteOptions, PlannedCheck } from './entity-check-suite.js';
+export { paymentLandingConformanceSuite } from './payment-landing-suite.js';
+export type { PaymentLandingFixture, PaymentLandingOrder } from './payment-landing-suite.js';
 export { nodeOnlySuite, declaredNodeOnlySuite } from './node-only-suite.js';
 export type { NodeOnlyOptions } from './node-only-suite.js';
 export { declareEntityChecks, declareNodeOnly, assertNodeOnly } from './conformance.js';
@@ -304,7 +311,11 @@ export { commentedDdlMod } from './migration-comments.js';
 export { moduleObjectsContractSuite } from './module-objects-suite.js';
 export { generatedColumnsContractSuite } from './generated-columns-suite.js';
 export { generatedColumnsMod } from './generated-columns.js';
+export { dumpValuesContractSuite } from './dump-values-suite.js';
+export { dumpValuesMod, DUMP_VALUES_SCHEMA, DUMP_VALUES_ROWS, DUMP_VALUES_READS } from './dump-values.js';
 export { moduleObjectsMod } from './module-objects.js';
+export { schemaCarryContractSuite, type SchemaCarryPaths } from './schema-carry-suite.js';
+export { schemaCarryLaterMod, schemaCarryMod } from './schema-carry.js';
 export { manyMigrationsContractSuite, overCapMigrationsContractSuite } from './many-migrations-suite.js';
 // #2993: a scope runs only its type's modules, and its type is fixed at provisioning.
 export { scopeTypesContractSuite, untypedScopeTypeContractSuite } from './scope-types-suite.js';

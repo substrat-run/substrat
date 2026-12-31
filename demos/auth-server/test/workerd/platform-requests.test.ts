@@ -6,7 +6,7 @@
  * the reset link. Nothing in the round calls the control plane — this suite has no control plane
  * and no `CONTROL_PLANE_URL` — which is the point.
  */
-import { SELF, env } from 'cloudflare:test';
+import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import {
   PLATFORM_REQUEST_HEADER,
@@ -97,8 +97,74 @@ describe('a hosted issuer asks for its mail by writing (#3374 (e))', () => {
     const [settled] = ((await history.json()) as unknown[]).map((r) => platformRequestEntry.parse(r) as PlatformRequest);
     expect(settled).toMatchObject({ id: intent!.id, status: 'done', attempts: 1, result: { messageId: 'm-1' } });
     // #3568: the reset link is gone; who it went to stays.
-    expect(settled!.payload).toMatchObject({ to: ADMIN, _substratCleared: { reason: 'settled', fields: ['subject', 'html', 'text'] } });
+    expect(settled!.payload).toMatchObject({ to: ADMIN, _substratCleared: { reason: 'settled', fields: ['subject', 'html', 'text'], personUntil: expect.any(String) } });
     expect(JSON.stringify(settled!.payload)).not.toContain('reset-password');
+
+    // Who it went to goes on the object's own alarm, which the settle made fire by that day: an issuer
+    // that writes and settles nothing more still clears it. Moved to now here, as the day coming would.
+    const stub = env.AUTH.get(env.AUTH.idFromName(issuer.scope));
+    const until = Date.parse((settled!.payload as { _substratCleared: { personUntil: string } })._substratCleared.personUntil);
+    const armed = await runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
+    expect(armed).not.toBeNull();
+    expect(armed!).toBeLessThanOrEqual(until);
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(`UPDATE platform_request SET payload = json_set(payload, '$._substratCleared.personUntil', ?) WHERE id = ?`, new Date(Date.now() - 1).toISOString(), intent!.id);
+      // The run the runtime hands the object when that alarm comes.
+      await (instance as unknown as { alarm(): Promise<void> }).alarm();
+    });
+    const after = await platform(`/internal/platform-requests/history?tenantId=${t}&scopeId=${issuer.scope}`);
+    const [gone] = ((await after.json()) as unknown[]).map((r) => platformRequestEntry.parse(r) as PlatformRequest);
+    expect(gone!.id).toBe(intent!.id);
+    expect(JSON.stringify(gone)).not.toContain(ADMIN);
+  });
+
+  it('a handoff after a settle keeps the alarm that clears its address, and a quiet issuer still clears every one', async () => {
+    const issuer = await installed();
+    const stub = env.AUTH.get(env.AUTH.idFromName(issuer.scope));
+    type Inner = { alarm(): Promise<void>; rearmAlarm(): Promise<void> };
+    const alarmAt = () => runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
+    // An alarm has run, with the prune off: nothing is waiting, so the alarm is gone and the object knows it.
+    await runInDurableObject(stub, (instance) => (instance as unknown as Inner).alarm());
+    expect(await alarmAt()).toBeNull();
+    // Mail 1 settles: the alarm fires by the day its address is due.
+    const [first] = await issuer.pending();
+    expect((await issuer.settle(first!.id, { status: 'done', result: { messageId: 'm-1' } })).status).toBe(200);
+    const armed = await alarmAt();
+    expect(armed).not.toBeNull();
+    // Mail 2's handoff ends as every handoff does (`armHandoff`), with the alarm set for what is next: the address is.
+    await runInDurableObject(stub, (instance) => (instance as unknown as Inner).rearmAlarm());
+    expect(await alarmAt()).toBe(armed);
+    expect((await issuer.routed('/api/auth/request-password-reset', { email: ADMIN, redirectTo: '/reset-password' })).status).toBe(200);
+    const [second] = await issuer.pending();
+    expect((await issuer.settle(second!.id, { status: 'done', result: { messageId: 'm-2' } })).status).toBe(200);
+    expect(await alarmAt()).toBe(armed);
+
+    // The issuer goes quiet and the days pass (moved to now here); the alarm clears both, and then asks for nothing.
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(`UPDATE platform_request SET payload = json_set(payload, '$._substratCleared.personUntil', ?)`, new Date(Date.now() - 1).toISOString());
+      await (instance as unknown as Inner).alarm();
+    });
+    const history = await platform(`/internal/platform-requests/history?tenantId=${t}&scopeId=${issuer.scope}`);
+    const rows = (await history.json()) as unknown[];
+    expect(rows.length).toBe(2);
+    expect(JSON.stringify(rows)).not.toContain(ADMIN);
+    expect(await alarmAt()).toBeNull();
+
+    // A due mail clearing changes nothing else in (no `to`, no `fromName`) loses its time too: three alarms, none at once again.
+    await runInDurableObject(stub, async (instance, state) => {
+      const past = new Date(Date.now() - 1).toISOString();
+      state.storage.sql.exec(
+        `INSERT INTO platform_request (id, kind, payload, status, requested_at, settled_at) VALUES ('0BARE', 'send-email', ?, 'done', ?, ?)`,
+        JSON.stringify({ _substratCleared: { reason: 'settled', at: past, fields: ['subject'], personUntil: past } }),
+        past,
+        past,
+      );
+      for (let i = 0; i < 3; i++) {
+        await (instance as unknown as Inner).alarm();
+        const next = await state.storage.getAlarm();
+        expect(next === null || next > Date.now()).toBe(true);
+      }
+    });
   });
 
   it("answers only the platform, and only for the instance it recorded", async () => {

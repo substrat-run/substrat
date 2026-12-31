@@ -1272,6 +1272,16 @@ export function devOutboundOf(raw: string | undefined): string[] | null {
   }
 }
 
+/** K-74: `false` when a stored manifest records `platformKernelScope: false` (the platform's own mark), null otherwise or when it does not parse. */
+export function kernelScopeOfManifestJson(manifestJson: string | null | undefined): false | null {
+  if (!manifestJson) return null;
+  try {
+    return (JSON.parse(manifestJson) as { platformKernelScope?: unknown }).platformKernelScope === false ? false : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Lift the declared `outbound` surface out of a STORED manifest's JSON (#303) without
  * re-parsing the whole manifest through the schema — a version list should not pay a full
@@ -3893,6 +3903,37 @@ export const storedDeployManifest = deployManifest.extend({
    * drain would leave them undelivered. ABSENT: a version pushed before it, which keeps the drain.
    */
   platformBrokerSweepHandOff: z.boolean().optional(),
+  /**
+   * Recorded at push, only ever as `false`, by the platform: this version's upload carries no kernel scope ({@link KERNEL_SCOPE_MARK}), so it
+   * has nothing to deliver and is exempt from the delivery-broker gate. Never read from a push, and refused on a manifest published
+   * through the staff route. ABSENT is every other version, read exactly as before: a kernel app, or one pushed before the field.
+   * A reader that does not know it reads `platformBroker: false` and counts the version as owed, which is the careful direction.
+   */
+  platformKernelScope: z.literal(false).optional(),
+  /**
+   * #3466 (scope-facets.md §8): recorded at push, whether this version's uploads ship the supervised
+   * broker's facet (`platformBrokerFacetDecision`), so its brokers run behind the supervisor. Written
+   * by the control plane only: a push cannot send it (`deployManifest` has no such field) and the
+   * publish route refuses a manifest that does. A script running such a version takes no upload of a
+   * version without it (`brokerFacetDropRefusal`): the broker class as an object refuses every broker
+   * a supervisor served, and moving a broker out of its facet is not built. ABSENT: a version pushed
+   * before it, read as false. That is the stated exception: a script whose supervised broker came from
+   * a version pushed before this field is not guarded until a version pushed since runs on it.
+   */
+  platformBrokerFacet: z.boolean().optional(),
+  /**
+   * K-69 (#3540): recorded at push beside `platformBrokerSweepHandOff`, whether this version's scopes can
+   * take the outbox prune over from the pass, read from the bundle ({@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}).
+   * Only such a version's scopes may be left out of the pass's visits (`LAKE_PASS_NET=on`). ABSENT: a version
+   * pushed before it, which the pass keeps visiting.
+   */
+  platformLakePruneHandOff: z.boolean().optional(),
+  /**
+   * K-74: recorded at push beside `platformLakePruneHandOff`, whether this version's scopes ask the control plane
+   * for their outbox prune from their own alarm, read from the bundle ({@link PLATFORM_LAKE_PRUNE_ASK_MARK}).
+   * Only the scopes of such a version can have their prune taken over from the pass. ABSENT: a version pushed before it.
+   */
+  platformLakePruneAsk: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

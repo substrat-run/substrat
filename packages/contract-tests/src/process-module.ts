@@ -8,7 +8,9 @@
  *   waiting on anything but its own declaration.
  * - `proc-signed` — drafts the rename as the starter, waits for the `sign` approval (`pdoc:sign`), and
  *   publishes it as the approver. Its job holds `pdoc:write`, so the draft is undone as the app.
- * - `proc-lapsing` — `proc-signed` with a one-second hold, so a test can let it lapse after the draft.
+ * - `proc-lapsing` — `proc-signed` under its own name, so a test can let its hold lapse after the draft.
+ *   The hold is the same minute: the suite moves the clock past it rather than waiting, so the part
+ *   before it never races the hold on a slow machine.
  * - `proc-twice` — `proc-lapsing` with a second undoable step after the draft, so a test can see an
  *   undoing stop part-way when the hold lapses.
  * - `proc-once` — drafts, then takes a step that is not safe to repeat; the suite decides whether
@@ -24,7 +26,7 @@
  * - `proc-unheld` and `proc-unheld-brief` — `proc-signed` and `proc-rename` for a process started
  *   holding nothing (`proc/start` with `holdless`), with a minute's and a millisecond's deadline.
  * - `proc-unheld-late` — `proc-rename` holding nothing, with a deadline of `PROCESS_LATE_MS`; the
- *   suite's step passes its re-check, then waits past the deadline before it invokes.
+ *   suite's step passes its re-check, then moves the clock past the deadline before it invokes.
  *
  * `proc/start` starts any of them, holding the document `proc/rename-doc` addresses. `proc/rename-doc`
  * is the write a hold refuses, and answers the title it replaced, which is what a draft's
@@ -60,10 +62,10 @@ export const PROCESS_SIGN_KEY = 'pdoc:sign';
 export const PROCESS_PEER = 'process-peer';
 export const PROCESS_PEER_KEY = 'pdoc:peer';
 /**
- * `proc-unheld-late`'s deadline, in milliseconds: long enough that a drive started at once passes the
- * step's re-check, short enough that the step waiting it out keeps the test under its budget.
+ * `proc-unheld-late`'s deadline, in milliseconds: a minute, so a drive started at once passes the step's
+ * re-check on any machine. The step moves the clock past it rather than waiting it out.
  */
-export const PROCESS_LATE_MS = 500;
+export const PROCESS_LATE_MS = 60_000;
 /**
  * Another app of the tenant (the kernel's `process.ts` rule 12): it may start `proc-rename` by a queued
  * call, renaming the document as itself, so it holds the start key and the write key, and the two
@@ -263,14 +265,14 @@ export const processMod: ModuleRegistration = {
       version: 1,
       start: { permission: P(PROCESS_START_KEY) },
       payload,
-      process: { holdMs: 1_000, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } } },
+      process: { ...process, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } } },
       permissions: [P(PROCESS_WRITE_KEY)],
     },
     'proc-twice': {
       version: 1,
       start: { permission: P(PROCESS_START_KEY) },
       payload,
-      process: { holdMs: 1_000, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } } },
+      process: { ...process, approvals: { sign: { permission: P(PROCESS_SIGN_KEY) } } },
       permissions: [P(PROCESS_WRITE_KEY)],
     },
     'proc-once': { version: 1, start: { permission: P(PROCESS_START_KEY) }, payload, process, permissions: [P(PROCESS_WRITE_KEY)] },

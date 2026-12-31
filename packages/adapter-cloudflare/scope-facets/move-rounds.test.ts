@@ -145,11 +145,18 @@ it('takes no round from a source that does not follow its capture, and moves it 
   expect(to.rounds.n).toBe(0);
 });
 
-/** The object form's daily outbox prune, due now: an alarm job that records when it ran (`ranAt`). */
+/**
+ * Runs `stub`'s alarm once, and returns when it has. Armed ahead, so nothing else runs it: one armed for now
+ * fires by itself, and the test's reads would race it.
+ */
+const runAlarm = async (stub: DurableObjectStub) => {
+  await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now() + 3_600_000));
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+};
+/** The object form's daily outbox prune, due now: an alarm job that records when it ran (`ranAt`). Run it with `runAlarm`. */
 const pruneDue = (s: string) =>
   runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), async (_i, state) => {
     await state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: Date.now() - 1 });
-    await state.storage.setAlarm(Date.now());
   });
 /** When the prune last ran, and the alarm the object holds. */
 const pruneSeen = (s: string) =>
@@ -169,7 +176,7 @@ it('defers the source alarm due inside the window, and seals without copying aga
     if (!window) {
       const asked = Date.now();
       await pruneDue(s);
-      await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)));
+      await runAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)));
       window = { ...(await pruneSeen(s)), asked };
     }
     return marker();
@@ -189,15 +196,14 @@ it('runs the alarm a hold deferred exactly once after the hold ends', async () =
   const source = side(e.OBJECT_SCOPE, s);
   expect(await source.holdCalls!('h', 5_000)).toEqual({ held: true });
   await pruneDue(s);
-  await runDurableObjectAlarm(stub);
+  await runAlarm(stub);
   expect((await pruneSeen(s)).ranAt).toBeNull();
   await source.releaseCalls!('h');
   await runDurableObjectAlarm(stub);
   const ran = (await pruneSeen(s)).ranAt;
   expect(ran).not.toBeNull();
   // Due again only tomorrow: a second alarm does not run it again.
-  await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
-  await runDurableObjectAlarm(stub);
+  await runAlarm(stub);
   expect((await pruneSeen(s)).ranAt).toBe(ran);
 });
 
@@ -268,8 +274,7 @@ it('runs an alarm job at the later of its due time and the hold\'s end: one due 
   await runInDurableObject(stub, (_i, state) => state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: dueAt }));
   expect(await source.holdCalls!('h', 5_000)).toEqual({ held: true });
   // An alarm for something else fires under the hold: it comes back at the hold's end, earlier than the prune.
-  await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
-  await runDurableObjectAlarm(stub);
+  await runAlarm(stub);
   const deferred = await pruneSeen(s);
   expect(deferred.ranAt).toBeNull();
   expect(deferred.alarm).toBeLessThan(dueAt);

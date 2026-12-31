@@ -553,7 +553,7 @@ describe('the router’s peer entrypoint (#1706)', () => {
       request(),
     );
     expect(outcome).toMatchObject({ ok: false, status: 403 });
-    expect((outcome as { message: string }).message).toMatch(/substrat\.calls/);
+    expect((outcome as { message: string }).message).toMatch(/substrat\.dependencies/);
     expect(cp.asked()).toHaveLength(0);
   });
 

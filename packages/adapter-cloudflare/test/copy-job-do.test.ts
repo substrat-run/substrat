@@ -56,6 +56,13 @@ describe('defineCopyJobDO (#2450 step 2)', () => {
     expect(await stub.get()).toMatchObject({ status: 'done', steps: 3 });
   }, 20_000); // twice the wait above, so the wait's own message is what a slow run reports
 
+  it('a job of many steps with no wait between them runs every one: a next alarm is always set later than the one running', async () => {
+    // Each step asks for the next at once, and each next alarm is set later than the one running.
+    const stub = stubOf(env.COPY_JOB_TEST, `steps-${crypto.randomUUID()}`);
+    await stub.start(job({ target: 40 }));
+    expect(await until(stub, (j) => j?.status !== 'copying', 8_000)).toMatchObject({ status: 'done', steps: 40 });
+  }, 16_000); // twice the wait above, so the wait's own message is what a slow run reports
+
   it('a step that throws is retried later, and the job is not lost', async () => {
     const stub = stubOf(env.COPY_JOB_TEST, `throw-${crypto.randomUUID()}`);
     await stub.start(job({ target: 1, throwUntil: Date.now() + 60_000 }));

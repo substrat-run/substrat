@@ -176,7 +176,7 @@ describe('a first-party connection sweep over the call contract', () => {
     const carried = [binding(), binding()];
     const swept = await sweepFirstPartyConnection(h, id, 'planima', { fetch: okFetch }, { bindings: async () => carried, config: {}, serve });
     expect(calls).toEqual([]);
-    expect(swept.failed).toEqual(carried.map((c) => ({ scopeId: c.binding.scopeId, error: expect.stringMatching(error) })));
+    expect(swept.failed).toEqual(carried.map((c) => ({ scopeId: c.binding.scopeId, error: expect.stringMatching(error), whole: true })));
   });
 
   it('makes no call when the connection cannot be opened where the bindings say, and splits more than 100 bindings over calls', async () => {
@@ -185,7 +185,7 @@ describe('a first-party connection sweep over the call contract', () => {
     const count = async (): Promise<ConnectorCallResponse> => (served++, { ok: true, result: { scopes: [], more: false }, state: [], uses: [] });
     const unopened = await sweepFirstPartyConnection(elsewhere.h, id, 'planima', { fetch: okFetch }, { bindings: async () => [binding()], config: {}, serve: count });
     expect(served).toBe(0);
-    expect(unopened.failed).toEqual([{ scopeId: expect.any(String), error: expect.stringMatching(/live 'planima' connection/) }]);
+    expect(unopened.failed).toEqual([{ scopeId: expect.any(String), error: expect.stringMatching(/live 'planima' connection/), whole: true }]);
 
     const sizes: number[] = [];
     const many = Array.from({ length: 101 }, () => binding());

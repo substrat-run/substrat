@@ -41,9 +41,10 @@ export function PromoteDialog({
   const [exportBreakTicked, setExportBreakTicked] = useState(false);
   const [withoutCopyTicked, setWithoutCopyTicked] = useState(false);
   const [copySkippedTicked, setCopySkippedTicked] = useState(false);
+  const [noCopyTicked, setNoCopyTicked] = useState(false);
   const left = outstanding(checkpoint);
   const ready = readyToPromote(left, {
-    permission: permissionTicked, migration: migrationTicked, exportBreak: exportBreakTicked, copyFailed: withoutCopyTicked, copySkipped: copySkippedTicked,
+    permission: permissionTicked, migration: migrationTicked, exportBreak: exportBreakTicked, copyFailed: withoutCopyTicked, copySkipped: copySkippedTicked, noCopy: noCopyTicked,
   });
 
   const answer = (): Acks => ({
@@ -52,6 +53,7 @@ export function PromoteDialog({
     ...(left.exportBreak && exportBreakTicked ? { exportBreak: true as const } : {}),
     ...(left.copyFailed && withoutCopyTicked ? { withoutCopy: true as const } : {}),
     ...(left.copySkipped && copySkippedTicked && checkpoint.copySkipped ? { copySkipped: checkpoint.copySkipped.installs.map((x) => x.scopeId) } : {}),
+    ...(left.noCopy && noCopyTicked && checkpoint.noCopy ? { noCopy: checkpoint.noCopy.counts } : {}),
   });
 
   return (
@@ -146,10 +148,33 @@ export function PromoteDialog({
             )}
           </Section>
         )}
+        {checkpoint.noCopy && (
+          <Section title="Installs that get no safety copy">
+            {checkpoint.noCopy.changed && (
+              <div role="status" style={{ ...muted, color: 'var(--status-warning-fg)' }}>
+                The numbers changed since you agreed. Nothing was released.
+              </div>
+            )}
+            <div style={muted}>This version changes the database, and some installs it changes get no safety copy.</div>
+            {left.noCopy ? (
+              <Checkbox
+                label={`Release it without a copy of ${noCopyCounts(checkpoint.noCopy.counts)}`}
+                description="Their data is changed with no copy of it from before this version. If there are more by the time it is released, you are asked again."
+                checked={noCopyTicked}
+                onChange={setNoCopyTicked}
+              />
+            ) : (
+              <Acknowledged>You agreed to release without a copy of {noCopyCounts(checkpoint.noCopy.counts)}.</Acknowledged>
+            )}
+          </Section>
+        )}
       </div>
     </Dialog>
   );
 }
+
+const noCopyCounts = ({ installs, teams }: { installs: number; teams: number }): string =>
+  `${installs} ${installs === 1 ? 'install' : 'installs'} in ${teams} ${teams === 1 ? 'team' : 'teams'}`;
 
 const muted: CSSProperties = { fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 };
 const mono: CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: 12 };

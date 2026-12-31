@@ -13,8 +13,9 @@ import {
   type InstallsReconciled,
 } from '../src/install-receipts.js';
 import { UNDRAINED_SCAN_FACTOR } from '../src/outbox-event.js';
-import { outboxPruneDue } from '../src/outbox-prune.js';
+import { outboxPruneDue, outboxPruneHour } from '../src/outbox-prune.js';
 import { isPrimaryScope, runningVersionOf } from '../src/scope-identity.js';
+import { SHIPPED_ACCESS_IDS_MAX } from '../src/scope-host.js';
 import { exportBreakRefusal, exportBreaksOf, isExportBreakRefusal, isExportBreakUnjudged } from '../src/export-break.js';
 import {
   PROVISION_RECONCILE_BATCH,
@@ -409,7 +410,7 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
       const report = await sweepAs(host, async () => DONE);
       expect(report.provisionReconcile).toEqual(tally({ behind: 1, reconciled: 1, failed: 0 }));
       expect(marked).toEqual([{ id: legacy.id, versionId: 'v3' }]);
-      expect(outcomes).toEqual([{ id: legacy.id, outcome: DONE }]);
+      expect(outcomes).toEqual([{ id: legacy.id, outcome: { ...DONE, routedBy: { ref: null } } }]);
       expect(legacy.retirementsFinishedVersionId).toBe('v3');
       const again = await sweepAs(host, async () => {
         throw new Error('an install whose retirements finished must not be touched');
@@ -441,8 +442,8 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
         expect(report.provisionReconcile).toEqual(tally({ behind: 1, reconciled: 1, failed: 0 }));
       }
       expect(outcomes).toEqual([
-        { id: old.id, outcome: undefined },
-        { id: old.id, outcome: undefined },
+        { id: old.id, outcome: { routedBy: { ref: null } } },
+        { id: old.id, outcome: { routedBy: { ref: null } } },
       ]);
       expect(old.retirementsFinishedVersionId).toBeNull();
     });
@@ -514,7 +515,7 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
         const { host, outcomes } = hostWithScopes([legacy]);
         const report = await sweepAs(host, async () => ({ retirementsFinished: true, boundShapes: ['contact'] }));
         expect(report.provisionReconcile).toEqual(tally({ behind: 1, reconciled: 1, failed: 0 }));
-        expect(outcomes).toEqual([{ id: legacy.id, outcome: { retirementsFinished: true, boundShapes: ['contact'] } }]);
+        expect(outcomes).toEqual([{ id: legacy.id, outcome: { retirementsFinished: true, boundShapes: ['contact'], routedBy: { ref: null } } }]);
         expect(legacy.boundShapes).toEqual({ versionId: 'v3', types: ['contact'] });
         const again = await sweepAs(host, async () => {
           throw new Error('an install that reported its bound shapes must not be touched');
@@ -924,11 +925,11 @@ describe('runPlatformSweep', () => {
       sweepers: {},
       drainPlatformRequestsFn: async () => {
         calls++;
-        if (calls === 1) throw new Error('vertical down');
+        if (calls === 1) throw Object.assign(new Error('vertical down'), { status: 502 });
         return { drained: 1, done: 1, failed: 0, pending: 0, attempted: [] };
       },
     });
-    expect(report.errors.some((e) => e.kind === 'platform-request')).toBe(true);
+    expect(report.errors).toEqual([{ kind: 'platform-request', id: scopes[0]!.id, error: 'vertical down', status: 502 }]);
     expect(report.platformRequestTotals.done).toBe(1); // the other scope still drained
   });
 
@@ -1758,14 +1759,16 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
       run: async () => ({
         fired: 0,
         skipped: 0,
-        failed: 1,
-        errors: [{ operation: 'sched/tick', error: 'boom' }],
+        failed: 2,
+        errors: [{ operation: 'sched/tick', error: 'boom' }, { operation: 'sched/purge (note:n-1)', error: 'in use' }],
       }),
     });
     const report = await runPlatformSweep(host, opts());
-    expect(report.schedules).toEqual({ scopes: 1, fired: 0, skipped: 0, failed: 1 });
+    expect(report.schedules).toEqual({ scopes: 1, fired: 0, skipped: 0, failed: 2 });
+    // The name is the declared operation, without the entity a purge failed on.
     expect(report.errors).toEqual([
-      { kind: 'schedule', id: expect.stringContaining(':sched/tick'), error: 'boom' },
+      { kind: 'schedule', id: expect.stringContaining(':sched/tick'), name: 'sched/tick', error: 'boom' },
+      { kind: 'schedule', id: expect.stringContaining(':sched/purge (note:n-1)'), name: 'sched/purge', error: 'in use' },
     ]);
   });
 
@@ -1778,7 +1781,7 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
     });
     const report = await runPlatformSweep(host, opts());
     expect(report.errors).toEqual([
-      { kind: 'schedule', id: expect.stringContaining(`:${SCHED_MOD}`), error: 'DO unreachable' },
+      { kind: 'schedule', id: expect.stringContaining(`:${SCHED_MOD}`), name: SCHED_MOD, error: 'DO unreachable' },
     ]);
   });
 
@@ -1972,7 +1975,7 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
       expect(report.platformRequestTotals).toMatchObject({ pending: 5, unsettleable: 1, unreachable: 0 });
       expect(report.platformRequestUnsettleable).toEqual([{ tenantId: T, scopeId: c.sending, count: 1, ids: ['x'] }]);
       expect(report.errors).toEqual([
-        { kind: 'platform-request', id: c.sending, error: expect.stringContaining('second drain of this pass reached no deployment') },
+        { kind: 'platform-request', id: c.sending, error: expect.stringContaining('second drain of this pass reached no deployment'), own: true },
       ]);
     });
 
@@ -1984,9 +1987,9 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
     });
 
     it('records a second drain that throws, and the pass goes on', async () => {
-      const c = redrainCase({ sending: [{ drained: 1, done: 1, failed: 0, pending: 0, attempted: [] }, new Error('vertical down')] });
+      const c = redrainCase({ sending: [{ drained: 1, done: 1, failed: 0, pending: 0, attempted: [] }, Object.assign(new Error('vertical down'), { status: 502 })] });
       const report = await runPlatformSweep(c.host, opts({ drainPlatformRequestsFn: c.drainPlatformRequestsFn }));
-      expect(report.errors).toEqual([{ kind: 'platform-request', id: c.sending, error: 'vertical down' }]);
+      expect(report.errors).toEqual([{ kind: 'platform-request', id: c.sending, error: 'vertical down', status: 502 }]);
       // The first drain's figures stand.
       expect(report.platformRequestTotals).toMatchObject({ scopes: 1, drained: 1, done: 1 });
     });
@@ -2333,13 +2336,15 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
     expect(report.errors).toEqual([{ kind: 'reap-tenant', id: a.id, error: 'directory offline' }]);
   });
   // -- the access-log drain (K-24, control-plane.md §4.4) ---------------------
-  // What matters here is the ORDER: ship, confirm, stamp, prune. Anything that
-  // stamps before a confirmed shipment turns one failed upload into permanently
-  // deleted evidence, so these hold the driver to that sequence.
+  // What matters here is the ORDER: ship, confirm, delete what shipped, prune what an earlier
+  // release stamped. Anything that deletes before a confirmed shipment turns one failed upload
+  // into permanently deleted evidence, so these hold the driver to that sequence.
 
-  /** A host whose access log is a list, with the three admin calls the drain uses. */
-  function drainHost(rows: { id: string; drained: boolean }[]) {
+  /** A host whose access log is a list, with the admin calls the drain uses. */
+  function drainHost(rows: { id: string; drained: boolean }[], deleteFails = 0) {
     const calls: string[] = [];
+    const shipments: ({ ref: string; rows: number } | undefined)[] = [];
+    let failing = deleteFails;
     const admin = {
       listScopes: async () => [],
       listConnections: async () => [],
@@ -2354,6 +2359,17 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
         for (const r of hit) r.drained = true;
         return hit.length;
       },
+      deleteShippedAccessLog: async (_a: unknown, ids: readonly string[], _at: string, shipment?: { ref: string; rows: number }) => {
+        calls.push('delete');
+        shipments.push(shipment);
+        // The pass dies between the confirmed shipment and the delete.
+        if (failing-- > 0) throw new Error('directory gone');
+        // What both adapters refuse, before anything is deleted.
+        if (ids.length > SHIPPED_ACCESS_IDS_MAX) throw new Error(`ids must be 1 to ${SHIPPED_ACCESS_IDS_MAX} access-log ids`);
+        const doomed = rows.filter((r) => !r.drained && ids.includes(r.id));
+        for (const d of doomed) rows.splice(rows.indexOf(d), 1);
+        return doomed.length;
+      },
       pruneAccessLog: async (_a: unknown, limit: number) => {
         calls.push('prune');
         const doomed = rows.filter((r) => r.drained).slice(0, limit);
@@ -2361,7 +2377,7 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
         return doomed.length;
       },
     };
-    return { host: { admin, drainDue: async () => ({ attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }) } as unknown as ScopeHost, calls };
+    return { host: { admin, drainDue: async () => ({ attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }) } as unknown as ScopeHost, calls, shipments };
   }
 
   it('skips the phase entirely when no sink is configured', async () => {
@@ -2373,7 +2389,7 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
     expect(calls).toEqual([]); // nothing read, and above all nothing pruned
   });
 
-  it('ships, stamps, then prunes — in that order', async () => {
+  it('ships, then deletes what shipped, then prunes — in that order', async () => {
     const rows = [
       { id: genId(), drained: false },
       { id: genId(), drained: false },
@@ -2386,7 +2402,7 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
       sweepers: {},
       accessLogSink: {
         ship: async (entries) => {
-          // The stamp must not have happened yet — the sink is what makes it legal.
+          // The delete must not have happened yet — the sink is what makes it legal.
           expect(calls).toEqual(['read']);
           shipped.push(entries);
           return { ref: 'access-log/batch.ndjson' };
@@ -2394,13 +2410,13 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
       },
     });
 
-    expect(calls).toEqual(['read', 'stamp', 'prune']);
+    expect(calls).toEqual(['read', 'delete', 'prune']);
     expect(shipped[0]).toHaveLength(2);
     expect(report.accessLog).toEqual({ shipped: 2, marked: 2, pruned: 2, ref: 'access-log/batch.ndjson' });
     expect(rows).toHaveLength(0);
   });
 
-  it('stamps and prunes NOTHING when the sink fails', async () => {
+  it('deletes and prunes NOTHING when the sink fails', async () => {
     const rows = [{ id: genId(), drained: false }];
     const { host, calls } = drainHost(rows);
     const report = await runPlatformSweep(host, {
@@ -2438,9 +2454,117 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
       accessLogSink: { ship: async () => ({ ref: 'access-log/batch.ndjson' }) },
     });
 
-    expect(calls).toEqual(['read', 'stamp', 'prune', 'read', 'stamp', 'prune', 'read', 'stamp', 'prune']);
+    expect(calls).toEqual(['read', 'delete', 'prune', 'read', 'delete', 'prune', 'read', 'delete', 'prune']);
     expect(report.accessLog).toEqual({ shipped: 6, marked: 6, pruned: 6, ref: 'access-log/batch.ndjson' });
     expect(rows).toHaveLength(1);
+  });
+
+  it('a batch set above what one delete takes deletes its shipment in slices', async () => {
+    // A self-host may set the batch higher; one delete call takes at most SHIPPED_ACCESS_IDS_MAX ids, so
+    // a single call would be refused every pass and the same rows would ship for ever.
+    const rows = Array.from({ length: SHIPPED_ACCESS_IDS_MAX + 1 }, () => ({ id: genId(), drained: false }));
+    const { host, calls, shipments } = drainHost(rows);
+    const report = await runPlatformSweep(host, {
+      actor: ACTOR,
+      fetch: FETCH,
+      sweepers: {},
+      accessLogBatch: SHIPPED_ACCESS_IDS_MAX + 2,
+      accessLogSink: { ship: async () => ({ ref: 'access-log/batch.ndjson' }) },
+    });
+
+    expect(report.errors).toEqual([]);
+    expect(calls).toEqual(['read', 'delete', 'delete', 'prune']);
+    // Each slice's drain entry names the one object the sink confirmed, and the rows put in it.
+    const shipment = { ref: 'access-log/batch.ndjson', rows: SHIPPED_ACCESS_IDS_MAX + 1 };
+    expect(shipments).toEqual([shipment, shipment]);
+    expect(report.accessLog).toEqual({ shipped: SHIPPED_ACCESS_IDS_MAX + 1, marked: SHIPPED_ACCESS_IDS_MAX + 1, pruned: SHIPPED_ACCESS_IDS_MAX + 1, ref: 'access-log/batch.ndjson' });
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a sink that names no object still drains, and its rows ship once', async () => {
+    const rows = [
+      { id: genId(), drained: false },
+      { id: genId(), drained: false },
+    ];
+    const { host, shipments } = drainHost(rows);
+    let shipped = 0;
+    const options = {
+      actor: ACTOR,
+      fetch: FETCH,
+      sweepers: {},
+      accessLogSink: { ship: async (entries: readonly { id: string }[]) => ((shipped += entries.length), { ref: '' }) },
+    };
+    const first = await runPlatformSweep(host, options);
+    await runPlatformSweep(host, options);
+    expect(first.errors).toEqual([]);
+    expect(rows).toHaveLength(0);
+    expect(shipped).toBe(2);
+    // No receipt is handed over for an object the sink did not name.
+    expect(shipments).toEqual([undefined]);
+  });
+
+  it('a pass that dies between the confirmed shipment and the delete leaves the rows, and the next ships them again', async () => {
+    const rows = [
+      { id: genId(), drained: false },
+      { id: genId(), drained: false },
+    ];
+    const ids = rows.map((r) => r.id);
+    const { host, calls } = drainHost(rows, 1);
+    const shipped: string[][] = [];
+    const options = {
+      actor: ACTOR,
+      fetch: FETCH,
+      sweepers: {},
+      accessLogSink: {
+        ship: async (entries: readonly { id: string }[]) => {
+          shipped.push(entries.map((e) => e.id));
+          return { ref: 'access-log/batch.ndjson' };
+        },
+      },
+    };
+    const first = await runPlatformSweep(host, options);
+    // Shipped and confirmed, then the delete failed: every row is still there, undrained.
+    expect(calls).toEqual(['read', 'delete']);
+    expect(rows.every((r) => !r.drained)).toBe(true);
+    expect(rows).toHaveLength(2);
+    expect(first.accessLog).toEqual({ shipped: 2, marked: 0, pruned: 0, ref: 'access-log/batch.ndjson' });
+    expect(first.errors).toEqual([{ kind: 'access-log', id: 'access-log', error: 'directory gone' }]);
+
+    const second = await runPlatformSweep(host, options);
+    // The same batch again, as a pass that died before the stamp ships it again today.
+    expect(shipped).toEqual([ids, ids]);
+    expect(second.accessLog).toEqual({ shipped: 2, marked: 2, pruned: 2, ref: 'access-log/batch.ndjson' });
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a row not in the shipment is not deleted, and ships with the next pass', async () => {
+    // A row is removed only once its own shipment is confirmed, whatever its id: this one lands during
+    // the shipment with an id below the batch's last.
+    const [early, a, b] = [genId(), genId(), genId()];
+    const rows = [
+      { id: a, drained: false },
+      { id: b, drained: false },
+    ];
+    const { host } = drainHost(rows);
+    const shipped: string[][] = [];
+    const options = {
+      actor: ACTOR,
+      fetch: FETCH,
+      sweepers: {},
+      accessLogSink: {
+        ship: async (entries: readonly { id: string }[]) => {
+          shipped.push(entries.map((e) => e.id));
+          if (shipped.length === 1) rows.unshift({ id: early, drained: false });
+          return { ref: 'access-log/batch.ndjson' };
+        },
+      },
+    };
+    await runPlatformSweep(host, options);
+    expect(early < b).toBe(true);
+    expect(rows).toEqual([{ id: early, drained: false }]);
+    await runPlatformSweep(host, options);
+    expect(shipped).toEqual([[a, b], [early]]);
+    expect(rows).toEqual([]);
   });
 
   it('prunes rows a previous pass stamped, even when nothing new ships', async () => {
@@ -2700,6 +2824,39 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(asked).toEqual([scope, scope]);
   });
 
+  it("#3540: hands the delegate the prune's own `due`, judged once by `sweptAt`, though the hour turns before it is called", async () => {
+    const scope = sid();
+    const h = eventHost(scope, () => []);
+    const hour = outboxPruneHour(scope);
+    const before = Date.UTC(2026, 11, 26, hour, 59, 59, 999);
+    let t = before;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => t);
+    // Every listing starts in the last millisecond of the scope's prune hour, and one of active scopes turns
+    // the hour as it answers: the drain phase reads `sweptAt` before its listing, and calls the delegate after.
+    const list = h.host.admin.listScopes.bind(h.host.admin);
+    h.host.admin.listScopes = (async (actor, filter) => {
+      t = before;
+      const scopes = await list(actor, filter);
+      if (filter?.status === 'active') t = before + 60_000;
+      return scopes;
+    }) as typeof h.host.admin.listScopes;
+    const seen: { due: boolean; hourNow: number }[] = [];
+    const pruned: { due?: boolean; drainedBefore: string }[] = [];
+    h.host.admin.pruneDrainedEvents = async (_a, _t, _s, input) => (pruned.push(input), 0);
+    try {
+      await runPlatformSweep(h.host, {
+        actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never,
+        eventDrainDelegate: async (_s, at) => (seen.push({ due: at.due, hourNow: new Date(Date.now()).getUTCHours() }), true),
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    // The setting holds: the phase's instant is in the scope's hour, and the clock has left it by the delegate.
+    expect(new Date(pruned[0]!.drainedBefore).getUTCHours()).toBe(hour);
+    expect(seen).toEqual([{ due: true, hourNow: (hour + 1) % 24 }]);
+    expect(pruned.map((p) => p.due)).toEqual([true]);
+  });
+
   it('reports a skip even when nothing behind it could ship', async () => {
     const scope = sid();
     const bad = genId();
@@ -2848,6 +3005,20 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     const report = await sweep(h);
     expect(report.eventDrain).not.toHaveProperty('notHeld');
     expect(report.errors).toEqual([{ kind: 'event-drain', id: scope, error: 'the deployment answered 500' }]);
+  });
+
+  it('a failure carries the status and code it was thrown with beside its text, and is never marked as written here', async () => {
+    const scope = sid();
+    const h = eventHost(scope, () => {
+      throw Object.assign(substratError('not_found', 'the app says so'), { status: 404 });
+    });
+    const report = await sweep(h);
+    expect(report.errors).toEqual([{ kind: 'event-drain', id: scope, error: 'the app says so', status: 404, code: 'not_found' }]);
+
+    const foreign = eventHost(scope, () => {
+      throw Object.assign(new Error('refused'), { code: 'Ada Example' });
+    });
+    expect((await sweep(foreign)).errors).toEqual([{ kind: 'event-drain', id: scope, error: 'refused', code: 'unknown' }]);
   });
 });
 
@@ -3118,6 +3289,7 @@ describe('registryImportCandidates (#1705 PR 2)', () => {
       expect.objectContaining({ kind: 'vertical-events', unit: `${only!.id}:*`, outcome: 'failed', error: expect.stringMatching(/redeploy/) }),
     ]);
     expect(report.errors).toEqual([expect.objectContaining({ kind: 'vertical-events', id: `${only!.id}:*` })]);
+    expect(report.errors[0]).not.toHaveProperty('name');
   });
 
   it('a superset narrowing (a plain filter, which the contract allows) never turns "imports nothing" into a failure', async () => {
@@ -3200,6 +3372,15 @@ describe('runCrossVerticalFrom (#1705 PR 2)', () => {
       expect.objectContaining({ state: 'idle', producer: { vertical: 'acme/crm', scopeId: crm.id } }),
     ]);
     expect(out.errors).toEqual([]);
+  });
+
+  it('an edge that failed is named by its installed producer', async () => {
+    const { host, reach } = setup(all);
+    reach.readExports = async () => {
+      throw new Error('down');
+    };
+    const out = await runCrossVerticalFrom(host, { actor: ACTOR, crossVertical: { reach } }, { tenantId: T, scopeId: crm.id });
+    expect(out.errors).toEqual([expect.objectContaining({ kind: 'vertical-events', name: 'acme/crm', error: 'down' })]);
   });
 
   it('a kick naming a scope that is not the producer\'s resolved install runs nothing', async () => {

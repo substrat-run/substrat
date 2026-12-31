@@ -11,7 +11,7 @@ import { relayGatewayRequest, webhookSourceKey } from '../src/relay-caller.js';
 const TENANT_A = '01JZ0000000000000000000A01';
 const TENANT_B = '01JZ0000000000000000000B01';
 const SCOPE = '01JZ0000000000000000000C01';
-const route = CONNECTOR_WEBHOOK_ROUTE.replace(':connectionId', '01JZ00000000000000000000FF');
+const route = CONNECTOR_WEBHOOK_ROUTE.replace(':address', '01JZ00000000000000000000FF');
 const caller = (tenantId: string) => JSON.stringify({ vertical: 'todo', tenantId, scopeId: SCOPE });
 const webhookEnv = () => ({ ...env, CONNECTOR_WEBHOOKS: 'on' }) as never;
 const post = (headers: Record<string, string>) => new Request(`https://cp.test${route}`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', ...headers } });
@@ -49,6 +49,10 @@ describe('the key a webhook call is counted under', () => {
     const served = relayGatewayRequest(post({ 'x-substrat-relay-caller': caller(TENANT_A), 'cf-connecting-ip': 'chosen' })) as Request;
     expect(webhookSourceKey(served)).toBe(`tenant:${TENANT_A}`);
     expect(webhookSourceKey(post({ 'cf-connecting-ip': '203.0.113.9' }))).toBe('ip:203.0.113.9');
+    const of = (ip: string) => webhookSourceKey(post({ 'cf-connecting-ip': ip }));
+    expect(of('2001:db8:1:2:aaaa::1')).toBe(of('2001:DB8:1:2:0:0:0:2')); // one /64, however it is written
+    expect(of('2001:db8:1:2::1')).not.toBe(of('2001:db8:1:3::1'));
+    expect(of('::ffff:203.0.113.9')).toBe(of('203.0.113.9'));
     expect(webhookSourceKey(post({}))).toBe('ip:unknown');
     expect(webhookSourceKey(post({ 'cf-connecting-ip': 'tenant:' + TENANT_A }))).not.toBe(`tenant:${TENANT_A}`); // the two kinds of key never meet
   });

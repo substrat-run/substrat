@@ -41,7 +41,7 @@ describe('scope restore backup provenance (#1880)', () => {
     return posts;
   };
 
-  it('sends a JSON dump’s source IDs and capture time, not the destination’s', async () => {
+  it('sends a JSON dump’s source IDs and capture time, not the destination’s, and a person’s reason when given', async () => {
     const file = join(dir, 'source.dump.json');
     writeFileSync(file, JSON.stringify({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, tables }));
     const posts = capturePost();
@@ -53,6 +53,25 @@ describe('scope restore backup provenance (#1880)', () => {
     expect(posts[0]!.url).toBe(`http://cp/tenants/${targetTenant}/scopes/${targetScope}/restore`);
     expect(posts[0]!.body).toMatchObject({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, tables });
     expect(log).not.toHaveBeenCalledWith(expect.stringContaining('backup origin is unknown'));
+    expect(posts[0]!.body).not.toHaveProperty('acceptSchemaLoss');
+    expect(posts[0]!.body).not.toHaveProperty('masked');
+    // --accept-schema-loss: a person's reason rides the body, for the admin row.
+    await restoreScope({ ...opts(file), acceptSchemaLoss: { reason: 'the only copy' } });
+    expect(posts[1]!.body).toMatchObject({ acceptSchemaLoss: { reason: 'the only copy' } });
+    expect(posts[1]!.body).not.toHaveProperty('acceptEmptyCells');
+    await restoreScope({ ...opts(file), acceptEmptyCells: { reason: 'the only copy' } });
+    expect(posts[2]!.body).toMatchObject({ acceptEmptyCells: { reason: 'the only copy' } });
+  });
+
+  it('sends a JSON dump’s own word on masking as the file has it', async () => {
+    const file = join(dir, 'said.dump.json');
+    writeFileSync(file, JSON.stringify({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, tables, masked: false }));
+    const posts = capturePost();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await restoreScope(opts(file));
+
+    expect(posts[0]!.body).toMatchObject({ masked: false });
   });
 
   it("says a refused restore once when error and detail agree", async () => {
@@ -89,6 +108,33 @@ describe('scope restore backup provenance (#1880)', () => {
     expect(posts[0]!.body).toMatchObject({ tenantId: sourceTenant, scopeId: sourceScope, tables, stores });
   });
 
+  it.each([
+    ['.sqlite', []],
+    ['.dump.json', [{ binding: 'GRAPH', driver: 'graph', tables: [{ name: 'nodes', ddl: 'CREATE TABLE nodes (body BLOB)', columns: ['body'], rows: { tagged: [[{ $bytes: 'AQ==' }]] } }] }]],
+  ])('bytes, an infinite real and a large integer survive a pull to %s and a restore from it', async (ext, stores) => {
+    const files = {
+      name: 'files', ddl: 'CREATE TABLE files (id INTEGER PRIMARY KEY, body BLOB, r REAL, n INTEGER)', columns: ['id', 'body', 'r', 'n'],
+      rows: { tagged: [[1, { $bytes: 'AP8H' }, { $real: 'Infinity' }, { $int: '9007199254740993' }], [2, { $bytes: '' }, 1.5, 7], [3, { $int: '9007199254740995' }, null, null]] },
+    };
+    globalThis.fetch = (async () =>
+      Response.json({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, masked: false, tables: [files], stores })) as unknown as typeof fetch;
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const outDir = join(dir, `bytes${ext}`);
+    await pullScope({ controlPlaneUrl: 'http://cp', header: {}, tenantId: sourceTenant, scopeId: sourceScope, full: true, outDir });
+    const file = join(outDir, `${sourceTenant}__${sourceScope}${ext}`);
+    if (ext === '.sqlite') {
+      const { DatabaseSync } = await import('node:sqlite');
+      const db = new DatabaseSync(file);
+      expect(db.prepare('SELECT typeof(body) AS t, hex(body) AS body, r, CAST(n AS TEXT) AS n FROM files ORDER BY id').all()).toMatchObject([
+        { t: 'blob', body: '00FF07', r: Infinity, n: '9007199254740993' }, { t: 'blob', body: '', r: 1.5, n: '7' }, { t: 'integer', r: null },
+      ]);
+      db.close();
+    }
+    const posts = capturePost();
+    await restoreScope(opts(file));
+    expect(posts[0]!.body).toMatchObject({ tables: [{ name: 'files', rows: files.rows }], ...(stores.length ? { stores } : {}) });
+  });
+
   it("a module table's own index and guard trigger survive a pull to .sqlite and a restore from it (#2820)", async () => {
     // In name order, as a read of `sqlite_master` returns them.
     const objects = [
@@ -112,6 +158,15 @@ describe('scope restore backup provenance (#1880)', () => {
     const posts = capturePost();
     await restoreScope(opts(file));
     expect(posts[0]!.body).toMatchObject({ tables: [{ name: 'notes', objects }] });
+    // A file holding no view does not say it looked for views: one pulled before views were carried reads the same.
+    expect((posts[0]!.body.tables as { objectKinds?: unknown }[])[0]).not.toHaveProperty('objectKinds');
+    const viewed = new DatabaseSync(file);
+    viewed.exec('CREATE VIEW notes_all AS SELECT id FROM notes');
+    viewed.close();
+    await restoreScope(opts(file));
+    expect(posts[1]!.body).toMatchObject({
+      tables: [{ name: 'notes', objects: [...objects, { type: 'view', name: 'notes_all' }], objectKinds: ['index', 'trigger', 'view'] }],
+    });
   });
 
   it('a pull carrying a trigger a restore leaves out is written as the JSON dump, which keeps it (#2820)', async () => {

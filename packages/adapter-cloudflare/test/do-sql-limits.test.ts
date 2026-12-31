@@ -374,12 +374,12 @@ describe('list statements keep their index once table statistics exist (#1787)',
       sql.exec(
         `INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, at)
          WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${rows - 1})
-         SELECT printf('01J%023d', i), 'a', 'probe.a' || (i % ${kinds}), 'probe.tenant' || (i % 200), 's', '2026-09-25T00:00:00.000Z' FROM n`,
+         SELECT printf('01J%023d', i), 'a', CASE i % ${kinds} WHEN 1 THEN 'grant' WHEN 2 THEN 'transferOwner' ELSE 'probe.a' || (i % ${kinds}) END, 'probe.tenant' || (i % 200), 's', '2026-09-25T00:00:00.000Z' FROM n`,
       );
     });
   });
 
-  // ASSESSED AND NOT PINNED: the audit log's `action IN (SELECT value FROM json_each(?))`. After an
+  // ASSESSED AND NOT PINNED: the audit log's list of actions, then `IN (SELECT value FROM json_each(?))`. After an
   // ANALYZE its paged read (`id > ?`) also walks the primary key, but a CROSS JOIN pin makes the
   // action list drive even when a more selective (tenant_id, id) index applies, and with no
   // statistics, which is the control-plane DO's state, `{ tenantId, action: [common] }` went from
@@ -393,7 +393,7 @@ describe('list statements keep their index once table statistics exist (#1787)',
       i.sql = { exec: (q: string, ...p: unknown[]) => (sent.push({ q, p }), real.exec(q, ...(p as never[]))) } as SqlStorage;
       let entries: { id: string }[];
       try {
-        entries = i.auditLog({ tenantId: 'probe.tenant1', action: ['probe.a1', 'probe.a2'], order: 'desc', limit: 50 });
+        entries = i.auditLog({ tenantId: 'probe.tenant1', action: ['grant', 'transferOwner'], order: 'desc', limit: 50 });
       } finally {
         i.sql = real;
       }
@@ -557,6 +557,7 @@ describe('a dump with a table over the column cap (#1811)', () => {
     name,
     ddl: `CREATE TABLE ${name} (${names(n).join(', ')})`,
     columns: names(n),
+    objects: [],
     rows,
   });
   interface Importer {

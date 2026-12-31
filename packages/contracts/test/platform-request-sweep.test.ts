@@ -76,8 +76,9 @@ describe('sweep runs payload: only schedule and freshness entries are accepted (
   });
 
   // #3324: `started` is the platform's attempt note; a scope's row says how a run went.
-  it('refuses a scope-drained entry whose outcome is started', () => {
-    const parsed = sweepRunsPayload.safeParse({ version: null, entries: [{ ...entryFor('schedule'), outcome: 'started' }] });
+  // `partial` is the outcome of a pass over every scope.
+  it.each(['started', 'partial'])('refuses a scope-drained entry whose outcome is %s', (outcome) => {
+    const parsed = sweepRunsPayload.safeParse({ version: null, entries: [{ ...entryFor('schedule'), outcome }] });
     expect(parsed.success).toBe(false);
   });
 });
@@ -103,6 +104,28 @@ describe('sweepRunEntry.platformRequests (#1840)', () => {
   it('carries the totals on a platform-request row', () => {
     const totals = { scopes: 2, drained: 5, done: 3, failed: 0, pending: 2, skipped: 0, unreachable: 0, unsettleable: 1 };
     expect(sweepRunEntry.parse({ ...base, kind: 'platform-request', platformRequests: totals }).platformRequests).toEqual(totals);
+  });
+
+  it('carries the missing scopes of a partial pass, one whose directory id is no scope id included', () => {
+    const totals = {
+      scopes: 0, drained: 0, done: 0, failed: 0, pending: 0, skipped: 0, unreachable: 0, unsettleable: 0,
+      missing: [
+        { scopeId: '01K00000000000000000000001', kind: 'drain-failed', status: 502, since: base.at },
+        { scopeId: '', kind: 'row-unreadable', since: base.at },
+      ],
+      missingUnnamed: 1,
+    };
+    const read = (platformRequests: unknown) =>
+      sweepRunEntry.parse({ ...base, kind: 'platform-request', outcome: 'partial', platformRequests }).platformRequests;
+    expect(read(totals)).toEqual(totals);
+    const newer = [{ scopeId: '', kind: 'from-a-newer-build', since: base.at }];
+    expect(read({ ...totals, missing: newer })?.missing).toEqual([{ ...newer[0], kind: 'unknown' }]);
+  });
+
+  it('reads an outcome only a newer build writes as unknown, and refuses a row with none', () => {
+    expect(sweepRunEntry.parse({ ...base, kind: 'platform-request', outcome: 'from-a-newer-build' }).outcome).toBe('unknown');
+    expect(sweepRunEntry.parse({ ...base, kind: 'platform-request', outcome: 'partial' }).outcome).toBe('partial');
+    expect(sweepRunEntry.safeParse({ ...base, kind: 'platform-request', outcome: null }).success).toBe(false);
   });
 
   it('refuses a negative count — the column is parsed, not trusted', () => {

@@ -85,12 +85,12 @@ describe('a scope read for an export', () => {
     expect(second.calls).toEqual(['page first captured', 'end capture']);
   });
 
-  it('a cell weighs what it holds: a null next to nothing, a blob its bytes', async () => {
+  it('a cell weighs what it holds: a null next to nothing, bytes and a large integer as they are written', async () => {
     const budget = exportBudget();
-    const row = [null, 7, 1.23456789012, { type: 'Buffer', data: [1, 2] }];
-    const page = { tables: [{ name: 'cells', ddl: 'CREATE TABLE cells (a, b, c, d)', columns: ['a', 'b', 'c', 'd'], rows: [row] }], next: null, loadStamp: null, revision: 'r0' };
+    const row = [null, 7, 1.23456789012, new Uint8Array([1, 2]), 9007199254740993n];
+    const page = { tables: [{ name: 'cells', ddl: 'CREATE TABLE cells (a, b, c, d, e)', columns: ['a', 'b', 'c', 'd', 'e'], rows: [row] }], next: null, loadStamp: null, revision: 'r0' };
     await readScopeForExport({ ...source().ends, exportScopePage: async () => page } as unknown as TransferEnds['source'], S, budget, { quiet: true });
-    expect(budget.bytes).toBe(1 + 1 + 8 + JSON.stringify(row[3]).length);
+    expect(budget.bytes).toBe(1 + 1 + 8 + btoa('12').length + JSON.stringify({ $int: '9007199254740993' }).length);
   });
 
   it('a kept copy is read without a capture, which would write to it, and again if it moved', async () => {

@@ -14,6 +14,9 @@ import {
   COPY_CLAIM_SQL,
   COPY_MOVE_CONFIRM_SQL,
   COPY_MOVE_RENEW_SQL,
+  COPY_SETTLE_GUARD_SQL,
+  COPY_STRAND_INSERT_SQL,
+  STRANDED_MOVE_ID,
   copyBackfillParams,
   copyBackfillRefusal,
   copyMoveConfirmParams,
@@ -125,21 +128,34 @@ export interface CopySettle {
   loadStamp: string | null;
   revision: string | null;
   claimedBy: string | null;
+  /** Only an entry still pending settles; absent from a caller before it. */
+  ifPending?: boolean;
+  /** #5537: on a settle to `stranded`, the storage class of the script; absent from a caller before it. */
+  strandedClass?: string | null;
 }
 
-/** Settle one entry; one that is done settles the backfilled entry of the same script with it. */
+/**
+ * Settle one entry; one that is done settles the backfilled entry of the same script with it. A stranded
+ * entry never settles, and a settle to `stranded` under `STRANDED_MOVE_ID` writes the entry when none is there.
+ */
 export function settleScopeCopyIn(store: CopyStore, tenantId: string, key: CopyKey, to: CopySettle): boolean {
   return touchedBy(store, [ofScope(tenantId, key.scopeId)], () => {
+    const strandedClass = to.state === 'stranded' ? (to.strandedClass ?? null) : null;
     const settled = store.sql.exec(
       `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
+         stranded_class = CASE WHEN ? = 'stranded' THEN ? ELSE stranded_class END,
          last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
        WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?
-         AND (state <> 'done' OR ? = 'done')
+         AND ${COPY_SETTLE_GUARD_SQL}
+         ${to.ifPending ? "AND state = 'pending'" : ''}
          ${to.claimedBy === null ? '' : "AND state = 'pending' AND lease_owner = ?"}`,
-      to.state, to.loadStamp, to.revision, tenantId, key.scopeId, key.scriptRef, key.moveId, to.state,
+      to.state, to.loadStamp, to.revision, to.state, strandedClass, tenantId, key.scopeId, key.scriptRef, key.moveId, to.state,
       ...(to.claimedBy === null ? [] : [to.claimedBy]),
     ).rowsWritten > 0;
     if (settled && to.state === 'done') store.sql.exec(COPY_BACKFILL_SUPERSEDE_SQL, tenantId, key.scopeId);
+    if (!settled && to.state === 'stranded' && key.moveId === STRANDED_MOVE_ID) {
+      return store.sql.exec(COPY_STRAND_INSERT_SQL, tenantId, key.scopeId, key.scriptRef, strandedClass).rowsWritten > 0;
+    }
     return settled;
   });
 }
@@ -179,6 +195,7 @@ export interface CopyListFilter {
   state?: string;
   limit: number;
   after?: { scriptRef: string; moveId: string };
+  afterCopy?: { scopeId: string; scriptRef: string } | null;
 }
 
 export function listScopeCopiesIn(sql: SqlStorage, filter: CopyListFilter): ScopeScriptCopyRow[] {
@@ -192,7 +209,11 @@ export function listScopeCopiesIn(sql: SqlStorage, filter: CopyListFilter): Scop
     where.push('(script_ref > ? OR (script_ref = ? AND move_id > ?))');
     args.push(filter.after.scriptRef, filter.after.scriptRef, filter.after.moveId);
   }
-  const order = filter.scopeId ? 'script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
+  if (filter.afterCopy) {
+    where.push('scope_id >= ? AND (scope_id > ? OR script_ref > ?)');
+    args.push(filter.afterCopy.scopeId, filter.afterCopy.scopeId, filter.afterCopy.scriptRef);
+  }
+  const order = filter.scopeId ? 'script_ref, move_id' : filter.afterCopy !== undefined ? 'scope_id, script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
   return sql.exec(
     `SELECT ${SCOPE_SCRIPT_COPY_COLUMNS} FROM scope_script_copies ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
      ORDER BY ${order} LIMIT ?`, ...args, filter.limit,

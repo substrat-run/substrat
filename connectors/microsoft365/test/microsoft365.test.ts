@@ -7,9 +7,9 @@ import {
   UPLOAD_CHUNK_BYTES,
   classifyTokenError,
   generateCertificate,
-  prepareMicrosoft365,
   prepareMicrosoft365Candidate,
   probeMicrosoft365Secret,
+  runMicrosoft365Call,
   sendMicrosoft365MailWith,
   normalizeSiteUrl,
   sitePath,
@@ -825,16 +825,22 @@ describe('rotating the certificate before it lapses', () => {
       expect(ms.signedWith).toEqual([await thumbprintS256(secret.nextCertificate!)]);
     });
 
-    it('the hook the control plane registers (prepareMicrosoft365) promotes it too, through its own sign-in', async () => {
+    it('the prepare call the control plane makes promotes it too, signing in at the host its config names (#3377)', async () => {
       const { secret, at } = await rotating();
       const ms = entra([await thumbprintS256(secret.nextCertificate!)]);
-      const hook = prepareMicrosoft365({ fetch: ms.fetchImpl, now: () => at, commonName: 'x' });
-      const { secret: promoted, expiresAt } = await hook(base, secret);
+      const asked: string[] = [];
+      const answer = await runMicrosoft365Call(
+        { role: 'prepare', provider: 'microsoft365', candidate: base, previous: secret, config: { loginBase: 'https://login.m365.test' } },
+        { fetch: (input, init) => (asked.push(new URL(input).host), ms.fetchImpl(input, init)), options: { now: () => at } },
+      );
+      expect(answer).toMatchObject({ ok: true, state: [], uses: [] });
+      expect(asked).toEqual(['login.m365.test']);
+      const { secret: promoted, expiresAt } = (answer as { result: { secret: Record<string, string>; expiresAt: string } }).result;
       expect(promoted.certificate).toBe(secret.nextCertificate);
       expect(promoted.privateKey).toBe(secret.nextPrivateKey);
       expect(promoted.nextCertificate).toBeUndefined();
       expect(expiresAt).toBe(secret.nextCertificateNotAfter);
-      // It signed in with the successor, through the fetch it was built with.
+      // It signed in with the successor, through the fetch it was handed.
       expect(ms.signedWith).toEqual([await thumbprintS256(secret.nextCertificate!)]);
     });
 

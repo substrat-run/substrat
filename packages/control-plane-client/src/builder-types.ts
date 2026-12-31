@@ -108,11 +108,24 @@ export interface EntitlementRename {
   otherTenants?: number;
 }
 
+/**
+ * #3721: the scopes whose stored roles and seats refuse this version's roles, with the refusal: the
+ * caller's own by id, any other tenant's as a count.
+ */
+export interface RoleRefusals {
+  affected: { tenantId: string; scopeId: string; refusal: string }[];
+  otherTenants?: number;
+}
+
 /** What promoting a version would break, read before promoting. `entitlementRename` is absent when no tenant is stranded. */
 export interface PromotionImpact extends ExportBreaks {
   entitlementRename?: EntitlementRename;
   /** Why the renamed entitlement's tenants could not be read. The promote asks for the acknowledgement then too. */
   entitlementRenameUnavailable?: string;
+  /** Only when asked for, and absent when no scope refuses. The promote is refused while there is one; no acknowledgement passes it. */
+  roleRefusals?: RoleRefusals;
+  /** Why the roles could not be judged, for some of the scopes or all. May stand beside `roleRefusals`. */
+  roleRefusalsUnavailable?: string;
 }
 
 /** The migrations a version adds over a base, and what else the promote judges of the two. */
@@ -163,6 +176,15 @@ export interface PromoteReviewBinding {
   digest: string;
 }
 
+/** An install a promote left where it was, and why. `overtaken`: a later promote or a bind reached it first.
+ *  `intact`: its move stopped, and it is served as it was. */
+export interface InstallNotMoved {
+  scopeId: string;
+  reason: string;
+  overtaken?: boolean;
+  intact?: boolean;
+}
+
 export interface PromoteResult {
   channel: string;
   versionId: string;
@@ -195,10 +217,12 @@ export interface PromoteResult {
   exportBreaks?: ExportBreaks;
   /**
    * K-79: the copies taken of the installs this version migrates, before it was served. A `backup` is
-   * restored by its `capturedAt`; a `snapshot` is a fork in the install's own deployment.
+   * restored by its `capturedAt`; a `snapshot` is a fork in the install's own deployment. `leftOut` names
+   * the app's own indexes and triggers a restore of that backup does not put back. Views are never in it: a copy
+   * carries them, and a restore puts them back.
    */
   safetyCopies?: (
-    | { kind: 'backup'; scopeId: string; capturedAt: string; expiresAt: string }
+    | { kind: 'backup'; scopeId: string; capturedAt: string; expiresAt: string; leftOut?: string[] | 'not known' }
     | { kind: 'snapshot'; scopeId: string; snapshotScopeId: string; expiresAt: string }
   )[];
   /**
@@ -210,13 +234,24 @@ export interface PromoteResult {
   safetyCopiesSkipped?: { scopeId: string; reason: string }[];
   /** K-79: how many installs, in how many teams, the promote migrated with no copy at all. */
   noCopyTaken?: { installs: number; teams: number };
+  /** K-79: how many of a private app's installs in how many other teams were copied before it was served. */
+  otherTeamsCopied?: { installs: number; teams: number };
+  /**
+   * K-79: the suspended and archived installs whose data this version changes and which the release did not
+   * copy: the owning team's own by status, and those of other teams as one number. Each is copied before it is
+   * made active again; an app built before adapter-cloudflare 0.308.0 may migrate one sooner.
+   */
+  heldInstalls?: { suspended: number; archived: number; otherTeams: number };
   /**
    * The installs of a private app this promote did NOT move onto the new version, each with why: the
    * script an install runs on serves a copy marked as carried away, which holds none of its data, so
-   * there was nothing to move. The version is served and every other install moved; the install stays
-   * on the version it had.
+   * there was nothing to move; or the app at one end was built before a copy could carry a value the
+   * install holds. The version is served and every other install moved; the install stays
+   * on the version it had. `overtaken`: a later promote or a bind reached the install first, and it
+   * was left to that change instead. `intact`: its move stopped for a reason of its own (it was written
+   * to all the while, or took too long), so it is served as it was, with its data in place.
    */
-  installsNotMoved?: { scopeId: string; reason: string }[];
+  installsNotMoved?: InstallNotMoved[];
   /**
    * K-65 (#3539): present when the promote released the version into an earlier major, on that
    * major's own script. `channel` and `versionId` are then prod's as they stand, untouched.
@@ -231,6 +266,8 @@ export interface DumpTable {
   rows: unknown[][];
   /** #2820: the table's own indexes and triggers; absent from a dump that predates them. */
   objects?: { type: string; name: string; ddl: string }[];
+  /** The kinds of object the export looked for (`['index', 'trigger', 'view']`); absent from one that did not say it looked for views. */
+  objectKinds?: string[];
 }
 
 /** `GET …/scopes/:id/export` — a scope's data as the control plane released it. */
@@ -258,6 +295,12 @@ export interface RestoreBody {
   tables: DumpTable[];
   /** Absent means the restore does not touch scope stores. */
   stores?: StoreDump[];
+  /** A person's word to load a dump that does not say which indexes, triggers and views it had; the admin row records the reason. */
+  acceptSchemaLoss?: { reason: string };
+  /** Platform staff's word to load the cells the dump has no value for as NULL; the admin row records the reason and the columns. */
+  acceptEmptyCells?: { reason: string };
+  /** A dump file's own word on whether it is masked, sent as the file has it. */
+  masked?: unknown;
 }
 
 export interface ScopeRecord {
@@ -406,6 +449,8 @@ export interface BoundScopeVersion {
   verticalVersionId: string | null;
   vertical: string | null;
   servingRef?: string | null;
+  /** Where the bind moved a preview's or a fork's data to another script: what its version keeps beside that data, which stayed. */
+  leftBehind?: string;
 }
 
 export interface ListingRecord {

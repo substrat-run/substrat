@@ -1,0 +1,117 @@
+<!doctype html>
+<!--
+  The fixture's one page, served as its static asset at `/`. Buttons, pressed in order, and a plain text
+  result under each. The signing secret is typed here by the person running the trial and is sent once to the
+  app's own route; it is never stored by the page. Inline HTML/CSS/JS, no external resources.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>connector-callbacks fixture</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 32px auto; padding: 0 16px; line-height: 1.45; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .card { border: 1px solid #8883; border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+  .card h2 { font-size: 14px; margin: 0 0 8px; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+  input { font: inherit; padding: 5px 8px; min-width: 260px; }
+  button { background: #3b6cf6; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
+  pre { background: #8881; padding: 8px; border-radius: 6px; font-size: 13px; white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; min-height: 1.2em; }
+  .mono { font-family: ui-monospace, monospace; font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+  <h1>connector-callbacks fixture</h1>
+  <div class="mono">A test fixture for D-100 (a provider's webhook) and D-91 (a consent round). <span id="who">…</span> <a id="auth" href="/api/auth/login"></a></div>
+
+  <div class="card">
+    <h2>1. Store the webhook connection</h2>
+    <p>Type a signing secret of your own (16 characters or more). The page sends it once and keeps nothing; you sign calls with it. The platform binds the connection on its next connector pass: wait for that before the first call.</p>
+    <div class="row"><input id="secret" type="password" autocomplete="off" placeholder="your own signing secret" /><button data-call="hook">Store connection</button></div>
+    <pre id="out-hook"></pre>
+  </div>
+
+  <div class="card">
+    <h2>2. What landed</h2>
+    <div class="row"><button data-call="read">Read the deliveries</button></div>
+    <pre id="out-read"></pre>
+  </div>
+
+  <div class="card">
+    <h2>3. Start the consent round</h2>
+    <p>Needs the platform's consent switch on and the app's OAuth client held by the platform.</p>
+    <div class="row"><button data-call="idp">Start the round</button></div>
+    <pre id="out-idp"></pre>
+  </div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  async function call(method, url, body) {
+    const r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const text = await r.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { status: r.status, json, text };
+  }
+  /** The platform's own words for a refusal, wherever the answer carries them. */
+  const said = (a) => (a.json && (a.json.detail || a.json.message || a.json.error || (a.json.body && (a.json.body.detail || a.json.body.error || a.json.body.message)))) || a.text.slice(0, 300);
+  const calls = {
+    hook: async () => {
+      const a = await call('POST', '/api/callbacks/hook', { signingSecret: $('secret').value });
+      $('secret').value = '';
+      return a.status === 200 && a.json ? 'Stored. The connection id is ' + a.json.connectionId + '. ' + (a.json.webhookAddress ? 'The address to call is ' + a.json.webhookAddress + ' and is not shown again until you store once more.' : 'The platform gave no address to call: it takes no webhook now.') + ' A new connection is bound on the platform\'s next connector pass, and a call sent before that lands nothing.' : 'Not stored (' + a.status + '): ' + said(a);
+    },
+    read: async () => {
+      const a = await call('GET', '/api/deliveries');
+      if (a.status !== 200 || !a.json) return 'Not read (' + a.status + '): ' + said(a);
+      const lines = a.json.deliveries.map((d) => d.landed_at + '  ' + d.event + '  ' + d.id.slice(0, 20) + '…');
+      return 'Connection: ' + (a.json.hook || 'none') + '\n' + (lines.join('\n') || 'No delivery has landed.');
+    },
+    idp: async () => {
+      const a = await call('POST', '/api/callbacks/idp');
+      return a.status === 200 && a.json ? 'Open this address in this browser: ' + a.json.url : 'Not started (' + a.status + '): ' + said(a);
+    },
+  };
+  for (const b of document.querySelectorAll('button[data-call]')) {
+    b.addEventListener('click', async () => {
+      const text = await calls[b.dataset.call]().catch((e) => String(e));
+      $('out-' + b.dataset.call).textContent = new Date().toISOString() + '\n' + text;
+    });
+  }
+  (async () => {
+    // Three states, read from the session before any sign-in link is drawn: signed in, signed in
+    // without access here (`no-access`, with `unbound` on the door), and signed out. Someone the
+    // issuer already signed in is never offered "Sign in": it would sign them straight back in.
+    const a = $('auth');
+    // A session that could not be read is not "signed out": say so, and offer to read it again.
+    const unknown = () => {
+      $('who').textContent = 'could not read who is signed in';
+      a.textContent = 'Try again'; a.href = location.pathname + location.search;
+    };
+    let r;
+    try {
+      r = await fetch('/api/me', { headers: { accept: 'application/json' } });
+    } catch {
+      return unknown();
+    }
+    if (!r.ok && r.status !== 401) return unknown();
+    const body = await r.json().catch(() => ({}));
+    if (r.ok && body.principal) {
+      $('who').textContent = 'signed in as ' + (body.display || '') + ' (' + body.principal + ')';
+      a.textContent = 'Sign out'; a.href = '/api/auth/logout?federated';
+    } else if (r.ok && body.status === 'no-access') {
+      $('who').textContent = 'signed in as ' + (body.email || body.display || '') + ', with no access here';
+      a.textContent = 'Use another account'; a.href = '/api/auth/login?prompt=select_account';
+      const out = document.createElement('a');
+      out.textContent = 'Sign out'; out.href = '/api/auth/logout?federated';
+      a.after(' ', out);
+    } else {
+      $('who').textContent = body.status === 'needs-setup' ? 'not signed in; this app has no owner yet' : 'not signed in';
+      a.textContent = 'Sign in';
+    }
+  })();
+</script>
+</body>
+</html>

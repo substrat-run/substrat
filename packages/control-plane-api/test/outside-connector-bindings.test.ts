@@ -213,7 +213,7 @@ describe('an outside connection bound and swept through its release (#2614)', ()
 
     // A landing through any other operation is refused whole: nothing lands, and the cursor stays.
     await binder.bind(host, row, target(a, { folder: '/stray' }));
-    expect(await sweep()).toEqual({ found: 1, failed: [{ scopeId: a, error: expect.stringMatching(/'docs\/elsewhere', not its binding's 'docs\/land'; nothing was landed/) }], landed: 0 });
+    expect(await sweep()).toEqual({ found: 1, failed: [{ scopeId: a, error: expect.stringMatching(/'docs\/elsewhere', not its binding's 'docs\/land'; nothing was landed/), whole: true }], landed: 0 });
     expect(landed).toHaveLength(1);
     expect(await cursorOf(a)).toBe(before + 1);
 
@@ -221,7 +221,7 @@ describe('an outside connection bound and swept through its release (#2614)', ()
     // anything lands: the next pass reads the same cursor, and lands nothing twice.
     await host.admin.putConnectorState(row.id, verticalConnectorStateKey(a, 'kept'), 'y'.repeat(300 * 1024), { tenantId: tenant });
     await binder.bind(host, row, target(a, { folder: '/grow' }));
-    expect(await sweep()).toEqual({ found: 1, failed: [{ scopeId: a, error: expect.stringMatching(/would exceed what one call carries/) }], landed: 0 });
+    expect(await sweep()).toEqual({ found: 1, failed: [{ scopeId: a, error: expect.stringMatching(/would exceed what one call carries/), whole: true }], landed: 0 });
     expect(landed).toHaveLength(1);
     expect(await cursorOf(a)).toBe(before + 1);
     await host.admin.putConnectorState(row.id, verticalConnectorStateKey(a, 'kept'), null, { tenantId: tenant });

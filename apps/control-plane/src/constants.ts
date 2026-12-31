@@ -26,6 +26,12 @@ export const CARRIED_RECORD_MS = 3 * PLATFORM_DRAIN_KICK_WINDOW_MS;
  */
 export const BROKER_INTENT_RETURNS_MS: readonly number[] = [15_000, 60_000, 4 * 60_000, 15 * 60_000];
 
+/**
+ * How long a scope's drain object leaves an archived or suspended scope alone before it reads the scope's
+ * record again. Only a check: bringing the scope back kicks the object (`afterScopeReturns`).
+ */
+export const HELD_SCOPE_REST_MS = 24 * 60 * 60_000;
+
 /** #3365: one kicked drain's bound — rounds of re-listing and refilling, and wall time. */
 export const PLATFORM_DRAIN_KICK_ROUNDS = 25;
 export const PLATFORM_DRAIN_KICK_BUDGET_MS = 2 * 60_000;
@@ -73,6 +79,12 @@ export const RECONCILE_WARMUP_CHECK_MS = 10 * 60_000;
  * row is built to fit, and no fact in it is lost to the cut.
  */
 export const DRAIN_ROW_ERROR_CHARS = 2_000;
+
+/**
+ * #3540 (c): the lease the pass asks for when it hands a scope its outbox prune, a day and two hours, so one
+ * hour's renewal carries it to the next. The scope caps it by its own clock at an hour past its next prune hour.
+ */
+export const LAKE_PRUNE_HANDOFF_LEASE_MS = 26 * 60 * 60_000;
 
 /**
  * #3540: the most rows one pass clears that no drain object will clear itself: a scope gone, archived or

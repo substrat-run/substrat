@@ -1,5 +1,6 @@
 import type { BuilderSenderErasure, BuilderSenderErasureInput } from './builder-turns.js';
 import type { OldSpellingsReading } from './old-spellings.js';
+import type { DirectoryHistoryNotRead } from './directory-lake-reads.js';
 import { capabilityQuery, denialQuery } from '@substrat-run/contracts';
 import type { AskMessage } from '@substrat-run/contracts/assistant-turn';
 import type {
@@ -95,19 +96,24 @@ import type {
   VerticalChannel,
   VerticalSource,
   VerticalVersion,
+  HeldScopeAcknowledgement,
+  HeldScopeCopy,
 } from '@substrat-run/contracts';
 import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
 
 import type { ClientProvisionScopeInput, PromotionImpact, RebindReview, ScopeMigrationStatus, VersionMigrations } from '@substrat-run/control-plane-client';
 import type { DoNamespaceRecord } from './do-namespaces.js';
 import type { RetirePlan } from './retire-plan.js';
-import { logsIncompleteOf, type ConnectorCallsBucket } from './observability.js';
+import { logsEmptyReasonOf, logsIncompleteOf, logsUnplacedOf, type ConnectorCallsBucket, type LogsEmptyReason } from './observability.js';
 import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
 import type { InstallReview } from './install-review.js';
 import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 
 /** A backup whose stores a job is still moving (D-69): the 202 response. */
+/** What a person accepted to make a suspended or archived app active all the same. */
+export type HeldScopeAcknowledged = { [A in HeldScopeAcknowledgement]?: true };
+
 export interface ScopeCopying {
   status: 'copying';
   capturedAt: string;
@@ -179,6 +185,10 @@ export interface RecentLogsRead {
    * lines. `false` is its absence — the plane saying nothing, which for a complete page is all it says.
    */
   incomplete: boolean;
+  /** How many lines were left out because they name no namespace (`x-substrat-logs-unplaced`), absent when none. */
+  unplaced?: number;
+  /** Why `events` is empty (`x-substrat-logs-empty-reason`), absent when the plane states none. */
+  emptyReason?: LogsEmptyReason;
 }
 
 /**
@@ -277,8 +287,11 @@ export interface PageQuery {
   order?: 'asc' | 'desc';
 }
 
-/** The admin-log page — now just the shared envelope (kept as the historical name). */
-export type AdminLogPage = Page<AdminLogEntry>;
+/**
+ * The admin-log page: the shared envelope, plus `notRead` where the rows before the directory's window were not read
+ * from the lake (K-70), so a screen can say the list is whole only from that date.
+ */
+export type AdminLogPage = Page<AdminLogEntry> & { notRead?: DirectoryHistoryNotRead };
 
 export interface AuditLogQuery extends PageQuery {
   tenantId?: TenantId;
@@ -654,7 +667,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // provisioning → active: the vertical has confirmed the scope exists (K-31).
   activateScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/activate`);
   suspendScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/suspend`);
-  unsuspendScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unsuspend`);
+  // K-79: a suspended or archived app whose data waits to be migrated is copied before it is active again. A refusal
+  // a person may go on past names what it asks them to accept (`heldScopeAsks`), all of it sent in one request.
+  unsuspendScope = (t: TenantId, s: ScopeId, opts?: HeldScopeAcknowledged): Promise<Scope & { copy?: HeldScopeCopy }> =>
+    this.post(`/tenants/${t}/scopes/${s}/unsuspend`, opts && { acknowledge: opts });
   /**
    * Re-run the vertical's provision for a scope that already has one — NOT a status
    * transition, which is why it sits outside the ladder above and outside
@@ -674,7 +690,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   retirePlan = (t: TenantId, s: ScopeId): Promise<RetirePlan> => this.call(`/tenants/${t}/scopes/${s}/retire-plan`);
   archiveScope = (t: TenantId, s: ScopeId, opts?: { backup?: boolean; plan?: RetirePlan }): Promise<Scope & { plan?: RetirePlan }> =>
     this.post(`/tenants/${t}/scopes/${s}/archive`, opts);
-  unarchiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unarchive`);
+  unarchiveScope = (t: TenantId, s: ScopeId, opts?: HeldScopeAcknowledged): Promise<Scope & { copy?: HeldScopeCopy }> =>
+    this.post(`/tenants/${t}/scopes/${s}/unarchive`, opts && { acknowledge: opts });
   // archived → reaped (§4.4): irreversibly wipe the scope's DO storage, keeping the
   // directory row as a tombstone. Staff-only server-side; the console arms it behind a
   // type-to-confirm dialog because, unlike archive, there is no restore.
@@ -743,6 +760,16 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // `storageStranded` as on the reap: the row is gone, but some storage could not be reached or wiped.
   deleteScope = (t: TenantId, s: ScopeId): Promise<{ deleted: ScopeId; storageStranded?: true }> =>
     this.json('DELETE', `/tenants/${t}/scopes/${s}`);
+  // #5537: the same delete after a copy the plane takes and checks, refused where it cannot; `plan` holds it to what the
+  // person confirmed (#4696). The fork's row goes with it, and no route reads a deleted fork's copy. `withoutCopy` is a
+  // person's answer to a refused copy (`copyRefusalOf`): delete anyway, and keep their reason. A route of its own, so a
+  // plane older than this client refuses and deletes nothing.
+  deleteScopeAfterCopy = (
+    t: TenantId,
+    s: ScopeId,
+    opts: { plan?: RetirePlan; withoutCopy?: { reason: string } } = {},
+  ): Promise<{ deleted: ScopeId; storageStranded?: true; backup?: ScopeBackup }> =>
+    this.post(`/tenants/${t}/scopes/${s}/delete`, opts);
 
   // No route DEFINES a role, by design: what a role means is the permission checkpoint.
   // Cursor is the composite `${tenantId}|${roleKey}` sort key (scope-host.ts listRoles).
@@ -791,9 +818,9 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * Create one instance of a vertical (K-31). The control plane calls the
    * vertical, because only it can create a usable scope DO.
    *
-   * Call this BEFORE `provisionScope`: the directory row should only exist once
-   * the vertical is ready, so a failure leaves an invisible orphan rather than a
-   * directory row promising a scope that is not there.
+   * Call this AFTER `provisionScope`: the plane reads the scope's row first and
+   * refuses one that is not recorded for this app. The row stays `provisioning`
+   * until `activateScope`, so a failure here leaves nothing serving.
    */
   provisionInstance = (
     verticalSlug: string,
@@ -813,6 +840,15 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // by default; `reference` finds the row a `reference = <id>` CI error names.
   listOpsFailures = (q: OpsFailuresQuery = {}): Promise<Page<OpsFailureEntry>> =>
     this.call(`/ops-failures${query({ ...q })}`);
+  // #5537: the copies reaps could not wipe, still named (state `stranded`), oldest first; one page.
+  listStrandedCopies = (): Promise<{ copies: { tenantId: TenantId; scopeId: ScopeId; scriptRef: string; moveId: string }[]; truncated: boolean }> =>
+    this.call('/scope-copies/stranded');
+  // #1722: the copies a move left that a wipe refused, not resolved yet; one page of the ledger, which may list nothing and
+  // still have a next. `kept: null`: its store did not answer; `scriptGone`: nothing ever will.
+  listKeptCopies = (q: { cursor?: string; limit?: number } = {}): Promise<{
+    copies: { tenantId: TenantId; scopeId: ScopeId; scriptRef: string; moveId: string; kept: { keptAt: string } | null; scriptGone?: true }[];
+    nextCursor: string | null;
+  }> => this.call(`/scope-copies/kept${query({ ...q })}`);
   // The fleet's sweep record (#1232) — connections polled, schedules fired or
   // skipped, freshness verdicts. Newest first; 14-day retention.
   listSweepRuns = (q: SweepRunsQuery = {}): Promise<Page<SweepRunEntry>> =>
@@ -972,6 +1008,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   deployRegion = (id: string, build: { proof: string; source: string }): Promise<{ version: string }> =>
     this.post(`/regions/${seg(id)}/deploy`, build);
   placeApp = (input: FleetAppPlacement): Promise<FleetRegistry> => this.post('/regions/placements', input);
+  /** Stop the platform sending to a region. Refused while live scopes are placed there unless `acknowledgeScopes` names their number. */
+  pauseRegion = (id: string, acknowledgeScopes?: number): Promise<FleetRegistry> =>
+    this.post(`/regions/${seg(id)}/pause`, { acknowledgeScopes });
+  resumeRegion = (id: string): Promise<FleetRegistry> => this.post(`/regions/${seg(id)}/resume`, {});
 
   // -- members (console → Members) ----------------------------------------
   // Who may act on the control plane (staff_actor) — the CP worker's own D1,
@@ -998,9 +1038,13 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     q: { service?: string; level?: string; hours?: number; limit?: number } = {},
   ): Promise<RecentLogsRead> => {
     const res = await this.send(`/observability/logs${query({ ...q })}`);
+    const emptyReason = logsEmptyReasonOf(res.headers);
+    const unplaced = logsUnplacedOf(res.headers);
     return {
       events: (await res.json()) as RecentLogEvent[],
       incomplete: logsIncompleteOf(res.headers),
+      ...(unplaced > 0 ? { unplaced } : {}),
+      ...(emptyReason ? { emptyReason } : {}),
     };
   };
   /** The bare list of `recentLogsRead`, for a caller that does not render `incomplete`. */

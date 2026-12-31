@@ -574,6 +574,14 @@ authoring one.
 container awake — which is correct, since a preview of nothing running is meaningless. Opening
 that tab is one of the two things that wakes it.
 
+The frame is sandboxed: the app keeps its own origin, sign-in, forms, popups and downloads, and
+cannot move the studio's window, itself or through a popup (`web/src/PreviewFrame.tsx`). A sign-in
+that takes over the whole window does not complete in the frame, and one in a popup may not when its
+page sets `Cross-Origin-Opener-Policy`: "open in new tab" is the way for both, and for a PDF, which
+Chrome shows neither in a sandboxed frame nor in a popup it opens. Every answer of the hosted
+studio carries a content policy that frames https pages alone and lets nothing frame the studio (`src/page-policy.ts`), so the tab's address field takes https only; the local studio's
+also takes http.
+
 **The model tab** is the entity model as a picture — the ER diagram, the entity cards, the
 declared lifecycles — rendered by `@substrat-run/model-view`, the same core `substrat model view`
 and the dashboard's Model tab use. Three things about it are decisions rather than details:

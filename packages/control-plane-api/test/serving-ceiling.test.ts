@@ -77,7 +77,7 @@ describe('the serving ceiling (D-88)', () => {
     host = new SqliteScopeHost({ dir });
     app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service),
-      billingAllowance: 'on', billingServingCeiling: 'on', billingServingCeilingUsd: CEILING, billingAllowancePause: 'on',
+      billingServingCeiling: 'on', billingServingCeilingUsd: CEILING, billingAllowancePause: 'on',
     });
   });
 

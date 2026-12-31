@@ -106,7 +106,8 @@ const age = (s: ScopeId, id: string, agoMs: number) =>
   sql(s, `UPDATE _substrat_outbox SET occurred_at = ? WHERE id = ?`, new Date(Date.now() - agoMs).toISOString(), id);
 /** The run a visit's hand-over armed has ended: no wait open on the facet's alarm, and none due at once. */
 const settled = async (s: ScopeId) => {
-  await vi.waitFor(async () => expect((await alarmOf(s)) ?? Infinity).toBeGreaterThan(Date.now() + 60_000), { timeout: 5_000, interval: 50 });
+  // The hourly wake standing: no alarm at all is also what a run in progress shows, so it is not taken for settled.
+  await vi.waitFor(async () => expect(await alarmOf(s)).toBeGreaterThan(Date.now() + 60_000), { timeout: 5_000, interval: 50 });
   await opened(s);
 };
 /** A sweeper of the script's own class under a name of its own, so its net and roster are this test's alone. */
@@ -243,6 +244,22 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     await fire(s);
     expect((await host.drainDue(tenant, s)).attempted).toBe(0);
     expect(deliveredTimes(id)).toBe(1);
+  });
+
+  it('a retry a call records is in its answer, so its wake is stored when the call answers, not only when the pre-arm runs', async () => {
+    const s = await handedOver();
+    const id = await lose(s, 2 * GRACE);
+    await facet(s).fixturePut(PURGE_ALARM_KEY, { ...(await held(s))!, retries: true } satisfies PurgeAlarmState);
+    await vi.waitFor(async () => expect(await alarmOf(s)).toBeNull(), { timeout: 8_000, interval: 50 }).catch(() => undefined);
+    await unarm(s);
+    const due = Date.now() + 2_500;
+    await (supervisor(s) as unknown as { recordExecutorAttempt(...a: unknown[]): Promise<number> }).recordExecutorAttempt(id, 'executor:ticked-out', 'provider is down', new Date(due).toISOString());
+    // The arm ran inside the call, where its switches are: the supervisor stored the retry's wake with the answer.
+    const want = await runInDurableObject(supervisor(s), (_i, state) =>
+      (state.storage.sql.exec(`SELECT value FROM _substrat_supervisor WHERE key = 'want_at'`).toArray()[0] as { value: string } | undefined)?.value ?? null,
+    );
+    expect(want).not.toBeNull();
+    expect(Number(want)).toBeLessThanOrEqual(due);
   });
 
   it('a sweeper older than the alarm\'s work argument takes none of it: the next pass makes the first attempt, once', async () => {

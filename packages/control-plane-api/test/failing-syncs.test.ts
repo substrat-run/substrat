@@ -198,25 +198,17 @@ describe('failing syncs', () => {
     await host.admin.revokeConnection(staff, connectionId.parse(ids.marked));
   });
 
-  it('reads nothing of its own for a connection that succeeded within the day', async () => {
-    let reads = 0;
+  it('reads every connection in one read, however many there are', async () => {
+    const reads: string[] = [];
     const admin = new Proxy(host.admin, {
       get: (target, p) => {
         const method = (Reflect.get(target, p) as (...a: unknown[]) => unknown).bind(target);
-        return p === 'listSweepRuns' ? (...a: unknown[]) => ((reads += 1), method(...a)) : method;
+        return p === 'listSweepRuns' || p === 'listConnectorSweepStreaks' ? (...a: unknown[]) => (reads.push(String(p)), method(...a)) : method;
       },
     });
-    const cost = async () => {
-      reads = 0;
-      await readFailingSyncs(admin, staff, { tenantId: acme });
-      return reads;
-    };
-    const before = await cost();
-    for (const key of ['healthy-1', 'healthy-2', 'healthy-3']) {
-      await connect(key, acme);
-      await sweeps(key, acme, [[1, 'ok']]);
-    }
-    expect(await cost()).toBe(before);
+    for (const key of ['unswept-1', 'unswept-2', 'unswept-3']) await connect(key, acme);
+    await readFailingSyncs(admin, staff, { kind: 'connector' });
+    expect(reads).toEqual(['listConnectorSweepStreaks']);
   });
 
   it('still dates each schedule when the failures of all of them are more than one read holds', async () => {

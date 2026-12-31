@@ -1,4 +1,4 @@
-import type { ScopeId, TenantId } from '@substrat-run/contracts';
+import type { HeldScopeCopy, ScopeId, TenantId } from '@substrat-run/contracts';
 import type { ScopeCopyMoveConfirmation, ScopeScriptCopy } from './scope-host.js';
 
 /**
@@ -162,7 +162,7 @@ export type ScopeCopyBackfillResult = 'recorded' | 'ledgered' | 'reaping' | 'mis
  */
 export const COPY_BACKFILL_SUPERSEDE_SQL = `
   UPDATE scope_script_copies SET state = 'done', last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-  WHERE tenant_id = ? AND scope_id = ? AND move_id = '${BACKFILL_MOVE_ID}' AND state <> 'done'
+  WHERE tenant_id = ? AND scope_id = ? AND move_id = '${BACKFILL_MOVE_ID}' AND state <> 'done' AND state <> 'stranded'
     AND EXISTS (SELECT 1 FROM scope_script_copies AS tracked
       WHERE tracked.tenant_id = scope_script_copies.tenant_id AND tracked.scope_id = scope_script_copies.scope_id
         AND tracked.script_ref = scope_script_copies.script_ref AND tracked.move_id <> '${BACKFILL_MOVE_ID}'
@@ -183,8 +183,9 @@ export const COPY_BACKFILL_SCOPE_SQL =
  * and how it ran. `orchestrated` claimed the scope's copy inventory at that epoch and redacted every
  * copy in it; `direct` took no claim and redacted only the scope's own store, so it never reaches a
  * script copy whatever its epoch. The backfill orders erasures against the copies it records by it.
+ * `copy`, for a suspended or archived scope: what was copied before the erasure, which migrates it.
  */
-export interface ErasureEpochStamp { erasureEpoch: number; path: 'orchestrated' | 'direct' }
+export interface ErasureEpochStamp { erasureEpoch: number; path: 'orchestrated' | 'direct'; copy?: HeldScopeCopy }
 
 /**
  * What a subject erasure read before it erased anything, and requires to still hold when it
@@ -211,6 +212,8 @@ export interface SubjectErasureFence {
    * entry to still name this version, so such a release is seen as a promote of the newest is.
    */
   earlierMajorVersionId?: string | null;
+  /** Not compared: recorded in the erasure's stamp (`ErasureEpochStamp.copy`). */
+  copy?: HeldScopeCopy;
 }
 
 /**
@@ -289,6 +292,45 @@ export const copyRestoreFenceLapsed = (fence: CopyRestoreFence, now: number): bo
 /** The refusal a lapsed fence answers with, the same words on every host. */
 export const COPY_RESTORE_FENCE_LAPSED = "the copy move's lease ran out before its restore; nothing was loaded (#1722)";
 
+/**
+ * #5537: a copy a reap could not wipe, because the script holding it predates the delete call. The scope is
+ * gone from the directory, so nothing routes to it and nothing can reach it through a platform verb; the row
+ * is kept, unlike a `done` one, so that what is left stays named. It is no live copy: it holds no script
+ * the way a pending, eligible, retained or kept copy does, and no move, erasure or reap acts on it.
+ */
+export const STRANDED_COPY_STATE = 'stranded';
+
+/**
+ * Whether a ledger entry is a live copy: one a move, an erasure or a reap must still reach, and one that
+ * keeps its script from being deleted. Neither a settled (`done`) entry nor a stranded one is.
+ */
+export function isLiveCopyState(state: string): boolean {
+  return state !== 'done' && state !== STRANDED_COPY_STATE;
+}
+
+/**
+ * The move id of a stranded entry written for a script no ledger entry named (#5537): the scope's route, or
+ * the deployment a reap resolved by the scope's app. Like `BACKFILL_MOVE_ID`, it names such an entry in a listing.
+ */
+export const STRANDED_MOVE_ID = 'stranded:5537';
+
+/**
+ * The guard every settle carries (#1722, #5537): a `done` entry moves only to `done` again, and a `stranded`
+ * one never moves, so nothing a settle does takes back what a reap recorded it could not wipe. Params: the
+ * state settled to.
+ */
+export const COPY_SETTLE_GUARD_SQL = `(state <> 'done' OR ? = 'done') AND state <> 'stranded'`;
+
+/**
+ * A stranded entry for a script no ledger entry named, under `STRANDED_MOVE_ID` (#5537). Written when a
+ * settle to `stranded` under that move id found no row; a row already there is left as it is.
+ * Params: tenantId, scopeId, scriptRef, strandedClass.
+ */
+export const COPY_STRAND_INSERT_SQL = `
+  INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, stranded_class, last_attempt_at)
+  VALUES (?, ?, ?, '${STRANDED_MOVE_ID}', 'stranded', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`;
+
 /** A ledger row as both adapters read it. */
 export interface ScopeScriptCopyRow {
   tenant_id: string;
@@ -300,11 +342,12 @@ export interface ScopeScriptCopyRow {
   revision: string | null;
   role: string | null;
   lease_until: string | null;
+  stranded_class?: string | null;
 }
 
 /** The columns `ScopeScriptCopyRow` names, for a read that does not take `SELECT *`. */
 export const SCOPE_SCRIPT_COPY_COLUMNS =
-  'tenant_id, scope_id, script_ref, move_id, state, load_stamp, revision, role, lease_until';
+  'tenant_id, scope_id, script_ref, move_id, state, load_stamp, revision, role, lease_until, stranded_class';
 
 export const scopeScriptCopyOf = (r: ScopeScriptCopyRow): ScopeScriptCopy => ({
   tenantId: r.tenant_id as TenantId,
@@ -316,4 +359,5 @@ export const scopeScriptCopyOf = (r: ScopeScriptCopyRow): ScopeScriptCopy => ({
   revision: r.revision,
   role: r.role === 'source' || r.role === 'destination' ? r.role : null,
   leaseUntil: r.lease_until,
+  ...(r.stranded_class ? { strandedClass: r.stranded_class } : {}),
 });

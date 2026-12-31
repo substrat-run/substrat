@@ -86,7 +86,7 @@ export async function environmentPeerCap(deps: EnvironmentReconcileDeps, scope: 
 
 /** What `reconcileEnvironmentScope` reads and writes. */
 export interface EnvironmentScopeReconcileDeps extends EnvironmentReconcileDeps {
-  admin: EnvironmentReconcileDeps['admin'] & ReconcileGatherAdmin & SwitchCarryAdmin & Pick<HostAdmin, 'verticalServing' | 'reassertSystemSwitches' | 'connectionReach'>;
+  admin: EnvironmentReconcileDeps['admin'] & ReconcileGatherAdmin & SwitchCarryAdmin & Pick<HostAdmin, 'listConnectionGrants' | 'verticalServing' | 'reassertSystemSwitches' | 'connectionReach'>;
 }
 
 /**
@@ -109,7 +109,7 @@ export async function reconcileEnvironmentScope(deps: EnvironmentScopeReconcileD
   const ranAs = versionReachedAt(reached.via, scope, serving);
   const payload = await reconcilePayloadFor(admin, actor, { tenantId: scope.tenantId, id: scope.id, vertical: scope.vertical }, ranAs);
   const node = { tenantId: scope.tenantId, scopeId: scope.id };
-  const result = await reconcileThenReassert(admin, actor, node, (carry) =>
+  const result = await reconcileThenReassert(admin, actor, node, reached.client, (carry) =>
     reached.client.seatEnvironment({
       ...node,
       entitlements: payload.entitlements as never,

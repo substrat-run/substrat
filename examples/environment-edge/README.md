@@ -39,7 +39,7 @@ round, `substrat scope provision` on edge-answer's `edge` scope seats it.
 | Call from `edge` of edge-ask | Switch on TEST | Expected |
 |---|---|---|
 | Ask now | none | `answer.scope_id` is `edge`'s scope of edge-answer |
-| Queue | `ENVIRONMENT_QUEUED_PEER_CALLS` | `done`, answered by the same scope; off: not delivered |
+| Queue | `ENVIRONMENT_QUEUED_PEER_CALLS` (on unless `off`) | `done`, answered by the same scope; `off`: not delivered |
 | Ask now, after `substrat environment pair edge edge-answer other` and a `substrat scope provision` of `other`'s scope, which seats its binding | `ENVIRONMENT_PAIRED_PEER_CALLS` | answered by `other`'s scope |
 | Ask now with `recorded`, from an environment with no pair, after `substrat environment record` | `ENVIRONMENT_RECORDED_PEER_CALLS` | the recording; any other text is refused |
 | State, after a queued question is answered | `ENVIRONMENT_BROKER_RELAY` in the router and the control plane, with the relay on for both apps | `received` holds the answer's id, taken as the contract's `given` from `edge`'s pair |

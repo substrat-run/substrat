@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import {
   dataSubjectId,
   errorCodeOf,
@@ -111,6 +111,15 @@ export function processContractSuite(
       call(s, as, 'proc/resolve', { job: 'proc-once', instance: 'i1', docId: 'd1', step: 'send', outcome });
     const renamedBy = async (s: ScopeId) => ((await call(s, other, 'proc/renamed-by', { docId: 'd1' })) as { actors: unknown[] }).actors;
     const lastRun = async (s: ScopeId) => (await host.jobRuns(t, s))[0];
+    /**
+     * Moves the platform's clock just past `until` without waiting, on both hosts: a Durable Object
+     * reads the same `Date` as the test. A hold then lapses on the test's word, never on how fast the
+     * machine ran the part before it. `afterEach` gives the real clock back.
+     */
+    const pastHold = (until: string) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.parse(until) + 1);
+    };
     /** §6 row 30: what the outbox carries out of the scope about one run, as the drain reads it. */
     const runEvents = async (s: ScopeId, runId: string) =>
       (await host.admin.readUndrainedEvents(staff, t, s, 500)).filter(
@@ -124,6 +133,10 @@ export function processContractSuite(
     const kindOf = (e: { payload?: unknown }) => (e.payload as { kind?: string } | null | undefined)?.kind;
     const ledger = async (s: ScopeId, runId: string) =>
       ((await call(s, other, 'proc/ledger', { runId })) as { steps: { step: string; result: string | null }[] }).steps;
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
 
     beforeAll(async () => {
       fixture = await makeFixture();
@@ -145,8 +158,7 @@ export function processContractSuite(
           const door = await pass.scope();
           lateStepRan.add(door.scopeId);
           const run = (await host.jobRuns(t, door.scopeId)).find((r) => r.job === 'proc-unheld-late')!;
-          const deadline = Date.parse(run.startedAt) + PROCESS_LATE_MS;
-          while (Date.now() <= deadline) await new Promise((r) => setTimeout(r, 25));
+          pastHold(new Date(Date.parse(run.startedAt) + PROCESS_LATE_MS).toISOString());
           return door.invoke('proc/rename-doc', { docId, title: next });
         });
         return { done: true };
@@ -426,8 +438,8 @@ export function processContractSuite(
     });
 
     it('refuses a step its re-check let through once the deadline passed before its invoke, and writes nothing', async () => {
-      // Waits out PROCESS_LATE_MS (500 ms) by design: the deadline is the platform's clock, read in the
-      // invoke's own transaction, which a host option cannot move on the Durable Object.
+      // The deadline is the platform's clock, read in the invoke's own transaction, which a host option
+      // cannot move on the Durable Object: the step moves `Date` past it between its re-check and its invoke.
       const s = await newScope();
       await start(s, { job: 'proc-unheld-late', holdless: true });
       expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
@@ -875,9 +887,7 @@ export function processContractSuite(
       await start(s, { job: 'proc-lapsing' });
       await host.runDueJobs(t, s);
       expect(await title(s)).toBe('B (draft)');
-      // Only the rest of the fixture's declared one-second hold is waited out, measured from the run.
-      const until = Date.parse((await lastRun(s))!.hold!.until);
-      await new Promise((r) => setTimeout(r, Math.max(0, until - Date.now()) + 20));
+      pastHold((await lastRun(s))!.hold!.until);
       await call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'C' });
       expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
       expect(await lastRun(s)).toMatchObject({ status: 'failed', lastError: expect.stringContaining(PROCESS_NOT_COMPENSATED_NOTE) });
@@ -898,8 +908,7 @@ export function processContractSuite(
       expect(await title(s)).toBe('B (draft)');
 
       // The hold lapses before the retry: the draft is left, and the tag is named as already undone.
-      const until = Date.parse((await lastRun(s))!.hold!.until);
-      await new Promise((r) => setTimeout(r, Math.max(0, until - Date.now()) + 20));
+      pastHold((await lastRun(s))!.hold!.until);
       expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
       expect(await lastRun(s)).toMatchObject({
         status: 'failed',

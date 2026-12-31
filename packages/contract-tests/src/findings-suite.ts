@@ -333,6 +333,16 @@ export function findingsContractSuite(adapterName: string, makeFixture: () => Pr
       });
     });
 
+    // The build that writes a new outcome may be rolled back while its rows stay for their whole retention.
+    it('one sweep row with an outcome this build does not know does not refuse the page it is on', async () => {
+      const unit = `fleet-${ulid()}`;
+      for (const outcome of ['ok', 'from-a-newer-build', 'partial'] as const) {
+        await host.admin.recordSweepRun({ kind: 'platform-request', unit, outcome: outcome as 'ok' });
+      }
+      const rows = await host.admin.listSweepRuns(staff, { unit });
+      expect(rows.map((r) => r.outcome).sort()).toEqual(['ok', 'partial', 'unknown']);
+    });
+
     describe('the Invariant and Drift sources', () => {
       it('opens an Invariant finding for a failed schedule, and none for one that ran', async () => {
         const unit = `${sa}:findings/nightly`;

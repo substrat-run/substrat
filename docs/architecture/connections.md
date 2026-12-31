@@ -407,21 +407,26 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
     - the call comes from the app's worker for the scope it names;
     - the scope's running version declares an `on-request` landing for the provider;
     - the provider's connector opens a scope's own connection: a namespaced provider, or a
-      registration marked `scopeOwned`. WooCommerce is the first-party one that is (#3201): a
-      app whose scopes are each a store with its own shop connects each shop as that store's,
-      so no store is delivered another store's customers. Fortnox is too (#3410), for stores that
-      each keep their own books; its credential comes from a consent round, so a scope gets its own
+      registration marked `scopeOwned`: Fortnox, WooCommerce, Shopify and iCal. WooCommerce was the
+      first (#3201): an app whose scopes are each a store with its own shop connects each shop as that
+      store's, so no store is delivered another store's customers. Fortnox followed (#3410), for stores
+      that each keep their own books; its credential comes from a consent round, so a scope gets its own
       through the connect-url relay instead (§3.5.3, *A scope's own round*).
   - **Binding.** `POST /internal/connections/bind` `{ tenantId, scopeId, connectionId, options?,
-    boundBy }` binds the scope's own connection to that scope alone. The landing's operation and key
-    come from that declaration and the options from the scope, validated by the connector's bind. It
-    grants the key on that scope, in the connector pass's order, and answers `{ connectionId,
-    scopeId, options, boundAt }`.
+    boundBy }` binds a connection to that scope alone: the scope's own, or, for an install, a live
+    connection of the tenant's whose share list names the scope
+    ([D-99](../decisions/D-099-a-tenant-s-connection-may-be-used-by-the-scopes-its-holder-names-and-by-no-other.md)).
+    It is for an `on-request` landing only. An `every-install` one is bound by the connector pass, in
+    every install, so an app that stores a tenant connection for one makes no bind call. The landing's
+    operation and key come from that declaration and the options from the scope, validated by the
+    connector's bind. It grants the key on that scope, in the connector pass's order, and answers
+    `{ connectionId, scopeId, options, boundAt }`.
   - **Unbinding.** `POST /internal/connections/unbind` `{ tenantId, scopeId, connectionId,
     unboundBy }` takes back the key the binding records (`revokeFromConnection`, below) and drops
-    the binding; the connection's standing grants stay. It needs only ownership, so a version that
-    has since dropped the landing or changed its key still lets the scope unbind. What the scope
-    landed stays, and binding again resumes. A second unbind answers the same.
+    the binding; the connection's standing grants stay. It needs only that the scope owns the
+    connection or is on its share list, so a version that has since dropped the landing or changed its
+    key still lets the scope unbind. What the scope landed stays, and binding again
+    resumes. A second unbind answers the same.
   - **Taking one app off the tenant's connection.** `DELETE /tenants/:t/connections/:id/bindings/:s`
     is the tenant's half of the unbind: for a connection bound to more apps than it belongs in, where
     disconnecting would end it for all of them. It takes back the key the binding records and drops
@@ -432,7 +437,9 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
     next pass would bind it again.
   - **Rules for both relays.**
     - They must come from the app's worker, on the request it is serving.
-    - Any connection but the scope's own answers as an unknown one (404).
+    - Any connection but the scope's own, or one shared with it, answers as an unknown one (404).
+      The scope that stored a tenant connection is on no share list until the person who connected it
+      names it.
     - Bind refuses a landing that is not `on-request` (409) and options the connector refuses
       (422); a refused bind leaves no key and no binding behind.
     - An app whose vertical-host predates the revoke cannot be unbound yet (503).
@@ -809,7 +816,20 @@ no outcome at all — deliberately not healthy, for §3.8's reason — **stale**
 7 days old, and **healthy** otherwise. Seven days is a stated trade-off: it fires three weeks before
 a 30-day refresh credential (the OAuth2 shape §3.6 describes; no shipped connector has one) idles out, and it misreads a connection that only a monthly job uses,
 which is why the response carries the window it applied. Rows are projected through an allow-list
-(`toConnectionHealthEntry`) rather than spread. Connector dead letters are counted per provider from
+(`toConnectionHealthEntry`) rather than spread.
+
+A connection whose syncs keep failing also reads **erroring**, with `syncFailing` (since when, how
+many, the last success on record; no reason text). The rule is the one `GET /failing-syncs` answers
+with, so staff and the tenant are told by one definition: no successful sweep for 24 hours while it
+was attempted. A paused or revoked connection is not listed by it. It reads the sweep record in one
+statement for all connections (`listConnectorSweepStreaks`; one more per tenant whose ledger has left
+the directory, eight tenants at a time). A connection that succeeded within the day costs two index
+probes. One skipped on every pass (paused, held at the allowance, nothing to poll) costs its newest
+row and its attempt rows, and its history is not read. Any other costs the rows the record still
+holds for it. One read judges at most 500 connections; with more, the oldest 500 by id are judged and the answer says so
+(`syncFailingTruncated`, and `truncated` on `GET /failing-syncs`). It runs when the view is opened or
+the assistant asks, never in a scheduled pass. The contract suite holds the statement to the same
+answer as the rule applied over `listSweepRuns`, on both adapters. Connector dead letters are counted per provider from
 the ops-failure record, where a CP-less app's terminal `connector:<provider>` intent lands. An
 in-process drain's dead letters journal only in the scope, and that count cannot see them.
 

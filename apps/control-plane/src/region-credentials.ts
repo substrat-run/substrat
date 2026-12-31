@@ -80,12 +80,18 @@ export async function publicDeployment(bindings: object, region: Destination & {
   }
 }
 
+/** The database failed, which says nothing about the credential. It carries nothing of the database's own error. */
+export class CredentialStoreUnavailable extends Error {
+  constructor() { super('Regional credentials unavailable'); }
+}
+const stored = <T>(query: Promise<T>) => query.catch(() => { throw new CredentialStoreUnavailable(); });
+
 // Only an absent row permits legacy bindings. Never propagate JSON, crypto or database errors.
 export async function regionCredential(db: D1Database, bindings: object, id: string, kind: 'platform' | 'bucket', ref: string) {
   try {
-    const row = await db.prepare(`SELECT id, endpoint, bucket, bucket_region AS bucketRegion, base_domain AS baseDomain,
+    const row = await stored(db.prepare(`SELECT id, endpoint, bucket, bucket_region AS bucketRegion, base_domain AS baseDomain,
       key_version, wrapped_key, ciphertext FROM fleet_region_credentials
-      JOIN fleet_regions ON id = region_id WHERE region_id = ?`).bind(id).first<Destination & Envelope>();
+      JOIN fleet_regions ON id = region_id WHERE region_id = ?`).bind(id).first<Destination & Envelope>());
     if (!row) {
       const legacy = Reflect.get(bindings, ref);
       return typeof legacy === 'string' ? legacy : undefined;
@@ -96,14 +102,14 @@ export async function regionCredential(db: D1Database, bindings: object, id: str
       // The scheduled publication visits every region. Rewrap only after authenticating
       // the entire record, without overwriting a concurrent rotation.
       const wrapped = await seal(base64url.decode(current.key), dataKey, context(row, current.version));
-      await db.prepare(`UPDATE fleet_region_credentials SET key_version = ?, wrapped_key = ?
+      await stored(db.prepare(`UPDATE fleet_region_credentials SET key_version = ?, wrapped_key = ?
         WHERE region_id = ? AND key_version = ? AND wrapped_key = ?`)
-        .bind(current.version, wrapped, id, master.version, row.wrapped_key).run();
+        .bind(current.version, wrapped, id, master.version, row.wrapped_key).run());
     }
     return kind === 'platform' ? platformSecret :
       JSON.stringify({ ...auth, endpoint: row.endpoint, bucket: row.bucket, bucketRegion: row.bucketRegion });
-  } catch {
-    throw new Error('Regional credentials unavailable');
+  } catch (error) {
+    throw error instanceof CredentialStoreUnavailable ? error : new Error('Regional credentials unavailable');
   }
 }
 

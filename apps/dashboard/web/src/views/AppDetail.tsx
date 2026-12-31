@@ -3,8 +3,9 @@ import { useAppearance } from '@substrat-run/ui/use-appearance';
 import { deleteUnfinished } from '../lib/fleet-rows';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
-import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type OutsideClientsView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
+import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type OutsideClientsView, type AppHealthRow, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
 import { downloadAppExport } from '../lib/export-download';
+import { isMaskedImport, MASKED_RESTORE_REFUSAL } from '../lib/masked-import';
 import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, issuerScopeNote, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat, visitTarget } from '../lib/owner-seat';
@@ -25,7 +26,8 @@ import { teamPath, navigate, obsPath } from '../lib/router';
 import { DnsRecords } from './Domains';
 import { ReleaseComparisonCard, ReleasesCard, SchemaHistoryCard, useLedger, type ComparisonTarget } from './ReleaseCards';
 import { ReleaseNoticeCard } from './ReleaseNoticeCard';
-import type { AppMoveReview } from '../lib/api';
+import type { InstallReview } from '../lib/api';
+import { InstallReviewFacts } from '../components/InstallReviewFacts';
 import { AppPeers } from './AppPeers';
 import { AppEdges } from './AppEdges';
 import { AppSchedulesCard } from './AppSchedulesCard';
@@ -33,6 +35,8 @@ import { AppDeadLetters } from './AppDeadLetters';
 import { AppDeliveryQueue } from './AppDeliveryQueue';
 import { TenantLogs } from './ObservabilityPanels';
 import { AppHeader } from './AppHeader';
+import { PluginsOverview, PluginsSettings, useHostedPlugins } from './AppPlugins';
+import { DeleteAppDialog } from '../components/DeleteAppDialog';
 import { PRODUCTION_ENVIRONMENT, environmentLabel, shownEnvironment, type ShownEnvironment } from '../lib/app-objects';
 import { OwnerPanels } from './Verticals';
 import { EntityTimeline } from './EventHistory';
@@ -179,6 +183,8 @@ export function AppDetail({
   onDeleted,
   authServers = [],
   teamApps = [],
+  apps = [],
+  onDeletePlugin,
   canRestore,
   canManageApp,
   ownedVertical,
@@ -202,6 +208,10 @@ export function AppDetail({
   authServers?: AppRow[];
   /** #2192: the team's app scope ids — where a related request in another app may be opened. */
   teamApps?: readonly string[];
+  /** #3614: the team's apps, for the plugins this one hosts. */
+  apps?: readonly AppRow[];
+  /** Delete one of this app's plugins, staying on this app's page. */
+  onDeletePlugin?: (plugin: AppRow, opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void;
   /** #2573: whether to draw Import — a team owner's or admin's act. A hint; the server refuses. */
   canRestore: boolean;
   /** Whether to draw version changes and Back out; the server checks dashboard:provision-app. */
@@ -217,6 +227,7 @@ export function AppDetail({
   onPromote?: (versionId: string) => Promise<void>;
 }) {
   const meta = verticalMeta(app.vertical_slug);
+  const plugins = useHostedPlugins(app.app_scope_id);
   const steps = useLive(app.status === 'provisioning' ? reads.getAppInstallSteps({ scopeId: app.app_scope_id }) : undefined);
   const attention = steps.data?.find((step) => step.status === 'failed')?.last_error;
   const deleting = deleteUnfinished(app);
@@ -329,7 +340,7 @@ export function AppDetail({
       />
 
       {shown.kind !== 'production' && <EnvironmentTab shown={shown} main={main ?? 'overview'} sub={sub} teamId={teamId} app={app} onTab={onTab} canRestore={canRestore} onProduction={showProduction} onSetting={onEnvironmentSetting} />}
-      {shown.kind === 'production' && main === 'overview' && <Overview teamId={teamId} app={app} meta={meta} statusKind={statusKind} statusLabel={statusLabel} surfaceUrls={surfaceUrls} canClaimOwnerSeat={canRestore} />}
+      {shown.kind === 'production' && main === 'overview' && <Overview teamId={teamId} app={app} meta={meta} statusKind={statusKind} statusLabel={statusLabel} surfaceUrls={surfaceUrls} canClaimOwnerSeat={canRestore} plugins={plugins ?? []} apps={apps} />}
       {shown.kind === 'production' && main === 'data' && (
         <Data
           teamId={teamId}
@@ -349,6 +360,9 @@ export function AppDetail({
           onDeleted={onDeleted}
           authServers={authServers}
           canManageApp={canManageApp}
+          plugins={plugins}
+          apps={apps}
+          onDeletePlugin={onDeletePlugin}
         />
       )}
     </Page>
@@ -532,11 +546,14 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
     setNote(null);
     try {
       if (value === null) {
-        const r = DEV_MOCK ? { note: undefined } : await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
+        const r = DEV_MOCK ? { removedFromApp: true, fromProduction: false, note: undefined } : await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
         onSetting(key, null);
         dropDraft(key);
-        // The plane stops delivering it; nothing takes the value off the running app (#4209 review).
-        setNote(r.note ? `Removed ${environmentLabel(env.name)}’s own ${key}: ${r.note}.` : `Removed ${environmentLabel(env.name)}’s own ${key}. The running app keeps the value it was given until another delivery replaces it, which a serve does only if the app carries ${key} from production.`);
+        // The plane stops delivering it and removes it from the running app; its note says when the app did not confirm that.
+        setNote(r.note ? `Removed ${environmentLabel(env.name)}’s own ${key}: ${r.note}.`
+          : r.fromProduction ? `Removed ${environmentLabel(env.name)}’s own ${key}; the running app now has production’s value.`
+          : r.removedFromApp ? `Removed ${environmentLabel(env.name)}’s own ${key} here and from the running app.`
+          : `Removed ${environmentLabel(env.name)}’s own ${key} here, but the running app did not confirm it no longer holds it. Set a new value to replace it there.`);
       } else {
         const r = DEV_MOCK
           ? { key, changed: true, delivered: true, secret: !!view.spec.find((s) => s.key === key)?.secret }
@@ -887,7 +904,7 @@ function ScopeOwnerSeat({ teamId, scopeId, versionId, active, canClaim }: { team
   return <OwnerSeatCard teamId={teamId} scopeId={scopeId} seat={seat} onClaimed={read} canClaim={canClaim} />;
 }
 
-function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, canClaimOwnerSeat }: { teamId: string; app: AppRow; meta: { label: string; accent: string }; statusKind: 'success' | 'info' | 'danger'; statusLabel: string; surfaceUrls: SurfaceUrl[]; canClaimOwnerSeat: boolean }) {
+function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, canClaimOwnerSeat, plugins, apps }: { teamId: string; app: AppRow; meta: { label: string; accent: string }; statusKind: 'success' | 'info' | 'danger'; statusLabel: string; surfaceUrls: SurfaceUrl[]; canClaimOwnerSeat: boolean; plugins: readonly AppHealthRow[]; apps: readonly AppRow[] }) {
   const mono = { fontFamily: 'var(--font-mono)', fontSize: 12.5 } as const;
   const metrics24 = useTenantMetrics(teamId, app.app_scope_id);
   const schedules = useAppSchedules(teamId, app.app_scope_id);
@@ -1058,6 +1075,7 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
           )}
         </div>
         <OwnerSeatCard key={app.app_scope_id} teamId={teamId} scopeId={app.app_scope_id} seat={seat} onClaimed={readSeat} canClaim={canClaimOwnerSeat} />
+        <PluginsOverview hostScopeId={app.app_scope_id} plugins={plugins} apps={apps} />
         <AppPeers key={`peers:${app.app_scope_id}`} teamId={teamId} scopeId={app.app_scope_id} />
         <AppEdges key={`edges:${app.app_scope_id}`} teamId={teamId} scopeId={app.app_scope_id} />
         {provisionResult && (
@@ -1274,7 +1292,7 @@ export function Deployments({
   const reading = useRef(0);
   const readSeq = useRef(0);
   // D-84 (#3614): the install review of the newer major, shown again before the move (plugin-listing.md §6).
-  const [moveAsk, setMoveAsk] = useState<{ major: number; review: AppMoveReview | null; note?: string } | null>(null);
+  const [moveAsk, setMoveAsk] = useState<{ major: number; review: InstallReview | null; note?: string } | null>(null);
   // Held past the promote itself, until this tab's own list says what prod is now.
   const [promotingHere, setPromotingHere] = useState(false);
   const promoting = promotingApp || promotingHere;
@@ -1480,7 +1498,7 @@ export function Deployments({
     setMoveAsk({ major: shown, review, ...(shown !== major ? { note: `A newer major (${shown}) was published since you asked: its review is shown, not major ${major}'s.` } : {}) });
   };
   const closeMoveAsk = () => { reading.current = 0; setReadingReview(false); setMoveAsk(null); };
-  const doMoveMajor = async (major: number, review: AppMoveReview) => {
+  const doMoveMajor = async (major: number, review: InstallReview) => {
     closeMoveAsk();
     setMoving(true);
     setNote(null);
@@ -2764,6 +2782,10 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
   );
 }
 
+/** The rows of a dump's tables. One holding bytes writes them under `tagged`, and a file may hold anything. */
+const dumpRowCount = (tables: readonly { rows: unknown[][] | { tagged: unknown[][] } }[]): number =>
+  tables.reduce((n, t) => n + ((Array.isArray(t.rows) ? t.rows : t.rows?.tagged)?.length ?? 0), 0);
+
 /**
  * Export & import (preview-and-snapshots.md §8 — the dashboard half of the CLI's
  * `scope pull`/`scope restore`). Export downloads the app's data as a `.dump.json`
@@ -2775,7 +2797,7 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
 function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow; canRestore: boolean }) {
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  const [pending, setPending] = useState<{ name: string; tables: DumpTable[]; stores: DumpStore[]; rows: number } | null>(null);
+  const [pending, setPending] = useState<{ name: string; tables: DumpTable[]; stores: DumpStore[]; rows: number; masked?: unknown } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -2788,10 +2810,10 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         return;
       }
       const dump = await downloadAppExport(teamId, app.app_scope_id);
-      const rows = dump.tables.reduce((n, t) => n + t.rows.length, 0);
+      const rows = dumpRowCount(dump.tables);
       setNote(
         dump.masked
-          ? `Exported ${dump.tables.length} tables (${rows} rows). Recognized personal data is pseudonymized — plausible fake values, not real ones — and free text reads [masked]. It is not anonymized: a rare combination can still re-identify, so treat the file as personal data. Full-fidelity export is a CLI/staff affordance.`
+          ? `Exported ${dump.tables.length} tables (${rows} rows). Recognized personal data is pseudonymized — plausible fake values, not real ones — and free text reads [masked]. Columns, and fields in event and request payloads, are masked only under names it recognizes; the rest is kept as it is. Stored results and job records are not included. It is not anonymized: a rare combination can still re-identify, so treat the file as personal data. Ids are kept as they are: an app that uses an address as an id shows it in the file. It cannot be imported back into the app: to put real data back, ask support, who can see what can be restored. Full-fidelity export is a CLI/staff affordance.`
           : `Exported ${dump.tables.length} tables (${rows} rows), full fidelity — treat the file as production data.`,
       );
     } catch (e) {
@@ -2805,12 +2827,14 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
     setNote(null);
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text()) as { tables?: DumpTable[]; stores?: DumpStore[] };
+      const parsed = JSON.parse(await file.text()) as { tables?: DumpTable[]; stores?: DumpStore[]; masked?: unknown };
       if (!Array.isArray(parsed.tables) || parsed.tables.length === 0) {
         throw new Error(`${file.name} is not a scope dump (no tables) — expected a .dump.json export`);
       }
-      const rows = parsed.tables.reduce((n, t) => n + (Array.isArray(t.rows) ? t.rows.length : 0), 0);
-      setPending({ name: file.name, tables: parsed.tables, stores: parsed.stores ?? [], rows });
+      // The server refuses this too; saying it here spares the person the confirm step.
+      if (isMaskedImport(parsed.masked, parsed.tables)) throw new Error(MASKED_RESTORE_REFUSAL);
+      const rows = dumpRowCount(parsed.tables);
+      setPending({ name: file.name, tables: parsed.tables, stores: parsed.stores ?? [], rows, masked: parsed.masked });
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -2826,8 +2850,10 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
       if (DEV_MOCK) {
         setNote('Import is not available in the preview.');
       } else {
-        const r = await teamApi(teamId).restoreInstalledApp({ scopeId: app.app_scope_id, tables: pending.tables, stores: pending.stores });
-        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data. The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
+        const r = await teamApi(teamId).restoreInstalledApp({ scopeId: app.app_scope_id, tables: pending.tables, stores: pending.stores, masked: pending.masked });
+        // What the app had that the file does not carry, as the load recorded it: named, so nobody reads the import as whole.
+        const missing = r.notPutBack?.length ? ` The file does not carry these, and they were not put back: ${r.notPutBack.join(', ')}.` : '';
+        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data.${missing} The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
       }
       setPending(null);
     } catch (e) {
@@ -2842,7 +2868,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <Eyebrow>Export &amp; import</Eyebrow>
         <span style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
-          Download this app’s data, or replace it with a dump — an export from here, <span style={{ fontFamily: 'var(--font-mono)' }}>substrat scope pull</span>, or a local dev world (<span style={{ fontFamily: 'var(--font-mono)' }}>.dump.json</span>; for <span style={{ fontFamily: 'var(--font-mono)' }}>.sqlite</span> files use <span style={{ fontFamily: 'var(--font-mono)' }}>substrat scope restore</span>).
+          Download this app’s data, or replace it with a full-fidelity dump, such as a local dev world (<span style={{ fontFamily: 'var(--font-mono)' }}>.dump.json</span>). An export from here is masked and cannot be imported back: to put real data back, ask support, who can see what can be restored.
         </span>
         <div style={{ flex: 1 }} />
         <Button onClick={doExport} disabled={exporting}>{exporting ? 'Exporting…' : 'Export data'}</Button>
@@ -2868,7 +2894,6 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
           Importing <span style={{ fontFamily: 'var(--font-mono)' }}>{pending?.name}</span> ({pending?.tables.length} tables, {pending?.rows} rows):
           <div>→ ALL current data in {app.name} is replaced by the file’s</div>
           <div>→ a preview of today’s data is created first (kept 7 days)</div>
-          <div>→ a pseudonymized export restores fake names, emails and phones over real ones</div>
         </div>
       </Dialog>
     </div>
@@ -3422,7 +3447,7 @@ function TablePage({
  * write-only: never sent back, shown as "set" and left blank to keep. Values are stored
  * on the account; saving also attempts live delivery to the running app.
  */
-function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
+export function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
   const [view, setView] = useState<AppEnvView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [inputs, setInputs] = useState<Record<string, string>>({});
@@ -3508,7 +3533,15 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
 
   const remove = async (key: string) => {
     if (DEV_MOCK) return;
-    await teamApi(teamId).deleteAppEnv({ scopeId: app.app_scope_id, key }).catch(() => {});
+    setNote(null);
+    try {
+      const r = await teamApi(teamId).deleteAppEnv({ scopeId: app.app_scope_id, key });
+      // Said either way: removed from the running app too, or removed here while the app still holds it.
+      setNote(r.removedFromApp ? `Removed ${key} here and from the running app.`
+        : (r.note ?? `Removed ${key} here, but the running app did not confirm it no longer holds it. Save a new value to replace it there.`));
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    }
     setNonce((n) => n + 1);
   };
 
@@ -3853,6 +3886,10 @@ export function AppDomains({ teamId, app, authServers, canManageApp }: { teamId:
         <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
           Requests to <span style={{ fontFamily: 'var(--font-mono)' }}>{toRemove?.hostname}</span> stop
           resolving the moment you confirm.
+          {/* A name in the zone of the app's own default hostname is a Substrat address, kept if the app is deleted. */}
+          {toRemove && app.hostname && toRemove.hostname.endsWith(app.hostname.slice(app.hostname.indexOf('.'))) && (
+            <>{' '}Removing it releases the address. Deleting the app instead keeps it for your team.</>
+          )}
           {toRemove?.canonical && (
             <>
               {' '}This is the <span style={{ fontFamily: 'var(--font-mono)' }}>canonical</span> hostname for
@@ -3950,10 +3987,15 @@ const SETTINGS_SECTIONS = [
  * Permissions. Each section keeps its own URL (settings/environment …) so deep links
  * survive.
  */
-function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void; authServers: AppRow[]; canManageApp: boolean }) {
+function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp, plugins, apps, onDeletePlugin }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void; authServers: AppRow[]; canManageApp: boolean; plugins: readonly AppHealthRow[] | null | undefined; apps: readonly AppRow[]; onDeletePlugin?: (plugin: AppRow, opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void }) {
+  // #3614: a host's plugins get a section of their own; an app with none has no such section.
+  const sections = plugins?.length || section === 'plugins'
+    ? [SETTINGS_SECTIONS[0]!, { value: 'plugins', label: 'Plugins' }, ...SETTINGS_SECTIONS.slice(1)]
+    : SETTINGS_SECTIONS;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <Tabs tabs={SETTINGS_SECTIONS} value={section} onChange={onSection} />
+      <Tabs tabs={sections} value={section} onChange={onSection} />
+      {section === 'plugins' && <PluginsSettings teamId={teamId} plugins={plugins} apps={apps} onDelete={(p, o) => onDeletePlugin?.(p, o)} />}
       {section === 'general' && <GeneralSettings teamId={teamId} app={app} onDeleted={onDeleted} authServers={authServers} />}
       {section === 'environment' && <EnvVars teamId={teamId} app={app} />}
       {section === 'domains' && <AppDomains teamId={teamId} app={app} authServers={authServers} canManageApp={canManageApp} />}
@@ -4288,59 +4330,10 @@ export function AppMembers({ teamId, app, scopeId }: { teamId: string; app: AppR
   );
 }
 
-/**
- * D-84: whether the team's app list shows this app as a plugin of another (the fleet read's host link):
- * `null` while the read is pending or has failed, which the dialog treats as a plugin it cannot rule out.
- * `reload` asks again.
- */
-function useIsPlugin(teamId: string, app: AppRow): { plugin: boolean | null; reload: () => void } {
-  const [plugin, setPlugin] = useState<boolean | null>(null);
-  const [round, setRound] = useState(0);
-  useEffect(() => {
-    if (DEV_MOCK) { setPlugin(false); return; }
-    let live = true;
-    setPlugin(null);
-    api.fleetHealth(teamId).then(
-      (r) => live && setPlugin(r.rows.some((x) => x.scopeId === app.app_scope_id && x.hostScopeId !== null)),
-      () => live && setPlugin(null),
-    );
-    return () => { live = false; };
-  }, [teamId, app.app_scope_id, round]);
-  return { plugin, reload: () => setRound((n) => n + 1) };
-}
-
 function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: string; app: AppRow; onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void; authServers: AppRow[] }) {
   const meta = verticalMeta(app.vertical_slug);
   const [name, setName] = useState(app.name);
-  const [confirm, setConfirm] = useState('');
   const [open, setOpen] = useState(false);
-  // D-84 (plugin-listing.md §7): a plugin's data goes with its scope, so the dialog offers the export first and
-  // the delete carries that it was offered. The export taken, or the admin's own choice to go without it, is the offer.
-  const detected = useIsPlugin(teamId, app);
-  // The server's own refusal at the delete also makes it one, for a classification the page missed.
-  const [refusedAsPlugin, setRefusedAsPlugin] = useState(false);
-  // Not known yet, or not readable: the export is offered anyway, since an offer cannot hurt an ordinary app.
-  const plugin = refusedAsPlugin || detected.plugin !== false;
-  const [exported, setExported] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const [withoutExport, setWithoutExport] = useState(false);
-  const [exportErr, setExportErr] = useState<string | null>(null);
-  const exportFirst = async () => {
-    setExporting(true);
-    setExportErr(null);
-    try {
-      if (DEV_MOCK) setExported('Export is not available in the preview.');
-      else {
-        const dump = await downloadAppExport(teamId, app.app_scope_id);
-        setExported(`Exported ${dump.tables.length} tables${dump.masked ? ', with recognized personal data pseudonymized' : ', full fidelity'}.`);
-      }
-    } catch (e) {
-      setExportErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setExporting(false);
-    }
-  };
-  const exportOffered = !plugin || exported !== null || withoutExport;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 720 }}>
       <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -4362,48 +4355,7 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
           <Button variant="danger" onClick={() => setOpen(true)}>Delete app</Button>
         </div>
       </div>
-      <Dialog
-        open={open}
-        title={`Delete ${app.name}?`}
-        danger
-        confirmLabel="Delete app"
-        onCancel={() => { setOpen(false); setConfirm(''); setExported(null); setWithoutExport(false); setExportErr(null); }}
-        confirmDisabled={confirm !== app.name || !exportOffered}
-        onConfirm={async () => {
-          const refused = await onDeleted(plugin ? { exportOffered: true } : undefined);
-          if (refused === 'export-first') setRefusedAsPlugin(true);
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
-            You cannot undo this. The moment you confirm:
-            <div>→ {app.hostname ? <span style={{ fontFamily: 'var(--font-mono)' }}>{app.hostname}</span> : 'the app hostname'} goes dark</div>
-            <div>→ members lose access to this app</div>
-            <div>→ its data is deleted, with every snapshot and test environment copied from it</div>
-            <div style={{ marginTop: 8 }}>
-              A backup is taken first, while the app is still running. If it cannot be taken, nothing changes and the app keeps running. Once it is offline nothing can be written to it, and a last backup is taken just before its data is deleted, so nothing written in between is lost.
-            </div>
-            <div style={{ marginTop: 8 }}>
-              If the app is too large to copy while it runs, it goes offline at once and the copy is made after that. Nothing is deleted until the copy is whole: press Delete once more when it is. Until then the app still counts toward your storage. If the copy fails, nothing is deleted. The app stays offline with its data, and Substrat support can bring it back.
-            </div>
-            <div style={{ marginTop: 8 }}>
-              What stays for up to 30 days: a last backup made now, and any earlier backups. Until they are deleted, Substrat support can restore the data into a new app. Uploaded files are not in a backup.
-            </div>
-          </div>
-          {plugin && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              <div>{detected.plugin === true || refusedAsPlugin ? `${app.name} is a plugin. ` : 'Whether this app is a plugin could not be read; if it is, '}Its data is deleted with it, so export it first if you want to keep it.{detected.plugin === null && !refusedAsPlugin && <> <a href="#retry" onClick={(e) => { e.preventDefault(); detected.reload(); }}>Check again</a></>}</div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <Button variant="secondary" size="sm" onClick={exportFirst} disabled={exporting}>{exporting ? 'Exporting…' : exported ? 'Export again' : 'Export data'}</Button>
-                {exported && <span>{exported}</span>}
-              </div>
-              {exportErr && <div style={{ color: 'var(--status-danger-fg)' }}>{exportErr}</div>}
-              {!exported && <Checkbox label="Delete without exporting its data" checked={withoutExport} onChange={setWithoutExport} style={{ fontSize: 12, color: 'var(--text-secondary)' }} />}
-            </div>
-          )}
-          <Input label="Type the app name to confirm" placeholder={app.name} mono value={confirm} onChange={(e) => setConfirm(e.target.value)} />
-        </div>
-      </Dialog>
+      <DeleteAppDialog teamId={teamId} app={app} open={open} onClose={() => setOpen(false)} onDeleted={onDeleted} />
     </div>
   );
 }
@@ -4455,7 +4407,9 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
   }, [teamId, app.app_scope_id, nonce]);
 
   // Seed the form from a fresh view: a stored issuer that matches one of the team's
-  // Auth Servers selects that server; any other issuer is an external one.
+  // Auth Servers selects that server; any other issuer is an external one. Keyed by what the servers
+  // are, not by the list: the shell builds a new one each render, which would clear what is being typed.
+  const serverKey = authServers.map((a) => `${a.app_scope_id} ${a.hostname}`).join();
   useEffect(() => {
     if (!view) return;
     if (!view.auth) {
@@ -4468,7 +4422,7 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
     setClientId(view.auth.clientId);
     setAudience(view.auth.audience ?? '');
     setClientSecret(''); // write-only — never echoed back
-  }, [view, authServers]);
+  }, [view, serverKey]);
 
   if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load the identity settings — {err}</div>;
   if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading identity settings…</div>;
@@ -4690,24 +4644,16 @@ function MoveReviewDialog({
   onCancel,
   onConfirm,
 }: {
-  ask: { major: number; review: AppMoveReview | null; note?: string } | null;
+  ask: { major: number; review: InstallReview | null; note?: string } | null;
   onCancel: () => void;
-  onConfirm: (major: number, review: AppMoveReview) => void;
+  onConfirm: (major: number, review: InstallReview) => void;
 }) {
   const r = ask?.review ?? null;
-  const row = { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap', fontSize: 12.5, lineHeight: 1.6 } as const;
-  const mono = { fontFamily: 'var(--font-mono)' } as const;
-  const list = (items: readonly string[]) => (items.length ? items.join(', ') : 'none');
-  const lines = (title: string, items: readonly string[]) => (
-    <div style={{ ...row, flexDirection: 'column', alignItems: 'flex-start', gap: 0 }}>
-      <span>{title}: {items.length === 0 && 'none'}</span>
-      {items.map((x) => <span key={x} style={{ ...mono, paddingLeft: 12, overflowWrap: 'anywhere' }}>{x}</span>)}
-    </div>
-  );
   return (
     <Dialog
       open={ask !== null}
       title={`Move to major ${ask?.major ?? ''}?`}
+      width={720}
       confirmLabel="Move"
       // Without the review of the version it would bind, there is no move: the move names that version and its digest.
       confirmDisabled={r === null}
@@ -4722,30 +4668,9 @@ function MoveReviewDialog({
           move back.
         </div>
         {r ? (
-          <div data-testid="move-review" style={{ display: 'flex', flexDirection: 'column', gap: 4, borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
+          <div data-testid="move-review" style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
             <strong>What {r.version} asks of this team</strong>
-            {r.unreadable.length > 0 && (
-              <div role="alert" style={{ color: 'var(--status-danger-fg)' }}>
-                Could not be read, so not shown here: {r.unreadable.join(', ')}. That is not the same as declaring nothing.
-              </div>
-            )}
-            {r.permissionDefs.length > 0 && lines('Permissions declared', r.permissionDefs.map((d) => `${d.key} — ${d.description}${d.system ? ' (held by the system, never a person)' : ''}`))}
-            {r.roles.map((role) => (
-              <div key={role.key} style={row}>
-                <span>Role {role.key}:</span> <span style={mono}>{list(role.permissions)}</span>
-              </div>
-            ))}
-            {r.registry.map((part) => lines(`Permissions: ${part.name}`, part.rows))}
-            <div style={row}>Granted to the installing admin: <span style={mono}>{list(r.ownerGrants)}</span></div>
-            <div style={row}>Outbound hosts: <span style={mono}>{list(r.outbound)}</span></div>
-            {lines('Connectors', r.connectors)}
-            {r.publicReadMaxBytes !== null && <div style={row}>Public read, up to {r.publicReadMaxBytes} bytes</div>}
-            {lines('Apps it names', r.apps)}
-            {lines('Dependencies', r.dependencies)}
-            {r.contracts.map((part) => lines(`Contracts: ${part.name}`, part.rows))}
-            <div style={row}>
-              {r.migrations === null ? 'Its migrations are not available to show here.' : `${r.migrations} migration${r.migrations === 1 ? '' : 's'} in its stored set`}
-            </div>
+            <InstallReviewFacts review={r} />
             <div style={{ color: 'var(--text-tertiary)' }}>The move is made on this review (digest {r.digest.slice(0, 12)}…) and is refused if what it shows changes before you press Move.</div>
           </div>
         ) : (

@@ -57,3 +57,24 @@ it('names the app, says why its data is kept, and never says it was deleted', as
   expect(container.textContent).not.toContain(`${app.name} deleted`);
   expect(window.location.pathname).toMatch(/\/apps$/);
 });
+
+it('a delete that left some stored data behind says so beside the deletion', async () => {
+  const app = MOCK_APPS[0]!;
+  let entries = [app];
+  team.reads = {
+    listApps: async () => ({ entries, nextCursor: null }),
+    removeApp: async () => {
+      entries = [];
+      return { removed: true, dataLeft: true };
+    },
+  };
+  window.history.replaceState(null, '', `/acme/apps/${app.app_scope_id}/settings`);
+  const settle = () => act(async () => await new Promise((r) => setTimeout(r, 0)));
+  await act(async () => root.render(<App />));
+  await settle();
+  await act(async () => button('delete it', container)!.click());
+  await settle();
+
+  expect(container.textContent).toContain(`${app.name} deleted`);
+  expect(container.textContent).toContain('Some of its stored data could not be deleted; we have recorded it.');
+});

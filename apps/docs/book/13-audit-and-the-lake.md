@@ -93,7 +93,7 @@ pass makes to do its job, write **one** row per pass rather than one per read; o
 what first put this log past what the pass could ship.
 
 The access log does not stay in the directory. The platform sweep's last phase ships unshipped
-rows to R2 as newline-delimited JSON, stamps them as drained, and only then prunes them from the
+rows to R2 as newline-delimited JSON, and only once R2 holds them deletes them from the
 directory. The order is the whole design. The sink must be durable before it returns, because
 everything downstream treats a returned ship as proof the evidence exists outside the directory.
 A sink that buffered and returned early would turn a retention policy into data loss. The R2
@@ -242,14 +242,13 @@ Here is what **is not built**, stated where you would otherwise assume it was:
   against the real lake, and the dashboard has no screen for it yet. Until it is switched on,
   the lake is queried, as before, by whoever holds read credentials for the bucket, which
   means operators.
-- **Erasure reaches the lake only for sealed rows.** Unless the control plane's
-  `LAKE_PAYLOAD_SEAL` switch is `off`, the drain seals each payload that carries personal data under
-  its subject's own key on the way out, the way a backup is sealed. The key lives in the
+- **Erasure reaches the lake only for sealed rows.** The drain seals each payload that carries
+  personal data under its subject's own key on the way out, the way a backup is sealed. The key lives in the
   directory and an erasure destroys it, so the lake's copy can no longer be opened. An event
-  about a subject who is already erased ships with no payload. Sealing is the default, and a
-  control plane without its wrapping key holds its lake back rather than ship in the clear. Rows
-  shipped in the clear, before sealing was set or with the switch `off`, hold their payloads
-  unsealed: **an erased subject's payloads in those rows survive in Tier 2**, and a deployment
+  about a subject who is already erased ships with no payload. There is no setting
+  that turns this off: a control plane without its wrapping key holds its lake back rather than ship
+  in the clear, and says so to staff once a day. Rows an older release shipped in the clear hold
+  their payloads unsealed: **an erased subject's payloads in those rows survive in Tier 2**, and a deployment
   that drains to a lake has to account for that. So does an event classified as carrying no
   personal data, which ships as it is. Only the payload is sealed; `subject_id` and the other ids stay readable.
 - **No lake retention policy** is configured. Snapshot expiry and compaction are the catalog's

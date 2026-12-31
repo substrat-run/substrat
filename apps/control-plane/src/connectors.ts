@@ -9,7 +9,7 @@ import {
   type MailSender,
   type ScopeHost,
 } from '@substrat-run/kernel';
-import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type ConnectionId, type CredentialBindings } from '@substrat-run/contracts';
+import { connectionId, credentialBinding, isPlatformHost, isVerticalConnectorProvider, parsePlatformBaseDomains, platformActorId, scopeId, tenantId, type Connection, type ConnectionId, type CredentialBindings } from '@substrat-run/contracts';
 import type { BillingCardDoors, ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
@@ -98,8 +98,6 @@ import {
   WOOCOMMERCE_CONNECTION_GRANTS,
   WOOCOMMERCE_DISPATCHED_EVENTS,
   WOOCOMMERCE_PROVIDER,
-  WooCommerceKeyRefusal,
-  prepareWooCommerceCandidate,
   runWooCommerceCall,
   woocommerceBindingHealth,
   woocommerceConnectionActivity,
@@ -111,8 +109,6 @@ import {
 import {
   SHOPIFY_CONNECTION_GRANTS,
   SHOPIFY_PROVIDER,
-  ShopifyKeyRefusal,
-  prepareShopifyCandidate,
   runShopifyCall,
   shopifyBindingHealth,
   shopifyConnectionActivity,
@@ -123,14 +119,18 @@ import {
 import {
   ICS_CONNECTION_GRANTS,
   ICS_PROVIDER,
+  ICS_SCRIPT_ROLES,
+  ICS_SCRIPT_SWEEP,
   icsBindingHealth,
   icsCredentialHosts,
   icsCredentialSummary,
+  icsFeedUrl,
   runIcsCall,
   type IcsBinding,
 } from '@substrat-run/connector-ics';
 import {
   MAIL_VERIFIED_PREFIX,
+  MICROSOFT365_CERTIFICATE_NAME,
   MICROSOFT365_CONNECTION_GRANTS,
   MICROSOFT365_FILES_EVENT,
   MICROSOFT365_PROVIDER,
@@ -173,13 +173,11 @@ import {
   STRIPE_PROBE_TIMEOUT_MS,
   STRIPE_SWEEP_TIMEOUT_MS,
   StripeCheckoutRefusal,
-  StripeKeyRefusal,
   chargeStripeOverage,
   createStripeCardSetup,
   createStripeCheckout,
   handleStripeCallback,
   openStripeCardPortal,
-  prepareStripeCandidate,
   refreshStripeCard,
   runStripeCall,
   stripeConnectionActivity,
@@ -202,11 +200,14 @@ import { mailInInboundDeps, mailInProbes, type MailInEnv } from './mail-in.js';
 import {
   carriesState,
   checksOutByCall,
+  inProcessPrepare,
   landsByAnswer,
   opensDelivery,
   placedActivity,
   placedBind,
   placedDispatch,
+  placedProbeServe,
+  placedSweepServe,
   placedProbes,
   placedReconcile,
   placedSend,
@@ -215,6 +216,7 @@ import {
 } from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
 import { credentialGuard } from './credential-guard.js';
+import { failureFacts } from './failure-facts.js';
 import { LOOPBACK_MAIL_PROVIDER, loopbackMailSender, loopbackProbe, type LoopbackMailEnv } from './loopback-mail.js';
 
 /**
@@ -404,6 +406,12 @@ export interface ConnectorRegistration {
   /** Poll this provider's connections no more often than this many minutes; absent means every pass. */
   readonly sweepEveryMinutes?: number;
   /**
+   * This provider's failing scheduled sweeps are run again at their usual cadence however often
+   * they fail: no wait is recorded for them, and none is held. Absent, a sweep that provably
+   * achieved nothing is waited out in growing steps.
+   */
+  readonly sweepNeverWaitedOut?: true;
+  /**
    * #2316: this provider's bindings record the connection's `externalAccountRef`, because one
    * (tenant, vertical) holds a connection per external account and the sweep opens the credential
    * by it. A binding that does not carry the connection's account is re-written by the connector
@@ -535,11 +543,6 @@ function bindingsFor(env: ConnectorEnv, provider: string): (secret: Readonly<Rec
     if (!registration) throw new Error(`no connector is registered for ${provider}`);
     return registration.credentialHosts(env, secret);
   };
-}
-
-/** A `fetch` for a credential no connection holds yet (a candidate being prepared), held to its binding. */
-function candidateFetch(env: ConnectorEnv, provider: string, secret: Readonly<Record<string, string>>, fetch: FetchLike = globalFetch): FetchLike {
-  return guardFor(env, provider)(fetch, { provider, connectionId: null, secret });
 }
 
 /** The same fields, each bound nowhere: for a deployment that configures no base to send them to. */
@@ -822,6 +825,7 @@ const FORTNOX: ConnectorRegistration = {
   grants: FORTNOX_CONNECTION_GRANTS,
   credentialHosts: (env) => credentialBindingsOf(fortnoxCredentialHosts(fortnoxOptions(env))),
   accountOnBinding: true,
+  sweepNeverWaitedOut: true,
   // #3410: a scope may hold its own company's connection, started from the vertical by a consent
   // round asked for as the scope's own, so each of a tenant's stores lands only its own books.
   // Every open names the owner: the binding records it, the inspector reads it off the row.
@@ -946,6 +950,7 @@ const PLANIMA: ConnectorRegistration = {
   // some 5,800 of Planima's 10,000 daily calls, whatever the plan's size, which leaves room for the
   // token's other users and connect-time probes.
   sweepEveryMinutes: 120,
+  sweepNeverWaitedOut: true,
   inspector: (env) => ({
     ...placedProbes(env, planimaSpec(env)),
     bindScope: (h, row, target) => bindPlanimaScope(connectionBindingDoor(h, row.id, ofRow(row)), target),
@@ -1018,14 +1023,7 @@ const WOOCOMMERCE: ConnectorRegistration = {
       probeCandidate: inspection.probeCandidate,
       // Pins the key to its store. A key for another store than a connection made before #3219 holds
       // (no account ref) is refused here, before the store, with nothing stored.
-      prepareCandidate: async (candidate, previous) => {
-        try {
-          return await prepareWooCommerceCandidate({ fetch: candidateFetch(env, WOOCOMMERCE_PROVIDER, candidate) })(candidate, previous);
-        } catch (err) {
-          if (err instanceof WooCommerceKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
-          throw err;
-        }
-      },
+      prepareCandidate: inProcessPrepare({ provider: WOOCOMMERCE_PROVIDER, guard: guardFor(env, WOOCOMMERCE_PROVIDER), serve: runWooCommerceCall }),
     };
   },
   // #3136 write-back: a vertical emits a stock or an order-completion request, and the dispatch writes
@@ -1082,14 +1080,7 @@ const SHOPIFY: ConnectorRegistration = {
       activity: async (h, row) => shopifyConnectionActivity(asShopify(await SHOPIFY_BINDINGS.list(h, row.id, ofRow(row)))),
       credential: async (h, row) => shopifyCredentialSummary(await inspection.secret(h, row)),
       probeCandidate: inspection.probeCandidate,
-      prepareCandidate: async (candidate, previous) => {
-        try {
-          return await prepareShopifyCandidate({ fetch: candidateFetch(env, SHOPIFY_PROVIDER, candidate) })(candidate, previous);
-        } catch (err) {
-          if (err instanceof ShopifyKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
-          throw err;
-        }
-      },
+      prepareCandidate: inProcessPrepare({ provider: SHOPIFY_PROVIDER, guard: guardFor(env, SHOPIFY_PROVIDER), serve: runShopifyCall }),
     };
   },
   sweep: (env) => keyedSweeper(shopifySpec(env)),
@@ -1122,8 +1113,48 @@ const SHOPIFY: ConnectorRegistration = {
 const icsSpec = (env: ConnectorEnv): KeyedConnectorSpec => ({
   provider: ICS_PROVIDER,
   guard: guardFor(env, ICS_PROVIDER),
-  serve: (request, io) => runIcsCall(request, io),
+  // The probes and the sweep, where `REMOTE_CONNECTORS` places them on the connector's script; every other call, and
+  // each of these where it is not placed, is served here, as it always was.
+  serve: placedSweepServe(env, icsScriptSpec(env), placedProbeServe(env, icsScriptSpec(env), (request, io) => runIcsCall(request, io))),
   syncWrite: 'swap',
+});
+
+/**
+ * The iCal connector's script placement (D-73): the roles its own script serves are the connector's
+ * (`ICS_SCRIPT_ROLES`: the two probes and a scope's sweep), `REMOTE_CONNECTORS` only selects them. A sweep
+ * placed there lands through the door the router signs for the call (§5.1), in chunks the connector declares
+ * (`ICS_SCRIPT_SWEEP`). Nothing is deployed: with no provider named, every call is served here as it always
+ * was. The script's egress admits the one host the address names, read off the call.
+ */
+export const icsScriptSpec = (env: ConnectorEnv): ConnectorScriptSpec => ({
+  provider: ICS_PROVIDER,
+  script: { roles: ICS_SCRIPT_ROLES, sweep: ICS_SCRIPT_SWEEP },
+  serve: (request, io) => runIcsCall(request, io),
+  config: () => ({}),
+  hosts: (request) => {
+    const url = request?.role === 'probe-candidate' ? request.secret.url : request && 'connection' in request ? request.connection.secret.url : undefined;
+    try {
+      return url === undefined ? [] : [icsFeedUrl(url).host];
+    } catch {
+      return [];
+    }
+  },
+  // A calendar that moved: the host its script says the request was sent on to is judged here, by the rules the pasted
+  // address is, and never one of the platform's own domains. Nothing is stored; it holds for the call or the pass.
+  hops: {
+    admits: (host) => {
+      // The spelling the egress compares: what icsFeedUrl would make of it is what it is, not a name that only becomes one.
+      try {
+        if (icsFeedUrl(`https://${host}/`).host !== host) return false;
+      } catch {
+        return false;
+      }
+      const own = [...parsePlatformBaseDomains((env as { PLATFORM_BASE_DOMAINS?: string }).PLATFORM_BASE_DOMAINS), ...parsePlatformBaseDomains((env as { SUBSTRAT_PLATFORM_DOMAINS?: string }).SUBSTRAT_PLATFORM_DOMAINS)];
+      return !isPlatformHost(host, own);
+    },
+  },
+  guard: guardFor(env, ICS_PROVIDER),
+  bindings: bindingsFor(env, ICS_PROVIDER),
 });
 const ICS_BINDINGS = keyedBindings(ICS_PROVIDER);
 const asIcs = (bindings: readonly unknown[]): IcsBinding[] => bindings as IcsBinding[];
@@ -1164,8 +1195,8 @@ const ICS: ConnectorRegistration = {
  * re-reads every open session, so an account where the key may not register an endpoint is
  * complete, just slower. Outcomes land through the binding's operation as `paymentChange`.
  *
- * Over the one call contract (D-73, #3377): its probes and its bind are calls into `runStripeCall` in
- * this process, through `keyedInspection`, which opens the stored connection by the account it is
+ * Over the one call contract (D-73, #3377): its preparation of a key (`inProcessPrepare`), its probes and
+ * its bind are calls into `runStripeCall` in this process, the last two through `keyedInspection`, which opens the stored connection by the account it is
  * keyed on. A bind is refused before anything is opened while the connection does not hold the key in
  * the scope; the connector answers that a Stripe binding carries no options, and the platform keeps
  * the binding at the connector's key, in its shape (`keyedBindings`, as WooCommerce's and Shopify's).
@@ -1217,14 +1248,14 @@ const STRIPE: ConnectorRegistration = {
       probeCandidate: inspection.probeCandidate,
       // Pins the key to its account and mode. A key for another one than a connection made before
       // #3211 holds (no account ref) is refused here, before the store, with nothing stored.
-      prepareCandidate: async (candidate, previous) => {
-        try {
-          return await prepareStripeCandidate({ ...stripeOptions(env), fetch: candidateFetch(env, 'stripe', candidate) })(candidate, previous);
-        } catch (err) {
-          if (err instanceof StripeKeyRefusal) throw new ConnectionRelayError(err.message, err.status);
-          throw err;
-        }
-      },
+      // Of what is stored, the call carries the account alone: the stored key never enters it.
+      prepareCandidate: inProcessPrepare({
+        provider: 'stripe',
+        guard: guardFor(env, 'stripe'),
+        previousFields: ['account'],
+        config: (): Record<string, string> => (env.STRIPE_API_BASE ? { apiBase: env.STRIPE_API_BASE } : {}),
+        serve: runStripeCall,
+      }),
     };
   },
   // Each checkout row the pass reads is one `reconcile` call of the contract (#3377), made over the
@@ -1245,11 +1276,14 @@ const STRIPE: ConnectorRegistration = {
     return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', calls), pass, o.inactiveScopes);
   },
   checkout: (env) => async (h, row, scopeId, request) => {
+    // One line per ask: which way it goes (`CONNECTOR_CHECKOUT_CALL`). Ids alone: never what is charged, to whom, or a page's address.
+    const byCall = checksOutByCall(env, 'stripe');
+    console.log(JSON.stringify({ substrat: 'stripe-checkout', way: byCall ? 'call' : 'door', connectionId: row.id, scopeId }));
     try {
       // The connection the relay chose, opened by the account it is keyed on and refused if it is not this one.
       const door = firstPartyConnectionDoor(h, row.id, 'stripe', { fetch: globalFetch, of: ofRow(row), timeoutMs: STRIPE_CHECKOUT_TIMEOUT_MS, guard: guardFor(env, 'stripe') });
       const at = { tenantId: row.tenantId, vertical: row.vertical, externalAccountRef: row.externalAccountRef };
-      if (checksOutByCall(env, 'stripe')) {
+      if (byCall) {
         // Read before the credential is opened, as the door path does: an unbound scope reaches nothing.
         if (!(await STRIPE_BINDINGS.read(h.admin, door.connectionId, scopeId, ofRow(row)))) {
           throw new ConnectionRelayError(`connection ${door.connectionId} is not bound to this scope, so a payment would have nowhere to land; bind it first`, 409);
@@ -1262,8 +1296,8 @@ const STRIPE: ConnectorRegistration = {
     } catch (err) {
       if (err instanceof ConnectionRelayError) throw err;
       if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
-      // Stripe or the network, in words that may carry the account's detail: staff's log, not the answer.
-      console.error('stripe-checkout: failed', { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });
+      // Stripe or the network: staff's log has the status, type and code, the answer none of them.
+      console.error('stripe-checkout: failed', { connectionId: row.id, scopeId, ...failureFacts(err) });
       throw new ConnectionRelayError('Stripe did not answer the checkout; ask again in a moment', 503);
     }
   },
@@ -1289,8 +1323,8 @@ const STRIPE: ConnectorRegistration = {
 /**
  * D-88 (#3186): a team's card on file, opened through the billing app's own Stripe connection (the
  * one `billing-card.ts` in control-plane-api finds). Each call opens the connection the way the
- * checkout does, by the account it is keyed on, and answers a connector refusal as its status; Stripe
- * or the network in words that may carry the account's detail go to staff's log, not the answer.
+ * checkout does, by the account it is keyed on, and answers a connector refusal as its status. A failure
+ * of Stripe or the network is logged by its status, type and code ({@link failureFacts}).
  */
 export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
   const through = async <T>(what: string, h: Parameters<PaymentCheckout>[0], row: Parameters<PaymentCheckout>[1], scopeId: string, run: (door: StripeConnectionDoor) => Promise<T>): Promise<T> => {
@@ -1301,7 +1335,7 @@ export function stripeBillingCardDoors(env: ConnectorEnv): BillingCardDoors {
     } catch (err) {
       if (err instanceof ConnectionRelayError) throw err;
       if (err instanceof StripeCheckoutRefusal) throw new ConnectionRelayError(err.message, err.status);
-      console.error(`stripe-card: ${what} failed`, { connectionId: row.id, scopeId, error: err instanceof Error ? err.message : String(err) });
+      console.error(`stripe-card: ${what} failed`, { connectionId: row.id, scopeId, ...failureFacts(err) });
       throw new ConnectionRelayError('Stripe did not answer; ask again in a moment', 503);
     }
   };
@@ -1441,10 +1475,11 @@ const BOLAGSVERKET: ConnectorRegistration = {
   sweep: () => sweepBolagsverket,
 };
 
-/** The platform's half of a Microsoft 365 credential, its refusal in the connector's words. */
-async function microsoft365Prepared(env: ConnectorEnv, fetch: FetchLike, candidate: Record<string, string>, previous: Record<string, string> | undefined) {
+/** The half of a Microsoft 365 credential made with nothing asked of Microsoft, its refusal in the connector's words. No call of the contract. */
+async function microsoft365PreparedOffline(env: ConnectorEnv, candidate: Record<string, string>, previous: Record<string, string> | undefined) {
+  const fetch: FetchLike = () => Promise.reject(new Error('answered from a recording: Microsoft is not asked'));
   try {
-    return await prepareMicrosoft365({ ...microsoft365Options(env), fetch, commonName: 'Substrat' })(candidate, previous);
+    return await prepareMicrosoft365({ ...microsoft365Options(env), fetch, commonName: MICROSOFT365_CERTIFICATE_NAME })(candidate, previous);
   } catch (err) {
     if (err instanceof Microsoft365CertificateRefusal) throw new ConnectionRelayError(err.message, err.status);
     throw err;
@@ -1472,8 +1507,8 @@ async function microsoft365Prepared(env: ConnectorEnv, fetch: FetchLike, candida
  * sweep, following the drive's change feed and landing what is in the folder through the
  * binding's operation.
  *
- * Over the one call contract (D-73, #3377), in this process: the probes and the file writes are
- * calls into `runMicrosoft365Call`, and every call carries the deployment's configuration (its
+ * Over the one call contract (D-73, #3377), in this process: the preparation (`inProcessPrepare`), the
+ * probes and the file writes are calls into `runMicrosoft365Call`, and every call carries the deployment's configuration (its
  * sign-in and Graph host overrides) in the call, the write's dispatch included. A probe carries the
  * connection's mail-verified rows as its state; a write is handed the connection's state live and
  * the event's attachments as streams, which no hop carries. Binding a folder resolves it with a
@@ -1572,12 +1607,16 @@ const MICROSOFT365: ConnectorRegistration = {
     // #3281: an owner's own pair the connector will not store (not their key's certificate, an
     // encrypted key, …) is a 422 in the connector's words, which never quote what was given.
     // The sign-in here checks the candidate merged over what is stored, so the guard watches both.
-    prepareCandidate: (candidate, previous) =>
-      microsoft365Prepared(env, candidateFetch(env, MICROSOFT365_PROVIDER, { ...previous, ...candidate }), candidate, previous),
+    prepareCandidate: inProcessPrepare({
+      provider: MICROSOFT365_PROVIDER,
+      guard: guardFor(env, MICROSOFT365_PROVIDER),
+      guardsStored: true,
+      config: () => microsoft365CallConfig(microsoft365Options(env)),
+      serve: runMicrosoft365Call,
+    }),
     // D-93 Q4: the keypair with no sign-in, without which the connector refuses before its first call. A
     // successor waiting for Entra's word is never promoted here.
-    prepareOffline: (candidate, previous) =>
-      microsoft365Prepared(env, () => Promise.reject(new Error('answered from a recording: Microsoft is not asked')), candidate, previous),
+    prepareOffline: (candidate, previous) => microsoft365PreparedOffline(env, candidate, previous),
     certificate: async (h, row) => microsoft365Certificate((await openMicrosoft365(env, h, row)).secret),
   }),
   environmentOwned: true,
@@ -1767,6 +1806,11 @@ export function connectorSweepersFor(env: ConnectorEnv) {
 /** Provider poll intervals, from the same registrations as their sweepers. */
 export function connectorSweepEveryMinutesFor(): Record<string, number> {
   return Object.fromEntries(CONNECTORS.flatMap((c) => c.sweepEveryMinutes ? [[c.provider, c.sweepEveryMinutes]] : []));
+}
+
+/** The providers whose failing sweeps are never waited out, from the same registrations. */
+export function connectorSweepNeverWaitedOutFor(): ReadonlySet<string> {
+  return new Set(CONNECTORS.filter((c) => c.sweepNeverWaitedOut).map((c) => c.provider));
 }
 
 /**
