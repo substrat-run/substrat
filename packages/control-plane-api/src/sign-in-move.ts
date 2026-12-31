@@ -1,9 +1,11 @@
-import type { PlatformActorId, ScopeId, TenantId } from '@substrat-run/contracts';
+import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
-import { listAllScopeScriptCopies, routeOfScope } from './scope-copy-cleanup.js';
+import { listAllScopeScriptCopies, routeOfScope, versionOnScript } from './scope-copy-cleanup.js';
+import { leaseLapsed } from './scope-move-seal.js';
 import { SignInRecordsRefused, noSignInAnswer, type SignInExpect, type SignInRecords, type SignInRows } from './sign-in-records.js';
-import { InstallNotMovable } from './uncarried-state.js';
+import { InstallNotMovable, uncarriedClassesOf } from './uncarried-state.js';
+import { PLATFORM_IDENTITY_CLASS } from './platform-entry.generated.js';
 import { AUDITED_CALL_DEADLINE_MS, type VerticalClient } from './vertical-client.js';
 
 /**
@@ -87,6 +89,12 @@ export const cannotHoldStill = (scopeId: string, script: 'leaves' | 'goes to'): 
       ? 'Push the app again, or install a newer version first, and move it then'
       : 'That also rules out a move back to such a script. Push the app again, and move it to that version'));
 
+/** Refuses a move of these records where this script's scope stores cannot be held still. Asked by letting go of a move that never was, which writes nothing. */
+export async function holdsStillOrRefused(holder: VerticalClient, scopeId: ScopeId, script: 'leaves' | 'goes to', retry: SignInMoveInput['retry']): Promise<void> {
+  const holds = typeof holder.moveSeal === 'function' && (await retry(() => holder.moveSeal(scopeId, { act: 'release', moveId: ulid() }))) !== 'unfenced';
+  if (!holds) throw cannotHoldStill(scopeId, script);
+}
+
 type SourceInput = Pick<SignInMoveInput, 'actor' | 'tenantId' | 'scopeId' | 'from' | 'source' | 'retry'> & { admin: SignInAdmin };
 
 /** The scope's records in the script it leaves, or the reason they cannot leave it alone. Writes nothing. */
@@ -138,11 +146,7 @@ export async function openSignInMove(input: SignInMoveInput): Promise<SignInMove
   let landed: string | undefined;
   let written: string | undefined;
   await expectedAt(input, await readDest(), await signInRecordsToMove(input), input.replaces);
-  // Asked by letting go of a move that never was, which writes nothing.
-  for (const [holder, script] of [[source, 'leaves'], [dest, 'goes to']] as const) {
-    const holds = typeof holder.moveSeal === 'function' && (await retry(() => holder.moveSeal(scopeId, { act: 'release', moveId: ulid() }))) !== 'unfenced';
-    if (!holds) throw cannotHoldStill(scopeId, script);
-  }
+  for (const [holder, script] of [[source, 'leaves'], [dest, 'goes to']] as const) await holdsStillOrRefused(holder, scopeId, script, retry);
   let leftOut: string[] = [];
   const rowsToBring = (held: SignInRecords): SignInRows => {
     const settings = held.rows[SETTINGS_TABLE] ?? [];
@@ -174,7 +178,7 @@ export async function openSignInMove(input: SignInMoveInput): Promise<SignInMove
       const rows = rowsToBring(held);
       // Past its lease a sweep may already have taken this move's rows away, and nothing would take these: the write
       // starts only where its whole deadline fits before that.
-      if (Date.now() + AUDITED_CALL_DEADLINE_MS >= until) throw new ControlPlaneError(412, `the move of scope ${scopeId} took longer than a move may, so nothing was moved or bound. Try again`, undefined, { code: 'precondition_failed' });
+      if (Date.now() + AUDITED_CALL_DEADLINE_MS >= until) throw leaseLapsed(new Error(`the move of scope ${scopeId} took longer than a move may, so nothing was moved or bound. Try again`));
       written = moveId;
       const answer = await asked(scopeId, () => dest.signInRecords('replace', tenantId, scopeId, { scopes: [{ scopeId, moveId, expect, rows }], ended: held.ended }));
       landed = answer.scopes[0]!.digest;
@@ -246,6 +250,14 @@ export async function dropArrivedRecords(holder: VerticalClient, tenantId: Tenan
   if (held === null) return null;
   if (held.marks.arrived?.moveId === moveId) await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'arrived', moveId } });
   return true;
+}
+
+/** Whether the version on this script is on record, and names no sign-in store. A script whose version is not known may have one. */
+export async function scriptKeepsNoSignInStore(admin: HostAdmin, actor: PlatformActorId, scope: Pick<Scope, 'tenantId' | 'vertical'>, ref: string): Promise<boolean> {
+  const { tenantId, vertical } = scope;
+  const versionId = vertical ? await versionOnScript(admin, actor, tenantId, vertical, ref) : undefined;
+  const classes = vertical && versionId ? uncarriedClassesOf(await admin.versionManifest(actor, vertical, versionId)) : null;
+  return !!classes && !classes.includes(PLATFORM_IDENTITY_CLASS);
 }
 
 /** Whether this script keeps sign-in records of the scope that a move from it takes along. In doubt it does. */

@@ -92,8 +92,7 @@ export class SignInStores {
     };
   }
 
-  /** The client's method, for a fake deployment of this script. */
-  /** The seal of a script's own scope stores, judged as a scope's store judges it.. */
+  /** The seal of a script's own scope stores, judged as a scope's store judges it. */
   sealsOf(ref: string, markerOf: (scopeId: string) => LoadMarker): { moveSeal: (scopeId: string, call: MoveSealCall) => Promise<MoveSealAnswer | 'unfenced'> } {
     return {
       moveSeal: async (scopeId, call) => {
@@ -115,6 +114,7 @@ export class SignInStores {
     this.#seals.clear();
   }
 
+  /** The client's method, for a fake deployment of this script. */
   of(ref: string) {
     return {
       signInRecords: async <O extends SignInRecordsOp>(op: O, tenantId: string, scopeId: string, input: SignInRecordsCalls[O]) => {

@@ -48,6 +48,13 @@ export class InstallLeft extends ControlPlaneError {
   }
 }
 
+/** The move outlasted its lease, in the words `e` refused it with. */
+export const leaseLapsed = (e: Error): InstallLeft => new InstallLeft(
+  412, e.message,
+  'its move took longer than a move may, so it is served as it was; promote this version again',
+  { code: 'precondition_failed', cause: e },
+);
+
 /** `holder`'s own word, or `unfenced` for one that has no such route. */
 const sealIn = async (holder: VerticalClient, scopeId: ScopeId, call: Parameters<VerticalClient['moveSeal']>[1]) =>
   typeof holder.moveSeal === 'function' ? holder.moveSeal(scopeId, call) : 'unfenced' as const;

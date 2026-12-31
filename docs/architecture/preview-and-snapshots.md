@@ -230,7 +230,8 @@ Two adapter implementations behind one interface, mirroring the whole platform:
 
   A move that fails lets go in the order mark, ledger entry, seals, so its bind can no longer land by the time its source takes writes
   again, and then takes its sign-in rows back, unless the route read after that says the scope runs on them. One that died leaves each to its own clock, and the sweep takes its
-  rows and its copy. A preview's bind carries the data alone. A rebind that leaves the data behind has nothing to hold: it takes the mark and is one write.
+  rows and its copy. Where the target's script does not say what it holds, its entry stays open: after a failed move always, and in the sweep unless the version there is
+  known to keep no sign-in store and the source's script keeps no rows. A preview's bind carries the data alone. A rebind that leaves the data behind has nothing to hold: it takes the mark and is one write.
 
   A move back onto a script is refused while the copy left there changed after the scope left it. A
   rebind onto another app is refused, and names the stores, where the install has attached files or a

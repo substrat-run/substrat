@@ -3,7 +3,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
-import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, leftRecordsOf, signInMissing } from './sign-in-move.js';
+import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing } from './sign-in-move.js';
 import type { VerticalClient } from './vertical-client.js';
 
 export interface ScopeCopyCleanup {
@@ -247,26 +247,36 @@ export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeS
   return outcome === 'foundWiped' ? 'done' : outcome;
 }
 
+/** Staff's words for what of a copy the sweep leaves, by the stage of their row. */
+const KEPT_SOURCE = {
+  'source-copy-kept': (copy: ScopeScriptCopy) => `scope ${copy.scopeId}'s old copy changed after move ${copy.moveId} read it, so it was kept: it holds what ` +
+    `reached it in between, which the move did not copy (#1722). GET /tenants/${copy.tenantId}/scopes/${copy.scopeId}/copies ` +
+    'names its script, and POST …/kept-copy/resolve settles it',
+  'sign-in-missing': (copy: ScopeScriptCopy) => signInMissing(copy.scopeId, copy.scriptRef, copy.moveId),
+  'sign-in-records-kept': (copy: ScopeScriptCopy) => `scope ${copy.scopeId}'s old copy in '${copy.scriptRef}' was removed after move ${copy.moveId}, but its sign-in ` +
+    'records there changed as they were about to go, so they were kept: a setting, an invite, or who may sign in. Only they are left, so there is no ' +
+    'kept copy to resolve, and the scope is not moved back to that script until someone has looked at them',
+};
+
 /**
  * Staff's row for a copy the sweep is about to settle `kept`, as a carry that keeps its own source writes one:
  * the scope no longer reads what is in it, and only a person can say what becomes of it. Written before the
  * settle, so a failure of either leaves the copy to the next sweep; once per move, by the move's id.
  */
-async function recordKeptSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeScriptCopy, missing = false): Promise<void> {
+async function recordKeptSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeScriptCopy, why: keyof typeof KEPT_SOURCE = 'source-copy-kept'): Promise<void> {
   const row = { operation: 'scope.carry', scopeId: copy.scopeId, reference: copy.moveId };
-  // One of another kind does not say that the scope runs without its records.
-  const stage = missing ? 'sign-in-missing' : 'source-copy-kept';
-  if ((await admin.listOpsFailures(actor, { ...row, limit: 100 })).some((f) => !missing || f.stage === stage)) return;
+  // Another row of the move says that its copy holds something, but for one that says it is not known (`follow`). None
+  // says that the scope runs without its records, or that only these are left.
+  const told = (stage: string | null | undefined) => stage === why || (why === 'source-copy-kept' && stage !== 'sign-in-unread');
+  if ((await admin.listOpsFailures(actor, { ...row, limit: 100 })).some((f) => told(f.stage))) return;
   await admin.recordOpsFailure({
     ...row,
     actor,
-    stage,
+    stage: why,
     tenantId: null,
     status: 409,
     code: 'conflict',
-    message: missing ? signInMissing(copy.scopeId, copy.scriptRef, copy.moveId) : `scope ${copy.scopeId}'s old copy changed after move ${copy.moveId} read it, so it was kept: it holds what ` +
-      `reached it in between, which the move did not copy (#1722). GET /tenants/${copy.tenantId}/scopes/${copy.scopeId}/copies ` +
-      'names its script, and POST …/kept-copy/resolve settles it',
+    message: KEPT_SOURCE[why](copy),
   });
 }
 
@@ -360,7 +370,7 @@ async function retryEligibleCopy(
       }
     }
     if (!alreadyWiped) {
-      await recordKeptSource(input, copy, left.state === 'changed' && left.missing);
+      await recordKeptSource(input, copy, left.state === 'changed' && left.missing ? 'sign-in-missing' : undefined);
       await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
         'kept', { loadStamp: copy.loadStamp, revision: copy.revision });
       return 'kept';
@@ -368,7 +378,7 @@ async function retryEligibleCopy(
   }
   // The scope's own copy is gone. What changed in the other store between the two stays, named for staff, reap and erasure.
   if (left.state === 'changed' || (left.state === 'left' && !(await dropLeftRecords(records, left.digest)))) {
-    await recordKeptSource(input, copy, left.state === 'changed' && left.missing);
+    await recordKeptSource(input, copy, left.state === 'changed' && left.missing ? 'sign-in-missing' : 'sign-in-records-kept');
     await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
       'retained', { loadStamp: copy.loadStamp, revision: copy.revision });
     return 'retained';
@@ -471,10 +481,11 @@ export async function settleExpiredScopeScriptCopies(
 
 /**
  * Whether this dead move may have brought sign-in records to its destination, for a script there that does not say
- * what it holds: the script it left keeps some.
+ * what it holds. It has not where the version on that script is known to keep no sign-in store, and the script it
+ * left keeps none of them: what an earlier version took in is still in the script when a later one names no such store.
  */
 async function tookSignIn(input: ScopeCopyCleanup, copy: ScopeScriptCopy, scope: Scope): Promise<boolean> {
-  if (!isPrimaryScope(scope)) return false;
+  if (!(await scriptKeepsNoSignInStore(input.admin, input.actor, scope, copy.scriptRef))) return true;
   const left = (await listAllScopeScriptCopies(input.admin, input.actor, copy.tenantId, copy.scopeId))
     .find((c) => c.moveId === copy.moveId && c.role === 'source')?.scriptRef;
   if (!left) return false;
@@ -590,10 +601,28 @@ export const SCOPE_STORAGE_BINDING = 'SCOPE';
 const ARCHIVE_REF_VERSION = /-([0-9a-hjkmnp-tv-z]{26})$/;
 
 /**
+ * The version on the script `ref`, as the directory records it: the one the app's serving record names for the ref
+ * (its serving script, or an earlier major's), an environment's serving record names, or the one a per-version
+ * script is named after. Undefined when none of those is found.
+ */
+export async function versionOnScript(
+  admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, slug: string, ref: string,
+): Promise<string | undefined> {
+  const serving = await admin.verticalServing(actor, slug);
+  let id = serving?.ref === ref ? serving.versionId : serving?.earlier?.find((e) => e.ref === ref)?.versionId;
+  if (!id) {
+    const environments = await admin.listEnvironments(actor, tenantId, slug).catch(() => []);
+    id = environments.find((e) => e.serving?.ref === ref)?.serving?.versionId;
+  }
+  if (id) return id;
+  const named = ARCHIVE_REF_VERSION.exec(ref)?.[1];
+  const version = named ? await admin.getVersion(actor, named.toUpperCase(), slug) : undefined;
+  return version?.deploymentRef === ref ? version.id : undefined;
+}
+
+/**
  * #5537: the storage class of the script `ref` holds the scope's storage in: the class the version on that script
- * binds `SCOPE` to, from the version's stored manifest. The version is the one the app's serving record names for
- * the ref (its serving script, or an earlier major's), an environment's serving record names, or the one a
- * per-version script is named after. Null when none of those is found, or the manifest names no such binding
+ * binds `SCOPE` to, from the version's stored manifest. Null when that version is not found, or the manifest names no such binding
  * (pushed before manifests were stored, or a worker that names it otherwise). Never throws: a read that fails is
  * null too, since the reap it is part of must not stop on it.
  */
@@ -602,19 +631,8 @@ export async function strandedClassOf(
 ): Promise<string | null> {
   try {
     const slug = (await admin.getScopeRecord(actor, tenantId, scopeId))?.vertical;
-    if (!slug) return null;
-    const serving = await admin.verticalServing(actor, slug);
-    let versionId = serving?.ref === ref ? serving.versionId : serving?.earlier?.find((e) => e.ref === ref)?.versionId;
-    if (!versionId) {
-      const environments = await admin.listEnvironments(actor, tenantId, slug).catch(() => []);
-      versionId = environments.find((e) => e.serving?.ref === ref)?.serving?.versionId;
-    }
-    if (!versionId) {
-      const named = ARCHIVE_REF_VERSION.exec(ref)?.[1];
-      const version = named ? await admin.getVersion(actor, named.toUpperCase(), slug) : undefined;
-      if (version?.deploymentRef === ref) versionId = version.id;
-    }
-    if (!versionId) return null;
+    const versionId = slug ? await versionOnScript(admin, actor, tenantId, slug, ref) : undefined;
+    if (!slug || !versionId) return null;
     const manifest = await admin.versionManifest(actor, slug, versionId);
     if (!manifest) return null;
     const bindings = (JSON.parse(manifest) as { bindings?: unknown }).bindings;

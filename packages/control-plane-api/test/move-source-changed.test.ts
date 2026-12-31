@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
+import { SCOPE_COPY_LEASE_MS, previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
 import { migrationDigestOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { SCOPE_STORE_BINDING, heldManifest } from './held-manifest.js';
 import {
@@ -761,7 +761,9 @@ describe('a move whose source changes after its copy was read', () => {
     beforeEach(() => void (alsoBound = [SIGN_IN_BINDING]));
     afterEach(() => {
       alsoBound = [];
+      signIn.before = undefined;
       signIn.without.clear();
+      signIn.unsealed.clear();
     });
 
     it.each(PATHS)('%s takes them along', async (_name, make) => {
@@ -778,6 +780,7 @@ describe('a move whose source changes after its copy was read', () => {
     });
 
     const cannotAnswer = (from: string) => void signIn.without.set(from, () => new Response('not found', { status: 404 }));
+    const cannotHoldStill = (from: string) => void signIn.unsealed.add(from);
     const bindsNone = () => {
       const real = host.admin.versionManifest.bind(host.admin);
       return vi.spyOn(host.admin, 'versionManifest').mockImplementation(async (...args) => {
@@ -795,9 +798,11 @@ describe('a move whose source changes after its copy was read', () => {
     it.each([
       ['whose preview is on a script that cannot hand them over', 'preview', cannotAnswer, 'Push the app again'],
       ["whose preview's child is on such a script", 'child', cannotAnswer, 'Push the app again'],
+      ['whose preview is on a script that cannot be held still', 'preview', cannotHoldStill, 'the script it leaves'],
+      ["whose preview's child is on such a script", 'child', cannotHoldStill, 'the script it leaves'],
       ['of a version that keeps none', 'preview', bindsNone, 'keeps no sign-in records'],
       ['whose preview has no script on record', 'preview', noScript, 'no record of the script it runs on'],
-    ] as const)("an environment's first serve %s uploads nothing", async (_what, moving, arrange, why) => {
+    ] as const)("an environment's first serve %s uploads and records nothing", async (_what, moving, arrange, why) => {
       const { sid, go } = await environment(moving);
       const from = await routed(sid);
       const spied = arrange(from);
@@ -807,6 +812,33 @@ describe('a move whose source changes after its copy was read', () => {
       expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(why)]);
       expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'PUT')).toEqual([]);
       expect(await routed(sid)).toBe(from);
+      const { vertical } = await record(sid);
+      expect((await host.admin.listEnvironments(staff, t, vertical!)).find((e) => e.name === 'staging')!.serving ?? null).toBeNull();
+    });
+
+    it('a promote names the install whose move took too long to write them, and moves the next one', async () => {
+      const { slug, v1, v2 } = await pushed();
+      const installs = [await scopeOn(slug, v1), await scopeOn(slug, v1)];
+      const from = await routed(installs[0]!);
+      for (const sid of installs) signIn.fill(from, t, sid);
+      signIn.run(from, t, 'DELETE FROM site');
+      const real = Date.now;
+      let slow: string | undefined;
+      let reads = 0;
+      // The first install the promote comes to: its target's second read is the one before the write.
+      signIn.before = (ref, op, sid) => {
+        if (ref === from || op !== 'read') return;
+        slow ??= sid;
+        if (sid !== slow || ++reads !== 2) return;
+        const later = vi.spyOn(Date, 'now').mockImplementation(() => real() + SCOPE_COPY_LEASE_MS);
+        setTimeout(() => later.mockRestore(), 5);
+      };
+      const res = await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: v2 });
+      const body = (await res.json()) as { installsNotMoved?: unknown };
+      expect([res.status, body.installsNotMoved], JSON.stringify(body)).toEqual([200, [{ scopeId: slow, reason: expect.stringMatching(/longer than a move may/), intact: true }]]);
+      const next = installs.find((sid) => sid !== slow)!;
+      expect([await routed(slow as ScopeId), await routed(next)]).toEqual([from, stableDeploymentRefFor(slug)]);
+      expect((await signIn.held(stableDeploymentRefFor(slug), t, next)).people).toEqual(['member', 'owner']);
     });
   });
 

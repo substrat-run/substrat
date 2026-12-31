@@ -462,10 +462,10 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
-import { endMove, InstallLeft, leaveMovedSource, MOVE_SEAL_TIMES, outlastBind, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
+import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, outlastBind, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, openServedStore, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
-import { cannotHoldStill, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
+import { cannotHoldStill, holdsStillOrRefused, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import {
   MODEL_USAGE_HISTORY,
@@ -2255,13 +2255,6 @@ const anotherMoveUnderWay = (scopeId: ScopeId): InstallLeft => new InstallLeft(
   409,
   `another move of scope ${scopeId} is changing where it is served, so this one moved and bound nothing. Try again in a minute`,
   'another move of it was under way; promote this version again',
-);
-
-/** The move outlasted its lease, in the words `e` refused it with. */
-const leaseLapsed = (e: Error): InstallLeft => new InstallLeft(
-  412, e.message,
-  'its move took longer than a move may, so it is served as it was; promote this version again',
-  { code: 'precondition_failed', cause: e },
 );
 
 /** What a route answers beside the sentence of an `ExportBreakRefused`: the listing. */
@@ -21242,7 +21235,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (from === null) throw noScriptOnRecord(moving.id);
       if (!bindsSignInStore(manifestJson)) throw keepsNoSignIn(moving.id, version);
       const holder = childSources.get(moving.id) ?? (await verticalForScope(c, moving));
-      if (holder) await signInRecordsToMove({ admin, actor, tenantId, scopeId: moving.id, from, source: holder, retry: retryTransient });
+      if (!holder) continue;
+      await signInRecordsToMove({ admin, actor, tenantId, scopeId: moving.id, from, source: holder, retry: retryTransient });
+      await holdsStillOrRefused(holder, moving.id, 'leaves', retryTransient);
     }
     // K-74: the preview and its followers run this version from the upload: judged before anything is deleted, uploaded or moved.
     // What runs under the environment's scopes is what ITS script serves now (`prior`), not the vertical's serving pointer.
