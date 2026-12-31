@@ -103,10 +103,10 @@ export const CONNECTION_SWEEP_FIRST_SPREAD_MS = 5 * 60_000;
  * The most runs one connection's sweep starts in a UTC day. The shortest interval a connector can
  * declare is 15 minutes, counted from a run's end, so a healthy connection starts at most 96.
  */
-export const CONNECTION_SWEEP_DAILY_RUNS = 150;
+export const CONNECTION_SWEEP_DAILY_RUNS = 200;
 
 /** The most time one connection's sweep is active in a UTC day, where its deployment names no other. */
-export const CONNECTION_SWEEP_DAILY_ACTIVE_MS = 30 * 60_000;
+export const CONNECTION_SWEEP_DAILY_ACTIVE_MS = 80 * 60_000;
 
 /** What a run is charged before it starts: the longest an alarm handler may run (15 minutes). */
 export const CONNECTION_SWEEP_RUN_CHARGE_MS = 15 * 60_000;

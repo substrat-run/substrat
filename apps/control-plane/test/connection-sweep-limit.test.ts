@@ -8,8 +8,14 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, connectionSweepName, type ConnectionSweepDo } from '@substrat-run/adapter-cloudflare';
 import { connectionId, permissionKey, platformActorId, scopeId, tenantId, type Connection } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
-import { checkConnectionSweeps, checkOverdueConnectionSweeps, connectionSweepLimited, connectionSweepRefOf } from '../src/connection-sweep.js';
-import { connectionInspectorsFor, connectorSweepDailyActiveMsFor } from '../src/connectors.js';
+import {
+  checkConnectionSweeps,
+  checkOverdueConnectionSweeps,
+  CONNECTION_SWEEP_DAILY_LIMITS,
+  connectionSweepLimited,
+  connectionSweepRefOf,
+} from '../src/connection-sweep.js';
+import { connectionInspectorsFor, connectorSweepReadsLong } from '../src/connectors.js';
 import worker, { armUpsertedConnections } from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -50,7 +56,7 @@ async function connection(): Promise<Connection> {
 /** Use up today's runs, as the object counts them, and let a check find it: armed for tomorrow and recorded. */
 async function atLimit(c: Connection): Promise<number> {
   await runInDurableObject(stubOf(c.id), async (_i, state) =>
-    state.storage.put('day', { day: new Date().toISOString().slice(0, 10), runs: 150, activeMs: 0 }));
+    state.storage.put('day', { day: new Date().toISOString().slice(0, 10), runs: CONNECTION_SWEEP_DAILY_LIMITS.runs, activeMs: 0 }));
   await (stubOf(c.id) as unknown as ConnectionSweepDo).ensure(connectionSweepRefOf(c));
   return (await alarmOf(c))!;
 }
@@ -137,11 +143,21 @@ describe('a connection at its daily limit', () => {
   });
 });
 
-describe("what a connector's declaration asks for", () => {
-  it('is a full pass at every turn of its cadence and one to spare, and nothing without a declared pass', () => {
-    // Planima: twelve turns of two hours a day, eight minutes each.
-    expect(connectorSweepDailyActiveMsFor('planima')).toBe(13 * 8 * MIN);
-    expect(connectorSweepDailyActiveMsFor('fortnox')).toBeUndefined();
-    expect(connectorSweepDailyActiveMsFor('app.connector')).toBeUndefined();
+describe("a connection's limits as the worker's object applies them", () => {
+  it('are 200 runs and 80 minutes active, and 160 for a connector that declares long passes', async () => {
+    expect(CONNECTION_SWEEP_DAILY_LIMITS).toEqual({ runs: 200, activeMs: 80 * MIN, longPassActiveMs: 160 * MIN });
+    expect(['planima', 'fortnox', 'app.connector'].map(connectorSweepReadsLong)).toEqual([true, false, false]);
+    // Armed for tomorrow and recorded, or not, after this much active time today.
+    const stoppedAfter = async (provider: string, minutes: number) => {
+      const c = { ...(await connection()), provider };
+      await runInDurableObject(stubOf(c.id), async (_i, state) =>
+        state.storage.put('day', { day: new Date().toISOString().slice(0, 10), runs: 0, activeMs: minutes * MIN }));
+      await (stubOf(c.id) as unknown as ConnectionSweepDo).ensure(connectionSweepRefOf(c));
+      return (await rowsOf(c)).length === 1;
+    };
+    expect(await stoppedAfter('fortnox', 79)).toBe(false);
+    expect(await stoppedAfter('fortnox', 80)).toBe(true);
+    expect(await stoppedAfter('planima', 159)).toBe(false);
+    expect(await stoppedAfter('planima', 160)).toBe(true);
   });
 });

@@ -129,8 +129,8 @@ describe("a connection's daily limits", () => {
     return { id, ref: refOf(id), stub: objectOf(env.CONNECTION_SWEEP_LIMITED, id) };
   };
 
-  it('starts at 150 runs, 30 minutes active, and a charge of the longest run an alarm has', () => {
-    expect([CONNECTION_SWEEP_DAILY_RUNS, CONNECTION_SWEEP_DAILY_ACTIVE_MS, CONNECTION_SWEEP_RUN_CHARGE_MS]).toEqual([150, 30 * MIN, 15 * MIN]);
+  it('starts at 200 runs, 80 minutes active, and a charge of the longest run an alarm has', () => {
+    expect([CONNECTION_SWEEP_DAILY_RUNS, CONNECTION_SWEEP_DAILY_ACTIVE_MS, CONNECTION_SWEEP_RUN_CHARGE_MS]).toEqual([200, 80 * MIN, 15 * MIN]);
   });
 
   it('stops after the last run of the day, says so once, and starts again the next day', async () => {

@@ -61,6 +61,16 @@ import {
 } from '@substrat-run/adapter-cloudflare';
 import { firstPassOfHour } from './scheduled-pass.js';
 
+/**
+ * What one connection's sweep may use in a UTC day, all in this one place. A connector that declares
+ * long passes (`sweepLongPass`) reads for minutes a run by design, and has its own active time.
+ */
+export const CONNECTION_SWEEP_DAILY_LIMITS = {
+  runs: 200,
+  activeMs: 80 * 60_000,
+  longPassActiveMs: 160 * 60_000,
+} as const;
+
 /** Who sweeps: the pass, every connection's object, or one pilot connection's object. */
 export type ConnectorSweepOwner = 'pass' | 'connection' | { connectionId: ConnectionId };
 
