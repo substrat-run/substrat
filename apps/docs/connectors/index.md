@@ -99,9 +99,8 @@ its sweeps run is bounded per UTC day:
   Planima) or at **200 runs**, whichever comes first.
 
 At any of these limits, and above 20 minutes once the common part is used up, the connection's
-scheduled syncs wait until 00:00 UTC and then continue from where they stopped. The connection's
-sync history says that it stopped and when it starts again. Data is late, never lost, and
-**Test connection** and a sync your app asks for itself are not bounded.
+scheduled syncs wait until 00:00 UTC and then continue from where they stopped. Data is late, never
+lost, and **Test connection** and a sync your app asks for itself are not bounded.
 
 ## What a connector is *not*
 

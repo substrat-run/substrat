@@ -2150,8 +2150,17 @@ export const ConnectionSweepLimitedDO = defineConnectionSweepDO<KickEnv>({
       throw new Error('the record could not be written');
     }
     await log.record(`limit:${connection.id}=${limit.resumesAt}`);
+    await heldOpen(env, 'limit', connection.id);
   },
-  index: (env) => dueIndexOf(env as unknown as DueIndexEnv),
+  index: (env) => {
+    const index = dueIndexOf(env as unknown as DueIndexEnv);
+    return {
+      noteConnection: async (...args: Parameters<TenantDueIndexDo['noteConnection']>) => {
+        await heldOpen(env, 'note', args[0].id);
+        return index!.noteConnection(...args);
+      },
+    };
+  },
 });
 
 /**
@@ -2187,9 +2196,20 @@ export const ConnectionSweepSharedDO = defineConnectionSweepDO<KickEnv>({
     commonMs: 5 * 60_000,
     onDraw: async (env, connection) => {
       await (kickLog(env) as unknown as { record(l: string): Promise<void> }).record(`drew:${connection.id}`);
+      await heldOpen(env, 'draw', connection.id);
     },
   },
 });
+
+/** Wait while the log says `<what>hold:<id>` and not yet `<what>release:<id>`. */
+async function heldOpen(env: KickEnv, what: 'limit' | 'note' | 'draw', id: string): Promise<void> {
+  const log = kickLog(env) as unknown as { lines(): Promise<string[]> };
+  for (;;) {
+    const lines = await log.lines();
+    if (!lines.includes(`${what}hold:${id}`) || lines.includes(`${what}release:${id}`)) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
 
 /** K-69's safety net (#3540): the tenant due index, and due-work objects that note into it. */
 export const TenantDueIndexTestDO = defineTenantDueIndexDO();

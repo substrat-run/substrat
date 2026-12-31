@@ -2085,8 +2085,14 @@ export type IssueEntry = z.infer<typeof issueEntry>;
  * the pass died in (an isolate reset leaves no other trace), and the sweep backs that connection
  * off instead of running it again on the next pass. Staff's alone: the row carries no tenant, so a
  * tenant's read never meets it, and its readers are the sweep itself and the console.
+ *
+ * `connector-limit` is a notice, not a sweep, about a connection's daily sweep limits: `error` says
+ * that its scheduled syncs stopped and until when, or that it uses the part all connections share.
+ * `unit` is the connection id. It is no `connector` row's
+ * outcome, so it ends no attempt and no run of failures, and says nothing about the connection's
+ * health.
  */
-export const sweepRunKind = z.enum(['connector', 'schedule', 'freshness', 'vertical-events', 'platform-request', 'model-reconcile', 'connector-attempt']);
+export const sweepRunKind = z.enum(['connector', 'schedule', 'freshness', 'vertical-events', 'platform-request', 'model-reconcile', 'connector-attempt', 'connector-limit']);
 export type SweepRunKind = z.infer<typeof sweepRunKind>;
 /** `skipped` records a pass with nothing to poll; `unsupported` records a known binding
  * awaiting a connector capability, without counting it as a failed poll. `started` is the

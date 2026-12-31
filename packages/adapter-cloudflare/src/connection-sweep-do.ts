@@ -265,7 +265,9 @@ export function defineConnectionSweepDO<Env>(
       if (used.told || !config.onLimit) return;
       try {
         await config.onLimit(this.env, connection, limit);
-        await this.ctx.storage.put(DAY_KEY, { ...used, told: true } satisfies ConnectionSweepDay);
+        // Read again: the day may have moved on while the deployment answered, and `used` with it.
+        const stored = await this.ctx.storage.get<ConnectionSweepDay>(DAY_KEY);
+        if (stored?.day === used.day) await this.ctx.storage.put(DAY_KEY, { ...stored, told: true } satisfies ConnectionSweepDay);
       } catch (err) {
         console.error('connection sweep: the daily limit could not be recorded; the limit stands', { connectionId: connection.id, err });
       }
@@ -276,7 +278,10 @@ export function defineConnectionSweepDO<Env>(
       if (!common?.onDraw || used.drew || used.activeMs <= guaranteedMs) return used;
       try {
         await common.onDraw(this.env, connection, used.activeMs);
-        const drew: ConnectionSweepDay = { ...used, drew: true };
+        // Read again, as before `told` is written: a check may have written the day meanwhile.
+        const stored = await this.ctx.storage.get<ConnectionSweepDay>(DAY_KEY);
+        if (stored?.day !== used.day) return used;
+        const drew: ConnectionSweepDay = { ...stored, drew: true };
         await this.ctx.storage.put(DAY_KEY, drew);
         return drew;
       } catch (err) {
@@ -330,8 +335,11 @@ export function defineConnectionSweepDO<Env>(
       if (!stored || !sameRef(stored, connection)) await this.ctx.storage.put(KEY, connection);
       const at = await this.ctx.storage.getAlarm();
       const now = Date.now();
+      // Taken on both sides of the read: a run in progress has only its charge in the day, which is
+      // no use of it, and the run may end before this check is done.
+      const before = this.#running;
       const used = await this.#day(now);
-      const limit = this.#limit(connection, used);
+      const limit = before || this.#running ? undefined : this.#limit(connection, used);
       let found: ConnectionSweepCheck = 'held';
       let next = at;
       if (at === null) {
@@ -344,7 +352,7 @@ export function defineConnectionSweepDO<Env>(
       if (next !== at) await this.ctx.storage.setAlarm(next!);
       await this.#note(connection, next!);
       // A record the alarm could not make, or a run that died before it: the next check makes it.
-      if (limit && !this.#running) await this.#tell(connection, used, limit);
+      if (limit) await this.#tell(connection, used, limit);
       return found;
     }
 
@@ -395,23 +403,24 @@ export function defineConnectionSweepDO<Env>(
       } catch (err) {
         if (config.onError) config.onError(err, this.env);
         else console.error('connection sweep: the run failed; the next is armed at the interval', { connectionId: connection.id, err });
-      } finally {
-        this.#running = false;
       }
       const ended = Date.now();
       if (common && reserved > 0) {
         try {
-          await common.count(this.env).settleCommon(before.day, reserved, aboveGuaranteed(before.activeMs, before.activeMs + (ended - started)));
+          await common.count(this.env).settleCommon(before.day, reserved, aboveGuaranteed(before.activeMs, before.activeMs + Math.max(0, ended - started)));
         } catch (err) {
           console.error('connection sweep: the common part could not be settled; the reservation stands', { connectionId: connection.id, err });
         }
       }
       if (run.gone) {
+        this.#running = false;
         await this.#clear(connection);
         return;
       }
-      let used: ConnectionSweepDay = { ...charged, activeMs: before.activeMs + (ended - started) };
+      let used: ConnectionSweepDay = { ...charged, activeMs: before.activeMs + Math.max(0, ended - started) };
       await this.ctx.storage.put(DAY_KEY, used);
+      // Only now does the day hold the run's real length.
+      this.#running = false;
       used = await this.#drew(connection, used);
       // A run that ran past midnight is charged to the day it started in, which is over.
       const reached = used.day === utcDayOf(ended) ? this.#limit(connection, used) : undefined;

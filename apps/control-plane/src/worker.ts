@@ -1254,7 +1254,7 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
     count: (env) => env.CONNECTION_SWEEP!.get(env.CONNECTION_SWEEP!.idFromName(CONNECTION_SWEEP_COMMON_NAME)) as unknown as ConnectionSweepDo,
     guaranteedMs: CONNECTION_SWEEP_DAILY_LIMITS.guaranteedMs,
     commonMs: CONNECTION_SWEEP_DAILY_LIMITS.commonMs,
-    onDraw: (env, connection, activeMs) => recordConnectionSweepDraw(hostFor(env), SWEEP_ACTOR, connection, activeMs),
+    onDraw: (env, connection, activeMs) => recordConnectionSweepDraw(hostFor(env), connection, activeMs),
   },
   // #3376: notes into the tenant due index only while the pass reads it (`CONNECTOR_SWEEP_CHECK`).
   index: (env) => (connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk' ? undefined : tenantDueIndexFor(env)),

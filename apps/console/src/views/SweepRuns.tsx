@@ -155,6 +155,7 @@ export function SweepRuns({ api, tenants }: SweepRunsProps) {
             { value: 'model-reconcile', label: 'Model reconciliation' },
             // #3324: a connection's sweep noted before its work; one with no connector row after it died with its pass.
             { value: 'connector-attempt', label: 'Connector attempts' },
+            { value: 'connector-limit', label: 'Daily limits' },
           ]}
           value={kindFilter}
           onChange={(e) => setKindFilter(e.target.value as typeof kindFilter)}

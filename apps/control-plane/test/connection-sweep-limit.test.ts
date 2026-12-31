@@ -64,7 +64,7 @@ async function atLimit(c: Connection): Promise<number> {
 }
 
 const alarmOf = (c: Connection) => runInDurableObject(stubOf(c.id), async (_i, state) => state.storage.getAlarm());
-const rowsOf = (c: Connection) => host().admin.listSweepRuns(staff, { kind: 'connector', unit: c.id });
+const rowsOf = (c: Connection) => host().admin.listSweepRuns(staff, { unit: c.id });
 const unreachable = {
   idFromName: (name: string) => name,
   get: () => ({ ensure: async () => Promise.reject(new Error('unreachable')) }),
@@ -82,6 +82,7 @@ describe('a connection at its daily limit', () => {
     await (stubOf(c.id) as unknown as ConnectionSweepDo).ensure(connectionSweepRefOf(c));
     expect(await rowsOf(c)).toEqual([
       expect.objectContaining({
+        kind: 'connector-limit',
         outcome: 'skipped',
         connectionId: c.id,
         error: expect.stringContaining(`scheduled syncs start again at ${new Date(resumes).toISOString()}`),
@@ -89,6 +90,32 @@ describe('a connection at its daily limit', () => {
     ]);
     expect(await connectionSweepLimited(host(), c, Date.now())).toBe(true);
     expect(await connectionSweepLimited(host(), c, resumes)).toBe(false);
+  });
+
+  it('leaves a sweep that died before the notice still counted as dead', async () => {
+    const c = await connection();
+    const ago = (minutes: number) => new Date(Date.now() - minutes * MIN).toISOString();
+    const died = (minutes: number) => ({ holder: ulid(), startedAt: ago(minutes), until: ago(minutes - 10) });
+    await host().admin.putConnectorState(c.id, 'platform:sweep-attempt', { ...died(60), open: true, pending: [died(90), died(80), died(70)] }, { tenantId: c.tenantId });
+    await atLimit(c);
+    const spies = quiet();
+    try {
+      await worker.scheduled({} as ScheduledController, { ...env, SECRET_BOX_KEY: undefined } as never);
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+    }
+    expect(await host().admin.listSweepRuns(staff, { kind: 'connector-attempt', unit: c.id })).toHaveLength(4);
+  });
+
+  it('leaves a failing connection on the failing syncs', async () => {
+    const c = await connection();
+    await host().admin.recordSweepRun({ kind: 'connector', unit: c.id, connectionId: c.id, tenantId: c.tenantId, outcome: 'failed', error: 'refused' });
+    await atLimit(c);
+    const streaks = await host().admin.listConnectorSweepStreaks(staff, {
+      connections: [{ id: c.id, tenantId: c.tenantId }],
+      succeededSince: new Date(Date.now() - 24 * 60 * MIN).toISOString(),
+    });
+    expect(streaks).toEqual([expect.objectContaining({ unit: c.id, failures: 1, reason: 'refused' })]);
   });
 
   it('is not swept by the pass when its object cannot be reached, and is by a pass that owns every sweep', async () => {
@@ -182,9 +209,12 @@ describe('the common part of the daily time', () => {
         await state.storage.put('day', { day, runs: 0, activeMs: 21 * MIN });
         await object.alarm!();
       });
-      expect((await rowsOf(c)).map((r) => r.error)).toEqual([expect.stringContaining('the common part of the daily sweep time is used up (0 runs, 21 minutes')]);
+      // Who used the common part, and that it stopped this one: two notices, no sweep's outcome.
+      expect((await rowsOf(c)).map((r) => [r.kind, r.error]).sort()).toEqual([
+        ['connector-limit', expect.stringContaining('stopped: the common part of the daily sweep time is used up (0 runs, 21 minutes')],
+        ['connector-limit', expect.stringContaining('using the common part of the daily sweep time: 21 minutes')],
+      ]);
       expect(await connectionSweepLimited(host(), c, Date.now())).toBe(true);
-      expect((await failures('connector.sweep-common-part')).filter((f) => f.message.includes(c.id))).toHaveLength(1);
     } finally {
       await runInDurableObject(common, async (_i, state) => state.storage.deleteAll());
     }

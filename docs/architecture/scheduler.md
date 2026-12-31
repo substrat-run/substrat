@@ -194,14 +194,15 @@ alarm and clears itself without polling the provider.
   costs at most 20 minutes times the connections plus 320. One more instance of the sweep class
   (`common`) counts it. A run inside the guaranteed time is never refused; one above it reserves its
   share first and settles it after. With the common part used up the connection waits for the next
-  day, and with it only reserved by open runs, for its next interval. `GET /ops-failures` names the
-  connections that used it, and says when an environment sweeps more than 60 of them (the bound was
-  sized for 70 in all, both environments together).
+  day, and with it only reserved by open runs, for its next interval. A `connector-limit` row names
+  each connection that used it; `GET /ops-failures` says when an environment sweeps more than 60
+  connections (the bound was sized for 70 in all, both environments together).
 - **A day is bounded.** One connection's object starts at most 200 runs in a UTC day and is active
   for at most 80 minutes, or 160 where its connector declares long passes (`sweepLongPass`); the
   three numbers are `CONNECTION_SWEEP_DAILY_LIMITS` in the control plane. At either limit nothing runs until the next 00:00 UTC; the cursor and the data are kept. A run is
-  charged as 15 minutes before it starts and corrected when it ends. A `skipped` sweep row says when
-  it starts again, and the pass does not take over a connection at its limit whose object it cannot
+  charged as 15 minutes before it starts and corrected when it ends. A `connector-limit` row
+  (`GET /sweep-runs`) says when it starts again; it is a notice and no sweep's outcome, so no reader
+  of `connector` rows sees it. And the pass does not take over a connection at its limit whose object it cannot
   reach. A person's connection test and a scope's sync call do not go through the object.
 - **One connection's sweep is its own invocation.** A slow or failing one holds no other behind it,
   and the pass no longer carries that provider's download while the alarm is reachable.
