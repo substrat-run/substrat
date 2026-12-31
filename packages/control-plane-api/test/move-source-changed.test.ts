@@ -870,6 +870,13 @@ describe('a move whose source changes after its copy was read', () => {
         expect([await routed(m.sid), storeOf(m.to, m.sid).ids]).toEqual([m.to, ['theirs', 'more']]);
       });
 
+      it('a wipe that gave no answer may still run, so the scope stays marked until the mark ends by itself', async () => {
+        const l = await leftBehind();
+        hooks.wiping = () => { throw new ControlPlaneError(503, 'no answer'); };
+        expect((await l.letGo()).status).toBe(503);
+        expect([of(l.sid, 'move:').length, await resolutions(l.sid)]).toEqual([1, []]);
+      });
+
       it('takes the sign-in records there with it and says so, unless the script the scope runs on has none', async () => {
         const l = await leftBehind();
         signIn.fill(l.to, t, l.sid);

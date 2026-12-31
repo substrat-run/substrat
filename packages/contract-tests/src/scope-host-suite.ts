@@ -8386,6 +8386,13 @@ export function scopeHostContractSuite(
         before: { script: 'demo-v1', keptAt: '2026-10-03T12:00:00.000Z', revision: '41' },
         after: { action: 'restore-forward', liveScript: 'demo-v2', revision: '7' },
       });
+      // A copy that was not marked as kept: with what was there, counted.
+      const tables = [{ name: 'books', rows: 2 }];
+      await host.admin.recordKeptCopyResolution(staff, t1, s, {
+        action: 'discard', script: 'demo-v1', liveScript: 'demo-v2', keptAt: null, revisionBefore: '3', revisionAfter: null, tables,
+      });
+      const rows = await host.admin.auditLog(staff, { action: 'resolveKeptCopy', scopeId: s });
+      expect(rows.map((r) => (r.before as { tables?: unknown }).tables).filter(Boolean)).toEqual([tables]);
       const other = scopeId.parse(ulid());
       await expect(
         host.admin.recordKeptCopyResolution(staff, t1, other, {
