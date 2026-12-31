@@ -133,7 +133,7 @@ export {
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
 export { assertReapLeavesNoneManaged, refuseUnderDeletedManager, refuseWhileManaging } from './managed-tenants.js';
 export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain, SERVING_PAYERS_DUE_OF_SQL } from './payer.js';
-export { EGRESS_POLICIES_COLUMN, egressPolicyIn, egressPolicyWrite, type EgressPolicyWrite } from './egress-policy.js';
+export { egressPolicyIn, egressPolicyWrite, type EgressPolicyWrite } from './egress-policy.js';
 export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
 export { CONNECTION_GRANTS_TAKEN_BACK_SQL } from './connection-grants-read.js';

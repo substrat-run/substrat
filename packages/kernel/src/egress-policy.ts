@@ -9,9 +9,6 @@
  */
 import { egressPolicyAnswerOf, egressPolicyToStore, substratError, type EgressPolicyAnswer, type EgressTenantPolicy } from '@substrat-run/contracts';
 
-/** The column both adapters ALTER onto `tenants` (and the K-68 objects' column list). */
-export const EGRESS_POLICIES_COLUMN = 'egress_policies TEXT';
-
 function policiesOf(column: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(column);

@@ -856,7 +856,6 @@ import {
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
-  EGRESS_POLICIES_COLUMN,
   egressPolicyIn,
   egressPolicyWrite,
   type EgressPolicyWrite,
@@ -19638,7 +19637,7 @@ export class SqliteScopeHost implements ScopeHost {
     // D-88's hard cap at the allowance: when the tenant's payer's background pause lapses (NULL = running).
     this.ensureColumn(this.directory, 'tenants', 'background_paused_until', 'background_paused_until TEXT');
     // D-91: the tenant's own egress policy per app (kernel `egress-policy.ts`). NULL narrows nothing.
-    this.ensureColumn(this.directory, 'tenants', 'egress_policies', EGRESS_POLICIES_COLUMN);
+    this.ensureColumn(this.directory, 'tenants', 'egress_policies', 'egress_policies TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');

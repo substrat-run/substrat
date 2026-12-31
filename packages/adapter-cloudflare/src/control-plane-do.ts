@@ -196,7 +196,6 @@ import {
   type ContractBindingTo,
   type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
-  EGRESS_POLICIES_COLUMN,
   egressPolicyIn,
   egressPolicyWrite,
   ENVIRONMENT_SECRETS_DDL,
@@ -4222,7 +4221,7 @@ export class ControlPlaneDO extends DurableObject {
     // running). Written as the hold is, onto every tenant the payer pays for. See setBackgroundPause.
     this.addColumn('tenants', 'background_paused_until TEXT');
     // D-91: the tenant's own egress policy per app (kernel `egress-policy.ts`). NULL narrows nothing.
-    this.addColumn('tenants', EGRESS_POLICIES_COLUMN);
+    this.addColumn('tenants', 'egress_policies TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.addColumn('hostnames', 'custom_hostname_id TEXT');
     this.addColumn('hostnames', 'validation_records TEXT');

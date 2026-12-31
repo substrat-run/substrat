@@ -226,8 +226,6 @@ export const INDEX_VALUE_EXPORTS = [
   'DeliveryFailure',
   // K-65 (#3539 part 2): a listed app's release into an earlier major, refused.
   'EARLIER_MAJOR_RELEASE_REASON',
-  // D-91: a tenant's own egress policy per app, one column on the tenant's row; both adapters write and read it.
-  'EGRESS_POLICIES_COLUMN',
   'EMITTED_REPORT_CAP',
   // Track C process v0: the hold and the step re-check both adapters run (`process.ts`).
   'ENTITY_HELD',
@@ -1125,6 +1123,7 @@ export const INDEX_VALUE_EXPORTS = [
   'earlierMajorsOf',
   'effectiveOutcomes',
   'effectiveRoleGrantQuery',
+  // D-91: a tenant's own egress policy per app, one column on the tenant's row; both adapters write and read it.
   'egressPolicyIn',
   'egressPolicyWrite',
   'emittedHere',
