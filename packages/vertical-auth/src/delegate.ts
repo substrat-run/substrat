@@ -36,7 +36,7 @@ import { TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE } from '@substrat-run/contracts';
 import type { ConnectorRequestInit, FetchLike } from '@substrat-run/kernel';
 import { discoverIssuer } from '@substrat-run/oidc-rp/discovery';
 import { DELEGATED_TOKEN_MAX_LIFETIME_SECONDS } from './oidc.js';
-import type { RefreshStore } from './session-refresh.js';
+import type { RefreshEntry, RefreshStore } from './session-refresh.js';
 
 export interface DelegatedTokenDeps {
   /** The issuer this app signs people in at — the team auth-server. */
@@ -128,10 +128,16 @@ function keepFor(key: string): SessionTokens {
 const clockOf = (deps: Pick<DelegatedTokenDeps, 'now'>) => () => (deps.now ?? (() => new Date()))().getTime();
 const sessionKey = (deps: Pick<DelegatedTokenDeps, 'issuer' | 'clientId'>, sid: string) => JSON.stringify([deps.issuer, deps.clientId, sid]);
 
-/** What is kept for the session, unless a logout, or a reauth in another isolate, deleted its row: then nothing is used after. */
+/** The session's row, where it holds a token (`RefreshEntry.refreshToken`). */
+const heldBy = async (deps: Pick<DelegatedTokenDeps, 'store'>, sid: string): Promise<RefreshEntry | null> => {
+  const row = await deps.store.get(sid);
+  return row?.refreshToken ? row : null;
+};
+
+/** What is kept for the session, unless a logout, or a reauth in another isolate, took its token: then nothing is used after. */
 async function keptSession(deps: DelegatedTokenDeps, key: string, sid: string): Promise<SessionTokens | undefined> {
   const session = kept.get(key);
-  if (session && !(await deps.store.get(sid))) {
+  if (session && !(await heldBy(deps, sid))) {
     kept.delete(key);
     return undefined;
   }
@@ -376,7 +382,7 @@ export async function sessionToken(deps: DelegatedTokenDeps, request: { sid: str
     return { token: keptIdToken.token, expiresAt: new Date(keptIdToken.until + EXPIRY_MARGIN_MS).toISOString() };
   }
   // A session that keeps no refresh token signs in again, whether or not the issuer answers now.
-  if (!(await deps.store.get(request.sid))) {
+  if (!(await heldBy(deps, request.sid))) {
     throw new DelegatedTokenError('reauth', 'refresh', null, 'session token: this session keeps no refresh token');
   }
   const fresh = await refreshedIdToken(deps, await tokenEndpointOf(deps.issuer), key, request.sid);
@@ -394,22 +400,24 @@ interface FreshIdToken {
 
 /**
  * A fresh `id_token` of the session's person, from its refresh token. A refusal of the refresh
- * token itself (`invalid_grant`: expired, revoked, already spent) deletes the row and is
+ * token itself (`invalid_grant`: expired, revoked, already spent) empties the row and is
  * `reauth` — unless the row changed meanwhile, which is another refresh having rotated it, and
  * that newer token is tried once first.
  */
 async function freshIdToken(deps: DelegatedTokenDeps, tokenEndpoint: string, sid: string): Promise<FreshIdToken> {
   for (let attempt = 0; ; attempt++) {
-    const held = await deps.store.get(sid);
+    const held = await heldBy(deps, sid);
     if (!held) throw new DelegatedTokenError('reauth', 'refresh', null, 'delegated token: this session keeps no refresh token');
     const answer = await post(deps, tokenEndpoint, 'refresh', { grant_type: 'refresh_token', refresh_token: held.refreshToken });
     if (!answer.ok) {
       if (answer.code !== 'invalid_grant') {
         throw new DelegatedTokenError('refused', 'refresh', answer.code, `delegated token: the refresh was refused (${answer.code})`);
       }
-      const now = await deps.store.get(sid);
+      const now = await heldBy(deps, sid);
       if (attempt === 0 && now && now.refreshToken !== held.refreshToken) continue;
-      await deps.store.delete(sid);
+      // Emptied, not deleted: refused may mean that another isolate just spent it, and what it was renewed to is stored
+      // over this row, or not at all.
+      if (now) await deps.store.put(sid, { sub: held.sub, refreshToken: '' }, { renews: true, over: held.refreshToken });
       throw new DelegatedTokenError('reauth', 'refresh', answer.code, 'delegated token: the refresh token was refused');
     }
 

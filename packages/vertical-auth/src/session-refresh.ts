@@ -15,6 +15,7 @@ import type { IdentityStub } from './identity-do.js';
 
 export interface RefreshEntry {
   sub: string;
+  /** Empty once the issuer refused it: the session keeps none, and its row waits for a renewal another isolate may still store. */
   refreshToken: string;
 }
 
@@ -25,6 +26,8 @@ export interface RefreshPut {
    * while the issuer was asked (a logout, the person erased) stays gone. A store that does not know this keeps it.
    */
   renews?: boolean;
+  /** With `renews`: only where the row still holds this token, so what replaced it meanwhile stands. */
+  over?: string;
 }
 
 export interface RefreshStore {
@@ -85,7 +88,10 @@ export function sqlRefreshStore(sql: RegistrySql, options: SqlRefreshStoreOption
         batch,
       );
       if (how?.renews) {
-        sql.exec('UPDATE session_refresh SET sub = ?, refresh_token = ?, updated_at = ? WHERE sid = ?', entry.sub, entry.refreshToken, at.toISOString(), sid);
+        sql.exec(
+          `UPDATE session_refresh SET sub = ?, refresh_token = ?, updated_at = ? WHERE sid = ?${how.over === undefined ? '' : ' AND refresh_token = ?'}`,
+          entry.sub, entry.refreshToken, at.toISOString(), sid, ...(how.over === undefined ? [] : [how.over]),
+        );
         return;
       }
       sql.exec(
