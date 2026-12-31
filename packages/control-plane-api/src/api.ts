@@ -10989,6 +10989,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // Settled before this, by its bind or by the clean-up. The first made that store live, so it is `bound`'s case above
       // now that the route has moved on; the second took this move's sign-in records away, and names the copy.
       if (wasPending === false) return;
+      // A scope with no script on record may run in that store, as its app resolves by slug: the copy stays, named.
+      if (route === null && await c.var.admin.getScopeRecord(c.get('actor'), scope.tenantId, scope.id)) return;
       const undone = (await carried.signIn?.undo()) ?? true;
       // The target is emptied only where the copy in it is this carry's own (its stamp) and no other move is going there.
       const wiped = await anotherMoveGoesTo(c.var.admin, c.get('actor'), { tenantId: scope.tenantId, scopeId: scope.id }, carried.to, [carried.moveId])
