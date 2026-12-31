@@ -255,6 +255,7 @@ const schemaRecordOf = (raw: unknown): { schemaRecord?: SchemaRecordWire } => {
   return parsed.success ? { schemaRecord: parsed.data } : {};
 };
 import { enforcesOf, removedOf, type ConfigureAnswer } from './configure-answer.js';
+import { SIGN_IN_RECORDS_PATH, signInRecordsAnswer, type SignInRecordsAnswer, type SignInRecordsCalls, type SignInRecordsOp } from './sign-in-records.js';
 
 /**
  * A 404 the vertical's router answered because it has no such route: a non-empty body that is
@@ -1131,7 +1132,13 @@ export class VerticalClient {
    * than duplicating — which K-31 makes load-bearing, because this is the second
    * phase of a two-phase creation and the reconciliation sweep re-runs exactly it.
    */
-  async provisionInstance(input: ProvisionInstanceInput): Promise<ProvisionedInstance> {
+  async provisionInstance(input: ProvisionInstanceInput, options: { deadlineMs?: number } = {}): Promise<ProvisionedInstance> {
+    const { deadlineMs } = options;
+    if (deadlineMs === undefined) return this.provision(input);
+    return withDeadline('provisioning', deadlineMs, (signal) => this.provision(input, signal));
+  }
+
+  private async provision(input: ProvisionInstanceInput, signal?: AbortSignal): Promise<ProvisionedInstance> {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     const res = await this.reach('provisioning', () =>
       this.options.fetch(`${base}/internal/provision`, {
@@ -1141,6 +1148,7 @@ export class VerticalClient {
           [PLATFORM_SECRET_HEADER]: this.options.platformSecret,
         },
         body: JSON.stringify(input),
+        ...(signal ? { signal } : {}),
       }),
     );
 
@@ -2536,12 +2544,15 @@ export class VerticalClient {
         `then re-run. Nothing was changed there.`,
       shape: `auth server answered ${verb} with an unexpected shape for scope ${issuerScopeId}.`,
     };
-    return this.parsedAnswer(verb, rule, schema, () =>
-      this.options.fetch(`${base}${path}`, {
-        method,
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
-        body: JSON.stringify(body),
-      }),
+    return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
+      this.parsedAnswer(verb, rule, schema, () =>
+        this.options.fetch(`${base}${path}`, {
+          method,
+          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          body: JSON.stringify(body),
+          signal,
+        }),
+      ),
     );
   }
 
@@ -3196,6 +3207,25 @@ export class VerticalClient {
       );
     }
     return { wiped };
+  }
+
+  /**
+   * One call on the scope's sign-in records in this script (`sign-in-records.ts`). Both ids are in the body,
+   * so the call is signed for this scope: the script answers no other.
+   */
+  async signInRecords<O extends SignInRecordsOp>(
+    op: O, tenantId: TenantId, scopeId: ScopeId, input: SignInRecordsCalls[O],
+  ): Promise<SignInRecordsAnswer<O>> {
+    const verb = `sign-in-records ${op}`;
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, async (signal) =>
+      signInRecordsAnswer(op, await this.reach(verb, () =>
+        this.options.fetch(`${base}${SIGN_IN_RECORDS_PATH}${op}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          body: JSON.stringify({ tenantId, scopeId, ...input }),
+          signal,
+        }))));
   }
 
   /**

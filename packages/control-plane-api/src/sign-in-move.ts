@@ -1,0 +1,344 @@
+import type { PlatformActorId, ScopeId, TenantId } from '@substrat-run/contracts';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { listAllScopeScriptCopies, routeOfScope } from './scope-copy-cleanup.js';
+import { SignInRecordsRefused, noSignInAnswer, type SignInExpect, type SignInRecords, type SignInRows } from './sign-in-records.js';
+import { InstallNotMovable } from './uncarried-state.js';
+import { AUDITED_CALL_DEADLINE_MS, type VerticalClient } from './vertical-client.js';
+
+/**
+ * A scope's sign-in records in a move between scripts: who signs in as whom, the open invites, the owner's
+ * seat and the settings delivered to it. They are not in the scope's own store but in the app's sign-in store,
+ * one per team and script, so a move copies them beside the scope's data.
+ *
+ * Every mover does the same, in this order: {@link openSignInMove} before anything is copied, which refuses
+ * what cannot be moved; `land` once the scope's data is in; `unchanged`, the last look, beside the scope's own
+ * once its stores are sealed and under the move's mark; the bind; `follow`. No seal covers these records, so what
+ * reaches them between the last look and the bind is what `follow` brings along. `undo` takes back what a move that did not land wrote.
+ *
+ * **Which rows may be written over.** The store records what its rows are: `arrived` with a move, or `left`
+ * with one. The destination's own rows give way only where there are none, where they arrived with a move that
+ * can no longer become the route, or where they left, nothing changed them since, and the source's own rows
+ * arrived with a move. Anything else may be the only copy there is, and is refused. So of two moves of a scope to
+ * one script at a time, the first to write its rows there keeps them, and the other is refused.
+ */
+
+type SignInAdmin = Pick<HostAdmin,
+  'getScopeRecord' | 'getVersion' | 'listScopes' | 'listScopeScriptCopies' | 'listOpsFailures' | 'recordOpsFailure'>;
+
+/** The setting that says where a scope's people sign in: the one that goes along to another app. */
+const SIGN_IN_SETTING = 'substrat:auth';
+const SETTINGS_TABLE = 'scope_config';
+const ERASED_TABLE = 'person_erased';
+
+export interface SignInMoveInput {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  /** The scripts the scope leaves and goes to, and a client of each. */
+  from: string;
+  to: string;
+  source: VerticalClient;
+  dest: VerticalClient;
+  /** The scope goes to another app: of its settings only the sign-in goes along, and the others are named. */
+  otherApp: boolean;
+  /** A move of this same request that this one is made in place of: its rows give way while its entry is still open. */
+  replaces?: string;
+  /** Asks again what a script that was briefly away did not answer. */
+  retry: <T>(ask: () => Promise<T>) => Promise<T>;
+}
+
+export interface SignInMove {
+  /** The settings that stayed behind, by name. */
+  settingsLeftOut(): readonly string[];
+  /** The move whose rows were last written, or were about to be: what `undo` takes back. */
+  writtenBy(): string | undefined;
+  /** Put the scope's records in the destination, done before the lease ends at `until`. */
+  land(moveId: string, until: number): Promise<void>;
+  /** The last look: whether the source still holds what `land` read. When it does, it says so there, before the bind. */
+  unchanged(moveId: string): Promise<boolean>;
+  /**
+   * After the bind: what can only take access away is sent once more. What changed in the source after the last look is
+   * brought along where the destination still holds exactly what landed, and is told to staff where it does not. Never throws.
+   */
+  follow(moveId: string): Promise<void>;
+  /** Remove what `land` wrote. Only for a move that can no longer land. Never throws: false, and a staff row, when it is still there. */
+  undo(): Promise<boolean>;
+}
+
+/** A refusal of either store as the reason the scope stays where it is; anything else as it was thrown. */
+async function asked<T>(scopeId: ScopeId, ask: () => Promise<T>): Promise<T> {
+  try {
+    return await ask();
+  } catch (e) {
+    if (!(e instanceof SignInRecordsRefused) || e.why === 'failed') throw e;
+    throw new InstallNotMovable(scopeId, e.why === 'no-answer' || e.why === 'not-signed'
+      ? 'a script it leaves or goes to was uploaded before the platform could move sign-in records. Push the app again, or install a newer version first, and move it then'
+      : `its sign-in records cannot be moved (${e.said.slice(0, 300)})`);
+  }
+}
+
+type SourceInput = Pick<SignInMoveInput, 'actor' | 'tenantId' | 'scopeId' | 'from' | 'source' | 'retry'> & { admin: SignInAdmin };
+
+/** The scope's records in the script it leaves, or the reason they cannot leave it alone. Writes nothing. */
+export async function signInRecordsToMove(input: SourceInput): Promise<SignInRecords> {
+  const { admin, actor, tenantId, scopeId, from, source, retry } = input;
+  const held = await asked(scopeId, () => retry(() => source.signInRecords('read', tenantId, scopeId, {})));
+  // One the store lists and the directory has not, or that is served elsewhere, is no longer a site here.
+  for (const site of held.sites) {
+    if (site === scopeId) continue;
+    const other = await admin.getScopeRecord(actor, tenantId, site as ScopeId);
+    if (!other || other.status === 'reaped' || (await routeOfScope({ admin: admin as HostAdmin, actor }, other)) !== from) continue;
+    throw new InstallNotMovable(scopeId, `another site of this app runs on the same script (${site}), and sites cannot be moved together yet`);
+  }
+  if (held.empty) {
+    const seat = await retry(() => source.ownerSeat(tenantId, scopeId)).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 501) return { state: 'unknown' as const };
+      throw e;
+    });
+    if (seat.state !== 'unknown') throw new InstallNotMovable(scopeId, 'the app names an owner, and no sign-in records were found for it');
+  }
+  return held;
+}
+
+/** What the destination may be expected to hold, by the rule above; refused where its rows may be the only copy. `own` is this request's last move. */
+async function expectedAt(input: SignInMoveInput, dest: SignInRecords, source: SignInRecords, own: string | undefined): Promise<SignInExpect> {
+  const { admin, actor, tenantId, scopeId, to } = input;
+  if (dest.empty) return { kind: 'none' };
+  const { arrived, left } = dest.marks;
+  if (arrived) {
+    const entry = (await listAllScopeScriptCopies(admin, actor, tenantId, scopeId))
+      .find((copy) => copy.scriptRef === to && copy.moveId === arrived.moveId && copy.role === 'destination');
+    // The write that moves a route takes a pending move and settles it `done`. So a `retained` one can never become the route,
+    // and a pending one still may: only the request it belongs to knows better. One whose request died is settled by the sweep.
+    if (entry?.state === 'retained' || (entry?.state === 'pending' && arrived.moveId === own)) return { kind: 'arrived', moveId: arrived.moveId };
+    if (entry?.state === 'pending') throw new InstallNotMovable(scopeId, 'another move of it to that script is under way. Try again once that one is over');
+  }
+  if (left && left.digest === dest.digest && source.marks.arrived) return { kind: 'left', moveId: left.moveId, digest: left.digest };
+  throw new InstallNotMovable(scopeId, 'the script it goes to holds sign-in records of it that no move accounts for, so platform staff have to look at them first');
+}
+
+const erasedIn = (rows: SignInRows): string[] => (rows[ERASED_TABLE] ?? []).map((row) => String(row['principal']));
+
+/** Judge the move and answer what carries it out. Reads both stores and writes neither. */
+export async function openSignInMove(input: SignInMoveInput): Promise<SignInMove> {
+  const { admin, actor, tenantId, scopeId, source, dest, retry } = input;
+  const readDest = () => asked(scopeId, () => retry(() => dest.signInRecords('read', tenantId, scopeId, {})));
+  /** What `land` read in the source, and what the destination held once it had written. */
+  let digest: string | undefined;
+  let landed: string | undefined;
+  let written: string | undefined;
+  await expectedAt(input, await readDest(), await signInRecordsToMove(input), input.replaces);
+  let leftOut: string[] = [];
+  const rowsToBring = (held: SignInRecords): SignInRows => {
+    const settings = held.rows[SETTINGS_TABLE] ?? [];
+    const staying = input.otherApp ? settings.filter((row) => row['key'] !== SIGN_IN_SETTING) : [];
+    leftOut = staying.map((row) => String(row['key'])).sort();
+    return staying.length === 0 ? held.rows : { ...held.rows, [SETTINGS_TABLE]: settings.filter((row) => !staying.includes(row)) };
+  };
+  /** Bring the source's rows as they are now. False where the destination has changed since `land`: its rows stand. */
+  const broughtForward = async (moveId: string, now: SignInRecords): Promise<boolean> => {
+    if (now.empty || now.marks.left?.moveId !== moveId || landed === undefined) return false;
+    try {
+      await retry(() => dest.signInRecords('replace', tenantId, scopeId,
+        { scopes: [{ scopeId, moveId, expect: { kind: 'digest', digest: landed! }, rows: rowsToBring(now) }], ended: now.ended }));
+    } catch (e) {
+      if (e instanceof SignInRecordsRefused && e.why !== 'failed') return false;
+      throw e;
+    }
+    // The clean-up compares the source with what was read last. One that changed again is kept, and told, by it.
+    return (await retry(() => source.signInRecords('look', tenantId, scopeId, { digest: now.digest, leaving: moveId }))).unchanged;
+  };
+  const tellStaff = (stage: string, moveId: string, message: string) =>
+    admin.recordOpsFailure({ actor, operation: 'scope.carry', stage, tenantId: null, scopeId, status: 409, code: 'conflict', reference: moveId, message });
+  return {
+    settingsLeftOut: () => leftOut,
+    writtenBy: () => written,
+    async land(moveId, until) {
+      const held = await signInRecordsToMove(input);
+      const expect = await expectedAt(input, await readDest(), held, written ?? input.replaces);
+      const rows = rowsToBring(held);
+      // Past its lease a sweep may already have taken this move's rows away, and nothing would take these: the write
+      // starts only where its whole deadline fits before that.
+      if (Date.now() + AUDITED_CALL_DEADLINE_MS >= until) throw new ControlPlaneError(412, `the move of scope ${scopeId} took longer than a move may, so nothing was moved or bound. Try again`, undefined, { code: 'precondition_failed' });
+      written = moveId;
+      const answer = await asked(scopeId, () => dest.signInRecords('replace', tenantId, scopeId, { scopes: [{ scopeId, moveId, expect, rows }], ended: held.ended }));
+      landed = answer.scopes[0]!.digest;
+      digest = held.digest;
+    },
+    async unchanged(moveId) {
+      return (await asked(scopeId, () => retry(() => source.signInRecords('look', tenantId, scopeId, { digest: digest!, leaving: moveId })))).unchanged;
+    },
+    async follow(moveId) {
+      try {
+        const now = await retry(() => source.signInRecords('read', tenantId, scopeId, {}));
+        if (now.digest !== digest && (await broughtForward(moveId, now))) return;
+        const erased = erasedIn(now.rows);
+        if (now.ended.length > 0 || erased.length > 0) {
+          await retry(() => dest.signInRecords('append', tenantId, scopeId, { ended: now.ended, erased }));
+        }
+        // Empty, and the mark of their leaving gone: a sweep found them as they were read, and took them away.
+        if (now.digest === digest || (now.empty && !now.marks.left)) return;
+        await tellStaff('sign-in-changed', moveId, `scope ${scopeId}'s sign-in records changed in the script it left while move ${moveId} was being ` +
+          'made, so the copy it runs on may lack the change: a setting, an invite, or who may sign in');
+      } catch (e) {
+        await tellStaff('sign-in-unread', moveId, `scope ${scopeId}'s sign-in records could not be read again in the script it left after move ${moveId} ` +
+          `(${e instanceof ControlPlaneError ? e.status : 'no answer'}), so whether they changed meanwhile is not known`).catch((err: unknown) => {
+          console.error('sign-in records: a move was made, and what follows it could not be recorded', { scopeId, moveId, err });
+        });
+      }
+    },
+    async undo() {
+      if (written === undefined) return true;
+      try {
+        if (!(await dropArrivedRecords(dest, tenantId, scopeId, written))) throw new Error('they cannot be read');
+        return true;
+      } catch (e) {
+        await tellStaff('sign-in-copy-left', written, `move ${written} of scope ${scopeId} was not made, and the copy of its sign-in records in ` +
+          `'${input.to}' could not be removed (${e instanceof ControlPlaneError ? e.status : 'no answer'}). The next move there replaces it`).catch((err: unknown) => {
+          console.error('sign-in records: a move was not made, and the copy it left could not be recorded', { scopeId, moveId: written, err });
+        });
+        return false;
+      }
+    },
+  };
+}
+
+/** What this script holds of the scope's sign-in records, or null for one with no such store the platform knows. A store that refuses is thrown. */
+export async function signInRecordsIn(holder: VerticalClient, tenantId: TenantId, scopeId: ScopeId): Promise<SignInRecords | null> {
+  if (typeof holder.signInRecords !== 'function') return null;
+  try {
+    return await holder.signInRecords('read', tenantId, scopeId, {});
+  } catch (e) {
+    if (noSignInAnswer(e)) return null;
+    throw e;
+  }
+}
+
+/**
+ * Remove what move `moveId`, which can no longer become the route, wrote in this script. Rows of any other move stay.
+ * False when the store refuses to say what it holds, so that some may still be there.
+ */
+export async function dropArrivedRecords(holder: VerticalClient, tenantId: TenantId, scopeId: ScopeId, moveId: string): Promise<boolean> {
+  let held: SignInRecords | null;
+  try {
+    held = await signInRecordsIn(holder, tenantId, scopeId);
+  } catch (e) {
+    if (!(e instanceof SignInRecordsRefused) || e.why === 'failed') throw e;
+    return e.why === 'not-signed'; // a script that checks no signature took none in
+  }
+  if (held?.marks.arrived?.moveId === moveId) await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'arrived', moveId } });
+  return true;
+}
+
+/** Sent as the revision a wipe expects, so the store keeps the scope's copy: its sign-in records changed. */
+export const SIGN_IN_RECORDS_CHANGED = 'sign-in-records-changed';
+
+/** What the script a scope has left holds of its sign-in records, for whoever is about to wipe its copy there. */
+export type LeftRecords =
+  | { state: 'none' }
+  /** As the move read them: they go with the scope's copy (`dropLeftRecords`). */
+  | { state: 'left'; digest: string }
+  /**
+   * The copy is kept: they changed since, or no move accounts for them. `missing`: the script the scope runs on does
+   * not hold what the move brought there, so these may be the only ones.
+   */
+  | { state: 'changed'; missing?: true };
+
+export interface LeftRecordsInput {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  copy: Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'moveId'>;
+  holder: VerticalClient;
+  /** Preview and fork moves of their own leave these records behind, and say so when they are made. */
+  primary: boolean;
+  resolveRef: (scriptRef: string) => Promise<VerticalClient | undefined>;
+  /** The script the scope runs on now. */
+  route: string | null;
+}
+
+/**
+ * Compare the old copy's sign-in records with what the move read, before anything of that copy is removed.
+ * A script that gives no answer of ours keeps none, unless the move's destination says that records arrived
+ * with it: then they cannot be compared, and this throws, so the copy stays for a later try.
+ *
+ * Records that are to go are the only other copy there is. So while the scope runs where the move brought them, that
+ * script is asked first whether it holds them, and is sent the sessions ended here: the move's own `follow` may not have run.
+ */
+export async function leftRecordsOf(input: LeftRecordsInput): Promise<LeftRecords> {
+  const { admin, actor, copy: { tenantId, scopeId, scriptRef, moveId }, holder, primary, resolveRef, route } = input;
+  if (typeof holder.signInRecords !== 'function') return { state: 'none' };
+  const destination = async () =>
+    (await listAllScopeScriptCopies(admin, actor, tenantId, scopeId)).find((c) => c.moveId === moveId && c.role === 'destination')?.scriptRef;
+  let held: SignInRecords;
+  try {
+    held = await holder.signInRecords('read', tenantId, scopeId, {});
+  } catch (e) {
+    if (!noSignInAnswer(e)) throw e;
+    const to = await destination();
+    const dest = to && (await resolveRef(to));
+    if (!dest || typeof dest.signInRecords !== 'function') return { state: 'none' };
+    const there = await dest.signInRecords('read', tenantId, scopeId, {}).catch((err: unknown) => {
+      if (noSignInAnswer(err)) return undefined;
+      throw err;
+    });
+    if (there?.marks.arrived?.moveId !== moveId) return { state: 'none' };
+    throw new Error(`the sign-in records of scope ${scopeId} in '${scriptRef}' cannot be compared, so its copy there stays`);
+  }
+  const { left } = held.marks;
+  if (left?.moveId === moveId) {
+    if (left.digest !== held.digest) return { state: 'changed' };
+    if (!held.empty && route !== null && route === (await destination())) {
+      const dest = await resolveRef(route);
+      if (!dest) throw new Error(`script '${route}' cannot be reached, so the sign-in records of scope ${scopeId} in '${scriptRef}' stay`);
+      if ((await signInRecordsIn(dest, tenantId, scopeId))?.marks.arrived?.moveId !== moveId) return { state: 'changed', missing: true };
+      if (held.ended.length > 0) await dest.signInRecords('append', tenantId, scopeId, { ended: held.ended });
+    }
+    return { state: 'left', digest: held.digest };
+  }
+  return held.empty || !primary ? { state: 'none' } : { state: 'changed' };
+}
+
+/** Staff's words for a copy kept because the script the scope runs on lacks its records. */
+export const signInMissing = (scopeId: string, scriptRef: string, moveId: string): string =>
+  `the script scope ${scopeId} runs on does not hold the sign-in records that move ${moveId} brought there, so people may not be able to sign in. ` +
+  `The copy in '${scriptRef}' was kept, and may hold the only ones`;
+
+/** Remove what a move left behind, after the scope's own copy there was wiped. False when it changed since it was compared. */
+export async function dropLeftRecords(input: LeftRecordsInput, digest: string): Promise<boolean> {
+  const { admin, actor, copy: { tenantId, scopeId, scriptRef, moveId }, holder } = input;
+  try {
+    await holder.signInRecords('clear', tenantId, scopeId, {
+      expect: { kind: 'left', moveId, digest }, sessions: await lastOfTeamIn(admin, actor, tenantId, scopeId, scriptRef),
+    });
+    return true;
+  } catch (e) {
+    if (e instanceof SignInRecordsRefused && (e.why === 'changed' || e.why === 'unexpected')) return false;
+    throw e;
+  }
+}
+
+/** The team's live entries read per state before the answer is "another scope may be there". */
+const COPIES_READ = 100;
+
+/**
+ * Whether no other scope of the team is served from the script or has a copy there, so nobody can hold a
+ * session of it any more. In doubt it is not the last.
+ */
+async function lastOfTeamIn(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string): Promise<boolean> {
+  for (const state of ['pending', 'eligible', 'retained', 'kept', 'stranded'] as const) {
+    const copies = await admin.listScopeScriptCopies(actor, { tenantId, state, limit: COPIES_READ });
+    if (copies.length === COPIES_READ || copies.some((c) => c.scopeId !== scopeId && c.scriptRef === ref)) return false;
+  }
+  const versions = new Map<string, ReturnType<HostAdmin['getVersion']>>();
+  const versionOf = async (id: string, vertical: string) => {
+    if (!versions.has(id)) versions.set(id, admin.getVersion(actor, id, vertical));
+    const version = await versions.get(id)!;
+    return version && { deploymentRef: version.deploymentRef ?? null };
+  };
+  for (const scope of await admin.listScopes(actor, { tenantId })) {
+    if (scope.id !== scopeId && scope.status !== 'reaped' && (await routeOfScope({ admin, actor }, scope, versionOf)) === ref) return false;
+  }
+  return true;
+}

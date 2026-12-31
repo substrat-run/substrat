@@ -8,7 +8,7 @@ import {
 } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { deliverSettings, followBinding, type ScopeMarks } from './sign-in-record.js';
+import { changeClients, deliverSettings, followBinding, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /**
@@ -125,10 +125,13 @@ function tellIssuer(deps: ManagedSignInDeps, scope: Scope, client: VerticalClien
     (await at(mark)).configureInstance({ tenantId: scope.tenantId, scopeId: scope.id, entries }, { deadlineMs: deadlineMs() }));
 }
 
+/** One change to the clients of one auth-server, where it runs now. */
+type AtIssuer = <T>(change: (issuer: VerticalClient) => Promise<T>) => Promise<T>;
+
 async function eachIssuer(
   deps: ManagedSignInDeps,
   tenantId: TenantId,
-  act: (issuer: { scope: Scope; client: VerticalClient }) => Promise<Array<string | null>>,
+  act: (issuer: { scope: Scope; client: VerticalClient; atIssuer: AtIssuer }) => Promise<Array<string | null>>,
   reap?: { scopeId: ScopeId; commit?: () => Promise<void> },
 ): Promise<ManagedSignInOutcome> {
   const found = await issuersFor(deps, tenantId, reap?.scopeId);
@@ -145,7 +148,8 @@ async function eachIssuer(
       continue;
     }
     try {
-      const removed = await act({ scope, client });
+      const at = followBinding(deps, scope, client, deps.resolveVerticalForScope);
+      const removed = await act({ scope, client, atIssuer: (change) => changeClients(deps, scope.tenantId, scope.id, at, change) });
       outcome.reached.push(scope.id);
       for (const id of removed) if (id) outcome.removedClients.push(id);
     } catch (e) {
@@ -189,13 +193,13 @@ export function removeManagedSignIn(
   scopeId: ScopeId,
   commit?: () => Promise<void>,
 ): Promise<ManagedSignInOutcome> {
-  return eachIssuer(deps, tenantId, async ({ scope, client }) => {
+  return eachIssuer(deps, tenantId, async ({ scope, client, atIssuer }) => {
     try {
-      const removed = await client.removeManagedClient({ tenantId: scope.tenantId, scopeId: scope.id, appTenantId: tenantId, appScopeId: scopeId });
+      const removed = await atIssuer((issuer) => issuer.removeManagedClient({ tenantId: scope.tenantId, scopeId: scope.id, appTenantId: tenantId, appScopeId: scopeId }));
       // D-94: the studio's client for the tenant goes too, whichever of its scopes is reaped, so it
       // is gone by the time its last one is. The studio re-ensures it while the tenant still has an
       // app signing in there (`studio-sign-in.ts`), which costs it one ensure.
-      const studio = await removeStudioClientAt(client, { tenantId: scope.tenantId, scopeId: scope.id, appTenantId: tenantId });
+      const studio = await removeStudioClientAt(atIssuer, { tenantId: scope.tenantId, scopeId: scope.id, appTenantId: tenantId });
       return [removed.removed, studio];
     } catch (e) {
       if (!(e instanceof ControlPlaneError && e.status === 501)) throw e;
@@ -219,9 +223,9 @@ export function removeManagedSignIn(
  * installed needs the release carrying both.
  */
 export function pauseManagedSignIn(deps: ManagedSignInDeps, tenantId: TenantId, scopeId: ScopeId, paused: boolean): Promise<ManagedSignInOutcome> {
-  return eachIssuer(deps, tenantId, async ({ scope, client }) => {
+  return eachIssuer(deps, tenantId, async ({ scope, atIssuer }) => {
     try {
-      await client.pauseManagedClient({ tenantId: scope.tenantId, scopeId: scope.id, appTenantId: tenantId, appScopeId: scopeId, paused });
+      await atIssuer((issuer) => issuer.pauseManagedClient({ tenantId: scope.tenantId, scopeId: scope.id, appTenantId: tenantId, appScopeId: scopeId, paused }));
     } catch (e) {
       if (!(e instanceof ControlPlaneError && e.status === 501)) throw e;
     }
@@ -230,9 +234,9 @@ export function pauseManagedSignIn(deps: ManagedSignInDeps, tenantId: TenantId, 
 }
 
 /** Remove the studio's client for a tenant at one issuer (D-94); an issuer deployed before the verb holds none, and answers 501. */
-async function removeStudioClientAt(client: VerticalClient, input: { tenantId: TenantId; scopeId: ScopeId; appTenantId: TenantId }): Promise<string | null> {
+async function removeStudioClientAt(atIssuer: AtIssuer, input: { tenantId: TenantId; scopeId: ScopeId; appTenantId: TenantId }): Promise<string | null> {
   try {
-    return (await client.removeStudioClient(input)).removed;
+    return (await atIssuer((issuer) => issuer.removeStudioClient(input))).removed;
   } catch (e) {
     if (e instanceof ControlPlaneError && e.status === 501) return null;
     throw e;

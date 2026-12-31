@@ -3,6 +3,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
+import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, leftRecordsOf, signInMissing } from './sign-in-move.js';
 import type { VerticalClient } from './vertical-client.js';
 
 export interface ScopeCopyCleanup {
@@ -221,17 +222,19 @@ export async function retryScopeScriptCopy(input: ScopeCopyCleanup, copy: ScopeS
  * the scope no longer reads what is in it, and only a person can say what becomes of it. Written before the
  * settle, so a failure of either leaves the copy to the next sweep; once per move, by the move's id.
  */
-async function recordKeptSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<void> {
+async function recordKeptSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeScriptCopy, missing = false): Promise<void> {
   const row = { operation: 'scope.carry', scopeId: copy.scopeId, reference: copy.moveId };
-  if ((await admin.listOpsFailures(actor, { ...row, limit: 1 })).length > 0) return;
+  // One of another kind does not say that the scope runs without its records.
+  const stage = missing ? 'sign-in-missing' : 'source-copy-kept';
+  if ((await admin.listOpsFailures(actor, { ...row, limit: 100 })).some((f) => !missing || f.stage === stage)) return;
   await admin.recordOpsFailure({
     ...row,
     actor,
-    stage: 'source-copy-kept',
+    stage,
     tenantId: null,
     status: 409,
     code: 'conflict',
-    message: `scope ${copy.scopeId}'s old copy changed after move ${copy.moveId} read it, so it was kept: it holds what ` +
+    message: missing ? signInMissing(copy.scopeId, copy.scriptRef, copy.moveId) : `scope ${copy.scopeId}'s old copy changed after move ${copy.moveId} read it, so it was kept: it holds what ` +
       `reached it in between, which the move did not copy (#1722). GET /tenants/${copy.tenantId}/scopes/${copy.scopeId}/copies ` +
       'names its script, and POST …/kept-copy/resolve settles it',
   });
@@ -287,10 +290,13 @@ async function retryEligibleCopy(
   if (route === copy.scriptRef) return settleCopyBackInUse(input, scope, copy);
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
+  // The other store of the copy, before anything of it goes: changed there, the copy is kept whole.
+  const records = { admin: input.admin, actor: input.actor, copy, holder, primary: isPrimaryScope(scope), resolveRef: (ref: string) => input.resolveRef(ref, scope), route };
+  const left = await leftRecordsOf(records);
   const result = await holder.wipeCarriedCopy({
     scopeId: copy.scopeId,
     expectLoadStamp: copy.loadStamp,
-    expectRevision: copy.revision,
+    expectRevision: left.state === 'changed' ? SIGN_IN_RECORDS_CHANGED : copy.revision,
     protectIfChanged: true,
     carriedTo: route,
     at: new Date().toISOString(),
@@ -319,14 +325,23 @@ async function retryEligibleCopy(
         return state;
       }
     }
-    if (!alreadyWiped) await recordKeptSource(input, copy);
+    if (!alreadyWiped) {
+      await recordKeptSource(input, copy, left.state === 'changed' && left.missing);
+      await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
+        'kept', { loadStamp: copy.loadStamp, revision: copy.revision });
+      return 'kept';
+    }
+  }
+  // The scope's own copy is gone. What changed in the other store between the two stays, named for staff, reap and erasure.
+  if (left.state === 'changed' || (left.state === 'left' && !(await dropLeftRecords(records, left.digest)))) {
+    await recordKeptSource(input, copy, left.state === 'changed' && left.missing);
     await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
-      alreadyWiped ? 'done' : 'kept', { loadStamp: copy.loadStamp, revision: copy.revision });
-    return alreadyWiped ? 'foundWiped' : 'kept';
+      'retained', { loadStamp: copy.loadStamp, revision: copy.revision });
+    return 'retained';
   }
   await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
     'done', { loadStamp: copy.loadStamp, revision: copy.revision });
-  return 'done';
+  return result.wiped ? 'done' : 'foundWiped';
 }
 
 /**
@@ -430,6 +445,8 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, de
   if (await anotherMoveGoesTo(input.admin, input.actor, copy, copy.scriptRef, dead)) return 'retained';
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
+  // First, and whatever the wipe answers: this move can no longer land, so the sign-in records it brought are nobody's.
+  const dropped = await dropArrivedRecords(holder, copy.tenantId, copy.scopeId, copy.moveId);
   const result = await holder.wipeCarriedCopy({
     scopeId: copy.scopeId,
     expectLoadStamp: copy.loadStamp,
@@ -439,8 +456,8 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, de
   });
   // Only a wipe that ran ends this copy. A refused fence may mean the restore has not landed
   // YET: a move that is slow rather than dead can still restore after its lease ran out, and
-  // the entry must then still name the script for reap and erasure.
-  return result !== 'unfenced' && result.wiped ? 'done' : 'retained';
+  // the entry must then still name the script for reap and erasure. So must one whose sign-in records may be there.
+  return result !== 'unfenced' && result.wiped && dropped ? 'done' : 'retained';
 }
 
 /**

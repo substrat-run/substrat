@@ -3722,6 +3722,24 @@ export interface HostAdmin {
   releaseScopeSettings?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, mark: string): Promise<void>;
 
   /**
+   * The other side of `markScopeSettings`: mark the scope as being moved to another script. Refused while a delivery is
+   * under way (`delivering`) or another move has the scope (`moving`); while it stands, no delivery is marked. It ends
+   * on its own as a delivery's does, so a move takes it for its last look at what it copied
+   * and the bind right after, never for the copy. It is named after the move, `moveId`,
+   * the id of its ledger entries: the bind that says it is marked (`ScopeCopyMoveConfirmation.marked`) ends it, and the
+   * move that holds it may ask for it again, and has it for the full time from then.
+   *
+   * `releaseScopeSettings` ends one no bind ended. That is safe whatever became of the bind: one still under way
+   * finds its mark gone and changes nothing. `not_found` as for `markScopeSettings`.
+   */
+  markScopeMove?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    moveId: string,
+  ): Promise<{ readonly mark: string } | { readonly refused: 'delivering' | 'moving' }>;
+
+  /**
    * K-67: the sign-in the directory records for a scope (`recordScopeSignIn`), null for none: the
    * issuer the router verifies a person's token against, and so the one a person's store actor was
    * signed under. An erasure reads it to find that actor. Audited as a read of the scope's record.
@@ -7329,6 +7347,12 @@ export interface ScopeCopyMoveConfirmation {
   sourceMarker?: { loadStamp: string | null; revision: string | null };
   /** The bind lands only before this instant, inside the lease too: what a move that holds both stores still names (`MOVE_FLIP_MS`). */
   notAfter?: string;
+  /**
+   * The move holds its mark (`HostAdmin.markScopeMove`), judged in the write that routes the scope: the bind then
+   * lands only while the mark of `moveId` still stands in the store the row is written to, and ends it. So a bind that comes
+   * after its mark was released, ran out, or was left on the other side of a directory cut-over changes nothing.
+   */
+  marked?: true;
 }
 
 /** Directory inventory of one script's copy of a scope (#1722). */

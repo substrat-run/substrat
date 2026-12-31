@@ -109,7 +109,7 @@ export async function reconcileEnvironmentScope(deps: EnvironmentScopeReconcileD
   const ranAs = versionReachedAt(reached.via, scope, serving);
   const payload = await reconcilePayloadFor(admin, actor, { tenantId: scope.tenantId, id: scope.id, vertical: scope.vertical }, ranAs);
   const node = { tenantId: scope.tenantId, scopeId: scope.id };
-  const result = await reconcileThenReassert(admin, actor, node, reached.client, (carry) =>
+  const result = await reconcileThenReassert(admin, actor, scope, reached.client, 'reconcile', (carry) =>
     reached.client.seatEnvironment({
       ...node,
       entitlements: payload.entitlements as never,

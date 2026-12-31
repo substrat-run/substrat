@@ -1515,6 +1515,8 @@ export interface ControlPlaneStub {
   abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): Promise<void>;
   /** A settings delivery under way (`SCOPE_MARK_MS`): any number at once, none while the scope is being moved. */
   markScopeSettings(tenantId: string, scopeId: string): Promise<{ mark: string; versionId: string | null; servingRef: string | null } | { refused: 'moving' | 'not_found' }>;
+  /** The scope is being moved to another script: given while nothing is delivered to it, and judged by the bind that names it. */
+  markScopeMove(tenantId: string, scopeId: string, moveId: string): Promise<{ mark: string } | { refused: 'delivering' | 'moving' | 'not_found' }>;
   releaseScopeMark(tenantId: string, scopeId: string, mark: string): Promise<void>;
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
@@ -12938,6 +12940,12 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       releaseScopeSettings: async (_actor, tenantId, scopeId, mark) => {
         await this.cp.releaseScopeMark(tenantId, scopeId, mark);
+      },
+      markScopeMove: async (_actor, tenantId, scopeId, moveId) => {
+        const marked = await this.cp.markScopeMove(tenantId, scopeId, moveId);
+        if ('mark' in marked) return { mark: marked.mark };
+        if (marked.refused !== 'not_found') return { refused: marked.refused };
+        throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
       },
       scopeSignIn: async (actor, tenantId, scopeId) => {
         const row = await this.cp.getScopeRecord(tenantId, scopeId);

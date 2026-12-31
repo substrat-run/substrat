@@ -15,7 +15,7 @@
  *
  * Every function takes the time it judges at (`now`, ms), so one unit judges at one instant.
  */
-import { ulid } from '@substrat-run/kernel';
+import { MOVE_MARK, moveMarkOf, ulid } from '@substrat-run/kernel';
 import type { ScopeSignIn } from './directory-tenant-scopes.js';
 
 /**
@@ -45,7 +45,6 @@ export const DETACHED_SIGN_IN_HOLD = 'detached:';
  * written in one unit of the store that holds the scope's row, at that store's own time.
  */
 export const SETTINGS_MARK = 'settings:';
-export const MOVE_MARK = 'move:';
 /**
  * How long a mark stands when it is not released: past the longest call made under one (`AUDITED_CALL_DEADLINE_MS`,
  * 60 s). A delivery without an answer is never released and stands this long, since it may still land. One that
@@ -235,14 +234,14 @@ function markedScopeIn(sql: SqlStorage, tenantId: string, scopeId: string, now: 
   if (row === undefined) return undefined;
   const live = (sql.exec("SELECT token FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = '' AND taint_until > ?", scopeId, iso(now))
     .toArray() as { token: string }[]).map((r) => r.token);
-  return { row, moving: live.some((token) => token.startsWith(MOVE_MARK)), delivering: live.some((token) => token.startsWith(SETTINGS_MARK)) };
+  return { row, moves: live.filter((token) => token.startsWith(MOVE_MARK)), delivering: live.some((token) => token.startsWith(SETTINGS_MARK)) };
 }
 
-/** Write a mark, and drop the scope's marks past their time. */
-function writeMarkIn(sql: SqlStorage, tenantId: string, scopeId: string, kind: string, now: number): string {
-  const mark = `${kind}${ulid()}`;
+/** Write `mark`, or give the one standing its full time again, and drop the scope's marks past theirs. */
+function writeMarkIn(sql: SqlStorage, tenantId: string, scopeId: string, mark: string, now: number): string {
   sql.exec("DELETE FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = '' AND taint_until <= ?", scopeId, iso(now));
-  sql.exec("INSERT INTO scope_sign_in_detached (token, scope_id, tenant_id, version_id, taint_until) VALUES (?, ?, ?, '', ?)",
+  sql.exec(`INSERT INTO scope_sign_in_detached (token, scope_id, tenant_id, version_id, taint_until) VALUES (?, ?, ?, '', ?) ON CONFLICT (token) 
+     DO UPDATE SET scope_id = excluded.scope_id, tenant_id = excluded.tenant_id, taint_until = excluded.taint_until`,
     mark, scopeId, tenantId, iso(now + SCOPE_MARK_MS));
   return mark;
 }
@@ -251,21 +250,29 @@ function writeMarkIn(sql: SqlStorage, tenantId: string, scopeId: string, kind: s
 export function markSettingsIn(sql: SqlStorage, tenantId: string, scopeId: string, now: number): SettingsMarked {
   const found = markedScopeIn(sql, tenantId, scopeId, now);
   if (found === undefined) return { refused: 'not_found' };
-  if (found.moving) return { refused: 'moving' };
-  return { mark: writeMarkIn(sql, tenantId, scopeId, SETTINGS_MARK, now), versionId: found.row.vertical_version_id, servingRef: found.row.serving_ref };
+  if (found.moves.length > 0) return { refused: 'moving' };
+  return { mark: writeMarkIn(sql, tenantId, scopeId, `${SETTINGS_MARK}${ulid()}`, now), versionId: found.row.vertical_version_id, servingRef: found.row.serving_ref };
 }
 
 /**
  * Mark the scope as being moved: refused while a delivery or another move is under way. `flippedAt` is the
  * tenant's last flip of its directory cut-over: for as long as a mark stands after it, a delivery marked on
- * the side it left may still be under way, so none is given.
+ * the side it left may still be under way, so none is given. The mark is named after the move (`moveMarkOf`):
+ * the move that holds it is given it again, so an answer that was lost leaves no mark its own move is refused for.
  */
-export function markMoveIn(sql: SqlStorage, tenantId: string, scopeId: string, now: number, flippedAt: string | null): MoveMarked {
+export function markMoveIn(sql: SqlStorage, tenantId: string, scopeId: string, moveId: string, now: number, flippedAt: string | null): MoveMarked {
   const found = markedScopeIn(sql, tenantId, scopeId, now);
   if (found === undefined) return { refused: 'not_found' };
-  if (found.moving) return { refused: 'moving' };
+  if (found.moves.some((token) => token !== moveMarkOf(moveId))) return { refused: 'moving' };
   if (found.delivering || (flippedAt !== null && Date.parse(flippedAt) + SCOPE_MARK_MS > now)) return { refused: 'delivering' };
-  return { mark: writeMarkIn(sql, tenantId, scopeId, MOVE_MARK, now) };
+  return { mark: writeMarkIn(sql, tenantId, scopeId, moveMarkOf(moveId), now) };
+}
+
+/** Whether the bind of `moveId` may be written, where it says it is marked: its mark is this scope's, and stands at `now`. */
+export function moveMarkStandsIn(sql: SqlStorage, tenantId: string, scopeId: string, moveId: string, now: number): boolean {
+  return sql.exec(
+    "SELECT 1 FROM scope_sign_in_detached WHERE token = ? AND scope_id = ? AND tenant_id = ? AND version_id = '' AND taint_until > ?",
+    moveMarkOf(moveId), scopeId, tenantId, iso(now)).toArray().length > 0;
 }
 
 /** What `mark` stood for is over. A token that is no mark, or one this store does not hold, changes nothing. */

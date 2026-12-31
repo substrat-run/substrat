@@ -59,10 +59,7 @@ export async function sealMove(move: MoveCopy, times: MoveSealTimes, retry: Retr
     } else if ('refused' in held) return await unsealed(move, held.refused === 'busy' ? 'busy' : 'not-own-copy');
     const sealed = await retry(() => sealIn(move.source, scopeId, { act: 'seal', moveId, ms: times.sealMs, expect: move.sourceMarker }));
     if (sealed === 'unfenced') {
-      const at = await retry(() => move.source.loadMarker(scopeId));
-      if (at !== 'unfenced' && (at.loadStamp !== move.sourceMarker.loadStamp || at.revision !== move.sourceMarker.revision)) {
-        return await unsealed(move, 'source-changed');
-      }
+      if (!(await sourceAsRead(move, retry))) return await unsealed(move, 'source-changed');
       return { notAfter, sourceNotSealed: true };
     }
     if ('refused' in sealed) return await unsealed(move, sealed.refused === 'busy' ? 'busy' : 'source-changed');
@@ -71,6 +68,12 @@ export async function sealMove(move: MoveCopy, times: MoveSealTimes, retry: Retr
     await unsealMove(move);
     throw e;
   }
+}
+
+/** Whether the source still holds what the move read. One that keeps no marker is taken to. */
+export async function sourceAsRead(move: MoveCopy, retry: Retry): Promise<boolean> {
+  const at = await retry(() => move.source.loadMarker(move.scopeId));
+  return at === 'unfenced' || (at.loadStamp === move.sourceMarker.loadStamp && at.revision === move.sourceMarker.revision);
 }
 
 const unsealed = async (move: MoveCopy, refused: Extract<MoveSealed, { refused: unknown }>['refused']): Promise<MoveSealed> => {

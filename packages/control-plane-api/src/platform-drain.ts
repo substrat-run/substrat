@@ -97,7 +97,7 @@ import { connectionEntityGrantsForScope, connectionGrantsForScope, type Vertical
 import { bindingsIntoFamily, installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { establishedInstall, type ProvisionAsker } from './established-install.js';
-import { deliverSettings, followBinding, whileNotMoving, type ScopeMark } from './sign-in-record.js';
+import { changeClients, deliverSettings, followBinding, whileNotMoving, type ScopeMark } from './sign-in-record.js';
 import { staffOnlyConfigKeyOf } from './issuer-config.js';
 import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-master-refusal.js';
 import { runningVersionOf } from './platform-scope-stores.js';
@@ -1464,7 +1464,7 @@ async function provisionScopeBeside(
     return { ok: false, status: 409, error: established.refused };
   }
   // #1674: a re-drain reuses the sibling's id, so this can re-seat a wiped, switched-off scope.
-  await reconcileThenReassert(admin, actor, { tenantId: input.tenantId, scopeId: input.scopeId }, vertical, (carry) =>
+  await reconcileThenReassert(admin, actor, created!, vertical, 'provision', (carry, opts) =>
     vertical.provisionInstance({
       tenantId: input.tenantId,
       scopeId: input.scopeId,
@@ -1477,7 +1477,7 @@ async function provisionScopeBeside(
       entitlements,
       ...(tenantStores.length ? { tenantStores } : {}),
       ...carry,
-    }),
+    }, opts),
   );
   await admin.activateScope(actor, input.tenantId, input.scopeId);
   return { ok: true, scopeId: input.scopeId };
@@ -2452,7 +2452,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         const ownerEmail = payload.instance.ownerEmail;
         let provisioned;
         try {
-          provisioned = await reconcileThenReassert(admin, actor, { tenantId, scopeId }, vertical, (carry) =>
+          provisioned = await reconcileThenReassert(admin, actor, created!, vertical, 'provision', (carry, opts) =>
             vertical.provisionInstance({
               tenantId,
               scopeId,
@@ -2463,7 +2463,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
               entitlements,
               ...(tenantStores.length ? { tenantStores } : {}),
               ...carry,
-            }),
+            }, opts),
           );
         } catch (e) {
           // #3202: 501 is a deployment saying it cannot reserve the seat for an address. No retry
@@ -2578,18 +2578,19 @@ export async function registerManagedSignIn(
   app: { tenantId: TenantId; scopeId: ScopeId; hostname: string; name: string; verticalAt: (mark: ScopeMark | null) => Promise<VerticalClient>; beside?: boolean },
 ): Promise<{ clientId: string } | 'unconfigurable'> {
   const delivery = { admin: deps.host.admin, actor: deps.actor, moveWaitMs: deps.moveWaitMs };
-  // The app is marked before its issuer is asked: a repeated ensure ends the secret the app holds, so an app being
-  // moved is refused with its sign-in still good.
+  // The app is marked before its issuer is asked, and the issuer before the client is ensured: a repeated ensure ends
+  // the secret the app holds, so while either is being moved this is refused with the app's sign-in still good.
   const client = await whileNotMoving(delivery, app.tenantId, app.scopeId, async (under) => {
-    const ensured = await signIn.client.ensureManagedClient({
-      tenantId: signIn.tenantId,
-      scopeId: signIn.scopeId,
-      appTenantId: app.tenantId,
-      appScopeId: app.scopeId,
-      hostname: app.hostname,
-      clientName: app.name,
-      ...(app.beside ? { place: app.name } : {}),
-    });
+    const ensured = await changeClients(delivery, signIn.tenantId, signIn.scopeId, signIn.clientAt, (issuer) =>
+      issuer.ensureManagedClient({
+        tenantId: signIn.tenantId,
+        scopeId: signIn.scopeId,
+        appTenantId: app.tenantId,
+        appScopeId: app.scopeId,
+        hostname: app.hostname,
+        clientName: app.name,
+        ...(app.beside ? { place: app.name } : {}),
+      }));
     const delivered = [
       { key: AUTH_CONFIG_KEY, value: JSON.stringify({ mode: 'oidc', issuer: signIn.issuer, clientId: ensured.clientId, clientSecret: ensured.clientSecret }) },
       { key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
@@ -2602,8 +2603,8 @@ export async function registerManagedSignIn(
       // settles failed. The client just ensured would then be listed by nothing and removed by
       // nothing short of a reap, so it goes now; if that fails too, the tenant's reap removes it.
       if (e instanceof ControlPlaneError && e.status === 501) {
-        await signIn.client
-          .removeManagedClient({ tenantId: signIn.tenantId, scopeId: signIn.scopeId, appTenantId: app.tenantId, appScopeId: app.scopeId })
+        await changeClients(delivery, signIn.tenantId, signIn.scopeId, signIn.clientAt, (issuer) =>
+          issuer.removeManagedClient({ tenantId: signIn.tenantId, scopeId: signIn.scopeId, appTenantId: app.tenantId, appScopeId: app.scopeId }))
           .catch(() => undefined);
         return 'unconfigurable' as const;
       }
@@ -2874,7 +2875,7 @@ export function setEntitlementsHandler(deps: ManagedTenantDeps): PlatformRequest
         : [];
       // A refusal from the vertical is transient (`pending`), as is anything else thrown here.
       step = 'reconciling its instance';
-      await reconcileThenReassert(admin, actor, { tenantId, scopeId }, vertical, (carry) =>
+      await reconcileThenReassert(admin, actor, scope, vertical, 'reconcile', (carry) =>
         vertical.reconcileInstance({
           tenantId,
           scopeId,

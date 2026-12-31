@@ -471,9 +471,14 @@ left in the old script is deleted by the platform's scheduled sweep, the same fo
 `substrat scope rebind` onto another lineage. If you want a way back, snapshot or back up the
 scope **before** the move; the old copy is not kept as one.
 
-A move to another script carries the scope's own database. Where the version a scope runs declares a
-Durable Object class of its own besides that, or its manifest cannot be read, the move is refused with
-**409** and the scope stays where it is. `adopt-serving` and `scope rebind` also refuse a scope whose
+A move to another script carries the scope's own database, and the scope's rows in the app's
+`IdentityDO`: who signs in, open invites, the owner's seat and the settings delivered to it. Where the
+version a scope runs declares any other Durable Object class of its own, or its manifest cannot be read,
+the move is refused with **409** and the scope stays where it is. It is also refused while another site of
+the same team runs in the same script, and for an app that was last pushed before the platform could move
+these rows: push it again, and move it then. A `scope rebind` onto another app takes the sign-in setting
+along, and its answer names the other settings, which are set again there. A preview's version bind carries
+the database alone. `adopt-serving` and `scope rebind` also refuse a scope whose
 parent or child scopes would stay behind. A promote still goes through, and lists the installs it left
 where they were in `installsNotMoved`.
 

@@ -328,14 +328,14 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
   it('refuses a move from a major that holds state the move does not carry, and moves nothing', async () => {
     const own = 'shelf-d';
     await host.admin.registerVertical(staff, { slug: own, name: 'Shelf D', source: 'cli', ownerTenant: other, listed: true });
-    const one = await publish(own, '1.0.0', [MIGRATION_1], ['IdentityDO']);
+    const one = await publish(own, '1.0.0', [MIGRATION_1], ['NotesDO']);
     const two = await publish(own, '2.0.0', [MIGRATION_1, MIGRATION_2]);
     const stemD = stableDeploymentRefFor(own);
-    await host.admin.setVerticalServing(staff, own, { ref: stemD, versionId: one, doClasses: ['ScopeDO', 'IdentityDO'], migrationTag: 'v1' });
+    await host.admin.setVerticalServing(staff, own, { ref: stemD, versionId: one, doClasses: ['ScopeDO', 'NotesDO'], migrationTag: 'v1' });
     const s = await install(own, stemD, one, rows('d'));
     await releaseMajor(own, majorServingRefFor(own, 2), two, 1);
     const res = await post(installer, s, 'adopt-major', { major: 2 }, asInstaller);
-    expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ detail: expect.stringContaining('holds state the platform cannot move (IdentityDO)') })]);
+    expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ detail: expect.stringContaining('holds state the platform cannot move (NotesDO)') })]);
     expect(await scope(s)).toMatchObject({ servingRef: stemD, verticalVersionId: one });
     expect(await forksOf(s)).toEqual([]);
   });

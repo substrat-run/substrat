@@ -229,7 +229,7 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     // A door that was down above keeps the mark of its call for a while, which holds a move back.
     const unmark = () => runInDurableObject(directory(), (_i, state) => void state.storage.sql.exec("DELETE FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = ''", flip));
     await unmark();
-    expect(await runInDurableObject(directory(), (plane) => (plane as unknown as ControlPlaneDO).markScopeMove(t, flip))).toHaveProperty('mark');
+    expect(await runInDurableObject(directory(), (plane) => (plane as unknown as ControlPlaneDO).markScopeMove(t, flip, ulid()))).toHaveProperty('mark');
     await due();
     asked.length = 0;
     const started = Date.now();

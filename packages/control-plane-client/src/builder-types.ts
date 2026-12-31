@@ -445,6 +445,8 @@ export interface RebindVerticalResult {
   dataAbandoned?: boolean;
   /** As `AdoptServingResult.sourceNotSealed`. */
   sourceNotSealed?: true;
+  /** Settings that did not go along to the other app, by name: set them again there. */
+  settingsLeftOut?: string[];
 }
 
 export interface ProvisionScopeResult {

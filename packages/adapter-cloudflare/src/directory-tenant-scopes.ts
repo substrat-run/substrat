@@ -43,6 +43,7 @@ import {
   unjudgedBindingCallers,
   unjudgedBindingRefusal,
   type JudgedBinding,
+  moveMarkOf,
 } from '@substrat-run/kernel';
 import type { ControlPlaneDO, ScopeRow } from './control-plane-do.js';
 import { confirmCopyMoveIn } from './directory-tenant-copies.js';
@@ -62,6 +63,7 @@ import {
   signInRecordOfIn,
   markSettingsIn,
   markMoveIn,
+  moveMarkStandsIn,
   releaseMarkIn,
   taintSignInHoldsIn,
   undetached,
@@ -644,6 +646,11 @@ export function moveScopeIn(
    */
   clearSignIn?: SignInClear,
 ): boolean {
+  // What the caller cannot judge for this write, since time passes between the two: the move's mark, and how long its
+  // stores are held.
+  const at = Date.now();
+  if (confirm?.move.marked && !moveMarkStandsIn(store.sql, tenantId, scopeId, confirm.move.moveId, at)) return false;
+  if (confirm?.move.notAfter !== undefined && at >= Date.parse(confirm.move.notAfter)) return false;
   const { sql: setSql, args } = scopeMoveSetSql(set, confirm !== null);
   const moved = store.sql.exec(
     `UPDATE scopes SET ${setSql} WHERE scope_id = ? AND tenant_id = ?
@@ -657,6 +664,7 @@ export function moveScopeIn(
   );
   if (moved.rowsWritten === 0) return false;
   touchedScope(store, scopeId);
+  if (confirm?.move.marked) releaseMarkIn(store.sql, tenantId, scopeId, moveMarkOf(confirm.move.moveId));
   if (confirm?.copies) confirmCopyMoveIn(store, tenantId, scopeId, confirm.move, confirm.at);
   else if (confirm) store.carry({ kind: 'copyMoveConfirmed', tenantId, scopeId, confirm: confirm.move, at: confirm.at });
   if (audit) store.admin(audit);
@@ -873,7 +881,7 @@ export type ScopeOp =
   | { kind: 'signInAbandon'; scopeId: string; hold: string }
   // The scope's delivery lock (`markSettingsIn`, `markMoveIn`), beside the holds and judged at this object's time.
   | { kind: 'settingsMark'; scopeId: string }
-  | { kind: 'moveMark'; scopeId: string; flippedAt: string | null }
+  | { kind: 'moveMark'; scopeId: string; moveId: string; flippedAt: string | null }
   | { kind: 'markRelease'; scopeId: string; mark: string }
   | { kind: 'fenceStores'; scopeId: string; archivedBy: string | null; tenantRefusal: WireFailure | null; audit: ScopeAdminEntry | null }
   // `unlessEnvironment` (D-83): a push's claim, refused in this unit for a named environment's preview.
@@ -937,7 +945,7 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
     case 'settingsMark':
       return markSettingsIn(store.sql, tenantId, op.scopeId, Date.now());
     case 'moveMark':
-      return markMoveIn(store.sql, tenantId, op.scopeId, Date.now(), op.flippedAt);
+      return markMoveIn(store.sql, tenantId, op.scopeId, op.moveId, Date.now(), op.flippedAt);
     case 'markRelease':
       releaseMarkIn(store.sql, tenantId, op.scopeId, op.mark);
       return null;
