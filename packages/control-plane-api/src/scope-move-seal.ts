@@ -268,7 +268,7 @@ export async function judgeMoveTarget(
     if (!now || (now.verticalVersionId ?? null) !== (scope.verticalVersionId ?? null) || (now.servingRef ?? null) !== (scope.servingRef ?? null)) {
       throw new InstallLeft(
         412,
-        `scope ${scope.id} was re-pointed while it was being moved to '${script}', so nothing was moved or bound. Reload the scope and retry`,
+        `scope ${scope.id} was re-pointed while its data was being copied to '${script}', so nothing was moved or bound. Reload the scope and retry`,
         'another move of it landed meanwhile, so this one left it as it is; promote this version again',
       );
     }

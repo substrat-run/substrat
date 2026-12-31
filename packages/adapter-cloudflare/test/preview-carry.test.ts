@@ -427,8 +427,11 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
   });
 
   it("a carry that fails inside the target DO leaves the preview on its old script, and the target's store as it was", async () => {
-    // A partial left in v3 by some earlier attempt.
-    await hostFor('v3').restoreScopeLocal(preview, notes('stale partial'));
+    // A copy left in v3 by an earlier attempt, as the ledger names it: by the stamp of its load.
+    const [attempt, loadStamp] = [ulid(), ulid()];
+    await dir.admin.recordScopeScriptCopy(staff, t, preview, refOf.get(version.v3)!, attempt, { role: 'destination', loadStamp });
+    await hostFor('v3').restoreScopeLocal(preview, notes('stale partial'), { loadStamp });
+    await dir.admin.settleScopeScriptCopy(staff, t, preview, refOf.get(version.v3)!, attempt, 'retained');
     sabotageV3 = true;
     const failed = await push('pr-1', 'v3');
     sabotageV3 = false;
@@ -4166,7 +4169,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
     });
 
-    it.each([['whole', false], ['a page at a time', true]] as const)('read %s: a load that lands there between the read and the restore refuses the move, and the retry moves it', async (_how, pages) => {
+    it.each([['whole', false], ['a page at a time', true]] as const)('read %s: a load that lands there between the read and the restore refuses the move, and the next one while no move accounts for it', async (_how, pages) => {
       const old = pages ? pagesOf('first') : ['first'];
       const w = await movable(`loaded-between-${pages ? 'paged' : 'whole'}`, ...old);
       paged = pages;
@@ -4179,7 +4182,13 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await w.bodies()).toEqual(['another load']);
       expect(await stagedIn(hostFor('v3'), w.sid)).toEqual([]);
       expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
-      expect((await w.adopt()).status).toBe(200);
+      expect((await w.adopt()).status).toBe(409);
+      expect([await w.bodies(), await w.record()]).toEqual([['another load'], { servingRef: null, versionId: w.from }]);
+      // Emptied, it goes through.
+      const { loadStamp } = await hostFor('v3').loadMarkerLocal(w.sid);
+      expect(await hostFor('v3').wipeCarriedLocal(w.sid, loadStamp, { to: 'elsewhere', at: '2026-10-03T00:00:00.000Z' })).toBe(true);
+      const moved = await w.adopt();
+      expect(moved.status, await moved.clone().text()).toBe(200);
       expect(await w.bodies()).toEqual(old);
       expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
     });
