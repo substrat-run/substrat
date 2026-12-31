@@ -695,6 +695,8 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
         const { sid, to, go, shown, letGo, there } = await leftIn({ data: false });
         expect((await go()).body.detail).toMatch(/platform staff have to look at them first/);
         const seen = (await shown())['left'].marker;
+        const { signInRecords: _left, ...without } = seen;
+        expect((await letGo(without)).status).toBe(409);
         signIn.set(to, t, sid, 'GREETING', 'since');
         expect((await letGo(seen)).status).toBe(412);
         // Changed between the look and the removal: the store's own answer.

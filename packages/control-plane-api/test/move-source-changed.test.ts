@@ -996,7 +996,8 @@ describe('a move whose source changes after its copy was read', () => {
         const { left } = (await l.shown()) as { left: { marker: unknown } };
         const res = await l.letGo(left.marker).finally(() => { signIn.before = undefined; });
         expect([res.status, await res.json()]).toMatchObject([200, { signInRecords: 'still-there' }]);
-        expect(l.both()).toEqual([['first'], []]);
+        // The removal may still run, so the mark stays until it ends by itself.
+        expect([l.both(), of(l.sid, 'move:').length]).toEqual([[['first'], []], 1]);
         expect((await host.admin.listOpsFailures(staff, { scopeId: l.sid, limit: 100 })).map((r) => r.stage)).toContain('sign-in-copy-left');
       });
 
