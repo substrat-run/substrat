@@ -184,6 +184,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     delete hooks.seat;
     signIn.before = undefined;
     signIn.after = undefined;
+    signIn.unsealed.clear();
     signIn.without.clear();
   });
   afterAll(async () => {
@@ -317,6 +318,15 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect((await go()).status).toBe(200);
       expect(await routed(sid)).toBe(to);
       expect(await rowsFor(sid)).toEqual([expect.objectContaining({ stage: 'sign-in-unread' })]);
+    });
+
+    it('is refused, with nothing left behind, when an earlier version is uploaded over the script it leaves while its data is copied', async () => {
+      const { sid, from, to, go } = await make();
+      hooks.loaded = () => void signIn.unsealed.add(from);
+      const res = await go();
+      expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(/Push the app again/)]);
+      expect(await routed(sid)).toBe(from);
+      expect([(await signIn.held(from, t, sid)).people, (await signIn.held(to, t, sid)).people]).toEqual([['member', 'owner'], []]);
     });
 
     it('is refused to a second mover while a first has written its own there, and the first keeps them', async () => {
