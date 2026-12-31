@@ -42,7 +42,11 @@ describe('the script an app resolves to by its slug', () => {
     expect(asked.some((name) => /channel/i.test(name))).toBe(true);
   });
 
-  it('is not guessed when the directory could not say', async () => {
-    await expect(reached(async () => { throw new Error('directory unavailable'); })).rejects.toThrow(/directory unavailable/);
+  it('is not guessed when the directory could not say, though its next read answers', async () => {
+    let reads = 0;
+    await expect(reached(async () => {
+      if (reads++ === 0) throw new Error('directory unavailable');
+      return row;
+    })).rejects.toThrow(/directory unavailable/);
   });
 });
