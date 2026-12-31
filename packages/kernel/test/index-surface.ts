@@ -1480,6 +1480,8 @@ export const INDEX_VALUE_EXPORTS = [
   'moduleMigrations',
   'moduleRowsErased',
   'moveImportCursor',
+  // The mark a move has on its scope in the directory: the control plane releases it by name where the answer that gave it was lost.
+  'moveMarkOf',
   'moveSealInForce',
   'moveSwitch',
   // D-83 (#3530 step 5): the named environment a scope is and may act as now (active, pinned), or null.

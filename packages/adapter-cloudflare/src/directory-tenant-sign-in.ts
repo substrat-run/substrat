@@ -15,7 +15,7 @@
  *
  * Every function takes the time it judges at (`now`, ms), so one unit judges at one instant.
  */
-import { MOVE_MARK, moveMarkOf, ulid } from '@substrat-run/kernel';
+import { moveMarkOf, ulid } from '@substrat-run/kernel';
 import type { ScopeSignIn } from './directory-tenant-scopes.js';
 
 /**
@@ -45,6 +45,8 @@ export const DETACHED_SIGN_IN_HOLD = 'detached:';
  * written in one unit of the store that holds the scope's row, at that store's own time.
  */
 export const SETTINGS_MARK = 'settings:';
+/** What every move's mark starts with. */
+const MOVE_MARK = moveMarkOf('');
 /**
  * How long a mark stands when it is not released: past the longest call made under one (`AUDITED_CALL_DEADLINE_MS`,
  * 60 s). A delivery without an answer is never released and stands this long, since it may still land. One that
