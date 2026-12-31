@@ -61,6 +61,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
         return { tables: tables(ids), loadStamp, revision: String(revision) };
       },
       databaseSize: async () => 1024,
+      listScopeTables: async (sid: string) => [{ name: 'books', rowCount: storeOf(ref, sid).ids.length, system: false }],
       loadMarker: async (sid: string) => ({ loadStamp: storeOf(ref, sid).loadStamp, revision: String(storeOf(ref, sid).revision) }),
       restoreScope: async (_t: string, sid: string, dump: ScopeDumpTable[], opts?: { loadStamp?: string; expect?: { loadStamp: string | null; revision: string | null } }) => {
         const at = storeOf(ref, sid);

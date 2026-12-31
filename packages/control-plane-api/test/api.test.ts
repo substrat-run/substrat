@@ -2401,6 +2401,7 @@ describe('control-plane API', () => {
         // #1722: a deployment built before the fenced wipe — no stamp on its export, no fenced wipe
         // (so nothing wipes its copy, #3230), and the meta read the cleanup checks.
         wipeCarriedCopy: async () => 'unfenced',
+        listScopeTables: async () => [],
         loadMarker: async () => 'unfenced',
         keptCopy: async () => null,
         readTombstoneTable: async (sid: string) => {
@@ -8427,6 +8428,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
         return { tables: ensure(ref).get(sc) ?? [], loadStamp: null, revision: null };
       },
       ...NO_SERVICE_ACCOUNTS,
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       restoreScope: async (_t: string, sc: string, tables: ScopeDumpTable[]) => {
         dispatchCalls.push('restore');

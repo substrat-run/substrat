@@ -102,6 +102,7 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
         if (wipeAnswerLost) throw new ControlPlaneError(502, "reading the vertical's answer to wipe-carried failed (reset)");
         return 'unfenced';
       },
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       // A deployment built before the fenced wipe holds no kept copies.
       keptCopy: async () => null,

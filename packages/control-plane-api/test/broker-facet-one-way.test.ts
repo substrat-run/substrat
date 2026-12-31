@@ -54,6 +54,7 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
     snapshotScope: async () => ({ tables: 0 }),
     seatEnvironment: async () => undefined,
     configureInstance: async () => undefined,
+    listScopeTables: async () => [],
     loadMarker: async () => 'unfenced',
     wipeCarriedCopy: async () => 'unfenced',
     keptCopy: async () => null,

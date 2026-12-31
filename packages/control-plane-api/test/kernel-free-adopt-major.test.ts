@@ -37,6 +37,7 @@ describe('adopt-major onto a version with no kernel scope (K-74)', () => {
         return { tables: 0 };
       },
       snapshotScope: async () => ({ tables: 1 }),
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,

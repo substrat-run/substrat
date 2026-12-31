@@ -15149,7 +15149,7 @@ export class SqliteScopeHost implements ScopeHost {
           // #5537: a stranded entry never settles; a settle to `stranded` records the script's storage class.
           const strandedClass = state === 'stranded' ? (opts?.strandedClass ?? null) : null;
           const settled = this.directory.prepare(
-            `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
+            `UPDATE scope_script_copies SET state = ?, load_stamp = COALESCE(?, CASE role WHEN 'destination' THEN load_stamp END), revision = ?,
                stranded_class = CASE WHEN ? = 'stranded' THEN ? ELSE stranded_class END,
                last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
              WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?

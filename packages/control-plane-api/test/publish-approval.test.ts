@@ -55,6 +55,7 @@ describe('who publishes a version of an app made in the builder', () => {
     return {
       ...older(ref, read),
       exportScopeStamped: async (s: string) => ({ tables: read(s), ...marker(s) }),
+      listScopeTables: async () => [],
       loadMarker: async (s: string) => marker(s),
       moveSeal: async (s: string, call: MoveSealCall) => {
         const now = marker(s);
@@ -78,6 +79,7 @@ describe('who publishes a version of an app made in the builder', () => {
     return {
       exportScope: async (s: string) => read(s),
       exportScopeStamped: async (s: string) => ({ tables: read(s), loadStamp: null, revision: null }),
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,

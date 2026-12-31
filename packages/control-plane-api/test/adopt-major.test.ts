@@ -74,6 +74,7 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
         storeOf(ref).set(input.newScopeId, storeOf(ref).get(input.sourceScopeId) ?? []);
         return { tables: 1 };
       },
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,

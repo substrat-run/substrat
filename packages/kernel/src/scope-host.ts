@@ -3849,6 +3849,9 @@ export interface HostAdmin {
    * #5537: `stranded` is a reap's: the script answered that it cannot delete the scope. It records
    * `strandedClass`, and under `STRANDED_MOVE_ID` it writes the entry when none is there (a script no
    * move named: the scope's route, or the deployment its app resolves to).
+   *
+   * Without a `marker`, a source's stamp and revision are cleared, and a destination keeps the stamp its move was to load
+   * with: only that says whether a copy found there later is this move's.
    */
   settleScopeScriptCopy(
     actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,

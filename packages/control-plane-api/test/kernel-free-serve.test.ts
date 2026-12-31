@@ -49,6 +49,7 @@ describe('a version with no kernel scope, served over an install that runs a ker
         return { tables: tables.length };
       },
       configureInstance: async () => undefined,
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
