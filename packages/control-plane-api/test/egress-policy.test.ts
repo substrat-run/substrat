@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type HostAdmin, type ScopeDumpTable } from '@substrat-run/kernel';
-import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import {
   createControlPlaneApi, DEV_ACTOR_HEADER, mintPushToken, pushActorFor, pushTokenBuilderAuth, SERVICE_TOKEN_HEADER, tenantTokenAuth,
   UNSAFE_devPlatformActorAuth, type VerticalClient,
@@ -164,6 +164,27 @@ describe("a tenant's own egress policy for one app (D-91)", () => {
     await install(t, 'crm');
     const on = api((a) => new Proxy(a, { get: (o, k) => (k === 'setEgressPolicy' ? undefined : Reflect.get(o, k) as unknown) }));
     expect([(await read(t, 'crm', as, on)).status, (await write(t, 'crm', as, null, on)).status]).toEqual([501, 501]);
+  });
+
+  it("tells staff which team an app's refused deletion waits for, and the app's owner only that one does", async () => {
+    const { t, bare } = await newTenant();
+    const waitedFor = tenantId.parse(ulid());
+    const slug = `own-${ulid().toLowerCase()}`;
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: t });
+    const waits = api((a) => new Proxy(a, {
+      get: (o, k) => (k === 'deleteVertical'
+        ? async (...[, app_, opts]: Parameters<HostAdmin['deleteVertical']>) => { throw substratError('unavailable', `app '${app_}' was not deleted${opts?.nameTenant ? ` (team ${waitedFor})` : ''}; try again`); }
+        : Reflect.get(o, k) as unknown),
+    }));
+    const ask = async (headers: Record<string, string>) => {
+      const res = await waits.request(`/verticals/${slug}`, { method: 'DELETE', headers });
+      return [res.status, await res.text()] as const;
+    };
+    const [asked, owner] = [await ask(asStaff), await ask(bare)];
+    expect([asked[0], owner[0]]).toEqual([503, 503]);
+    expect(asked[1]).toContain(waitedFor);
+    expect(owner[1]).toContain('try again');
+    expect(owner[1]).not.toContain(waitedFor);
   });
 
   describe('whether the list is in effect', () => {

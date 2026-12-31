@@ -19645,7 +19645,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const vertical = options.deleteVerticalScript ? await verticalOf(admin, actor, slug) : undefined;
     const before = vertical ? await deletedAppBefore(admin, actor, vertical) : undefined;
-    await admin.deleteVertical(actor, slug);
+    // Staff read which team a refusal waits for; the app's owner reads that one does.
+    await admin.deleteVertical(actor, slug, { nameTenant: confinedTenant(c.get('principal')) === null });
     if (!before || !options.deleteVerticalScript) return c.json({ slug, deleted: true });
     const scripts = await deleteDeletedAppScripts({ admin, actor, deleteScript: options.deleteVerticalScript }, before);
     console.log(JSON.stringify({ substrat: 'deleted-app-scripts', vertical: slug, ...scripts }));

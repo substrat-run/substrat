@@ -3143,8 +3143,11 @@ export interface HostAdmin {
    * scripts are NOT reaped here — they become orphans for the cleanup script (#248),
    * so a mistaken delete never destroys a deployment that scopes may still need
    * while the refusal above is being raced. Staff-only, audited.
+   *
+   * D-91: a refusal that waits on another tenant's own row names no tenant, since the app's owner may read
+   * it. `nameTenant` puts the tenant's id in it, for a caller that answers staff.
    */
-  deleteVertical(actor: PlatformActorId, slug: string): Promise<void>;
+  deleteVertical(actor: PlatformActorId, slug: string, opts?: { nameTenant?: boolean }): Promise<void>;
   /**
    * Every period of a slug's ownership (#2501), oldest first: opened by `registerVertical`, closed
    * by `deleteVertical`, each in that write's transaction. Served for a deleted slug too, which is

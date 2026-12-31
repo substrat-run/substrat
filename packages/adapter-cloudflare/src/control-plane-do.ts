@@ -8155,7 +8155,7 @@ export class ControlPlaneDO extends DurableObject {
    * refused on the way may have taken some tenants' lists already, which only an app no tenant has installed
    * can meet, and the call made again takes the rest.
    */
-  deleteVertical(slug: string, audit?: AdminEntryInput, until?: string): void | Promise<void> {
+  deleteVertical(slug: string, audit?: AdminEntryInput, until?: string, nameTenant = false): void | Promise<void> {
     // #2501: one transaction, so the row and its ownership period close together. `until` is the
     // host's stamp, on the clock the period's `since` (the row's created_at) was read on. It is
     // optional and trailing so a caller from before it, sending (slug, audit), still closes the
@@ -8228,7 +8228,7 @@ export class ControlPlaneDO extends DurableObject {
       const max = this.appDeleteTenantsMax();
       const first = cutover ? [...new Set([...cutover.behindTenants(max), ...this.egressPolicyHolders(slug).apart])].slice(0, max) : [];
       if (!cutover || first.length === 0) return deleteNow(index, closeHeld);
-      return this.deleteVerticalApart(slug, first, () => judge(index), forgotten, () => deleteNow(index, closeHeld));
+      return this.deleteVerticalApart(slug, first, () => judge(index), forgotten, () => deleteNow(index, closeHeld), nameTenant);
     };
     if (!installIndexWalksOn(this.env)) return run();
     // The index is closed to new installs in the unit that reads it, so none is registered between that read
@@ -8259,17 +8259,21 @@ export class ControlPlaneDO extends DurableObject {
    * brings this copy level with its object, judges the app, and takes the tenant's list for it. No step asks
    * more than one object. The app's row, and with it the name, goes last: the step that deletes asks no object
    * and refuses while a tenant is behind or a list is left in one, past the bound or saved on the way. A list
-   * taken is not asked for again. A refusal goes to whoever owns the app, so it names no tenant: the log does.
+   * taken is not asked for again. A refusal may go to whoever owns the app, so it names the tenant it waits for
+   * only where asked (`nameTenant`, for staff); the log always does, with the reason.
    */
   private async deleteVerticalApart(
     slug: string, tenants: readonly string[], judge: () => unknown, forgotten: (tenantId: string) => CutoverAdminEntry | null,
-    deleteNow: () => void,
+    deleteNow: () => void, nameTenant: boolean,
   ): Promise<void> {
     const cutover = this.directoryCutover!;
-    const reached = (tenantId: string, call: Promise<unknown>) => call.catch((err: unknown) => {
-      console.error(`app delete: '${slug}' was refused, to be tried again: the object of ${tenantId} was not reached`, err);
-      throw substratError('unavailable', `app '${slug}' was not deleted: a team's own row is not yet applied here; try again`);
-    });
+    const refused = (tenantId: string, reason: string, text: string, ...err: unknown[]) => {
+      console.error(`app delete: '${slug}' was refused, to be tried again: ${reason}: ${tenantId}`, ...err);
+      return substratError('unavailable', `app '${slug}' was not deleted: ${text}${nameTenant ? ` (team ${tenantId})` : ''}; try again`);
+    };
+    const notApplied = "a team's own row is not yet applied here";
+    const reached = (tenantId: string, call: Promise<unknown>) =>
+      call.catch((err: unknown) => { throw refused(tenantId, 'its object was not reached', notApplied, err); });
     for (const t of tenants) {
       await this.exclusive(async () => {
         await reached(t, cutover.catchUpScopes(t));
@@ -8283,9 +8287,10 @@ export class ControlPlaneDO extends DurableObject {
     }
     await this.exclusive(async () => {
       judge();
-      if (cutover.behindTenants(1).length > 0 || this.egressPolicyHolders(slug).apart.length > 0) {
-        throw substratError('unavailable', `app '${slug}' was not deleted: the teams' own lists for it are not all taken away yet; try again to go on`);
-      }
+      const [behind] = cutover.behindTenants(1);
+      if (behind !== undefined) throw refused(behind, 'still behind its object', notApplied);
+      const [holder] = this.egressPolicyHolders(slug).apart;
+      if (holder !== undefined) throw refused(holder, 'its object still keeps a list for the app', "the teams' own lists for it are not all taken away yet");
       deleteNow();
     });
   }

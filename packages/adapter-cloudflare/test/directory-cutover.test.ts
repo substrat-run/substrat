@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { REAP_CONNECTIONS_PER_UNIT, recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenantOwnerOf, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { roleDefinition, upstreamReferenceMarker, type Scope } from '@substrat-run/contracts';
 import { removeAtScope } from '../../control-plane-api/dist/removal-at-scope.js';
@@ -3564,6 +3564,34 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
         return (instance.deleteVertical(APP) as Promise<void>).then(() => 'deleted', (e: { code: string }) => e.code);
       });
       expect([outcome, await app(), await directory.egressPolicyOf(t, APP)]).toEqual(['not_found', 1, policy]);
+    });
+
+    it.each([['a tenant still behind', 2, 'still behind its object'], ['a list still kept', 0, 'its object still keeps a list for the app']])('logs what the last step waits for and for whom, and names the tenant only where asked: %s', async (_, planted, reason) => {
+      const { directory, t, other } = await listed();
+      const behind = Array.from({ length: planted }, () => ulid()).sort();
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const messages = await runInDurableObject(directory, async (instance, state) => {
+          (instance as unknown as { appDeleteTenantsMax: () => number }).appDeleteTenantsMax = () => 1;
+          const out: string[] = [];
+          for (const nameTenant of [undefined, true]) {
+            // Each call settles one of the two, so what it did is put back.
+            for (const id of behind) state.storage.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, id, NOW);
+            for (const id of planted === 0 ? [t, other] : []) await instance.setEgressPolicy(id, APP, policy);
+            out.push(await (instance.deleteVertical(APP, undefined, undefined, nameTenant) as Promise<void>).then(() => 'deleted', (e: Error) => e.message));
+          }
+          return out;
+        });
+        const lines = logged.mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('app delete:'));
+        expect(lines).toHaveLength(2);
+        const waited = lines.map((line) => line.split(`${reason}: `)[1]);
+        for (const id of waited) expect(planted === 0 ? [t, other] : behind).toContain(id);
+        expect(messages[0]).toMatch(/not deleted.*try again/);
+        for (const id of [t, other, ...behind]) expect(messages[0]).not.toContain(id);
+        expect(messages[1]).toContain(`(team ${waited[1]})`);
+      } finally {
+        logged.mockRestore();
+      }
     });
 
     it('asks a bounded number of objects a call and goes on where it stopped, the name held until no list is left', async () => {

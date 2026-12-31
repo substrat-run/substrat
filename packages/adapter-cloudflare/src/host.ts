@@ -1428,7 +1428,7 @@ export interface ControlPlaneStub {
   updateVerticalTenantProvisioner(slug: string, granted: number, audit: AdminEntry): Promise<void>;
   updateVerticalEmailSender(slug: string, granted: number, audit: AdminEntry): Promise<void>;
   updateVerticalTraceSampling(slug: string, serving: number, previews: number, audit: AdminEntry): Promise<void>;
-  deleteVertical(slug: string, audit: AdminEntry, until?: string): Promise<void>;
+  deleteVertical(slug: string, audit: AdminEntry, until?: string, nameTenant?: boolean): Promise<void>;
   listVerticals(page?: ListPage): Promise<VerticalRow[]>;
   readVersion(id: string): Promise<VersionRow | undefined>;
   insertVersion(v: {
@@ -12238,13 +12238,13 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('updateVerticalTraceSampling', slug, rates.serving, rates.previews,
           this.adminEntry(actor, 'setVerticalTraceSampling', { tenantId: null }, null, rates));
       },
-      deleteVertical: async (actor, slug: string) => {
+      deleteVertical: async (actor, slug: string, opts?: { nameTenant?: boolean }) => {
         // Refused while any restorable scope is bound (the DO counts them in the delete's unit).
         // `reaped` is terminal history and never blocks. Deployed dispatch scripts are NOT reaped
         // here — they become orphans for the cleanup script (#248). #2501: the period's `until`
         // is read here, on the clock its `since` was.
         await this.directory('deleteVertical', slug,
-          this.adminEntry(actor, 'deleteVertical', { tenantId: null }, null, null), verticalOwnerNow());
+          this.adminEntry(actor, 'deleteVertical', { tenantId: null }, null, null), verticalOwnerNow(), opts?.nameTenant === true);
       },
       listVerticalOwners: async (actor, slug: string) => {
         const periods = (await this.cp.listVerticalOwners(slug)).map((p) => verticalOwnerPeriod.parse(p));
