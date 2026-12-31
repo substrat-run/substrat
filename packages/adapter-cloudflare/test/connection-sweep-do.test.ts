@@ -7,7 +7,10 @@ import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import {
+  CONNECTION_SWEEP_COMMON_MS,
+  CONNECTION_SWEEP_COMMON_NAME,
   CONNECTION_SWEEP_DAILY_ACTIVE_MS,
+  CONNECTION_SWEEP_GUARANTEED_MS,
   CONNECTION_SWEEP_DAILY_RUNS,
   CONNECTION_SWEEP_RUN_CHARGE_MS,
   connectionSweepName,
@@ -215,5 +218,94 @@ describe("a connection's daily limits", () => {
     await ensure(stub, ref);
     expect(await toldOf(id)).toHaveLength(1);
     expect(await runsOf(id)).toBe(0);
+  });
+});
+
+describe('the daily time all connections share', () => {
+  const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const yesterday = () => dayOf(Date.now() - 24 * 60 * MIN);
+  const count = () => env.CONNECTION_SWEEP_SHARED.get(env.CONNECTION_SWEEP_SHARED.idFromName(CONNECTION_SWEEP_COMMON_NAME));
+  const setCount = (usedMs: number, openMs = 0, day = dayOf(Date.now())) =>
+    runInDurableObject(count(), async (_i, state) => state.storage.put('common', { day, usedMs, openMs }));
+  const counted = () => runInDurableObject(count(), async (_i, state) => state.storage.get<{ usedMs: number; openMs: number }>('common'));
+  const linesOf = async (id: string) => (await log().lines()).filter((l) => l === `drew:${id}` || l.startsWith(`limit:${id}=`));
+  /** A connection that has used `activeMs` of `day`, armed. */
+  const used = async (activeMs: number, day = dayOf(Date.now())) => {
+    const id = ulid();
+    const stub = objectOf(env.CONNECTION_SWEEP_SHARED, id);
+    await ensure(stub, refOf(id));
+    await runInDurableObject(stub, async (_i, state) => state.storage.put('day', { day, runs: 0, activeMs }));
+    return { id, stub };
+  };
+  const alarmIn = async (stub: DurableObjectStub) => (await storageOf(stub)).alarm! - Date.now();
+
+  it('guarantees 20 minutes and shares 320 above them', () => {
+    expect([CONNECTION_SWEEP_GUARANTEED_MS, CONNECTION_SWEEP_COMMON_MS]).toEqual([20 * MIN, 320 * MIN]);
+  });
+
+  it('runs a connection inside its guaranteed time with the common part used up, and holds one above it to the next day', async () => {
+    await setCount(5 * MIN);
+    const small = await used(0);
+    await runDurableObjectAlarm(small.stub);
+    expect(await runsOf(small.id)).toBe(1);
+    // Its reservation went back: it never went above its own three minutes.
+    expect((await counted())!.usedMs).toBe(5 * MIN);
+    expect(await linesOf(small.id)).toEqual([]);
+
+    const runaway = await used(3 * MIN + 1);
+    await runDurableObjectAlarm(runaway.stub);
+    expect(await runsOf(runaway.id)).toBe(0);
+    expect((await storageOf(runaway.stub)).alarm).toBe(Date.parse(dayOf(Date.now())) + 24 * 60 * MIN + MIN);
+    // Staff read that it uses the common part, and that the common part stopped it, once each.
+    await runDurableObjectAlarm(runaway.stub);
+    expect(await linesOf(runaway.id)).toEqual([`drew:${runaway.id}`, `limit:${runaway.id}=common`]);
+  });
+
+  it('reserves a run before it starts, settles it after, and only waits an interval while runs hold the rest', async () => {
+    await setCount(0);
+    const running = await used(3 * MIN);
+    await log().record(`answer:${running.id}=hold`);
+    const run = runDurableObjectAlarm(running.stub);
+    await vi.waitFor(async () => expect(await runsOf(running.id)).toBe(1));
+    // What a dead isolate would leave behind.
+    expect(await counted()).toMatchObject({ usedMs: 4 * MIN, openMs: 4 * MIN });
+    await log().record(`release:${running.id}`);
+    await run;
+    expect((await counted())!.openMs).toBe(0);
+    expect((await counted())!.usedMs).toBeLessThan(MIN);
+
+    await setCount(5 * MIN, MIN);
+    const waiting = await used(3 * MIN);
+    await runDurableObjectAlarm(waiting.stub);
+    expect(await runsOf(waiting.id)).toBe(0);
+    expect(await alarmIn(waiting.stub)).toBeLessThanOrEqual(10 * MIN);
+    expect((await linesOf(waiting.id)).filter((l) => l.startsWith('limit:'))).toEqual([]);
+  });
+
+  it('starts the common part and each guaranteed time over with the UTC day', async () => {
+    await setCount(5 * MIN, 0, yesterday());
+    const above = await used(3 * MIN);
+    await runDurableObjectAlarm(above.stub);
+    expect(await runsOf(above.id)).toBe(1);
+    const held = await used(30 * MIN, yesterday());
+    await runDurableObjectAlarm(held.stub);
+    expect(await runsOf(held.id)).toBe(1);
+  });
+
+  it('with the count unreadable, runs inside the guaranteed time and waits above it', async () => {
+    await log().record('commondown');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const inside = await used(0);
+      await runDurableObjectAlarm(inside.stub);
+      expect(await runsOf(inside.id)).toBe(1);
+      const above = await used(3 * MIN);
+      await runDurableObjectAlarm(above.stub);
+      expect(await runsOf(above.id)).toBe(0);
+      expect(await alarmIn(above.stub)).toBeLessThanOrEqual(10 * MIN);
+    } finally {
+      error.mockRestore();
+      await log().record('commonup');
+    }
   });
 });

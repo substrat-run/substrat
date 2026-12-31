@@ -30,6 +30,14 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
  * are the only other thing an object keeps, and they go with the rest when it clears. A run is charged
  * before it starts, at {@link CONNECTION_SWEEP_RUN_CHARGE_MS}, and corrected to its real length when
  * it ends, so a run that dies half-way stays charged.
+ *
+ * The active time of all connections together is bounded too, where the deployment keeps a `common`
+ * part: each connection is guaranteed some time a day, and what it uses above that comes out of one
+ * part shared by all, so a day costs at most the guaranteed time times the connections, plus the
+ * common part. One more instance of this class ({@link CONNECTION_SWEEP_COMMON_NAME}) counts it. A run
+ * that starts inside the guaranteed time is never refused. A run that starts above it takes its share
+ * first and settles it when it ends; with the common part used up, the connection waits for the next
+ * day, and with it only reserved by runs still open, for its next interval.
  */
 
 /** Which connection an object sweeps: what the deployment needs to read it back. */
@@ -62,7 +70,17 @@ export type ConnectionSweepCheck = 'held' | 'started' | 'overdue';
 /** The RPC surface a `defineConnectionSweepDO` class exposes over its stub. */
 export interface ConnectionSweepDo {
   ensure(connection: ConnectionSweepRef): Promise<ConnectionSweepCheck>;
+  /** Asked only of the common part's instance: reserve `ms` of `day` for a run about to start. */
+  takeCommon(day: string, ms: number, guaranteed: boolean): Promise<ConnectionSweepCommonAnswer>;
+  /** Asked only of the common part's instance: replace a run's reservation with what it used. */
+  settleCommon(day: string, reservedMs: number, usedMs: number): Promise<void>;
 }
+
+/**
+ * `taken`: reserved, run. `busy`: runs still open hold the rest. `spent`: ended runs used it all.
+ * A `guaranteed` take is always `taken`.
+ */
+export type ConnectionSweepCommonAnswer = 'taken' | 'busy' | 'spent';
 
 /** What a connection had used when it reached a daily limit, and when its sweep starts again. */
 export interface ConnectionSweepLimit {
@@ -70,6 +88,8 @@ export interface ConnectionSweepLimit {
   activeMs: number;
   /** Epoch ms. */
   resumesAt: number;
+  /** The common part is used up: it stopped above its guaranteed time, short of its own limits. */
+  commonSpent?: true;
 }
 
 /** One connection's use of one UTC day. */
@@ -80,6 +100,8 @@ export interface ConnectionSweepDay {
   activeMs: number;
   /** The deployment's `onLimit` has answered for this day. */
   told?: true;
+  /** The deployment's `common.onDraw` has answered for this day. */
+  drew?: true;
 }
 
 /** The one object per connection: `ns.get(ns.idFromName(connectionSweepName(connectionId)))`. */
@@ -110,6 +132,15 @@ export const CONNECTION_SWEEP_DAILY_ACTIVE_MS = 80 * 60_000;
 
 /** What a run is charged before it starts: the longest an alarm handler may run (15 minutes). */
 export const CONNECTION_SWEEP_RUN_CHARGE_MS = 15 * 60_000;
+
+/** The common part's instance: `ns.get(ns.idFromName(CONNECTION_SWEEP_COMMON_NAME))`. */
+export const CONNECTION_SWEEP_COMMON_NAME = 'common';
+
+/** The active time a day every connection has, whatever the others used. */
+export const CONNECTION_SWEEP_GUARANTEED_MS = 20 * 60_000;
+
+/** The active time a day all connections share above their guaranteed time. */
+export const CONNECTION_SWEEP_COMMON_MS = 320 * 60_000;
 
 /** The least gap between two runs, so a sweep that answers a time already gone never spins. */
 const MIN_GAP_MS = 60_000;
@@ -156,6 +187,20 @@ export interface ConnectionSweepConfig<Env> {
    * Asked once a day; a throw is logged, and asked again at the next alarm or `ensure`.
    */
   onLimit?(env: Env, connection: ConnectionSweepRef, limit: ConnectionSweepLimit): Promise<void>;
+  /** The daily active time shared by all connections. Absent, each has only its own limits. */
+  common?: {
+    /** The stub of the instance named {@link CONNECTION_SWEEP_COMMON_NAME}. */
+    count(env: Env): Pick<ConnectionSweepDo, 'takeCommon' | 'settleCommon'>;
+    /** Default {@link CONNECTION_SWEEP_GUARANTEED_MS}. */
+    guaranteedMs?: number;
+    /** Default {@link CONNECTION_SWEEP_COMMON_MS}. */
+    commonMs?: number;
+    /**
+     * A connection went above its guaranteed time, so it is using the common part: the deployment
+     * records which. Once a day; a throw is logged and asked again at the next alarm.
+     */
+    onDraw?(env: Env, connection: ConnectionSweepRef, activeMs: number): Promise<void>;
+  };
   /**
    * #3376: where this object notes when its alarm is next due (`tenant-due-index-do.ts`). Read on every
    * note, so a deployment turns it on and off without a call to the object. Absent, or answering
@@ -166,6 +211,14 @@ export interface ConnectionSweepConfig<Env> {
 
 const KEY = 'connection';
 const DAY_KEY = 'day';
+const COMMON_KEY = 'common';
+
+/** The common part of one UTC day: `usedMs` includes `openMs`, the reservations not yet settled. */
+interface CommonDay {
+  day: string;
+  usedMs: number;
+  openMs: number;
+}
 const DAY_MS = 24 * 60 * 60_000;
 
 const utcDayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -181,6 +234,11 @@ export function defineConnectionSweepDO<Env>(
   const firstDelayMs = config.firstDelayMs ?? ((id: string) => spreadOf(id, CONNECTION_SWEEP_FIRST_SPREAD_MS));
   const dailyRuns = config.dailyRuns ?? CONNECTION_SWEEP_DAILY_RUNS;
   const runChargeMs = config.runChargeMs ?? CONNECTION_SWEEP_RUN_CHARGE_MS;
+  const common = config.common;
+  const guaranteedMs = common?.guaranteedMs ?? CONNECTION_SWEEP_GUARANTEED_MS;
+  const commonMs = common?.commonMs ?? CONNECTION_SWEEP_COMMON_MS;
+  /** How much of a day's active time, going from `from` to `to`, is above the guaranteed time. */
+  const aboveGuaranteed = (from: number, to: number) => Math.max(0, to - guaranteedMs) - Math.max(0, from - guaranteedMs);
   return class ConnectionSweepDO extends DurableObject<Env> {
     /** The last stamp this instance noted, so its stamps never go backwards. */
     #stamp = 0;
@@ -211,6 +269,34 @@ export function defineConnectionSweepDO<Env>(
       } catch (err) {
         console.error('connection sweep: the daily limit could not be recorded; the limit stands', { connectionId: connection.id, err });
       }
+    }
+
+    /** Record, once a day, that this connection is using the common part. Never throws. */
+    async #drew(connection: ConnectionSweepRef, used: ConnectionSweepDay): Promise<ConnectionSweepDay> {
+      if (!common?.onDraw || used.drew || used.activeMs <= guaranteedMs) return used;
+      try {
+        await common.onDraw(this.env, connection, used.activeMs);
+        const drew: ConnectionSweepDay = { ...used, drew: true };
+        await this.ctx.storage.put(DAY_KEY, drew);
+        return drew;
+      } catch (err) {
+        console.error('connection sweep: the use of the common part could not be recorded', { connectionId: connection.id, err });
+        return used;
+      }
+    }
+
+    async takeCommon(day: string, ms: number, guaranteed: boolean): Promise<ConnectionSweepCommonAnswer> {
+      const stored = await this.ctx.storage.get<CommonDay>(COMMON_KEY);
+      const count = stored?.day === day ? stored : { day, usedMs: 0, openMs: 0 };
+      if (!guaranteed && count.usedMs >= commonMs) return count.usedMs - count.openMs >= commonMs ? 'spent' : 'busy';
+      await this.ctx.storage.put(COMMON_KEY, { day, usedMs: count.usedMs + ms, openMs: count.openMs + ms } satisfies CommonDay);
+      return 'taken';
+    }
+
+    async settleCommon(day: string, reservedMs: number, usedMs: number): Promise<void> {
+      const count = await this.ctx.storage.get<CommonDay>(COMMON_KEY);
+      if (count?.day !== day) return;
+      await this.ctx.storage.put(COMMON_KEY, { day, usedMs: count.usedMs - reservedMs + usedMs, openMs: count.openMs - reservedMs } satisfies CommonDay);
     }
 
     /** Arm nothing before the limit's day is over. */
@@ -269,11 +355,35 @@ export function defineConnectionSweepDO<Env>(
         return;
       }
       const started = Date.now();
-      const before = await this.#day(started);
+      const before = await this.#drew(connection, await this.#day(started));
       const limited = this.#limit(connection, before);
       if (limited) {
         await this.#hold(connection, before, limited);
         return;
+      }
+      // The share of the common part this run could use, reserved before it starts.
+      const reserve = common ? aboveGuaranteed(before.activeMs, before.activeMs + runChargeMs) : 0;
+      let reserved = 0;
+      if (common && reserve > 0) {
+        const guaranteed = before.activeMs < guaranteedMs;
+        // A count that cannot be read stops only what is above the guaranteed time.
+        let answer: ConnectionSweepCommonAnswer | 'unread' = 'unread';
+        try {
+          answer = await common.count(this.env).takeCommon(before.day, reserve, guaranteed);
+        } catch (err) {
+          console.error('connection sweep: the common part could not be read', { connectionId: connection.id, err });
+        }
+        if (answer === 'taken') reserved = reserve;
+        if (!guaranteed && answer === 'spent') {
+          const resumesAt = Date.parse(before.day) + DAY_MS + Math.max(0, firstDelayMs(connection.id));
+          await this.#hold(connection, before, { runs: before.runs, activeMs: before.activeMs, resumesAt, commonSpent: true });
+          return;
+        }
+        if (!guaranteed && answer !== 'taken') {
+          await this.ctx.storage.setAlarm(started + intervalMs);
+          await this.#note(connection, started + intervalMs);
+          return;
+        }
       }
       // Charged before the run: one that dies with its isolate is never corrected down.
       const charged: ConnectionSweepDay = { ...before, runs: before.runs + 1, activeMs: before.activeMs + runChargeMs };
@@ -288,13 +398,21 @@ export function defineConnectionSweepDO<Env>(
       } finally {
         this.#running = false;
       }
+      const ended = Date.now();
+      if (common && reserved > 0) {
+        try {
+          await common.count(this.env).settleCommon(before.day, reserved, aboveGuaranteed(before.activeMs, before.activeMs + (ended - started)));
+        } catch (err) {
+          console.error('connection sweep: the common part could not be settled; the reservation stands', { connectionId: connection.id, err });
+        }
+      }
       if (run.gone) {
         await this.#clear(connection);
         return;
       }
-      const ended = Date.now();
-      const used: ConnectionSweepDay = { ...charged, activeMs: before.activeMs + (ended - started) };
+      let used: ConnectionSweepDay = { ...charged, activeMs: before.activeMs + (ended - started) };
       await this.ctx.storage.put(DAY_KEY, used);
+      used = await this.#drew(connection, used);
       // A run that ran past midnight is charged to the day it started in, which is over.
       const reached = used.day === utcDayOf(ended) ? this.#limit(connection, used) : undefined;
       if (reached) {

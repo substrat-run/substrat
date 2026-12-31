@@ -73,7 +73,7 @@ import type { DriveHandler, LakeShipAsk, PeerDeliverHandler } from '@substrat-ru
 import type { ReadSignalLimits } from '@substrat-run/kernel';
 import { brokerIdsOf, brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
-import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
+import { CONNECTION_SWEEP_COMMON_NAME, defineConnectionSweepDO, type ConnectionSweepDo } from '../src/connection-sweep-do.js';
 import { defineTenantDueIndexDO, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '../src/tenant-due-index-do.js';
 import { defineTenantDueWorkDO } from '../src/tenant-due-work-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
@@ -2152,6 +2152,43 @@ export const ConnectionSweepLimitedDO = defineConnectionSweepDO<KickEnv>({
     await log.record(`limit:${connection.id}=${limit.resumesAt}`);
   },
   index: (env) => dueIndexOf(env as unknown as DueIndexEnv),
+});
+
+/**
+ * A common part: three minutes guaranteed, five shared, each run charged four. `commondown` in the
+ * log, until `commonup`, makes the count unreadable.
+ */
+export const ConnectionSweepSharedDO = defineConnectionSweepDO<KickEnv>({
+  owned: () => true,
+  run: connectionSweepRun,
+  intervalMs: 10 * 60_000,
+  firstDelayMs: () => 60_000,
+  dailyRuns: 100,
+  dailyActiveMs: () => 60 * 60_000,
+  runChargeMs: 4 * 60_000,
+  onError: () => undefined,
+  onLimit: async (env, connection, limit) => {
+    await (kickLog(env) as unknown as { record(l: string): Promise<void> }).record(`limit:${connection.id}=${limit.commonSpent ? 'common' : 'own'}`);
+  },
+  common: {
+    count: (env) => {
+      const shared = env as unknown as { CONNECTION_SWEEP_SHARED: DurableObjectNamespace };
+      const stub = shared.CONNECTION_SWEEP_SHARED.get(shared.CONNECTION_SWEEP_SHARED.idFromName(CONNECTION_SWEEP_COMMON_NAME)) as unknown as ConnectionSweepDo;
+      return {
+        takeCommon: async (...args) => {
+          const lines = await (kickLog(env) as unknown as { lines(): Promise<string[]> }).lines();
+          if (lines.lastIndexOf('commondown') > lines.lastIndexOf('commonup')) throw new Error('the count cannot be read');
+          return stub.takeCommon(...args);
+        },
+        settleCommon: (...args) => stub.settleCommon(...args),
+      };
+    },
+    guaranteedMs: 3 * 60_000,
+    commonMs: 5 * 60_000,
+    onDraw: async (env, connection) => {
+      await (kickLog(env) as unknown as { record(l: string): Promise<void> }).record(`drew:${connection.id}`);
+    },
+  },
 });
 
 /** K-69's safety net (#3540): the tenant due index, and due-work objects that note into it. */

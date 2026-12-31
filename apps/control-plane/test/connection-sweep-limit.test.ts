@@ -5,7 +5,7 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { CloudflareScopeHost, connectionSweepName, type ConnectionSweepDo } from '@substrat-run/adapter-cloudflare';
+import { CloudflareScopeHost, CONNECTION_SWEEP_COMMON_NAME, connectionSweepName, type ConnectionSweepDo } from '@substrat-run/adapter-cloudflare';
 import { PlanimaMock } from '@substrat-run/connector-planima';
 import { connectionId, permissionKey, platformActorId, scopeId, tenantId, type Connection } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
@@ -15,6 +15,7 @@ import {
   CONNECTION_SWEEP_DAILY_LIMITS,
   connectionSweepLimited,
   connectionSweepRefOf,
+  noticeConnectionSweepCount,
 } from '../src/connection-sweep.js';
 import { connectionInspectorsFor, connectorSweepReadsLong } from '../src/connectors.js';
 import worker, { armUpsertedConnections, ConnectionSweepDO } from '../src/worker.js';
@@ -146,7 +147,10 @@ describe('a connection at its daily limit', () => {
 
 describe("a connection's limits as the worker's object applies them", () => {
   it('are 200 runs and 80 minutes active, and 160 for a connector that declares long passes', async () => {
-    expect(CONNECTION_SWEEP_DAILY_LIMITS).toEqual({ runs: 200, activeMs: 80 * MIN, longPassActiveMs: 160 * MIN });
+    expect(CONNECTION_SWEEP_DAILY_LIMITS).toEqual({
+      runs: 200, activeMs: 80 * MIN, longPassActiveMs: 160 * MIN,
+      guaranteedMs: 20 * MIN, commonMs: 320 * MIN, sizedForConnections: 70, noticeAboveConnections: 60,
+    });
     expect(['planima', 'fortnox', 'app.connector'].map(connectorSweepReadsLong)).toEqual([true, false, false]);
     // Armed for tomorrow and recorded, or not, after this much active time today.
     const stoppedAfter = async (provider: string, minutes: number) => {
@@ -160,6 +164,40 @@ describe("a connection's limits as the worker's object applies them", () => {
     expect(await stoppedAfter('fortnox', 80)).toBe(true);
     expect(await stoppedAfter('planima', 159)).toBe(false);
     expect(await stoppedAfter('planima', 160)).toBe(true);
+  });
+});
+
+describe('the common part of the daily time', () => {
+  const failures = async (operation: string) => host().admin.listOpsFailures(staff, { operation, limit: 100 });
+
+  it('records which connection uses it, and holds one off the pass once it is used up', async () => {
+    const c = await connection();
+    const day = new Date().toISOString().slice(0, 10);
+    const common = sweeps().get(sweeps().idFromName(CONNECTION_SWEEP_COMMON_NAME));
+    await runInDurableObject(common, async (_i, state) => state.storage.put('common', { day, usedMs: CONNECTION_SWEEP_DAILY_LIMITS.commonMs, openMs: 0 }));
+    try {
+      await runInDurableObject(stubOf(c.id), async (_i, state) => {
+        const object = new ConnectionSweepDO(state, { ...env, CONNECTOR_SWEEP_OWNER: 'connection' } as never);
+        await object.ensure(connectionSweepRefOf(c));
+        await state.storage.put('day', { day, runs: 0, activeMs: 21 * MIN });
+        await object.alarm!();
+      });
+      expect((await rowsOf(c)).map((r) => r.error)).toEqual([expect.stringContaining('the common part of the daily sweep time is used up (0 runs, 21 minutes')]);
+      expect(await connectionSweepLimited(host(), c, Date.now())).toBe(true);
+      expect((await failures('connector.sweep-common-part')).filter((f) => f.message.includes(c.id))).toHaveLength(1);
+    } finally {
+      await runInDurableObject(common, async (_i, state) => state.storage.deleteAll());
+    }
+  });
+
+  it('tells staff once a day when the objects sweep more connections than the bound was sized for', async () => {
+    const h = host();
+    const notices = async () => (await failures('connector.sweep-connections')).map((f) => f.message);
+    await noticeConnectionSweepCount(h, staff, 60, Date.now());
+    expect(await notices()).toEqual([]);
+    await noticeConnectionSweepCount(h, staff, 61, Date.now());
+    await noticeConnectionSweepCount(h, staff, 62, Date.now());
+    expect(await notices()).toEqual([expect.stringContaining('sweeps 61 connections on their own schedule, above 60')]);
   });
 });
 

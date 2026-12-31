@@ -46,6 +46,12 @@
  * on the connection that the pass reads before it takes over an object it could not reach. The pass
  * that owns every sweep reads neither. A person's own connection test and a scope's sync call do not
  * go through the object, and are not bounded by it.
+ *
+ * The connections' objects are bounded together too: the guaranteed time times the connections they
+ * sweep, plus one common part, the same in every environment (`CONNECTION_SWEEP_DAILY_LIMITS`). Staff
+ * read at `GET /ops-failures` which connections used the common part
+ * (`recordConnectionSweepDraw`), and are told when an environment sweeps more connections than the
+ * bound was sized for (`noticeConnectionSweepCount`). Neither refuses a connection.
  */
 import { connectionId, tenantId as tenantIdSchema, type Connection, type ConnectionId, type PlatformActorId } from '@substrat-run/contracts';
 import { runConnectorSweep, type ConnectorSweepOptions, type ConnectorSweepReport, type ScopeHost, type SweepRunInput } from '@substrat-run/kernel';
@@ -62,13 +68,20 @@ import {
 import { firstPassOfHour } from './scheduled-pass.js';
 
 /**
- * What one connection's sweep may use in a UTC day, all in this one place. A connector that declares
- * long passes (`sweepLongPass`) reads for minutes a run by design, and has its own active time.
+ * What connection sweeps may use in a UTC day, all in this one place. `runs` and the active times are
+ * one connection's own; a connector that declares long passes (`sweepLongPass`) reads for minutes a
+ * run by design, and has its own. All connections together use at most `guaranteedMs` each plus
+ * `commonMs`: the daily bound was sized for `sizedForConnections` connections in all, both
+ * environments together, so one environment passing `noticeAboveConnections` is worth staff's notice.
  */
 export const CONNECTION_SWEEP_DAILY_LIMITS = {
   runs: 200,
   activeMs: 80 * 60_000,
   longPassActiveMs: 160 * 60_000,
+  guaranteedMs: 20 * 60_000,
+  commonMs: 320 * 60_000,
+  sizedForConnections: 70,
+  noticeAboveConnections: 60,
 } as const;
 
 /** Who sweeps: the pass, every connection's object, or one pilot connection's object. */
@@ -236,9 +249,46 @@ export async function recordConnectionSweepLimit(host: ScopeHost, ref: Connectio
     operation: `sweep.connector:${ref.provider}`,
     connectionId: ref.id,
     error:
-      `stopped at its daily limit (${limit.runs} runs, ${Math.round(limit.activeMs / 60_000)} minutes active today); ` +
+      (limit.commonSpent ? 'stopped: the common part of the daily sweep time is used up' : 'stopped at its daily limit') +
+      ` (${limit.runs} runs, ${Math.round(limit.activeMs / 60_000)} minutes active today); ` +
       `scheduled syncs start again at ${until}`,
   });
+}
+
+/** A connection went above its guaranteed time today: staff read which ones use the common part. */
+export async function recordConnectionSweepDraw(host: ScopeHost, actor: PlatformActorId, ref: ConnectionSweepRef, activeMs: number): Promise<void> {
+  await host.admin.recordOpsFailure({
+    actor,
+    operation: 'connector.sweep-common-part',
+    tenantId: tenantIdSchema.parse(ref.tenantId),
+    vertical: ref.vertical,
+    message:
+      `connection ${ref.id} (${ref.provider}) is using the common part of the daily sweep time: ` +
+      `${Math.round(activeMs / 60_000)} minutes active today, ${CONNECTION_SWEEP_DAILY_LIMITS.guaranteedMs / 60_000} guaranteed`,
+  });
+}
+
+/**
+ * Tell staff, at most once a day, that this environment's objects sweep more connections than the
+ * daily bound was sized for. Never refuses one, and never throws.
+ */
+export async function noticeConnectionSweepCount(host: ScopeHost, actor: PlatformActorId, swept: number, now: number): Promise<void> {
+  const { noticeAboveConnections, sizedForConnections } = CONNECTION_SWEEP_DAILY_LIMITS;
+  if (swept <= noticeAboveConnections) return;
+  const operation = 'connector.sweep-connections';
+  try {
+    const since = new Date(now - 24 * 60 * 60_000).toISOString();
+    if ((await host.admin.listOpsFailures(actor, { operation, since, limit: 1 })).length > 0) return;
+    await host.admin.recordOpsFailure({
+      actor,
+      operation,
+      message:
+        `this environment sweeps ${swept} connections on their own schedule, above ${noticeAboveConnections}; ` +
+        `the daily bound on sweep time was sized for ${sizedForConnections} connections in all, both environments together`,
+    });
+  } catch (err) {
+    console.error('connector wake check: the connection count notice could not be written', { swept, err });
+  }
 }
 
 /**
