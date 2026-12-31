@@ -81,11 +81,11 @@ describe('a scope whose version holds state a move does not carry stays where it
     }) as unknown as VerticalClient;
   const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
 
-  const push = async (name: string, version: string, own: readonly string[] = []) => {
+  const push = async (name: string, version: string, own: readonly string[] = [], more: readonly { type: string; name: string; id: string }[] = []) => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
       version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', ...own],
-      bindings: [SCOPE_STORE_BINDING, ...own.map((cls) => bound('AUTH', cls))],
+      bindings: [SCOPE_STORE_BINDING, ...own.map((cls) => bound('AUTH', cls)), ...more],
       digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
       registry: { permissions: [], roles: [], entityGrants: [] },
     })));
@@ -129,6 +129,7 @@ describe('a scope whose version holds state a move does not carry stays where it
       resolveVerticalRef: async (ref: string) => deployment(ref),
       resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await archiveOf(slug, versionId)),
       scopeBackups: createR2BackupStore(fakeBucket().bucket),
+      platformBaseDomains: ['substrat.run'],
       provisionRetryDelaysMs: [],
     });
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
@@ -174,6 +175,35 @@ describe('a scope whose version holds state a move does not carry stays where it
       expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining(why)]);
       expect(await where(s)).toEqual(stayed(own.id));
     }
+  });
+
+  it('at a rebind onto another app, where its version names a database of its own; within its app it moves', async () => {
+    const own = await push('almanac', '1.0.0', [], [{ type: 'd1', name: 'PAGES', id: 'db-1' }]);
+    const target = await push('almanac-two', '1.0.0');
+    for (const v of [own, target]) expect((await promote(v.slug, v.id)).status).toBe(200);
+    const s = await installed(own.slug, own.id);
+    const res = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug });
+    expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining("the app's own database PAGES")]);
+    expect(await where(s)).toEqual(stayed(own.id));
+
+    const within = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: own.slug });
+    expect([within.status, within.body.tables]).toEqual([200, 1]);
+    expect(await where(s)).toMatchObject({ servingRef: within.body.servingRef, versionId: own.id });
+  });
+
+  it('but a push onto an existing preview goes on, and says beside the copied data what stayed', async () => {
+    const own = await push('primer', '1.0.0', OWN);
+    const next = await push('primer', '1.1.0');
+    const after = await push('primer', '1.2.0');
+    const preview = await installed(own.slug, own.id, { preview: true });
+    const pushed = async (versionId: string) => {
+      const res = await post(`/verticals/${encodeURIComponent(own.slug)}/previews`, { tenantId: t, tag: 'pr-1', versionId, empty: true });
+      expect([res.status, res.body.scopeId, res.body.reused], JSON.stringify(res.body)).toEqual([200, preview, true]);
+      return (res.body.notes as string[]).find((n) => n.startsWith('Data:'));
+    };
+    expect(await pushed(next.id)).toMatch(/was copied into .*Not copied: version 1\.0\.0 .*\(NotesDO\)\. .*invited again\.$/);
+    // From a version that keeps nothing beside its store, nothing more is said.
+    expect(await pushed(after.id)).toMatch(/while this push ran may be lost\.$/);
   });
 
   it("at a bind that would carry an install to another version's script; a preview's goes on, and its answer says what stayed", async () => {

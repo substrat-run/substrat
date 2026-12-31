@@ -26315,8 +26315,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // per-version script) and not the prod serving script; the OFF positions are re-asserted
       // there (#1674); and the copy left in the old script is wiped.
       let unheld: MoveUnheld = {};
+      let behind: InstallNotMovable | undefined;
       try {
         const scope = carryScope;
+        // Read before the bind, off the version it leaves, as a preview's version bind does.
+        if (carried) behind = await uncarriedStateRefusal(c.var.admin, actor, scope, { ownStoreOnly: true });
         unheld = await bindAfterCarry(c, scope, opts.versionId, carried, {
           clearServingRef: true,
           ...(opts.acknowledge ? { environmentAcknowledge: opts.acknowledge } : {}),
@@ -26370,7 +26373,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ...(carried
             ? [
                 `Data: the preview's data was copied into this push's version (${carried.tables} tables). ` +
-                  'Anything written to the preview while this push ran may be lost.',
+                  'Anything written to the preview while this push ran may be lost.' +
+                  (behind ? ` Not copied: ${leftBehindNote(behind)}.` : ''),
               ]
             : []),
           ...notesFor(parent),

@@ -70,7 +70,27 @@ export class InstallNotMovable extends ControlPlaneError {
   }
 }
 
-type StateAdmin = Pick<HostAdmin, 'verticalServing' | 'listEnvironments' | 'getVersion' | 'versionManifest'>;
+export type StateAdmin = Pick<HostAdmin, 'verticalServing' | 'listEnvironments' | 'getVersion' | 'versionManifest'>;
+type RunningScope = Pick<Scope, 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>;
+
+/** The version `scope` runs and its stored manifest, or undefined when no version is on record for it. */
+async function runningManifestOf(admin: StateAdmin, actor: PlatformActorId, scope: RunningScope) {
+  const [versionId] = await runningVersionsOf(admin, actor, [scope]);
+  // By id alone: a scope may name its app under the bare spelling of a prefixed slug (#417).
+  const version = versionId ? await admin.getVersion(actor, versionId) : undefined;
+  return version && { version, manifest: await admin.versionManifest(actor, version.verticalSlug, version.id) };
+}
+
+/**
+ * The databases the version `scope` runs names by id in its own configuration, by binding, or null when that
+ * cannot be read. The app made each one and every scope of the app shares it; the directory's ledger, which
+ * holds the databases the platform makes for a tenant, does not have it.
+ */
+export async function ownDatabasesOf(admin: StateAdmin, actor: PlatformActorId, scope: RunningScope): Promise<string[] | null> {
+  const manifest = (await runningManifestOf(admin, actor, scope))?.manifest;
+  if (uncarriedClassesOf(manifest) === null) return null;
+  return storedState.parse(JSON.parse(manifest!)).bindings.filter((b) => b.type === 'd1').map((b) => b.name).sort();
+}
 
 /**
  * What a move of `scope` has to carry beside its own store, judged by the version it runs now: `signIn` when
@@ -81,11 +101,9 @@ export async function stateToMove(
   actor: PlatformActorId,
   scope: Pick<Scope, 'id' | 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>,
 ): Promise<{ signIn: boolean; verticalSlug: string } | InstallNotMovable> {
-  const [versionId] = await runningVersionsOf(admin, actor, [scope]);
-  // By id alone: a scope may name its app under the bare spelling of a prefixed slug (#417).
-  const version = versionId ? await admin.getVersion(actor, versionId) : undefined;
-  if (!version) return new InstallNotMovable(scope.id, 'the platform has no record of the version it runs, so it cannot tell what that version holds');
-  const manifest = await admin.versionManifest(actor, version.verticalSlug, version.id);
+  const running = await runningManifestOf(admin, actor, scope);
+  if (!running) return new InstallNotMovable(scope.id, 'the platform has no record of the version it runs, so it cannot tell what that version holds');
+  const { version, manifest } = running;
   const signIn = bindsSignInStore(manifest);
   const classes = uncarriedClassesOf(manifest)?.filter((cls) => !(signIn && cls === PLATFORM_IDENTITY_CLASS)) ?? null;
   if (classes === null) {
