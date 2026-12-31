@@ -417,6 +417,17 @@ export const ROWS: readonly Row[] = [
   stagedRestore('commitStagedDumpJudgedPlatform', true),
   { method: 'loadMarkerPlatform', call: get((s) => `/internal/load-marker?scopeId=${s}`), args: () => [], vary: {} },
   {
+    method: 'moveSealPlatform',
+    call: posted('/internal/move-seal', (_t, s) => ({ scopeId: s, act: 'seal', moveId: 'm1', ms: 1000, expect: { loadStamp: 'l1', revision: 'r1' } })),
+    args: () => [{ act: 'seal', moveId: 'm1', ms: 1000, expect: { loadStamp: 'l1', revision: 'r1' } }],
+    vary: {
+      act: (a) => within(a, 0, 'act', 'release'),
+      moveId: (a) => within(a, 0, 'moveId', 'm2'),
+      ms: (a) => within(a, 0, 'ms', 2000),
+      expect: (a) => within(a, 0, 'expect', { loadStamp: 'l1', revision: 'r2' }),
+    },
+  },
+  {
     method: 'wipeCarriedPlatform',
     call: posted('/internal/wipe-carried', (_t, s) => ({ scopeId: s, expectLoadStamp: 'l1', expectRevision: 'r1', protectIfChanged: true, carriedTo: 'script-b', at: WHEN, markCopy: true })),
     args: (_t, s) => [s, 'l1', { to: 'script-b', at: WHEN }, { expectRevision: 'r1', protectIfChanged: true, markCopy: true }],

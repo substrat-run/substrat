@@ -7972,9 +7972,14 @@ export function scopeHostContractSuite(
       // A confirmation naming another move refuses, and writes nothing.
       await expectRefusal(host.admin.setScopeServingRef(staff, t1, s, to,
         { expectedErasureEpoch: 0, confirmMove: { moveId: ulid(), source: 'eligible' } }), 'precondition_failed');
+      // Nor does one that names a time that has passed, though its lease is live.
+      const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+      await expectRefusal(host.admin.setScopeServingRef(staff, t1, s, to,
+        { expectedErasureEpoch: 0, confirmMove: { moveId: move, source: 'eligible', notAfter: at(-1) } }), 'precondition_failed');
+      expect((await host.admin.getScopeRecord(staff, t1, s))?.servingRef ?? null).toBeNull();
       await host.admin.setScopeServingRef(staff, t1, s, to, {
         expectedErasureEpoch: 0,
-        confirmMove: { moveId: move, source: 'eligible', sourceMarker: { loadStamp: 'export-stamp', revision: '7' } },
+        confirmMove: { moveId: move, source: 'eligible', sourceMarker: { loadStamp: 'export-stamp', revision: '7' }, notAfter: at(60_000) },
       });
       expect((await host.admin.getScopeRecord(staff, t1, s))?.servingRef).toBe(to);
       const settled = await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s });

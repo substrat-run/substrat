@@ -43,6 +43,8 @@ describe('an install brought back from a version that needs the drain (K-74)', (
     storeOf(ref).set(sid, tables);
     writes.set(`${ref} ${sid}`, Number(revisionOf(ref, sid)) + 1);
   };
+  /** The stamp the last load left in each script's copy. */
+  const stamps = new Map<string, string | null>();
   /** Run as a restore lands on a deployment. */
   let landing: ((sid: string) => Promise<void>) | undefined;
   const deployment = (ref: string): VerticalClient =>
@@ -52,16 +54,17 @@ describe('an install brought back from a version that needs the drain (K-74)', (
       listScopeTables: async () => [{ name: 'books', rowCount: 1, system: false }],
       readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
-      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: revisionOf(ref, sid) }),
+      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: revisionOf(ref, sid) }),
       databaseSize: async () => 1024,
-      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { expect?: { revision: string | null } }) => {
+      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { loadStamp?: string; expect?: { revision: string | null } }) => {
         await landing?.(sid);
         if (opts?.expect && opts.expect.revision !== revisionOf(ref, sid)) throw new ControlPlaneError(412, 'scope store changed since it was read; nothing was loaded');
         write(ref, sid, tables);
+        stamps.set(`${ref} ${sid}`, opts?.loadStamp ?? null);
         return { tables: tables.length };
       },
       configureInstance: async () => undefined,
-      loadMarker: async (sid: string) => ({ loadStamp: null, revision: revisionOf(ref, sid) }),
+      loadMarker: async (sid: string) => ({ loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: revisionOf(ref, sid) }),
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
     }) as unknown as VerticalClient;
