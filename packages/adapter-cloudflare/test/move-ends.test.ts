@@ -5,7 +5,7 @@
  */
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { isScopeMovedRefusal, isScopeMovingRefusal } from '@substrat-run/contracts';
+import { isScopeMovedRefusal, isScopeMovingRefusal, principalId, type CapabilityId, type PrincipalId } from '@substrat-run/contracts';
 import { SCOPE_COPY_LEASE_MS, ulid } from '@substrat-run/kernel';
 import { moveWorld, type MoveWorld, type Node, type Script } from './move-window-fixture.js';
 
@@ -218,4 +218,40 @@ describe('what a move could not hold still is on its answer and on the bind in t
       const bound = (await w.dir.admin.auditLog(w.staff, { scopeId: n.s })).filter((e) => e.action === 'bindScopeVersion');
       expect(bound.map((e) => (e.after as Record<string, unknown>)[field])).toContain(true);
     });
+});
+
+describe("a host's own doors tell a move's refusal from any other", () => {
+  let n: Node;
+  let host: ReturnType<MoveWorld['hostAt']>;
+  let link: CapabilityId;
+  const member: PrincipalId = principalId.parse(ulid());
+  beforeAll(async () => {
+    n = await w.install(await w.publish(['A'], 'B'), 'own script');
+    host = w.hostAt(await w.refOf(n));
+    await host.assignScopeRoleBounded(n.t, n.s, n.owner, member, 'boss');
+    const minted = await host.mintBecomeCapabilityBounded(n.t, n.s, n.owner, { principal: member, maxUses: 1, label: 'invite' });
+    if (!minted.ok) throw new Error('the link was not minted');
+    link = minted.minted.id;
+  });
+  const doors: Record<string, () => Promise<unknown>> = {
+    exchangeBecomeLinkById: () => host.exchangeBecomeLinkById(n.t, n.s, link, 'invite'),
+    revokeScopeRolesBounded: () => host.revokeScopeRolesBounded(n.t, n.s, n.owner, member),
+    assignScopeRoleBounded: () => host.assignScopeRoleBounded(n.t, n.s, n.owner, principalId.parse(ulid()), 'boss'),
+    mintBecomeCapabilityBounded: () => host.mintBecomeCapabilityBounded(n.t, n.s, n.owner, { principal: member, maxUses: 1 }),
+    invoke: async () => (await host.getScope(n.owner, n.t, n.s)).invoke('mwnote/save', { body: 'stray' } as never),
+  };
+  it.each<[string, 'seal' | 'leave', (err: unknown) => boolean]>([
+    ['while the scope moves', 'seal', isScopeMovingRefusal],
+    ['once it has moved', 'leave', isScopeMovedRefusal],
+  ])('%s', async (_what, act, told) => {
+    const client = w.clientFor(await w.refOf(n));
+    const at = await client.loadMarker(n.s);
+    if (at === 'unfenced') throw new Error('the script answers no marker');
+    // Taken again for the same move, so either case runs alone.
+    expect(await client.moveSeal(n.s, { act: 'seal', moveId: 'm1', ms: 60_000, expect: at })).toEqual({ done: true });
+    if (act === 'leave') expect(await client.moveSeal(n.s, { act, moveId: 'm1' })).toEqual({ done: true });
+    const answers = Object.fromEntries(await Promise.all(Object.entries(doors).map(async ([door, call]) =>
+      [door, await call().then(() => 'taken', (e: unknown) => (told(e) ? 'told' : String(e)))])));
+    expect(answers).toEqual(Object.fromEntries(Object.keys(doors).map((door) => [door, 'told'])));
+  });
 });
