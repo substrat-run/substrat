@@ -3,7 +3,7 @@
  * a `conflict` with reason `scope_moved`, which vertical-host turns into `x-substrat-scope-moved` for the router.
  *
  * A method that throws crosses the object's boundary as a bare `Error` carrying only its message. The host knows the
- * refusal by this sentence and rebuilds it, on every call it makes of a scope's object (`knowingMoves`). A store from
+ * refusal by this sentence and rebuilds it, on every call made through `scopeStub` (`knowingMoves`). A store from
  * before it never says the sentence, so an older one keeps the answer it had.
  */
 import { SCOPE_MOVED_REASON, scopeMovingOf, substratError } from '@substrat-run/contracts';

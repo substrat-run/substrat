@@ -8,7 +8,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, readSweepMarker, scopeNotHeldRefusal, setSweepFailing, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_IDENTITY_PROVIDER, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { moduleManifest, PLATFORM_BUILD_ADMISSION_NOTE, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
-import { denialLogQuery } from '../src/api.js';
+import { denialLogQuery, type ControlPlaneApiOptions } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
 import { heldManifest, heldVersion } from './held-manifest.js';
 import {
@@ -2436,6 +2436,7 @@ describe('control-plane API', () => {
         },
       }) as unknown as VerticalClient;
     let dapp: ReturnType<typeof createControlPlaneApi>;
+    let withMoveTimes: (moveSealTimes: { sealMs: number; flipMs: number }) => typeof dapp;
     const dj = (path: string, method: string, body?: unknown) =>
       dapp.request(path, { method, headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
     const pub = async (version: string, migrationDigest = 'g'): Promise<string> => {
@@ -2466,7 +2467,7 @@ describe('control-plane API', () => {
     let preview: string;
 
     beforeAll(async () => {
-      dapp = createControlPlaneApi({
+      const options: ControlPlaneApiOptions = {
         host,
         authenticate: UNSAFE_devPlatformActorAuth(),
         platformBaseDomains: ['global.substrat.run'],
@@ -2476,7 +2477,9 @@ describe('control-plane API', () => {
           return ref && ref !== unreachable ? deployment(ref) : undefined;
         },
         resolveVerticalRef: async (ref) => (ref === unreachable ? undefined : deployment(ref)),
-      });
+      };
+      dapp = createControlPlaneApi(options);
+      withMoveTimes = (moveSealTimes) => createControlPlaneApi({ ...options, moveSealTimes });
       await host.admin.createTenant(staff, { id: tH, slug: 'carry-co', name: 'Carry Co' });
       // PRIVATE (owned, unlisted), so every push self-admits, as a builder's does.
       await host.admin.registerVertical(staff, { slug, name: 'Carry Vert', source: 'cli', ownerTenant: tH });
@@ -2704,7 +2707,10 @@ describe('control-plane API', () => {
       const clear = vi.spyOn(host.admin, 'setScopeServingRef').mockRejectedValueOnce(new Error('pin clear unavailable'));
       try {
         calls.length = 0;
-        const failed = await dj(`/tenants/${tH}/scopes/${legacy}/version`, 'POST', { versionId: v2 });
+        // The clear's answer may be a lost one, so its copy is wiped once the clear can no longer land.
+        const usual = dapp;
+        dapp = withMoveTimes({ sealMs: 600, flipMs: 300 });
+        const failed = await dj(`/tenants/${tH}/scopes/${legacy}/version`, 'POST', { versionId: v2 }).finally(() => { dapp = usual; });
         expect(failed.status).toBe(500);
         // #1722: the unpin is the write that routes onto the carry's destination, so it is the one
         // that carries the erasure fence and confirms the move.

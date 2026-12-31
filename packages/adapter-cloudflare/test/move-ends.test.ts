@@ -79,6 +79,33 @@ describe('a move whose bind did not land lets its source take writes', () => {
   });
 });
 
+describe('a bind to a new version that gave no answer keeps its copy until it can no longer land', () => {
+  it.each<[string, Script[]]>([['with both stores held', []], ['with neither held', ['A', 'B']]])('%s', async (_what, older) => {
+    const flipMs = 300;
+    const quick = await moveWorld({ moveSealTimes: { sealMs: 5_000, flipMs } });
+    try {
+      older.forEach((script) => quick.older.add(script));
+      const a = await quick.publish(['A', 'B'], 'B');
+      const n = await quick.install(a, 'own script');
+      quick.dir.admin.bindScopeVersion = async () => { throw new Error('the directory gave no answer'); };
+      let sealing = 0;
+      let wiped = 0;
+      quick.steps.before = async ({ s, script, act, path }) => {
+        if (s !== n.s || script !== 'B') return;
+        if (act === 'hold') sealing = Date.now();
+        if (path === '/internal/wipe-carried') wiped = Date.now();
+      };
+      expect((await quick.bind(n, a.versions[1]!)).status).toBe(500);
+      expect(sealing).toBeGreaterThan(0);
+      expect(wiped - sealing).toBeGreaterThanOrEqual(flipMs - 50);
+      expect(await quick.heldIn(n, 'B')).toEqual([]);
+      await quick.save(n, 'after');
+    } finally {
+      await quick.close();
+    }
+  });
+});
+
 describe('the store a move left', () => {
   it.each<[string, number, unknown[]]>([
     ['is told so again when it did not answer', 1, []],
