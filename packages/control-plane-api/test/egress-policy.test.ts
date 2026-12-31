@@ -72,12 +72,12 @@ describe("a tenant's own egress policy for one app (D-91)", () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-egress-policy-'));
     host = new SqliteScopeHost({ dir });
     app = api();
-    for (const slug of ['crm', 'board']) {
+    for (const slug of ['crm', 'board', 'undeclared']) {
       await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
       const id = (versions[slug] = ulid());
       await host.admin.publishVersion(staff, await heldVersion({
         id, verticalSlug: slug, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
-        deploymentRef: `${slug}-${id.toLowerCase()}`, manifestJson: JSON.stringify({ outbound: ['api.example.com', '*.files.example.com'] }),
+        deploymentRef: `${slug}-${id.toLowerCase()}`, manifestJson: JSON.stringify(slug === 'undeclared' ? {} : { outbound: ['api.example.com', '*.files.example.com'] }),
       }));
       await host.admin.admitVersion(staff, id);
       await host.admin.setVerticalServing(staff, slug, { ref: `serving-${slug}`, versionId: id, doClasses: [], migrationTag: 't' });
@@ -219,6 +219,16 @@ describe("a tenant's own egress policy for one app (D-91)", () => {
       await install(t, 'board');
       await uploaded('serving-board', 'board', held);
       expect((await read(t, 'board', as, plane({ apps: 'all', builds }).on)).body.inEffect).toBe(false);
+    });
+
+    it('is not in effect for a version that declares no hosts, nor for an app with nothing running, and asks for neither', async () => {
+      const { t, bare: as } = await newTenant();
+      await install(t, 'undeclared');
+      await uploaded('serving-undeclared', 'undeclared', digest('a'));
+      await host.provisionScope(staff, { tenantId: t, scopeId: scopeId.parse(ulid()), vertical: 'crm' });
+      const on = plane({ apps: 'all', builds });
+      expect([(await read(t, 'undeclared', as, on.on)).body, (await read(t, 'crm', as, on.on)).body, on.asked])
+        .toEqual([expect.objectContaining({ declared: null, inEffect: false }), expect.objectContaining({ inEffect: false }), []]);
     });
   });
 });
