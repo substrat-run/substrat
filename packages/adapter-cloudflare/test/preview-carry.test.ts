@@ -2860,6 +2860,21 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await noStage('v2', preview)).toEqual([]);
     });
 
+    it('a carry a job copied does not load over data that reached its target while it ran', async () => {
+      const sid = (await pushBg('bg-found', 'v1')).body.scopeId;
+      await pumpToDone();
+      const { hostname: at } = (await pushBg('bg-found', 'v1')).body;
+      const before = (await served(at)).bodies;
+      expect((await pushBg('bg-found', 'v2')).status).toBe(202);
+      await pumpToDone();
+      await hostFor('v2').restoreScopeLocal(sid, notes('theirs'));
+      const refused = await pushBg('bg-found', 'v2');
+      expect([refused.status, refused.body.detail ?? refused.body.error]).toEqual([409, expect.stringMatching(/holds data of .*no move/)]);
+      expect(await served(at)).toEqual({ ref: refOf.get(version.v1), bodies: before });
+      expect(bodiesIn(await hostFor('v2').exportScopeLocal(sid))).toEqual(['theirs']);
+      expect(await noStage('v2', sid)).toEqual([]);
+    });
+
     it('two carries of one version keep the first stage, then the loser retries after it lands', async () => {
       const tag = 'bg-same-version';
       const sid = (await pushBg(tag, 'v1')).body.scopeId;

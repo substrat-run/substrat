@@ -9835,14 +9835,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const entries = await listAllScopeScriptCopies(c.var.admin, actor, tenantId, scopeId).catch(() => []);
       return entries.some((e) => e.moveId === moveId && e.role === 'source' && e.loadStamp !== null);
     };
+    // In the words of a bind that lost the same race: a rebind's client reads its review again.
+    const changed = () => routeOpts.bind?.expectedServing
+      ? rebindRaceRefusal(routeOpts.bind.expectedServing.vertical)
+      : new ControlPlaneError(412, `scope ${scopeId} changed while its data was being moved, so nothing was moved or bound. Reload the scope and retry`);
+    /** The stamp of this move's last copy that landed, which is what the next one replaces. */
+    let landedStamp: string | undefined;
     try {
       for (let attempt = 1; ; attempt++) {
         const { moveId, restoredStamp, recordedAt } = await beginCopy();
         const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, tenantId, scopeId);
         // What the destination holds, read before the scope's data is: the restore sends it back, and the
         // store refuses the load if anything was loaded or written there since. Staging moves neither.
-        // The first is held to what was judged before anything was written.
+        // The first is held to what was judged before anything was written, and a later one to the copy it replaces: by
+        // its load, since that copy's own background work may write there.
         const destMarker = attempt === 1 && judged ? judged : await retryTransient(() => dest.loadMarker(scopeId));
+        if (landedStamp && (destMarker === 'unfenced' ? judged : destMarker.loadStamp !== landedStamp)) {
+          // Another load. Data no move accounts for is refused there, and told to staff; the rest is another move's.
+          await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient }, scope, servingRef, dest);
+          throw changed();
+        }
         // #2450: a page at a time into the destination's stage, so a scope of any size moves.
         const { dump, loadStamp: sourceStamp, revision: sourceRevision, meta } = await transferScope(
           source, dest, { from: scopeId }, { retry: retryTransient, maxBytes: copyMaxBytes },
@@ -9853,10 +9865,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const mark = dumpMetaValue(meta, CARRIED_AWAY_KEY);
         /** One store at both ends: a version with no script of its own is served by the script the move goes to. */
         let oneStore = !moveId;
-        // In the words of a bind that lost the same race: a rebind's client reads its review again.
-        const changed = () => routeOpts.bind?.expectedServing
-          ? rebindRaceRefusal(routeOpts.bind.expectedServing.vertical)
-          : new ControlPlaneError(412, `scope ${scopeId} changed while its data was being moved, so nothing was moved or bound. Reload the scope and retry`);
         const land = async () => {
           if (mark !== null) {
             throw new CarriedAwaySource(
@@ -9920,6 +9928,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return at !== 'unfenced' && (at.loadStamp !== sourceStamp || at.revision !== sourceRevision);
         };
         if (restored === null) await abandonStage();
+        else landedStamp = restoredStamp;
         if (signIn && moveId) await settleReplaced(moveId);
         const { waits } = routeOpts;
         let changedSince = restored === null || await sourceChanged();
@@ -10362,9 +10371,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             : new ControlPlaneError(502, `the copy of scope ${spec.scopeId} could not reach both of its scripts to finish`);
         }
         const expected = spec.expected;
+        // Again: the copy took as long as it took, and the target may have been loaded or written to meanwhile.
+        const destMarker = await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient }, scope, spec.destRef, dest);
         return carryWith(c, scope, versionId, {
           moveId: spec.moveId, erasureEpoch: spec.erasureEpoch, from: spec.sourceRef, to: spec.destRef,
-          source, dest, restoredStamp: spec.restoredStamp, leasedAt: lease.renewedAt, expected,
+          source, dest, restoredStamp: spec.restoredStamp, leasedAt: lease.renewedAt, expected, ...(destMarker ? { destMarker } : {}),
         }, async () => done);
       });
     } catch (e) {

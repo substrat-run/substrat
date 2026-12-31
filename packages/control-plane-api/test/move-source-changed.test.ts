@@ -401,6 +401,59 @@ describe('a move whose source changes after its copy was read', () => {
       expect(storeOf(two, sid).ids).toEqual(['theirs']);
     });
 
+    /** The first copy lands and its source is written to, so there is a second; `between` happens to the target in the meantime. */
+    const betweenCopies = (sid: ScopeId, from: string, between: (to: string) => void) => {
+      hooks.scope = sid;
+      const to = [...stores.keys()];
+      hooks.afterLoad = once(() => {
+        write(from, sid, 'late');
+        between([...stores.keys()].find((k) => !to.includes(k) && k.endsWith(` ${sid}`))!.split(' ')[0]!);
+      });
+    };
+    it.each(PATHS)('%s does not load over what another load left in its target between two copies', async (_, make) => {
+      const { sid, go } = await make();
+      const from = await routed(sid);
+      const before = await record(sid);
+      betweenCopies(sid, from, (to) => void stores.set(`${to} ${sid}`, { ids: ['theirs'], loadStamp: ulid(), revision: 9 }));
+      await refused(await go(), sid, /holds data of .*no move/);
+      expect([await record(sid), heldBy(sid), await told(sid)]).toEqual([before, [['first', 'late'], ['theirs']], ['target-holds-data']]);
+      await refused(await go(), sid, /holds data of .*no move/);
+      expect([heldBy(sid), await told(sid)]).toEqual([[['first', 'late'], ['theirs']], ['target-holds-data']]);
+    });
+
+    // A bind looks at the target before the source, and the refusal comes at its seal.
+    it.each(MOVES.slice(PATHS.length))('%s leaves what another load left in its target after its copy, then and on the next try', async (_, make) => {
+      const { sid, go } = await make();
+      const before = await record(sid);
+      betweenCopies(sid, await routed(sid), (to) => void stores.set(`${to} ${sid}`, { ids: ['theirs'], loadStamp: ulid(), revision: 9 }));
+      expect((await go()).status).toBe(412);
+      await refused(await go(), sid, /holds data of .*no move/);
+      expect([await record(sid), heldBy(sid), await told(sid)]).toEqual([before, [['first', 'late'], ['theirs']], ['target-holds-data']]);
+    });
+
+    it.each(MOVES)("%s copies again over its own copy, whatever that copy's own work wrote there", async (_, make) => {
+      const { sid, go } = await make();
+      const from = await routed(sid);
+      betweenCopies(sid, from, (to) => write(to, sid, 'its own work'));
+      const res = await go();
+      const text = await res.text();
+      expect([res.status < 300, (JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved], text).toEqual([true, undefined]);
+      expect(storeOf(await routed(sid), sid).ids).toEqual(['first', 'late']);
+      expect(await told(sid)).not.toContain('target-holds-data');
+    });
+
+    it('a target that another move loaded between two copies is left to that one, and staff get no row', async () => {
+      const { slug, sid } = await legacy();
+      const from = await routed(sid);
+      betweenCopies(sid, from, (to) => void stores.set(`${to} ${sid}`, { ids: ['theirs'], loadStamp: 'the-other-load', revision: 9 }));
+      const other = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, sid, from, other, { role: 'source' });
+      await host.admin.recordScopeScriptCopy(staff, t, sid, stableDeploymentRefFor(slug), other, { role: 'destination', loadStamp: 'the-other-load' });
+      const res = await post(`/tenants/${t}/scopes/${sid}/adopt-serving`);
+      expect(res.status, await res.clone().text()).toBe(412);
+      expect([heldBy(sid), await told(sid)]).toEqual([[['first', 'late'], ['theirs']], []]);
+    });
+
     it('an environment served from its script already is asked before its next version is uploaded', async () => {
       const { sid, go } = await environment('child');
       expect((await go()).status).toBe(200);
@@ -447,7 +500,7 @@ describe('a move whose source changes after its copy was read', () => {
       expect([await routed(sid), storeOf(one, sid).ids]).toEqual([one, ['first', 'later']]);
     });
 
-    // One earlier move's entries: [this script's end, whether its stamp is that of the data here, the other script's end, the answer].
+    // One earlier move's entries: [this script's end, whether its stamp is that of the data here, the other script's end where it has an entry, the answer].
     it.each([
       ['a move that died with its data loaded', 'destination', 'retained', true, 'retained', 200],
       ['a copy its own move was to replace', 'destination', 'done', true, 'done', 200],
@@ -457,15 +510,17 @@ describe('a move whose source changes after its copy was read', () => {
       ['something else, where a move loaded nothing', 'destination', 'retained', null, 'retained', 409],
       ['the scope as it was served there', 'destination', 'done', true, 'eligible', 409],
       ['the scope as it ran there, where a move of it died', 'source', 'retained', false, 'retained', 409],
+      ['the scope as it ran there, where a move of it never named its target', 'source', 'retained', false, undefined, 409],
+      ['something a move loaded that names no script it came from', 'destination', 'retained', true, undefined, 409],
     ] as const)('a target that holds the data of %s', async (_, role, end, loaded, otherEnd, status) => {
       const { sid, one, two, there } = await twoScripts();
       const [moveId, stamp] = [ulid(), ulid()];
       const other = role === 'source' ? 'destination' : 'source';
       const stampOf = (r: typeof role | typeof other, own: string | null) => (r === 'destination' && own ? { loadStamp: own } : {});
       await host.admin.recordScopeScriptCopy(staff, t, sid, two, moveId, { role, ...stampOf(role, loaded === null ? null : loaded ? stamp : ulid()) });
-      await host.admin.recordScopeScriptCopy(staff, t, sid, one, moveId, { role: other, ...stampOf(other, ulid()) });
+      if (otherEnd) await host.admin.recordScopeScriptCopy(staff, t, sid, one, moveId, { role: other, ...stampOf(other, ulid()) });
       await host.admin.settleScopeScriptCopy(staff, t, sid, two, moveId, end);
-      await host.admin.settleScopeScriptCopy(staff, t, sid, one, moveId, otherEnd, otherEnd === 'eligible' ? { loadStamp: ulid(), revision: '1' } : undefined);
+      if (otherEnd) await host.admin.settleScopeScriptCopy(staff, t, sid, one, moveId, otherEnd, otherEnd === 'eligible' ? { loadStamp: ulid(), revision: '1' } : undefined);
       Object.assign(storeOf(two, sid), { ids: ['theirs'], loadStamp: stamp });
       const res = await there();
       expect(res.status, await res.clone().text()).toBe(status);

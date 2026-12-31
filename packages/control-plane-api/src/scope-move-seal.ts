@@ -206,13 +206,14 @@ const accountedFor = (copies: Awaited<ReturnType<typeof listAllScopeScriptCopies
     if (c.scriptRef !== script || c.state === 'stranded') return false;
     const other = copies.find((o) => o.moveId === c.moveId && o.role !== null && o.role !== c.role);
     if (c.role === 'destination') {
-      if (c.loadStamp === null) return false; // it loaded nothing
+      // It loaded nothing, or names no script it came from.
+      if (c.loadStamp === null || other === undefined) return false;
       // A `done` target was served since, unless the same move copied again: then its source is `done` with no marker.
-      if (c.state === 'done' && !(other?.state === 'done' && other.loadStamp === null)) return false;
+      if (c.state === 'done' && !(other.state === 'done' && other.loadStamp === null)) return false;
     } else {
       if (c.state === 'done') return false; // the copy it named is gone
       // A source with no marker was left by its move only where that move's target is `done`: otherwise the scope stayed.
-      if (c.loadStamp === null) return other === undefined || other.state === 'done';
+      if (c.loadStamp === null) return c.role === null || other?.state === 'done';
     }
     return at !== 'unfenced' && c.loadStamp === at.loadStamp;
   });
