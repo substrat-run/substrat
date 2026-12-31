@@ -76,6 +76,8 @@ const SHARED_SCOPES = [
   // Two scripts of one app (moved-scope-reconcile.test.ts) — CP-less hosts, as a deployed app's are.
   'MOVED_FROM_SCOPE',
   'MOVED_TO_SCOPE',
+  'MOVE_WINDOW_A_SCOPE',
+  'MOVE_WINDOW_B_SCOPE',
   // #3540: scopes whose purges are due by event (purge-due.test.ts) — a CP-less host, so no directory is read.
   'PURGE_DUE_SCOPE',
   'REMOVED_PEER_SCOPE',

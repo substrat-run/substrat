@@ -1290,6 +1290,13 @@ describe('VerticalClient.loadMarker (#1722)', () => {
     ['a 501', () => Response.json({ error: 'redeploy it' }, { status: 501 })],
   ])('%s is unfenced', async (_n, res) => {
     await expect(client(res).loadMarker(s)).resolves.toBe('unfenced');
+    await expect(client(res).moveSeal(s, { act: 'release', moveId: 'm' })).resolves.toBe('unfenced');
+  });
+
+  it("gives a move the store's own word, and fails on any other shape", async () => {
+    const said = (body: object) => client(() => Response.json(body)).moveSeal(s, { act: 'release', moveId: 'm' });
+    expect([await said({ done: true }), await said({ refused: 'busy' })]).toEqual([{ done: true }, { refused: 'busy' }]);
+    await expect(said({ ok: true })).rejects.toMatchObject({ status: 502 });
   });
 
   it('a body that fails to read, a 5xx and a wrong shape are failures', async () => {

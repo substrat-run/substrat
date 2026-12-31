@@ -361,6 +361,7 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([S, X, 0, []], 'stageScopePage', 'stageScopeChanges'),
     ...each([S, lineage], 'markCopy', 'clearCopyMark'),
     ...each([T, {}, false], 'brokerDeadLetters', 'brokerQueue'),
+    moveSeal: [S, { act: 'release', moveId: X }],
     revokeCapability: [{ scopeId: S, capabilityId: X, actor: Y }],
     takeBackRoleSeat: [{ ...both, principal: X, roleKey: 'listener' }],
     revokeEntityGrant: [{ ...both, principalId: X, permission: 'crate:read', entity: { entityType: 'crate', entityId: X }, actor: Y }],
