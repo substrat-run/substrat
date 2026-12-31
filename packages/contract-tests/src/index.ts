@@ -5,6 +5,7 @@ export { directoryAdminAuditTransactionSuite, type DirectoryAuditFixture } from 
 export { listedReleaseContractSuite } from './listed-release-suite.js';
 export { directoryLakeContractSuite, type DirectoryLakeFixture } from './directory-lake-suite.js';
 export { accessSummaryContractSuite, type AccessSummaryFixture } from './access-summary-suite.js';
+export { egressPolicyContractSuite, type EgressPolicyFixture } from './egress-policy-suite.js';
 export { appEnvironmentsContractSuite, type AppEnvironmentsFixture } from './app-environments-suite.js';
 export { heldHostnamesContractSuite, type HeldHostnamesFixture } from './held-hostnames-suite.js';
 export { homeScopeContractSuite } from './home-scope-suite.js';

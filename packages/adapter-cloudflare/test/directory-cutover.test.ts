@@ -3331,7 +3331,7 @@ describe('directory cut-over, what a tenant’s scopes take up (K-68 step 3e)', 
 describe('directory cut-over, the tenant’s own row and its apps’ bindings (K-68 step 3e)', () => {
   const rowIn = (stub: DurableObjectStub, tenantId: string) =>
     runInDurableObject(stub, (_i, state) =>
-      state.storage.sql.exec(`SELECT name, status, deleting_at, serving_held_until, serving_checked_at, serving_notice, background_paused_until FROM tenants WHERE tenant_id = ?`, tenantId).toArray()[0]);
+      state.storage.sql.exec(`SELECT name, status, deleting_at, serving_held_until, serving_checked_at, serving_notice, background_paused_until, egress_policies FROM tenants WHERE tenant_id = ?`, tenantId).toArray()[0]);
   const bindingsIn = (stub: DurableObjectStub, tenantId: string) =>
     runInDurableObject(stub, (_i, state) =>
       state.storage.sql.exec(`SELECT caller_scope_id, vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ?`, tenantId).toArray());
@@ -3387,6 +3387,17 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     expect(await directory.claimServingCheck(other, NOW, '2020-01-01T00:00:00.000Z')).toBeNull();
     expect([await directory.recordServingNotice(t, 'warned'), await directory.recordServingNotice(t, 'warned')]).toEqual([true, false]);
     await same({ serving_checked_at: NOW, serving_notice: 'warned' });
+
+    // D-91: the tenant's own egress policy for an app, its admin row beside it in the object; a repeat writes neither.
+    const policy = { deny: ['api.example.com'] };
+    for (const changed of [true, false]) {
+      expect(await directory.setEgressPolicy(t, 'acme/crm', policy, entry(t, 'setEgressPolicy') as never)).toEqual({ changed, before: changed ? null : policy });
+    }
+    await same({ egress_policies: JSON.stringify({ 'acme/crm': policy }) });
+    expect(await actionsOf(directory, t, 'setEgressPolicy')).toEqual([[{ policy: null }, { vertical: 'acme/crm', policy }]]);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET egress_policies = NULL WHERE tenant_id = ?`, t));
+    expect(await directory.egressPolicyOf(t, 'acme/crm')).toEqual(policy);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET egress_policies = ? WHERE tenant_id = ?`, JSON.stringify({ 'acme/crm': policy }), t));
 
     // Read from the object, not the copy.
     await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'drift', serving_held_until = NULL, background_paused_until = NULL WHERE tenant_id = ?`, t));

@@ -1,7 +1,7 @@
 // D-83 (#3530 step 3): an app's environments, and K-64's home scope (#3625), in the ControlPlaneDO.
 import { env } from 'cloudflare:test';
 import { beforeAll } from 'vitest';
-import { appEnvironmentsContractSuite, homeScopeContractSuite } from '@substrat-run/contract-tests';
+import { appEnvironmentsContractSuite, egressPolicyContractSuite, homeScopeContractSuite } from '@substrat-run/contract-tests';
 import { webCryptoSecretBox } from '@substrat-run/kernel';
 import { warmControlPlane } from './do-warmup.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -14,5 +14,6 @@ const fixture = async () => {
 };
 
 appEnvironmentsContractSuite('adapter-cloudflare', fixture);
+egressPolicyContractSuite('adapter-cloudflare', fixture);
 // #3625 (K-64): the home scope, over the same directory.
 homeScopeContractSuite('adapter-cloudflare', fixture);

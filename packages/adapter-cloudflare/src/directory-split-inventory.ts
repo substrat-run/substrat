@@ -156,6 +156,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   ...['markScopeSettings', 'markScopeMove'].map((m) => row(m, 'transactionSync → D', 'tenant', 'none',
     'A scope’s delivery lock (`scope_sign_in_detached`, D, beside the row it reads): judged and written in one unit, with no admin row. ' +
     'For a cut-over tenant that unit is its object’s (`markSettingsIn`, `markMoveIn`).')),
+  row('setEgressPolicy', 'transactionSync → D', 'tenant', 'none', 'D-91: the tenant’s own egress policy for one app, on its row with the admin row, both D.'),
 ];
 
 /**
@@ -213,7 +214,6 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'D-88’s hard cap at the allowance: setServingHold’s write on the pause’s column, onto every tenant the payer pays for, so each D reads its own.'),
   row('setBackgroundPauseApart', 'writeAndAudit → crossing', 'both', 'projection',
     'setBackgroundPause where one of the payer’s tenants keeps its own row (K-68), as setServingHoldApart.'),
-  row('setEgressPolicy', 'writeAndAudit', 'tenant', 'none', 'D-91: the tenant’s own row and its admin row, both D.'),
   row('setTenantStatusJudged', 'writeAndAudit → crossing', 'both', 'projection', 'Authoritative in D; projected to G, X and the edge read model (D-77). Nothing decides from the copy. With `DIRECTORY_TENANT_CLAIMS=registry`, `setTenantStatus` first refuses an un-delete of a tenant the registry removed.'),
   row('reapTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone. `reapTenant` hands a tenant still cut over back to the directory first. Behind `DIRECTORY_TENANT_CLAIMS=registry` (off), G tombstones the id and frees the slug before the rows are emptied.'),
   row('deleteHostname', 'writeAndAudit → crossing', 'both', 'intent-first', 'Unbind in D, then release the claim in G.'),

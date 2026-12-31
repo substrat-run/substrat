@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UNSAFE_allowAllChecker, webCryptoSecretBox } from '@substrat-run/kernel';
-import { appEnvironmentsContractSuite, homeScopeContractSuite } from '@substrat-run/contract-tests';
+import { appEnvironmentsContractSuite, egressPolicyContractSuite, homeScopeContractSuite } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 
 const fixture = async () => {
@@ -19,5 +19,6 @@ const fixture = async () => {
 };
 
 appEnvironmentsContractSuite('adapter-sqlite', fixture);
+egressPolicyContractSuite('adapter-sqlite', fixture);
 // #3625 (K-64): the home scope, over the same directory.
 homeScopeContractSuite('adapter-sqlite', fixture);
