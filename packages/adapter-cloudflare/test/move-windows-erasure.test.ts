@@ -156,6 +156,23 @@ describe.each(MOVERS)('a person erased around %s', (_name, make) => {
     expect([await stateOf(n, from), await w.told(n), await letIn(n)]).toEqual([['done'], [], [null, null, n.owner]]);
   });
 
+  it('whose unclaimed owner seat an earlier script leaves open is owed until its old copy goes, which nobody is told of', async () => {
+    const { n, gone, go, from } = await make();
+    await w.identityAt('A', n.t).setPendingOwner(n.s, gone, undefined, 'gone@example.test');
+    await ok(go());
+    // Uploaded before the mark closed the seat: it takes the mark, and the seat is as it was.
+    at('after', `${CARRY}append`, 'A', async () => {
+      await sqlIn(n, 'A', 'INSERT INTO pending_owner (scope_id, principal, claim_until) VALUES (?, ?, 0)', n.s, gone);
+      await sqlIn(n, 'A', "UPDATE owner_address SET email = 'gone@example.test' WHERE scope_id = ?", n.s);
+    });
+    const erased = await w.shred(n, gone);
+    expect(erased.status, erased.text).toBe(202);
+    await w.sweep();
+    expect([await stateOf(n, from), (await w.told(n)).filter((row) => row.startsWith('source-copy'))]).toEqual([['done'], []]);
+    expect(await w.retryErasures()).toMatchObject({ owed: 0 });
+    expect(await letIn(n)).toEqual([null, null, n.owner]);
+  });
+
   it.each(['before the move', 'after the clean-up'])('%s stays out where the app is moved back to', async (when) => {
     const { n, gone, go, back } = await make();
     if (when === 'before the move') await ok(w.shred(n, gone));

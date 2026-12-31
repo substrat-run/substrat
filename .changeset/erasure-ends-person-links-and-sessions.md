@@ -7,4 +7,4 @@
 '@substrat-run/vertical-auth': patch
 ---
 
-A person's erasure revokes the links they made and any sign-in link to their seat, closes an owner seat they had not claimed, and deletes the refresh tokens kept for their sign-in.
+A person's erasure revokes the links they made and any sign-in link to their seat, closes an owner seat they had not claimed, and deletes the refresh tokens kept for their sign-in. Removing a member deletes those tokens too, where the sign-in is bound nowhere else.
