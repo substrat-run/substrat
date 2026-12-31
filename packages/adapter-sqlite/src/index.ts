@@ -3,7 +3,11 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
-import { LIVE_MODE_HEADER, PROBLEM_CONTENT_TYPE, plainIntegers, problemForStatus, toWireFailure as wireFailureOf } from '@substrat-run/contracts';
+import {
+  type EgressTenantPolicy,
+  type EgressPolicyAnswer,
+  egressTenantPolicySchema,
+  verticalSlug, LIVE_MODE_HEADER, PROBLEM_CONTENT_TYPE, plainIntegers, problemForStatus, toWireFailure as wireFailureOf } from '@substrat-run/contracts';
 import { expiresAfter, watchConnection, type WatchedConnection } from './read-signals.js';
 import {
   PRODUCTION_ENVIRONMENT,
@@ -852,6 +856,10 @@ import {
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
+  EGRESS_POLICIES_COLUMN,
+  egressPolicyIn,
+  egressPolicyWrite,
+  type EgressPolicyWrite,
   ENVIRONMENT_SECRETS_DDL,
   assertEnvironmentSetting,
   environmentSecretsIn,
@@ -16236,6 +16244,20 @@ export class SqliteScopeHost implements ScopeHost {
         );
         return { payer, tenants };
       },
+      setEgressPolicy: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, policy: EgressTenantPolicy | null) => {
+        const app = verticalSlug.parse(vertical);
+        const next = policy === null ? null : egressTenantPolicySchema.parse(policy);
+        let out!: EgressPolicyWrite;
+        this.directoryWriteAndAudit(() => {
+          const row = this.directory.prepare('SELECT egress_policies AS held FROM tenants WHERE tenant_id = ?').get(tenantId) as { held: string | null } | undefined;
+          if (!row) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+          out = egressPolicyWrite(row.held, app, next);
+          return out.changed && this.directory.prepare('UPDATE tenants SET egress_policies = ? WHERE tenant_id = ?').run(out.column, tenantId).changes > 0;
+        }, () => this.recordAdmin(actor, 'setEgressPolicy', { tenantId, vertical: app }, { policy: out.before }, { vertical: app, policy: egressPolicyIn(out.column, app) }));
+        return { changed: out.changed, before: out.before };
+      },
+      egressPolicyOf: async (_actor: PlatformActorId, tenantId: TenantId, vertical: string) =>
+        egressPolicyIn((this.directory.prepare('SELECT egress_policies AS held FROM tenants WHERE tenant_id = ?').get(tenantId) as { held: string | null } | undefined)?.held ?? null, vertical),
       backgroundPauseOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
         (this.directory.prepare('SELECT background_paused_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
       backgroundHoldOf: async (_actor: PlatformActorId, tenantId: TenantId) => {
@@ -17322,7 +17344,7 @@ export class SqliteScopeHost implements ScopeHost {
           // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
           adminArchiveKeyRecords(redactionSqlOf(this.directory)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());
           return this.directory
-            .prepare(`UPDATE tenants SET status = 'reaped', deleting_at = NULL WHERE tenant_id = ?`)
+            .prepare(`UPDATE tenants SET status = 'reaped', deleting_at = NULL, egress_policies = NULL WHERE tenant_id = ?`)
             .run(tenantId).changes > 0;
         }, () => this.recordAdmin(
           actor,
@@ -19615,6 +19637,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'tenants', 'serving_notice', 'serving_notice TEXT');
     // D-88's hard cap at the allowance: when the tenant's payer's background pause lapses (NULL = running).
     this.ensureColumn(this.directory, 'tenants', 'background_paused_until', 'background_paused_until TEXT');
+    // D-91: the tenant's own egress policy per app (kernel `egress-policy.ts`). NULL narrows nothing.
+    this.ensureColumn(this.directory, 'tenants', 'egress_policies', EGRESS_POLICIES_COLUMN);
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');

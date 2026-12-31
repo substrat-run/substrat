@@ -24,6 +24,8 @@ import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
 import type { DueOwedErasure, OwedErasureAttempt } from './owed-erasure.js';
 import type {
+  EgressTenantPolicy,
+  EgressPolicyAnswer,
   OnBehalfOf,
   ExportReadInput,
   ExportedBatch,
@@ -4392,6 +4394,16 @@ export interface HostAdmin {
    * tenant: `not_found`.
    */
   setBackgroundPause?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
+  /**
+   * D-91's answer 4: set the tenant's own egress policy for the app registered as `vertical`, or take it
+   * away (null, or a policy that narrows nothing). It narrows the hosts the app's version declares and
+   * never widens them. Audited with the policy before and after; a write that changes nothing writes no row.
+   * Judged and written in one transaction on the tenant's own row. Optional: a host without it stores
+   * none. Unknown tenant: `not_found`; stored policies that cannot be read: `conflict`.
+   */
+  setEgressPolicy?(actor: PlatformActorId, tenantId: TenantId, vertical: string, policy: EgressTenantPolicy | null): Promise<{ changed: boolean; before: EgressPolicyAnswer }>;
+  /** The tenant's own egress policy for the app, null for none, `'unreadable'` when what is stored is not one. Unknown tenant: null. */
+  egressPolicyOf?(actor: PlatformActorId, tenantId: TenantId, vertical: string): Promise<EgressPolicyAnswer>;
   /** The background pause on a tenant's own row (`setBackgroundPause`): when it lapses, or null for none. Unknown tenant: null. */
   backgroundPauseOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**

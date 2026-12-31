@@ -1,8 +1,9 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { EgressGateEntrypoint, type EgressGateOptions } from '@substrat-run/adapter-cloudflare/egress-gate';
+import { EgressGateEntrypoint } from '@substrat-run/adapter-cloudflare/egress-gate';
 import { FacetEgressEntrypoint } from '@substrat-run/adapter-cloudflare';
 import type { PlatformHostBuild } from '@substrat-run/contracts';
-import { fenceGatedCall, type Env as EgressEnv } from '../src/worker.js';
+import { gateAndFence } from '../src/egress-gate-entry.js';
+import type { Env as EgressEnv } from '../src/worker.js';
 
 /**
  * The chain gate-attest.workerd.test.ts drives (D-91, broker RFC §6.4): an app's code in a facet loaded
@@ -21,6 +22,8 @@ interface Scope {
   app: string;
   status: 'active' | 'suspended';
   primary: boolean;
+  /** The tenant's egress policy as the directory answers it; absent, the answer carries none, as a router from before it. */
+  policy?: unknown;
 }
 
 let BUILDS: readonly PlatformHostBuild[] = [];
@@ -29,15 +32,20 @@ let DIRECTORY: Record<string, Scope> = {};
 let UPLOAD: unknown = undefined;
 const resolved: unknown[] = [];
 const verdicts: string[] = [];
+/** How many times a call asked the directory. */
+let asks = 0;
+let directoryDown = false;
 
 const directory: EgressEnv['PEER_CALLS'] = {
   // Never reached: a gated call asks the directory only who calls.
   invoke: async () => { throw new Error('the gate made a peer call'); },
   gatedCaller: async ({ tenantId, scopeId, app }: { tenantId: string; scopeId: string; app: string }) => {
+    asks++;
+    if (directoryDown) throw new Error('directory unreachable');
     const s = DIRECTORY[scopeId];
     if (!s || s.tenant !== tenantId || s.app !== app) return { state: 'unknown', primary: false };
     if (s.status !== 'active') return { state: 'inactive', primary: false };
-    return { state: 'ok', primary: s.primary };
+    return { state: 'ok', primary: s.primary, ...(s.policy !== undefined ? { egressPolicy: s.policy } : {}) };
   },
 };
 
@@ -50,7 +58,7 @@ const credentials = {
 
 /** The worker's gate, forwarding to its fence with the stand-ins above. */
 export class EgressGate extends EgressGateEntrypoint {
-  protected override gateOptions(): EgressGateOptions {
+  override fetch(request: Request): Promise<Response> {
     const props = this.ctx.props;
     const env: EgressEnv = {
       ...(this.env as EgressEnv),
@@ -58,7 +66,7 @@ export class EgressGate extends EgressGateEntrypoint {
       CREDENTIALS: credentials as never,
       ANALYTICS: { writeDataPoint: (p: { blobs?: string[] }) => void verdicts.push(p.blobs?.[1] ?? '') } as unknown as AnalyticsEngineDataset,
     };
-    return { forward: (request) => fenceGatedCall(request, props, env, this.ctx, { builds: BUILDS }) };
+    return gateAndFence(request, props, env, this.ctx, { builds: BUILDS });
   }
 }
 
@@ -78,7 +86,7 @@ const APP = `export default {
     for (const t of tries) {
       const init = { method: t.method ?? 'GET', headers: t.headers ?? {} };
       const res = t.binding ? await env.SUBSTRAT_EGRESS_GATE.fetch(t.url, init) : await fetch(t.url, init);
-      out.push({ status: res.status, platform: res.headers.get('x-substrat-egress') });
+      out.push({ status: res.status, platform: res.headers.get('x-substrat-egress'), ...(res.status === 403 && !res.headers.get('x-substrat-egress') ? { code: (await res.json()).code } : {}) });
     }
     return Response.json(out);
   },
@@ -87,6 +95,7 @@ const APP = `export default {
 interface Run {
   builds?: PlatformHostBuild[];
   directory?: Record<string, Scope>;
+  directoryDown?: boolean;
   upload: unknown;
   /** The tenant and scope the platform pins for the facet. */
   pin: { tenant: string; scope: string };
@@ -102,6 +111,8 @@ export default class Host extends WorkerEntrypoint<EgressEnv & { LOADER: WorkerL
     const run = (await request.json()) as Run;
     if (run.builds) BUILDS = run.builds;
     if (run.directory) DIRECTORY = run.directory;
+    directoryDown = run.directoryDown === true;
+    asks = 0;
     UPLOAD = run.upload;
     resolved.length = 0;
     verdicts.length = 0;
@@ -119,6 +130,6 @@ export default class Host extends WorkerEntrypoint<EgressEnv & { LOADER: WorkerL
     } as never).getEntrypoint();
     loads++;
     const res = await app.fetch(new Request(`http://app/${loads}`, { method: 'POST', body: JSON.stringify(run.tries) }));
-    return Response.json({ calls: await res.json(), resolved: [...resolved], verdicts: [...verdicts] });
+    return Response.json({ calls: await res.json(), resolved: [...resolved], verdicts: [...verdicts], asks });
   }
 }

@@ -1,5 +1,7 @@
 import { scopeMovedOf } from './scope-moved.js';
-import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+import type {
+  EgressTenantPolicy,
+  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -8,6 +10,7 @@ import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
 import { connectorRoutePayload, EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import {
+  egressTenantPolicySchema,
   delegatedReadParams,
   operationSeriesCount,
   fromWireFailure,
@@ -1075,6 +1078,9 @@ export interface ControlPlaneStub {
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
+  /** D-91: the tenant's own egress policy for one app; called through `reply`. */
+  setEgressPolicy(tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit: AdminEntry): Promise<{ changed: boolean; before: EgressPolicyAnswer }>;
+  egressPolicyOf(tenantId: string, vertical: string): Promise<EgressPolicyAnswer>;
   backgroundHoldOf(tenantId: string): Promise<string | null>;
   tenantStatusOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
@@ -13165,6 +13171,11 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const changed of paused.changed ?? paused.tenants) await this.deliverLifecycles(actor, { tenantId: changed as TenantId });
         return { payer: paused.payer as TenantId, tenants: paused.tenants.map((t) => t as TenantId) };
       },
+      setEgressPolicy: async (actor, tenantId, vertical: string, policy: EgressTenantPolicy | null) =>
+        // Judged on the stored policies and audited in the DO's one write; it fills `before` and `after`.
+        this.directory('setEgressPolicy', tenantId, verticalSlug.parse(vertical), policy === null ? null : egressTenantPolicySchema.parse(policy),
+          this.adminEntry(actor, 'setEgressPolicy', { tenantId, vertical }, null, null)),
+      egressPolicyOf: async (_actor, tenantId, vertical: string) => this.cp.egressPolicyOf(tenantId, vertical),
       backgroundPauseOf: async (_actor, tenantId) => this.cp.backgroundPauseOf(tenantId),
       backgroundHoldOf: async (_actor, tenantId) => this.cp.backgroundHoldOf(tenantId),
       tenantStatusOf: async (_actor, tenantId) => {

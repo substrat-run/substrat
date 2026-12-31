@@ -23,7 +23,7 @@
  * `ambiguous` names a placement the RFC leaves open or does not cover, and what this PR assumed.
  * The PR lists every one of them for the owner.
  */
-import { APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS, APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS, APP_ENVIRONMENT_EFFECTS_COLUMNS, APP_ENVIRONMENT_PEER_PAIRS_COLUMNS, APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS, APP_ENVIRONMENT_SERVING_COLUMNS, APP_ENVIRONMENT_SETTINGS_COLUMNS, DIRECTORY_CLAIMS_DDL, DIRECTORY_CROSSINGS_DDL, executableSqlStatements } from '@substrat-run/kernel';
+import { APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS, APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS, APP_ENVIRONMENT_EFFECTS_COLUMNS, APP_ENVIRONMENT_PEER_PAIRS_COLUMNS, APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS, APP_ENVIRONMENT_SERVING_COLUMNS, APP_ENVIRONMENT_SETTINGS_COLUMNS, DIRECTORY_CLAIMS_DDL, DIRECTORY_CROSSINGS_DDL, EGRESS_POLICIES_COLUMN, executableSqlStatements } from '@substrat-run/kernel';
 import { ACCESS_LOG_ACTOR_INDEX_DROP, DIRECTORY_DDL_PLAN } from './control-plane-do.js';
 
 export type DirectoryObjectKind = 'registry' | 'tenant';
@@ -373,6 +373,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['tenants', 'serving_checked_at TEXT'],
   ['tenants', 'serving_notice TEXT'],
   ['tenants', 'background_paused_until TEXT'],
+  ['tenants', EGRESS_POLICIES_COLUMN],
   ['hostnames', 'custom_hostname_id TEXT'],
   ['hostnames', 'validation_records TEXT'],
   ['_substrat_tenant_tuples', 'revoked_at TEXT'],

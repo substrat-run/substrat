@@ -196,6 +196,9 @@ import {
   type ContractBindingTo,
   type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
+  EGRESS_POLICIES_COLUMN,
+  egressPolicyIn,
+  egressPolicyWrite,
   ENVIRONMENT_SECRETS_DDL,
   environmentSecretsIn,
   type EnvironmentSecretRow,
@@ -658,6 +661,8 @@ import {
   TENANTS,
   writePeerBindingIn,
   writeBackgroundPauseIn,
+  setEgressPolicyIn,
+  type EgressPolicySet,
   writeServingHoldIn,
   writeServingNoticeIn,
   writeTenantNameIn,
@@ -822,6 +827,8 @@ import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjec
 import { DIRECTORY_OBJECT_REWIND_REFUSED, DIRECTORY_OBJECT_REWIND_TIME_HELD, type DirectoryObjectBookmarkForTime, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
+  EgressTenantPolicy,
+  EgressPolicyAnswer,
   AdminLogEntry,
   OnBehalfOf,
   PrincipalId,
@@ -2484,6 +2491,7 @@ export const REPLIED_METHODS = [
   'setTenantStatus',
   'setServingHold',
   'setBackgroundPause',
+  'setEgressPolicy',
   'markScopeStoresFenced',
   'reapTenant',
   'setTenantName',
@@ -4213,6 +4221,8 @@ export class ControlPlaneDO extends DurableObject {
     // D-88's hard cap at the allowance: when the tenant's payer's background pause lapses (NULL =
     // running). Written as the hold is, onto every tenant the payer pays for. See setBackgroundPause.
     this.addColumn('tenants', 'background_paused_until TEXT');
+    // D-91: the tenant's own egress policy per app (kernel `egress-policy.ts`). NULL narrows nothing.
+    this.addColumn('tenants', EGRESS_POLICIES_COLUMN);
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.addColumn('hostnames', 'custom_hostname_id TEXT');
     this.addColumn('hostnames', 'validation_records TEXT');
@@ -5235,7 +5245,7 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover!.scopeWrite<TenantRowOpResult>(tenantId, { kind: 'tenantRow', op }).then((r) => r.row as T);
   }
 
-  private tenantRowRead(tenantId: string): Promise<(TenantRow & { serving_held_until: string | null; background_paused_until?: string | null }) | null> {
+  private tenantRowRead(tenantId: string): Promise<(TenantRow & { serving_held_until: string | null; background_paused_until?: string | null; egress_policies?: string | null }) | null> {
     return this.directoryCutover!.tupleRead(tenantId, { kind: 'tenantRow' });
   }
 
@@ -5538,7 +5548,7 @@ export class ControlPlaneDO extends DurableObject {
       // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
       adminArchiveKeyRecords(doRedactionSql(this.sql)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());
       const reaped = this.sql.exec(
-        "UPDATE tenants SET status = 'reaped', deleting_at = NULL WHERE tenant_id = ?",
+        "UPDATE tenants SET status = 'reaped', deleting_at = NULL, egress_policies = NULL WHERE tenant_id = ?",
         tenantId,
       ).rowsWritten > 0;
       // Its scopes were reaped one by one, each forgetting its own; any left over go here.
@@ -5740,6 +5750,27 @@ export class ControlPlaneDO extends DurableObject {
       }
     }
     return due;
+  }
+
+  /** D-91: the tenant's own egress policy for one app, set or taken away with its admin row (`HostAdmin.setEgressPolicy`). */
+  setEgressPolicy(tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit?: AdminEntryInput): EgressPolicySet | Promise<EgressPolicySet> {
+    if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+    if (this.tenantRowCutOver(tenantId)) {
+      return this.scopeStep(tenantId, async () => {
+        // Judged here first, so a refusal keeps its code: one thrown in the object crosses the hop as text.
+        egressPolicyWrite((await this.tenantRowRead(tenantId))?.egress_policies ?? null, vertical, policy);
+        return this.tenantRowFirst<EgressPolicySet>(tenantId, { kind: 'egress', vertical, policy, audit: cutoverEntryOf(audit) });
+      });
+    }
+    const store = { sql: this.sql, admin: (entry: unknown) => this.recordAdmin(entry as AdminEntryInput) };
+    return this.ctx.storage.transactionSync(() => setEgressPolicyIn(store, tenantId, vertical, policy, cutoverEntryOf(audit)));
+  }
+
+  /** D-91: the tenant's own egress policy for one app (`HostAdmin.egressPolicyOf`). */
+  egressPolicyOf(tenantId: string, vertical: string): EgressPolicyAnswer | Promise<EgressPolicyAnswer> {
+    if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => egressPolicyIn(r?.egress_policies ?? null, vertical));
+    const row = this.sql.exec('SELECT egress_policies AS held FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { held: string | null } | undefined;
+    return egressPolicyIn(row?.held ?? null, vertical);
   }
 
   /** The background pause on a tenant's own row (`setBackgroundPause`), or null. */
