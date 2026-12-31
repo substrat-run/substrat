@@ -252,7 +252,7 @@ describe.each(MOVERS)('%s', (_name, make) => {
     }
     const landed: unknown[] = [];
     w.steps.before = async (at) => {
-      if (at.s === n.s && stepOf(at) === 'release A') landed.push(await late!().then(() => 'landed', () => 'refused'));
+      if (late && at.s === n.s && stepOf(at) === 'release A') landed.push(await late().then(() => 'landed', () => 'refused'));
     };
     expect((await go()).status).toBeGreaterThanOrEqual(400);
     expect(landed).toEqual(['refused']);
