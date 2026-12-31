@@ -38,13 +38,14 @@ describe('connector calls into the recorder (#1691)', () => {
   });
 
   /**
-   * A provider that answers by path: `/ok` 200, `/fail` 500 with an error body that
+   * A provider that answers by path: `/ok` 200, `/unchanged` 304, `/fail` 500 with an error body that
    * echoes the request (as real ones do), `/throw` rejects with the credential in its
    * message, `/hang` waits for the host's timeout.
    */
   const provider: FetchLike = async (input, init) => {
     const url = new URL(String(input));
     if (url.pathname === '/ok') return new Response('{}', { status: 200 });
+    if (url.pathname === '/unchanged') return new Response(null, { status: 304 });
     if (url.pathname === '/fail') {
       return new Response(`bad request: ${String(init?.body)} with ${url.search}`, { status: 500 });
     }
@@ -183,6 +184,14 @@ describe('connector calls into the recorder (#1691)', () => {
       // Timed where the call is made: a real duration (seconds), never absent.
       for (const r of records) expect(r['http.client.request.duration']).toBeGreaterThanOrEqual(0);
     });
+  });
+
+  it('a connection left erroring on a 304 is healthy again at its next 304', async () => {
+    const w = await world();
+    await w.host.admin.recordConnectionUse(w.id, { ok: false, error: 'HTTP 304 from scrive' });
+    expect((await w.health()).status).toBe('error');
+    expect(await w.call('/unchanged')).toBe('resolved');
+    expect(await w.health()).toMatchObject({ status: 'active', lastError: null, lastOkAt: expect.any(String) });
   });
 
   describe('an untimed settlement is still a call (#1691)', () => {
