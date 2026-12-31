@@ -379,6 +379,10 @@ export const INDEX_VALUE_EXPORTS = [
   // The module intents' count toward the cap, the same on both hosts: reports and routed deliveries have their own rooms.
   'MODULE_INTENT_ROOM_PARAMS',
   'MODULE_INTENT_ROOM_SQL',
+  // A move's two stores held still while its route changes: how long, and until when the route may.
+  'MOVE_FLIP_MS',
+  'MOVE_SEAL_MAX_MS',
+  'MOVE_SEAL_MS',
   'NEWEST_EVENT_SQL',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
@@ -1358,6 +1362,8 @@ export const INDEX_VALUE_EXPORTS = [
   'jobRunListLimit',
   'jobRunOf',
   'jobSystemKeysOf',
+  // A move's two stores held still while its route changes: the scope's store judges, the control plane asks.
+  'judgeMoveSeal',
   'judgeReadAnswers',
   'judgedBindingsOf',
   'kernelJobFor',
@@ -1474,7 +1480,10 @@ export const INDEX_VALUE_EXPORTS = [
   'moduleMigrations',
   'moduleRowsErased',
   'moveImportCursor',
+  'moveSealInForce',
   'moveSwitch',
+  // Which ends of a move were not held still, written on the bind's admin row by both adapters.
+  'moveUnheldOf',
   // D-83 (#3530 step 5): the named environment a scope is and may act as now (active, pinned), or null.
   'namedEnvironmentScopeIn',
   'newImpersonationSession',

@@ -89,7 +89,7 @@ export const SCOPE_WORK_ORIGINS = {
     'discardKeptCopy', 'wipeCarried', 'loadMarker', 'markCopy', 'clearCopyMark', 'isCopy', 'isCleanRoomCopy',
     'worldBuildOpenedAt', 'openWorldBuild', 'closeWorldBuild',
     'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'discardStagedDumpPlatform',
-    'keptCopyPlatform', 'releaseKeptCopyPlatform', 'wipeCarriedPlatform', 'loadMarkerPlatform',
+    'keptCopyPlatform', 'releaseKeptCopyPlatform', 'wipeCarriedPlatform', 'loadMarkerPlatform', 'moveSealPlatform',
   ],
   lifecycle: ['lifecycle', 'setLifecycle'],
   sweep: [

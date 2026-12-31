@@ -60,6 +60,22 @@ export async function listAllScopeScriptCopies(
   }
 }
 
+/**
+ * Whether another move that may still land is going to this script. Its target is then not for a move that ended to
+ * empty, whatever that one had loaded there.
+ */
+export async function anotherMoveGoesTo(
+  admin: Pick<HostAdmin, 'listScopeScriptCopies'>, actor: PlatformActorId,
+  { tenantId, scopeId }: { tenantId: TenantId; scopeId: ScopeId }, script: string,
+  /** The move that ended, and any others known to have: a sweep's claim renews the lease of a move that died. */
+  ended: readonly string[],
+): Promise<boolean> {
+  const now = Date.now();
+  return (await listAllScopeScriptCopies(admin, actor, tenantId, scopeId)).some((c) =>
+    c.scriptRef === script && !ended.includes(c.moveId) && c.role === 'destination' && c.state === 'pending'
+    && c.leaseUntil !== null && Date.parse(c.leaseUntil) > now);
+}
+
 /** The directory's current routing decision, with no fallback to a different script. */
 async function routeOf(input: ScopeCopyCleanup, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
   const scope = await input.admin.getScopeRecord(input.actor, tenantId, scopeId);
@@ -91,13 +107,36 @@ const RELEASE_TRIES = 3;
 /** What `releaseLiveCopy` needs of the directory, and of the deployment holding the store. */
 export type LiveCopyAdmin = Pick<HostAdmin,
   'getScopeRecord' | 'getVersion' | 'listScopeScriptCopies' | 'settleScopeScriptCopy' | 'recordKeptCopyResolution' | 'recordOpsFailure'>;
-export type LiveCopyHolder = Pick<VerticalClient, 'keptCopy' | 'loadMarker' | 'releaseKeptCopy'>;
+export type LiveCopyHolder = Pick<VerticalClient, 'keptCopy' | 'loadMarker' | 'releaseKeptCopy'> & Partial<Pick<VerticalClient, 'moveSeal'>>;
+
+/**
+ * Open a store a move left (`MoveSealCall`, `leave`) where the scope is routed to it again without a load: the route is
+ * what says which store takes writes. Which move left it is read before the route, and the opening names that move, so
+ * one that leaves the store meanwhile stands. True when this opened it.
+ */
+export async function openServedStore(
+  { admin, actor }: { admin: Pick<HostAdmin, 'getScopeRecord' | 'getVersion'>; actor: PlatformActorId },
+  { tenantId, scopeId }: { tenantId: TenantId; scopeId: ScopeId },
+  script: string,
+  holder: Partial<Pick<VerticalClient, 'moveSeal'>>,
+  routeNow?: () => Promise<string | null>,
+): Promise<boolean> {
+  if (typeof holder.moveSeal !== 'function') return false;
+  const asked = await holder.moveSeal(scopeId, { act: 'open', moveId: null });
+  if (asked === 'unfenced' || !('left' in asked) || asked.left === undefined) return false;
+  const scope = routeNow ? null : await admin.getScopeRecord(actor, tenantId, scopeId);
+  const route = routeNow ? await routeNow() : scope ? await routeOfScope({ admin, actor }, scope) : null;
+  if (route !== script) return false;
+  const opened = await holder.moveSeal(scopeId, { act: 'open', moveId: asked.left });
+  return opened !== 'unfenced' && 'done' in opened;
+}
 
 /**
  * Take a kept copy's mark off the store a scope is served from (#1722). A wipe that is refused marks the store it
  * was sent to, and a move back to that script can land between the wipe's reading of the route and the wipe, or
  * between the move's load and its route change. The mark then stands on the live store, which runs no background
  * work and refuses every load. So whoever may have marked a store, or has just routed a scope to one, asks here.
+ * One a move left is opened first (`openServedStore`).
  *
  * `script` is where `holder`'s store is. Nothing is done where there is no mark (`unmarked`) or where the scope is
  * not routed to that script (`elsewhere`: a kept copy, for staff). The store is read before the route and the
@@ -115,6 +154,7 @@ export async function releaseLiveCopy(
   /** Where the scope is routed now; a carry has its own reading (`currentRoute`). */
   routeNow?: () => Promise<string | null>,
 ): Promise<'unmarked' | 'elsewhere' | 'released' | 'marked'> {
+  await openServedStore({ admin, actor }, { tenantId, scopeId }, script, holder, routeNow);
   let kept = await holder.keptCopy(scopeId);
   if (!kept) return 'unmarked';
   let revision: string | null = null;
@@ -356,6 +396,7 @@ export async function retryScopeScriptCopies(
  * An expired entry has no confirmed bind (the confirmation settles every entry of the move in
  * the bind's own write). So for each one:
  * - the scope routes to its script: that store is live, and the route reaches it (`done`);
+ * - a destination another open move is going to: `retained`, that move's to settle;
  * - a destination the scope does not route to: its restore, if it ever landed, is wiped, fenced
  *   on the load stamp the move recorded before restoring. The wipe loads the tombstone over the
  *   whole store, so nothing of the scope, an erased subject's rows included, is left in it, and
@@ -386,7 +427,7 @@ export async function settleExpiredScopeScriptCopies(
   for (const copy of claimed) {
     let outcome: ScopeCopyOutcome;
     try {
-      const state = await settledStateOf(input, copy);
+      const state = await settledStateOf(input, copy, claimed.map((c) => c.moveId));
       if (await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
         state, undefined, { claimedBy: owner })) {
         settled++;
@@ -403,12 +444,14 @@ export async function settleExpiredScopeScriptCopies(
   return { claimed: claimed.length, settled, failed };
 }
 
-async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<'done' | 'retained'> {
+/** `dead`: the moves this pass claimed, none of which can land any more. */
+async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, dead: readonly string[]): Promise<'done' | 'retained'> {
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
   if (!scope) return 'retained';
   const route = await routeOf(input, copy.tenantId, copy.scopeId);
   if (route === copy.scriptRef) return 'done';
   if (copy.role !== 'destination' || !copy.loadStamp) return 'retained';
+  if (await anotherMoveGoesTo(input.admin, input.actor, copy, copy.scriptRef, dead)) return 'retained';
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
   const result = await holder.wipeCarriedCopy({

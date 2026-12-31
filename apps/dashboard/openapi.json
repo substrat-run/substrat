@@ -35993,6 +35993,12 @@
                           "migrationsWithheld": {
                             "type": "boolean"
                           },
+                          "storesNotMoved": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
                           "review": {
                             "type": "object",
                             "properties": {

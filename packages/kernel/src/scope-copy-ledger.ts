@@ -29,8 +29,12 @@ export const COPY_MOVE_LIVE_PREDICATE = `
       AND (move.state <> 'pending' OR move.lease_owner IS NOT NULL
         OR move.lease_until IS NULL OR move.lease_until <= ?))`;
 
+/** Past every lease: judged at this time, no entry is live. */
+const NO_LEASE_REACHES = '9999-12-31T23:59:59.999Z';
+
+/** `now` is what the leases are judged at. A confirmation past its own `notAfter` is judged where no lease reaches. */
 export const copyMoveLiveParams = (confirm: ScopeCopyMoveConfirmation, now: string): string[] =>
-  [confirm.moveId, confirm.moveId, now];
+  [confirm.moveId, confirm.moveId, confirm.notAfter !== undefined && now >= confirm.notAfter ? NO_LEASE_REACHES : now];
 
 /**
  * Run in the bind's own transaction once its row update landed: the destination is now the
