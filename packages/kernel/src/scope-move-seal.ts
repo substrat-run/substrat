@@ -37,15 +37,25 @@ export interface MoveSeal {
   left?: true;
 }
 
-/** The ends of a move that were read and not held, each in a deployment that predates the seal. */
+/**
+ * What a move goes on without, for its answer and its row in the admin log: the ends that were read and not held,
+ * each in a deployment that predates the seal, and the classes it left.
+ */
 export interface MoveUnheld {
   /** The deployment the scope left: it was read right before the route changed. */
   sourceNotSealed?: true;
   /** The deployment the scope went to: its load stamp was read right before the route changed. */
   targetNotHeld?: true;
+  /**
+   * Durable Object classes the script it left was given by an earlier version, and the version the scope ran no
+   * longer declares: what they hold stays on that script. `classes` is null where no record says which there are.
+   * `vertical` is the app they are of, whose publisher the names are for.
+   */
+  classesLeft?: { vertical: string; script: string; classes: string[] | null };
 }
 export const moveUnheldOf = (moved: MoveUnheld | undefined): MoveUnheld => ({
   ...(moved?.sourceNotSealed ? { sourceNotSealed: true } : {}), ...(moved?.targetNotHeld ? { targetNotHeld: true } : {}),
+  ...(moved?.classesLeft ? { classesLeft: moved.classesLeft } : {}),
 });
 
 /** How long a store is held for a move that says nothing more. */

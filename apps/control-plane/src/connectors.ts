@@ -406,6 +406,11 @@ export interface ConnectorRegistration {
   /** Poll this provider's connections no more often than this many minutes; absent means every pass. */
   readonly sweepEveryMinutes?: number;
   /**
+   * One healthy sweep of this provider reads for minutes by design, so a connection of it has more
+   * active time a day than others (`CONNECTION_SWEEP_DAILY_LIMITS`).
+   */
+  readonly sweepLongPass?: true;
+  /**
    * This provider's failing scheduled sweeps are run again at their usual cadence however often
    * they fail: no wait is recorded for them, and none is held. Absent, a sweep that provably
    * achieved nothing is waited out in growing steps.
@@ -950,6 +955,7 @@ const PLANIMA: ConnectorRegistration = {
   // some 5,800 of Planima's 10,000 daily calls, whatever the plan's size, which leaves room for the
   // token's other users and connect-time probes.
   sweepEveryMinutes: 120,
+  sweepLongPass: true,
   sweepNeverWaitedOut: true,
   inspector: (env) => ({
     ...placedProbes(env, planimaSpec(env)),
@@ -1806,6 +1812,11 @@ export function connectorSweepersFor(env: ConnectorEnv) {
 /** Provider poll intervals, from the same registrations as their sweepers. */
 export function connectorSweepEveryMinutesFor(): Record<string, number> {
   return Object.fromEntries(CONNECTORS.flatMap((c) => c.sweepEveryMinutes ? [[c.provider, c.sweepEveryMinutes]] : []));
+}
+
+/** Whether this provider's registration declares long passes (`sweepLongPass`). */
+export function connectorSweepReadsLong(provider: string): boolean {
+  return CONNECTORS.some((c) => c.provider === provider && c.sweepLongPass);
 }
 
 /** The providers whose failing sweeps are never waited out, from the same registrations. */

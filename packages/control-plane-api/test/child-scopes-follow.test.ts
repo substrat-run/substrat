@@ -22,7 +22,9 @@ import {
   DEV_ACTOR_HEADER,
   majorServingRefFor,
   provisionChildScope,
+  SERVICE_TOKEN_HEADER,
   stableDeploymentRefFor,
+  tenantTokenAuth,
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
@@ -77,6 +79,7 @@ function deployments() {
 
 describe('a child scope follows its parent between majors (K-64)', () => {
   const staff = platformActorId.parse(ulid());
+  const SECRET = 'child-follow-tenant-secret';
   const asStaff = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const t = tenantId.parse(ulid());
   const slug = 'clinic';
@@ -109,8 +112,8 @@ describe('a child scope follows its parent between majors (K-64)', () => {
   };
   const scope = async (s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))!;
   const forksOf = async (s: ScopeId) => (await host.admin.listScopes(staff, { tenantId: t })).filter((x) => x.forkedFrom === s);
-  const adoptMajor = (s: ScopeId) =>
-    app.request(`/tenants/${t}/scopes/${s}/adopt-major`, { method: 'POST', headers: asStaff, body: JSON.stringify({ major: 2 }) });
+  const adoptMajor = (s: ScopeId, headers: Record<string, string> = asStaff) =>
+    app.request(`/tenants/${t}/scopes/${s}/adopt-major`, { method: 'POST', headers, body: JSON.stringify({ major: 2 }) });
   /** A child of `parent`, provisioned as the provision-child drain does. */
   const child = async (parent: ScopeId, data: ScopeDumpTable[]): Promise<ScopeId> => {
     const id = scopeId.parse(ulid());
@@ -129,6 +132,8 @@ describe('a child scope follows its parent between majors (K-64)', () => {
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateTenantService: tenantTokenAuth(SECRET, platformActorId.parse(ulid())),
+      tenantTokenSecret: SECRET,
       provisionRetryDelaysMs: [1],
       resolveVerticalRef: async (ref: string) => deployment(ref),
     });
@@ -138,7 +143,8 @@ describe('a child scope follows its parent between majors (K-64)', () => {
     await host.admin.registerVertical(staff, { slug, name: 'Clinic', source: 'cli', ownerTenant: publisher, listed: true });
     v100 = await publish('1.0.0');
     v200 = await publish('2.0.0');
-    await host.admin.setVerticalServing(staff, slug, { ref: stem, versionId: v100, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+    // Its script was given a class of the app's own by an earlier 1.x.
+    await host.admin.setVerticalServing(staff, slug, { ref: stem, versionId: v100, doClasses: ['ScopeDO', 'NotesDO'], migrationTag: 'v1' });
   });
   afterAll(async () => {
     await host.close();
@@ -189,9 +195,12 @@ describe('a child scope follows its parent between majors (K-64)', () => {
     await host.admin.archiveScope(staff, t, resting);
 
     // The parent moves, then its child, each data-first with a rollback point on major 1.
-    const moved = await adoptMajor(parent);
+    // Asked by the team that installed the app, which is told of each that something of the app's own stayed, and not what.
+    const minted = await app.request('/tenant-tokens', { method: 'POST', headers: asStaff, body: JSON.stringify({ tenantId: t }) });
+    const moved = await adoptMajor(parent, { [SERVICE_TOKEN_HEADER]: ((await minted.json()) as { token: string }).token, 'content-type': 'application/json' });
     expect(moved.status, await moved.clone().text()).toBe(200);
-    expect(await moved.json()).toMatchObject({ moved: parent, major: 2, servingRef: m2, children: [{ scopeId: record, tables: 1 }] });
+    const classesLeft = { withheld: true };
+    expect(await moved.json()).toMatchObject({ moved: parent, major: 2, servingRef: m2, classesLeft, children: [{ scopeId: record, tables: 1, classesLeft }] });
     for (const [s, data] of [[parent, rows('p')], [record, rows('r')]] as const) {
       expect(await scope(s)).toMatchObject({ servingRef: m2, verticalVersionId: v200 });
       expect(storeOf(m2).get(s)).toEqual(data);

@@ -605,6 +605,7 @@ import {
   connectFlowsFor,
   connectorSweepersFor,
   connectorSweepEveryMinutesFor,
+  connectorSweepReadsLong,
   connectorSweepNeverWaitedOutFor,
   connectionBindersFor,
   paymentCheckoutsFor,
@@ -620,6 +621,9 @@ import { sourceHeaderCheckFor, verticalConnectorBinderFor, verticalConnectorDeps
 import {
   checkConnectionSweeps,
   checkOverdueConnectionSweeps,
+  CONNECTION_SWEEP_DAILY_LIMITS,
+  connectionSweepLimited,
+  recordConnectionSweepLimit,
   connectorIndexEvidenceOf,
   connectorSweepCheckOf,
   connectorSweepOwnerOf,
@@ -1238,6 +1242,10 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
     return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle(), ...(cleanUpUploads ? { cleanUpUploads } : {}) }, connection);
   },
   onError: (err) => console.error('connection sweep: the run failed; the next is armed at the interval', err),
+  dailyRuns: CONNECTION_SWEEP_DAILY_LIMITS.runs,
+  dailyActiveMs: (_env, connection) =>
+    connectorSweepReadsLong(connection.provider) ? CONNECTION_SWEEP_DAILY_LIMITS.longPassActiveMs : CONNECTION_SWEEP_DAILY_LIMITS.activeMs,
+  onLimit: (env, connection, limit) => recordConnectionSweepLimit(hostFor(env), connection, limit),
   // #3376: notes into the tenant due index only while the pass reads it (`CONNECTOR_SWEEP_CHECK`).
   index: (env) => (connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk' ? undefined : tenantDueIndexFor(env)),
 });
@@ -9713,7 +9721,8 @@ export default {
           }
           // A read of the index that failed leaves the walk as this pass's only check, whatever the hour.
           if (!index || walksConnectionsThisPass(checkMode, _controller.scheduledTime, found)) {
-            const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
+            const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner,
+              (c) => connectionSweepLimited(host, c, Date.now()));
             console.log('connector-wake-check', check);
             if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));
             only = sweepInPass;

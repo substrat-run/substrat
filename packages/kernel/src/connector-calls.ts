@@ -135,7 +135,8 @@ export function settleConnectionUse(
 ): ConnectionUseOutcome {
   if ('response' in settled) {
     const { ok, status } = settled.response;
-    return ok
+    // A 304 is not `ok` to fetch, but it is the answer to a conditional request: nothing new.
+    return ok || status === 304
       ? { ok: true, durationMs, status }
       : { ok: false, error: `HTTP ${status} from ${provider}`, durationMs, status };
   }

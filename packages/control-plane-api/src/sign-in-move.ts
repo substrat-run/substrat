@@ -285,7 +285,7 @@ export async function markPeopleLeft(
  * Once its old copy is wiped, remove whoever those records name or let in, and keep the settings: moved back there, it
  * signs people in as before, and lets in nobody who has not signed in or been invited again. Nothing else names that
  * script by then, so an erasure would not reach them. The store keeps its erasure marks by itself. Records changed
- * since `markPeopleLeft` are left whole. Never throws.
+ * since `markPeopleLeft` are left whole. Throws what a later try can clear, so the copy's entry stays for the next sweep.
  */
 export async function dropPeopleLeft(
   holder: Partial<Pick<VerticalClient, 'signInRecords'>>, { tenantId, scopeId, moveId }: Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'moveId'>,
@@ -298,6 +298,7 @@ export async function dropPeopleLeft(
     await holder.signInRecords('replace', tenantId, scopeId,
       { scopes: [{ scopeId, moveId: left.moveId, expect: { kind: 'left', moveId: left.moveId, digest }, rows: staying }], ended: [] });
   } catch (e) {
+    if (!(e instanceof SignInRecordsRefused) || e.why === 'failed') throw e;
     if (!noSignInAnswer(e)) console.error("sign-in records: a preview or a fork moved, and who it left behind could not be removed", { scopeId, moveId, err: e });
   }
 }
