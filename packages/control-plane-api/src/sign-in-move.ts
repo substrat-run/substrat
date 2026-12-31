@@ -79,10 +79,12 @@ async function asked<T>(scopeId: ScopeId, ask: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Why a scope's sign-in records stay with a source that cannot be sealed: its app could go on letting people in and out there. */
-export const sourceCannotSeal = (scopeId: string): InstallNotMovable =>
-  new InstallNotMovable(scopeId, 'the script it leaves was uploaded before the platform could hold an app still while its sign-in records move. ' +
-    'Push the app again, or install a newer version first, and move it then');
+/** Why a scope's sign-in records stay where they are when one of the two scripts cannot be held still: its app could change them, or its copy, under the move. */
+export const cannotHoldStill = (scopeId: string, script: 'leaves' | 'goes to'): InstallNotMovable =>
+  new InstallNotMovable(scopeId, `the script it ${script} was uploaded before the platform could hold an app still while its sign-in records move. ` +
+    (script === 'leaves'
+      ? 'Push the app again, or install a newer version first, and move it then'
+      : 'That also rules out a move back to such a script. Push the app again, and move it to that version'));
 
 type SourceInput = Pick<SignInMoveInput, 'actor' | 'tenantId' | 'scopeId' | 'from' | 'source' | 'retry'> & { admin: SignInAdmin };
 
@@ -136,8 +138,10 @@ export async function openSignInMove(input: SignInMoveInput): Promise<SignInMove
   let written: string | undefined;
   await expectedAt(input, await readDest(), await signInRecordsToMove(input), input.replaces);
   // Asked by letting go of a move that never was, which writes nothing.
-  const seals = typeof source.moveSeal === 'function' && (await retry(() => source.moveSeal(scopeId, { act: 'release', moveId: ulid() }))) !== 'unfenced';
-  if (!seals) throw sourceCannotSeal(scopeId);
+  for (const [holder, script] of [[source, 'leaves'], [dest, 'goes to']] as const) {
+    const holds = typeof holder.moveSeal === 'function' && (await retry(() => holder.moveSeal(scopeId, { act: 'release', moveId: ulid() }))) !== 'unfenced';
+    if (!holds) throw cannotHoldStill(scopeId, script);
+  }
   let leftOut: string[] = [];
   const rowsToBring = (held: SignInRecords): SignInRows => {
     const settings = held.rows[SETTINGS_TABLE] ?? [];

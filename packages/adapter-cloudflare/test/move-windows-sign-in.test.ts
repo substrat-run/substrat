@@ -366,22 +366,18 @@ describe.each(MOVERS)('%s', (_name, make) => {
       await w.save(n, 'after');
     });
 
-    it('that is the one it goes to and cannot be held is made, and everyone signs in', async () => {
-      const { n, go } = await make();
-      w.older.add('B');
-      const moved = await go();
-      expect(moved.status, moved.text).toBe(200);
-      expect(moved.text).not.toContain('sourceNotSealed');
-      expect(await w.signsIn(n, 'sub|owner', 'B')).toBe(n.owner);
-    });
-
-    it('that is its source and cannot be sealed is refused before anything is copied, with everyone signing in as before', async () => {
-      const { n, go } = await make();
-      w.older.add('A');
-      const moved = await go();
-      expect([moved.status, moved.text]).toEqual([409, expect.stringContaining('Push the app again')]);
-      expect([await states(n), await w.signsIn(n, 'sub|owner', 'A'), await w.signsIn(n, 'sub|owner', 'B')]).toEqual([[], n.owner, null]);
-      await w.save(n, 'after');
-    });
+    it.each([['A', 'the script it leaves'], ['B', 'rules out a move back to such a script']] as const)(
+      'is refused before anything is copied where the store in script %s cannot be held still, with everyone signing in as before', async (script, says) => {
+        const { n, go } = await make();
+        w.older.add(script);
+        const steps: string[] = [];
+        w.steps.before = async (at) => { const step = stepOf(at); if (step) steps.push(step); };
+        const moved = await go();
+        expect([moved.status, moved.text]).toEqual([409, expect.stringContaining('Push the app again')]);
+        expect(moved.text).toContain(says);
+        expect(steps.filter((s) => !/^(read|release) /.test(s)), 'it only asked').toEqual([]);
+        expect([await states(n), await w.signsIn(n, 'sub|owner', 'A'), await w.signsIn(n, 'sub|owner', 'B')]).toEqual([[], n.owner, null]);
+        await w.save(n, 'after');
+      });
   });
 });

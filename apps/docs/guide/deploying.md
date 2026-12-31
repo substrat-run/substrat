@@ -475,8 +475,9 @@ A move to another script carries the scope's own database, and the scope's rows 
 `IdentityDO`: who signs in, open invites, the owner's seat and the settings delivered to it. Where the
 version a scope runs declares any other Durable Object class of its own, or its manifest cannot be read,
 the move is refused with **409** and the scope stays where it is. It is also refused while another site of
-the same team runs in the same script, and for an app that was last pushed before the platform could move
-these rows: push it again, and move it then. A `scope rebind` onto another app takes the sign-in setting
+the same team runs in the same script, and where the script it leaves or the one it goes to was uploaded
+before the platform could move these rows: push the app again, and move it then. So there is no moving back
+to such an older script. A `scope rebind` onto another app takes the sign-in setting
 along, and its answer names the other settings, which are set again there. A preview's version bind carries
 the database alone. `adopt-serving` and `scope rebind` also refuse a scope whose
 parent or child scopes would stay behind. A promote still goes through, and lists the installs it left

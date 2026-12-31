@@ -198,8 +198,8 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   (`packages/control-plane-api/src/sign-in-move.ts`). The scope is marked in the directory for the last steps
   (`HostAdmin.markScopeMove`), so no settings delivery and no change to its people is under way in them. The mark, the seals,
   the ledger's entries and the bind carry one id, the move's, and are taken in one order:
-  1. Both scripts are asked whether they can hand the rows over, and the source whether it can be sealed. One that
-     cannot is a 409, with nothing copied: push the app again.
+  1. Both scripts are asked whether they can hand the rows over, and whether their scope's store can be held still. One
+     that cannot do both is a 409, with nothing copied: push the app again. So such an app has no way back to a script that cannot.
   2. The ledger names the move, and the data is exported to the target's stage. The sign-in rows are written there,
      then the data is loaded. Of two moves at once the first to write its rows has the target.
   3. What waits on others: the rollback copy, the publisher's approval.

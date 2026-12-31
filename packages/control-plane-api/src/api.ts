@@ -465,7 +465,7 @@ import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { leaveMovedSource, MOVE_SEAL_TIMES, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
-import { openSignInMove, signInRecordsIn, signInRecordsToMove, sourceCannotSeal, type SignInMove } from './sign-in-move.js';
+import { cannotHoldStill, openSignInMove, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused } from './sign-in-records.js';
 import {
   MODEL_USAGE_HISTORY,
@@ -10865,7 +10865,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const signInAsRead = async (signIn: SignInMove | undefined, copy: MoveCopy, sealed: SourceNotSealed): Promise<boolean> => {
     if (signIn === undefined) return true;
-    if (sealed.sourceNotSealed) throw sourceCannotSeal(copy.scopeId);
+    if (sealed.sourceNotSealed) throw cannotHoldStill(copy.scopeId, 'leaves');
     return signIn.unchanged(copy.moveId);
   };
 
