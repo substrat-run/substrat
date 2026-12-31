@@ -480,13 +480,18 @@ before the platform could move these rows: push the app again, and move it then.
 to such an older script. A `scope rebind` onto another app takes the sign-in setting
 along, and its answer names the other settings, which are set again there. It is refused while the version the
 scope runs binds a D1 database by id in its `wrangler` config and the other app's served version does not bind
-that same id. Within the same app nothing changes.
+that same id. That is asked of a rebind that takes the scope's data along; one that leaves it behind
+(`--abandon-data`, for a scope that never came up) is not asked. Within the same app nothing changes.
 
 A script keeps every class it was ever given, with what the class holds, also after a later version of the app
 stops declaring it. A move within the app, such as an update to a new major, goes on and leaves that behind: the
 answer names the class and the script it stays on (`classesLeft`), and so does the move's row in the admin log.
 Platform staff and the app's publisher read the names; a team that only installed the app reads that something of
-the app's own stayed behind (`{ "withheld": true }`). A rebind onto another app is refused with **409** until its request names each such class in `leaveClasses`:
+the app's own stayed behind (`{ "withheld": true }`). Where no record says which classes the script was given,
+`classes` is `null`: something may have stayed, and the platform cannot say what.
+
+A rebind onto another app is refused with **409** until its request names each such class in `leaveClasses`. The
+CLI has no flag for it, so send it to the API: `POST /tenants/:tenantId/scopes/:scopeId/rebind-vertical`.
 
 ```json
 { "vertical": "acme/helpdesk-two", "leaveClasses": ["NotesDO"] }

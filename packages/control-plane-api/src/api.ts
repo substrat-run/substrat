@@ -9601,11 +9601,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       acknowledge: bindAck,
     });
     // Also where the data is to be left behind: that says so of the scope's data, not of what else its version holds.
-    await refuseUncarriedState(c, scope, { ownStoreOnly: opts.abandonData === true });
     // Onto another app its caller names each class that stays, on purpose; within the app the answer names it.
-    const classesLeft = await classesLeftBy(c.var.admin, actor, scope);
-    const notNamed = scope.vertical === target ? undefined : classesNotNamedRefusal(scope, classesLeft, opts.leaveClasses ?? []);
-    if (notNamed) throw notNamed;
+    const classesStaying = async (): Promise<MoveUnheld['classesLeft']> => {
+      await refuseUncarriedState(c, scope, { ownStoreOnly: opts.abandonData === true });
+      const left = await classesLeftBy(c.var.admin, actor, scope);
+      const notNamed = scope.vertical === target ? undefined : classesNotNamedRefusal(scope, left, opts.leaveClasses ?? []);
+      if (notNamed) throw notNamed;
+      return left;
+    };
+    const classesLeft = await classesStaying();
     await refuseSplitFamily(c, scope, serving.ref);
     // An install moved onto another app keeps nothing in the tenant's stores under the old one. One moved without its data has none.
     const from = scope.vertical !== target && !opts.abandonData ? await verticalForScope(c, scope) : undefined;
@@ -9711,7 +9715,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         expectedVersionId: scope.verticalVersionId ?? null,
         expectedServing: { vertical: target, ref: serving.ref, versionId: serving.versionId },
         approve: () => opts.approve(scope, serving.versionId),
-        ...(from ? { lastCheck: storesStayEmpty } : {}),
+        // Both again: a promote of the app it leaves may have given the script a class, or a database, during the copy.
+        ...(from ? { lastCheck: async () => { await storesStayEmpty(); await classesStaying(); } } : {}),
       },
       classesLeft,
     });

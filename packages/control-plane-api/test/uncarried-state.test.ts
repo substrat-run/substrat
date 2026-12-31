@@ -222,9 +222,10 @@ describe('a scope whose version holds state a move does not carry stays where it
   it("at a move that goes on, whose answer to a team that installed another's app says only that something stayed", async () => {
     const [own, next] = [await push('almond', '1.0.0', [], [], 'maker'), await push('almond', '1.1.0', [], [], 'maker')];
     const target = await push('almond-two', '1.0.0', [], [], 'maker');
-    for (const v of [own, target]) {
+    const ours = await push('almond-three', '1.0.0');
+    for (const v of [own, target, ours]) {
       expect((await promote(v.slug, v.id)).status).toBe(200);
-      await host.admin.setVerticalListed(staff, v.slug, true);
+      if (v !== ours) await host.admin.setVerticalListed(staff, v.slug, true);
     }
     const script = (await host.admin.verticalServing(staff, own.slug))!.ref;
     await host.admin.setVerticalServing(staff, own.slug, { ref: script, versionId: own.id, doClasses: ['ScopeDO', ...OWN], migrationTag: 'v1' });
@@ -241,7 +242,31 @@ describe('a scope whose version holds state a move does not carry stays where it
     };
     const bound = await asTeam(`/tenants/${t}/scopes/${await onScript({ preview: true })}/version`, { versionId: next.id });
     const moved = await asTeam(`/tenants/${t}/scopes/${await onScript()}/rebind-vertical`, { vertical: target.slug, leaveClasses: OWN });
-    for (const res of [bound, moved]) expect([res.status, res.body.classesLeft], JSON.stringify(res.body)).toEqual([200, { withheld: true }]);
+    // Onto an app of the team's own: the classes are still of the app it left.
+    const home = await onScript();
+    const taken = await asTeam(`/tenants/${t}/scopes/${home}/rebind-vertical`, { vertical: ours.slug, leaveClasses: OWN });
+    for (const res of [bound, moved, taken]) expect([res.status, res.body.classesLeft], JSON.stringify(res.body)).toEqual([200, { withheld: true }]);
+    const log = await app.request(`/admin-log?tenantId=${t}&scopeId=${home}&action=bindScopeVersion`, { headers: { [SERVICE_TOKEN_HEADER]: token as string } });
+    const row = ((await log.json()) as { entries: { after: Record<string, unknown> }[] }).entries.find((e) => e.after.classesLeft)!;
+    expect(row.after).toMatchObject({ vertical: ours.slug, classesLeft: { withheld: true } });
+  });
+
+  it('at a rebind onto another app, where its script is given a class while the data is copied', async () => {
+    const [own, target] = [await push('herald', '1.0.0'), await push('herald-two', '1.0.0')];
+    for (const v of [own, target]) expect((await promote(v.slug, v.id)).status).toBe(200);
+    const s = await installed(own.slug, own.id);
+    expect((await post(`/tenants/${t}/scopes/${s}/adopt-serving`)).status).toBe(200);
+    const { servingRef, versionId } = await where(s);
+    // As the copy begins, two versions of the app it leaves are served, and the second drops what the first gave.
+    const record = host.admin.recordScopeScriptCopy.bind(host.admin);
+    const given = vi.spyOn(host.admin, 'recordScopeScriptCopy').mockImplementationOnce(async (...copy) => {
+      await host.admin.setVerticalServing(staff, own.slug, { ref: servingRef!, versionId: own.id, doClasses: ['ScopeDO', ...OWN], migrationTag: 'v2' });
+      return record(...copy);
+    });
+    const res = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug });
+    given.mockRestore();
+    expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(/\(NotesDO\).*`leaveClasses`/)]);
+    expect(await where(s)).toMatchObject({ servingRef, versionId });
   });
 
   it('at a rebind onto another app, where what its script was given cannot be read; one its version still declares is not let through by its name', async () => {
