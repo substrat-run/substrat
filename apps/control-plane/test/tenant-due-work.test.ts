@@ -1168,6 +1168,65 @@ describe('K-69 tenant due work', () => {
     }
   });
 
+  it("a team's reap waiting on a script's sign-in records files one record, waits longer each time, and names the kept copy it wiped", async () => {
+    const { h, t, s } = await provision(false);
+    const keep = async (ref: string, state: 'eligible' | 'kept') => {
+      const move = ulid();
+      await h.admin.recordScopeScriptCopy(actor, t, s, ref, move, { role: 'source' });
+      await h.admin.settleScopeScriptCopy(actor, t, s, ref, move, state, state === 'kept' ? { loadStamp: 'initial', revision: '7' } : undefined);
+    };
+    await keep('copy-old', 'eligible');
+    await keep('copy-kept', 'kept');
+    await h.admin.setTenantStatus(actor, t, 'deleting');
+
+    let old = true;
+    const deleted: string[] = [];
+    const DISPATCH = {
+      get: (ref: string) => ({
+        fetch: async (url: string) => {
+          const path = new URL(url).pathname;
+          if (path === '/internal/delete-scope') { deleted.push(ref); return Response.json({}); }
+          if (path === '/internal/kept-copy') return Response.json({ kept: { carriedTo: 'x', keptAt: '2026-12-01T00:00:00.000Z', revision: '7' } });
+          // A script uploaded before the platform's module has no such path.
+          if (ref === 'copy-old' && old) return new Response('not found', { status: 404 });
+          if (path.endsWith('/identity-carry/read')) {
+            return Response.json({ rows: {}, digest: 'a'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] });
+          }
+          return Response.json({});
+        },
+      }),
+    };
+    const bindings = { TENANT_RETENTION_DAYS: '0', PLATFORM_SECRET: 'test-secret', DISPATCH };
+    const run = () => runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+      const key = `row:tenant:${t}`;
+      const row = await state.storage.get<{ nextAt: number }>(key);
+      if (row) await state.storage.put(key, { ...row, nextAt: Date.now() - 1 });
+      else await owner.ensure(t, [{ kind: 'tenant', unit: t, dueAt: Date.now() }]);
+      await state.storage.setAlarm(Date.now() + 60_000);
+      const from = Date.now();
+      await owner.alarm();
+      const after = await state.storage.get<{ nextAt: number }>(key);
+      return after ? Math.round((after.nextAt - from) / 3_600_000) : null;
+    });
+    const told = () => h.admin.listOpsFailures(actor, { operation: 'tenant.reap', tenantId: t });
+    const named = () => h.admin.auditLog(actor, { action: 'resolveKeptCopy', scopeId: s });
+
+    expect(await run()).toBe(1);
+    expect((await h.admin.getScopeRecord(actor, t, s))?.status).toBe('reaped');
+    expect((await h.admin.getTenant(actor, t))?.status).toBe('deleting');
+    expect(await run()).toBe(2);
+    expect(await told()).toEqual([expect.objectContaining({ stage: 'sign-in-records-left', message: expect.stringContaining("'copy-old'") })]);
+    expect(await named()).toEqual([expect.objectContaining({ before: expect.objectContaining({ script: 'copy-kept' }), after: expect.objectContaining({ action: 'discard' }) })]);
+    // What was wiped stays wiped: the second run asked no script to delete again.
+    expect(deleted.sort()).toEqual(['copy-kept', 'copy-old']);
+
+    old = false;
+    await fire(t, [{ kind: 'copies', unit: t, dueAt: Date.now() }], bindings);
+    expect(await run()).toBeNull();
+    expect((await h.admin.getTenant(actor, t))?.status).toBe('reaped');
+  });
+
   describe('copy cleanup on every tenant\'s alarm (#3540)', () => {
     /** A wipe for any script, recorded, so a wipe the pass made would show. */
     function wipeRecorder() {

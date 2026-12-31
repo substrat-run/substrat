@@ -138,6 +138,7 @@ import {
   isSnapshotReapDue,
   isTenantReapDue,
   reapTenantThroughScopes,
+  SignInRecordsLeft,
   type OwnedReap,
   runConnectorSweep,
   setSweepFailing,
@@ -197,6 +198,7 @@ import {
   type SettledMailAnswer,
   type StoredMailMode,
   OUTBOX_RETENTION_DAYS,
+  owedForTheMarkAlone,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -263,6 +265,7 @@ import {
   assertNoUnreachableScopeCopies,
   claimScopeScriptReap,
   drainScopeScriptCopies,
+  reapSignInRecords,
   createWfpUploader,
   connectStateKeysOf,
   connectStateKeyProblem,
@@ -6516,8 +6519,18 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       if (!isTenantReapDue(record, days, nowMs)) return { at: Date.parse(due) };
       const deps = retainedReapDepsFor(env, host);
       const deletingBy = retentionCutoff(days, nowMs);
-      await reapTenantThroughScopes(admin, SWEEP_ACTOR, t, (tenant, scope) =>
-        reapRetainedScope(deps, tenant, scope, { whileTenantDeleting: true, deletingBy }), { deletingBy });
+      try {
+        await reapTenantThroughScopes(admin, SWEEP_ACTOR, t, (tenant, scope) =>
+          reapRetainedScope(deps, tenant, scope, { whileTenantDeleting: true, deletingBy }), { deletingBy });
+      } catch (e) {
+        if (!(e instanceof SignInRecordsLeft)) throw e;
+        // The scopes are reaped and stay so. One record for staff, then the team is asked at a growing gap:
+        // only a script uploaded again or removed changes the answer. A record that fails is tried with the run.
+        if (row.heldReason !== 'sign-in-records') {
+          await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'tenant.reap', stage: 'sign-in-records-left', tenantId: t, scopeId: null, code: e.code, message: e.message });
+        }
+        return { at: nowMs + Math.min(24, 2 ** (row.heldRuns ?? 0)) * 3_600_000, held: 'sign-in-records' };
+      }
       return 'done';
     }
     if (row.kind === 'studio') {
@@ -6616,7 +6629,10 @@ export async function reapExpiredSnapshot(
     if (storageStranded) console.warn(`snapshot reap: storage of ${scopeId} stranded in a script without delete-scope (recorded)`);
   } else if (rec?.vertical && rec.verticalVersionId && resolveVersion) {
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
-    if (vertical) await vertical.deleteScope({ tenantId, scopeId });
+    if (vertical) {
+      await vertical.deleteScope({ tenantId, scopeId });
+      await reapSignInRecords({ admin: host.admin, actor }, tenantId, scopeId, vertical, vertical.scriptRef ?? null, [], false);
+    }
   }
   await removeScopeEndingBackups(deps.backups, tenantId, scopeId, () => host.deleteSnapshot(actor, tenantId, scopeId));
 }
@@ -6700,7 +6716,9 @@ async function refuseWhileErasureOwed(admin: Pick<HostAdmin, 'owedErasures'> & P
     for (const child of await unreapedChildrenOf(admin, SWEEP_ACTOR, tenantId, id)) await walk(child.id);
   };
   await walk(scopeId);
-  const n = owed.erasures.filter((r) => family.has(r.scopeId)).length + owed.dependents.filter((r) => family.has(r.scopeId)).length;
+  // A row owed for the mark alone holds nothing: what it waits for is in the scripts this removal clears.
+  const n = owed.erasures.filter((r) => family.has(r.scopeId) && !owedForTheMarkAlone(r.reason)).length +
+    owed.dependents.filter((r) => family.has(r.scopeId)).length;
   if (n > 0) throw new RetentionErasureOwed(scopeId, n);
 }
 
@@ -6787,11 +6805,16 @@ export async function reapRetainedScope(
   await unrouteScope(host.admin, actor, { tenantId, id: scopeId }, deps.provisioner);
   if (resolveRef) {
     // As the snapshot reap above: a stranded script is recorded, then the reap goes on.
-    const { storageStranded } = await drainScopeScriptCopies({ admin: host.admin, actor, resolveRef }, tenantId, scopeId);
+    // A team's removal wipes what staff kept too, and says which; a person's reap refuses instead.
+    const { storageStranded } = await drainScopeScriptCopies({ admin: host.admin, actor, resolveRef }, tenantId, scopeId,
+      { recordKeptWiped: opts.whileTenantDeleting });
     if (storageStranded) console.warn(`retention reap: storage of ${scopeId} stranded in a script without delete-scope (recorded)`);
   } else if (rec?.vertical && rec.verticalVersionId && resolveVersion) {
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
-    if (vertical) await vertical.deleteScope({ tenantId, scopeId });
+    if (vertical) {
+      await vertical.deleteScope({ tenantId, scopeId });
+      await reapSignInRecords({ admin: host.admin, actor }, tenantId, scopeId, vertical, vertical.scriptRef ?? null, [], false);
+    }
   }
   await workspace?.remove(mark);
   // Automated retention / tenant-teardown reap: force past the bound-hostname guard

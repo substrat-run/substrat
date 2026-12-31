@@ -151,6 +151,7 @@ export const INDEX_VALUE_EXPORTS = [
   'COPY_RESTORE_FENCE_LAPSED',
   // #5537: the settle guard both adapters share, and the stranded entry a reap writes for a script no move named.
   'COPY_SETTLE_GUARD_SQL',
+  'COPY_SIGN_IN_RECORDS_INSERT_SQL',
   'COPY_STRAND_INSERT_SQL',
   'COST_ROLLUP_DDL',
   'COST_ROLLUP_LIMIT_DEFAULT',
@@ -237,6 +238,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_PEER_CAP_META_KEY',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
   'ENVIRONMENT_SECRETS_DDL',
+  'ERASE_MARK_OWED_REASON',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'EVERY_TABLE',
   // K-69: the two alarm-side switches the uploader binds per app and the scope and its sweeper read.
@@ -598,6 +600,7 @@ export const INDEX_VALUE_EXPORTS = [
   'SHIPPED_ACCESS_IDS_MAX',
   // #2993 (K-64): the reason on a sibling refused beside a typed app's home scope, which the drain settles at once.
   'SIBLING_OF_HOME_REASON',
+  'SIGN_IN_RECORDS_MOVE_ID',
   // #4315 §4.14: one person's caps on reads at a customer's storage, a minute's burst and an hour's share.
   'SOURCE_PROCESS_PER_PERSON_PER_HOUR',
   'SOURCE_PROCESS_PER_PERSON_PER_MINUTE',
@@ -661,6 +664,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SearchTermTooShort',
   'SecretBoxUnconfiguredError',
   'ShadowLeftovers',
+  // A team's reap that waits only on sign-in records, told apart so its alarm holds back instead of retrying.
+  'SignInRecordsLeft',
   // #3471 (A5): the recorder and its comparison windows; both adapters' brokers.
   'SortNotDeclared',
   'StateColumnLost',
@@ -808,6 +813,8 @@ export const INDEX_VALUE_EXPORTS = [
   // a load refuses, before it drops anything, to end without the indexes, triggers and views it began with.
   'assertNoSchemaLoss',
   'assertNoSecret',
+  // A tenant is not reaped while a script still holds a removed app's sign-in records.
+  'assertNoSignInRecordsLeft',
   'assertPermissionKey',
   'assertPlatformRequestRoom',
   // Track C: both adapters re-check a process's approval in the scope's invoke.
@@ -1553,6 +1560,7 @@ export const INDEX_VALUE_EXPORTS = [
   'owedErasureClaimUntil',
   // #37: a ledger row as staff read it, one mapping for both adapters.
   'owedErasureOf',
+  'owedForTheMarkAlone',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).

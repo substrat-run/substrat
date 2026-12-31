@@ -43,6 +43,8 @@ describe('a held install is copied before its data is migrated', () => {
       calls.push('fork');
       return { tables: 1 };
     },
+    // Keeps nobody's sign-in records.
+    signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
     redactSubject: async (s: string) => {
       calls.push('erase');
       erased.push(s);

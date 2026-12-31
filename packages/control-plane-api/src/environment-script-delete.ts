@@ -1,5 +1,5 @@
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
-import { isLiveCopyState, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { SIGN_IN_RECORDS_MOVE_ID, isLiveCopyState, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import { isEnvironmentServingRef } from './deploy.js';
 import { movedFromHolds, movedFromRefusal } from './moved-from-scripts.js';
 import { listAllScopeScriptCopies } from './scope-copy-cleanup.js';
@@ -35,7 +35,7 @@ export function environmentScriptDeleteRefusal(input: {
   /** Every scope of the app in the tenant, read after the reap. */
   scopes: readonly Pick<Scope, 'id' | 'tenantId' | 'status' | 'servingRef'>[];
   /** Every copy-ledger entry of those scopes. */
-  copies: readonly Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'state'>[];
+  copies: readonly Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'moveId' | 'state'>[];
   /** The scripts scopes were moved from, read by name, and why each stays. */
   movedFrom: ReadonlyMap<string, string>;
 }): string | null {
@@ -46,7 +46,8 @@ export function environmentScriptDeleteRefusal(input: {
   const scope = input.scopes.find((s) => s.servingRef === ref && s.status !== 'reaped');
   if (scope) return `${kept}: the scope ${scope.id} (${scope.status}) is still served from it`;
   // A stranded entry (#5537) is no live copy: what a reap stranded refuses through `storageStranded` above.
-  const copy = input.copies.find((c) => c.scriptRef === ref && isLiveCopyState(c.state));
+  // Nor are sign-in records a reaped scope left there: deleting the script is how they go.
+  const copy = input.copies.find((c) => c.scriptRef === ref && c.moveId !== SIGN_IN_RECORDS_MOVE_ID && isLiveCopyState(c.state));
   if (copy) return `${kept}: a ${copy.state} copy of the scope ${copy.scopeId} is still on it`;
   const moved = movedFromRefusal(ref, input.copies, input.scopes) ?? input.movedFrom.get(ref);
   return moved ? `${kept}: ${moved}` : null;

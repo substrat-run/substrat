@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { SIGN_IN_RECORDS_MOVE_ID, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import {
@@ -26,6 +26,7 @@ import {
  * `old_tag` is not the script's own, as the runtime does (412, code 10079).
  */
 describe('a deleted app leaves no script its slug serves from (#5254)', () => {
+  const t = tenantId.parse(ulid());
   const ENTRY = 'export default {}';
   let dir: string;
   let host: SqliteScopeHost;
@@ -48,7 +49,7 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
         { name: 'worker.js', content: new TextEncoder().encode(ENTRY), contentType: 'application/javascript+module' },
       ],
     });
-    await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: 'gone', name: 'gone' });
+    await host.admin.createTenant(staff, { id: t, slug: 'gone', name: 'gone' });
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
       const script = decodeURIComponent(new URL(url).pathname.split('/scripts/')[1] ?? '');
       if (init?.method === 'DELETE') {
@@ -105,10 +106,18 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     expect((await promote(slug, v1.id)).status).toBe(200);
     expect(namespace.get(stableDeploymentRefFor(slug))).toBe('v1');
 
+    // Sign-in records a removed scope left on the script go with it.
+    const removed = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: removed, vertical: slug });
+    await host.admin.archiveScope(staff, t, removed);
+    await host.admin.reapScope(staff, t, removed, { force: true });
+    await host.admin.settleScopeScriptCopy(staff, t, removed, stableDeploymentRefFor(slug), SIGN_IN_RECORDS_MOVE_ID, 'eligible');
+
     const gone = await del(slug);
     expect(gone.status, await gone.clone().text()).toBe(200);
     expect(await gone.json()).toMatchObject({ slug, deleted: true, scripts: { deleted: [stableDeploymentRefFor(slug)], kept: [] } });
     expect(namespace.has(stableDeploymentRefFor(slug))).toBe(false);
+    expect(await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: removed })).toMatchObject([{ state: 'done' }]);
 
     const v2 = await push('again', '0.1.0');
     const res = await promote(slug, v2.id);
@@ -315,6 +324,7 @@ describe('deletedAppScriptDeleteRefusal: what keeps a deleted app\'s script (#52
     ['a copy not done, of another app\'s scope', stem, { scopes: [scope('active', { vertical: 'acme/other' })], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'kept' }] }, /kept copy/],
     ['a done copy of a reaped scope', stem, { scopes: [scope('reaped')], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, null],
     ['a stranded copy of a reaped scope (#5537)', stem, { scopes: [scope('reaped')], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'stranded' }] }, null],
+    ['sign-in records a removed scope left there', stem, { copies: [{ tenantId: t, scopeId: s, scriptRef: stem, moveId: SIGN_IN_RECORDS_MOVE_ID, state: 'eligible' }] }, null],
     ['a done copy of a live scope', stem, { scopes: [scope('active', { vertical: 'acme/other' })], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, /is active/],
     ['a done copy of a scope no longer listed', stem, { copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, /not listed/],
   ] as const)('%s', (_name, ref, over, expected) => {
