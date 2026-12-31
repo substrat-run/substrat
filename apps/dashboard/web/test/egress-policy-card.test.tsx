@@ -68,8 +68,31 @@ it('shows the list, and no way to change it, to a person who may not', async () 
   expect(container.textContent).toContain('Never call: a.example.com');
 });
 
-it('lets an unreadable list be replaced by none', async () => {
+it('replaces an unreadable list by a saved one, clears it only by an act of its own, and says when neither worked', async () => {
   await render({ unreadable: true });
-  expect(container.textContent).toContain('cannot be read');
-  expect(disabled(save())).toBe(false);
+  expect(container.textContent).toContain('cannot be read. Saving one here replaces it.');
+  const clear = () => button('Clear the saved list', container)!;
+  expect([disabled(save()), disabled(clear())]).toEqual([true, false]);
+  await act(async () => type(boxes()[0]!, 'a.example.com'));
+  expect([disabled(save()), disabled(clear())]).toEqual([false, true]);
+  client.setAppEgressPolicy.mockRejectedValue(new Error('no list can be saved or cleared'));
+  await act(async () => save().click());
+  expect(container.textContent).toContain('cannot be read, and it was not replaced');
+  expect(container.textContent).not.toContain('replaces it');
+  await act(async () => type(boxes()[0]!, ''));
+  client.setAppEgressPolicy.mockResolvedValue(NONE);
+  await act(async () => clear().click());
+  expect(client.setAppEgressPolicy).toHaveBeenLastCalledWith({ scopeId: 'scope', policy: null });
+  expect([container.textContent?.includes('cannot be read'), clear()]).toEqual([false, undefined]);
+});
+
+it('keeps what is typed while a save is on its way, still to be saved', async () => {
+  await render({});
+  let answer!: (v: object) => void;
+  client.setAppEgressPolicy.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  await act(async () => type(boxes()[0]!, 'b.example.com'));
+  await act(async () => save().click());
+  await act(async () => type(boxes()[0]!, 'b.example.com\nc.example.com'));
+  await act(async () => answer({ ...NONE, policy: { deny: ['b.example.com'] } }));
+  expect([boxes()[0]!.value, disabled(save())]).toEqual(['b.example.com\nc.example.com', false]);
 });

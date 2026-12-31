@@ -37,14 +37,19 @@ export function EgressPolicyCard({ teamId, app }: { teamId: string; app: AppRow 
       .catch((e) => { if (live) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
   }, [teamId, app.app_scope_id]);
+  const empty = hostsOf(deny).length + hostsOf(allow).length === 0;
   const save = async () => {
     const lists = { deny: hostsOf(deny), allow: hostsOf(allow) };
-    const policy = lists.deny.length + lists.allow.length === 0 ? null
+    const policy = empty ? null
       : { ...(lists.deny.length ? { deny: lists.deny } : {}), ...(lists.allow.length ? { allow: lists.allow } : {}) };
     setBusy(true);
     setError(null);
     try {
-      show(DEV_MOCK ? { ...view!, policy } : await teamApi(teamId).setAppEgressPolicy({ scopeId: app.app_scope_id, policy }));
+      const saved = DEV_MOCK ? { ...view!, policy, unreadable: false } : await teamApi(teamId).setAppEgressPolicy({ scopeId: app.app_scope_id, policy });
+      setView(saved);
+      // What was typed while the save was on its way is not in it, and stays to be saved.
+      setDeny((now) => (now === deny ? (saved.policy?.deny ?? []).join('\n') : now));
+      setAllow((now) => (now === allow ? (saved.policy?.allow ?? []).join('\n') : now));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally { setBusy(false); }
@@ -67,11 +72,18 @@ export function EgressPolicyCard({ teamId, app }: { teamId: string; app: AppRow 
         : view.declared.length === 0 ? 'The version your team runs declares no outside host.'
           : <>The version your team runs declares: <span style={mono}>{view.declared.join(', ')}</span></>}
     </div>}
-    {view?.unreadable && <div role="note" style={{ fontSize: 13, color: 'var(--status-warning-fg)' }}>The saved list cannot be read. Saving here replaces it.</div>}
+    {view?.unreadable && <div role="note" style={{ fontSize: 13, color: 'var(--status-warning-fg)' }}>
+      {error ? 'The saved list cannot be read, and it was not replaced.'
+        : view.mayManage ? 'The saved list cannot be read. Saving one here replaces it. Clearing it leaves the app with every host its version declares.'
+          : 'The saved list cannot be read. An owner or admin of the team can replace it.'}
+    </div>}
     {view?.mayManage && <>
       <Textarea label="Never call" hint="One host per line, such as api.example.com, or *.example.com for every host under it." mono rows={3} spellCheck={false} value={deny} onChange={(e) => setDeny(e.target.value)} />
       <Textarea label="Call only these" hint="One host per line. Leave it empty to allow what the app declares." mono rows={3} spellCheck={false} value={allow} onChange={(e) => setAllow(e.target.value)} />
-      <div><Button size="sm" disabled={busy || same} onClick={() => void save()}>{busy ? 'Saving…' : 'Save list'}</Button></div>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <Button size="sm" disabled={busy || same || (view.unreadable && empty)} onClick={() => void save()}>{busy ? 'Saving…' : 'Save list'}</Button>
+        {view.unreadable && <Button size="sm" variant="secondary" disabled={busy || !empty} onClick={() => void save()}>Clear the saved list</Button>}
+      </div>
     </>}
     {view && !view.mayManage && <div style={muted}>
       {view.policy?.deny && <div>Never call: <span style={mono}>{view.policy.deny.join(', ')}</span></div>}

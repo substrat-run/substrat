@@ -1688,6 +1688,11 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     });
     const on = await flip(directory, t, 'on');
     expect(await directory.gatedCaller(t, scope, 'todo')).toEqual({ state: 'ok', primary: true, egressPolicy: null });
+    // The tenant's own policy, written in its object, is on the same answer.
+    const policy = { deny: ['api.example.com'] };
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT OR IGNORE INTO verticals (slug, name, source, created_at) VALUES ('todo', 'todo', 'cli', ?)`, NOW));
+    await directory.setEgressPolicy(t, 'todo', policy, entry(t, 'setEgressPolicy') as never);
+    expect(await directory.gatedCaller(t, scope, 'todo')).toEqual({ state: 'ok', primary: true, egressPolicy: policy });
     // The suspension is committed in the tenant's object only; the directory's copy is marked behind.
     await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(
       'INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)', t, NOW));
@@ -3411,6 +3416,13 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     await directory.setEgressPolicy(t, 'acme/crm', policy, entry(t, 'setEgressPolicy') as never);
     await directory.setEgressPolicy(other, 'acme/crm', policy, entry(other, 'setEgressPolicy') as never);
     expect([await directory.egressPolicyOf(t, 'acme/crm'), await directory.egressPolicyOf(t, 'acme/board')]).toEqual([policy, board]);
+
+    // A copy made by a move is judged in the object against the list it copies, and its admin row names that app.
+    await directory.setEgressPolicy(t, 'acme/board', null, entry(t, 'setEgressPolicy') as never);
+    await expect(() => directory.setEgressPolicy(t, 'acme/board', board, entry(t, 'setEgressPolicy') as never, 'acme/crm')).rejects.toThrow(/changed while/);
+    await directory.setEgressPolicy(t, 'acme/board', policy, entry(t, 'setEgressPolicy') as never, 'acme/crm');
+    expect((await actionsOf(directory, t, 'setEgressPolicy')).at(-1)).toEqual([{ policy: null }, { vertical: 'acme/board', policy, carriedFrom: 'acme/crm' }]);
+    await directory.setEgressPolicy(t, 'acme/board', board, entry(t, 'setEgressPolicy') as never);
 
     // The app deleted: its entry leaves the object's row and a tenant's here, one admin row each, and a new app of that name has none.
     const before = (await actionsOf(directory, t, 'setEgressPolicy')).length;

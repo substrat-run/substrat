@@ -39,6 +39,13 @@ export function egressPolicyToStore(policy: EgressTenantPolicy): EgressTenantPol
  */
 export type EgressPolicyAnswer = EgressTenantPolicy | null | 'unreadable';
 
+/** Whether two stored policies hold a call to the same hosts, in whatever order they name them. */
+export function sameEgressPolicy(a: EgressPolicyAnswer, b: EgressPolicyAnswer): boolean {
+  if (a === null || b === null || a === 'unreadable' || b === 'unreadable') return a === b && a !== 'unreadable';
+  const named = (list: readonly string[] | undefined) => (list ? JSON.stringify([...new Set(list)].sort()) : '');
+  return named(a.deny) === named(b.deny) && named(a.allow) === named(b.allow);
+}
+
 /** A policy that crossed a hop, held to the stored shape: anything else, absent included, is `'unreadable'`. */
 export function egressPolicyAnswerOf(value: unknown): EgressPolicyAnswer {
   if (value === null) return null;

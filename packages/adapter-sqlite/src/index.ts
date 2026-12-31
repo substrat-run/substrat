@@ -16251,18 +16251,19 @@ export class SqliteScopeHost implements ScopeHost {
         );
         return { payer, tenants };
       },
-      setEgressPolicy: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, policy: EgressTenantPolicy | null) => {
+      setEgressPolicy: async (actor: PlatformActorId, tenantId: TenantId, vertical: string, policy: EgressTenantPolicy | null, opts?: { carriedFrom?: string }) => {
         const app = verticalSlug.parse(vertical);
         const next = policy === null ? null : egressTenantPolicySchema.parse(policy);
         let out!: EgressPolicyWrite;
         this.directoryWriteAndAudit(() => {
-          const row = this.directory.prepare('SELECT egress_policies AS held FROM tenants WHERE tenant_id = ?').get(tenantId) as { held: string | null } | undefined;
+          const row = this.directory.prepare('SELECT egress_policies AS held, status FROM tenants WHERE tenant_id = ?').get(tenantId) as { held: string | null; status: TenantStatus } | undefined;
           if (!row) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+          if (row.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and keeps no list of outside hosts`);
           // One kept for a name no app has would be the next app's of that name.
           if (next !== null && !readVertical(app)) throw substratError('not_found', `unknown app '${app}'`);
-          out = egressPolicyWrite(row.held, app, next);
+          out = egressPolicyWrite(row.held, app, next, opts?.carriedFrom);
           return out.changed && this.directory.prepare('UPDATE tenants SET egress_policies = ? WHERE tenant_id = ?').run(out.column, tenantId).changes > 0;
-        }, () => this.recordAdmin(actor, 'setEgressPolicy', { tenantId, vertical: app }, { policy: out.before }, { vertical: app, policy: egressPolicyIn(out.column, app) }));
+        }, () => this.recordAdmin(actor, 'setEgressPolicy', { tenantId, vertical: app }, { policy: out.before }, { vertical: app, policy: egressPolicyIn(out.column, app), ...(opts?.carriedFrom ? { carriedFrom: opts.carriedFrom } : {}) }));
         return { changed: out.changed, before: out.before };
       },
       egressPolicyOf: async (_actor: PlatformActorId, tenantId: TenantId, vertical: string) =>

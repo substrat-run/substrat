@@ -29,14 +29,14 @@ describe("a tenant's own egress policy for one app (D-91)", () => {
     restoreScope: async () => ({ tables: 0 }),
   } as unknown as VerticalClient;
 
-  const api = (admin?: (a: HostAdmin) => HostAdmin) => createControlPlaneApi({
+  const api = (admin?: (a: HostAdmin) => HostAdmin, plane: VerticalClient = client) => createControlPlaneApi({
     host: admin ? new Proxy(host, { get: (t, k) => (k === 'admin' ? admin(t.admin) : Reflect.get(t, k) as unknown) }) : host,
     authenticate: UNSAFE_devPlatformActorAuth(),
     authenticateTenantService: tenantTokenAuth(SECRET, serviceActor),
     authenticateBuilder: pushTokenBuilderAuth(SECRET),
     tenantTokenSecret: SECRET,
-    resolveVerticalRef: async () => client,
-    resolveVerticalVersion: async () => client,
+    resolveVerticalRef: async () => plane,
+    resolveVerticalVersion: async () => plane,
   });
 
   const newTenant = async () => {
@@ -163,5 +163,134 @@ describe("a tenant's own egress policy for one app (D-91)", () => {
     await install(t, 'crm');
     const on = api((a) => new Proxy(a, { get: (o, k) => (k === 'setEgressPolicy' ? undefined : Reflect.get(o, k) as unknown) }));
     expect([(await read(t, 'crm', as, on)).status, (await write(t, 'crm', as, null, on)).status]).toEqual([501, 501]);
+  });
+
+  describe('an install moved onto another app', () => {
+    const A = 'api.example.com', B = 'b.files.example.com';
+    type Client = Partial<Record<keyof VerticalClient, unknown>>;
+    /** The control plane with `during` run while the scope's data is restored, and an `admin` of a test's own. */
+    const moving = (during?: () => Promise<unknown>, admin?: (a: HostAdmin) => HostAdmin) => api(admin, {
+      ...client, restoreScope: async () => { await during?.(); return { tables: 0 }; },
+    } as Client as VerticalClient);
+    const rebind = async (t: TenantId, s: ScopeId, as: Record<string, string>, to = 'board', on = app, more: object = {}) => {
+      const res = await on.request(`/tenants/${t}/scopes/${s}/rebind-vertical`, { method: 'POST', headers: as, body: JSON.stringify({ vertical: to, ackMigrations: true, ...more }) });
+      return { status: res.status, body: await res.text() };
+    };
+    const held = (t: TenantId, slug: string) => host.admin.egressPolicyOf!(staff, t, slug);
+    const runs = async (t: TenantId, s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))?.vertical;
+    const starting = async () => {
+      const team = await newTenant();
+      return { ...team, s: await install(team.t, 'crm') };
+    };
+    const fresh = async (t: TenantId) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'crm' });
+      await host.admin.bindScopeVersion(staff, t, s, versions.crm!);
+      return s;
+    };
+
+    it.each([['with its data', false], ['without it', true]])('takes the list along, written while it still runs the old app (%s)', async (_, abandonData) => {
+      const { t, bare: as } = await newTenant();
+      const s = abandonData ? await fresh(t) : await install(t, 'crm');
+      expect((await write(t, 'crm', as, { allow: [A] })).status).toBe(200);
+      let ranAtWrite: string | null | undefined;
+      const on = moving(undefined, (a) => new Proxy(a, {
+        get: (o, k) => (k === 'setEgressPolicy'
+          ? async (...args: Parameters<NonNullable<HostAdmin['setEgressPolicy']>>) => { ranAtWrite = await runs(t, s); return o.setEgressPolicy!(...args); }
+          : Reflect.get(o, k) as unknown),
+      }));
+      expect(await rebind(t, s, as, 'board', on, abandonData ? { abandonData } : {})).toMatchObject({ status: 200 });
+      expect([ranAtWrite, await runs(t, s), await held(t, 'board'), await held(t, 'crm')]).toEqual(['crm', 'board', { allow: [A] }, { allow: [A] }]);
+      // The row says it is a copy and of which app's list, so it does not read as a choice made for this one.
+      expect((await rows(t)).map((r) => r.after)).toContainEqual({ vertical: 'board', policy: { allow: [A] }, carriedFrom: 'crm' });
+    });
+
+    it.each([['with its data', false], ['without it', true]])('is refused, naming both apps, where the other app keeps a different list (%s)', async (_, abandonData) => {
+      const { t, as } = await newTenant();
+      const s = abandonData ? await fresh(t) : await install(t, 'crm');
+      await install(t, 'board');
+      await write(t, 'crm', as, { deny: [A, B] });
+      await write(t, 'board', as, { deny: [A] });
+      const refused = await rebind(t, s, as, 'board', app, abandonData ? { abandonData } : {});
+      expect([refused.status, await runs(t, s), await held(t, 'board')]).toEqual([409, 'crm', { deny: [A] }]);
+      expect(refused.body).toMatch(/'crm' and 'board'.*Save the same list for both apps, then retry\. Nothing was moved/);
+      // The way past it: the same hosts for both, in any order.
+      await write(t, 'board', as, { deny: [B, A] });
+      expect((await rebind(t, s, as, 'board', app, abandonData ? { abandonData } : {})).status).toBe(200);
+      expect(await held(t, 'board')).toEqual({ deny: [B, A] });
+    });
+
+    it('leaves nothing behind when it fails while copying, so the retry takes the list as it then is', async () => {
+      const { t, bare: as, s } = await starting();
+      await write(t, 'crm', as, { deny: [A] });
+      const failed = await rebind(t, s, as, 'board', moving(async () => { throw new Error('restore failed'); }));
+      expect([failed.status >= 500, await runs(t, s), await held(t, 'board')]).toEqual([true, 'crm', null]);
+      await write(t, 'crm', as, { deny: [A, B] });
+      expect((await rebind(t, s, as, 'board', moving())).status).toBe(200);
+      expect(await held(t, 'board')).toEqual({ deny: [A, B] });
+    });
+
+    it('is refused on the way back too, and says what to save where no install shows the other list', async () => {
+      const { t, as, s } = await starting();
+      await write(t, 'crm', as, { deny: [A] });
+      expect((await rebind(t, s, as)).status).toBe(200);
+      await write(t, 'board', as, { deny: [A, B] });
+      const refused = await rebind(t, s, as, 'crm');
+      expect([refused.status, await runs(t, s)]).toEqual([409, 'board']);
+      expect(refused.body).toContain(`No install shows the list for 'crm' (never call ${A}): save the same one for 'board', then retry`);
+      await write(t, 'board', as, { deny: [A] });
+      expect((await rebind(t, s, as, 'crm')).status).toBe(200);
+      await write(t, 'crm', as, { deny: [A, B] });
+      expect(await held(t, 'crm')).toEqual({ deny: [A, B] });
+    });
+
+    it.each([['tightened', { deny: [A] }], ['set for the first time', null]])('takes a list %s while the data is copied', async (_, before) => {
+      const { t, bare: as, s } = await starting();
+      if (before) await write(t, 'crm', as, before);
+      const on = moving(async () => expect((await write(t, 'crm', as, { deny: [A, B] })).status).toBe(200));
+      expect((await rebind(t, s, as, 'board', on)).status).toBe(200);
+      expect(await held(t, 'board')).toEqual({ deny: [A, B] });
+    });
+
+    it('stops before the route flips where the other app got a list of its own while the data was copied', async () => {
+      const { t, bare: as, s } = await starting();
+      await write(t, 'crm', as, { deny: [A, B] });
+      const on = moving(() => host.admin.setEgressPolicy!(staff, t, 'board', { deny: [A] }));
+      expect((await rebind(t, s, as, 'board', on)).status).toBe(409);
+      expect([await runs(t, s), await held(t, 'board')]).toEqual(['crm', { deny: [A] }]);
+    });
+
+    it('never narrows an install that did not move: refused where the team runs the other app with no list', async () => {
+      const { t, as, s } = await starting();
+      const other = await install(t, 'board');
+      await write(t, 'crm', as, { allow: [A] });
+      const refused = await rebind(t, s, as);
+      expect([refused.status, await runs(t, s), await held(t, 'board')]).toEqual([409, 'crm', null]);
+      expect(refused.body).toContain("already runs 'board' without one");
+      // One removed for good is no install, and an app with no list of its own takes none along.
+      await host.admin.archiveScope(staff, t, other);
+      await host.admin.reapScope(staff, t, other);
+      expect((await rebind(t, s, as)).status).toBe(200);
+      const plain = await starting();
+      await install(plain.t, 'board');
+      expect((await rebind(plain.t, plain.s, plain.as)).status).toBe(200);
+      expect(await held(plain.t, 'board')).toBeNull();
+    });
+
+    it.each([
+      ['its own list, whatever the other app holds', ['crm', 'board'], /for 'crm' cannot be read.*Save it again or clear it/],
+      ["the other app's", ['board'], /for 'board' cannot be read.*Clear the list for 'crm'/],
+    ])('is refused while %s cannot be read', async (_, unreadable, says) => {
+      const { t, bare: as, s } = await starting();
+      await write(t, 'crm', as, { allow: [A] });
+      const on = moving(undefined, (a) => new Proxy(a, {
+        get: (o, k) => (k === 'egressPolicyOf'
+          ? async (actor: typeof staff, tenant: TenantId, slug: string) => (unreadable.includes(slug) ? 'unreadable' : o.egressPolicyOf!(actor, tenant, slug))
+          : Reflect.get(o, k) as unknown),
+      }));
+      const refused = await rebind(t, s, as, 'board', on);
+      expect([refused.status, await runs(t, s)]).toEqual([409, 'crm']);
+      expect(refused.body).toMatch(says);
+    });
   });
 });

@@ -1,7 +1,7 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
-import { egressTenantPolicySchema, type EgressPolicyAnswer, type EgressPolicyView } from '@substrat-run/contracts';
+import { egressTenantPolicySchema, sameEgressPolicy, type EgressPolicyAnswer, type EgressPolicyView, type EgressTenantPolicy } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { AdminLogEntry, VerticalVersion } from '@substrat-run/contracts';
@@ -9437,6 +9437,48 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * D-91: what an install of `from` that becomes one of `to` does to the tenant's own egress policies. The
+   * list for `from` goes along, answered here to be written for `to` right before the route flips, or null
+   * where there is nothing to write: none for `from`, or the same hosts for both. A move is refused, with
+   * nothing moved, where the list cannot go along as it is: it cannot be read, `to` keeps another one, or
+   * the tenant already runs `to` with none, which the copy would narrow too.
+   */
+  const judgeEgressCarry = async (c: ReqCtx, tenantId: TenantId, scope: Scope, to: string): Promise<EgressTenantPolicy | null> => {
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    const from = scope.vertical;
+    if (!from || from === to || !admin.egressPolicyOf || !admin.setEgressPolicy) return null;
+    const refuse = (why: string) => new ControlPlaneError(409, `${why} Nothing was moved`);
+    const policy = await admin.egressPolicyOf(actor, tenantId, from);
+    if (policy === 'unreadable') {
+      throw refuse(`this team's list of outside hosts for '${from}' cannot be read, so it cannot go along to '${to}'. Save it again or clear it, then retry.`);
+    }
+    if (policy === null) return null;
+    const held = await admin.egressPolicyOf(actor, tenantId, to);
+    if (sameEgressPolicy(policy, held)) return null;
+    const runs = (await admin.listScopes(actor, { tenantId, vertical: to })).some((s) => s.id !== scope.id && s.status !== 'reaped');
+    if (held === 'unreadable') {
+      throw refuse(`this team keeps a list of outside hosts for '${from}', and the one for '${to}' cannot be read. ${runs ? `Save it again for '${to}'` : `Clear the list for '${from}'`}, then retry.`);
+    }
+    if (held !== null) {
+      // The dashboard shows a list by an install of its app, and there is none: what to save for the other is named.
+      const lists = [...(held.deny ? [`never call ${held.deny.join(', ')}`] : []), ...(held.allow ? [`call only ${held.allow.join(', ')}`] : [])].join('; ');
+      throw refuse(`this team keeps different lists of outside hosts for '${from}' and '${to}', and the install would come under the one for '${to}'. ` +
+        (runs ? 'Save the same list for both apps, then retry.'
+          : `No install shows the list for '${to}' (${lists}): save the same one for '${from}', then retry, and change it once the install runs '${to}'.`));
+    }
+    if (runs) {
+      throw refuse(`this team keeps a list of outside hosts for '${from}' and already runs '${to}' without one, which the list would narrow too. Save the same list for '${to}', or clear the one for '${from}', then retry.`);
+    }
+    return policy;
+  };
+  /** The list judged again and written, right before the route flips: one saved while the data was copied is the one that goes along. */
+  const carryEgressPolicy = async (c: ReqCtx, tenantId: TenantId, scope: Scope, to: string): Promise<void> => {
+    const policy = await judgeEgressCarry(c, tenantId, scope, to);
+    if (policy !== null) await c.var.admin.setEgressPolicy!(c.get('actor'), tenantId, to, policy, { carriedFrom: scope.vertical! }).catch(relayHostRefusal);
+  };
+
+  /**
    * Move ONE scope onto a DIFFERENT vertical lineage's serving script (#389) — the
    * update-rebind behind retiring a platform-owned lineage in favour of a tenant-owned
    * one (`manyfold` → `substrat-9yjbbn/manyfold`). The same data-first shape as
@@ -9506,6 +9548,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Judged before anything is copied, and again right before the route flips.
     let approval = await opts.approve(scope, serving.versionId);
+    await judgeEgressCarry(c, tenantId, scope, target);
     // #2347: the review binding is the rebind's own; what the host's bind takes is the rest.
     const { review, ...bindAck } = opts.acknowledge ?? {};
     // #1756: within one lineage this is an adopt, and judged as one before anything moves. A
@@ -9542,6 +9585,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       try {
         const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, tenantId, scopeId);
         approval = await opts.approve(scope, serving.versionId);
+        await carryEgressPolicy(c, tenantId, scope, target);
         await c.var.admin.setScopeServingRef(actor, tenantId, scopeId, serving.ref, {
           ...move, expectedErasureEpoch: erasureEpoch, ...(moveId ? { confirmMove: { moveId, source: 'retained' } } : {}),
         }).catch(relayHostRefusal);
@@ -9593,7 +9637,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         versionId: serving.versionId,
         expectedVersionId: scope.verticalVersionId ?? null,
         expectedServing: { vertical: target, ref: serving.ref, versionId: serving.versionId },
-        approve: () => opts.approve(scope, serving.versionId),
+        approve: async () => {
+          const approved = await opts.approve(scope, serving.versionId);
+          await carryEgressPolicy(c, tenantId, scope, target);
+          return approved;
+        },
       },
     });
     return { servingRef: serving.ref, versionId: serving.versionId, tables: restored.tables };
