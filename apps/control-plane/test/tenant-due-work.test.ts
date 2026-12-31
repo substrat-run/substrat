@@ -321,7 +321,7 @@ describe('K-69 tenant due work', () => {
         get: (ref: string) => ({
           fetch: async (url: string, init: RequestInit) => {
             expect(ref).toBe('copy-destination');
-            // An app that keeps no sign-in records.
+            // A script that does not say what sign-in records it holds.
             if (new URL(url).pathname === '/internal/identity-carry/read') return new Response(null, { status: 404 });
             expect(new URL(url).pathname).toBe('/internal/wipe-carried');
             wipes.push(JSON.parse(String(init.body)));
@@ -342,7 +342,8 @@ describe('K-69 tenant due work', () => {
     expect(await copies()).toEqual([expect.objectContaining({ state: 'pending' })]);
 
     await fire(copy.t, handoffs.get(copy.t) ?? [], bindings);
-    expect(await copies()).toEqual([expect.objectContaining({ state: 'done' })]);
+    // Wiped, and still named: no version is on record for that script, so it may keep sign-in records it does not tell of.
+    expect(await copies()).toEqual([expect.objectContaining({ state: 'retained' })]);
     expect(wipes).toEqual([expect.objectContaining({ scopeId: copy.s, expectLoadStamp: 'initial' })]);
     handoffs.clear();
     await pass({ ...bindings, TENANT_DUE_WORK });
