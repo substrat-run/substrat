@@ -211,7 +211,8 @@ Two adapter implementations behind one interface, mirroring the whole platform:
      then the data is loaded. Of two moves at once the first to write its rows has the target.
   3. What waits on others: the rollback copy, the publisher's approval.
   4. The mark (90 seconds, by the directory's clock), then the target's hold, then the source's seal.
-  5. The last look at the sign-in rows in the source. Changed: everything is let go and copied again.
+  5. The last look at the sign-in rows in the source. Changed: everything is let go and copied again. A source that could
+     not be sealed, or a target that could not be held, is the same 409 as in step 1: an earlier version was uploaded over it meanwhile.
   6. The bind, in one write: it lands only on a live ledger entry, a standing mark and before `notAfter`, and ends the mark.
   7. The source is left sealed. A sign-in change that came after the last look is brought along where the target
      still holds what was written there, and is told to staff where it does not.
@@ -224,7 +225,7 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   What an app writes there alone, an owner's claim by address or an erasure, is what steps 7 and 8 are for.
 
   A move that fails lets go in the order mark, ledger entry, seals, so its bind can no longer land by the time its source takes writes
-  again, and then takes its sign-in rows back. One that died leaves each to its own clock, and the sweep takes its
+  again, and then takes its sign-in rows back, unless the route read after that says the scope runs on them. One that died leaves each to its own clock, and the sweep takes its
   rows and its copy. A preview's bind carries the data alone. A rebind that leaves the data behind has nothing to hold: it takes the mark and is one write.
 
   A move back onto a script is refused while the copy left there changed after the scope left it. A
