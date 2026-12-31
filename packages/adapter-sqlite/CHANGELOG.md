@@ -1,5 +1,40 @@
 # @substrat-run/adapter-sqlite
 
+## 0.310.0
+
+### Minor Changes
+
+- 1bfa562: A moved scope is served only from the move's own copy, and only where that holds what the source confirmed: writes are refused while the route changes (503, `scope_moving`, send again), and the old copy takes none after it. The answer and the admin log name an end that could not be held (`sourceNotSealed`, `targetNotHeld`).
+- 43f73e0: For the teams a control plane names (`publishApprovalTeams`, none by default), an owner or admin of the team publishes the first version of an app made in the builder and every version that changes its permissions or data. The admin log records who approved it and why that was needed. What a schedule runs with counts as permissions. `builtForScope` is taken from staff alone when an app is registered over HTTP: the platform records it from a scope builder's own sign-in.
+- 9a46499: An archived app keeps its platform address: only its own team can bind the name again. `unbindHostname` now answers `removed`, `kept` or `absent`, and `listHostnames` leaves kept names out unless asked with `held`.
+- 08b7e0d: `POST /tenants/:tenantId/scopes/:scopeId/delete` deletes a fork after a copy, under a confirmed `plan` if one is sent: it is refused, with nothing deleted, when the plan moved or no whole copy can be made (marked `copyRefused`). `withoutCopy: { reason }` then deletes it without one, and the audit entry keeps the reason (`deleteSnapshot` takes it). The copy is kept for `FORK_DELETE_COPY_DAYS` (30), and no route restores a deleted fork's copy. `DELETE` on the scope is unchanged and takes no copy. A newer client against an older control plane is refused and deletes nothing.
+
+### Patch Changes
+
+- 563c3e8: A move of a scope to another script asks the script what it holds of the scope before anything is written. Data that no move on record left there, or a script that cannot say, refuses the move with a 409 and changes nothing. A copy made again within a move replaces that move's own copy alone. A move that ended early can be sent again.
+- 386a14a: A person's erasure revokes the links they made and any sign-in link to their seat, closes an owner seat they had not claimed, and deletes the refresh tokens kept for their sign-in. Removing a member deletes those tokens too, where the sign-in is bound nowhere else.
+- 386a14a: Removing an app clears its sign-in records. A script that cannot answer is named in `signInRecordsLeft` and asked again.
+- Updated dependencies [84a5792]
+- Updated dependencies [563c3e8]
+- Updated dependencies [1bfa562]
+- Updated dependencies [a94594d]
+- Updated dependencies [43f73e0]
+- Updated dependencies [a832c43]
+- Updated dependencies [9a46499]
+- Updated dependencies [0387215]
+- Updated dependencies [b570c6b]
+- Updated dependencies [386a14a]
+- Updated dependencies [08b7e0d]
+- Updated dependencies [b7b090e]
+- Updated dependencies [c4e0120]
+- Updated dependencies [ba25109]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [bb6d267]
+- Updated dependencies [029464d]
+  - @substrat-run/contracts@0.298.0
+  - @substrat-run/kernel@0.310.0
+
 ## 0.309.0
 
 ### Minor Changes

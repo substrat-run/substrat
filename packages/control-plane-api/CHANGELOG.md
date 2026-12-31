@@ -1,5 +1,73 @@
 # @substrat-run/control-plane-api
 
+## 0.310.0
+
+### Minor Changes
+
+- 84a5792: An app's own connector can say how often its connection is swept: `sweepEveryMinutes`, from 15 to 1440.
+- 1bfa562: A moved scope is served only from the move's own copy, and only where that holds what the source confirmed: writes are refused while the route changes (503, `scope_moving`, send again), and the old copy takes none after it. The answer and the admin log name an end that could not be held (`sourceNotSealed`, `targetNotHeld`).
+- c4e0120: A move to another script takes the scope's rows in the app's `IdentityDO` along: who signs in, open invites, the owner's seat and its settings. Such an app is no longer refused for keeping them. A rebind onto another app takes the sign-in setting and names the others in `settingsLeftOut`.
+- 1bfa562: A rebind onto another app is refused before anything is copied where the install keeps files or a tenant database, and the review names them (`storesNotMoved`).
+- 43f73e0: For the teams a control plane names (`publishApprovalTeams`, none by default), an owner or admin of the team publishes the first version of an app made in the builder and every version that changes its permissions or data. The admin log records who approved it and why that was needed. What a schedule runs with counts as permissions. `builtForScope` is taken from staff alone when an app is registered over HTTP: the platform records it from a scope builder's own sign-in.
+- 9a46499: An archived app keeps its platform address: only its own team can bind the name again. `unbindHostname` now answers `removed`, `kept` or `absent`, and `listHostnames` leaves kept names out unless asked with `held`.
+- b570c6b: A settings delivery to an app, and a change to its people, waits a few seconds while the app is being moved to another script, and is then refused with a 409 to try again. Every settings delivery has a deadline of 45 seconds.
+- 0f35216: A staff read of one script's log that finds nothing says why, as far as it is known, in `x-substrat-logs-empty-reason`.
+- 08b7e0d: `POST /tenants/:tenantId/scopes/:scopeId/delete` deletes a fork after a copy, under a confirmed `plan` if one is sent: it is refused, with nothing deleted, when the plan moved or no whole copy can be made (marked `copyRefused`). `withoutCopy: { reason }` then deletes it without one, and the audit entry keeps the reason (`deleteSnapshot` takes it). The copy is kept for `FORK_DELETE_COPY_DAYS` (30), and no route restores a deleted fork's copy. `DELETE` on the scope is unchanged and takes no copy. A newer client against an older control plane is refused and deletes nothing.
+- 9819e8c: An uploaded bundle that binds the identity store has the platform's identity module in front of it. It reads and writes one scope's rows in that store for a call the platform signed, and only when they are what the caller expects. A move to another script calls it.
+- c4e0120: A change to the clients an auth server holds, and taking one back to an earlier point of its data, take turns with moving that auth server to another script. Each such call to an auth server ends after 60 seconds.
+- c4e0120: Moving an app to another script and delivering a setting to it take turns: `HostAdmin.markScopeMove`, and a bind that says its move is marked lands only while that mark stands.
+- c4e0120: Provisioning or reconciling an app takes turns with moving it to another script: either is refused with a 409 while the app is being moved, or when it was moved meanwhile.
+- bb6d267: The to-do list of an auth server's rewind says from when it is whole (`wholeFrom`) when the rewind is older than the window the platform keeps its admin log in.
+- 029464d: The address an app-defined connector's provider calls carries the platform's mark, so an invented one is refused before anything is looked up. Storing a credential answers the address when the request sets `webhookAddress: true`. `connectorWebhookPath` takes the mark as its second argument. An address an app puts together itself is answered 404: read it from the platform, do not build it. A source is limited at each connection, never across them.
+- bfc2646: Webhook calls to an app-defined connector that are refused for the caller's own fault are counted per caller and connection across the control plane's copies, through a rate-limit binding (`CONNECTOR_WEBHOOK_FAULTS`). A 429 on that route carries `Retry-After`.
+
+### Patch Changes
+
+- 52e90ac: A version's bind and a rebind of a scope with no script on record are refused while its data is in the script its app is served from, and an adopt onto that same script goes through.
+- 563c3e8: A move of a scope to another script asks the script what it holds of the scope before anything is written. Data that no move on record left there, or a script that cannot say, refuses the move with a 409 and changes nothing. A copy made again within a move replaces that move's own copy alone. A move that ended early can be sent again.
+- be46c90: Every call a host makes to a scope that is moving or has moved keeps the refusal's code and reason, and the copy a carry made is wiped only once its bind can no longer land.
+- a94594d: A member, role, role seat, entity grant, capability or owner change the platform makes while the scope is being moved to another script also reaches the copy the scope ends up on. A move that may have copied without it is refused and copies again when it is asked for again.
+- 27ce487: A removal in a scope's own store answers 503 and says to repeat it when where the scope runs cannot be read before it is sent again.
+- 96568a3: When an app changed after its archive or reap was confirmed, the refusal says an address is kept for its team, or is back after an unarchive, instead of calling it released or bound.
+- 386a14a: The clean-up after a move takes an app's old copy also when a person was erased in between.
+- 386a14a: Erasing a person clears their sign-in records in the app they are erased from.
+- 386a14a: A person's erasure revokes the links they made and any sign-in link to their seat, closes an owner seat they had not claimed, and deletes the refresh tokens kept for their sign-in. Removing a member deletes those tokens too, where the sign-in is bound nowhere else.
+- 386a14a: Erasing a person also clears their sign-in records in an app's earlier copies.
+- be49b7a: An install now takes as its owner only the person it is made for, unless staff make it. Running an install again for a scope in use whose app keeps no owner seat is now limited.
+- 92c4e5d: A kept copy runs no schedules. A mark left on the copy a scope is served from is taken off by the move, the clean-up pass and the reconcile.
+- 13e9fcc: A preview or a fork that moves to another version leaves its settings in the earlier version's script, and nobody who signed in there: put back, it asks people to sign in or be invited again.
+- ba25109: The log, metrics and object-namespace reads by script name answer for the environment's own services, and refuse any other name. The outside connectors' egress worker is a reserved platform script name.
+- 386a14a: Removing an app clears its sign-in records. A script that cannot answer is named in `signInRecordsLeft` and asked again.
+- 08b7e0d: An erasure owed at a removed or reaped scope is settled with a fuller reason.
+- 386a14a: A scope can be rewound while a person's erasure waits only for its sign-in records to be marked.
+- 795783f: The staff reads of peer calls and log counts count the environment's own lines, and count apart the lines that name no namespace (`unplaced`). An answer that holds fewer lines than the environment is counted to have written is not complete. The counts of calls up to the platform read the environment's own control plane.
+- e73cf16: The clean-up of a move that did not finish never wipes a script the scope resolves to, by its pin, its version or its app's slug.
+- 7334328: The clean-up after a move tells platform staff once when a script the scope left does not say what it holds of its sign-in records. A refused restore forward of a kept copy names the two ways on.
+- 07fc043: The counts of calls up to the platform read their totals last, so a line that arrives during the read never hides one that names no script or no app.
+- Updated dependencies [84a5792]
+- Updated dependencies [563c3e8]
+- Updated dependencies [1bfa562]
+- Updated dependencies [c4e0120]
+- Updated dependencies [1bfa562]
+- Updated dependencies [a94594d]
+- Updated dependencies [43f73e0]
+- Updated dependencies [a832c43]
+- Updated dependencies [9a46499]
+- Updated dependencies [0387215]
+- Updated dependencies [b570c6b]
+- Updated dependencies [386a14a]
+- Updated dependencies [08b7e0d]
+- Updated dependencies [b7b090e]
+- Updated dependencies [c4e0120]
+- Updated dependencies [ba25109]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [bb6d267]
+- Updated dependencies [029464d]
+  - @substrat-run/contracts@0.298.0
+  - @substrat-run/kernel@0.310.0
+  - @substrat-run/control-plane-client@0.33.0
+
 ## 0.309.0
 
 ### Minor Changes
