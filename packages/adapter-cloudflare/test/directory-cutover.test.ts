@@ -1974,8 +1974,8 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const { directory, world } = await verified();
     const t = world.t;
     const moveId = ulid();
-    const bind = (times: { notAfter?: string } = {}) =>
-      directory.setScopeServingRef(world.scope, 'script-b', undefined, { moveId, source: 'retained', marked: true, ...times });
+    const bind = () =>
+      directory.setScopeServingRef(world.scope, 'script-b', undefined, { moveId, source: 'retained', marked: true });
     const moving = async () => (await directory.markScopeMove(t, world.scope, moveId) as { mark: string }).mark;
     const served = async () => ((await directory.getScopeRecord(t, world.scope)) as { serving_ref?: string | null }).serving_ref;
     expect(await directory.recordScopeScriptCopy(t, world.scope, 'script-b', moveId, 'destination')).toBe('recorded');
@@ -1989,11 +1989,8 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await bind()).toBe(false);
     expect(await served()).toBe(before);
 
-    // Its stores are held until then and no longer, so the route changes before it or not at all.
     await moving();
-    expect(await bind({ notAfter: new Date(Date.now() - 1).toISOString() })).toBe(false);
-    expect(await served()).toBe(before);
-    expect(await bind({ notAfter: new Date(Date.now() + 30_000).toISOString() })).toBe(true);
+    expect(await bind()).toBe(true);
     expect(await served()).toBe('script-b');
     expect(await directory.markScopeSettings(t, world.scope)).toMatchObject({ servingRef: 'script-b' });
   });

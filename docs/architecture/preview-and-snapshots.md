@@ -198,8 +198,8 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   (`packages/control-plane-api/src/sign-in-move.ts`). The scope is marked in the directory for the last steps
   (`HostAdmin.markScopeMove`), so no settings delivery and no change to its people is under way in them. The mark, the seals,
   the ledger's entries and the bind carry one id, the move's, and are taken in one order:
-  1. Both scripts are asked whether they can hand the rows over. One uploaded before the platform's identity module
-     is a 409, with nothing copied: push the app again.
+  1. Both scripts are asked whether they can hand the rows over, and the source whether it can be sealed. One that
+     cannot is a 409, with nothing copied: push the app again.
   2. The ledger names the move, and the data is exported to the target's stage. The sign-in rows are written there,
      then the data is loaded. Of two moves at once the first to write its rows has the target.
   3. What waits on others: the rollback copy, the publisher's approval.
@@ -208,6 +208,13 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   6. The bind, in one write: it lands only on a live ledger entry, a standing mark and before `notAfter`, and ends the mark.
   7. The source is left sealed. A sign-in change that came after the last look is brought along where the target
      still holds what was written there, and is told to staff where it does not.
+  8. The clean-up takes the old copy, both stores of it, once the move's lease and the time a router may keep an earlier
+     route (`STALE_ROUTE_MS`) are over. It sends on whom the app erased and which sessions it ended there meanwhile. Rows that
+     changed keep the whole copy, and staff are told.
+
+  No seal holds the sign-in store. Most of what an app writes there it begins in the scope (a newcomer's role, an invite's
+  single use, a member's roles taken back), so the seal refuses it, the sign-in store hears nothing, and it is made when it is sent again.
+  What an app writes there alone, an owner's claim by address or an erasure, is what steps 7 and 8 are for.
 
   A move that fails lets go in the order mark, ledger entry, seals, so its bind can no longer land by the time its source takes writes
   again, and then takes its sign-in rows back. One that died leaves each to its own clock, and the sweep takes its

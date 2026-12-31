@@ -646,11 +646,8 @@ export function moveScopeIn(
    */
   clearSignIn?: SignInClear,
 ): boolean {
-  // What the caller cannot judge for this write, since time passes between the two: the move's mark, and how long its
-  // stores are held.
-  const at = Date.now();
-  if (confirm?.move.marked && !moveMarkStandsIn(store.sql, tenantId, scopeId, confirm.move.moveId, at)) return false;
-  if (confirm?.move.notAfter !== undefined && at >= Date.parse(confirm.move.notAfter)) return false;
+  // Judged here, since time passes between the caller's own reading and this write.
+  if (confirm?.move.marked && !moveMarkStandsIn(store.sql, tenantId, scopeId, confirm.move.moveId, Date.now())) return false;
   const { sql: setSql, args } = scopeMoveSetSql(set, confirm !== null);
   const moved = store.sql.exec(
     `UPDATE scopes SET ${setSql} WHERE scope_id = ? AND tenant_id = ?

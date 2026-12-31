@@ -1,6 +1,6 @@
 import type { PlatformActorId, ScopeId, TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import { listAllScopeScriptCopies, routeOfScope } from './scope-copy-cleanup.js';
 import { SignInRecordsRefused, noSignInAnswer, type SignInExpect, type SignInRecords, type SignInRows } from './sign-in-records.js';
 import { InstallNotMovable } from './uncarried-state.js';
@@ -79,6 +79,11 @@ async function asked<T>(scopeId: ScopeId, ask: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Why a scope's sign-in records stay with a source that cannot be sealed: its app could go on letting people in and out there. */
+export const sourceCannotSeal = (scopeId: string): InstallNotMovable =>
+  new InstallNotMovable(scopeId, 'the script it leaves was uploaded before the platform could hold an app still while its sign-in records move. ' +
+    'Push the app again, or install a newer version first, and move it then');
+
 type SourceInput = Pick<SignInMoveInput, 'actor' | 'tenantId' | 'scopeId' | 'from' | 'source' | 'retry'> & { admin: SignInAdmin };
 
 /** The scope's records in the script it leaves, or the reason they cannot leave it alone. Writes nothing. */
@@ -130,6 +135,9 @@ export async function openSignInMove(input: SignInMoveInput): Promise<SignInMove
   let landed: string | undefined;
   let written: string | undefined;
   await expectedAt(input, await readDest(), await signInRecordsToMove(input), input.replaces);
+  // Asked by letting go of a move that never was, which writes nothing.
+  const seals = typeof source.moveSeal === 'function' && (await retry(() => source.moveSeal(scopeId, { act: 'release', moveId: ulid() }))) !== 'unfenced';
+  if (!seals) throw sourceCannotSeal(scopeId);
   let leftOut: string[] = [];
   const rowsToBring = (held: SignInRecords): SignInRows => {
     const settings = held.rows[SETTINGS_TABLE] ?? [];
@@ -264,7 +272,8 @@ export interface LeftRecordsInput {
  * with it: then they cannot be compared, and this throws, so the copy stays for a later try.
  *
  * Records that are to go are the only other copy there is. So while the scope runs where the move brought them, that
- * script is asked first whether it holds them, and is sent the sessions ended here: the move's own `follow` may not have run.
+ * script is asked first whether it holds them, and is sent the sessions ended and the people erased here, which can only
+ * take access away: a request that came by an earlier route may have done so after the move's own `follow`, or that never ran.
  */
 export async function leftRecordsOf(input: LeftRecordsInput): Promise<LeftRecords> {
   const { admin, actor, copy: { tenantId, scopeId, scriptRef, moveId }, holder, primary, resolveRef, route } = input;
@@ -288,13 +297,14 @@ export async function leftRecordsOf(input: LeftRecordsInput): Promise<LeftRecord
   }
   const { left } = held.marks;
   if (left?.moveId === moveId) {
-    if (left.digest !== held.digest) return { state: 'changed' };
     if (!held.empty && route !== null && route === (await destination())) {
       const dest = await resolveRef(route);
       if (!dest) throw new Error(`script '${route}' cannot be reached, so the sign-in records of scope ${scopeId} in '${scriptRef}' stay`);
       if ((await signInRecordsIn(dest, tenantId, scopeId))?.marks.arrived?.moveId !== moveId) return { state: 'changed', missing: true };
-      if (held.ended.length > 0) await dest.signInRecords('append', tenantId, scopeId, { ended: held.ended });
+      const erased = erasedIn(held.rows);
+      if (held.ended.length > 0 || erased.length > 0) await dest.signInRecords('append', tenantId, scopeId, { ended: held.ended, erased });
     }
+    if (left.digest !== held.digest) return { state: 'changed' };
     return { state: 'left', digest: held.digest };
   }
   return held.empty || !primary ? { state: 'none' } : { state: 'changed' };

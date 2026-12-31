@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { judgeMoveSeal, type LoadMarker, type MoveSeal, type MoveSealAnswer, type MoveSealCall } from '@substrat-run/kernel';
 import { identityCarry, type CarryOp, type CarryStorage, type Marks, type Tables } from '../../platform-entry/identity-carry.js';
 import { signInRecordsAnswer, type SignInRecordsCalls, type SignInRecordsOp } from '../../src/sign-in-records.js';
 
@@ -25,6 +26,9 @@ export class SignInStores {
   readonly #stores = new Map<string, Database.Database>();
   /** What an app answers in the module's place: a script uploaded before it. */
   readonly without = new Map<string, () => Response>();
+  /** Scripts whose scope stores cannot be sealed. */
+  readonly unsealed = new Set<string>();
+  readonly #seals = new Map<string, { seal: MoveSeal | null; loadStamp: string | null }>();
   /** Runs before a call reaches the store; a throw is the call's own. */
   before: ((ref: string, op: SignInRecordsOp, scopeId: string) => void) | undefined;
   /** Runs once the store has done what a call asked; a throw is an answer that was lost. */
@@ -89,6 +93,28 @@ export class SignInStores {
   }
 
   /** The client's method, for a fake deployment of this script. */
+  /** The seal of a script's own scope stores, judged as a scope's store judges it.. */
+  sealsOf(ref: string, markerOf: (scopeId: string) => LoadMarker): { moveSeal: (scopeId: string, call: MoveSealCall) => Promise<MoveSealAnswer | 'unfenced'> } {
+    return {
+      moveSeal: async (scopeId, call) => {
+        if (this.unsealed.has(ref)) return 'unfenced';
+        const key = `${ref} ${scopeId}`;
+        // A load ends what the store was held for.
+        const marker = markerOf(scopeId);
+        const held = this.#seals.get(key);
+        const judged = judgeMoveSeal(held && held.loadStamp === marker.loadStamp ? held.seal : null, marker, call, Date.now());
+        if ('refused' in judged) return judged;
+        this.#seals.set(key, { seal: judged.seal, loadStamp: marker.loadStamp });
+        return { done: true };
+      },
+    };
+  }
+
+  /** Every seal's time is over. */
+  sealsRunOut(): void {
+    this.#seals.clear();
+  }
+
   of(ref: string) {
     return {
       signInRecords: async <O extends SignInRecordsOp>(op: O, tenantId: string, scopeId: string, input: SignInRecordsCalls[O]) => {

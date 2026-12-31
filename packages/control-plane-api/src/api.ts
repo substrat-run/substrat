@@ -462,10 +462,10 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
-import { leaveMovedSource, MOVE_SEAL_TIMES, refuseOverChangedCopy, sealMove, sourceAsRead, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
+import { leaveMovedSource, MOVE_SEAL_TIMES, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
-import { SIGN_IN_RECORDS_CHANGED, dropLeftRecords, leftRecordsOf, openSignInMove, signInMissing, signInRecordsIn, signInRecordsToMove, type LeftRecordsInput, type SignInMove } from './sign-in-move.js';
+import { openSignInMove, signInRecordsIn, signInRecordsToMove, sourceCannotSeal, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused } from './sign-in-records.js';
 import {
   MODEL_USAGE_HISTORY,
@@ -10860,11 +10860,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /**
    * A move's last look at the scope's sign-in records, once its source is sealed: whether they are as `land` copied them.
-   * The seal holds the scope's own store, and these are in another one. A source that could not be sealed is read
-   * once more after it, so nothing stands between that read and the bind.
+   * The seal holds the scope's own store, and these are in another one. The app writes to its scope before it writes most
+   * of them, so a source that is not sealed would take changes to both, and is refused (`openSignInMove` asked it already).
    */
-  const signInAsRead = async (signIn: SignInMove | undefined, copy: MoveCopy, sealed: SourceNotSealed): Promise<boolean> =>
-    signIn === undefined || ((await signIn.unchanged(copy.moveId)) && (!sealed.sourceNotSealed || (await sourceAsRead(copy, retryTransient))));
+  const signInAsRead = async (signIn: SignInMove | undefined, copy: MoveCopy, sealed: SourceNotSealed): Promise<boolean> => {
+    if (signIn === undefined) return true;
+    if (sealed.sourceNotSealed) throw sourceCannotSeal(copy.scopeId);
+    return signIn.unchanged(copy.moveId);
+  };
 
   const moveCopyOf = (scope: Scope, carried: Carried): MoveCopy => ({
     scopeId: scope.id, moveId: carried.moveId, source: carried.source, dest: carried.dest, restoredStamp: carried.restoredStamp,
@@ -11002,22 +11005,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // The caller read the route elsewhere, so a copy that changed in any way since the export (a
     // load as much as a write: a staff restore-forward into it racing this carry, Codex #2008 r8)
     // is kept in the store rather than left an unmarked orphan.
-    // So is one whose sign-in records changed since the last look: both stores of it go, or neither.
-    const records: LeftRecordsInput = {
-      admin: c.var.admin, actor: c.get('actor'), holder: carried.source, primary: isPrimaryScope(scope), resolveRef: async () => carried.dest,
-      route: carried.signIn ? await currentRoute(c, scope, versionId, carried) : null,
-      copy: { tenantId: scope.tenantId, scopeId: scope.id, scriptRef: carried.from, moveId: carried.moveId },
-    };
-    const left = carried.signIn ? await leftRecordsOf(records) : { state: 'none' as const };
-    /** The scope's own copy is gone: its sign-in records go too, unless they changed since they were compared. */
-    const settleWiped = async (): Promise<void> => {
-      const gone = left.state === 'none' || (left.state === 'left' && (await dropLeftRecords(records, left.digest)));
-      await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, gone ? 'done' : 'retained', expect);
-      if (!gone) recordCarryCleanup(c, scope, versionId, 'sign-in-changed', new ControlPlaneError(409, `scope ${scope.id}'s sign-in records in '${carried.from}' changed while its copy there was removed, so they stay`));
-    };
-    const wiped = await wipeCarriedCopy(carried.source, scope, left.state === 'changed' ? { ...expect, revision: SIGN_IN_RECORDS_CHANGED } : expect, carried.to, true);
+    const wiped = await wipeCarriedCopy(carried.source, scope, expect, carried.to, true);
     if (wiped === 'wiped') {
-      await settleWiped();
+      await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
       return;
     }
     if (wiped === 'unfenced') {
@@ -11028,7 +11018,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // The clean-up got there first: the source is already the tombstone.
     if (await isCarriedAway(carried.source, scope)) {
-      await settleWiped();
+      await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
       return;
     }
     // A rollback that restored into it since made it the live store again: it is no kept copy, and
@@ -11038,19 +11028,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await releaseIfLive(c, scope, versionId, carried, carried.source, carried.from);
       return;
     }
-    if (route === carried.to && left.state !== 'changed' && (await bringClearForward(c, scope, versionId, carried))) {
-      await settleWiped();
+    if (route === carried.to && (await bringClearForward(c, scope, versionId, carried))) {
+      await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
       return;
     }
     await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'kept', expect);
-    if (left.state === 'changed' && left.missing) {
-      const error = new ControlPlaneError(409, signInMissing(scope.id, carried.from, carried.moveId));
-      recordFailure({
-        actor: c.get('actor'), operation: 'scope.carry', stage: 'sign-in-missing', tenantId: null, scopeId: scope.id, status: 409,
-        reference: carried.moveId, message: error.message,
-      }, error);
-      return;
-    }
     recordCarryCleanup(
       c,
       scope,
@@ -11157,7 +11139,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await finishDestination(); // a later move through this script superseded this carry
         return;
       }
-      await keepOrWipeSource(c, scope, versionId, carried, sourceMarker);
+      // Where sign-in records moved along, the clean-up takes both stores of the old copy, once no request can still
+      // reach it by an earlier route (`retryScopeScriptCopies`): what one of those changed there is told then.
+      if (!carried.signIn) await keepOrWipeSource(c, scope, versionId, carried, sourceMarker);
       await finishDestination();
     } catch (e) {
       recordCarryCleanup(c, scope, versionId, 'source-copy', e);

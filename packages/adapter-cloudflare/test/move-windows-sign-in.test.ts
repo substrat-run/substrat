@@ -5,8 +5,10 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { isScopeMovedRefusal } from '@substrat-run/contracts';
+import { capabilityId, isScopeMovedRefusal, principalId, type PrincipalId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import { admitByAddress, MEMBER_INVITE_LABEL } from '@substrat-run/vertical-auth/invite-routes';
+import { erasePerson, identityPeopleStore } from '@substrat-run/vertical-auth/people';
 import { moveWorld, type MoveWorld, type Node, type Script } from './move-window-fixture.js';
 
 let w: MoveWorld;
@@ -59,7 +61,108 @@ const after = (n: Node, step: string, act: () => Promise<unknown>) => {
 };
 const states = async (n: Node) => (await w.dir.admin.listScopeScriptCopies(w.staff, { tenantId: n.t, scopeId: n.s })).map((c) => c.state);
 
+/**
+ * What an app writes to its sign-in store while its scope is moved, each made as the app makes it: with vertical-auth's
+ * own steps and the worker door's order, on the app at `ref`. `ready` is what is there before the move. A write the app
+ * begins in its scope is refused there, so its sign-in store hears nothing and the same call lands once it is sent to
+ * where the app is served (`sent again`). One made in the sign-in store alone is answered as made.
+ */
+type AppWrite = { name: string; made: 'in the scope first' | 'in the sign-in store alone'; ready?: (n: Node, ref: string) => Promise<void>;
+  act: (n: Node, ref: string, script: Script) => Promise<unknown>; holds: (n: Node, script: Script) => Promise<boolean> };
+const appWrites = (): AppWrite[] => {
+  const who = principalId.parse(ulid());
+  const refused = (e: unknown): never => { throw e; };
+  const binds = async (n: Node, script: Script, sub: string) => (await w.signsIn(n, sub, script)) === who;
+  const erase = (n: Node, ref: string, script: Script) => erasePerson({
+    store: identityPeopleStore(w.identityAt(script, n.t)),
+    seat: async (p: PrincipalId, { remove }) => { for (const role of remove) await w.hostAt(ref).revokeScopeRole(n.s, p, role); },
+    unbind: async (p: PrincipalId) => void (await w.identityAt(script, n.t).unbindPrincipal(n.s, p)),
+  }, n.s, who);
+  const seated = async (n: Node, ref: string) => {
+    await w.hostAt(ref).assignScopeRole(n.s, who, 'boss');
+    await w.identityAt('A', n.t).bindPersona(n.s, 'sub|member', who);
+  };
+  return [
+    { name: 'a first sign-in', made: 'in the scope first',
+      act: async (n, ref, script) => {
+        await w.hostAt(ref).assignScopeRole(n.s, who, 'boss', 'person');
+        await w.identityAt(script, n.t).bindNewcomer(n.s, 'sub|new', who);
+      },
+      holds: (n, script) => binds(n, script, 'sub|new') },
+    { name: 'an accepted invite', made: 'in the scope first',
+      ready: async (n, ref) => {
+        await w.hostAt(ref).assignScopeRole(n.s, who, 'boss');
+        const link = await w.hostAt(ref).mintBecomeCapabilityBounded(n.t, n.s, n.owner, { principal: who, maxUses: 1, label: MEMBER_INVITE_LABEL });
+        if (!link.ok) throw new Error('no link was made');
+        await w.identityAt('A', n.t).createInvite(n.s, who, 'boss', 'new@example.test', 'f'.repeat(64), link.minted.id);
+      },
+      act: async (n, ref, script) => {
+        const { principal } = await admitByAddress({
+          directory: w.identityAt(script, n.t), exchangeById: (id) => w.hostAt(ref).exchangeBecomeLinkById(n.t, n.s, capabilityId.parse(id), MEMBER_INVITE_LABEL),
+        }, n.s, 'sub|new', 'new@example.test');
+        if (!principal) refused(new Error('not let in'));
+      },
+      holds: (n, script) => binds(n, script, 'sub|new') },
+    { name: "an owner's claim by address", made: 'in the sign-in store alone',
+      ready: async (n) => void (await w.identityAt('A', n.t).setPendingOwner(n.s, who, undefined, 'new@example.test')),
+      act: async (n, _ref, script) => expect(await w.identityAt(script, n.t).claimOwnerByAddress(n.s, 'sub|new', 'new@example.test')).toBe(who),
+      holds: (n, script) => binds(n, script, 'sub|new') },
+    { name: 'a member removed inside the app', made: 'in the scope first', ready: seated,
+      act: async (n, ref, script) => {
+        await w.hostAt(ref).revokeScopeRolesBounded(n.t, n.s, n.owner, who);
+        await w.identityAt(script, n.t).unbindPrincipal(n.s, who);
+      },
+      holds: async (n, script) => (await w.signsIn(n, 'sub|member', script)) === null },
+    { name: 'a person erased', made: 'in the sign-in store alone', ready: seated, act: erase,
+      holds: async (n, script) => (await w.signsIn(n, 'sub|member', script)) === null && w.identityAt(script, n.t).personErased(n.s, who) },
+  ];
+};
+
 describe.each(MOVERS)('%s', (_name, make) => {
+  describe.each(appWrites().map((x, i) => [x.name, i] as const))('meets %s', (_write, i) => {
+    const served = async (n: Node, write: AppWrite) => write.holds(n, 'B');
+
+    it('between its last look and its bind: refused and made when it is sent again, or brought along', async () => {
+      const write = appWrites()[i]!;
+      const { n, go, from } = await make();
+      await write.ready?.(n, from);
+      let said: unknown = 'made';
+      after(n, 'look A', async () => { await write.act(n, from, 'A').catch((e: unknown) => { said = e; }); });
+      const moved = await go();
+      expect(moved.status, moved.text).toBe(200);
+      if (write.made === 'in the scope first') {
+        expect(String(said)).toMatch(/being moved/i);
+        expect(await served(n, write)).toBe(false);
+        await write.act(n, await w.refOf(n), 'B');
+      } else expect(said).toBe('made');
+      expect(await served(n, write)).toBe(true);
+      await w.sweep();
+      expect([await served(n, write), await w.told(n)]).toEqual([true, []]);
+    });
+
+    it('after its bind, by an earlier route: refused and made when it is sent again, or told to staff with the old copy kept', async () => {
+      const write = appWrites()[i]!;
+      const { n, go, from } = await make();
+      await write.ready?.(n, from);
+      expect((await go()).status).toBe(200);
+      await w.sweep(new Date()); // a pass that comes while such a request still can
+      const said = await write.act(n, from, 'A').then(() => 'made', (e: unknown) => e);
+      if (write.made === 'in the scope first') {
+        expect(String(said)).toContain('send it again');
+        await write.act(n, await w.refOf(n), 'B');
+        await w.sweep();
+        expect([await served(n, write), await w.told(n)]).toEqual([true, []]);
+        return;
+      }
+      if (write.name !== 'a person erased') expect(said).toBe('made');
+      await w.sweep();
+      expect([await states(n), await w.told(n)]).toEqual([expect.arrayContaining(['kept']), [expect.stringMatching(/^source-copy-kept: /)]]);
+      expect(await write.holds(n, 'A'), 'what is kept holds it').toBe(true);
+      // What takes access away is made where the app is served as well.
+      expect(await served(n, write)).toBe(write.name === 'a person erased');
+    });
+  });
+
   it('takes its two locks in one order under one id, looks at both stores under them, and its bind ends the mark', async () => {
     const { n, go } = await make();
     const steps: string[] = [];
@@ -136,6 +239,28 @@ describe.each(MOVERS)('%s', (_name, make) => {
     expect([await w.signsIn(n, 'sub|owner', 'B'), await w.signsIn(n, 'sub|owner', 'A'), await w.seen(n)]).toEqual([n.owner, null, ['first']]);
   });
 
+  it('that fails at its bind lets go so that the bind, landing late, changes nothing by the time its source takes writes again', async () => {
+    const { n, go, from } = await make();
+    const { admin } = w.dir;
+    let late: (() => Promise<unknown>) | undefined;
+    for (const verb of ['bindScopeVersion', 'setScopeServingRef'] as const) {
+      const real = (admin[verb] as (...a: unknown[]) => Promise<unknown>).bind(admin);
+      vi.spyOn(admin, verb).mockImplementation((async (...args: unknown[]) => {
+        late = () => real(...args);
+        throw new Error('its answer never came');
+      }) as never);
+    }
+    const landed: unknown[] = [];
+    w.steps.before = async (at) => {
+      if (at.s === n.s && stepOf(at) === 'release A') landed.push(await late!().then(() => 'landed', () => 'refused'));
+    };
+    expect((await go()).status).toBeGreaterThanOrEqual(400);
+    expect(landed).toEqual(['refused']);
+    expect(await w.refOf(n)).toBe(from);
+    await w.save(n, 'after');
+    expect([await w.signsIn(n, 'sub|owner', 'A'), await w.signsIn(n, 'sub|owner', 'B'), await w.seen(n)]).toEqual([n.owner, null, ['first', 'after']]);
+  });
+
   it('brings along a person who was let in between the last look and the bind', async () => {
     const { n, go } = await make();
     const late = ulid();
@@ -178,14 +303,13 @@ describe.each(MOVERS)('%s', (_name, make) => {
       expect(await w.signsIn(n, 'sub|owner', 'B')).toBe(n.owner);
     });
 
-    it('that is its source and cannot be sealed is made and says so, with what was saved while it looked at the sign-in records', async () => {
+    it('that is its source and cannot be sealed is refused before anything is copied, with everyone signing in as before', async () => {
       const { n, go } = await make();
       w.older.add('A');
-      after(n, 'look A', () => w.save(n, 'late'));
       const moved = await go();
-      expect(moved.status, moved.text).toBe(200);
-      expect(await w.signsIn(n, 'sub|owner', 'B')).toBe(n.owner);
-      expect(await w.seen(n), await w.account(n)).toEqual(['first', 'late']);
+      expect([moved.status, moved.text]).toEqual([409, expect.stringContaining('Push the app again')]);
+      expect([await states(n), await w.signsIn(n, 'sub|owner', 'A'), await w.signsIn(n, 'sub|owner', 'B')]).toEqual([[], n.owner, null]);
+      await w.save(n, 'after');
     });
   });
 });

@@ -57,6 +57,10 @@ describe('a move whose source changes after its copy was read', () => {
     ({
       ...NO_SERVICE_ACCOUNTS,
       ...signIn.of(ref),
+      ...signIn.sealsOf(ref, (sid) => {
+        if (sid === hooks.scope) hooks.asked?.(ref);
+        return { loadStamp: storeOf(ref, sid).loadStamp, revision: String(storeOf(ref, sid).revision) };
+      }),
       exportScope: async (sid: string) => tables(storeOf(ref, sid).ids),
       exportScopeStamped: async (sid: string) => {
         const { ids, loadStamp, revision } = storeOf(ref, sid);

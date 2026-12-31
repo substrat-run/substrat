@@ -6,7 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import {
-  ControlPlaneError, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, createControlPlaneApi, sweepScopeScriptCopies, type VerticalClient,
+  ControlPlaneError, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, createControlPlaneApi, STALE_ROUTE_MS, sweepScopeScriptCopies, type VerticalClient,
 } from '../src/index.js';
 import { AUDITED_CALL_DEADLINE_MS } from '../src/vertical-client.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
@@ -43,6 +43,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     ({
       ...NO_SERVICE_ACCOUNTS,
       ...signIn.of(ref),
+      ...signIn.sealsOf(ref, (sid) => ({ loadStamp: storeOf(ref, sid).loadStamp, revision: String(storeOf(ref, sid).revision) })),
       scriptRef: ref,
       exportScope: async (sid: string) => tables(storeOf(ref, sid).ids),
       exportScopeStamped: async (sid: string) => {
@@ -130,8 +131,9 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).map((c) => [c.scriptRef, c.role, c.state]);
   const rowsFor = async (sid: ScopeId) => (await host.admin.listOpsFailures(staff, { limit: 200 })).filter((f) => f.scopeId === sid && f.stage?.startsWith('sign-in'));
   const bind = (sid: ScopeId, versionId: string) => post(`/tenants/${t}/scopes/${sid}/version`, { versionId });
-  const sweep = (sid: ScopeId, now?: Date) =>
-    sweepScopeScriptCopies({ admin: host.admin, actor: staff, resolveRef: async (ref) => deployment(ref) }, { tenantId: t, scopeId: sid, ...(now ? { now } : {}) });
+  /** At a time when no request comes by an earlier route any more, unless told another. */
+  const sweep = (sid: ScopeId, now = new Date(Date.now() + SCOPE_COPY_LEASE_MS + STALE_ROUTE_MS)) =>
+    sweepScopeScriptCopies({ admin: host.admin, actor: staff, resolveRef: async (ref) => deployment(ref) }, { tenantId: t, scopeId: sid, now });
 
   interface Move { of: App; sid: ScopeId; from: string; to: string; go: () => Promise<{ status: number; body: Record<string, any> }> }
   type Making = { fill?: boolean; next?: object[] };
@@ -203,9 +205,9 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect([res.status, res.body.settingsLeftOut], JSON.stringify(res.body)).toEqual([200, undefined]);
       expect(await routed(sid)).toBe(to);
       expect(await signIn.held(to, t, sid)).toMatchObject({ people: ['owner'], settings: { GREETING: 'changed', 'substrat:auth': expect.any(String) }, marks: { left: null } });
-      // The old copy says that it left with this move, until a sweep takes it; a bind takes it at once.
+      // The old copy says that it left with this move, until a sweep takes it.
       const { marks: { arrived } } = await signIn.held(to, t, sid);
-      expect((await signIn.held(from, t, sid)).marks.left).toEqual(make === adopt ? arrived : null);
+      expect((await signIn.held(from, t, sid)).marks.left).toEqual(arrived);
       expect(signIn.run(to, t, 'SELECT value FROM ended_session')).toEqual([{ value: 's1' }]);
       // The key that signs its cookies is a script's own.
       expect(signIn.run(to, t, 'SELECT value FROM config')).toEqual([{ value: `secret of ${to}` }]);
@@ -611,6 +613,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect(await signIn.held(to, t, sid)).toEqual({ people: [], settings: {}, marks: { arrived: null, left: null } });
       expect((await signIn.held(from, t, sid)).people).toEqual(['member', 'owner']);
       expect(await routed(sid)).toBe(from);
+      signIn.sealsRunOut();
       expect((await go()).status).toBe(200);
     });
 

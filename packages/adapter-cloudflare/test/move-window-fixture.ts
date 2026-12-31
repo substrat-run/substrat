@@ -12,7 +12,7 @@ import {
 } from '@substrat-run/contracts';
 import { SCOPE_COPY_LEASE_MS, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
-  createControlPlaneApi, DEV_ACTOR_HEADER, retryScopeScriptCopies, settleExpiredScopeScriptCopies,
+  createControlPlaneApi, DEV_ACTOR_HEADER, retryScopeScriptCopies, settleExpiredScopeScriptCopies, STALE_ROUTE_MS,
   UNSAFE_devPlatformActorAuth, VerticalClient, type MoveSealTimes,
 } from '@substrat-run/control-plane-api';
 import { heldVersion } from '@substrat-run/contract-tests';
@@ -244,8 +244,9 @@ export const moveWorld = async (opts: {
       (await api.request(`${path(n, 'rebind-review')}?vertical=${to.app}`, { headers: auth })).text(),
     /** Who a login signs in as where the app is served, and in one script's own store. */
     signsIn: async (n: Node, sub: string, script?: Script) => identityAt(script ?? scriptOf.get(await refOf(n))!.script, n.t).resolvePrincipal(n.s, sub),
-    /** The scheduled clean-up of moved scopes' old copies. */
-    sweep: () => retryScopeScriptCopies(cleanUp),
+    /** The scheduled clean-up of moved scopes' old copies, at a time when no request comes by an earlier route any more; `at`, at another. */
+    sweep: (at = new Date(Date.now() + SCOPE_COPY_LEASE_MS + STALE_ROUTE_MS)) =>
+      retryScopeScriptCopies(cleanUp, undefined, undefined, undefined, undefined, undefined, at),
     /** The same, for moves whose request died, at a time past every lease. */
     sweepExpired: () => settleExpiredScopeScriptCopies(cleanUp, { now: new Date(Date.now() + SCOPE_COPY_LEASE_MS + 60_000) }),
     /** Where the install's notes are and what staff can read of it: the message of an assertion about them. */

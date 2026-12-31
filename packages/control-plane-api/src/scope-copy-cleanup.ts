@@ -13,6 +13,12 @@ export interface ScopeCopyCleanup {
 }
 
 /**
+ * How long after a scope's route changed a request may still reach the script it left: the router answers from its
+ * published routes for about four minutes (`ROUTE_MEMORY_TTL_MS`), under the five that D-77 allows.
+ */
+export const STALE_ROUTE_MS = 5 * 60_000;
+
+/**
  * What one sweep did with one copy (#3540), for a caller that keeps receipts of which runner settled
  * it: `done`, `kept` and `retained` are the states it settled the entry in by its own wipe or
  * judgement; `foundWiped`, an eligible copy whose wipe this runner was refused because the store
@@ -280,7 +286,7 @@ async function settleCopyBackInUse(
 
 /** `retryScopeScriptCopy`, telling a wipe this runner made from one it found already made (#3540's receipts). */
 async function retryEligibleCopy(
-  input: ScopeCopyCleanup, copy: ScopeScriptCopy,
+  input: ScopeCopyCleanup, copy: ScopeScriptCopy, sweptAt?: Date,
 ): Promise<'done' | 'foundWiped' | 'kept' | 'retained' | 'skipped'> {
   if (copy.state !== 'eligible') return 'skipped';
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
@@ -293,6 +299,10 @@ async function retryEligibleCopy(
   // The other store of the copy, before anything of it goes: changed there, the copy is kept whole.
   const records = { admin: input.admin, actor: input.actor, copy, holder, primary: isPrimaryScope(scope), resolveRef: (ref: string) => input.resolveRef(ref, scope), route };
   const left = await leftRecordsOf(records);
+  // The app's sign-in store has no seal, so a request that comes by an earlier route may still change it. It stays, to be
+  // compared again, until none can come: the route changed inside the move's lease, which its entry keeps.
+  if (sweptAt && left.state !== 'none' && !(left.state === 'changed' && left.missing)
+    && copy.leaseUntil !== null && sweptAt.getTime() < Date.parse(copy.leaseUntil) + STALE_ROUTE_MS) return 'skipped';
   const result = await holder.wipeCarriedCopy({
     scopeId: copy.scopeId,
     expectLoadStamp: copy.loadStamp,
@@ -352,7 +362,7 @@ async function retryEligibleCopy(
  */
 export async function retryScopeScriptCopies(
   input: ScopeCopyCleanup, limit = 100, tenantId?: TenantId, onCopy?: ScopeCopyObserver, scopeId?: ScopeId,
-  skip?: (copy: ScopeScriptCopy) => boolean,
+  skip?: (copy: ScopeScriptCopy) => boolean, now?: Date,
 ): Promise<{ tried: number; done: number; failed: number }> {
   if (scopeId !== undefined && tenantId === undefined) throw new TypeError('a scope copy retry requires the tenant');
   const listed = await input.admin.listScopeScriptCopies(input.actor, { state: 'eligible', limit, tenantId, scopeId });
@@ -362,7 +372,7 @@ export async function retryScopeScriptCopies(
   for (const copy of copies) {
     let outcome: ScopeCopyOutcome;
     try {
-      outcome = await retryEligibleCopy(input, copy);
+      outcome = await retryEligibleCopy(input, copy, now ?? new Date());
       if (outcome === 'done' || outcome === 'foundWiped') done++;
       if (tenantId && outcome === 'skipped') {
         await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);
@@ -468,10 +478,10 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, de
  */
 export async function sweepScopeScriptCopies(
   input: ScopeCopyCleanup,
-  opts: { tenantId?: TenantId; scopeId?: ScopeId; onCopy?: ScopeCopyObserver; skip?: (copy: ScopeScriptCopy) => boolean } = {},
+  opts: { tenantId?: TenantId; scopeId?: ScopeId; onCopy?: ScopeCopyObserver; skip?: (copy: ScopeScriptCopy) => boolean; now?: Date } = {},
 ): Promise<{ expired: number; retried: number; failed: number }> {
   const expired = await settleExpiredScopeScriptCopies(input, opts);
-  const retried = await retryScopeScriptCopies(input, 100, opts.tenantId, opts.onCopy, opts.scopeId, opts.skip);
+  const retried = await retryScopeScriptCopies(input, 100, opts.tenantId, opts.onCopy, opts.scopeId, opts.skip, opts.now);
   return { expired: expired.claimed, retried: retried.tried, failed: expired.failed + retried.failed };
 }
 
