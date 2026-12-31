@@ -2,7 +2,7 @@ import {
   PLATFORM_BROKER_CLASS, PLATFORM_PASS_BOX_CLASS, PLATFORM_SWEEPER_CLASS, SUPERVISED_SCOPE_CLASS,
   z, type PlatformActorId, type Scope,
 } from '@substrat-run/contracts';
-import type { HostAdmin } from '@substrat-run/kernel';
+import type { HostAdmin, MoveUnheld } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { followingChildrenOf } from './child-scopes.js';
 import { PLATFORM_IDENTITY_CLASS } from './platform-entry.generated.js';
@@ -27,6 +27,16 @@ const storedState = z.object({
   bindings: z.array(z.object({ type: z.string(), name: z.string(), class_name: z.string().optional(), script_name: z.string().optional() })),
 });
 
+/** What a stored manifest declares of the state it keeps, or null when it is missing or unreadable. */
+function storedStateOf(manifestJson: string | null | undefined): z.infer<typeof storedState> | null {
+  if (!manifestJson) return null;
+  try {
+    return storedState.safeParse(JSON.parse(manifestJson)).data ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The Durable Object classes a stored manifest names that a move does not carry, or `null` when the
  * manifest is missing or unreadable. The scope's own store is the class bound as `SCOPE` and as
@@ -34,21 +44,14 @@ const storedState = z.object({
  * it is bound as.
  */
 export function uncarriedClassesOf(manifestJson: string | null | undefined): readonly string[] | null {
-  if (!manifestJson) return null;
-  let raw: unknown;
-  try {
-    raw = JSON.parse(manifestJson);
-  } catch {
-    return null;
-  }
-  const parsed = storedState.safeParse(raw);
-  if (!parsed.success) return null;
+  const stored = storedStateOf(manifestJson);
+  if (!stored) return null;
   // A binding with a `script_name` reaches another script's class, which no move of this scope touches.
-  const bound = parsed.data.bindings.filter((b) => b.type === 'durable_object_namespace' && b.class_name && !b.script_name);
+  const bound = stored.bindings.filter((b) => b.type === 'durable_object_namespace' && b.class_name && !b.script_name);
   // Bound a second time under another name, the class has objects a move knows nothing of: it counts too.
   const own = bound.find((b) => b.name === SCOPE_STORAGE_BINDING)?.class_name;
   const scopeClass = bound.filter((b) => b.class_name === own).length === 1 ? own : undefined;
-  const named = new Set([...(parsed.data.doClasses ?? []), ...bound.map((b) => b.class_name!)]);
+  const named = new Set([...(stored.doClasses ?? []), ...bound.map((b) => b.class_name!)]);
   return [...named].filter((cls) => cls !== scopeClass && !PLATFORM_CLASSES.has(cls)).sort();
 }
 
@@ -70,7 +73,7 @@ export class InstallNotMovable extends ControlPlaneError {
   }
 }
 
-export type StateAdmin = Pick<HostAdmin, 'verticalServing' | 'listEnvironments' | 'getVersion' | 'versionManifest'>;
+export type StateAdmin = Pick<HostAdmin, 'verticalServing' | 'listVerticals' | 'listEnvironments' | 'getVersion' | 'versionManifest'>;
 type RunningScope = Pick<Scope, 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>;
 
 /** The version `scope` runs and its stored manifest, or undefined when no version is on record for it. */
@@ -87,9 +90,62 @@ async function runningManifestOf(admin: StateAdmin, actor: PlatformActorId, scop
  * holds the databases the platform makes for a tenant, does not have it.
  */
 export async function ownDatabasesOf(admin: StateAdmin, actor: PlatformActorId, scope: RunningScope): Promise<string[] | null> {
-  const manifest = (await runningManifestOf(admin, actor, scope))?.manifest;
-  if (uncarriedClassesOf(manifest) === null) return null;
-  return storedState.parse(JSON.parse(manifest!)).bindings.filter((b) => b.type === 'd1').map((b) => b.name).sort();
+  const stored = storedStateOf((await runningManifestOf(admin, actor, scope))?.manifest);
+  return stored && stored.bindings.filter((b) => b.type === 'd1').map((b) => b.name).sort();
+}
+
+/**
+ * The classes the serving script `scope` runs on was ever given, by its record; null where a record names the script
+ * and not its classes, or nothing names it. Undefined for a scope on a version's own script, which has run no other.
+ */
+async function scriptClassesOf(admin: StateAdmin, actor: PlatformActorId, { tenantId, vertical, servingRef: ref }: RunningScope): Promise<readonly string[] | null | undefined> {
+  if (!ref) return undefined;
+  if (!vertical) return null;
+  const serving = await admin.verticalServing(actor, vertical);
+  if (serving?.ref === ref) return serving.doClasses;
+  const major = (await admin.listVerticals(actor)).find((v) => v.slug === vertical)?.earlierMajors?.find((m) => m.ref === ref);
+  if (major) return major.doClasses;
+  return (await admin.listEnvironments(actor, tenantId, vertical)).find((e) => e.serving?.ref === ref)?.serving?.doClasses ?? null;
+}
+
+/**
+ * What a move of `scope` leaves on the script it runs on that its running version does not show: the classes an
+ * earlier version gave that script and the running one no longer declares. A script keeps every class it was given,
+ * with what it holds. Undefined when there is none.
+ */
+export async function classesLeftBy(admin: StateAdmin, actor: PlatformActorId, scope: RunningScope): Promise<MoveUnheld['classesLeft']> {
+  const recorded = await scriptClassesOf(admin, actor, scope);
+  if (recorded === undefined) return undefined;
+  const parsed = storedStateOf((await runningManifestOf(admin, actor, scope))?.manifest);
+  if (recorded === null || !parsed) return { script: scope.servingRef!, classes: null };
+  const declared = new Set([...(parsed.doClasses ?? []), ...parsed.bindings.filter((b) => !b.script_name).map((b) => b.class_name)]);
+  const classes = [...new Set(recorded)].filter((cls) => !declared.has(cls) && !PLATFORM_CLASSES.has(cls)).sort();
+  return classes.length > 0 ? { script: scope.servingRef!, classes } : undefined;
+}
+
+/** What a push's notes say of the classes its move left (`classesLeftBy`), for the scope moved and each that followed it. */
+export const classesLeftNotes = (moved: readonly MoveUnheld[]): string[] => moved.flatMap(({ classesLeft: left }) => left
+  ? [`Left behind: ${left.classes ? `what ${left.classes.join(', ')} holds, which an earlier version declared` : 'what an earlier version may have kept in a class of its own'}, stays on the script it left (${left.script}).`]
+  : []);
+
+/**
+ * {@link InstallNotMovable} for a move of `scope` onto another app that would leave `left` behind without its caller
+ * having named each class (`named`), or undefined. A name that is not among them is refused too, so a mistyped one is seen.
+ */
+export function classesNotNamedRefusal(scope: Pick<Scope, 'id' | 'vertical'>, left: MoveUnheld['classesLeft'], named: readonly string[]): InstallNotMovable | undefined {
+  if (left && !left.classes) return new InstallNotMovable(scope.id, `which classes the script it runs on, '${left.script}', was given could not be read`);
+  const classes = left?.classes ?? [];
+  const unknown = named.filter((cls) => !classes.includes(cls));
+  if (unknown.length > 0) {
+    return new InstallNotMovable(scope.id, `\`leaveClasses\` names ${unknown.join(', ')}, and only a class an earlier version gave its script, and the version it runs no longer declares, is left behind that way`);
+  }
+  const unnamed = classes.filter((cls) => !named.includes(cls));
+  if (unnamed.length === 0) return undefined;
+  return new InstallNotMovable(
+    scope.id,
+    `an earlier version of '${scope.vertical}' gave its script '${left!.script}' state the platform cannot move (${unnamed.join(', ')}). ` +
+      'To move it and leave what is there behind, name each of these in `leaveClasses`',
+  );
 }
 
 /**

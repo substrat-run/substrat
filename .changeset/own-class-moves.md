@@ -1,5 +1,7 @@
 ---
-'@substrat-run/control-plane-api': patch
+'@substrat-run/kernel': minor
+'@substrat-run/control-plane-client': minor
+'@substrat-run/control-plane-api': minor
 ---
 
-A push onto an existing preview names the state its copy did not take along, and a rebind onto another app is refused while the running version binds a database of its own by id.
+A scope's move names the Durable Object classes that stay on the script it leaves, a push onto an existing preview names what its copy did not take, and a rebind onto another app is refused while it would leave a class its request does not name (`leaveClasses`) or a database the app binds by id.

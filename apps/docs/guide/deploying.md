@@ -480,7 +480,22 @@ before the platform could move these rows: push the app again, and move it then.
 to such an older script. A `scope rebind` onto another app takes the sign-in setting
 along, and its answer names the other settings, which are set again there. It is refused while the version the
 scope runs binds a D1 database by id in its `wrangler` config, because the other app does not bind that database;
-within the same app nothing changes. A preview's version bind carries the database alone, and so does a push onto
+within the same app nothing changes.
+
+A script keeps every class it was ever given, with what the class holds, also after a later version of the app
+stops declaring it. A move within the app, such as an update to a new major, goes on and leaves that behind: the
+answer names the class and the script it stays on (`classesLeft`), and so does the move's row in the admin log. A
+rebind onto another app is refused with **409** until its request names each such class in `leaveClasses`:
+
+```json
+{ "vertical": "acme/helpdesk-two", "leaveClasses": ["NotesDO"] }
+```
+
+Only a class the running version no longer declares can be named there. A name that is not such a class is
+refused, and so is the rebind when the platform has no record of the script's classes. What a class left behind
+holds stays only as long as that script does.
+
+A preview's version bind carries the database alone, and so does a push onto
 an existing preview, whose answer names what stayed. `adopt-serving` and `scope rebind` also refuse a scope whose
 parent or child scopes would stay behind. A promote still goes through, and lists the installs it left
 where they were in `installsNotMoved`.

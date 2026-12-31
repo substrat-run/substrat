@@ -465,7 +465,7 @@ import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedM
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
-import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
+import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import {
@@ -2814,6 +2814,9 @@ const rebindScopeVerticalBody = z.object({
   // on the target afterwards (`/verticals/:slug/instances` is idempotent, K-31).
   // Taken only for a scope still `provisioning`: one in use is refused, nothing moved.
   abandonData: z.boolean().optional(),
+  // Onto another app: the classes whose data stays on the script the scope leaves, each named on purpose. Only a
+  // class an earlier version gave that script and the running one no longer declares may be, and each must be.
+  leaveClasses: z.array(z.string().min(1)).min(1).optional(),
   // #1756: within one lineage the rebind is an adopt, refused when it breaks an app in the tenant.
   // #2347: `review`, the rebind review `ackMigrations` answers (`GET …/rebind-review`).
   acknowledge: rebindAcknowledgement.optional(),
@@ -8821,6 +8824,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     on: Extract<ScriptMajor, { kind: 'earlier' }>;
     source: VerticalClient;
     dest: VerticalClient;
+    classesLeft: MoveUnheld['classesLeft'];
   };
 
   /**
@@ -8901,7 +8905,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Asked here, before a store is bound or a snapshot taken, as the size is (#2450). The move asks both again.
     await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient }, scope, current.ref, dest);
     await assertCopyFits(source, scopeId, copyMaxBytes, retryTransient);
-    return { scope, slug, current, newest, on, source, dest };
+    return { scope, slug, current, newest, on, source, dest, classesLeft: await classesLeftBy(c.var.admin, actor, scope) };
   };
 
   /** One judged move between majors (`judgeMajorMove`), made: see `adoptScopeOntoMajor`. */
@@ -8934,6 +8938,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // script, readable there for as long as a pre-promote snapshot is kept. A failed export or
         // restore never takes one.
         rollbackPoint,
+        classesLeft: move.classesLeft,
       });
     } catch (e) {
       // A promote, a bind, an erasure or the copy lease moved under the move (#1722, #2347): the
@@ -9533,7 +9538,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     scopeId: ScopeId,
     target: string,
     opts: {
-      ackMigrations?: boolean; abandonData?: boolean; acknowledge?: RebindAcknowledgement;
+      ackMigrations?: boolean; abandonData?: boolean; leaveClasses?: readonly string[]; acknowledge?: RebindAcknowledgement;
       /** Who approved putting this version under the scope (`approveInstallMove`); it throws the refusal. */
       approve: (scope: Scope, versionId: string) => Promise<PublishApproval | undefined>;
     },
@@ -9563,6 +9568,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (scope.vertical !== target) {
       const refusal = installBoundRefusal(await retireBlockersOf({ admin: c.var.admin, actor }, scope));
       if (refusal) throw new ControlPlaneError(409, refusal);
+    }
+    if (opts.leaveClasses && scope.vertical === target) {
+      throw new ControlPlaneError(400, '`leaveClasses` is for a move onto another app: one within the app names what it left in its answer. Nothing was moved');
     }
     const serving = await c.var.admin.verticalServing(actor, target);
     if (!serving) {
@@ -9594,6 +9602,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     });
     // Also where the data is to be left behind: that says so of the scope's data, not of what else its version holds.
     await refuseUncarriedState(c, scope, { ownStoreOnly: opts.abandonData === true });
+    // Onto another app its caller names each class that stays, on purpose; within the app the answer names it.
+    const classesLeft = await classesLeftBy(c.var.admin, actor, scope);
+    const notNamed = scope.vertical === target ? undefined : classesNotNamedRefusal(scope, classesLeft, opts.leaveClasses ?? []);
+    if (notNamed) throw notNamed;
     await refuseSplitFamily(c, scope, serving.ref);
     // An install moved onto another app keeps nothing in the tenant's stores under the old one. One moved without its data has none.
     const from = scope.vertical !== target && !opts.abandonData ? await verticalForScope(c, scope) : undefined;
@@ -9644,7 +9656,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           expectedVersionId: scope.verticalVersionId ?? null,
           expectedServing: { vertical: target, ref: serving.ref, versionId: serving.versionId },
           ...(approval ? { approval } : {}),
-          confirmMove: { moveId, source: 'retained', ...(marked ? { marked: true } : {}) },
+          confirmMove: { moveId, source: 'retained', ...(marked ? { marked: true } : {}), ...moveUnheldOf({ classesLeft }) },
         }).catch(relayHostRefusal);
       } catch (error) {
         // First, as in every move: a bind still under way lands on no mark. Then only what is still pending: nothing was
@@ -9654,7 +9666,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, ref, moveId, role === 'source' ? 'retained' : 'done')));
         throw error;
       }
-      return { servingRef: serving.ref, versionId: serving.versionId, dataAbandoned: true };
+      return { servingRef: serving.ref, versionId: serving.versionId, dataAbandoned: true, ...moveUnheldOf({ classesLeft }) };
     }
     // The frontier gate. Digest equality proves the target's migration set is exactly
     // what this DO has already applied plus whatever a same-lineage update would have
@@ -9701,6 +9713,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         approve: () => opts.approve(scope, serving.versionId),
         ...(from ? { lastCheck: storesStayEmpty } : {}),
       },
+      classesLeft,
     });
     return {
       servingRef: serving.ref, versionId: serving.versionId, tables: restored.tables, ...moveUnheldOf(restored),
@@ -9768,6 +9781,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       rollbackPoint?: RollbackPoint;
       /** What the moves of one request have left to wait between copies; absent for a move alone. */
       waits?: MoveWaits;
+      /** The classes it leaves on the script the scope runs on (`classesLeftBy`), for the bind's admin row and the answer. */
+      classesLeft?: MoveUnheld['classesLeft'];
     },
   ): Promise<Awaited<ReturnType<VerticalClient['restoreScope']>> & MoveUnheld & { settingsLeftOut: readonly string[] }> => {
     const actor = c.get('actor');
@@ -9996,16 +10011,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
           continue;
         }
+        const unheld = moveUnheldOf({ ...sealed, classesLeft: routeOpts.classesLeft });
         const flip = {
           acknowledge: routeOpts.acknowledge, expectedErasureEpoch: erasureEpoch,
           ...(moveId ? { confirmMove: {
-            moveId, ...(marked ? { marked: true as const } : {}), ...(sealed ? { notAfter: sealed.notAfter, ...moveUnheldOf(sealed) } : {}),
+            moveId, ...(marked ? { marked: true as const } : {}), ...(sealed ? { notAfter: sealed.notAfter } : {}), ...unheld,
             ...(sourceStamp
               ? { source: 'eligible' as const, sourceMarker: { loadStamp: sourceStamp, revision: sourceRevision } }
               : { source: 'retained' as const }),
           } } : {}),
         };
-        binding = { moveId, restored, ...(copy ? { copy } : {}), ...(sealed ? { notAfter: sealed.notAfter, ...moveUnheldOf(sealed) } : {}) };
+        binding = { moveId, restored, ...(copy ? { copy } : {}), ...(sealed ? { notAfter: sealed.notAfter } : {}), ...unheld };
         /** Past the first of these the directory may have refused the bind for that alone. */
         const until = Math.min(recordedAt + copyLeaseMs, marked?.until ?? Infinity, sealed ? Date.parse(sealed.notAfter) : Infinity);
         await (bind
@@ -10846,6 +10862,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await marked?.release();
       await dropUnboundCopy(c, scope, versionId, copy, opts);
     };
+    const classesLeft = carried
+      ? await classesLeftBy(c.var.admin, actor, scope).catch(async (e: unknown) => { await dropUnbound(carried!); throw e; })
+      : undefined;
     for (let attempt = 1; carried; attempt++) {
       const stale: Carried = carried;
       try {
@@ -10898,7 +10917,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const unpins = Boolean(opts.clearServingRef && scope.servingRef);
     const confirmMove = carried
       ? { confirmMove: { moveId: carried.moveId, source: sealed && !sealed.targetNotHeld && carried.sourceStamp ? 'eligible' as const : 'retained' as const,
-          ...(marked ? { marked: true as const } : {}), ...(sealed ? { notAfter: sealed.notAfter, ...moveUnheldOf(sealed) } : {}),
+          ...(marked ? { marked: true as const } : {}), ...(sealed ? { notAfter: sealed.notAfter } : {}), ...moveUnheldOf({ ...sealed, classesLeft }),
           sourceMarker: { loadStamp: carried.sourceStamp, revision: carried.sourceRevision } } }
       : {};
     const unanswered = (e: unknown) => (sealed && mapError(e).status >= 500 ? { unanswered: sealed } : {});
@@ -10943,7 +10962,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Last: the settle above may load the destination once more, and that copy is the one it runs in.
     if (carried) await reconcileMoved(c, { tenantId: scope.tenantId, scopeId: scope.id }, carried.moveId);
-    return sealed ? moveUnheldOf(sealed) : {};
+    return moveUnheldOf({ ...sealed, classesLeft });
   };
 
   /**
@@ -18229,7 +18248,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   app.post('/tenants/:tenantId/scopes/:scopeId/rebind-vertical', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
-    const { vertical, ackMigrations, abandonData, acknowledge } = rebindScopeVerticalBody.parse(
+    const { vertical, ackMigrations, abandonData, leaveClasses, acknowledge } = rebindScopeVerticalBody.parse(
       await c.req.json(),
     );
     // #977: the TARGET must be a vertical this principal can read — its own tenant's, or a
@@ -18243,6 +18262,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const r = await rebindScopeOntoVertical(c, tenantId, scopeId, vertical, {
         ackMigrations,
         abandonData,
+        leaveClasses,
         acknowledge,
         approve: (moved, versionId) => approveInstallMove(c, moved, versionId),
       });
@@ -21433,13 +21453,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // which a move registered on one of these scopes takes too, so no move starts between here and the bind.
     const held = await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses);
     if (held) throw held;
-    // Before the upload, for each scope this serve would move onto `ref`: one already there is not moved.
+    // Before the upload, for each scope this serve would move onto `ref`: one already there is not moved. What it leaves
+    // is read here too, since the serve below records the script it leaves as an earlier major's, without its classes.
+    const leaves = new Map<ScopeId, MoveUnheld['classesLeft']>();
     for (const moving of [scope, ...following]) {
       if (moving.servingRef === ref) continue;
       const state = await stateToMove(admin, actor, moving);
       if (state instanceof InstallNotMovable) {
         throw new ControlPlaneError(409, `${state.message}. This app cannot serve an environment from a new script yet. The environments it serves already go on as they are`);
       }
+      leaves.set(moving.id, await classesLeftBy(admin, actor, moving));
       // Without a `base` the script is made by this serve, and the move asks it once it is there.
       const target = base ? await deps.resolveVerticalRef(ref, moving) : undefined;
       if (target) await judgeMoveTarget({ admin, actor, retry: retryTransient }, moving, ref, target);
@@ -21563,7 +21586,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       // A first serve whose bind landed and whose re-assert did not is finished here, on its retry.
       await admin.reassertSystemSwitches(actor, { tenantId, scopeId: scope.id });
-      const children = await followOntoEnvironment(c, tenantId, following, childSources, ref, versionId, earlierMajors, !!newMajor);
+      const children = await followOntoEnvironment(c, tenantId, following, childSources, ref, versionId, earlierMajors, !!newMajor, leaves);
       return { ref, firstServe: false, ...(children.length ? { children } : {}) };
     }
     // The first serve: the preview's data moves from its version script onto the environment's, once.
@@ -21582,8 +21605,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const restored = await moveOntoServing(c, scope, source, dest, ref, {
       bind: { versionId, expectedVersionId: scope.verticalVersionId ?? null },
       ...(leavingOwn ? { rollbackPoint } : {}),
+      classesLeft: leaves.get(scope.id),
     });
-    const children = await followOntoEnvironment(c, tenantId, following, childSources, ref, versionId, earlierMajors, !!newMajor);
+    const children = await followOntoEnvironment(c, tenantId, following, childSources, ref, versionId, earlierMajors, !!newMajor, leaves);
     const snapshot = rollbackPoint.taken();
     return {
       ref,
@@ -21612,6 +21636,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     versionId: string,
     earlierMajors: readonly EnvironmentEarlierMajor[],
     newMajor: boolean,
+    leaves: ReadonlyMap<ScopeId, MoveUnheld['classesLeft']>,
   ): Promise<NonNullable<EnvironmentServed['children']>> => {
     const admin = c.var.admin;
     const actor = c.get('actor');
@@ -21633,6 +21658,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const restored = await moveOntoServing(c, child, sources.get(child.id)!, dest, ref, {
         bind: { versionId, expectedVersionId: child.verticalVersionId ?? null },
         ...(leavingOwn ? { rollbackPoint } : {}),
+        classesLeft: leaves.get(child.id),
       });
       const snapshot = rollbackPoint.taken();
       moved.push({ scopeId: child.id, tables: restored.tables, ...(snapshot ? { snapshot } : {}), ...moveUnheldOf(restored) });
@@ -26153,6 +26179,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         url: `https://${hostname}`,
         versionId: opts.versionId,
         reused: true,
+        ...moveUnheldOf({ classesLeft: served.classesLeft }),
         auth,
         notes: [
           served.major !== undefined
@@ -26163,6 +26190,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             ? `Data: the environment now serves from a script of its own (${served.ref}); its data moved there once ` +
               `(${served.tables ?? 0} tables), and later serves update it in place.`
             : `Data: served in place on the environment's own script (${served.ref}); nothing was copied.`,
+          ...classesLeftNotes([served, ...(served.children ?? [])]),
           ...notesFor(parent),
         ],
       };
@@ -26377,6 +26405,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
                   (behind ? ` Not copied: ${leftBehindNote(behind)}.` : ''),
               ]
             : []),
+          ...classesLeftNotes([unheld]),
           ...notesFor(parent),
         ],
       };

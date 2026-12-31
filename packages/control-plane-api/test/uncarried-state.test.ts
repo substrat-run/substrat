@@ -8,7 +8,7 @@ import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest, SCOPE_STORE_BINDING } from './held-manifest.js';
 import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
-import { bindsSignInStore, uncarriedClassesOf } from '../src/uncarried-state.js';
+import { bindsSignInStore, classesLeftBy, classesNotNamedRefusal, uncarriedClassesOf } from '../src/uncarried-state.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
@@ -174,6 +174,59 @@ describe('a scope whose version holds state a move does not carry stays where it
       const res = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug, ...extra });
       expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining(why)]);
       expect(await where(s)).toEqual(stayed(own.id));
+    }
+  });
+
+  it('at a rebind onto another app, while a class its script was given earlier is not named as left; named, it moves and both the answer and the admin log say so', async () => {
+    const own = await push('gazette', '1.1.0');
+    const target = await push('gazette-two', '1.0.0');
+    for (const v of [own, target]) expect((await promote(v.slug, v.id)).status).toBe(200);
+    const script = (await host.admin.verticalServing(staff, own.slug))!.ref;
+    // As the script stands after a 1.0.0 that declared the class: a serve adds to this record and takes nothing off it.
+    await host.admin.setVerticalServing(staff, own.slug, { ref: script, versionId: own.id, doClasses: ['ScopeDO', ...OWN], migrationTag: 'v1' });
+    const s = await installed(own.slug, own.id);
+    expect((await post(`/tenants/${t}/scopes/${s}/adopt-serving`)).status).toBe(200);
+    const before = await where(s);
+    const rebind = (body: object) => post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug, ...body });
+
+    for (const [body, says] of [
+      [{}, /state the platform cannot move \(NotesDO\).*`leaveClasses`/],
+      [{ abandonData: true }, /state the platform cannot move \(NotesDO\)/],
+      [{ leaveClasses: ['NoteDO', ...OWN] }, /`leaveClasses` names NoteDO, and only/],
+      [{ leaveClasses: ['ScopeDO', ...OWN] }, /`leaveClasses` names ScopeDO, and only/],
+    ] as const) {
+      const res = await rebind(body);
+      expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(says)]);
+      expect(await where(s)).toEqual(before);
+    }
+    // Within its app a class is named by the answer, never by the request.
+    expect((await rebind({ vertical: own.slug, leaveClasses: OWN })).status).toBe(400);
+
+    const classesLeft = { script, classes: OWN };
+    const moved = await rebind({ leaveClasses: OWN });
+    expect([moved.status, moved.body]).toEqual([200, expect.objectContaining({ tables: 1, classesLeft })]);
+    const rows = await host.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'bindScopeVersion' });
+    expect(rows.filter((r) => (r.after as { classesLeft?: unknown })?.classesLeft)).toEqual([expect.objectContaining({ after: expect.objectContaining({ versionId: target.id, classesLeft }) })]);
+  });
+
+  it('at a rebind onto another app, where what its script was given cannot be read; one its version still declares is not let through by its name', async () => {
+    const own = await push('courier', '1.0.0', OWN);
+    const target = await push('courier-two', '1.0.0');
+    for (const v of [own, target]) expect((await promote(v.slug, v.id)).status).toBe(200);
+    const s = await installed(own.slug, own.id);
+    const named = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug, leaveClasses: OWN });
+    expect([named.status, named.body.detail]).toEqual([409, expect.stringContaining(why)]);
+    expect(await where(s)).toEqual(stayed(own.id));
+
+    const at = { id: s, tenantId: t, vertical: own.slug, verticalVersionId: own.id, servingRef: 'a-script' };
+    const environments = [{ earlierMajors: [{ ref: 'a-script', versionId: own.id }] }] as unknown as Awaited<ReturnType<typeof host.admin.listEnvironments>>;
+    const read = vi.spyOn(host.admin, 'listEnvironments').mockResolvedValue(environments);
+    try {
+      const left = await classesLeftBy(host.admin, staff, at);
+      expect(left).toEqual({ script: 'a-script', classes: null });
+      expect(classesNotNamedRefusal(at, left, OWN)?.message).toMatch(/could not be read\. Nothing was moved/);
+    } finally {
+      read.mockRestore();
     }
   });
 

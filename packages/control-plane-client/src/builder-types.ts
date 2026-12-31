@@ -386,6 +386,11 @@ export interface RebindScopeBody {
   ackMigrations?: true | undefined;
   abandonData?: true | undefined;
   /**
+   * Durable Object classes whose data is left behind on purpose, by name: ones the script the scope runs on was given
+   * by an earlier version and the running version no longer declares. The rebind is refused while one is not named here.
+   */
+  leaveClasses?: string[];
+  /**
    * #2347: `review` names the rebind review `ackMigrations` answers, exactly as the
    * rebind-review read returned it beside the diff that was shown. The control plane refuses one
    * whose base or stored rows moved since (`rebind_review_stale`), and an `ackMigrations` sent
@@ -420,18 +425,27 @@ export interface RebindReview<M> {
   classes?: StoreClassDiff | null;
   /**
    * What the scope keeps outside its own store that a move onto another app does not take along, by name: its
-   * attached files and the tenant's databases. The rebind is refused while there is any. Absent from an older plane.
+   * attached files, the tenant's databases and a database the app binds by id. The rebind is refused while there is
+   * any. Absent from an older plane.
    */
   storesNotMoved?: string[];
   review: PromoteReviewBinding;
 }
 
-/** The ends of a scope's move that were read and not held still, each in a deployment that predates the hold a move puts on its stores. */
+/**
+ * What a scope's move went on without: the ends that were read and not held still, each in a deployment that
+ * predates the hold a move puts on its stores, and the classes it left.
+ */
 export interface MoveUnheldEnds {
   /** The deployment the scope left: it was read right before the route changed. */
   sourceNotSealed?: true;
   /** The deployment the scope went to: likewise. */
   targetNotHeld?: true;
+  /**
+   * Durable Object classes an earlier version of the app gave the script the scope left, which the version it ran no
+   * longer declares: what they hold stays on that script. `classes` is null where no record says which there are.
+   */
+  classesLeft?: { script: string; classes: string[] | null };
 }
 
 /** One install of several that moved so. */
