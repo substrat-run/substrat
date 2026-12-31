@@ -21126,8 +21126,9 @@ export class SqliteScopeHost implements ScopeHost {
     const scopeId = rt.scopeId;
     const scopeSql = redactionSqlOf(db);
     // The links the person made, and those that would make somebody else them.
-    revokeLinksOfErased(spineSql(db), subjectId, at);
+    const linksEnded = revokeLinksOfErased(spineSql(db), subjectId, at);
     return {
+      linksEnded,
       // The module half first (#2068): the declared entities, then each hook, with the
       // search indexes over them under FTS5 secure-delete. The spine half follows in the same
       // transaction, so the order between them decides nothing but the reading order.
@@ -21523,10 +21524,10 @@ function owedErasureChanged(r: { redacted: { changes: number }; intentsRedacted:
 
 /**
  * Whether an erasure changed any row of the person's, counted or not: what the owed pass logs (#37). Beside the counted
- * ones, a failed delivery's error text and a queued sweep-runs entry's error. Settled job passes are not the person's data.
+ * ones, a failed delivery's error text, a queued sweep-runs entry's error and the links it ended. Settled job passes are not the person's data.
  */
-function owedErasureTouched(r: Parameters<typeof owedErasureChanged>[0] & { deliveries: { changes: number }; text: { sweepRunIntents: number } }): boolean {
-  return owedErasureChanged(r) || r.deliveries.changes + r.text.sweepRunIntents > 0;
+function owedErasureTouched(r: Parameters<typeof owedErasureChanged>[0] & { linksEnded: number; deliveries: { changes: number }; text: { sweepRunIntents: number } }): boolean {
+  return owedErasureChanged(r) || r.linksEnded + r.deliveries.changes + r.text.sweepRunIntents > 0;
 }
 
 /** #4591: what the directory's tables are called in a read's record and the write notes. */

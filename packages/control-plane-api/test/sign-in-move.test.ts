@@ -797,7 +797,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
         const stateOf = async (script: string) => (await ledger(sid)).find(([ref, role]) => ref === script && role === 'source')![2];
         const told = async () => (await rowsFor(sid)).map((r) => [r.stage, r.reference]);
         const firstMove = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).find((copy) => copy.scriptRef === A)!.moveId;
-        return { sid, A, B, gone, clean, stateOf, told, row: ['sign-in-not-compared', firstMove] };
+        return { sid, a, A, B, gone, clean, stateOf, told, row: ['sign-in-not-compared', firstMove] };
       };
 
       it.each(['first', 'last'])('is told to staff once when its script does not say what it holds, cleaned %s', async (order) => {
@@ -898,7 +898,10 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
           const later = new Date(Date.now() + 2 * 24 * 3_600_000).toISOString();
           return {
             ...w, gone,
-            retry: () => app.retryOwedErasures({ actor: staff, now: later }),
+            // This scope's alone: a pass takes only so many, and other tests leave theirs owed.
+            retry: async () => app.retryOwedErasures({
+              actor: staff, now: later, due: (await host.admin.dueOwedErasures(staff, later, 100)).filter((row) => row.scopeId === w.sid),
+            }),
             holds: async (ref: string) => (await signIn.held(ref, t, w.sid)).people.includes(gone),
             owed: async () => (await host.admin.owedErasures(staff, t)).erasures.filter((e) => e.scopeId === w.sid).length,
           };
@@ -931,7 +934,21 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
           expect([await stateOf(A), await owed()]).toEqual(['done', 0]);
         });
 
-        it('ends with the app, whose removal goes on naming the script', async () => {
+        it('does not stop a move back there once it says so again', async () => {
+          const { sid, a, A, clean, retry, holds, owed } = await erasedWhileSilent();
+          await clean(A);
+          // While it does not, the move is refused with a reason, as it is where nothing is owed.
+          expect((await bind(sid, a)).body.detail).toMatch(/Push the app again/);
+          signIn.without.clear();
+          await retry();
+          expect(await owed()).toBe(0);
+          // The clean-up has not been back for the entry: still named, and nothing is there.
+          const back = await bind(sid, a);
+          expect([back.status, await routed(sid)], JSON.stringify(back.body)).toEqual([200, A]);
+          expect([storeOf(A, sid).ids, await holds(A)]).toEqual([['first'], false]);
+        });
+
+        it('ends with the app, whose removal goes on naming the script until that is gone', async () => {
           const { sid, A, clean, stateOf, retry, owed } = await erasedWhileSilent();
           await clean(A);
           await host.admin.archiveScope(staff, t, sid);
@@ -939,6 +956,14 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
           expect([res.status, res.body.signInRecordsLeft], JSON.stringify(res.body)).toEqual([200, [A]]);
           await retry();
           expect([await stateOf(A), await owed()]).toEqual(['done', 0]);
+          const open = async () => (await ledger(sid)).filter(([, , state]) => state !== 'done').map(([ref]) => ref);
+          // Down is not gone: only the word that no such script is there ends it.
+          signIn.without.set(A, () => new Response('bad gateway', { status: 502 }));
+          await clean(A);
+          expect(await open()).toEqual([A]);
+          removed.add(A);
+          await clean(A);
+          expect(await open()).toEqual([]);
         });
 
         it('stays named too when staff discard the copy that was kept there', async () => {

@@ -290,7 +290,10 @@ async function clearOwedSignInRecords(input: ScopeCopyCleanup, copy: ScopeScript
   const { tenantId, scopeId, scriptRef, moveId } = copy;
   const holder = await input.resolveRef(scriptRef, { tenantId, id: scopeId });
   if (!holder) throw new Error(`copy script '${scriptRef}' cannot be reached`);
-  if (!(await clearSignInRecords(input, tenantId, scopeId, holder, scriptRef))) {
+  // A script that is gone took them with it, and settling the entry as it was deleted may have failed.
+  const cleared = await clearSignInRecords(input, tenantId, scopeId, holder, scriptRef)
+    .catch((e: unknown) => { if (isScriptGone(e)) return true; throw e; });
+  if (!cleared) {
     // To the back of the queue: it may be long before this one answers.
     await input.admin.touchScopeScriptCopy(input.actor, tenantId, scopeId, scriptRef, moveId);
     return 'skipped';
@@ -896,7 +899,7 @@ const GONE_SCRIPT_ROWS = 5000;
 
 /**
  * A deleted script keeps nothing, so the entries naming sign-in records left there are done. The script is
- * already gone, so a failure here is logged and not thrown: the entry stays, and the copy sweep reports it.
+ * already gone, so a failure here is logged and not thrown: the entry stays, and the copy sweep settles it.
  */
 export async function settleRecordsGoneWithScript(
   admin: HostAdmin, actor: PlatformActorId, vertical: string, ref: string,

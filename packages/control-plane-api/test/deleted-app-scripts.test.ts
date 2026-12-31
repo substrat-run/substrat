@@ -124,6 +124,20 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     expect(res.status, await res.clone().text()).toBe(200);
   });
 
+  it('settles what a removed scope left on a script that was gone before the app was', async () => {
+    const v = await push('gone-first', '0.1.0');
+    const ref = stableDeploymentRefFor(v.verticalSlug);
+    expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
+    const removed = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: removed, vertical: v.verticalSlug });
+    await host.admin.archiveScope(staff, t, removed);
+    await host.admin.reapScope(staff, t, removed, { force: true });
+    await host.admin.settleScopeScriptCopy(staff, t, removed, ref, SIGN_IN_RECORDS_MOVE_ID, 'eligible');
+    namespace.delete(ref);
+    expect(await (await del(v.verticalSlug)).json()).toMatchObject({ scripts: { deleted: [], kept: [] } });
+    expect(await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: removed })).toMatchObject([{ state: 'done' }]);
+  });
+
   it('keeps the scripts of an app older than what the ledger covers, where they hold more than its scopes\' stores', async () => {
     const directory = (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
     for (const [name, own, kept] of [['old-own', ['OwnDO'], true], ['old-plain', [], false]] as const) {
