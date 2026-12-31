@@ -157,6 +157,8 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
               relay(() => host.discardStagedScopeLocal(sid, stageId)).then(() => undefined),
           }
         : {}),
+      // An app that keeps nobody's sign-in.
+      signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
       // #4322: an app with no service accounts.
       serviceAccounts: async () => ({}),
       carryServiceAccounts: async () => ({ missing: [] }),

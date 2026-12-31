@@ -87,6 +87,8 @@ it("erases the person's own data in the tenant's dependent app, after its door, 
   for (const [tt, s] of [[t, dependent], [t, neighbour], [other, elsewhere]] as const) await put(tt, s, who);
 
   const deployment = {
+    // An app that keeps nobody's sign-in.
+    signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
     erasePerson: async (input: { scopeId: string }) => {
       doors.push(input.scopeId);
       return { logins: 1, seats: 1 };
