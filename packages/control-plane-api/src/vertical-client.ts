@@ -243,7 +243,7 @@ import {
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
 import type { OutboxAlarmPruned, OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswer, SettledMailAnswer, StoredMailMode } from '@substrat-run/kernel';
-import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
+import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, MoveSealAnswer, MoveSealCall, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
 import { settledMailAnswer, outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
@@ -610,6 +610,9 @@ const attachmentTextTaken = z.union([
  * response body stream, so the call stops rather than idling on. The caller is answered `504`
  * whether or not `run` ever settles.
  */
+/** How long a store is given to answer a call that ends its hold (`moveSeal`). */
+const MOVE_SEAL_CALL_DEADLINE_MS = 5_000;
+
 async function withDeadline<T>(verb: string, ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -3218,6 +3221,23 @@ export class VerticalClient {
       throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
     }
     return { loadStamp: loadStamp as string | null, revision: revision as string | null };
+  }
+
+  /**
+   * Hold this deployment's store of a scope still while a move changes its route, or let it go (`MoveSealCall`).
+   * `'unfenced'` on `wipeCarriedCopy`'s terms: the deployment predates the route, and holds nothing still.
+   */
+  async moveSeal(scopeId: ScopeId, call: MoveSealCall): Promise<MoveSealAnswer | 'unfenced'> {
+    const verb = 'move-seal';
+    const ask = (signal?: AbortSignal) =>
+      this.routeAnswer(verb, FENCED, () => this.postRaw('/internal/move-seal', { scopeId, ...call }, signal));
+    // What lets a store go follows a route that is already decided, so it never holds up the answer to the move for long.
+    const answer = call.act === 'seal' || call.act === 'hold' ? await ask() : await withDeadline(verb, MOVE_SEAL_CALL_DEADLINE_MS, ask);
+    if (answer === PREDATES) return 'unfenced';
+    const { done, refused, left } = (answer ?? {}) as { done?: unknown; refused?: unknown; left?: unknown };
+    if (done === true) return { done };
+    if (refused === 'changed' || refused === 'busy') return { refused, ...(typeof left === 'string' ? { left } : {}) };
+    throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
   }
 
   /**

@@ -152,6 +152,9 @@
       // Two scripts of one app, for moving a scope between them — moved-scope-reconcile.test.ts.
       { "name": "MOVED_FROM_SCOPE", "class_name": "MovedFromScopeDO" },
       { "name": "MOVED_TO_SCOPE", "class_name": "MovedToScopeDO" },
+      // One class per script a scope is moved between — test/move-window-fixture.ts.
+      { "name": "MOVE_WINDOW_A_SCOPE", "class_name": "MoveWindowAScopeDO" },
+      { "name": "MOVE_WINDOW_B_SCOPE", "class_name": "MoveWindowBScopeDO" },
       // #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts.
       { "name": "SCOPE_TYPES_SCOPE", "class_name": "ScopeTypesScopeDO" },
       // K-74: scopes that hand off to a delivery broker, the brokers, and scopes with none bound —
@@ -459,6 +462,10 @@
     {
       "tag": "v62",
       "new_sqlite_classes": ["MovedFromScopeDO", "MovedToScopeDO"]
+    },
+    {
+      "tag": "v63",
+      "new_sqlite_classes": ["MoveWindowAScopeDO", "MoveWindowBScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

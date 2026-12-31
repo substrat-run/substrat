@@ -55,6 +55,8 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
   /** Run once, as a scope is read for a move; and the loads that landed on a copy, which its marker counts. */
   let reading: (() => void) | undefined;
   const loads = new Map<string, number>();
+  /** The stamp the last load left in each script's copy. */
+  const stamps = new Map<string, string | null>();
   const deployment = (ref: string): VerticalClient =>
     ({
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
@@ -62,17 +64,18 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
         const run = reading;
         reading = undefined;
         run?.();
-        return { tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: String(loads.get(sid) ?? 0) };
+        return { tables: storeOf(ref).get(sid) ?? [], loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: String(loads.get(sid) ?? 0) };
       },
       databaseSize: async () => 1024,
       ...NO_SERVICE_ACCOUNTS,
-      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { expect?: { revision: string | null } }) => {
+      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { loadStamp?: string; expect?: { revision: string | null } }) => {
         if (opts?.expect && opts.expect.revision !== String(loads.get(sid) ?? 0)) throw new ControlPlaneError(412, 'scope store changed since it was read; nothing was loaded');
         storeOf(ref).set(sid, tables);
+        stamps.set(`${ref} ${sid}`, opts?.loadStamp ?? null);
         return { tables: tables.length };
       },
       configureInstance: async () => undefined,
-      loadMarker: async (sid: string) => ({ loadStamp: null, revision: String(loads.get(sid) ?? 0) }),
+      loadMarker: async (sid: string) => ({ loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: String(loads.get(sid) ?? 0) }),
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {

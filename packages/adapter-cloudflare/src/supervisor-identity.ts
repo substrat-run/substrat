@@ -363,6 +363,7 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/stage-changes': ['stageDumpChangesPlatform'],
   '/internal/restore-staged': ['commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform'],
   '/internal/load-marker': ['loadMarkerPlatform'],
+  '/internal/move-seal': ['moveSealPlatform'],
   // What a carry leaves behind, and the copies a rollback or a staff resolution lets go of.
   '/internal/wipe-carried': ['wipeCarriedPlatform'],
   '/internal/kept-copy': ['keptCopyPlatform'],
@@ -1043,6 +1044,10 @@ export function signedArguments(
       return held(args.length === 1 && typeof body.copyId === 'string' && args[0] === body.copyId);
     case 'loadMarkerPlatform':
       return held(args.length === 0 && query.get('scopeId') === scopeId);
+    case 'moveSealPlatform': {
+      const { scopeId: _named, ...call } = body;
+      return held(args.length === 1 && same(args[0], call));
+    }
     case 'importDumpChecked':
       return sameLoad(args, body, scopeId, false, nowMs, skew);
     case 'importDumpJudged':

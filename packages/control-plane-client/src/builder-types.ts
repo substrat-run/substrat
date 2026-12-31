@@ -252,6 +252,8 @@ export interface PromoteResult {
    * to all the while, or took too long), so it is served as it was, with its data in place.
    */
   installsNotMoved?: InstallNotMoved[];
+  /** The installs it moved between deployments of which one could not be held still for it. */
+  installsMovedUnheld?: InstallMovedUnheld[];
   /**
    * K-65 (#3539): present when the promote released the version into an earlier major, on that
    * major's own script. `channel` and `versionId` are then prod's as they stand, untouched.
@@ -416,10 +418,28 @@ export interface RebindReview<M> {
   migrationsWithheld: boolean;
   /** The Durable Object classes the target declares over the base's. Null when withheld. */
   classes?: StoreClassDiff | null;
+  /**
+   * What the scope keeps outside its own store that a move onto another app does not take along, by name: its
+   * attached files and the tenant's databases. The rebind is refused while there is any. Absent from an older plane.
+   */
+  storesNotMoved?: string[];
   review: PromoteReviewBinding;
 }
 
-export interface AdoptServingResult {
+/** The ends of a scope's move that were read and not held still, each in a deployment that predates the hold a move puts on its stores. */
+export interface MoveUnheldEnds {
+  /** The deployment the scope left: it was read right before the route changed. */
+  sourceNotSealed?: true;
+  /** The deployment the scope went to: likewise. */
+  targetNotHeld?: true;
+}
+
+/** One install of several that moved so. */
+export interface InstallMovedUnheld extends MoveUnheldEnds {
+  scopeId: string;
+}
+
+export interface AdoptServingResult extends MoveUnheldEnds {
   servingRef?: string;
   alreadyAdopted?: boolean;
   tables?: number;
@@ -428,9 +448,10 @@ export interface AdoptServingResult {
 export interface AdoptVerticalResult {
   adopted?: string[];
   alreadyAdopted?: string[];
+  installsMovedUnheld?: InstallMovedUnheld[];
 }
 
-export interface RebindVerticalResult {
+export interface RebindVerticalResult extends MoveUnheldEnds {
   servingRef?: string;
   versionId?: string;
   alreadyBound?: boolean;
@@ -445,7 +466,7 @@ export interface ProvisionScopeResult {
   storeError?: string;
 }
 
-export interface BoundScopeVersion {
+export interface BoundScopeVersion extends MoveUnheldEnds {
   verticalVersionId: string | null;
   vertical: string | null;
   servingRef?: string | null;

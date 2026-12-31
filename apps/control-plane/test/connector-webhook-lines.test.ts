@@ -170,6 +170,9 @@ it('counts a call that does not verify in the binding the worker\'s copies share
   const first = await forged();
   expect(first.res.status).toBe(404); // answered, and the counter has not
   expect(asked).toEqual([`ip:${from} ${conn}`]);
+  // The counter answers later than a stop holds, and the stop counts from that answer, not from the call's arrival.
+  const later = Date.now() + WEBHOOK_ADMISSION_DEFAULTS.stopForMs + 1_000;
+  vi.spyOn(Date, 'now').mockReturnValue(later); // restored by the afterEach
   answer({ success: false });
   await waitOnExecutionContext(first.ctx);
   expect(warned.mock.calls).toEqual([[expect.stringMatching(new RegExp(`^\\[connector-webhook\\] ${conn}: .*shared limit`))]]);
