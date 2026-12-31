@@ -1,5 +1,4 @@
-import { scopeMovingOf } from '@substrat-run/contracts';
-import { scopeMovedOf } from './scope-moved.js';
+import { knowingMoves } from './scope-moved.js';
 import type {
   EgressTenantPolicy,
   EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
@@ -8352,7 +8351,7 @@ export class CloudflareScopeHost implements ScopeHost {
       } catch {
         // deliberately swallowed — the rethrow below is the real signal
       }
-      throw scopeMovedOf(err) ?? scopeMovingOf(err) ?? err;
+      throw err;
     }
   }
 
@@ -16308,7 +16307,7 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   private scopeStub(scopeId: ScopeId): ScopeStubRpc {
-    return servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs, this.platformProof);
+    return knowingMoves(servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs, this.platformProof));
   }
 
   /**

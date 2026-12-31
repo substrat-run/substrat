@@ -5,7 +5,7 @@
  */
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { isScopeMovedRefusal, isScopeMovingRefusal } from '@substrat-run/contracts';
+import { isScopeMovedRefusal, isScopeMovingRefusal, principalId, type CapabilityId, type PrincipalId } from '@substrat-run/contracts';
 import { SCOPE_COPY_LEASE_MS, ulid } from '@substrat-run/kernel';
 import { moveWorld, type MoveWorld, type Node, type Script } from './move-window-fixture.js';
 
@@ -72,6 +72,33 @@ describe('a move whose bind did not land lets its source take writes', () => {
       };
       expect((await quick.adopt(n)).status).toBe(500);
       expect(released - sealing).toBeGreaterThanOrEqual(flipMs - 50);
+      await quick.save(n, 'after');
+    } finally {
+      await quick.close();
+    }
+  });
+});
+
+describe('a bind to a new version that gave no answer keeps its copy until it can no longer land', () => {
+  it.each<[string, Script[]]>([['with both stores held', []], ['with neither held', ['A', 'B']]])('%s', async (_what, older) => {
+    const flipMs = 300;
+    const quick = await moveWorld({ moveSealTimes: { sealMs: 5_000, flipMs } });
+    try {
+      older.forEach((script) => quick.older.add(script));
+      const a = await quick.publish(['A', 'B'], 'B');
+      const n = await quick.install(a, 'own script');
+      quick.dir.admin.bindScopeVersion = async () => { throw new Error('the directory gave no answer'); };
+      let sealing = 0;
+      let wiped = 0;
+      quick.steps.before = async ({ s, script, act, path }) => {
+        if (s !== n.s || script !== 'B') return;
+        if (act === 'hold') sealing = Date.now();
+        if (path === '/internal/wipe-carried') wiped = Date.now();
+      };
+      expect((await quick.bind(n, a.versions[1]!)).status).toBe(500);
+      expect(sealing).toBeGreaterThan(0);
+      expect(wiped - sealing).toBeGreaterThanOrEqual(flipMs - 50);
+      expect(await quick.heldIn(n, 'B')).toEqual([]);
       await quick.save(n, 'after');
     } finally {
       await quick.close();
@@ -218,4 +245,40 @@ describe('what a move could not hold still is on its answer and on the bind in t
       const bound = (await w.dir.admin.auditLog(w.staff, { scopeId: n.s })).filter((e) => e.action === 'bindScopeVersion');
       expect(bound.map((e) => (e.after as Record<string, unknown>)[field])).toContain(true);
     });
+});
+
+describe("a host's own doors tell a move's refusal from any other", () => {
+  let n: Node;
+  let host: ReturnType<MoveWorld['hostAt']>;
+  let link: CapabilityId;
+  const member: PrincipalId = principalId.parse(ulid());
+  beforeAll(async () => {
+    n = await w.install(await w.publish(['A'], 'B'), 'own script');
+    host = w.hostAt(await w.refOf(n));
+    await host.assignScopeRoleBounded(n.t, n.s, n.owner, member, 'boss');
+    const minted = await host.mintBecomeCapabilityBounded(n.t, n.s, n.owner, { principal: member, maxUses: 1, label: 'invite' });
+    if (!minted.ok) throw new Error('the link was not minted');
+    link = minted.minted.id;
+  });
+  const doors: Record<string, () => Promise<unknown>> = {
+    exchangeBecomeLinkById: () => host.exchangeBecomeLinkById(n.t, n.s, link, 'invite'),
+    revokeScopeRolesBounded: () => host.revokeScopeRolesBounded(n.t, n.s, n.owner, member),
+    assignScopeRoleBounded: () => host.assignScopeRoleBounded(n.t, n.s, n.owner, principalId.parse(ulid()), 'boss'),
+    mintBecomeCapabilityBounded: () => host.mintBecomeCapabilityBounded(n.t, n.s, n.owner, { principal: member, maxUses: 1 }),
+    invoke: async () => (await host.getScope(n.owner, n.t, n.s)).invoke('mwnote/save', { body: 'stray' } as never),
+  };
+  it.each<[string, 'seal' | 'leave', (err: unknown) => boolean]>([
+    ['while the scope moves', 'seal', isScopeMovingRefusal],
+    ['once it has moved', 'leave', isScopeMovedRefusal],
+  ])('%s', async (_what, act, told) => {
+    const client = w.clientFor(await w.refOf(n));
+    const at = await client.loadMarker(n.s);
+    if (at === 'unfenced') throw new Error('the script answers no marker');
+    // Taken again for the same move, so either case runs alone.
+    expect(await client.moveSeal(n.s, { act: 'seal', moveId: 'm1', ms: 60_000, expect: at })).toEqual({ done: true });
+    if (act === 'leave') expect(await client.moveSeal(n.s, { act, moveId: 'm1' })).toEqual({ done: true });
+    const answers = Object.fromEntries(await Promise.all(Object.entries(doors).map(async ([door, call]) =>
+      [door, await call().then(() => 'taken', (e: unknown) => (told(e) ? 'told' : String(e)))])));
+    expect(answers).toEqual(Object.fromEntries(Object.keys(doors).map((door) => [door, 'told'])));
+  });
 });
