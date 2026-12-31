@@ -109,6 +109,8 @@ export async function redactingLeftCopy<T>(
   const asRead = entries.filter((c) => c.loadStamp === before.loadStamp && c.revision === before.revision);
   try {
     const after = asRead.length > 0 ? await marker() : null;
+    // A redaction that finds nothing moves the revision by one too, but only because a statement of it with a quoted `;`
+    // is counted as a write (`isWriteStatement`). Were it not counted, the entry would already say what the copy holds.
     if (!after || after === 'unfenced' || after.loadStamp !== before.loadStamp || Number(after.revision) !== Number(before.revision) + 1) return redacted;
     if ((await leftBy(holder, entries[0]!.scopeId)) !== left) return redacted;
     for (const c of asRead) await admin.settleScopeScriptCopy(actor, c.tenantId, c.scopeId, script, c.moveId, 'eligible', after);
