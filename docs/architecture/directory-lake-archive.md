@@ -85,16 +85,16 @@ row. Anything else keeps the row, with why:
 
 ## Runbook: switching the archive on
 
-**This is a person's step, in each environment, and has not been run anywhere.** It copies admin rows,
+**This is a person's step, in production, and has not been run anywhere.** It copies admin rows,
 sealed, into the lake. It deletes nothing from the directory, and every step can be stopped and
-resumed. Run it in TEST first and read the result before PROD.
+resumed. It cannot be rehearsed in TEST, which has no directory lake (below), so the test suites are
+what hold it before production.
 
 **Every command names its environment.** The script's defaults are PROD's, so a command written
 without `--file` and `--cp` runs against PROD. Below, `<env>` stands for one of:
 
 | Environment | `<env>` |
 |---|---|
-| TEST | `--file secrets/platform.test.env --cp https://console-test.substrat.net` |
 | PROD | `--file secrets/platform.prod.env --cp https://console.substrat.net` |
 
 1. **Preconditions.** The control plane binds the directory lake stream, and `admin_log` captures (it
@@ -118,7 +118,8 @@ without `--file` and `--cp` runs against PROD. Below, `<env>` stands for one of:
 5. **Check.** `GET /api/directory-lake/census?dataset=admin_log` (staff). Its `verdict.archivedAt` is set
    and `verdict.refused` is no longer `not-archived`.
 6. **Prove the rows.** Walk the same census from `after=0` until `done`, at the cut you mean to prune
-   to. For the admin log each page opens every row's sealed copy and compares it with the directory's
+   to (`node scripts/directory-lake-census.mjs <env> --dataset admin_log`, with `--before` for another
+   cut than the window's). For the admin log each page opens every row's sealed copy and compares it with the directory's
    row, so a page proves its rows when both `missing` and `unarchived` are empty. Any entry in either
    means stop and find out why: the prune would keep those rows anyway, but the archive is not what it
    should be.
@@ -195,7 +196,7 @@ was handed as proven (`pruneDirectoryLakeWindow`'s `verified`; without the list 
 and counted in the pass's report (`archiveVerify`) without holding back the rows after it. Each pass
 resumes where the last one stopped (`_substrat_directory_prune_cursor`, moved in the same transaction as
 the page's prune) and wraps to the first row when the walk reaches the end, so rows that can never prove
-out (a reaped tenant's, whose key is shredded) cost a reading once a walk rather than every pass's budget. The pass reads
+out (a reaped tenant's, whose key is shredded) cost a reading once a walk rather than every pass's budget. The rows of an auth server's rewind that is not ended or refused are kept whatever their age, since the platform's doors read them (`ADMIN_ROW_MAY_GO`); the rows of an ended or a refused one go as any other, the end last. The pass reads
 the lake through the control plane's query engine, so a control plane without one prunes no admin row.
 
 What a read of a pruned admin row returns is its **projection**: `before` and `after` without the
@@ -209,11 +210,12 @@ nothing else, and it is staff's alone.
 
 ## Runbook: the window
 
-**A person's step, in each environment, never run so far.** It deletes admin rows from the directory.
-They stay in the lake, but a deletion cannot be undone from the directory's side. Run it in TEST first,
-and only after the archive runbook above has ended there.
+**A person's step, in production, never run so far.** It deletes admin rows from the directory.
+They stay in the lake, but a deletion cannot be undone from the directory's side. It cannot be rehearsed
+in TEST, which has no directory lake (below), so the test suites are what hold it before production. Run it
+only after the archive runbook above has ended.
 
-**Before it, in each environment: the copy-ledger backfill has walked the whole log there.** The window
+**Before it: the copy-ledger backfill has walked the whole log where it runs.** The window
 takes the rows it read. Its route is gone from the release that retired it, so an environment where it
 has not run takes it from a release before that one.
 
@@ -245,9 +247,28 @@ has not run takes it from a release before that one.
    `pruneDirectoryLake` admin row.
 7. **Watch** the first passes' `pruned.admin_log`, and the console's admin log, for a day.
 
-**To stop.** Unset `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`, or take `admin_log` off `DIRECTORY_LAKE_PRUNE`.
-The next pass prunes nothing more of it. Rows already pruned are not brought back: they are in the
-lake, as their projection and, sealed, whole.
+**Hard rule: after the first admin row is pruned, the window's settings are never unset.** A history read
+learns of the window only from the prune's settings: the control plane hands it the window only while
+`admin_log` passes every condition above (`directoryLakePruneOf`). Once any of them stops holding,
+whether `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` is unset, `admin_log` leaves `DIRECTORY_LAKE_PRUNE`, the
+admin log's reads leave `on`, the archive is switched off or the retention no longer covers the window,
+the read believes the directory still holds every row. The console's admin log, the dashboard's audit
+page and the tenant export then answer without the pruned rows, and say nothing. The page's `notRead`
+covers only a window it is told of. The rule holds from the first `pruned.admin_log`.
+
+**To stop.** Today there is no stop that keeps the reads whole. Taking `admin_log` off
+`DIRECTORY_LAKE_PRUNE`, or unsetting `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`, ends the prune and, by the rule
+above, hides every row it already took. Before the first prune either is safe. After it, a stop is a
+code change first: the window has to stop depending on the prune's settings (below). Rows already pruned
+are not brought back: they are in the lake, as their projection and, sealed, whole.
+
+**The final state: the window is a fact of the build, not a setting.** A window that has pruned anything
+is a fact about the directory's contents, so it must not be something a setting can take away. In the
+final state its length is fixed in the code a release ships, read by every history read and the export
+whether or not a pass prunes, and a release that shortens it or removes it is refused (the directory
+keeps the oldest cut it has made, and no read starts later than that cut). Stopping the prune is then
+only stopping the pass; the reads keep turning to the lake for everything before the cut. Not built:
+it needs a stored cut in the directory, which is a checkpoint.
 
 **TEST has no directory lake.** The directory lake's stream is a deploy-only binding that TEST does not
 hold, and the lake's query engine is production's alone, so in TEST the pass ships, archives and prunes
@@ -277,8 +298,11 @@ refused too and is never read as `none`.
 **Outside this guard: the two storage-sample prunes** (a tenant's alarm, `STORAGE_PRUNE_ON_WAKE`, and the pass's
 own prune past retention). They delete samples of storage use, not an audit record, and they are not window
 prunes: they delete past retention as before, and only where a lake is bound do they also wait for the lake to hold
-the samples. Where no lake is bound they delete what is past retention, without it. They are not routed through this
-declaration, so the prune that is on in TEST keeps running.
+the samples. What each does depends on the data set's capture record, not on whether a lake is bound: a data set
+with none is `not-capturing`, so the alarm's prune refuses and deletes nothing and the pass's prune deletes what is past
+retention; a data set that does capture keeps its record when the binding is removed, and then both wait for the
+verdict (`not-backfilled`, `not-archived`, `queued-before-window`), the pass keeping a table whose verdict refuses.
+Neither is routed through this declaration.
 
 It is a **declaration, not a fact.** The code cannot read the bucket's lifecycle rules (the R2 binding exposes none),
 so a rule set by hand on the bucket is invisible to it. Before a window prune is switched on, a person reads the

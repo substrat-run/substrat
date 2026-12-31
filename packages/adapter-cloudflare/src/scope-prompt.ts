@@ -19,6 +19,27 @@ export interface ScopePromptEnv {
 
 export type ScopePrompt = (body: unknown, signal?: AbortSignal) => Promise<Response>;
 
+/** How long a scope waits for the control plane to answer a call nobody is waiting on: far past a healthy answer, well inside the alarm's limit. */
+export const SCOPE_PROMPT_BOUND_MS = 60_000;
+
+/**
+ * One bound over a whole call, its body's read included, with a timer that is cleared when the call ends. The signal
+ * goes to the call, and the call is raced as well, so one that ignores its signal is still given up on.
+ * `AbortSignal.timeout` is no stand-in: its timer cannot be cleared.
+ */
+export async function boundedCall<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const gaveUp = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(new Error(`the call to the control plane took over ${timeoutMs} ms`)));
+  });
+  try {
+    return await Promise.race([run(controller.signal), gaveUp]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The ask this script can make, or null when it has no control plane to ask. */
 export function scopePromptOf(env: ScopePromptEnv): ScopePrompt | null {
   const init = (body: unknown, signal: AbortSignal | undefined, headers: Record<string, string>): RequestInit => ({

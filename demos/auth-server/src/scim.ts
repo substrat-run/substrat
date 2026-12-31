@@ -2,6 +2,7 @@ import type { EndedHere } from './app-logouts.js';
 import { Hono, type Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { JSONWebKeySet, JWTPayload } from 'jose';
+import { NotDone } from './erasure-mark.js';
 import type { SqlExec } from './introspect.js';
 import { ensureMachineResource, machineCaller, machineTokenVerifier, type MachineCallerDeps } from './machine-caller.js';
 import { looksLikePersonalNumber, normalizePersonalNumber } from './personal-number.js';
@@ -573,7 +574,12 @@ async function patchOp(ctx: OpContext, id: string, body: unknown): Promise<OpRes
  * It holds the person's lock itself, for the admin API's door as for this one.
  */
 async function deleteOp(ctx: OpContext, id: string): Promise<OpResult> {
-  await ctx.store.erase((await writable(ctx.store, id, ctx.clientId)).id);
+  const person = await writable(ctx.store, id, ctx.clientId);
+  try {
+    await ctx.store.erase(person.id);
+  } catch (e) {
+    throw e instanceof NotDone ? new ScimError(503, e.message) : e;
+  }
   return { status: 204, id };
 }
 

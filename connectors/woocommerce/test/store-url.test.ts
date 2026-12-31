@@ -26,6 +26,15 @@ describe('store URL guard', () => {
     expect(() => storeBaseUrl(url)).toThrow();
   });
 
+  it.each([
+    ['cs_madeup0001', "not a URL: 'cs_••••'"],
+    ['https://ck_madeup0001', "'ck_••••' is not a public host name"],
+    // The words are cut at 80 characters: masked first, or the cut leaves the start of the key.
+    [`${'x'.repeat(70)} cs_madeup0001`, `not a URL: '${'x'.repeat(70)} cs_••••'`],
+  ])('masks a key pasted as the address: %s', (typed, words) => {
+    expect(() => storeBaseUrl(typed)).toThrow(words);
+  });
+
   it('admits a local plain-HTTP store only when the live test asks for it', () => {
     expect(storeBaseUrl('http://localhost:8080', { allowLocalHttp: true })).toBe('http://localhost:8080');
   });

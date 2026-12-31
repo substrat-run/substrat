@@ -41,7 +41,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
   const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const VERTICAL = 'docs';
   const graph: StoreDriverRegistration = { driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, dumpPageMaxBytes: 900_000 };
-  const customers: ScopeDumpTable = { name: 'customers', ddl: 'CREATE TABLE customers (id TEXT)', columns: ['id'], rows: [['c1']] };
+  const customers: ScopeDumpTable = { name: 'customers', ddl: 'CREATE TABLE customers (id TEXT)', columns: ['id'], objects: [], rows: [['c1']] };
   let dir: string;
   let host: SqliteScopeHost;
   let versionId: string;
@@ -256,6 +256,33 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     expect((await restore(w, s, capturedAt)).status).toBe(200);
     expect(w.driver.idsOf(store(s, 'GRAPH'))).toHaveLength(12);
     expect(ops(w).filter((op) => op === 'substrat.commit-stage')).toHaveLength(1);
+  });
+
+  it('refuses a backup one of whose stores holds a value no column can: nothing is loaded, committed or left staged', async () => {
+    const w = world();
+    const s = await install();
+    const capturedAt = '2026-10-02T00:00:00.000Z';
+    const nodes = (rows: unknown[][]) => ({ name: 'nodes', ddl: 'graph nodes', columns: ['id', 'pad'], rows });
+    const good = Array.from({ length: 12 }, (_, i) => [`n${i}`, 'x']);
+    w.driver.put(store(s, 'DOCS'), 3);
+    w.driver.put(store(s, 'GRAPH'), 3);
+    const stageId = ulid();
+    await w.bucket.put(`scopes/${t}/${s}/${capturedAt}/${stageId}/0.json`, JSON.stringify({ kind: 'page', tables: [customers] }));
+    await w.bucket.put(`scopes/${t}/${s}/${capturedAt}.json`, JSON.stringify({
+      tenantId: t, scopeId: s, capturedAt, format: 'paged', stageId, entries: 1, tables: 1,
+      stores: [
+        { binding: 'DOCS', driver: 'graph', tables: [nodes(good)] },
+        { binding: 'GRAPH', driver: 'graph', tables: [nodes([...good, ['last', {}]])] },
+      ],
+    }));
+    const refused = await restore(w, s, capturedAt);
+    expect(refused.status).toBe(422);
+    expect(JSON.stringify(await refused.json())).toMatch(/column \\"pad\\" holds a value no database column can hold/);
+    expect(w.loads).toEqual([]);
+    expect(ops(w)).toContain('substrat.discard-stage');
+    expect(ops(w)).not.toContain('substrat.commit-stage');
+    expect(w.driver.idsOf(store(s, 'DOCS'))).toHaveLength(3);
+    expect(w.driver.idsOf(store(s, 'GRAPH'))).toHaveLength(3);
   });
 
   it("a snapshot stages the fork's stores from the source's and commits them; past its budget it refuses with none committed", async () => {

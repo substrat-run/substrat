@@ -4,8 +4,17 @@ export type Status =
   | { readonly kind: 'running' }
   | { readonly kind: 'failed'; readonly message: string };
 
-/** How the CLI is started for this vertical, as the agent started it. */
-export type Launch = { readonly launcher: readonly string[]; readonly cwd: string };
+/** Where a command acts: the control plane, and the workspace when one was chosen. */
+export type Target = { readonly cp: string; readonly tenant?: string };
+
+/**
+ * A target read for certain, or why it could not be. A line is run for a person on a `known` target only,
+ * and the pane shows it before the person presses.
+ */
+export type TargetRead = { readonly kind: 'known'; readonly target: Target } | { readonly kind: 'unknown'; readonly why: string };
+
+/** How the CLI is started for this vertical, as the agent started it, and where the pane's own runs of it act. */
+export type Launch = { readonly launcher: readonly string[]; readonly cwd: string; readonly target?: TargetRead };
 
 /** A design gate waiting for the person: the delta as `substrat plan` renders it. */
 export type PlanApproval = {
@@ -28,6 +37,8 @@ export type PromoteApproval = {
   readonly versionId: string;
   readonly acks: readonly string[];
   readonly review: string | null;
+  /** Where the control plane was asked; the acknowledgement runs there, and only when this is known. */
+  readonly target: TargetRead;
   readonly text: string;
   /** Read by a CLI that cannot see every change the promote makes, a Durable Object class among them. */
   readonly mayMissChanges?: true;

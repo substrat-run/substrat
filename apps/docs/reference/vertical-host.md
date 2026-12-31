@@ -709,8 +709,10 @@ id the call returned. It binds through the `on-request` landing your running ver
 provider, so the operation and the key it grants on this scope come from that declaration, never from
 the request. The connector validates and normalises `options`; a rebind keeps the options it does not
 name. An unbind drops the binding and takes the landing key back on this scope, keeps everything the
-scope already landed, and is idempotent. Only the scope's own connection is reachable: another one is
-refused as an unknown one is.
+scope already landed, and is idempotent. The scope's own connection is reachable, and one of the team's
+that the person who connected it has shared with this scope; any other is refused as an unknown one is.
+A landing declared for every install is not bound this way: the platform's connector pass binds it, and
+a request for it is refused ([which one to choose](/concepts/permissions#a-provider-s-connections-connection-landings)).
 
 An unbind keeps the credential. To disconnect a source for good, ask for a **revoke**: it unbinds the
 connection, takes back every key it holds on this scope, and revokes it, which deletes the stored
@@ -894,9 +896,9 @@ serveNode(app, { port: 8891 });
 | `hostname` | Where to listen. Every interface when omitted. |
 | `onListen(port)` | Called once the server listens, with the port it took. |
 
-`readSignalsOn(process.env)` reads `SUBSTRAT_READ_SIGNALS=on`, the same switch as on the hosted
-path. **Signals are off by default**, and with them off every page polls, as it does on any host
-without them.
+`readSignalsOn(process.env)` reads `SUBSTRAT_READ_SIGNALS=on`, the setting the platform binds on
+a hosted app by default, at its next push. **On node, signals are off by default**, and with them off every page polls, as it
+does on any host without them.
 
 **Signals on the node host cover one process.** The host notes which tables each commit wrote in
 memory, so a commit made by a second process over the same files is never seen. An install that

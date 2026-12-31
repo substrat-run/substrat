@@ -92,8 +92,9 @@ refreshes nothing** until one of the moments below.
 - Every minute while the tab is visible. `connect(api, { pollEveryMs })` changes that. A hidden
   tab asks for nothing.
 - When the app says a commit changed it, on a host with signals for reads on. The page then keeps
-  a socket open on `GET /api/reads` and asks again only for what changed. Signals are off unless
-  switched on (`SUBSTRAT_READ_SIGNALS=on`). On node, an app serves them with
+  a socket open on `GET /api/reads` and asks again only for what changed. A hosted app has signals on
+  from its next push unless the platform turns them off, and `substrat serve` has them on unless
+  started with `SUBSTRAT_READ_SIGNALS=off`. On node, an app serves them with
   [`serveNode`](/reference/vertical-host#servenode-app-options-—-from-substrat-run-vertical-host-node).
 
 So a change that somebody else made is seen within a minute. An answer that did not change is

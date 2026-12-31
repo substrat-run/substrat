@@ -132,7 +132,7 @@ export const delegationGrant = z
 export type DelegationGrant = z.infer<typeof delegationGrant>;
 
 /** The channels a grant admits, with the default applied: absent is `mcp` alone, never `peer`. */
-export const channelsOf = (grant: Pick<DelegationGrant, 'channels'>): DelegationChannel[] => [
+export const channelsOf = (grant: { readonly channels?: readonly DelegationChannel[] | undefined }): DelegationChannel[] => [
   ...(grant.channels ?? DEFAULT_CHANNELS),
 ];
 

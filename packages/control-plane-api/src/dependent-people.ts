@@ -13,6 +13,7 @@ import { peopleOfManifestJson, shredStatusNoteOf, type DependentErasure, type De
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { followBinding, changePeople, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /** A page of versions read while judging a scope whose serving script names no version. */
@@ -163,11 +164,14 @@ export async function dependentsOf(
 
 /**
  * Ask the deployment that serves a dependent scope to erase a person there. A scope the directory
- * no longer has, or that no deployment serves, is not reached: it stays owed, and the reason says so.
+ * no longer has, or that no deployment serves, is not reached: it stays owed, and the reason says so. So does one
+ * that is being moved (`changePeople`): nothing was erased there, and the next try asks where it then runs.
  */
 export function erasePersonAtScope(deps: {
-  admin: Pick<HostAdmin, 'getScopeRecord' | 'bumpScopeErasureEpoch'>;
+  admin: Pick<HostAdmin, 'getScopeRecord' | 'bumpScopeErasureEpoch' | ScopeMarks>;
   actor: PlatformActorId;
+  /** `MOVE_WAIT_MS` unless given (`whileNotMoving`). */
+  moveWaitMs?: number;
   deploymentOf: (scope: Scope) => Promise<Pick<VerticalClient, 'erasePerson'> | undefined>;
 }): (owed: Pick<OwedDependentErasure, 'tenantId' | 'scopeId'>, principal: string) => Promise<unknown> {
   return async ({ tenantId, scopeId }, principal) => {
@@ -175,7 +179,10 @@ export function erasePersonAtScope(deps: {
     if (!scope) throw new Error(`scope ${scopeId} is not in the directory`);
     const deployment = await deps.deploymentOf(scope);
     if (!deployment) throw new Error(`no deployment serves scope ${scopeId}`);
-    const outcome = await deployment.erasePerson({ tenantId, scopeId, principal }).catch((err: unknown) => {
+    const at = followBinding(deps, scope, deployment, deps.deploymentOf);
+    const outcome = await changePeople(deps, scope.tenantId, scope.id, at, (instance) =>
+      instance.erasePerson({ tenantId, scopeId, principal }),
+    ).catch((err: unknown) => {
       // A deployment with no door (501: its version wires none; 404: pushed before the route existed) is told apart
       // from one that is down, by a mark at the head of the reason the ledger keeps (`ownDataWaitOf`). Every 404 is a
       // missing door, a problem document or not: the door's word that it holds no one under the id is its 200 with
@@ -210,6 +217,52 @@ export function ownDataWaitOf(reason: string): 'door-missing' | 'door-down' | 'e
   if (reason.startsWith(`${DOOR_MISSING}: `)) return 'door-missing';
   if (reason.startsWith(`${DOOR_DOWN}: `)) return 'door-down';
   return 'erasure';
+}
+
+/**
+ * The reason the kernel's hold writes on a ledger row before its first try, door rows and own-data rows alike (the
+ * `hold` statement of `owedLedgerSql`, kernel `dependent-erasure.ts`: `last_error` 'not asked yet', `attempts` 0).
+ */
+export const OWED_NOT_ASKED = 'not asked yet';
+
+/**
+ * A ledger row held and never tried: `attempts` 0 AND the hold's own reason. `attempts` alone is not enough, since a try
+ * deferred behind its door counts no attempt and writes its own reason: that row has an answer, and keeps it.
+ */
+export function heldNeverTried(row: { readonly attempts?: number; readonly reason: string }): boolean {
+  return row.attempts === 0 && row.reason === OWED_NOT_ASKED;
+}
+
+/** K-63: an own-data row's reason, read after its people door has answered: what it waits for now. */
+export const OWN_DATA_DOOR_ANSWERED = "the app's people door has answered since this row's last try; its own data is erased at the row's next try";
+
+/**
+ * K-63, read side only: an owed row's reason as the newest answer gives it. A row that waits on its app's people door
+ * (`door-down`, or `door-missing` before any round) keeps the door's reason from when it last tried; the door's own ledger
+ * row is its latest answer (rewritten at each try, gone once the door answers). So: no door row left for the person and
+ * scope, and the door has answered since (`OWN_DATA_DOOR_ANSWERED`); a door row tried since with other words, and those
+ * are newer. A door row held and never tried (`heldNeverTried`) is no answer, and changes nothing.
+ * A row that waits on nothing, or one that has had a no-door round (its counts are in its reason), is left as it is.
+ * Nothing is written: the row's own reason changes at its next try, as before.
+ */
+export function owedReasonNow(
+  row: { readonly subjectId: string; readonly scopeId: string; readonly reason: string },
+  doors: readonly { readonly subjectId: string; readonly scopeId: string; readonly reason: string; readonly attempts: number }[],
+): string {
+  const kind = ownDataWaitOf(row.reason);
+  if (kind === 'erasure' || ownDataRoundsOf(row.reason) > 0) return row.reason;
+  const door = doors.find((d) => d.subjectId === row.subjectId && d.scopeId === row.scopeId);
+  if (!door) return OWN_DATA_DOOR_ANSWERED;
+  if (heldNeverTried(door)) return row.reason;
+  const now = ownDataWaitReason(door.reason);
+  return now === row.reason ? row.reason : now;
+}
+
+/** `owedReasonNow` over a tenant's ledgers: the own-data rows' reasons as the newest answer gives them. */
+export function owedLedgersNow<E extends { subjectId: string; scopeId: string; reason: string }, D extends { subjectId: string; scopeId: string; reason: string; attempts: number }>(
+  ledgers: { erasures: readonly E[]; dependents: readonly D[] },
+): { erasures: E[]; dependents: D[] } {
+  return { erasures: ledgers.erasures.map((e) => ({ ...e, reason: owedReasonNow(e, ledgers.dependents) })), dependents: [...ledgers.dependents] };
 }
 
 /**

@@ -681,7 +681,7 @@ it('keeps the token and every key secret out of storage, logs, console, answers 
   if (!forNodes.ok) throw new Error(`no node credentials: ${forNodes.missing.join(', ')}`);
   expect(w.secrets).toContain(forNodes.nodeSecret);
   // What staff read of the registry, and what the deploy reader hands out.
-  const registry = fleetRegionRoutes({ db: env.AUTH_DB, bindings, staff: async () => actor, scope: async () => undefined, releaseOf: async () => undefined, manifestOf: async () => null });
+  const registry = fleetRegionRoutes({ db: env.AUTH_DB, bindings, staff: async () => actor, scope: async () => undefined, releaseOf: async () => undefined, manifestOf: async () => null, activeScopes: async () => [], recordPause: async () => {} });
   const listed = await registry.request('/');
   expect(listed.status).toBe(200);
   w.answers.push(await listed.text());

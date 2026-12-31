@@ -85,6 +85,8 @@ describe('the Domains routes take their team from the path (#2170)', () => {
   let mineRow: Row & { hostname: string };
   let theirsRow: Row & { hostname: string };
   let planeCalls: string[];
+  /** Answer as a plane that knows no `held` on the hostname list. */
+  let olderPlane = false;
   let env: Record<string, unknown>;
 
   const subs = { owner: 'sub-owner', admin: 'sub-admin', member: 'sub-member', viewer: 'sub-viewer' } as const;
@@ -124,6 +126,7 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       CONTROL_PLANE_SVC: {
         fetch: async (url: string | URL | Request, init?: RequestInit) => {
           const u = new URL(String(url));
+          if (olderPlane) u.searchParams.delete('held');
           const path = u.pathname.replace(/^\/api/, '') + u.search;
           const method = init?.method ?? 'GET';
           planeCalls.push(`${method} ${path}`);
@@ -177,10 +180,11 @@ describe('the Domains routes take their team from the path (#2170)', () => {
   const domainsOf = async (t: string) =>
     ((await (await send('GET', `/api/teams/${t}/domains`)).json()) as { entries: { hostname: string }[] }).entries.map((d) => d.hostname);
 
-  /** The seven declared routes against a team, each aimed at an app that team really has. */
+  /** The eight declared routes against a team, each aimed at an app that team really has. */
   const calls = (t: string, appScope: string) =>
     [
       ['list-domains', 'GET', `/api/teams/${t}/domains`, undefined],
+      ['list-kept-domains', 'GET', `/api/teams/${t}/domains/kept`, undefined],
       ['add-domain', 'POST', `/api/teams/${t}/domains`, { ...DOMAIN, appScopeId: appScope }],
       ['verify-domain', 'POST', `/api/teams/${t}/domains/shop.acme.example/verify`, undefined],
       ['remove-domain', 'DELETE', `/api/teams/${t}/domains/shop.acme.example`, undefined],
@@ -281,6 +285,28 @@ describe('the Domains routes take their team from the path (#2170)', () => {
     });
   });
 
+  it('an archived app’s address is listed as kept for its team, and Remove says so', async () => {
+    const hostname = mineRow.hostname;
+    const keptOf = async (t: string) => ((await (await send('GET', `/api/teams/${t}/domains/kept`)).json()) as { entries: unknown[] }).entries;
+    expect(await keptOf(tenant)).toEqual([]);
+    // A plane from before `held` answers with every name: a live app's is not listed as kept.
+    olderPlane = true;
+    expect(await keptOf(tenant)).toEqual([]);
+    olderPlane = false;
+    // What deleting the app does to its scope.
+    await host.admin.archiveScope(staff, tenant, scopeId.parse(mine));
+
+    expect(await keptOf(tenant)).toEqual([{ hostname, app: 'Mine', archivedAt: expect.any(String) }]);
+    expect(await domainsOf(tenant)).toEqual([]);
+    const removed = await send('DELETE', `/api/teams/${tenant}/domains/${hostname}`);
+    expect(removed.status).toBe(409);
+    expect(await removed.text()).toContain('kept for your team');
+    expect(await keptOf(tenant)).toHaveLength(1);
+    // Another team learns nothing of it.
+    expect(await keptOf(second)).toEqual([]);
+    expect((await send('DELETE', `/api/teams/${second}/domains/${hostname}`)).status).toBe(404);
+  });
+
   describe('the guards of the cookie routes still hold', () => {
     it('add-domain: an unknown app is a 404 and nothing is bound; bad input is a 400 before the plane', async () => {
       expect((await send('POST', `/api/teams/${tenant}/domains`, { body: { ...DOMAIN, appScopeId: scopeId.parse(ulid()) } })).status).toBe(404);
@@ -309,6 +335,29 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       const res = await send('POST', `/api/teams/${tenant}/apps/${mine}/hostnames`, { body: { surface: 'admin' } });
       expect(res.status, await res.clone().text()).toBe(201);
       expect(await res.json()).toMatchObject({ surface: 'admin', status: 'active', canonical: true });
+    });
+
+    it('a surface, a copy and an update name things under PLATFORM_HOSTNAME_DOMAIN when the app’s name is outside it (#4245)', async () => {
+      env.PLATFORM_HOSTNAME_DOMAIN = 'test.substrat.run';
+      const label = mineRow.hostname.split('.')[0];
+      const at = `/api/teams/${tenant}/apps/${mine}`;
+      const surface = await send('POST', `${at}/hostnames`, { body: { surface: 'admin' } });
+      expect(await surface.json()).toMatchObject({ hostname: `${label}-admin.global.test.substrat.run` });
+      const copy = await send('POST', `${at}/snapshots`, { body: {} });
+      expect(((await copy.json()) as { url: string }).url).toMatch(new RegExp(`^${label}--s[a-z0-9]{4}\\.global\\.test\\.substrat\\.run$`));
+
+      await host.admin.registerVertical(staff, {
+        slug: VERTICAL, name: 'Widgets', source: 'cli', surfaces: [{ name: 'app', label: 'App' }, { name: 'eka', label: 'EKA' }],
+      });
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: VERTICAL, version: '9.0.0', manifestDigest: 'm9', permissionDigest: 'p9', migrationDigest: 'g9', deploymentRef: null,
+      });
+      await host.admin.admitVersion(staff, id);
+      await host.admin.promoteVersion(staff, VERTICAL, 'prod', id, { permissionChange: true, migrationChange: true });
+      const updated = await send('POST', `${at}/update`, { body: {} });
+      expect(updated.status, await updated.clone().text()).toBe(200);
+      expect(await hostsOf(tenant, mine)).toContain(`${label}-eka.global.test.substrat.run`);
     });
 
     it('add-app-hostname: bad input is a 400 before anything is bound', async () => {
@@ -532,6 +581,7 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       'DELETE /domains/{hostname} dashboard/remove-domain',
       'GET /apps/{scopeId}/hostnames dashboard/list-app-hostnames',
       'GET /domains dashboard/list-domains',
+      'GET /domains/kept dashboard/list-kept-domains',
       'POST /apps/{scopeId}/hostnames dashboard/add-app-hostname',
       'POST /domains dashboard/add-domain',
       'POST /domains/{hostname}/verify dashboard/verify-domain',

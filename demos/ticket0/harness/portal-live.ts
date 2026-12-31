@@ -30,7 +30,7 @@ import { checkedWithin, type LiveReadSurface } from '@substrat-run/kernel';
 import { mountLiveReads, type LiveSubscriber } from '@substrat-run/vertical-host';
 import { T0_PERM } from '../src/manifest.js';
 
-/** The portal's per-conversation feed. The client builds the same path (`app/src/live.ts`). */
+/** The portal's per-conversation feed. */
 export const PORTAL_LIVE_PATH = '/api/conversations/:conversationId/live';
 
 /** The root a customer watching `conversationId` is subscribed within, and the key it is checked on. */

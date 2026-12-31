@@ -18,7 +18,7 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
+import { SUPERVISOR_VERIFIES_SIGNED_KEY, jsonTables, platformActorId, principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
 import { ulid, WIRE_NONCE_LEDGER, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
@@ -28,7 +28,7 @@ import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import { PLATFORM_APP, platformHost, SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
 
 import { ROWS } from './signed-rows.js';
-import { e, exportCall, deleteCall, FINALLY, FOR_NOW, freshScope, host, owner, post, signed } from './signed-support.js';
+import { CELLS, e, exportCall, deleteCall, FINALLY, FOR_NOW, freshScope, host, owner, post, signed } from './signed-support.js';
 
 /** A store runner that records each reserved call, as the store suite's does. */
 const recordingRunner = (log: string[]): ScopeStoreRunner => ({
@@ -42,6 +42,10 @@ const recordingRunner = (log: string[]): ScopeStoreRunner => ({
 });
 
 describe("the control plane's calls, held at the supervisor (#3466, Track B row 25)", () => {
+  it('says in the script that its supervisor verifies, which the uploader reads before it switches one on', () => {
+    expect((globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SUPERVISOR_VERIFIES_SIGNED_KEY)]).toBe(true);
+  });
+
   it("runs exactly the control plane's signed call once, and refuses the same method unsigned or replayed", async () => {
     const { t, s } = await freshScope();
     await expect(host.exportScopeLocal(s)).rejects.toThrow(FOR_NOW);
@@ -103,6 +107,58 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t })).rejects.toThrow(FINALLY);
     expect((await host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t, carriesAttachmentText: true })).tables).toBe(tables.length);
     expect((await host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
+    // The subjects the directory has erased, owed by the load, are held to the body the same way: the signed list
+    // is taken, a list the body does not name or another one is refused, and so is one left out though signed.
+    const owedList = ['subject-1', 'subject-2'];
+    const owing = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables, owedErasures: owedList }));
+    await expect(host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t, owedErasures: owedList })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(owing).restoreScopeLocal(s, tables, { tenantId: t, owedErasures: ['subject-1'] })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(owing).restoreScopeLocal(s, tables, { tenantId: t })).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(owing).restoreScopeLocal(s, tables, { tenantId: t, owedErasures: owedList })).toMatchObject({ tables: tables.length, erasuresOwed: 2 });
+    // A longer list goes ahead staged, and the load names its stage: the signed stage is taken, and no other.
+    const owedStage = ulid();
+    const staging = await signed(t, s, post('/internal/owe-erasures', { scopeId: s, tenantId: t, stageId: owedStage, subjects: owedList }));
+    expect(await host.withPlatformProof(staging).stageOwedErasuresLocal(s, owedStage, owedList)).toEqual({ staged: 2 });
+    const staged = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables, owedStage }));
+    await expect(host.withPlatformProof(staged).restoreScopeLocal(s, tables, { tenantId: t, owedStage: ulid() })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(staged).restoreScopeLocal(s, tables, { tenantId: t, owedErasures: owedList })).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(staged).restoreScopeLocal(s, tables, { tenantId: t, owedStage })).tables).toBe(tables.length);
+    // A person's reason to load past a schema loss is held to the body too, and once signed it loads a dump
+    // that cannot say what its tables had.
+    const unsaid = tables.map(({ objects: _objects, objectKinds: _kinds, ...table }) => table);
+    const plain = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables: unsaid }));
+    await expect(host.withPlatformProof(plain).restoreScopeLocal(s, unsaid, { tenantId: t })).rejects.toThrow(/load refused: the dump does not say/);
+    const reason = { reason: 'support: the export predates objects' };
+    const unsigned = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables: unsaid }));
+    await expect(host.withPlatformProof(unsigned).restoreScopeLocal(s, unsaid, { tenantId: t, acceptSchemaLoss: reason })).rejects.toThrow(FINALLY);
+    const accepted = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables: unsaid, acceptSchemaLoss: reason }));
+    expect((await host.withPlatformProof(accepted).restoreScopeLocal(s, unsaid, { tenantId: t, acceptSchemaLoss: reason })).tables).toBe(tables.length);
+  });
+
+  it('loads the cells JSON has no form for from a signed restore, whole and staged', async () => {
+    const source = await freshScope();
+    const tables = [...(await host.withPlatformProof(await signed(source.t, source.s, exportCall(source.s))).exportScopeLocal(source.s)), CELLS];
+    const cellsOf = async ({ t, s }: { t: TenantId; s: ScopeId }) => {
+      const dump = await host.withPlatformProof(await signed(t, s, exportCall(s))).exportScopeLocal(s);
+      return dump.find((table) => table.name === CELLS.name)?.rows.map(([id, v]) => [id, v instanceof ArrayBuffer ? new Uint8Array(v) : v]);
+    };
+
+    const whole = await freshScope();
+    const restore = await signed(whole.t, whole.s, post('/internal/restore', { tenantId: whole.t, scopeId: whole.s, tables: jsonTables(tables) }));
+    await host.withPlatformProof(restore).restoreScopeLocal(whole.s, tables, { tenantId: whole.t });
+    expect(await cellsOf(whole)).toEqual(CELLS.rows);
+
+    // In a page, and in the batch of changes after it.
+    const { t, s } = await freshScope();
+    const batch = [{ ...CELLS, rows: [['late', new Uint8Array([7])]], rowids: [5], deleted: [] }];
+    const paged = tables.map((table) => (table === CELLS ? { ...CELLS, rowids: [1, 2, 3, 4] } : table));
+    const stage = await signed(t, s, post('/internal/stage', { scopeId: s, stageId: 'stage-1', seq: 0, tables: jsonTables(paged) }));
+    expect(await host.withPlatformProof(stage).stageScopePageLocal(s, 'stage-1', 0, paged)).toEqual({ staged: true });
+    const changes = await signed(t, s, post('/internal/stage-changes', { scopeId: s, stageId: 'stage-1', seq: 1, tables: jsonTables(batch) }));
+    expect(await host.withPlatformProof(changes).stageScopeChangesLocal(s, 'stage-1', 1, batch)).toEqual({ staged: true });
+    const commit = await signed(t, s, post('/internal/restore-staged', { tenantId: t, scopeId: s, stageId: 'stage-1' }));
+    await host.withPlatformProof(commit).restoreStagedScopeLocal(s, 'stage-1', { tenantId: t });
+    expect(await cellsOf({ t, s })).toEqual([...CELLS.rows, ...batch[0]!.rows]);
   });
 
   it("logs the clock as the reason when the only fault is a time the host stamped, out of the margin of the supervisor's clock", async () => {
@@ -616,8 +672,8 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
       const s = scopeId.parse(ulid());
       await h.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles, ownerRoleKey: OWNER_ROLE_KEY });
       await (await h.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'first' });
-      const tables = await h.exportScopeLocal(s);
-      const restore = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables }));
+      const tables = [...(await h.exportScopeLocal(s)), CELLS];
+      const restore = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables: jsonTables(tables) }));
       expect((await h.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
       expect(await (await h.getScope(owner, t, s)).invoke('facets/count', {})).toBe(1);
     }

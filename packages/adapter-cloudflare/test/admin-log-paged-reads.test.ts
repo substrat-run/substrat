@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { ulid } from '@substrat-run/kernel';
+import { AUDITED_CHANGE_ACTIONS, ulid } from '@substrat-run/kernel';
 import type { AuditLogQuery, ControlPlaneDO } from '../src/control-plane-do.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -67,5 +67,13 @@ describe("an erasure status's paged reads of the admin log seek an index", () =>
     expect(got.count).toBe(10);
     // The page's own scope or tenant rows, from the cursor down: never the log's thousands.
     expect(got.rowsRead).toBeLessThan(MINE);
+  });
+
+  it('the audited actions of the whole log: one seek of the action index per name, and nothing read for the list itself', async () => {
+    // None of the rows above is an audited change, so what is read is the cost of asking.
+    const got = await read({ action: [...AUDITED_CHANGE_ACTIONS], since: '2026-12-01T00:00:00.000Z', limit: 50 });
+    expect(got.plan).toContain('USING INDEX _substrat_admin_log_action (action=?)');
+    expect(got.count).toBe(0);
+    expect(got.rowsRead).toBeLessThanOrEqual(AUDITED_CHANGE_ACTIONS.length + 1);
   });
 });

@@ -16,6 +16,7 @@ import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { PlatformDrainKickDO, drainScopeAnswer, effectiveDeliveryOfScope, takeCarried, takeCarriedRecord, verdictKeyOf } from '../src/worker.js';
 import { CARRIED_RECORD_MS } from '../src/constants.js';
+import { BROKER_LAKE_KICK } from '../src/delivery-broker-switch.js';
 import { warmControlPlane } from './do-warmup.js';
 import { countRowsWritten } from '../../../tools/vitest/rows-written.mjs';
 
@@ -128,6 +129,125 @@ it.each([
   expect({ asked: [...new Set(asked)], logged, rows: rows.total(), verdicts: verdictsRead }).toEqual(expected);
 });
 
+/**
+ * The same for a kick that asks for the scope's lake (K-73). The door's record serves the run's owner check and its
+ * read of the events; the stamp reads the record itself, since it has to land where the rows are then. So a run that
+ * ships costs one record read after the door's, and one that finds nothing costs none.
+ */
+const LAKE_MOVES = {
+  none: async () => {},
+  // The owner check took longer than the carry's bound: the read of the events is then past it.
+  'the record runs out in the owner check': async () => {
+    const at = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => at + CARRIED_RECORD_MS + 1);
+  },
+};
+it.each([
+  ['a lake ask that ships', ['events', BROKER_LAKE_KICK], 1, 'none', { scopeReads: 1, asked: ['a/undrained-events', 'a/mark-drained'] }],
+  ['a lake ask that finds nothing', ['events', BROKER_LAKE_KICK], 0, 'none', { scopeReads: 0, asked: ['a/undrained-events'] }],
+  ['a lake ask whose record runs out before the read', ['events', BROKER_LAKE_KICK], 0, 'the record runs out in the owner check', { scopeReads: 1, asked: ['a/undrained-events'] }],
+  // The intents' drain may take minutes, so the lake after it reads its own: the owner check and the read.
+  ['a run that drained the intents first', ['events', 'intents'], 0, 'none', { scopeReads: 2, asked: ['a/platform-requests', 'a/undrained-events'] }],
+] as const)('after the door, %s reads the scope record as often as it must', async (_name, wants, events, move, expected) => {
+  expect(await lakeRun({ wants, events, inOwnerCheck: LAKE_MOVES[move] })).toMatchObject(expected);
+});
+
+// The lake kick's record is not the intents': the kick that asked for them carried none, to be served by a fresh read.
+// One read more than a run whose one kick asked for both and carried a record (above).
+it('an intents kick without a record, joined by a lake kick with one, reads the record itself for the intents', async () => {
+  const run = await lakeRun({ first: ['intents'], wants: ['events', BROKER_LAKE_KICK], events: 0 });
+  expect(run).toMatchObject({ scopeReads: 3, asked: ['a/platform-requests', 'a/undrained-events'] });
+});
+
+it('the door hands the record it read to a lake ask, so the whole ask reads it twice when it ships', async () => {
+  const run = await lakeRun({ door: true, events: 1 });
+  expect(run).toMatchObject({ scopeReads: 2, asked: ['a/undrained-events', 'a/mark-drained'] });
+});
+
+it('a scope re-pinned between the read of its events and their stamp is stamped at its new script', async () => {
+  const run = await lakeRun({ wants: ['events', BROKER_LAKE_KICK], events: 1, afterRead: (s) => host().admin.bindScopeVersion(staff, t, s, lakeVersions.b) });
+  expect(run.asked).toEqual(['a/undrained-events', 'b/mark-drained']);
+});
+
+const lakeVersions = { a: ulid(), b: ulid() };
+let lakeApp = '';
+beforeAll(async () => {
+  lakeApp = `acme/lake-${ulid().toLowerCase()}`;
+  await host().admin.registerVertical(staff, { slug: lakeApp, name: 'Lake', source: 'cli', ownerTenant: t });
+  for (const [name, id] of Object.entries(lakeVersions)) {
+    await host().admin.publishVersion(staff, {
+      id, verticalSlug: lakeApp, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `lake-${name}`, manifestJson: JSON.stringify({ platformBroker: true, platformBrokerSweepHandOff: true }),
+    });
+  }
+});
+
+/** One lake kick and its run on a new scope: the scope records the platform read (the door's too with `door`), and what each script was asked. */
+async function lakeRun(o: {
+  door?: boolean;
+  /** What an earlier kick, carrying no record, asked for. */
+  first?: readonly string[];
+  wants?: readonly string[];
+  events: number;
+  inOwnerCheck?: () => Promise<void>;
+  afterRead?: (s: ReturnType<typeof scopeId.parse>) => Promise<unknown>;
+}): Promise<{ scopeReads: number; asked: string[] }> {
+  const s = scopeId.parse(ulid());
+  await host().provisionScope(staff, { tenantId: t, scopeId: s, vertical: lakeApp });
+  await host().admin.activateScope(staff, t, s);
+  await host().admin.bindScopeVersion(staff, t, s, lakeVersions.a);
+  const calls: string[] = [];
+  const event = { id: ulid(), type: 'test.happened', schemaVersion: 1, occurredAt: '2026-12-10T10:00:00.000Z', tenantId: t, scopeId: s, actor: ulid(), entity: { entityType: 'thing', entityId: 'x1' }, piiClass: 'none', payload: {}, operation: null, version: null, causedBy: null, invocationId: null };
+  const own = {
+    ...env,
+    PLATFORM_SECRET: 'test-secret',
+    DELIVERY_BROKER_LAKE: t,
+    SUBSTRAT_OUTBOX_STREAM: { send: async () => {} },
+    DISPATCH: { get: (script: string) => ({ fetch: async (input: string | Request, init?: RequestInit) => {
+      const path = new URL(new Request(input as string, init).url).pathname.replace('/internal/', '');
+      calls.push(`${script.replace(/^lake-/, '')}/${path}`);
+      if (path === 'undrained-events') {
+        await o.afterRead?.(s);
+        return Response.json(Array.from({ length: o.events }, () => event));
+      }
+      if (path === 'mark-drained') return Response.json({ drained: o.events });
+      if (path === 'platform-requests') return Response.json({ requests: [], next: null, pending: 0 });
+      return new Response('not here', { status: 404 });
+    } }) },
+  } as never;
+  const from = await runInDurableObject(directory(), (_i, state) =>
+    (state.storage.sql.exec('SELECT max(id) AS id FROM _substrat_access_log').one() as { id: string | null }).id ?? '');
+  try {
+    if (o.door) {
+      const res = await drainScopeAnswer(own, { tenantId: t, scopeId: s, platformRequests: false, events: true, broker: true, lake: true });
+      expect(await res.json()).toMatchObject({ brokerLake: 'shipping' });
+    }
+    await runInDurableObject(drains.get(drains.idFromName(kickCoalescerName(t, s))), async (_i, state) => {
+      const drain = new PlatformDrainKickDO(state, own);
+      if (!o.door) {
+        // Read before either kick: a kick's alarm is due at once, and would run in any wait between them.
+        const rec = (await host().admin.getScopeRecord(staff, t, s))!;
+        if (o.first) await drain.kick(t, s, o.first);
+        await drain.kick(t, s, o.wants!, rec);
+      }
+      const verdict = CloudflareScopeHost.prototype.brokerRetirementVerdict;
+      vi.spyOn(CloudflareScopeHost.prototype, 'brokerRetirementVerdict').mockImplementation(async function (this: CloudflareScopeHost, ...a) {
+        const answer = await verdict.apply(this, a);
+        await o.inOwnerCheck?.();
+        return answer;
+      });
+      await drain.alarm!();
+      await state.storage.deleteAll();
+      await state.storage.deleteAlarm();
+    });
+  } finally {
+    vi.restoreAllMocks();
+  }
+  const scopeReads = await runInDurableObject(directory(), (_i, state) =>
+    state.storage.sql.exec(`SELECT count(*) AS n FROM _substrat_access_log WHERE id > ? AND actor = ? AND method = 'getScopeRecord'`, from, PLATFORM_SWEEP_ACTOR).one().n as number);
+  return { scopeReads, asked: calls };
+}
+
 it('a carried verdict is taken only for a record with its key, and never an unreadable one', async () => {
   const s = scopeId.parse(ulid());
   const rec = { ...(await host().admin.getScopeRecord(staff, t, scopeId.parse(ulid()))), tenantId: t, id: s } as never as Parameters<typeof verdictKeyOf>[0] & { id: string };
@@ -184,5 +304,38 @@ it.each([
     // Taken once: the run after it reads.
     expect(takeCarriedRecord(t, s, 0, before)).toBeUndefined();
     await state.storage.deleteAll();
+  });
+});
+
+it('a kick repeating an ask already held writes no state, and still arms the window', async () => {
+  const s = scopeId.parse(ulid());
+  await runInDurableObject(drains.get(drains.idFromName(kickCoalescerName(t, s))), async (_i, state) => {
+    const drain = new PlatformDrainKickDO(state, bindings() as never);
+    // The object's storage carries its own `put` (the object-work meter's), which the prototype counter
+    // does not see, so the puts of the coalescer's key are counted on it.
+    const storage = state.storage as unknown as { put: (...a: unknown[]) => Promise<void> };
+    const put = storage.put;
+    let puts = 0;
+    storage.put = function (this: unknown, ...a: unknown[]) {
+      if (a[0] === 'state') puts++;
+      return put.apply(this, a);
+    };
+    try {
+      // The first ask is stored, and the four that repeat it find it stored as it would be written.
+      for (let i = 0; i < 5; i++) expect(await drain.kick(t, s, ['intents'])).toBe('deferred');
+      expect(puts).toBe(1);
+      // The put is all that is skipped: with the alarm gone, a repeated ask arms it again.
+      await state.storage.deleteAlarm();
+      await drain.kick(t, s, ['intents']);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      expect(puts).toBe(1);
+      // An ask the stored one does not hold is written.
+      await drain.kick(t, s, ['events']);
+      expect(puts).toBe(2);
+      expect((await state.storage.get<{ wants: string[] }>('state'))!.wants).toEqual(['events', 'intents']);
+    } finally {
+      storage.put = put;
+      await state.storage.deleteAll();
+    }
   });
 });

@@ -1,5 +1,226 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.309.0
+
+### Minor Changes
+
+- 2f6fc25: An access row is removed once its own shipment is confirmed (`HostAdmin.deleteShippedAccessLog`, which a host adds).
+- 504fc4d: `HostAdmin.deleteShippedAccessLog` takes the confirmed shipment (`ref`, `rows`), and the access-log drain's admin entry records it.
+- 1d8da41: `recordOpsFailure` takes `once`: a row with no tenant is not written again while the ledger holds one with its operation, stage, code, scope, app and version. `problemReasonOf` is exported from `control-plane-api`.
+- 7499e3b: The platform's staff can take an auth server back to an earlier point of its own data: `/tenants/:t/scopes/:s/issuer-rewind`. It has to be suspended, and is not unsuspended until every sign-in that came back has ended.
+- b1c6735: The connections view also shows a connection whose syncs keep failing (`syncFailing` on `GET /connections/health`), judged as `GET /failing-syncs` judges it; both read the sweep record through the new `HostAdmin.listConnectorSweepStreaks`, which judges at most 500 connections and says when there were more.
+- dc5cf75: A staff read shows what a tenant's due-work object holds: `GET /tenant-due/evidence?tenant=<id>` adds, per named tenant, its rows by kind, how many are past their time, the oldest time and the alarm stored, or says the object is unread. It is a plain read: it sets, moves and deletes no alarm and runs nothing.
+
+  `GET /tenant-due/evidence?directory=1` adds the same for the directory object: the alarm stored and, per kind of work it arms for, whether it waits, how many, and its due time where one is kept (`no due time kept` where not). Also a plain read.
+
+- 46f0138: Staff can list the kept copies nobody has resolved yet (`GET /scope-copies/kept`), a page at a time, and resolving one settles its ledger entry. `listScopeScriptCopies` takes `afterCopy` to read the copy ledger across scopes.
+- 179d6f6: A host option `afterScopeReturns` runs work once a suspended or archived scope is active again. A kick coalescer's pass can answer `gone`, which ends its object, or `rest`, which keeps the ask for a held producer until a kick or a set time.
+- d636999: A masked export keeps ids as they are, the ids inside references included (an app that uses an address as an id shows it in a masked file), says that it is masked, and is refused when restored over a live app; a backup taken of a copy loaded from such a file is refused there too; the restore's admin row says what was loaded and whether it was masked. An install in another deployment of the platform is a live app: a masked file goes into a preview of it.
+- f019d66: Staff can pause and resume a deployment region: `HostAdmin.recordRegionPause`, the `pauseRegion` and `resumeRegion` admin actions, and the staff client's `pauseRegion` / `resumeRegion`.
+- d636999: A restore into an app on its own deployment names what the app would be left without: the refusal, the admin row and the answer list the tables, indexes, triggers and views the deployment held that the load does not put back. The control plane reads them there before the load (`restoreScope`'s new optional `servingObjects`). For a build that answers no record of its own, the answer is read from the deployment after the load. A deployment that cannot be read stops no restore; the answer then holds no record, and the admin row holds the reason.
+- 1d3906b: A confirmed retirement plan is refused if a scope's status changed and changed back since. `HostAdmin` has a new read, `scopeLifecycleRevisions`.
+- 4061bd6: A moved scope's request is sent once more to where it is served. `SCOPE_MOVED_HEADER` is the response header a copy of a scope sets when it is no longer the one served and nothing of the request ran; the router asks the directory for the route again and, where another script now serves the scope, sends the request there once. `createFreshRouteResolver`, `freshRouteRead`, `freshPeerCallRead` and the peer resolver's `fresh` argument read a route or a peer call from the directory with the router's memory of it dropped, and `RouteMemoryCache.delete` forgets one entry.
+- 96f0143: A request that reaches a copy of a scope no longer served is refused with reason `scope_moved`, and the routes the platform mounts name the scope in `x-substrat-scope-moved`, so the router sends it once more to where the scope is served. A queued call refused that way stays pending for a later pass.
+- 330e1b2: The message of every mail an app queues is cleared once its send is over, and the recipient and the refusal's reason 14 days later. Mail settled before this is counted, and cleared when the platform switches that on.
+- f4dc41d: A control plane can name the apps whose scope supervisors check a signed call themselves, one setting for relays and one for its own calls, off by default. An app whose release cannot take the check keeps the path it had, and the log says why. The setting for peer calls selects no app yet.
+
+### Patch Changes
+
+- 1d8da41: A tenant's due-work row counts the runs that threw in a row (`thrownRuns`), so a run can tell a failure that stands from work still owed something.
+- ee56590: A next alarm is set also where an earlier one stands unfired: every alarm is set through one rule, a run that succeeds and ends with its own time standing as the alarm sets it again for after that time, and an alarm standing more than 30 seconds past is set again for now. The checks that ask whether an object is armed at all take an alarm standing more than 30 seconds past as none.
+- 157b7f9: A scope whose kill switch is off in an app built before the switch fence is reconciled once per version instead of on every pass, and the admin log says when a reconcile's receipt was withheld.
+- 733834c: Archiving an install checks its contract bindings again in the archive's own transaction, so one made while the archive is under way refuses it (#4401).
+- 0af1012: A read of the admin log by action writes the platform's own action names into its statement instead of binding them as a list, so the list itself is no longer read on every call. Each read keeps the index it used.
+- 60aa8ef: A delivery broker that ever numbered a delivery event keeps running as an object, also when its tables are empty.
+- 49eac49: A delivery broker that runs in a facet delivers an app's queued peer calls itself, as a broker object does.
+- 60aa8ef: The code that moves a serving delivery broker between its object and its facet and back; no route asks for it yet.
+- 2ae14da: The code that copies a delivery broker's rows between its object and its facet and compares the two; nothing calls it yet.
+- d636999: - model-emit: an entry with `scopes: "new-supervised"` and the broker passes `keepObjectBrokers`.
+  - cli: `substrat.entry.broker: "supervised"` is accepted beside `scopes: "new-supervised"`, and the CLI refuses a pinned emitter that does not keep the broker objects.
+  - adapter-cloudflare: a broker object whose delivery events were ever numbered stays an object after its rows are pruned, so no number is used twice.
+- ad22f70: A subject erasure keeps a routed connector delivery: its event payload is emptied as the outbox row's is, and the delivery goes on without the event payload, with no text about it kept.
+- 76e9c05: The directory copy reads the cost days (`_substrat_cost_days`) by reference where `DIRECTORY_BACKUP_BY_REFERENCE` is on, instead of writing a second copy of each row inside the directory. A copy still reading them when a day's rows are replaced is refused, and a new one is taken. The staff readout gives the number of rows that left the log tables as a least number.
+- d636999: A supervised scope's call that records a failed attempt answers with the retry's wake in it, so its supervisor stores that wake when the call answers rather than finding it at its next alarm.
+- 78fab12: A hand-off state that has not changed is not written again.
+- d636999: A scope's alarm that finds a due schedule held by another caller's run asks again after a minute, rather than a cadence on, so a run that ends without being recorded is made within about a minute of that claim ending, and one another caller ran meanwhile is next asked for at its due time, also while another module's schedules are switched off on the scope; a schedule refused at the door still waits its cadence. A host's schedule report counts those runs as `claimHeld`.
+- 509b768: **Breaking for a self-hosted host with an `eventSink`.** The event drain now always seals personal data before it reaches the sink. `sealEventPayloads` is gone from `runPlatformSweep` and `drainScopeEvents`, with nothing in its place: leaving it unset used to ship those payloads in the clear.
+
+  - **Give the host a `secretBox`** (`webCryptoSecretBox(id, key)`) if it has none. Without one, a scope stops shipping at the first batch that carries personal data. Its events wait in the outbox, which grows meanwhile. None is lost, and they ship, sealed, once the key is there.
+  - **Your sink receives `{ __sealed: { keyId, ciphertext } }`** as the payload of an event with personal data. `HostAdmin.openSubjectPayloads` opens it, until the person is erased.
+  - `LakeSealAnswer` no longer has `seal: 'off'`.
+
+- ad31b8b: A copy's log tables are counted against what the table still holds: a directory copy that carries fewer rows is refused, and a stored one says how many left while it was read (`left`).
+- 1585e10: A move onto a serving script copies again when the scope was written to while it was being moved, at most three times with a short wait before each, and is then refused with the scope served as it was. Every copy is a move of its own, with its own lease. A promote names each install it left, also one whose copy was written to before it was served or whose move took longer than a move may, and goes on; `intact` marks one that is served as it was. A move whose bind landed and whose answer was lost is answered as made. `settleScopeScriptCopy` takes `ifPending`.
+- a3b7eb6: A moved scope is reconciled at its new script.
+- d636999: A restore of a backup with cells that hold no value names each table and column. Platform staff can load it with `substrat scope restore --accept-empty-cells <reason>` (`acceptEmptyCells` in `RestoreBody`): those cells become `NULL`, and the admin log records the reason and the columns. A column that must hold a value refuses the backup. In a scope store such a cell always refuses the backup.
+- d636999: A restore is refused before anything is written when one of the dump's scope stores holds a value no database column can, naming the store, the table and the column, as it already is for the scope's own tables.
+- d636999: A supervised scope answering its alarm with a wake already past, by the time the alarm was for and by the clock, is run again no earlier than 1 s after, the step doubling on each past answer up to a minute while the object stays in memory; an alarm the runtime starts a little early clears the wake it serves.
+- d636999: The delivery broker the platform supplies to a pushed vertical hands its alarm's info to the broker it forwards to, so that broker's next alarm is set after the time the running one is for.
+- 5703d7c: A schedule's failure and its scope's pulse no longer break each other's repeat hold: a failure is compared with the schedule's newest run and a pulse with its newest pulse (`SWEEP_REPEAT.newestWhere`).
+- Updated dependencies [840f478]
+- Updated dependencies [93ba9b1]
+- Updated dependencies [ee56590]
+- Updated dependencies [d636999]
+- Updated dependencies [2f6fc25]
+- Updated dependencies [504fc4d]
+- Updated dependencies [1d8da41]
+- Updated dependencies [157b7f9]
+- Updated dependencies [733834c]
+- Updated dependencies [0af1012]
+- Updated dependencies [7499e3b]
+- Updated dependencies [b1c6735]
+- Updated dependencies [ad22f70]
+- Updated dependencies [8346f3e]
+- Updated dependencies [bc702a3]
+- Updated dependencies [76e9c05]
+- Updated dependencies [812b9cc]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [66a4ba3]
+- Updated dependencies [46f0138]
+- Updated dependencies [d636999]
+- Updated dependencies [179d6f6]
+- Updated dependencies [509b768]
+- Updated dependencies [ad31b8b]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [e8185ac]
+- Updated dependencies [1585e10]
+- Updated dependencies [a3b7eb6]
+- Updated dependencies [66dcf84]
+- Updated dependencies [5088364]
+- Updated dependencies [753904b]
+- Updated dependencies [d636999]
+- Updated dependencies [6eb27f5]
+- Updated dependencies [f019d66]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [1d3906b]
+- Updated dependencies [4061bd6]
+- Updated dependencies [96f0143]
+- Updated dependencies [330e1b2]
+- Updated dependencies [d636999]
+- Updated dependencies [f4dc41d]
+- Updated dependencies [d636999]
+- Updated dependencies [5703d7c]
+- Updated dependencies [b8e14ae]
+- Updated dependencies [8bd0a23]
+  - @substrat-run/contracts@0.297.0
+  - @substrat-run/kernel@0.309.0
+
+## 0.308.0
+
+### Minor Changes
+
+- b3ce7d0: A suspended or archived scope runs no pending migration until it is active again. What its alarm left due is done once it is active. Taking a person's access away still works meanwhile. A subject's erasure, and the read of a subject's data, still migrate the scope and run.
+- 0a1a47f: A dump carries the scope's views, filed under the first module table it carries, and says which kinds of object it looked for (`objectKinds`). A load drops every view before the tables and makes the dump's views again after everything else, refusing one that does not read; with `acceptSchemaLoss` it leaves such a view out and its admin row names it. A dump in which any module table does not say it looked for views is refused when the app's migrations its journal names make a view, unless a person passes `acceptSchemaLoss`. A move into a facet carries views, and refuses a view that does not read before it copies. A captured copy refuses a view made or dropped while it reads. The signed door holds a restore's `acceptSchemaLoss` to the signed body. `substrat scope restore` from a `.sqlite` says it looked for views only when the file holds one.
+- a0ed486: A scope whose lake its broker owns can ask the control plane, over its app's door, for the outbox prune its alarm is about to run, and deletes under a grant that lasts that run alone. A push records whether a version's scopes ask.
+- 0a1a47f: A load (a restore, an import, a copy or a move) checks the dump before anything is dropped. A dump with no word about a module table's indexes and triggers, or one naming an index or trigger a load cannot put back, is refused with the names. A copy for trying (a fork, a preview, a snapshot) goes ahead past a trigger that writes, which a load does not put back, and names it: a fork in its answer and its import's admin row, a snapshot in its answer, a preview in its notes. A restore into a live primary scope and a dashboard import still refuse that. A file a person uploads (a dashboard import, or `POST /tenants/:t/scopes/:s/restore`) that names none of the app's indexes, triggers and views, as every export before they were carried and every masked one, loads as it did before, and the load's answer names what was not put back; an app on an older build cannot name them, and the dashboard says that it cannot. The admin row records the reason, and names them for a scope this host holds itself. Platform staff can load any governed restore anyway, a held backup's restore among them, with `acceptSchemaLoss: { reason }`, which the admin row records; a tenant's credential asking for it is refused with 403. A load's admin row names what the host that wrote it held of the scope that the dump does not. An app's object read for an older export pages by rowid, has a deadline, and throws on any failure but a refusal of the query.
+
+### Patch Changes
+
+- 0a1a47f: A copy of a scope carries bytes, infinite numbers and integers past 2^53: exports, backups, forks, moves and pulled files write them tagged, and a restore reads them back. An app built with an older kernel refuses such a copy and is named as the reason: push it again. A small integer in a column with no type may come back as a real, as before. A table whose INTEGER PRIMARY KEY is past 2^53 is refused by name. A masked export hands no bytes over. A restore refuses a file holding a value no column can hold, and changes nothing.
+- b3ce7d0: An app that was suspended or archived while its database was changed by a release is copied before it is active again. A copy that fails refuses the unsuspend or unarchive unless `acknowledge.withoutCopy` is given, and an archived app that no longer holds its data stays archived. Where nobody can say whether it does (the app refuses, is too old to say, does not answer, or has no deployment), it is unarchived only with `acknowledge.unverified`, and the audit row records why. A refusal lists every acknowledgement it asks for in `acknowledge`. The answer and the audit row name the copy. A subject's erasure from such an app copies it first and goes on if that fails. The read of a subject's data copies it first too, and is refused, to be tried again, if that fails; once a deletion has begun on its stores no copy is tried, and the audit row says so.
+- 0a1a47f: A promote's audit row names the safety copies it took, and its answer and `substrat promote` name the indexes and triggers a restore of a backup does not put back. A backup a restore would refuse does not count as a safety copy, and is not kept.
+- 92a68ef: `@substrat-run/kernel/alarm` exports `runAlarm` and `setAlarmAfterRunning`: a next alarm is always set later than the one running. A set goes to at least 1 ms after now, and one made while an alarm handler runs to at least 1 ms after the time that handler runs for. The scope's alarm, its supervisor's, the directory's, the delivery broker's and its supervisor's, the install index's, the copy job's, the kick coalescer's and the tenant due work's are set through it; the scope's request path, its supervisor's settle for a scope served as a facet, and a kick coalescer's kick set a due time exactly while no alarm of that object runs.
+- 92a68ef: A copy job's next step is set at least 1 ms after the step that asks for it: a next alarm is always set later than the one running.
+- 0a1a47f: The signed door compares two more fields of a restore: the subjects the load owes, as a list or as the stage that holds them, are held to the signed body like the restore's other options, on a whole and a staged restore.
+- 99006fc: A staged load that has taken no part for 10 minutes, and that no move or rollback holds, may be replaced by a new load of the scope; a part, commit or discard of the replaced one is refused. A refused load names when the held one last took a part and from when it may be replaced.
+- 639a92a: A scope's calls to the control plane that nobody waits on are bounded at about a minute, by a timer cleared when the call ends: the wake's kick and the platform drain kick no longer hang on a control plane that never answers.
+- Updated dependencies [0a1a47f]
+- Updated dependencies [b3ce7d0]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [92a68ef]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [a0ed486]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [8be06d9]
+- Updated dependencies [239ba7f]
+- Updated dependencies [0a1a47f]
+  - @substrat-run/contracts@0.296.0
+  - @substrat-run/kernel@0.308.0
+
+## 0.307.0
+
+### Minor Changes
+
+- 25602b3: - adapter-cloudflare: `registerSupervisedDeliveryBroker(supervisor, { keepObjectBrokers: true })` runs each broker object in one form, chosen when it is constructed (`chooseBrokerForm`): one already holding rows stays the object broker, and every other runs through the supervisor.
+  - control-plane-api: the push refuses a two-class bundle whose adapter does not keep those brokers, and records `platformBrokerFacet`. A promote, a serve in place or an environment serve of a version without the broker facet, onto a script whose current version has it, is refused.
+  - contracts: `platformBrokerFacet` on the stored manifest, and `PLATFORM_BROKER_TWO_FORMS_KEY`.
+- 9b5c53c: A scope whose lake its broker owns asks the control plane to ship an event only once its oldest unshipped one is past the broker's hold.
+- 0e6addb: contracts: `PLATFORM_LAKE_PRUNE_HANDOFF_MARK` and the stored manifest's `platformLakePruneHandOff`, which a push records for a bundle that can take its outbox prune from the pass.
+  kernel: `outboxPruneHandOffAnswer`, `lateDays` and `lapDays` on the alarm prune's answer, and the sweep hands `eventDrainDelegate` the prune's own `due`, judged once.
+  adapter-cloudflare: a scope takes its outbox prune from the pass (`takeOutboxPruneHandOff`) in its own prune hour, for the version the pass saw and with the pass's subscribers, under a lease its own clock caps; its alarm then deletes, re-checking all of it in the delete's transaction, and a plain prune takes the job back in its own. A facet, a copy carried to another script, a scope that is not active and one that has just loaded take none.
+  control-plane-api: `LAKE_PASS_NET=on:<apps>`, honoured beside `LAKE_PASS_NET_COMPARED_SINCE` a week back, and `VerticalClient.takeOutboxPruneHandOff`.
+  vertical-host: `/internal/prune-drained` hands the prune to the scope when the pass asks (`handOff`).
+  kernel, adapter-cloudflare, control-plane-api, vertical-host: the hand-over carries the pass's retention (`retentionDays`; a scope handed none deletes nothing), and what the alarm deleted is written beside the delete and answered by the scope's visits (`alarmPruned`: how many, up to when, at when, and `upTo`, the rows deleted in all). The host records it as its own `pruneEvents` admin row and only then acknowledges it (`/internal/prune-report-ack`); the scope removes just the part acknowledged, and a report whose acknowledgement was lost or never heard is answered, and so recorded, again: a repeat is possible and a loss is not. A scope whose alarm never deleted reads and writes nothing more than before.
+- 686437a: A version whose upload carries no kernel scope passes the delivery-broker gate: it has nothing to deliver. The platform decides it from every uploaded module (the spine's CREATE statement is the mark), records it with the version, and the fleet census gives such a version its own line. A version it cannot read is refused, and so is a kernel-free version over installs that run one.
+
+### Patch Changes
+
+- adc5505: Where the delivery broker carries a scope's queued peer calls, a call held by its team's pause or its tenant's hold now waits at the broker, without spending an attempt, until the pause ends (asked again no sooner than a minute later), and a queued call whose stored row cannot be read is refused by the broker's delivery as the drain refuses it. The control plane's answer to the broker can say when a pause ends. The hosted broker's override for peer delivery takes the stored row as read, decoded or not.
+- ab0b09f: A permission check no longer reads every record shared with the person asking: it looks up their roles and the one grant that decides.
+- 34f87ae: A call no longer reads every kept event to find what its module consumers are owed: it reads the recent ones, all of them once a day, and none after a call that wrote nothing.
+- 1736fe1: An erasure held for a dependent's people door is due at the first retry (15 minutes on), not at once. The request asks each door itself straight after the hold, so a scheduled pass or tenant alarm that read the row in between no longer asks the same door beside it. The owed subject erasure already held this way. `dependentErasureContractSuite` holds it on both adapters.
+- ef7c1eb: A directory object's rewind to a time is held: the rewind names a bookmark, which the bookmarks read for a time shows beside the recorded bookmarks it sorts before.
+- ef7c1eb: A directory object's rewind to a time refuses a bookmark that sorts before one the object recorded at or before that time, since it lies earlier than the time asked for. The bookmarks read takes a time and shows the bookmark Cloudflare gives for it and the recorded ones it sorts before, restoring nothing. A rewind's answer says when the object recorded the bookmark it restores to, or null where nothing records it. On a host without point-in-time recovery, the rewind and the read for a time refuse in those words instead of failing.
+- be85fdd: A watched read and an open socket no longer read every grant and parent link of the scope to find the next one that expires. A new partial index holds only the ones that do, and an existing scope builds it once, the next time it wakes.
+- a95cbfe: The uploader binds `SUBSTRAT_INTENT_CAPS=broker` on every app's script but the issuer whose mail the broker carries; the `intentCapsBrokerApps` upload option, `intentCapsBrokerApps` and `INTENT_CAPS_SETTING` are gone, and so is the control plane's `VERTICAL_INTENT_CAPS_BROKER`.
+- be85fdd: A scope's start looks up the one column it needs in two of its own tables, instead of reading all of their columns.
+- 95ec55a: A scope's wake reads its delivery mode only when its events are due and either one waits undrained or a last lake ask is kept, so an empty wake no longer reads it.
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [ab0b09f]
+- Updated dependencies [34f87ae]
+- Updated dependencies [7d695f3]
+- Updated dependencies [77b86f0]
+- Updated dependencies [1736fe1]
+- Updated dependencies [338a7dc]
+- Updated dependencies [6ddc333]
+- Updated dependencies [8393ef7]
+- Updated dependencies [be85fdd]
+- Updated dependencies [a95cbfe]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [8393ef7]
+- Updated dependencies [7b36667]
+- Updated dependencies [d57ed61]
+  - @substrat-run/kernel@0.307.0
+  - @substrat-run/contracts@0.295.0
+
+## 0.306.0
+
+### Minor Changes
+
+- 8402f91: The platform's file events (an attachment added or removed, an upload or download link minted, redeemed or revoked) are classified as they are written: to the record's first named person; else a removal follows its upload's event (its person, or the person who uploaded) and names nobody when that event cannot be found, and any other file event goes to the person it names (the uploader, or the link's minter or revoker) when that person acted; else to nobody. A process run's end (`job.run-ended`) is classified to the run's subject or the person who started it. A classified event is emptied when its person is erased, and the lake seals it. A host that ships to a lake needs its wrapping key, or sealing turned off on purpose: without either, its lake waits and nothing is lost meanwhile, and the drain's error now says so. A consumer handed an event erased before its delivery gets no payload, and a strict parse dead-letters that delivery alone. `fileEventSubjectContractSuite` holds the rule on both adapters. Every erasure receipt now says that a copy of an event shipped to the lake in the clear is not reached by the erasure, and the count of kept file events leaves out one classified to the person, which the erasure empties.
+- e0b18eb: K-68: `DIRECTORY_INSTALL_INDEX_READS=index` has an app's install index answer one app's fleet list, the scope types its installs hold and a promote's reconcile count alone, with the directory's copy compared in shadow by counts. The read is refused as `unavailable` rather than answered from the copy when `DIRECTORY_INSTALL_INTENTS` is off or the index cannot be read, and, while an install of the app is being added, every read of one app's installs naming no tenant is refused unless it names itself a display read (`ScopeFilter.unsettled`). A walk over an app's installs in pages (a push's bound-use checks, the fleet walk's inventory) compares `HostAdmin.appInstallsMark` before its first page and after its last, and reads its pages again up to three times while the mark moves before it is refused. Off unless set.
+- 29dd4a2: A person's access package now carries the file events that are theirs and not keyed to them: one on their own record, read whole, and one naming them as uploader, minter or revoker on a record not matched to them, as their act, the file's facts and the record's type, never that record's id, its file name marked for the controller to judge. Both are bounded walks, at most 2000 rows a page by default (`subjectScanRows` on either host), and each page says how far it got. The access request reads at most 150 walk pages by default (`subjectAccess.walkPages`); past it the package is still returned and says, in the package, its HTML page and the receipt (`notSearched`), which walk stopped at which event type and time. It also names the person's record types whose file events were not read because they have no single-column key. The limit of 50 pages counts the items the package carries, not the pages read, and the access log counts file events too. A file event on the person's record that is classified to another person is marked for the controller to judge its file name. A colleague a file event names is masked in the package as their actor is. `subjectFileAccessContractSuite` holds the read on both adapters.
+
+### Patch Changes
+
+- 4302059: K-68: the directory's grant and revoke of a connection's grant, and a connection's release selection, name the connection's tenant, so a call naming another tenant is refused before anything is written, as every other connection call already is.
+- 56eed52: A copy a scope's move or rollback left unserved, which no run will continue, is wiped by the scope's own wake once it has been left for a window (`facetMoveWake.keptCopyMs`, 15 minutes by default), under the scope's transition claim; a wipe that cannot run is retried with a growing wait and a bound.
+- 1d60eb9: A moved scope starts with no rewind points of its own: the object that holds it refuses a rewind to a bookmark from before the move, and lists none of them.
+- 4877535: A supervised scope's alarm whose closing settle does not finish now fails its run, so the runtime runs it again.
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [e0b18eb]
+- Updated dependencies [bce8bbd]
+- Updated dependencies [79ed376]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [f8504f4]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/kernel@0.306.0
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/model-view@0.20.0
+
 ## 0.305.0
 
 ### Minor Changes

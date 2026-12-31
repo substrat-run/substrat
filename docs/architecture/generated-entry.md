@@ -30,11 +30,16 @@ declared its repair timeline and protocol list (that demo has since been removed
 its upload, profile and count-all routes, and keeps a delivered file in the scope's attachment
 store instead of on disk. `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
 item-note routes (`src/entry-routes.ts`), and Todo, its master, keeps refresh tokens and calls it as
-the signed-in person (below). The scaffold template runs on one too (below). No app in this repository writes its own entry
-now.
+the signed-in person (below). The scaffold template runs on one too (below). No demo or platform app on this
+shape writes its own entry now. Two pushed workers still do: the fixture
+`examples/connector-callbacks`, until a release carries `connectors`, and `demos/auth-server`, an issuer
+rather than an app on this shape.
 
-**From outside the workspace.** The TEST fixtures in `examples/environment-effects` and
-`examples/environment-edge` (`ask` and `answer`) install from npm outside the workspace. When PR
+**From outside the workspace.** The TEST fixtures under `examples/` that declare `substrat.entry` install
+from npm outside the workspace, so `lint:entry` does not judge them. `lint:fixture-entries`
+(`tools/fixture-entries.mjs`, CI's `fixture-entries` job) does: it copies each one out, installs its
+lockfile and runs the `substrat entry --check` it pins, on a PR that changed a file under
+`examples/` and in the nightly run. When PR
 CI selects `packages/template-check`, its test suite (`packages/template-check/outside`) renders,
 checks and serves a fresh scaffold's entry in a temporary directory with the CLI and model-emit
 built from the checkout. After
@@ -128,6 +133,11 @@ platform's version. The generated entry is the app's, at the version it pinned.
   wherever it is built (the request routes, the sweeper, the inline drain), such as a connector the
   app declares (`declareScriveConnector`). A route never gets the host; this is not a way to. Refused
   in an entry whose scopes and routes all run as facets, which runs none of the app's code in the script.
+- `connectors` (optional, `true`): the entry mounts the providers the app defines itself, from the module
+  `substrat.connectors` names for the push (`defineConnectors`, [vertical-connectors.md](vertical-connectors.md) §5.1).
+  It hands the value to `mountPlatformSurface`, which serves the platform's calls into it, and routes the
+  events the connectors declare on every host the entry builds (`declareConnectorEvents`), so `host` need
+  not. It needs `@substrat-run/vertical-host` 0.164.0 or later, and an older one is refused by that number. Refused, as `host` is, in an entry whose scopes and routes all run as facets.
 - `mcpApps` (optional): the module exporting `mcpAppRoutes(c)`, this app's register of the apps a
   person reaches through its MCP endpoint, each `{ app, resource }` (#4532, D-96 step 6). It makes the
   app a master of the MCP chain: the entry hands `mountOperations` `mcp: { apps: door.mcpApps(mcpAppRoutes) }`,
@@ -166,7 +176,7 @@ platform's version. The generated entry is the app's, at the version it pinned.
 - `delegations` is not a field. An app without `people` whose registered modules delegate to another
   app on the `peer` channel takes the calls that app makes for a person (D-96): the entry hands the
   door those declarations, and such a call reads as a person this app already knows and never writes.
-  The door asks the caller which client it is, so that app must be in `substrat.calls`. An app that
+  The door asks the caller which client it is, so that app must be a dependency (`substrat.dependencies`, folded into `calls`). An app that
   declares no such delegation gets the entry it had.
   The same holds for the `mcp` channel, on the door's own `mcpDelegations` option (#4532): an app
   without `people` whose registered modules delegate to another app on `mcp` (a delegation naming no
@@ -174,12 +184,12 @@ platform's version. The generated entry is the app's, at the version it pinned.
   issuer minted for that endpoint, whose actor is the client of an app such an entry names, is taken
   as the person this app's own directory binds the login to, never admitting, seating or joining
   anyone, and its keys are capped to the ones this version declares for that app. Everywhere else
-  the token is refused as before. That app must be in `substrat.calls`, since the door asks it which
+  the token is refused as before. That app must be a dependency (`substrat.dependencies`), since the door asks it which
   client it is. The master's half is `mcpApps`, above.
   For a target to be reached, its install must also be marked as signing in at the team's shared
   issuer (`substrat:auth:shared-issuer`), and its delegation must name `peer` beside `mcp`, or the
   team auth server's person exchange mints no token for it.
-- `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>", "setting"?: "<KEY>" }`, open
+- `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>", "setting"?: "<KEY>", "rateSetting"?: "<KEY>" }`, open
   sign-up (#3378).
   Someone signed in whom nothing else lets in (no binding, no open owner seat, no invite or invite
   address) and whose issuer verified their address is let in as a newcomer: the door mints a
@@ -237,11 +247,11 @@ that does not match them: an owner role no role defines, a join operation that i
 whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export, a `door` module exporting no `DOOR` object, a `host` module exporting no `configureHost` function, a
 `services` record with no `SERVICE_ROLES` or naming a role no role defines, a `signUp` role no role
 defines or that is the owner's or a service account's, a `signUp` record operation that is not
-declared or takes input, a `signUp` setting its `envSpec` does not declare or declares secret,
+declared or takes input, a `signUp` setting its `envSpec` does not declare or declares secret, a `signUp` `rateSetting` that is not a declared, non-secret `kind: "count"`,
 `signUp` beside `people`, `people` without a
-`substrat.people` to take the master from, a master `substrat.calls` does not name, or no
+`substrat.people` to take the master from, a master no dependency names, or no
 `rolesFromMaster`, a `substrat.people` the entry does not take its people from, a delegation on the
-`peer` or `mcp` channel to an app `substrat.calls` does not name, and `refreshTokens` in an app whose `substrat.calls` names nothing to call.
+`peer` or `mcp` channel to an app no dependency names, and `refreshTokens` in an app that depends on no app to call.
 
 ## Routes of an app's own
 
@@ -463,13 +473,13 @@ signs each app in as, so a dev issuer's `--delegations`, keyed by client id, hol
 `substrat serve --peer ../todo=<port>`, and its `issuer` script starts the dev issuer with Todo's cast
 and Notes' `--delegations`, keyed by the client ids above. Notes seats no world: its people are
 Todo's, so its scope starts empty and a person is let in as Todo answers, with the roles
-`rolesFromMaster` maps Todo's to, kept for the `ttlSeconds` its `substrat.people` declares (30 here,
+`rolesFromMaster` maps Todo's to, kept for the `ttlSeconds` its dependency on Todo declares (30 here,
 so a switch flipped at Todo shows within the minute). Todo, served as the peer, seats its own world.
 Notes' item-note routes ask Todo to vouch with a peer call as Notes (`peerClient('todo')`), and the
 same routes are mounted by the node app its suites drive (`src/item-notes.ts`). Todo declares
-`refreshTokens` and `substrat.calls: ["notes"]`, and serves the notepad at
-`/api/plugins/notes/notes` and the item notes beside it through `door.peerAs`, capped to what
-Notes' `delegations` give it.
+`refreshTokens`, uses Notes' `@notes/notepad@1` as the person and names Notes nowhere, and serves the
+notepad at `/api/plugins/notes/notes` and the item notes beside it through `door.peerAs`, capped to
+the keys that offer opens for a person.
 
 Run in workerd this way, each app signs a person in through the issuer's round trip as its own
 client, Notes' principal for a person is Todo's, a member without plugin access holds nothing, a
@@ -519,6 +529,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Routes of the app's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json` (#3378) |
 | Service principals minted at provision and kept in the identity directory | ticket0, the shop (its anonymous visitor) | yes, with `services` (#3524): minted by the door's provision hook, told to the host, acted as with `door.service` |
 | A connector the app declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | a declaration on the host, with `host` (#3524); ticket0's model host, attribution and mail transport are its routes module's, over its own bindings and `door.settings` |
+| The providers an app defines itself (`defineConnectors`), mounted on the platform surface and their events routed on the host | the fixture `examples/connector-callbacks` | yes, with `connectors` (#3525) |
 | A person given a declared bootstrap shape when a record links them (meridian's employee, `EMPLOYEE_SELF`) | meridian | with `routes`: `grantDeclaredShape` |
 | Background work kept alive with `executionCtx.waitUntil` | ticket0 | with `routes`: a route's own `c.executionCtx.waitUntil` (ticket0's assistant turn and its reply-mail sweep) |
 | Live reads: `/api/live`, and a feed of the app's own (ticket0's portal and widget feeds) | ticket0 | with `routes`, over `door.liveReads` and `door.caller` or `door.service` |
@@ -549,6 +560,7 @@ the first version of the renderer emits it. The rest are follow-ups.
   cannot be rendered from its declarations (D-76, `entryVerdict` beside `checkSurface`), so a push
   from an older CLI or a studio **Build release** is held the same way. Only a project that
   declares `substrat.entry` is judged.
-- `substrat push` does not refuse a hand-written entry. Every app in this repository and every
-  new builder studio build runs a generated one (#3591), so the refusal (#3525) is unblocked; a studio
-  project laid before #3591 still deploys the hand-written entry it was laid with.
+- `substrat push` does not refuse a hand-written entry (#3525). Every demo and platform app on this shape
+  and every new builder studio build runs a generated one (#3591). Still written by hand: the fixture
+  `examples/connector-callbacks`, until a release carries `connectors` (above), `demos/auth-server`, which
+  is not an app on this shape, and a studio project laid before #3591, which deploys the entry it was laid with.

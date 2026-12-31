@@ -100,7 +100,7 @@ export {
   type Microsoft365Use,
 } from './connection.js';
 export { MAIL_VERIFIED_PREFIX } from './mail-verified.js';
-export { runMicrosoft365Call, microsoft365CallConfig, type Microsoft365CallDeps } from './call.js';
+export { runMicrosoft365Call, microsoft365CallConfig, MICROSOFT365_CERTIFICATE_NAME, type Microsoft365CallDeps } from './call.js';
 export { FenceError, fencedPath, fencedSegment, MAX_RELATIVE_PATH } from './fence.js';
 export {
   MICROSOFT365_FILES_EVENT,

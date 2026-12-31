@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { moneyOf } from '@substrat-run/contracts';
-import { CP437_HIGH, DECODE_BLOCK_BYTES, parseSie4, sieAmount, sieDate, sieReader, splitSieLine, decodeSie, decodeSieStream, type SieVoucher } from '../src/sie4.js';
+import { CP437_HIGH, DECODE_BLOCK_BYTES, SIE_STAMP_MAX_CHARS, parseSie4, sieAmount, sieDate, sieReader, sieWithoutExportStamp, splitSieLine, decodeSie, decodeSieStream, type SieVoucher } from '../src/sie4.js';
 import { financialYearFor, summarizeLedger } from '../src/aggregate.js';
 import { SIE_FIXTURE } from './fixture.js';
 import { pc8Bytes } from '../src/mock.js';
@@ -342,6 +342,48 @@ describe('a file that arrives in pieces (#4189)', () => {
     };
     expect(await all('#KONTO 1 "ö"')).toBe('#KONTO 1 "ö"');
     expect(await all('')).toBe('');
+  });
+});
+
+describe('a file read without its export stamp', () => {
+  const read = (pieces: string[]) => {
+    const books = sieWithoutExportStamp();
+    return pieces.map((piece) => books.push(piece)).join('') + books.end();
+  };
+  const longest = '#GEN '.padEnd(SIE_STAMP_MAX_CHARS, 'x');
+  const long = `${longest}x`;
+
+  it.each([
+    ['CRLF', '#FORMAT PC8\r\n#GEN 20260101 "Åsa"\r\n#SIETYP 4\r\n', '#FORMAT PC8\r\n\r\n#SIETYP 4\r\n'],
+    ['LF, on the first line', '#GEN\t20260101\n#SIETYP 4\n', '\n#SIETYP 4\n'],
+    ['both checksum lines, the last without a line break', '#KSUMMA\r\n#GEN 1\r\n#KSUMMA -12', '\r\n\r\n'],
+    ['no record, and lines that only begin like one', '#G\n#GENX 1\n#KSUMMAN 2\n#KSU', '#G\n#GENX 1\n#KSUMMAN 2\n#KSU'],
+    ['a label inside a line', '#VER A 1 20260101 "#GEN 1"\n #KSUMMA 2\n', '#VER A 1 20260101 "#GEN 1"\n #KSUMMA 2\n'],
+    ['the longest line that is a record', `a\n${longest}\nb`, 'a\n\nb'],
+    ['a line too long to be a record, and a record after it', `a\n${long}\n#KSUMMA 1\n`, `a\n${long}\n\n`],
+  ])('%s, however it is cut', (_case, text, books) => {
+    // Three pieces, so one that starts mid-line can also end inside a record.
+    const wrong: string[] = [];
+    for (let from = 0; from <= text.length; from += 1) {
+      for (let to = from; to <= text.length; to += 1) {
+        if (read([text.slice(0, from), text.slice(from, to), text.slice(to)]) !== books) wrong.push(`${from}, ${to}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(read([...text])).toBe(books);
+  });
+
+  it.each([
+    ['no line break at all', 'x'],
+    ['a record that never ends', '#KSUMMA '],
+  ])('holds back no more than a record of a file with %s', (_case, start) => {
+    const books = sieWithoutExportStamp();
+    let [read, handedOn] = [0, 0];
+    for (const piece of [start, ...Array<string>(50).fill('x'.repeat(100))]) {
+      read += piece.length;
+      handedOn += books.push(piece).length;
+      expect(read - handedOn).toBeLessThanOrEqual(SIE_STAMP_MAX_CHARS);
+    }
   });
 });
 

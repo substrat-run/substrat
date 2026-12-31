@@ -17,7 +17,7 @@
  */
 import { z } from 'zod';
 import { platformOutcomeEvent } from './email-intent.js';
-import { platformRequestId, scopeId, tenantId } from './ids.js';
+import { instant, platformRequestId, scopeId, tenantId } from './ids.js';
 import { platformRequestFailure, platformRequestStatus } from './platform-request.js';
 
 /** The ask the broker sends on `SCOPE_PROMPT_PATH`. `platformRequests` and `events` are false: it drains nothing. */
@@ -42,13 +42,16 @@ export const brokerPeerSettle = z.object({
 });
 
 /**
- * The control plane's answer, under `peer` in its reply: settle it (and, with `follow`, hand the started
- * process to the drain), leave it to the drain because it is held (`deferred`), or leave it to the drain
- * because the platform does not deliver this scope's peer calls on the broker (`owned: false`).
+ * The control plane's answer, under `peer` in its reply: settle it (and, with `follow`, keep following the
+ * process it started), ask again later because that process is still running (`running`) or because the
+ * call is held (`deferred`, with `until` when the hold's end is known), or leave it to the drain because
+ * the platform does not deliver this scope's peer calls on the broker (`owned: false`). Read strictly: a
+ * broker from before `running` or `until` reads either as the drain's, which runs it as it always has.
  */
 export const brokerPeerAnswer = z.union([
   z.object({ settle: brokerPeerSettle, follow: z.literal(true).optional() }).strict(),
-  z.object({ deferred: z.literal(true), reason: z.string() }).strict(),
+  z.object({ running: z.literal(true) }).strict(),
+  z.object({ deferred: z.literal(true), reason: z.string(), until: instant.optional() }).strict(),
   z.object({ owned: z.literal(false) }).strict(),
 ]);
 export type BrokerPeerAnswer = z.infer<typeof brokerPeerAnswer>;

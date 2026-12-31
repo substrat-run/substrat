@@ -49,6 +49,8 @@ it('requires a rostered person even for a service or dev actor', async () => {
   expect((await request('/placements', placement, { [DEV_ACTOR_HEADER]: actor })).status).toBe(401);
   expect((await request('/west/health', undefined, {})).status).toBe(401);
   expect((await request('/west/deploy', {}, { [SERVICE_TOKEN_HEADER]: 'test-service-token' })).status).toBe(401);
+  expect((await request('/west/pause', {}, { [SERVICE_TOKEN_HEADER]: 'test-service-token' })).status).toBe(401);
+  expect((await request('/west/resume', {}, { [DEV_ACTOR_HEADER]: actor })).status).toBe(401);
 });
 
 it('rejects credentials in either the registration or the storage URL', async () => {
@@ -92,7 +94,7 @@ it('shows only public deployment fields to staff and keeps credentials out of re
   const input = { ...region('sealed'), credentials };
   const master = { version: 1, key: random() };
   const bindings = { [masterBinding]: JSON.stringify(master), PLATFORM_DRAIN_KICK: undefined };
-  const app = fleetRegionRoutes({ db, bindings, staff: async () => actor, scope: async () => undefined, releaseOf: async () => undefined, manifestOf: async () => null });
+  const app = fleetRegionRoutes({ db, bindings, staff: async () => actor, scope: async () => undefined, releaseOf: async () => undefined, manifestOf: async () => null, activeScopes: async () => [], recordPause: async () => {} });
   const register = () => app.request('/', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
   });
@@ -213,4 +215,93 @@ it('does not place an app whose release uses what regions do not support yet, an
   expect((await request('/placements', scheduled)).status).toBe(409);
   await answer(Date.now());
   expect((await request('/placements', scheduled)).status).toBe(201);
+});
+
+it('pauses a region only when staff name the live scopes placed there, logs each way once, and takes no placement while paused', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const team = tenantId.parse(ulid());
+  await host.admin.createTenant(actor, { id: team, slug: 'region-paused', name: 'Paused' });
+  const install = async (vertical: string, { kind, jurisdiction = 'global' }: { kind?: 'preview'; jurisdiction?: 'global' | 'us' } = {}) => {
+    const scope = scopeId.parse(ulid());
+    await host.provisionScope(actor, { tenantId: team, scopeId: scope, vertical, jurisdiction, ...(kind ? { kind } : {}) });
+    await host.admin.activateScope(actor, team, scope);
+    return { regionId: 'halted', tenantId: team, scopeId: scope, vertical };
+  };
+  const app = await install('acme/desk');
+  // Placed with the app, and not live scopes of the region: a preview, and a scope pinned to a jurisdiction.
+  await install('acme/desk', { kind: 'preview' });
+  await install('acme/desk', { jurisdiction: 'us' });
+  const other = await install('acme/till');
+  expect((await request('', region('halted'))).status).toBe(201);
+  expect((await request('/placements', app)).status).toBe(201);
+  const status = async () => (await (await request()).json<FleetRegistry>()).regions.find(r => r.id === 'halted')!.status;
+  const rows = async () => (await host.admin.auditLog(actor, { action: ['pauseRegion', 'resumeRegion'] }))
+    .map(row => [row.action, row.actor, row.after]);
+
+  for (const body of [{}, { acknowledgeScopes: 2 }]) {
+    const refused = await request('/halted/pause', body);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ detail: expect.stringContaining('placed in this region: 1.') });
+  }
+  expect(await status()).toBe('registered');
+  expect(await rows()).toEqual([]);
+
+  expect((await request('/halted/pause', { acknowledgeScopes: 1 })).status).toBe(200);
+  expect((await request('/halted/pause', {})).status).toBe(200); // Already paused: nothing to acknowledge or log.
+  expect(await status()).toBe('paused');
+  const placed = await request('/placements', other);
+  expect(placed.status).toBe(409);
+  expect(await placed.json()).toMatchObject({ detail: expect.stringContaining('paused') });
+
+  const resumed = await request('/halted/resume', {});
+  expect(resumed.status).toBe(200);
+  expect(await resumed.json()).toMatchObject({ notice: expect.stringContaining('next three-minute pass') });
+  expect((await request('/halted/resume', {})).status).toBe(200);
+  expect(await status()).toBe('registered');
+  const logged = await rows();
+  expect(logged).toHaveLength(2);
+  expect(logged).toEqual(expect.arrayContaining([
+    ['pauseRegion', actor, { regionId: 'halted', placedScopes: 1 }], ['resumeRegion', actor, { regionId: 'halted' }],
+  ]));
+  expect((await request('/unknown/pause', {})).status).toBe(404);
+  expect((await request('/unknown/resume', {})).status).toBe(404);
+});
+
+it('leaves a region as it was when the pause cannot be logged', async () => {
+  expect((await request('', region('unlogged'))).status).toBe(201);
+  const app = fleetRegionRoutes({
+    db: env.AUTH_DB, bindings: {}, staff: async () => actor, scope: async () => undefined, releaseOf: async () => undefined,
+    manifestOf: async () => null, activeScopes: async () => [], recordPause: async () => { throw new Error('log unavailable'); },
+  });
+  const paused = await app.request('/unlogged/pause', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  expect(paused.status).toBe(500);
+  expect(await env.AUTH_DB.prepare("SELECT status FROM fleet_regions WHERE id = 'unlogged'").first('status')).toBe('registered');
+});
+
+// The route's own check is passed, and the pause lands before the rows are written.
+it.each([
+  ['pins no tenant', 'late-new', false],
+  ['adds no app to a tenant already pinned', 'late-pinned', true],
+])('a placement that a pause overtakes %s', async (_name, key, alreadyPinned) => {
+  const db = env.AUTH_DB;
+  const team = tenantId.parse(ulid());
+  const scope = scopeId.parse(ulid());
+  expect((await request('', region(key))).status).toBe(201);
+  if (alreadyPinned) await db.prepare('INSERT INTO fleet_tenant_regions (tenant_id, region_id, added_by) VALUES (?, ?, ?)').bind(team, key, actor).run();
+  const app = fleetRegionRoutes({
+    db, bindings: {}, staff: async () => actor, manifestOf: async () => null, activeScopes: async () => [], recordPause: async () => {},
+    scope: async () => ({ vertical: 'acme/late', status: 'active', kind: '', jurisdiction: 'global' }) as never,
+    releaseOf: async () => {
+      await db.prepare("UPDATE fleet_regions SET status = 'paused' WHERE id = ?").bind(key).run();
+      return undefined;
+    },
+  });
+  const placed = await app.request('/placements', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ regionId: key, tenantId: team, scopeId: scope, vertical: 'acme/late' }),
+  });
+  expect(placed.status).toBe(409);
+  const count = (table: string) => db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE tenant_id = ?`).bind(team).first<number>('n');
+  expect(await count('fleet_app_placements')).toBe(0);
+  expect(await count('fleet_tenant_regions')).toBe(alreadyPinned ? 1 : 0);
 });

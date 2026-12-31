@@ -49,7 +49,8 @@ export function oldSpellingWarning(manifest: OldSpellingInput): string | null {
     parts.push(
       `this version delegates to the apps ${actors.detail} by name (\`delegations[].actor\`), a spelling the one dependency replaces (D-89). ` +
         `It keeps working; a release announced at least 90 days ahead will refuse it.\n` +
-        `  Write instead: offer a contract from the module (\`offers\`) and let the tenant bind the using install; the delegation then names it as \`delegations: [{ contract, permissions }]\`.`,
+        `  Write instead: offer a contract from the module (\`offers: [{ contract, permissions }]\`), which the calling app uses as the person and the tenant binds to this install; ` +
+        `then drop the entry, or keep it on \`channels: ['mcp']\` with exactly the keys the offer opens where it also serves the MCP endpoint.`,
     );
   }
   return parts.length > 0 ? parts.join('\n') : null;

@@ -44,6 +44,7 @@ import {
   peerIntentReceiver,
   platformRequestOf,
   type BrokerMessage,
+  type DeliveryReceiver,
   type PeerIntentAnswer,
   type PlatformRequestRawRow,
   type PlatformRequestSettle,
@@ -64,7 +65,7 @@ import {
   scopeId as scopeIdOf,
   SUPERVISOR_RELAY_BINDING,
   tenantId as tenantIdOf,
-  type PlatformRequest,
+  type PlatformRequestEntry,
   type PlatformRequestId,
   type ScopeId,
   type TenantId,
@@ -222,6 +223,32 @@ export function lakeShipAnswerOf(answer: { brokerLake?: unknown } | null | undef
   return answer?.brokerLake === 'shipping' ? 'shipping' : 'not-owned';
 }
 
+/**
+ * D-90 (§5): the platform's peer receiver over a script's own scopes. The broker runs it as an object; its
+ * supervisor runs it for a broker in a facet, which gets no way to read a call or to settle one.
+ */
+export function platformPeerReceiver<Env extends PlatformBrokerEnv>(
+  env: Env,
+  over: { fallback: DeliveryReceiver; deliver?: (env: Env, m: BrokerMessage, request: PlatformRequestEntry) => Promise<PeerIntentAnswer> },
+): DeliveryReceiver {
+  return peerIntentReceiver({
+    read: async (m) => {
+      const row = await scopeOf(env, m.scopeId).pendingPlatformRequestById(m.id);
+      return row ? platformRequestOf(row) : null;
+    },
+    // The control plane reads the intent itself: the broker's copy is only what told it a call is pending.
+    deliver: (m, request) => (over.deliver ? over.deliver(env, m, request) : askControlPlaneToDeliverPeer(env, m)),
+    settle: (m, outcome) =>
+      scopeOf(env, m.scopeId).settlePlatformRequestWithEvent(
+        tenantIdOf.parse(m.tenantId),
+        scopeIdOf.parse(m.scopeId),
+        platformRequestId.parse(m.id),
+        outcome,
+      ),
+    fallback: over.fallback,
+  });
+}
+
 /** The platform's delivery broker class, over this kernel: live receiver and lake receiver. */
 export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = PlatformBrokerEnv>(
   overrides: {
@@ -236,7 +263,7 @@ export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = P
      * D-90 (§5): the platform's delivery of one queued peer call, for a test script; the control plane's
      * (`askControlPlaneToDeliverPeer`) otherwise.
      */
-    peerDeliver?: (env: Env, m: BrokerMessage, request: PlatformRequest) => Promise<PeerIntentAnswer>;
+    peerDeliver?: (env: Env, m: BrokerMessage, request: PlatformRequestEntry) => Promise<PeerIntentAnswer>;
   } = {},
 ): DeliveryBrokerDOClass<Env> {
   const live = (env: Env) =>
@@ -250,23 +277,7 @@ export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = P
     live: { receiver: live },
     // D-90 (§5): owed only what a scope hands off live with `peer`, which only `DELIVERY_BROKER_PEER` tells it.
     peer: {
-      receiver: (env) =>
-        peerIntentReceiver({
-          read: async (m) => {
-            const row = await scopeOf(env, m.scopeId).pendingPlatformRequestById(m.id);
-            return row ? platformRequestOf(row) : null;
-          },
-          // The control plane reads the intent itself: the broker's copy is only what told it a call is pending.
-          deliver: (m, request) => (overrides.peerDeliver ? overrides.peerDeliver(env, m, request) : askControlPlaneToDeliverPeer(env, m)),
-          settle: (m, outcome) =>
-            scopeOf(env, m.scopeId).settlePlatformRequestWithEvent(
-              tenantIdOf.parse(m.tenantId),
-              scopeIdOf.parse(m.scopeId),
-              platformRequestId.parse(m.id),
-              outcome,
-            ),
-          fallback: live(env),
-        }),
+      receiver: (env) => platformPeerReceiver(env, { fallback: live(env), ...(overrides.peerDeliver ? { deliver: overrides.peerDeliver } : {}) }),
     },
     // A6 (#3472): owed only what a scope hands off live with the lake on, which only a control plane
     // with `DELIVERY_BROKER_LAKE` set for that tenant and app tells it to.

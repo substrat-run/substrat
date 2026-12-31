@@ -50,8 +50,6 @@ export interface LakeSealerDeps {
   record(tenantId: string, scopeId: string): Promise<Pick<Scope, 'tenantId' | 'id' | 'vertical'> | undefined>;
   /** Whether the scope's lake is its broker's (`brokerOwnsLakeOf`). */
   ownsLake(rec: Pick<Scope, 'tenantId' | 'id' | 'vertical'>): Promise<boolean>;
-  /** `LAKE_PAYLOAD_SEAL`, read by `lakePayloadSealOf`. */
-  sealing: boolean;
   /** The directory's `sealSubjectPayloads`, positional. */
   seal(tenantId: string, scopeId: string, items: readonly LakeSealItem[]): Promise<(LakeSealedCell | null)[]>;
 }
@@ -70,7 +68,6 @@ export async function sealForLakeWriter(deps: LakeSealerDeps, rawTenant: unknown
   const rec = await deps.record(t.data, s.data);
   if (!rec || rec.tenantId !== t.data || rec.id !== s.data || rec.vertical !== app) return refused("not a scope of this app's");
   if (!(await deps.ownsLake(rec))) return refused("this scope's lake is not its broker's");
-  if (!deps.sealing) return { ok: true, seal: 'off' };
   if (items.length === 0) return { ok: true, seal: 'on', cells: [] };
   const cells = await deps.seal(t.data, s.data, items);
   if (cells.length !== items.length) throw new Error(`the sealer answered ${cells.length} of ${items.length} payloads`);

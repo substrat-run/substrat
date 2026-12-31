@@ -127,6 +127,14 @@ export interface EntryConfig {
    */
   readonly mcpApps?: string;
   /**
+   * The module `substrat.connectors` names, exporting `connectors` (`defineConnectors`): the providers the
+   * app defines itself (#3525, vertical-connectors.md §5.1). The entry routes each event a connector
+   * declares on every host it builds (`declareConnectorEvents`) and hands the value to
+   * `mountPlatformSurface`, which serves the platform's calls into it. Absent, the entry is byte for byte
+   * as before. Not with an entry that holds its modules as data: a connector is code.
+   */
+  readonly connectors?: string;
+  /**
    * The key the vertical's service accounts are recorded under in the tenant's identity directory
    * (#3524), with the roles the provision module exports as `SERVICE_ROLES`: the door mints one per
    * role at provision and hands routes a stub acting as each, and the host is told them all.
@@ -274,6 +282,12 @@ export interface EntrySignUp {
    * (`closed`) sign-up on one install. Absent, sign-up is open on every install.
    */
   readonly setting?: string;
+  /**
+   * A `kind: 'count'` setting the provision module's `envSpec` declares: how many new people one install
+   * admits per minute (#2773). No value is no limit; `0`, and any value that is not a whole number, admits
+   * nobody. Absent, nobody limits it.
+   */
+  readonly rateSetting?: string;
 }
 
 /** A dependent's people, as `renderEntry` writes them into the door (#3161). */
@@ -303,6 +317,7 @@ const RESERVED = new Set([
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
   'mountRoutes', 'mcpAppRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
+  'connectors', 'declareConnectorEvents',
   'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
   'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
   'registerSupervisedDeliveryBroker', 'defineRoutesDoor', 'defineRoutesLiveDoor', 'localRoutesFacet',
@@ -356,6 +371,7 @@ export function renderEntry(config: EntryConfig): string {
   if (config.door !== undefined) specifier('door', config.door);
   if (config.host !== undefined) specifier('host', config.host);
   if (config.mcpApps !== undefined) specifier('mcpApps', config.mcpApps);
+  if (config.connectors !== undefined) specifier('connectors', config.connectors);
   if (config.services !== undefined && !config.services.trim()) fail('services: name the key the service accounts are recorded under');
   const people = config.people;
   if (people !== undefined) {
@@ -380,6 +396,8 @@ export function renderEntry(config: EntryConfig): string {
     if (signUp.admits !== undefined && !OPERATION.test(signUp.admits)) fail(`signUp: "${signUp.admits}" is not an operation name (<namespace>/<name>)`);
     if (people !== undefined) fail('signUp: an app that takes its people from another app owns none, so it opens no sign-up');
     if (signUp.setting !== undefined && !SETTING.test(signUp.setting)) fail(`signUp: "${signUp.setting}" is not a setting key (A_KEY_LIKE_THIS)`);
+    if (signUp.rateSetting !== undefined && !SETTING.test(signUp.rateSetting)) fail(`signUp: "${signUp.rateSetting}" is not a setting key (A_KEY_LIKE_THIS)`);
+    if (signUp.rateSetting !== undefined && !config.envSpec) fail(`signUp: the rate setting '${signUp.rateSetting}' is one the provision module's envSpec declares, and it exports none`);
     if (signUp.setting !== undefined && !config.envSpec) fail(`signUp: the setting '${signUp.setting}' is one the provision module's envSpec declares, and it exports none`);
   }
   if (config.storeCalls && config.routes === undefined) fail('storeCalls: a store call is made from a route of the app\'s own, and it declares no routes');
@@ -432,6 +450,9 @@ export function renderEntry(config: EntryConfig): string {
   // `rolesFromMaster` is code: a dependent's people are not data yet.
   if (declared && config.mcpApps !== undefined) {
     fail('mcpApps: an entry whose scopes and routes all run in their facets runs none of the app\'s code in the script, and mcpAppRoutes is code; declare no mcpApps with routesFacet');
+  }
+  if (declared && config.connectors !== undefined) {
+    fail('connectors: an entry whose scopes and routes all run in their facets runs none of the app\'s code in the script, and a connector is code; declare no connectors with routesFacet');
   }
   if (declared && people !== undefined) fail('people: an entry that holds its modules as data cannot map the master\'s roles yet (rolesFromMaster is code); declare no people with routesFacet');
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
@@ -538,6 +559,10 @@ export function renderEntry(config: EntryConfig): string {
   if (config.door !== undefined && !declared) line(`import { DOOR } from ${lit(config.door)};`);
   if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
   if (config.mcpApps !== undefined) line(`import { mcpAppRoutes } from ${lit(config.mcpApps)};`);
+  if (config.connectors !== undefined) {
+    line("import { declareConnectorEvents } from '@substrat-run/vertical-host/connectors';");
+    line(`import { connectors } from ${lit(config.connectors)};`);
+  }
   line();
   if (declared) {
     line('/**');
@@ -607,7 +632,12 @@ export function renderEntry(config: EntryConfig): string {
     line(`  app: ${lit(supervisor.app)},`);
     line(`  relayHost: { modules: MODULES, permissions },`);
     line(`});`);
-    line('registerSupervisedDeliveryBroker(DeliveryBrokerDO);');
+    if (supervisor.newScopesOnly) {
+      line('// Both scope classes: a broker object that already holds rows stays an object; every other runs here.');
+      line('registerSupervisedDeliveryBroker(DeliveryBrokerDO, { keepObjectBrokers: true });');
+    } else {
+      line('registerSupervisedDeliveryBroker(DeliveryBrokerDO);');
+    }
   }
   line();
   line('/** The tenant\'s identity directory. Re-exported: workerd reads a class from the entry\'s exports. */');
@@ -767,6 +797,10 @@ export function renderEntry(config: EntryConfig): string {
     line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');
   }
   line('  for (const m of MODULES) host.registerModule(m);');
+  if (config.connectors !== undefined) {
+    line('  // The events this app\'s own connectors take, for routing only: the platform dispatches each delivery.');
+    line('  declareConnectorEvents(host, connectors);');
+  }
   if (config.host !== undefined) line('  configureHost(host);');
   line('  return host;');
   line('}');
@@ -860,10 +894,12 @@ export function renderEntry(config: EntryConfig): string {
     line(`  // holding this role${signUp.record !== undefined ? ', and given the declared shapes on the record this operation makes for them' : ''}.`);
     if (signUp.admits !== undefined) line(`  // Open only to whom ${signUp.admits} admits: its refusal lets nobody in (#4578).`);
     if (signUp.setting !== undefined) line(`  // Each install opens or closes it with its ${signUp.setting} setting: \`open\` (or no value) or \`closed\`.`);
+    if (signUp.rateSetting !== undefined) line(`  // Each install limits its newcomers per minute with its ${signUp.rateSetting} setting: no value is no limit, 0 admits nobody (#2773).`);
+    const rate = signUp.rateSetting !== undefined ? `, rateSetting: ${lit(signUp.rateSetting)}` : '';
     const admits = signUp.admits !== undefined ? `, admits: (scope) => scope.invoke(${lit(signUp.admits)})` : '';
     const record = signUp.record !== undefined ? `, record: (scope) => scope.invoke(${lit(signUp.record)})` : '';
     const setting = signUp.setting !== undefined ? `, setting: ${lit(signUp.setting)}` : '';
-    line(`  signUp: { role: ${lit(signUp.role)}${admits}${record}${setting} },`);
+    line(`  signUp: { role: ${lit(signUp.role)}${admits}${record}${setting}${rate} },`);
   }
   if (config.refreshTokens) {
     line('  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).');
@@ -961,6 +997,7 @@ export function renderEntry(config: EntryConfig): string {
   line('mountPlatformSurface<Env>(app, {');
   line('  platformSecret: (env) => env.PLATFORM_SECRET,');
   line('  hostFor,');
+  if (config.connectors !== undefined) line('  connectors,');
   line('  roles: ROLES,');
   line('  ownerRoleKey: OWNER_ROLE_KEY,');
   line('  ...door.platform,');

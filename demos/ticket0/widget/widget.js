@@ -411,7 +411,7 @@
       liveTrying = null;
       live = ws;
       liveFails = 0;
-      // The same keep-alive the inbox sends; the desk answers it without waking (#1860).
+      // A keep-alive the desk answers without waking (#1860).
       livePing = setInterval(function () {
         try {
           ws.send('ping');

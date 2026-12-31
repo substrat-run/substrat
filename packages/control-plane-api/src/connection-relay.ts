@@ -1,4 +1,5 @@
 import { isPrimaryScope, onRequestLandingFor, ulid, type ConnectionLandingOptionsInput, type ScopeHost } from '@substrat-run/kernel';
+import { takeBackUnnamedGrants } from './outside-connectors.js';
 import {
   CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY,
   CONNECTOR_OAUTH_REFRESH_KEY,
@@ -14,6 +15,7 @@ import {
   connectionId,
   connectionRelayRequest,
   isVerticalConnectorProvider,
+  type ConnectionId,
   type ConnectionProbe,
   type ErrorCode,
   type ConnectionRelayResult,
@@ -74,6 +76,14 @@ export class ConnectionRelayError extends Error {
     super(message);
     this.name = 'ConnectionRelayError';
     this.code = codeForRefusalStatus(this.status);
+  }
+}
+
+/** A round minted to renew one connection ended in another account, or that connection is no longer live. */
+export class ConnectionNotRenewed extends ConnectionRelayError {
+  constructor(provider: string) {
+    super(`this '${provider}' sign-in is not for the connection it was started to renew; nothing was stored`, 409);
+    this.name = 'ConnectionNotRenewed';
   }
 }
 
@@ -275,6 +285,13 @@ export type ConnectionUpsertOptions = {
      * of the credential the write may set; the other half is kept from the connection it renews.
      */
     oauthRound?: true;
+    /**
+     * #4806: the one connection this write may renew. A credential of another account, or a connection
+     * no longer live, stores nothing ({@link ConnectionNotRenewed}): never a second connection. It grants
+     * nothing either: the connection keeps the keys it holds, in the scopes it holds them in, whichever of
+     * the app's installs the round named and whatever the app declares by now.
+     */
+    renews?: string;
     /** #5269: the clock the connection's write lease is judged by, in ms. Default `Date.now`. */
     now?: () => number;
     /**
@@ -314,6 +331,8 @@ export type ConnectionUpsertOptions = {
      * Not part of the relay's answer, so an app's server is never told either.
      */
     onCredential?: (credential: { generation: StoredCredentialGeneration | null; fresh: boolean }) => void;
+    /** #4806: the address a connection's provider calls, or null for one that takes no webhook now. Read only when the request asks. */
+    webhookAddress?: (id: ConnectionId) => Promise<string | null>;
   };
 
 export async function relayConnectionUpsert(
@@ -546,10 +565,18 @@ async function upsertConnection(
     }
   }
 
+  if (options.renews !== undefined && (adoptedUnkeyed || live.length !== 1 || live[0]!.id !== options.renews)) {
+    throw new ConnectionNotRenewed(input.provider);
+  }
+
   // #2614 (RFC §3): an outside provider's connection runs one approved release, and its fields and
   // standing grants are that release's manifest's, never the caller's. A rotation is held to the release
   // the connection already runs; a new connection to the provider's current one. Refused before any write.
   let outside: { digest: string; approvalId: string } | undefined;
+  // Where releases are not read, a connection that runs one is not written: its fields and grants are the release's.
+  if (!isVerticalConnectorProvider(input.provider) && !options.outsideRelease && live.some((c) => c.releaseDigest)) {
+    throw new ConnectionRelayError(`'${input.provider}' runs an approved release, and this control plane is not reading releases now; try again when it is`, 503);
+  }
   if (!isVerticalConnectorProvider(input.provider) && options.outsideRelease) {
     const heldDigest = live.length === 1 ? (live[0]!.releaseDigest ?? undefined) : undefined;
     const release = await options.outsideRelease(input.provider, heldDigest);
@@ -760,7 +787,8 @@ async function upsertConnection(
     });
   }
 
-  for (const permission of grants) {
+  const given = options.renews === undefined ? grants : [];
+  for (const permission of given) {
     await host.admin.grantToConnection(actor, {
       connectionId: id,
       permission,
@@ -775,6 +803,9 @@ async function upsertConnection(
     if (!host.admin.selectOutsideConnectorRelease) {
       throw new ConnectionRelayError('this deployment cannot keep a connection on a chosen release', 503);
     }
+    // A connection made before its release was attached holds the keys it was given then. Pinned, it holds its release's:
+    // the rest are taken back first, so a failure leaves it unpinned and the next try does it all again.
+    if (!created) await takeBackUnnamedGrants(host.admin, actor, input.tenantId, id, grants);
     const moved = await host.admin.selectOutsideConnectorRelease(actor, { connectionId: id, from: null, to: outside.digest, approvalId: outside.approvalId });
     if (!moved) throw new ConnectionRelayError(`connection ${id} took another release meanwhile; read it again`, 409);
   }
@@ -800,5 +831,8 @@ async function upsertConnection(
     // Only the caller's own bookkeeping.
   }
 
-  return { connectionId: id, created, granted: grants, ...(probe ? { probe } : {}) };
+  // Read after the store, so it can fail nothing: without it the caller asks again.
+  const webhookAddress = input.webhookAddress ? await options.webhookAddress?.(id).catch(() => undefined) : undefined;
+
+  return { connectionId: id, created, granted: given, ...(probe ? { probe } : {}), ...(webhookAddress !== undefined ? { webhookAddress } : {}) };
 }

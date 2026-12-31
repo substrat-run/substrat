@@ -407,6 +407,7 @@ describe('the request-rollup phase', () => {
         kind: 'request-rollup',
         id: 'saturated',
         error: '2 day(s) hold more groups than one read answers and are kept unread: 2026-10-20, 2026-10-21',
+        own: true,
       },
     ]);
 

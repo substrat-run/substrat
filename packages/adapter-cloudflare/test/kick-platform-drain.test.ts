@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { kickPlatformDrain } from '../src/scope-sweeper-do.js';
@@ -15,5 +15,16 @@ describe('kickPlatformDrain', () => {
     const bad = { SUBSTRAT_SCOPE_PROMPTS: { fetch: async () => new Response(new ReadableStream({ cancel: () => Promise.reject(new Error('x')) }), { status: 202 }) } };
     await expect(kickPlatformDrain(bad, tenantId.parse(ulid()), scopeId.parse(ulid()))).resolves.toBeUndefined();
     await expect(kickPlatformDrain({}, tenantId.parse(ulid()), scopeId.parse(ulid()))).resolves.toBeUndefined();
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it('gives up on a control plane that never answers, since nothing awaits the kick, and leaves no timer', async () => {
+    const hang = { SUBSTRAT_SCOPE_PROMPTS: { fetch: () => new Promise<Response>(() => {}) } };
+    await expect(kickPlatformDrain(hang, tenantId.parse(ulid()), scopeId.parse(ulid()), 20)).rejects.toThrow(/took over 20 ms/);
+    vi.useFakeTimers();
+    const ok = { SUBSTRAT_SCOPE_PROMPTS: { fetch: async () => new Response(null, { status: 202 }) } };
+    await kickPlatformDrain(ok, tenantId.parse(ulid()), scopeId.parse(ulid()), 5_000);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -82,11 +82,11 @@ brokerModeContractSuite('adapter-sqlite', async () => {
 });
 
 /**
- * B18's other half on the pure host: a host given no `intentCaps` is an app the control plane's
- * `VERTICAL_INTENT_CAPS_BROKER` does not name. Its scope, live for production's broker, keeps the
+ * B18's other half on the pure host: a host given no `intentCaps` is a script the uploader did not bind
+ * (the issuer whose mail the broker carries, or one uploaded before it bound every app). Its scope, live for production's broker, keeps the
  * cap of 32 exactly as it always read (the shared suite runs with the switch on throughout).
  */
-describe('a live scope whose app the intent-caps switch does not name (B18)', () => {
+describe('a live scope whose script carries no intent-caps binding (B18)', () => {
   it('refuses past the cap, with the message it always had', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'substrat-caps-kept-'));
     const broker = new InProcessDeliveryBroker({ file: join(dir, 'broker.sqlite') });

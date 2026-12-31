@@ -182,8 +182,12 @@ export interface ConnectRoundInput {
   /** The principal whose in-scope check authorized the round; stamped on the connection as `createdBy`. */
   principal: string;
   returnUrl?: string;
+  /** Instead of `returnUrl`: a path on the connect origin itself (the dashboard), for a round started there. */
+  returnPath?: string;
   subjectRef?: string;
   owner?: 'tenant' | 'scope';
+  /** The one connection the round may renew (`ConnectStateClaim.renews`). Only an app-defined provider's round holds to it. */
+  renews?: string;
   /** Epoch ms after which the state verifies no more. */
   expiresAtMs: number;
 }
@@ -224,6 +228,11 @@ export async function mintConnectRound(
         'pasted through /internal/connections/upsert instead',
       404,
     );
+  }
+
+  // Only the platform's own callback reads the claim; another provider's would store without it.
+  if (input.renews !== undefined && options.flows[input.provider]) {
+    throw new ConnectUrlRelayError(`'${input.provider}' is connected again from its own connect link`, 409);
   }
 
   // The vertical comes from THIS directory's record, never from the caller — the same law
@@ -277,6 +286,15 @@ export async function mintConnectRound(
     });
   }
 
+  let returnUrl = input.returnUrl;
+  if (input.returnPath !== undefined) {
+    // Built here from the platform's own origin, so there is no caller's host to vouch for.
+    const origin = new URL(options.connectOrigin).origin;
+    const back = URL.canParse(input.returnPath, origin) ? new URL(input.returnPath, origin) : null;
+    if (back?.origin !== origin) throw new ConnectUrlRelayError('returnPath is not a path on the dashboard', 400);
+    returnUrl = back.href;
+  }
+
   const expiresAtMs = input.expiresAtMs;
   const token = await signConnectState(options.connectState!, {
     tenantId: input.tenantId,
@@ -284,9 +302,10 @@ export async function mintConnectRound(
     vertical: rec.vertical,
     provider: input.provider,
     principal: input.principal,
-    ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}),
+    ...(returnUrl ? { returnUrl } : {}),
     ...(input.subjectRef ? { subjectRef: input.subjectRef } : {}),
     ...(input.owner === 'scope' ? { owner: 'scope' as const } : {}),
+    ...(input.renews !== undefined ? { renews: input.renews } : {}),
     exp: expiresAtMs,
   });
 

@@ -45,6 +45,7 @@ import { jobStartMod } from './job-start-module.js';
 import { platformContractMod } from './platform-contract-module.js';
 import { processMod } from './process-module.js';
 import { containerPassMod } from './container-pass-module.js';
+import { sreqMod } from './subject-request-module.js';
 import { erasureMod, erasureOtherMod } from './erasure-module.js';
 import { bindMod } from './bind-module.js';
 import { uploadLinkMod } from './upload-link-module.js';
@@ -55,7 +56,9 @@ import { retentionMod, retentionPurgeMod } from './system-remove-module.js';
 import { manyMigrationsMod } from './many-migrations.js';
 import { commentedDdlMod } from './migration-comments.js';
 import { moduleObjectsMod } from './module-objects.js';
+import { schemaCarryMod } from './schema-carry.js';
 import { generatedColumnsMod } from './generated-columns.js';
+import { dumpValuesMod } from './dump-values.js';
 import { fenceDeclaredMod, fenceReusedRightMod, fenceReusedWrongMod, fenceUndeclaredMod, fenceWideMod } from './migration-fence.js';
 import {
   assertAllowed,
@@ -2095,9 +2098,10 @@ export const listModManifest = moduleManifest.parse({
     // something to prove against a column with ties in it.
     {
       entityType: 'listorder',
-      sortable: ['number', 'status', 'id'],
+      sortable: ['number', 'status', 'id', 'hold'],
       // `hold` is NULLABLE, and null means something (#1088): it is how the suite holds
-      // a `null` filter to `IS NULL` rather than to an `= NULL` that matches nothing.
+      // a `null` filter to `IS NULL` rather than to an `= NULL` that matches nothing, and a walk
+      // sorted by it to every row, the ones with no value included.
       filterable: ['status', 'kind', 'hold'],
       table: 'list_orders',
       idColumn: 'id',
@@ -3293,6 +3297,9 @@ export const contractTestModules: ModuleRegistration[] = [
   // D-85 (#3752): a job placed in a container, for `containerPassContractSuite`. Inert for every other
   // suite — nothing else invokes a `cp/*` operation, starts its job or grants its entitlement.
   containerPassMod,
+  // Subject access, source (d): writes stored requests about a person. Inert for every other suite —
+  // nothing else invokes a `sreq/*` operation or grants its entitlement.
+  sreqMod,
   atomicMod,
   searchMod,
   listMod,
@@ -3327,9 +3334,14 @@ export const contractTestModules: ModuleRegistration[] = [
   // #2820: a module's own index and triggers across a restore. Inert for every other suite — only
   // `moduleObjectsContractSuite` grants its entitlement.
   moduleObjectsMod,
+  // `schemaCarryContractSuite` grants its entitlement.
+  schemaCarryMod,
   // A table with generated columns across a restore. Inert for every other suite — only
   // `generatedColumnsContractSuite` grants its entitlement or reads `gen_items`.
   generatedColumnsMod,
+  // Each kind of value SQLite stores, across a copy. Inert for every other suite: only
+  // `dumpValuesContractSuite` grants its entitlement or reads `val_items`.
+  dumpValuesMod,
   // #2553: a module with more migrations than the applied-migrations read once capped at. Every
   // scope in the kit carries it, so the #1236 case reads back over 100 rows on every adapter.
   manyMigrationsMod,

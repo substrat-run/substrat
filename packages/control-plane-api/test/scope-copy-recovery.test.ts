@@ -2,9 +2,10 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
-  CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, SCOPE_COPY_LEASE_MS, carriedAwayDump, copyRestoreFenceLapsed, dumpMetaValue, ulid,
+  BACKFILL_MOVE_ID, CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, SCOPE_COPY_LEASE_MS, STRANDED_MOVE_ID, carriedAwayDump, copyRestoreFenceLapsed, dumpMetaValue, ulid,
   webCryptoSecretBox, type CopyRestoreFence, type LoadMarker,
 } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
@@ -12,6 +13,7 @@ import { fakeBucket } from './fake-r2-bucket.js';
 import { heldVersion } from './held-manifest.js';
 import {
   ControlPlaneError,
+  type ControlPlaneApiOptions,
   createControlPlaneApi,
   createR2BackupStore,
   settleExpiredScopeScriptCopies,
@@ -22,6 +24,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { KEPT_COPY_WAIT_MS } from '../src/api.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 import { expectOwed } from './helpers/owed.js';
 
@@ -65,6 +68,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     storesOf(ref).get(sid) ?? { tables: [], loadStamp: null, revision: null };
   const deployment = (ref: string): VerticalClient =>
     ({
+      scriptRef: ref,
       exportScope: async (sid: string) => storeOf(ref, sid).tables,
       exportScopeStamped: async (sid: string) => {
         const read = storeOf(ref, sid);
@@ -453,9 +457,21 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect((await call(sid)).status).toBe(200);
       const before = storeOf(from, sid);
       storesOf(from).set(sid, { ...before, tables: notes('kept', 'late write'), revision: '2' });
-      await sweepScopeScriptCopies(cleanup());
+      const { moveId } = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).find((c) => c.scriptRef === from)!;
+      // A row or a settle that cannot be written leaves the copy to the next sweep, and the row is filed once.
+      for (const verb of ['recordOpsFailure', 'settleScopeScriptCopy'] as const) {
+        const away = vi.spyOn(host.admin, verb).mockRejectedValueOnce(new Error('directory away'));
+        await sweepScopeScriptCopies(cleanup(), { tenantId: t, scopeId: sid });
+        away.mockRestore();
+        expect((await ledgerByRef(sid))[from]).toBe('eligible');
+      }
+      await sweepScopeScriptCopies(cleanup(), { tenantId: t, scopeId: sid });
       expect((await ledgerByRef(sid))[from]).toBe('kept');
       expect(storeOf(from, sid).tables).toEqual(notes('kept', 'late write'));
+      // Staff's own row, naming the scope and the move by id and nothing of the app's.
+      const told = await host.admin.listOpsFailures(staff, { scopeId: sid });
+      expect(told).toMatchObject([{ operation: 'scope.carry', stage: 'source-copy-kept', tenantId: null, vertical: null, status: 409, code: 'conflict', reference: moveId }]);
+      expect(told[0]!.message).not.toContain(slug);
     });
 
     it(`a ${move} that fails keeps its source, and the sweep leaves it`, async () => {
@@ -475,6 +491,24 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(storeOf(from, sid).tables).toEqual(notes('kept'));
     });
   }
+
+  it('two moves of one scope that each keep their old copy file a row each, in one sweep', async () => {
+    await servingOnce();
+    const sid = await install();
+    const leave = [
+      [refOf.get(versions.v1)!, await app.request(`/tenants/${t}/scopes/${sid}/adopt-serving`, { method: 'POST', headers: asStaff })],
+      [SERVING, await app.request(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { method: 'POST', headers: asStaff, body: JSON.stringify({ vertical: TARGET }) })],
+    ] as const;
+    for (const [from, res] of leave) {
+      expect(res.status, await res.clone().text()).toBe(200);
+      storesOf(from).set(sid, { ...storeOf(from, sid), tables: notes('kept', 'late write'), revision: '2' });
+    }
+    const moves = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((c) => c.role === 'source').map((c) => c.moveId);
+    expect(new Set(moves).size).toBe(2);
+    await sweepScopeScriptCopies(cleanup(), { tenantId: t, scopeId: sid });
+    const told = await host.admin.listOpsFailures(staff, { scopeId: sid });
+    expect(told.map((row) => row.reference).sort()).toEqual([...moves].sort());
+  });
 
   // A fork writes a copy into a script before anything routes the new scope there: the preview's
   // restore into the PR version's script, a snapshot's copy inside its source's script. Both are
@@ -628,6 +662,60 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     expect(await host.admin.scopeErasureEpoch(staff, t, sid)).toBe(before + 1);
     // The restore was issued under the epoch from before the dump, so it was refused and landed nothing.
     expect(storeOf(to, sid).tables).not.toEqual(notes('kept'));
+  });
+
+  it('a carry is in the ledger before it reads its source, so a removal made meanwhile finds it', async () => {
+    const sid = await fresh('carry-entry');
+    let open: unknown;
+    hooks.exported = async (ref, s) => {
+      if (ref === refOf.get(versions.v1) && s === sid) open ??= await ledgerOf(sid);
+    };
+    expect((await push('carry-entry', 'v2')).status).toBe(200);
+    expect(open).toEqual({ v1: 'pending', v2: 'pending' });
+  });
+
+  /** A push whose destination is found wiped at the tail's check, so the source is exported again; `during` runs as it is. */
+  const recarried = async (tag: string, during: (openHere: string[]) => Promise<void>) => {
+    const sid = await fresh(tag);
+    const to = refOf.get(versions.v2)!;
+    const from = refOf.get(versions.v1)!;
+    const entries = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((e) => e.scriptRef === to);
+    let known: string[] | undefined;
+    hooks.read = async (ref, s) => {
+      if (ref !== to || s !== sid || known) return;
+      known = (await entries()).map((e) => e.moveId);
+      storesOf(to).set(sid, { tables: carriedAwayDump({ to: from, at: new Date().toISOString() }), loadStamp: ulid(), revision: null });
+      hooks.exported = async (ref2, s2) => {
+        if (ref2 !== from || s2 !== sid) return;
+        await during((await entries()).filter((e) => e.state === 'pending' && !known!.includes(e.moveId)).map((e) => e.moveId));
+        delete hooks.exported; // a `during` that throws runs again at each retry of the export
+      };
+    };
+    const res = await push(tag, 'v2');
+    return { sid, to, res, entries };
+  };
+
+  it('a re-carry is in the ledger before it reads its source, so a removal made meanwhile finds it', async () => {
+    let open: string[] | undefined;
+    const { sid, to, entries } = await recarried('recarry-entry', async (here) => { open = here; });
+    expect(open).toHaveLength(1);
+    expect((await entries()).find((e) => e.moveId === open![0])?.state).toBe('done');
+    expect(storeOf(to, sid).tables).toEqual(notes('kept'));
+  });
+
+  it('a re-carry whose export fails leaves no entry of its own open', async () => {
+    let open: string[] | undefined;
+    let tries = 0;
+    const { sid, to, entries } = await recarried('recarry-export-fails', async (here) => {
+      open = here;
+      tries += 1;
+      throw new ControlPlaneError(500, 'the export failed');
+    });
+    delete hooks.exported;
+    expect(tries).toBe(2); // the export and its one retry: it never succeeded
+    expect(storeOf(to, sid).tables).not.toEqual(notes('kept'));
+    expect(open).toHaveLength(1);
+    expect((await entries()).find((e) => e.moveId === open![0])?.state).toBe('done');
   });
 
   it('a source built before the fence is never wiped: the carry and the sweep both leave it retained (#3230)', async () => {
@@ -816,6 +904,148 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     }
   });
 
+  // #5537: an entry already stranded is neither asked again nor settled by a later reap's drain.
+  it('a reap leaves a stranded entry as it is: its script is not asked, and the entry stays named', async () => {
+    const old = `${slug}-stranded-before`;
+    noDeleteVerb.add(old);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      db.prepare("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')").run(t, sid, old, ulid());
+      expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: false });
+      expect(await ledgerByRef(sid)).toEqual({ [old]: 'stranded' });
+      expect((await host.admin.listOpsFailures(staff, { scopeId: sid })).filter((f) => f.stage === 'storage-stranded')).toEqual([]);
+    } finally {
+      db.close();
+      noDeleteVerb.delete(old);
+    }
+  });
+
+  // #5537: what a reap could not wipe stays in the ledger as `stranded`, and no settle takes it back.
+  it('a reap that strands storage leaves that script stranded, settles the rest, and nothing settles the stranded entry', async () => {
+    const old = `${slug}-predates-delete-ledgered`;
+    noDeleteVerb.add(old);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    const rows = (sid: ScopeId) => db.prepare(
+      'SELECT script_ref AS ref, move_id AS move, state, stranded_class AS class FROM scope_script_copies WHERE scope_id = ? ORDER BY script_ref, move_id',
+    ).all(sid);
+    try {
+      // The route, which no entry names, cannot delete; a backfilled copy elsewhere can.
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      await host.admin.setScopeServingRef(staff, t, sid, old);
+      const v1 = refOf.get(versions.v1)!;
+      expect(await host.admin.backfillScopeScriptCopy(staff, t, sid, v1)).toBe('recorded');
+      expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: true });
+      expect(rows(sid)).toEqual([
+        { ref: old, move: STRANDED_MOVE_ID, state: 'stranded', class: null },
+        { ref: v1, move: BACKFILL_MOVE_ID, state: 'done', class: null },
+      ].sort((a, b) => a.ref.localeCompare(b.ref)));
+      // No settle moves it, a `done` included; a second strand writes nothing.
+      for (const to of ['done', 'retained', 'stranded'] as const) {
+        expect(await host.admin.settleScopeScriptCopy(staff, t, sid, old, STRANDED_MOVE_ID, to)).toBe(false);
+      }
+      expect(rows(sid).find((r) => (r as { ref: string }).ref === old)).toMatchObject({ state: 'stranded' });
+
+      // A stranded backfilled entry is not superseded by a tracked entry of the same script settling done.
+      const other = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: other, vertical: slug });
+      db.prepare(`INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')`)
+        .run(t, other, old, BACKFILL_MOVE_ID);
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, other, old, move, { role: 'destination' });
+      expect(await host.admin.settleScopeScriptCopy(staff, t, other, old, move, 'done')).toBe(true);
+      expect(rows(other)).toEqual([
+        { ref: old, move: BACKFILL_MOVE_ID, state: 'stranded', class: null },
+        { ref: old, move, state: 'done', class: null },
+      ].sort((a, b) => a.move.localeCompare(b.move)));
+    } finally {
+      db.close();
+      noDeleteVerb.delete(old);
+    }
+  });
+
+  // #5537: one storage is one stranded entry and one record, however often the reap is tried.
+  it('a reap tried again after a strand on the route leaves one entry and one record for that storage', async () => {
+    const route = `${slug}-a-route-predates-delete`;
+    const other = `${slug}-z-other-away`;
+    noDeleteVerb.add(route);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      await host.admin.setScopeServingRef(staff, t, sid, route);
+      expect(await host.admin.backfillScopeScriptCopy(staff, t, sid, route)).toBe('recorded');
+      expect(await host.admin.backfillScopeScriptCopy(staff, t, sid, other)).toBe('recorded');
+      // The first try strands the route, then cannot reach the other script; the second reaches it.
+      const away = { ...cleanup(), resolveRef: async (ref: string) => (ref === other ? null : deployment(ref)) };
+      await expect(reapScopeScriptCopies(away, t, sid)).rejects.toThrow(/cannot be reached/);
+      expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: true });
+      expect(db.prepare('SELECT script_ref AS ref, move_id AS move, state FROM scope_script_copies WHERE scope_id = ? ORDER BY script_ref').all(sid)).toEqual([
+        { ref: route, move: BACKFILL_MOVE_ID, state: 'stranded' },
+        { ref: other, move: BACKFILL_MOVE_ID, state: 'done' },
+      ]);
+      expect((await host.admin.listOpsFailures(staff, { scopeId: sid })).filter((f) => f.stage === 'storage-stranded')).toHaveLength(1);
+    } finally {
+      db.close();
+      noDeleteVerb.delete(route);
+    }
+  });
+
+  // #5537: an old strand does not hide a script used again since: its new copy is asked like any other.
+  it('a reap asks a script that holds a new live entry beside its stranded one', async () => {
+    const used = `${slug}-used-again`;
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      await host.admin.setScopeServingRef(staff, t, sid, used);
+      db.prepare("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')").run(t, sid, used, ulid());
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, sid, used, move, { role: 'destination' });
+      expect(await host.admin.settleScopeScriptCopy(staff, t, sid, used, move, 'retained')).toBe(true);
+      storesOf(used).set(sid, { tables: notes('again'), loadStamp: ulid(), revision: '1' });
+      expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: false });
+      expect(storesOf(used).has(sid)).toBe(false);
+      expect(db.prepare('SELECT state FROM scope_script_copies WHERE scope_id = ? ORDER BY state').all(sid)).toEqual([{ state: 'done' }, { state: 'stranded' }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  // #5537: the slug fallback does not ask or record again a script the drain before it stranded.
+  it('the slug fallback after the drain stranded the same script leaves one entry and one record', async () => {
+    const { sid } = await unrouted({ fork: true });
+    expect(await host.admin.backfillScopeScriptCopy(staff, t, sid, SERVING)).toBe('recorded');
+    noDeleteVerb.add(SERVING);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      const res = await bySlug.request(`/tenants/${t}/scopes/${sid}`, { method: 'DELETE', headers: asStaff });
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await res.json()).toMatchObject({ storageStranded: true });
+      expect(db.prepare('SELECT move_id AS move, state FROM scope_script_copies WHERE scope_id = ?').all(sid)).toEqual([{ move: BACKFILL_MOVE_ID, state: 'stranded' }]);
+      expect((await host.admin.listOpsFailures(staff, { scopeId: sid })).filter((f) => f.stage === 'storage-stranded')).toHaveLength(1);
+    } finally {
+      db.close();
+      noDeleteVerb.delete(SERVING);
+    }
+  });
+
+  // #5537: the reap's slug fallback strands under the script its client names.
+  it('a reap through the deployment the app resolves to records the stranded entry under that script', async () => {
+    const { sid } = await unrouted({ fork: true });
+    noDeleteVerb.add(SERVING);
+    try {
+      const res = await bySlug.request(`/tenants/${t}/scopes/${sid}`, { method: 'DELETE', headers: asStaff });
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await res.json()).toMatchObject({ storageStranded: true });
+      expect(await ledgerByRef(sid)).toEqual({ [SERVING]: 'stranded' });
+    } finally {
+      noDeleteVerb.delete(SERVING);
+    }
+  });
+
   // Review r4: a fork of a bound source routes by its bound version, not by a pin to that
   // version's script, so binding the fork onward carries its data like any other scope's.
   it('a snapshot of a bound source routes by its version, and a later bind carries its data', async () => {
@@ -870,7 +1100,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       (await backed().request(`/tenants/${t}/scopes/${sid}/backups`, { headers: asStaff })).json();
     const statusOf = async (sid: ScopeId) => (await host.admin.getScopeRecord(staff, t, sid))!.status;
     const bucket = fakeBucket().bucket;
-    const backed = () => createControlPlaneApi({
+    const backed = (more: Partial<ControlPlaneApiOptions> = {}) => createControlPlaneApi({
+      ...more,
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       resolveVertical: async () => deployment(SERVING),
@@ -1007,13 +1238,95 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       return { sid, from };
     };
 
-    it('resolving the kept copy lifts the refusal, though the ledger still says kept; a store that cannot answer refuses', async () => {
+    /** The staff list's rows of one scope, over every page. */
+    const listedKept = async (sid: ScopeId, { limit, ...more }: { limit?: number } & Partial<ControlPlaneApiOptions> = {}) => {
+      const copies: { scopeId: ScopeId; scriptRef: string; moveId: string; kept: unknown }[] = [];
+      let cursor: string | null = null;
+      do {
+        const q = new URLSearchParams({ ...(cursor ? { cursor } : {}), ...(limit ? { limit: String(limit) } : {}) });
+        const res = await backed(more).request(`/scope-copies/kept?${q}`, { headers: asStaff });
+        expect(res.status, await res.clone().text()).toBe(200);
+        const page = (await res.json()) as { copies: typeof copies; nextCursor: string | null };
+        expect(page.nextCursor).not.toBe(cursor ?? '');
+        copies.push(...page.copies);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return copies.filter((copy) => copy.scopeId === sid);
+    };
+    /** One more `kept` entry of a script, as a later move's sweep leaves it. */
+    const keptAgain = async (sid: ScopeId, script: string) => {
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, sid, script, move, { role: 'source' });
+      await host.admin.settleScopeScriptCopy(staff, t, sid, script, move, 'kept');
+      return move;
+    };
+
+    it('staff see a kept copy without naming it, one that cannot be asked too, and a resolved one no more', async () => {
+      const { sid, from } = await keptElsewhere(false);
+      const row = { tenantId: t, scopeId: sid, scriptRef: from, moveId: expect.any(String) };
+      expect(await listedKept(sid)).toEqual([{ ...row, kept: { keptAt: '2026-10-03T00:00:00.000Z' } }]);
+      hooks.kept = async () => { throw new ControlPlaneError(503, 'the script did not answer'); };
+      expect(await listedKept(sid)).toEqual([{ ...row, kept: null }]);
+      hooks.kept = async () => { throw new ControlPlaneError(502, 'app is not reachable: Worker not found.'); };
+      expect(await listedKept(sid)).toEqual([{ ...row, kept: null, scriptGone: true }]);
+      delete hooks.kept;
+
+      const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
+        method: 'POST', headers: asStaff, body: JSON.stringify({ script: from, action: 'restore-forward', acknowledge: { replacesLiveWritesSince: '2026-10-03T00:00:00.000Z' } }),
+      });
+      expect(resolved.status, await resolved.clone().text()).toBe(200);
+      expect((await ledgerByRef(sid))[from]).toBe('done');
+      expect(await listedKept(sid)).toEqual([]);
+    });
+
+    it('one store that never answers does not hold the list: it is listed as one that cannot be asked', async () => {
+      const { sid } = await keptElsewhere(false);
+      hooks.kept = () => new Promise<void>(() => {});
+      const listed = await listedKept(sid, { keptCopyWaitMs: 20 });
+      delete hooks.kept;
+      expect(listed).toEqual([expect.objectContaining({ kept: null })]);
+      expect(KEPT_COPY_WAIT_MS).toBe(5_000);
+    });
+
+    it('a kept copy behind entries whose store keeps nothing is reached by the cursor, and named once', async () => {
+      const older = await install();
+      for (const script of ['resolved-1', 'resolved-2']) await keptAgain(older, script);
+      const { sid, from } = await keptElsewhere(false);
+      await keptAgain(sid, from);
+      expect(await listedKept(older, { limit: 1 })).toEqual([]);
+      expect(await listedKept(sid, { limit: 1 })).toEqual([expect.objectContaining({ scriptRef: from, kept: { keptAt: '2026-10-03T00:00:00.000Z' } })]);
+    });
+
+    it('a copy kept again while the resolution is recorded keeps its own ledger entry', async () => {
+      const { sid, from } = await keptElsewhere(false);
+      const [first] = await listedKept(sid);
+      let again = '';
+      const record = host.admin.recordKeptCopyResolution.bind(host.admin);
+      const recorded = vi.spyOn(host.admin, 'recordKeptCopyResolution').mockImplementation(async (...args) => {
+        await record(...args);
+        again = await keptAgain(sid, from);
+      });
+      const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
+        method: 'POST', headers: asStaff, body: JSON.stringify({ script: from, action: 'discard', acknowledge: { discard: true } }),
+      });
+      recorded.mockRestore();
+      expect(resolved.status, await resolved.clone().text()).toBe(200);
+      const entries = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
+      const stateOf = (move: string) => entries.find((copy) => copy.moveId === move)?.state;
+      expect([stateOf(first!.moveId), stateOf(again)]).toEqual(['done', 'kept']);
+    });
+
+    it('resolving the kept copy lifts the refusal, even where its ledger entry was left at kept; a store that cannot answer refuses', async () => {
       const { sid, from } = await keptElsewhere();
+      const settle = vi.spyOn(host.admin, 'settleScopeScriptCopy').mockRejectedValueOnce(new Error('the directory did not answer'));
       const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
         method: 'POST', headers: asStaff, body: JSON.stringify({ script: from, action: 'discard', acknowledge: { discard: true } }),
       });
       expect(resolved.status, await resolved.clone().text()).toBe(200);
+      expect(settle).toHaveBeenCalledOnce();
+      settle.mockRestore();
       expect((await ledgerByRef(sid))[from]).toBe('kept');
+      expect(await listedKept(sid)).toEqual([]);
 
       hooks.kept = async () => { throw new ControlPlaneError(503, 'the script did not answer'); };
       expect((await reapScope(sid, true)).status).toBe(503);
@@ -1046,6 +1359,36 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(error).toMatch(/NOT archived and still serves.*archive it without a copy/);
       expect(error).not.toContain('backup=false');
       expect(await statusOf(sid)).toBe('active');
+    });
+
+    it('a fork’s delete refuses a kept copy before anything goes, and deleting without a copy wipes both stores', async () => {
+      await servingOnce();
+      const prod = await install();
+      const fork = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: fork, vertical: slug, forkedFrom: prod, kind: 'archive' });
+      await host.admin.activateScope(staff, t, fork);
+      const from = refOf.get(versions.v1)!;
+      await host.admin.setScopeServingRef(staff, t, fork, SERVING);
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, fork, from, move, { role: 'source', leaseMs: SCOPE_COPY_LEASE_MS });
+      await host.admin.settleScopeScriptCopy(staff, t, fork, from, move, 'kept');
+      storesOf(SERVING).set(fork, { tables: notes('serving'), loadStamp: ulid(), revision: '1' });
+      storesOf(from).set(fork, { tables: notes('kept', 'late write'), loadStamp: ulid(), revision: '2' });
+      keptIn.add(`${from} ${fork}`);
+      const del = (body: unknown) => backed().request(`/tenants/${t}/scopes/${fork}/delete`, { method: 'POST', headers: asStaff, body: JSON.stringify(body) });
+
+      const refused = await del({});
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ reason: 'kept_copy', copyRefused: true });
+      expect(await statusOf(fork)).toBe('active');
+      expect(storeOf(SERVING, fork).tables).toEqual(notes('serving'));
+      expect(storeOf(from, fork).tables).toEqual(notes('kept', 'late write'));
+      expect(await backupsOf(fork)).toEqual([]);
+
+      const deleted = await del({ withoutCopy: { reason: 'the kept copy is not wanted' } });
+      expect(deleted.status, await deleted.clone().text()).toBe(200);
+      expect(await host.admin.getScopeRecord(staff, t, fork)).toBeUndefined();
+      expect([storesOf(SERVING).has(fork), storesOf(from).has(fork)]).toEqual([false, false]);
     });
 
     it('refuses while a kept copy is in another script, saying how many, and backup=false is the way past', async () => {

@@ -4,6 +4,7 @@ import type { Partition, PartitionLayout } from './partitioned-adapter.js';
 import { partitionOf, type Claim, type QueryMethod } from './partition-route.js';
 import { partitionedPeople, type People } from './people.js';
 import type { PersonOpName } from './person-ops.js';
+import type { KeeperRpc } from './rewind-door.js';
 
 /**
  * The partitioned adapter's partitions, as Durable Objects (`AuthPartitionDO`, `src/auth-do.ts`), reached by RPC.
@@ -13,7 +14,7 @@ import type { PersonOpName } from './person-ops.js';
  */
 
 /** What a partition object answers. */
-export interface PartitionRpc {
+export interface PartitionRpc extends KeeperRpc {
   query(method: QueryMethod, args: Record<string, unknown>): Promise<unknown>;
   claimFind(kind: Claim, value: string): Promise<ClaimedBucket | undefined>;
   claimPut(kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner, expiresAt?: number): Promise<ClaimAnswer>;

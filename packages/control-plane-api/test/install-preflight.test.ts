@@ -248,6 +248,14 @@ describe('the install preflight (#3611)', () => {
       status: 'failed',
       error: expect.stringContaining(`install_bound: ${label}`),
     });
+    // #4401: a bind that lands after the guard has read is refused by the archive's own write, asked by the
+    // route or by the app. The drain keeps the thrown request pending, and its next pass gets the guard's sentence.
+    const unread = [vi.spyOn(host.admin, 'contractBindingsTo').mockResolvedValue([]), vi.spyOn(host.admin, 'peerBindings').mockResolvedValue([])];
+    const late = await archive(shelf);
+    expect([late.status, JSON.stringify(await late.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label} was bound`)]);
+    await expect(archiveScopeHandler({ host, actor: staff })({ tenantId: installer, scopeId: other, vertical: 'shelf' }, asked))
+      .rejects.toMatchObject({ code: 'conflict' });
+    for (const spy of unread) spy.mockRestore();
     const moved = await app.request(`/tenants/${installer}/scopes/${shelf}/rebind-vertical`, {
       method: 'POST',
       headers: { ...asStaff, 'content-type': 'application/json' },

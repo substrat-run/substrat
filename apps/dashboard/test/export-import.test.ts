@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { MASKED_DUMP_MARKER, MASKED_RESTORE_REFUSAL, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { MODULES, provisionDashboard, type DashboardNode } from '../src/index.js';
@@ -108,6 +108,7 @@ describe('Dashboard export & import — dump out, dump in, safety copy', () => {
         name: 'imported_notes',
         ddl: 'CREATE TABLE imported_notes (id TEXT PRIMARY KEY, body TEXT)',
         columns: ['id', 'body'],
+        objects: [],
         rows: [['n1', 'hello from local dev']],
       },
     ];
@@ -132,6 +133,17 @@ describe('Dashboard export & import — dump out, dump in, safety copy', () => {
     const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
     const events = await walkAll(dash, 'dashboard/app-events', { appScopeId: appScope });
     expect(events.find((e) => e.kind === 'data-restored')?.detail).toContain(result.safetyCopyId);
+  });
+
+  it.each(['carries the mark', 'only says so'])('refuses a masked export that %s over the app, before the safety copy', async (how) => {
+    const { node, appScope } = await makeTeamWithApp();
+    const dump = await exportAppData(host, { node, appScopeId: appScope });
+    const file = how === 'only says so' ? { tables: dump.tables, masked: true } : { tables: [...dump.tables, MASKED_DUMP_MARKER] };
+    await expect(restoreAppData(host, { node, appScopeId: appScope, ...file })).rejects.toThrow(MASKED_RESTORE_REFUSAL);
+    expect(await listAppSnapshots(host, { node, appScopeId: appScope })).toEqual([]);
+    const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    const events = await walkAll(dash, 'dashboard/app-events', { appScopeId: appScope });
+    expect(events.map((e) => e.kind)).not.toContain('data-restored');
   });
 
   it("an upload naming its real source re-points exactly; with no provenance it falls back (#1869)", async () => {
@@ -168,6 +180,32 @@ describe('Dashboard export & import — dump out, dump in, safety copy', () => {
     await restoreAppData(host, { node, appScopeId: appScope, tables: planted(dump.tables) });
     expect(await objectOf('principal:ann')).toEqual([`scope:${appScope}`]);
     expect(await objectOf('principal:bob')).toEqual([`scope:${appScope}`]);
+  });
+
+  it('an upload the load would refuse for its schema is refused before the safety copy, saying what to do', async () => {
+    const { node, appScope } = await makeTeamWithApp();
+    const dump = await exportAppData(host, { node, appScopeId: appScope });
+    // A file that says it looked for indexes, triggers and views and still names none for a table: no
+    // export writes that, so it is judged as it is, and refused.
+    const mixed = dump.tables.map(({ objects: _, ...table }) => table);
+    await expect(restoreAppData(host, { node, appScopeId: appScope, tables: mixed })).rejects.toThrow(
+      / had\. The app was not changed\. Ask support, who can load it with a written reason\.$/,
+    );
+    expect(await listAppSnapshots(host, { node, appScopeId: appScope })).toHaveLength(0);
+    const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    expect((await walkAll(dash, 'dashboard/app-events', { appScopeId: appScope })).some((e) => e.kind === 'data-restored')).toBe(false);
+  });
+
+  it('a file that names none of the app\'s schema, as every export before it, loads and names what was not put back', async () => {
+    const { node, appScope } = await makeTeamWithApp();
+    const dump = await exportAppData(host, { node, appScopeId: appScope });
+    const old = dump.tables.map(({ objects: _o, objectKinds: _k, ...table }) => table);
+    const out = await restoreAppData(host, { node, appScopeId: appScope, tables: old });
+    // Each named as the person reads it, a unique index as unique.
+    const held = dump.tables.flatMap((t) => (t.objects ?? []).map((o) => `${/^\s*create\s+unique\s/i.test(o.ddl) ? 'unique ' : ''}${o.type} ${o.name}`));
+    expect(held.length).toBeGreaterThan(0);
+    expect(out.notPutBack).toEqual(held);
+    expect(await listAppSnapshots(host, { node, appScopeId: appScope })).toHaveLength(1);
   });
 
   it('a caller with no role in the team can neither export nor restore, and a refused restore forks nothing', async () => {

@@ -154,6 +154,12 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     await host.admin.createTenant(staff, { id, slug: name, name });
     return id;
   };
+  /** A scope's row, written before it is provisioned, as every caller of the install route does. */
+  const recorded = async (t: TenantId, vertical: string) => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical } as never);
+    return s;
+  };
   const door = (script: string) => (scripts.get(script) ?? []).find((b) => b.name === SCOPE_PROMPTS_BINDING);
   /** The tenant's store binding as the ledger holds it, as an upload sends it. */
   const storeBinding = async (t: TenantId, slug: string) => {
@@ -177,7 +183,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     const before = uploads.length;
     const res = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
       method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner, slug: 'main', name: 'Main' }),
+      body: JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner, slug: 'main', name: 'Main' }),
     });
     expect(res.status, await res.clone().text()).toBe(201);
     await attachedByUpload(stem, t, slug, before);
@@ -255,11 +261,12 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     });
     expect(res.status, await res.clone().text()).toBe(200);
   };
-  const install = (app: ReturnType<typeof appOf>, slug: string, t: TenantId) =>
-    app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
-      method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner, slug: 'main', name: 'Main' }),
+  const install = async (app: ReturnType<typeof appOf>, slug: string, t: TenantId) => {
+    const body = JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner, slug: 'main', name: 'Main' });
+    return app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
+      method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body,
     });
+  };
   /**
    * A plane whose uploader runs `during` ahead of the first upload of `versionId` to `script` once armed, so a
    * promote's upload and record land while the store attach's upload is in flight and the attach's lands last.
@@ -430,7 +437,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     const before = uploads.length;
     const res = await app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
       method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner, slug: 'main', name: 'Main' }),
+      body: JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner, slug: 'main', name: 'Main' }),
     });
     expect(res.status).toBe(409);
     expect(await res.text()).toContain('values of its own');
@@ -440,11 +447,12 @@ describe('a store attach keeps the doors an upload gave a script', () => {
 
     // Where the withdrawal names the app, the upload is given new values of its own, as its push and promote
     // are; one that could not hold them (no key lists here) refuses rather than carry the shared ones.
-    const installAs = (plane: ReturnType<typeof appOf>, name: string) =>
-      plane.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
-        method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
-        body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner, slug: name, name }),
+    const installAs = async (plane: ReturnType<typeof appOf>, name: string) => {
+      const body = JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner, slug: name, name });
+      return plane.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
+        method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body,
       });
+    };
     const unheld = await installAs(appOf({ wireCredentialWithdraw: 'fleet' }), 'second');
     expect(unheld.status).toBe(409);
     expect(await unheld.text()).toContain('cannot hold values of its own');

@@ -123,4 +123,18 @@ describe('the coverage reading (K-69 safety net)', () => {
     await expect(() => index().rows(ids.slice(0, 101))).rejects.toThrow(/at most 100/);
     expect(await index().rows([])).toEqual([]);
   });
+
+  it('names the tenants a check started rows for, ids only and capped, only where it is asked to', () => {
+    const started = { held: 0, started: 1, overdue: 0, heldEarliestAt: null, heldDueAt: null, unarmed: false };
+    const held = { held: 1, started: 0, overdue: 0, heldEarliestAt: 10, heldDueAt: 10, unarmed: false };
+    const named = tenantDueCoverage({ nameUnheld: true });
+    const plain = tenantDueCoverage();
+    for (const id of ['t-held', ...Array.from({ length: TENANT_DUE_COVERAGE_NAMED + 5 }, (_, i) => `t-${String(i).padStart(2, '0')}`)]) {
+      for (const tally of [named, plain]) tally.add(id, id === 't-held' ? held : started, null);
+    }
+    expect(named.report().unheld).toBe(TENANT_DUE_COVERAGE_NAMED + 5);
+    expect(named.report().unheldNamed).toEqual(Array.from({ length: TENANT_DUE_COVERAGE_NAMED }, (_, i) => `t-${String(i).padStart(2, '0')}`));
+    expect(plain.report()).not.toHaveProperty('unheldNamed');
+    expect(plain.report().unheld).toBe(TENANT_DUE_COVERAGE_NAMED + 5);
+  });
 });

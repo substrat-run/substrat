@@ -52,6 +52,14 @@ const objectForm = (s: ScopeId) =>
   };
 const kvOf = <T = unknown>(s: ScopeId, key: string) => runInDurableObject(stubOf(s), (_i, state) => (state.storage.kv.get(key) as T | undefined) ?? null);
 const alarmOf = (s: ScopeId) => runInDurableObject(stubOf(s), (_i, state) => state.storage.getAlarm());
+/**
+ * Runs the scope's wake once, and returns when it has. Armed ahead, so nothing else runs it: one armed for now
+ * fires by itself, and the test's reads would race it.
+ */
+const runWake = async (s: ScopeId) => {
+  await runInDurableObject(stubOf(s), (_i, state) => state.storage.setAlarm(Date.now() + 3_600_000));
+  expect(await runDurableObjectAlarm(stubOf(s))).toBe(true);
+};
 const stageOf = (s: ScopeId) =>
   runInDurableObject(stubOf(s), (_i, state) => {
     const present = state.storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_substrat_stage'`).toArray();
@@ -247,8 +255,7 @@ describe('a copy left unserved has a time limit', () => {
     expect(await kvOf(s, KEPT_COPY_KEY)).toMatchObject({ side: 'facet', stopped: true });
     expect(await objectForm(s).scopeClassHere()).toBe('supervised');
     expect(await count(t, s)).toBe(2);
-    await runInDurableObject(stubOf(s), (_i, state) => state.storage.setAlarm(Date.now()));
-    await runDurableObjectAlarm(stubOf(s));
+    await runWake(s);
     // The wake records the move: the mark and its timer go with it.
     expect(await kvOf(s, FACET_COPY_KEY)).toBeNull();
     expect(await kvOf(s, KEPT_COPY_KEY)).toBeNull();
@@ -271,10 +278,9 @@ describe('a copy left unserved has a time limit', () => {
     try {
       await runInDurableObject(stubOf(s), (_i, state) => {
         state.storage.kv.put(FACET_MOVE_KEY, { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0, copy } satisfies FacetMoveRegistration);
-        return state.storage.setAlarm(Date.now());
       });
       expect(await kvOf(s, FACET_COPY_KEY)).toBe(s);
-      await runDurableObjectAlarm(stubOf(s));
+      await runWake(s);
       const timer = (await kvOf<KeptCopyTimer>(s, KEPT_COPY_KEY))!;
       expect(timer).toMatchObject({ side: 'facet', tries: 0 });
       await sleep(timer.since + KEPT_COPY_TEST_MS - Date.now() + 5);
@@ -301,10 +307,7 @@ describe('a copy left unserved has a time limit', () => {
       state.storage.kv.put(KEPT_COPY_KEY, { side: 'object', since: 0, tries: 0 } satisfies KeptCopyTimer);
     });
     const failed = vi.spyOn(console, 'error');
-    for (let wake = 0; wake < 2; wake += 1) {
-      await runInDurableObject(stubOf(s), (_i, state) => state.storage.setAlarm(Date.now()));
-      await runDurableObjectAlarm(stubOf(s));
-    }
+    for (let n = 0; n < 2; n += 1) await runWake(s);
     expect(failed.mock.calls.filter(([line]) => line === 'substrat: kept-copy-mark-on-serving-side')).toEqual([
       ['substrat: kept-copy-mark-on-serving-side', { scopeId: s, side: 'object' }],
     ]);
@@ -322,9 +325,8 @@ describe('a copy left unserved has a time limit', () => {
       (instance as unknown as { wipeObjectCopy(): Promise<unknown> }).wipeObjectCopy = async () => ({ wiped: false, reason: 'serving' });
       state.storage.kv.put(OBJECT_COPY_KEY, s);
       state.storage.kv.put(KEPT_COPY_KEY, { side: 'object', since: 0, tries: 0 } satisfies KeptCopyTimer);
-      await state.storage.setAlarm(Date.now());
     });
-    await runDurableObjectAlarm(stubOf(s));
+    await runWake(s);
     const timer = await kvOf<KeptCopyTimer>(s, KEPT_COPY_KEY);
     expect(timer).toMatchObject({ side: 'object', stopped: true });
     expect(warned.mock.calls.filter(([line]) => line === 'substrat: kept-copy-not-wiped')).toEqual([
@@ -446,8 +448,7 @@ describe('a copy left unserved has a time limit', () => {
     const { t, s } = await movedCopyNoTimer();
 
     // The scope's own next wake: a sleeping scope waits for it.
-    await runInDurableObject(stubOf(s), (_i, state) => state.storage.setAlarm(Date.now()));
-    await runDurableObjectAlarm(stubOf(s));
+    await runWake(s);
     const timer = (await kvOf<KeptCopyTimer>(s, KEPT_COPY_KEY))!;
     expect(timer).toMatchObject({ side: 'facet', tries: 0 });
     expect(await alarmOf(s)).toBeLessThanOrEqual(timer.since + KEPT_COPY_TEST_MS);

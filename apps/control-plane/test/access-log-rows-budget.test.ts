@@ -72,3 +72,96 @@ it.each([
     expect(again.statements().filter((s) => s.sql.includes('_substrat_access_log_actor'))).toEqual([]);
   });
 });
+
+/**
+ * One drain of the access log, as the platform pass runs it (`sweepAccessLog`): the read of what has not
+ * left, then, once the sink holds it, the delete of what it shipped, then the prune of rows an earlier
+ * release stamped. Counted against the stamp and the prune it replaces, over the same four shipped rows,
+ * rows written per table (index entries included) and rows read, so a write that creeps back names its
+ * table. The admin log keeps both entries either way.
+ */
+it('one drain of four shipped rows writes each row once as it leaves, and the admin log keeps both entries', async () => {
+  await warmControlPlane(env.CONTROL_PLANE);
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const staff = platformActorId.parse(ulid());
+  let storage!: { sql: SqlStorage; put: unknown };
+  await runInDurableObject(directory(), async (_i, state) => {
+    storage = state.storage as never;
+  });
+  /** Rows read by every statement the directory runs while `work` does. */
+  const readDuring = async (work: () => Promise<void>): Promise<number> => {
+    const proto = Object.getPrototypeOf(storage.sql) as { exec: (...a: unknown[]) => { rowsRead: number } };
+    const exec = proto.exec;
+    const cursors: { rowsRead: number }[] = [];
+    proto.exec = function (this: unknown, ...a: unknown[]) {
+      const c = exec.apply(this, a);
+      cursors.push(c);
+      return c;
+    };
+    try {
+      await work();
+    } finally {
+      proto.exec = exec;
+    }
+    return cursors.reduce((n, c) => n + c.rowsRead, 0);
+  };
+  const reader = platformActorId.parse(ulid());
+  /** A clean log, then four rows waiting, as the read of one pass finds them. */
+  const fourWaiting = async () => {
+    const all = await host.admin.accessLog(staff, { drained: false, order: 'asc', limit: 500 });
+    if (all.length > 0) await host.admin.deleteShippedAccessLog(staff, all.map((r) => r.id), new Date().toISOString());
+    await host.admin.pruneAccessLog(staff, 500);
+    for (let i = 0; i < 3; i++) await host.admin.listVerticals(reader);
+  };
+  const drain = async (shipped: (ids: string[], at: string) => Promise<unknown>) => {
+    const rows = countRowsWritten(() => storage);
+    let read = 0;
+    try {
+      read = await readDuring(async () => {
+        const pending = await host.admin.accessLog(staff, { drained: false, order: 'asc', limit: 500 });
+        expect(pending).toHaveLength(4);
+        await shipped(pending.map((r) => r.id), new Date().toISOString());
+        await host.admin.pruneAccessLog(staff, 500);
+      });
+    } finally {
+      rows.stop();
+    }
+    return { written: rows.total(), read };
+  };
+
+  await fourWaiting();
+  const before = await drain(async (ids, at) => host.admin.markAccessLogDrained(staff, ids[ids.length - 1]!, at));
+  await fourWaiting();
+  const after = await drain(async (ids, at) => host.admin.deleteShippedAccessLog(staff, ids, at));
+  // The read's own access row (3: the row, its key, its index by tenant) either way. Before: four stamps
+  // and four deletes; after: four deletes. The admin log's two entries, `drainAccessLog` and
+  // `pruneAccessLog`, are the same seven rows each either way. Reads: the stamp's walk is gone, and the delete goes by id.
+  expect({ before, after }).toEqual({
+    before: { read: 26, written: { 'control-plane:_substrat_access_log': 3 + 4 + 4, 'control-plane:_substrat_admin_log': 14 } },
+    after: { read: 13, written: { 'control-plane:_substrat_access_log': 3 + 4, 'control-plane:_substrat_admin_log': 14 } },
+  });
+});
+
+/**
+ * A row is removed only once its own shipment is confirmed: the delete is by the shipped ids, so a row
+ * written after the batch was read stays for its own shipment, whatever its id.
+ */
+it('a row not in the batch is not deleted with it, whatever its id', async () => {
+  await warmControlPlane(env.CONTROL_PLANE);
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const staff = platformActorId.parse(ulid());
+  await host.admin.listVerticals(platformActorId.parse(ulid()));
+  const pending = await host.admin.accessLog(staff, { drained: false, order: 'asc', limit: 500 });
+  const last = pending[pending.length - 1]!.id;
+  // An id inside the batch's range: the last id with its last character above '0' set to '0'.
+  const at = [...last].findLastIndex((c) => c !== '0');
+  const other = `${last.slice(0, at)}0${last.slice(at + 1)}`;
+  expect(other < last && !pending.some((r) => r.id === other)).toBe(true);
+  await runInDurableObject(directory(), (instance) => {
+    (instance as unknown as ControlPlaneDO).recordAccess({ id: other, actor: staff, method: 'listVerticals', tenantId: null, scopeId: null, params: null, resultCount: 0, at: new Date().toISOString() });
+  });
+  expect(await host.admin.deleteShippedAccessLog(staff, pending.map((r) => r.id), new Date().toISOString())).toBe(pending.length);
+  const left = await runInDurableObject(directory(), (_i, state) =>
+    state.storage.sql.exec('SELECT drained_at FROM _substrat_access_log WHERE id = ?', other).toArray());
+  expect(left).toEqual([{ drained_at: null }]);
+});

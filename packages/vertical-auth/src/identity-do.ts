@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { SignUpRate } from './sign-up-rate.js';
 import {
   SITE_REGISTRY_DDL,
   recordSite as recordSiteRow,
@@ -70,6 +71,9 @@ import type { LogoutToken, SessionRef } from '@substrat-run/oidc-rp';
  * the configured OIDC issuer; this DO maps verified subjects to scope principals
  * and retains ownership, invites, sites, and the relying party's session secret.
  */
+/** An app setting's own name, the only kind of delivered setting the platform removes. */
+const REMOVABLE_SETTING = /^[A-Z][A-Z0-9_]*$/;
+
 const SCHEMA_STATEMENTS: string[] = [
   // The PROVIDER-AGNOSTIC identity directory (`identity`: a verified `sub` → the Substrat
   // PrincipalId it maps to, per scope — K-22, the same login is a different principal in each
@@ -113,6 +117,9 @@ const SCHEMA_STATEMENTS: string[] = [
 export type IdentityDoEnv = Record<string, never>;
 
 export class IdentityDO extends DurableObject<IdentityDoEnv> {
+  /** Open sign-up's per-minute count (#2773): in this object's memory, forgotten on an eviction. */
+  private readonly signUpRate = new SignUpRate();
+
   constructor(ctx: DurableObjectState, env: IdentityDoEnv) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -136,6 +143,18 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
         'INSERT OR REPLACE INTO scope_config (scope_id, key, value) VALUES (?, ?, ?)',
         scopeId, key, value,
       );
+    }
+  }
+
+  /**
+   * Remove settings the platform delivered to one scope (the dashboard's Env tab removing a value), so
+   * `getScopeConfig` no longer carries them and the app reads each as unset. Only an app setting's own
+   * name is removed: a `substrat:` entry, or any key that is not one, is left as it is, whoever asks.
+   */
+  async removeScopeConfig(scopeId: string, keys: string[]): Promise<void> {
+    for (const key of keys) {
+      if (!REMOVABLE_SETTING.test(key)) continue;
+      this.ctx.storage.sql.exec('DELETE FROM scope_config WHERE scope_id = ? AND key = ?', scopeId, key);
     }
   }
 
@@ -334,6 +353,14 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
   /** Bind a seeded preview's persona to the principal it was seated as (#3108). */
   async bindPersona(scopeId: string, sub: string, principal: string): Promise<void> {
     bindPersonaRow(this.registrySql, scopeId, sub, principal);
+  }
+
+  /**
+   * Take one of this scope's per-minute newcomer admissions (#2773), asked before anything is written
+   * for them. False once the install's `limit` is spent, and always for a limit of 0.
+   */
+  async takeSignUp(scopeId: string, limit: number): Promise<boolean> {
+    return this.signUpRate.take(scopeId, limit, Date.now());
   }
 
   /** Bind a newcomer an open sign-up admitted (#3378), first write wins: the principal `sub` is bound to now. */
@@ -570,6 +597,7 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
 export type IdentityStub = {
   setScopeConfig(scopeId: string, entries: Array<{ key: string; value: string }>): Promise<void>;
   getScopeConfig(scopeId: string): Promise<Record<string, string>>;
+  removeScopeConfig(scopeId: string, keys: string[]): Promise<void>;
   deleteScopeConfig(scopeId: string): Promise<void>;
   authWiring(scopeId: string, session?: SessionRef): Promise<{ config: Record<string, string>; sessionSecret: string; endedBy: string[] }>;
   recordSite(scopeId: string, slug: string, name: string): Promise<void>;
@@ -593,6 +621,7 @@ export type IdentityStub = {
   boundPrincipal(scopeId: string, sub: string): Promise<string | null>;
   bindPersona(scopeId: string, sub: string, principal: string): Promise<void>;
   bindNewcomer(scopeId: string, sub: string, principal: string): Promise<string>;
+  takeSignUp(scopeId: string, limit: number): Promise<boolean>;
   ownerClaimTarget(scopeId: string): Promise<string | null>;
   recordOwnerClaim(scopeId: string, principal: string, link: OwnerClaimLinkRow): Promise<{ previous: string | null } | null>;
   ownerClaimMatches(scopeId: string, tokenHash: string): Promise<boolean>;

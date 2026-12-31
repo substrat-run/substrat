@@ -104,6 +104,33 @@ describe('definePlatformSweeperDO (workerd alarm → runPlatformSweep)', () => {
     expect(second).toEqual(first);
   });
 
+  it('ensureArmed arms again an alarm standing well past, which the runtime will not fire', async () => {
+    const stub = sweeperStub(env.SWEEPER);
+    const undo = await runInDurableObject(stub, (_i, state) => {
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const realGet = storage['getAlarm']!.bind(state.storage);
+      storage['getAlarm'] = (...a: unknown[]) => (set ? realGet(...a) : Promise.resolve(Date.now() - 40_000));
+      const realSet = storage['setAlarm']!.bind(state.storage);
+      let set = false;
+      storage['setAlarm'] = (...a: unknown[]) => {
+        set = true;
+        return realSet(...a);
+      };
+      return () => {
+        delete storage['getAlarm'];
+        delete storage['setAlarm'];
+      };
+    });
+    try {
+      const before = Date.now();
+      const armed = await stub.ensureArmed();
+      expect(armed.armed).toBe(true);
+      expect(armed.alarmAt).toBeGreaterThan(before);
+    } finally {
+      await runInDurableObject(stub, () => undo());
+    }
+  });
+
   it('the alarm runs a pass and re-arms itself', async () => {
     const stub = sweeperStub(env.SWEEPER);
     const before = await sweepCount();

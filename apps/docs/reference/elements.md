@@ -111,7 +111,10 @@ owns every other case, so the app keeps no signed-out code of its own.
     asks the issuer to sign in anew;
   - **no access**, someone signed in with no seat here: who they are, "Use another account",
     "Sign out", and "Ask for access" when `access-url` is set. This needs a session read that tells
-    it apart: `workerDoor({ unbound: true })` (a door module's `DOOR`), or `mountSession`'s `unbound`;
+    it apart: `workerDoor({ unbound: true })` (a door module's `DOOR`), or `mountSession`'s `unbound`.
+    On an unclaimed owner seat reserved for another address it says so, without naming the address
+    (`seatReservedDetail`). The door ends such a sign-in on its own page unless the door module sets
+    `noAccessPage: false`, which an app showing this screen may;
   - **sign-in failed**: the login callback came back with `auth_error=<code>`. The gate says what
     happened in its own words and offers "Try again". Only the code is read, and only a code it
     knows; anything else reads as `failed`. It removes the marker from the address, so a reload
@@ -316,7 +319,9 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   Previous re-reads the page through the link that led to it, so the walk stays a keyset walk.
   There are no page numbers, because a keyset walk can't jump to page 7, and faking it would mean
   an offset that drops and repeats rows while someone writes. "of 132" needs
-  `paged: { total: true }`. `paging="more"` swaps the pager for a single "Load more" that appends.
+  `paged: { total: true }`, which counts the whole filtered list on every page: see
+  [what a total costs](/concepts/model#paged-reads). `paging="more"` swaps the pager for a single
+  "Load more" that appends.
 - **Search** (`source.search`) replaces the page with a ranked result, and the footer says so when
   the read was capped. A term shorter than two characters reads nothing. `searchViews` lists the
   views the search covers; in any other view there's no search box. While a search is showing,

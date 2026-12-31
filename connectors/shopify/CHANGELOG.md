@@ -1,5 +1,15 @@
 # @substrat-run/connector-shopify
 
+## 0.1.0
+
+### Minor Changes
+
+- f968103: Shopify serves the connector call contract's `prepare` role: the credential a person entered is finished over the contract before it is checked and stored.
+
+### Patch Changes
+
+- 6876d0e: What a store or shop says in an error is repeated with the connection's own credential masked, should the answer quote it. A key pasted where the address goes is masked too.
+
 ## 0.0.10
 
 ### Patch Changes
