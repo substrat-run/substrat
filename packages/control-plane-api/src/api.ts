@@ -463,7 +463,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, outlastBind, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, openServedStore, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, openServedStore, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, holdsStillOrRefused, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -18336,7 +18336,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const held = await signInRecordsIn(holder, tenantId, scopeId);
         if (held !== null) return held;
         for (const copy of owed) {
-          if (await recordsWentWith({ admin: c.var.admin, actor, copy, resolveRef: async (ref) => options.resolveVerticalRef?.(ref, scope) })) {
+          if (await recordsWentWith({ admin: c.var.admin, actor, copy, primary: isPrimaryScope(scope), route, resolveRef: async (ref) => options.resolveVerticalRef?.(ref, scope) })) {
             return new SignInRecordsRefused(409, 'no-answer', 'the script no longer says what it holds');
           }
         }
@@ -18350,6 +18350,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const endKeptSignIn = async (records: Awaited<ReturnType<typeof keptSignIn>>, how: string): Promise<void> => {
       try {
         if (records instanceof SignInRecordsRefused) throw records;
+        await tellOfSilentSource({ admin: c.var.admin, actor, resolveRef: async (ref) => options.resolveVerticalRef?.(ref, scope) }, scope, route, records?.marks.arrived?.moveId);
         if (records && !records.empty) await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'digest', digest: records.digest } });
         await settleLedger();
       } catch (e) {
@@ -18418,7 +18419,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (keptRecords && !(keptRecords instanceof SignInRecordsRefused) && isPrimaryScope(scope)
       && onlyInKeptCopy(keptRecords, await signInRecordsIn(live, tenantId, scopeId))) {
       return refuse(c, 'conflict', `the script scope ${scopeId} runs on ('${liveScript}') holds no sign-in records of the people who sign in to it, and the kept copy in ` +
-        `'${body.script}' does: they may be the only ones, and a restore forward removes them. Nothing was loaded, and the copy stays kept`);
+        `'${body.script}' does: they may be the only ones, and a restore forward removes them. Nothing was loaded, and the copy stays kept. There are two ways on: one person signs in to the app ` +
+        'where it runs now, or the app is pushed again. Then ask again');
     }
     // #2450: a page at a time into the live store's stage, so a kept copy of any size goes forward.
     // Unstamped: the kept copy is only read. A write it takes meanwhile is caught up on through the
