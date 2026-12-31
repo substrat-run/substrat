@@ -887,7 +887,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     it('bound to a version with a script since: the store the data was in stays', async () => {
       const sid = await boundScriptless();
       await dieBeforeBind(sid);
-      await bindTo(sid, versions.v1);
+      await host.admin.bindScopeVersion(staff, t, sid, versions.v1);
       await sweep();
       expect(storeOf(SERVING, sid).tables).toEqual(notes('unrouted'));
       expect(await ledgerByRef(sid)).toEqual({ [SERVING]: 'retained' });
