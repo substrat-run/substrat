@@ -429,9 +429,10 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
   it("a carry that fails inside the target DO leaves the preview on its old script, and the target's store as it was", async () => {
     // A copy left in v3 by an earlier attempt, as the ledger names it: by the stamp of its load.
     const [attempt, loadStamp] = [ulid(), ulid()];
+    await dir.admin.recordScopeScriptCopy(staff, t, preview, refOf.get(version.v2)!, attempt, { role: 'source' });
     await dir.admin.recordScopeScriptCopy(staff, t, preview, refOf.get(version.v3)!, attempt, { role: 'destination', loadStamp });
     await hostFor('v3').restoreScopeLocal(preview, notes('stale partial'), { loadStamp });
-    await dir.admin.settleScopeScriptCopy(staff, t, preview, refOf.get(version.v3)!, attempt, 'retained');
+    for (const v of ['v2', 'v3'] as const) await dir.admin.settleScopeScriptCopy(staff, t, preview, refOf.get(version[v])!, attempt, 'retained');
     sabotageV3 = true;
     const failed = await push('pr-1', 'v3');
     sabotageV3 = false;
@@ -2864,7 +2865,8 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const sid = (await pushBg('bg-found', 'v1')).body.scopeId;
       await pumpToDone();
       const { hostname: at } = (await pushBg('bg-found', 'v1')).body;
-      const before = (await served(at)).bodies;
+      const before = many(30, 'found');
+      await hostFor('v1').restoreScopeLocal(sid, notes(...before));
       expect((await pushBg('bg-found', 'v2')).status).toBe(202);
       await pumpToDone();
       await hostFor('v2').restoreScopeLocal(sid, notes('theirs'));

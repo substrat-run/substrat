@@ -490,6 +490,15 @@ describe('a move whose source changes after its copy was read', () => {
       return { sid, one: await refOf(slug, v1), two: await refOf(slug, v2), back: () => to(v1), there: () => to(v2) };
     };
 
+    it('a target that an entry of no move names goes through', async () => {
+      const { sid, two, there } = await twoScripts();
+      expect(await host.admin.backfillScopeScriptCopy(staff, t, sid, two)).toBe('recorded');
+      storeOf(two, sid).ids = ['theirs'];
+      const res = await there();
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(storeOf(two, sid).ids).toEqual(['first']);
+    });
+
     it('a move back onto the script an earlier move left goes through', async () => {
       const { sid, one, two, back, there } = await twoScripts();
       storeOf(one, sid).loadStamp = ulid(); // what an export leaves in a real store
