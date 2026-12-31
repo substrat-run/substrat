@@ -86,8 +86,8 @@ export const SWEEP_LOOP_ROWS = 20;
  * The "Sweep loops" tile's rows (#1840): sweep UNITS only. The `platform-request` row is
  * the drain's fleet-wide pass summary, written every pass — left in, it would always be
  * "last", and a floor pass would paint the tile red over units that all swept fine. It has
- * its own tile (Platform requests).
+ * its own tile (Platform requests). A `connector-limit` row is a notice and no unit's run.
  */
 export function sweepLoopRows<T extends Pick<SweepRunEntry, 'kind'>>(rows: T[]): T[] {
-  return rows.filter((r) => r.kind !== 'platform-request').slice(0, SWEEP_LOOP_ROWS);
+  return rows.filter((r) => r.kind !== 'platform-request' && r.kind !== 'connector-limit').slice(0, SWEEP_LOOP_ROWS);
 }

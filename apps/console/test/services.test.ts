@@ -158,6 +158,8 @@ describe('the Sweep loops tile rows (#1840)', () => {
   it('leaves out the drain pass row, so it is never "last" and never paints the tile', () => {
     const rows = sweepLoopRows([
       { kind: 'platform-request' as const, id: 'p' },
+      // A daily-limit notice is no unit's run either.
+      { kind: 'connector-limit' as const, id: 'l' },
       { kind: 'connector' as const, id: 'c' },
       { kind: 'schedule' as const, id: 's' },
     ]);

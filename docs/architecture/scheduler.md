@@ -192,8 +192,9 @@ alarm and clears itself without polling the provider.
 - **A day is bounded.** One connection's object starts at most 200 runs in a UTC day and is active
   for at most 80 minutes, or 160 where its connector declares long passes (`sweepLongPass`); the
   three numbers are `CONNECTION_SWEEP_DAILY_LIMITS` in the control plane. At either limit nothing runs until the next 00:00 UTC; the cursor and the data are kept. A run is
-  charged as 15 minutes before it starts and corrected when it ends. A `skipped` sweep row says when
-  it starts again, and the pass does not take over a connection at its limit whose object it cannot
+  charged as 15 minutes before it starts and corrected when it ends. A `connector-limit` row
+  (`GET /sweep-runs`) says when it starts again; it is a notice and no sweep's outcome, so no reader
+  of `connector` rows sees it. And the pass does not take over a connection at its limit whose object it cannot
   reach. A person's connection test and a scope's sync call do not go through the object.
 - **One connection's sweep is its own invocation.** A slow or failing one holds no other behind it,
   and the pass no longer carries that provider's download while the alarm is reachable.

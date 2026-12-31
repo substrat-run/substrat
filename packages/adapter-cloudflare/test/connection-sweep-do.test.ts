@@ -183,6 +183,72 @@ describe("a connection's daily limits", () => {
     expect((await usedOf(stub))!.activeMs).toBeLessThan(MIN);
   });
 
+  it('a check during a run does not take its charge for use of the day', async () => {
+    const { id, ref, stub } = limited();
+    await ensure(stub, ref);
+    // Seven minutes used of ten; the run's charge of four reads as past it.
+    await plant(stub, { activeMs: 7 * MIN });
+    await log().record(`answer:${id}=hold`);
+    const running = runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await runsOf(id)).toBe(1));
+    await ensure(stub, ref);
+    expect(await toldOf(id)).toEqual([]);
+    expect((await storageOf(stub)).alarm).toBeLessThan(Date.now() + 11 * MIN);
+    await log().record(`release:${id}`);
+    await running;
+  });
+
+  it('a check that a run ends under leaves the run\'s real length in the day', async () => {
+    const { id, ref, stub } = limited();
+    await ensure(stub, ref);
+    await plant(stub, { activeMs: 7 * MIN });
+    await log().record(`answer:${id}=hold`);
+    const running = runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await runsOf(id)).toBe(1));
+    // The check has read the day and waits on its index note while the run ends.
+    await log().record(`notehold:${id}`);
+    const checking = ensure(stub, ref);
+    await new Promise((r) => setTimeout(r, 50));
+    await log().record(`release:${id}`);
+    await vi.waitFor(async () => expect((await usedOf(stub))!.activeMs).toBeLessThan(8 * MIN));
+    await log().record(`noterelease:${id}`);
+    await Promise.all([checking, running]);
+    expect((await usedOf(stub))!.activeMs).toBeLessThan(8 * MIN);
+    expect(await toldOf(id)).toEqual([]);
+  });
+
+  it('a record answered after the day moved on leaves the new day as it is', async () => {
+    const { id, ref, stub } = limited();
+    await ensure(stub, ref);
+    await plant(stub, { runs: 2 });
+    await log().record(`limithold:${id}`);
+    const holding = runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await toldOf(id)).toHaveLength(1));
+    await plant(stub, { runs: 1 }, -1);
+    await log().record(`limitrelease:${id}`);
+    await holding;
+    expect(await usedOf(stub)).toEqual({ day: dayOf(Date.now() + DAY_MS), runs: 1, activeMs: 0 });
+  });
+
+  it('a run that crosses 00:00 at its limit is armed ahead, not at the midnight just passed', async () => {
+    const midnight = Date.parse(dayOf(Date.now())) + DAY_MS;
+    vi.useFakeTimers({ toFake: ['Date'], now: midnight - MIN });
+    try {
+      const { id, ref, stub } = limited();
+      await ensure(stub, ref);
+      await plant(stub, { activeMs: 10 * MIN - 1 });
+      await log().record(`answer:${id}=hold`);
+      const running = runDurableObjectAlarm(stub);
+      await vi.waitFor(async () => expect(await runsOf(id)).toBe(1));
+      vi.setSystemTime(midnight + 5 * MIN);
+      await log().record(`release:${id}`);
+      await running;
+      expect((await storageOf(stub)).alarm).toBeGreaterThan(midnight + 5 * MIN);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['no alarm', null, 'started'],
     ['an overdue alarm', MIN, 'overdue'],
