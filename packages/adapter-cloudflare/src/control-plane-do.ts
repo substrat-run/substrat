@@ -8221,7 +8221,7 @@ export class ControlPlaneDO extends DurableObject {
       const cutover = this.directoryCutover;
       const first = cutover ? [...new Set([...cutover.behindTenants(OBJECT_DRAIN_MAX), ...this.egressPolicyHolders(slug).apart])] : [];
       if (!cutover || first.length === 0) return deleteNow(index, closeHeld);
-      return this.deleteVerticalApart(slug, first, () => judge(index), forgotten, () => deleteNow(index, closeHeld), closeHeld);
+      return this.deleteVerticalApart(slug, first, () => judge(index), forgotten, () => deleteNow(index, closeHeld));
     };
     if (!installIndexWalksOn(this.env)) return run();
     // The index is closed to new installs in the unit that reads it, so none is registered between that read
@@ -8255,7 +8255,7 @@ export class ControlPlaneDO extends DurableObject {
    */
   private async deleteVerticalApart(
     slug: string, tenants: readonly string[], judge: () => unknown, forgotten: (tenantId: string) => CutoverAdminEntry | null,
-    deleteNow: () => void, closeHeld?: () => void,
+    deleteNow: () => void,
   ): Promise<void> {
     const cutover = this.directoryCutover!;
     const waits = (why: unknown) => {
@@ -8267,11 +8267,12 @@ export class ControlPlaneDO extends DurableObject {
       await this.exclusive(async () => {
         await reached(t, cutover.catchUpScopes(t));
         judge();
-        closeHeld?.();
         const row = this.sql.exec('SELECT egress_policies AS held FROM tenants WHERE tenant_id = ?', t).toArray()[0] as { held: string | null } | undefined;
         if (!this.tenantRowCutOver(t) || !egressPolicyHeld(row?.held ?? null, slug)) return;
         await reached(t, this.tenantRowFirst(t, { kind: 'egress', vertical: slug, policy: null, audit: forgotten(t) }));
       });
+      // A step begun in the same turn goes ahead of every call that waited for this one.
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
     await this.exclusive(async () => {
       judge();
@@ -8282,7 +8283,7 @@ export class ControlPlaneDO extends DurableObject {
       }
       for (const t of behind) await reached(t, cutover.catchUpScopes(t));
       const left = this.egressPolicyHolders(slug).apart.length;
-      if (left > 0 || cutover.behindTenants(1).length > 0) throw waits(`${left} tenants keep a list for it in their own object`);
+      if (left > 0) throw waits(`${left} tenants keep a list for it in their own object`);
       deleteNow();
     });
   }

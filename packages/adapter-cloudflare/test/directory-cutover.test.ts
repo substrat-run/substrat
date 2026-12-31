@@ -3518,7 +3518,7 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
       const later = { deny: ['later.example.com'] };
       // Sent behind the delete: saves that waited for all of it would find no app to be for.
       const [deleted, ...saved] = await Promise.allSettled([remove(), ...[t, other].map((id) => directory.setEgressPolicy(id, APP, later, entry(id, 'setEgressPolicy') as never))]);
-      expect(saved.map((s) => s.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect(saved).toMatchObject([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
       expect(deleted).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/not deleted.*try again/) }) });
       expect(await app()).toBe(1);
       await remove();
