@@ -69,7 +69,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'recordDependentErasures', 'holdDependentErasures', 'dueDependentErasures', 'scopeErasureEpoch', 'bumpScopeErasureEpoch',
   'holdOwedErasure', 'recordOwedErasure', 'dueOwedErasures', 'claimOwedErasure', 'claimDependentErasure', 'owedErasures',
   'claimSubjectErasure', 'recordScopeScriptCopy', 'backfillScopeScriptCopy', 'renewScopeScriptCopy',
-  'claimExpiredScopeScriptCopies', 'markScopeStoresFenced', 'scopeStoresFencedAt', 'beginScopeScriptReap',
+  'claimExpiredScopeScriptCopies', 'markScopeStoresFenced', 'scopeStoresFencedAt', 'beginScopeScriptReap', 'scopeReapClaimedAt',
   'settleScopeScriptCopy', 'touchScopeScriptCopy', 'nextScopeCopyDue', 'listDueScopeCopyTenants',
   'listScopeScriptCopies', 'scriptHolds', 'markScopeProvisioned', 'deleteScopeDirectory', 'readChannel', 'promoteChannel',
   'recordEarlierMajorPromote', 'listChannels', 'insertChannelHistory', 'listChannelHistory', 'readOrg',

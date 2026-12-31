@@ -263,6 +263,32 @@ describe('an app’s sign-in records when the control plane removes its scope', 
     expect(await counts(served, t, second)).toEqual(nothing);
   });
 
+  it('takes the team’s sessions with its last two apps there, removed at the same time', async () => {
+    const served = script('overlap');
+    const { t, sc: first } = await installed();
+    const version = await versionOn(served);
+    const both = [first, await anApp(t)];
+    for (const sc of both) {
+      await host.admin.bindScopeVersion(staff, t, sc, version);
+      await signedIn(served, t, sc);
+      await host.admin.archiveScope(staff, t, sc);
+    }
+    // Neither clears before both have judged whether the other is still there.
+    let judged = 0;
+    let go = () => {};
+    const together = new Promise<void>((done) => { go = done; });
+    const signInRecords: VerticalClient['signInRecords'] = async (op, ...rest) => {
+      if (op === 'clear') {
+        if (++judged === both.length) go();
+        await together;
+      }
+      return served.client.signInRecords(op, ...rest);
+    };
+    const on = api(answering(served, { signInRecords }));
+    expect((await Promise.all(both.map((sc) => reapScope(on, t, sc)))).map((res) => res.status)).toEqual([200, 200]);
+    for (const sc of both) expect(await counts(served, t, sc)).toEqual(nothing);
+  });
+
   it('a script that cannot hand them over keeps them, named and asked again until it can', async () => {
     const [served, left] = [script('old-served'), script('old-left', { old: true })];
     const { t, sc } = await installed(served, left);

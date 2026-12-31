@@ -468,11 +468,22 @@ const COPIES_READ = 100;
 /**
  * Whether no other scope of the team is served from the script or has a copy there, so nobody can hold a
  * session of it any more. In doubt it is not the last.
+ *
+ * One a reap has claimed is on its way out, and does not count. Every reap claims before it asks this, so of two that
+ * overlap the later to claim finds the other's claim: each would otherwise leave the sessions for the other.
  */
 export async function lastOfTeamIn(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string): Promise<boolean> {
+  const leaving = new Set<ScopeId>([scopeId]);
+  const stays = async (id: ScopeId): Promise<boolean> => {
+    if (leaving.has(id)) return false;
+    if ((await admin.scopeReapClaimedAt(actor, tenantId, id)) === null) return true;
+    leaving.add(id);
+    return false;
+  };
   for (const state of ['pending', 'eligible', 'retained', 'kept', 'stranded'] as const) {
     const copies = await admin.listScopeScriptCopies(actor, { tenantId, state, limit: COPIES_READ });
-    if (copies.length === COPIES_READ || copies.some((c) => c.scopeId !== scopeId && c.scriptRef === ref)) return false;
+    if (copies.length === COPIES_READ) return false;
+    for (const c of copies) if (c.scriptRef === ref && (await stays(c.scopeId))) return false;
   }
   const versions = new Map<string, ReturnType<HostAdmin['getVersion']>>();
   const versionOf = async (id: string, vertical: string) => {
@@ -481,7 +492,7 @@ export async function lastOfTeamIn(admin: HostAdmin, actor: PlatformActorId, ten
     return version && { deploymentRef: version.deploymentRef ?? null };
   };
   for (const scope of await admin.listScopes(actor, { tenantId })) {
-    if (scope.id !== scopeId && scope.status !== 'reaped' && (await routeOfScope({ admin, actor }, scope, versionOf)) === ref) return false;
+    if (scope.id !== scopeId && scope.status !== 'reaped' && (await routeOfScope({ admin, actor }, scope, versionOf)) === ref && (await stays(scope.id))) return false;
   }
   return true;
 }
