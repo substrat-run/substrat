@@ -298,7 +298,10 @@ its own URL (`settings/environment` …) so deep links survive:
   roles, and entity-grant shapes — read live from the manifest registry, plus the
   version-to-version diff when an update is available. It only displays: approving a widened role
   is the [permission-diff checkpoint](/concepts/permissions), and it happens when you press
-  *Update* on Deployments, not here.
+  *Update* on Deployments, not here. Under it, **Outside hosts** is your team's own list of the hosts
+  this app may call: hosts it never calls, or the only ones it calls. The list only takes away from
+  what the app declares. Everybody on the team reads it; an owner or admin changes it. **It is saved
+  and not in effect**: the platform does not hold apps to it today, and the card says so.
 - **Tracing** — how many requests record a trace: each step of a request, every database statement
   and every outbound call. Two rates, one for **production** (the deployment every installation is
   served from) and one for **previews** (each pushed version's own deployment). Off by default.
