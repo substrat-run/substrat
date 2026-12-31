@@ -420,7 +420,7 @@ async function freshIdToken(deps: DelegatedTokenDeps, tokenEndpoint: string, sid
     const rotated = answer.body['refresh_token'];
     if (typeof rotated === 'string' && rotated.length > 0 && rotated !== held.refreshToken) {
       try {
-        await deps.store.put(sid, { sub: held.sub, refreshToken: rotated });
+        await deps.store.put(sid, { sub: held.sub, refreshToken: rotated }, { renews: true });
       } catch {
         // The row still holds the token just spent, and presenting that again is a reuse, which
         // revokes every refresh token the person has. Forget it, so the next call is a clean

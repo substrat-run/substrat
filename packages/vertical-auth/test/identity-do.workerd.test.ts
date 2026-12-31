@@ -145,9 +145,10 @@ const source = `
       await people.saveSeated('scope-a', copy.principal, ['writer']);
       const refresh = identityRefreshStore(stub);
       await refresh.put('sid-1', { sub: 'ada', refreshToken: 'rt-1' });
-      await refresh.put('sid-1', { sub: 'ada', refreshToken: 'rt-2' });
+      await refresh.put('sid-1', { sub: 'ada', refreshToken: 'rt-2' }, { renews: true });
       const kept = await refresh.get('sid-1');
       await refresh.delete('sid-1');
+      await refresh.put('sid-1', { sub: 'ada', refreshToken: 'rt-3' }, { renews: true });
       return Response.json({
         login: await people.login('scope-a', 'bjorn'),
         otherScope: await people.login('scope-b', 'bjorn'),

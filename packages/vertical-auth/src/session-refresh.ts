@@ -18,8 +18,17 @@ export interface RefreshEntry {
   refreshToken: string;
 }
 
+/** What a {@link RefreshStore.put} is for, when it is not a sign-in's. */
+export interface RefreshPut {
+  /**
+   * The token is what the session's kept one was renewed to. It replaces a row and never makes one: a row that went
+   * while the issuer was asked (a logout, the person erased) stays gone. A store that does not know this keeps it.
+   */
+  renews?: boolean;
+}
+
 export interface RefreshStore {
-  put(sid: string, entry: RefreshEntry): Promise<void>;
+  put(sid: string, entry: RefreshEntry, how?: RefreshPut): Promise<void>;
   get(sid: string): Promise<RefreshEntry | null>;
   delete(sid: string): Promise<void>;
 }
@@ -67,7 +76,7 @@ export function sqlRefreshStore(sql: RegistrySql, options: SqlRefreshStoreOption
   const maxAgeMs = options.maxAgeMs ?? SESSION_REFRESH_MAX_AGE_MS;
   const batch = options.sweepBatch ?? SESSION_REFRESH_SWEEP_BATCH;
   return {
-    async put(sid, entry) {
+    async put(sid, entry, how) {
       const at = now();
       sql.exec(
         `DELETE FROM session_refresh WHERE sid IN
@@ -75,6 +84,10 @@ export function sqlRefreshStore(sql: RegistrySql, options: SqlRefreshStoreOption
         new Date(at.getTime() - maxAgeMs).toISOString(),
         batch,
       );
+      if (how?.renews) {
+        sql.exec('UPDATE session_refresh SET sub = ?, refresh_token = ?, updated_at = ? WHERE sid = ?', entry.sub, entry.refreshToken, at.toISOString(), sid);
+        return;
+      }
       sql.exec(
         `INSERT INTO session_refresh (sid, sub, refresh_token, updated_at) VALUES (?, ?, ?, ?)
          ON CONFLICT(sid) DO UPDATE SET sub = excluded.sub, refresh_token = excluded.refresh_token, updated_at = excluded.updated_at`,
@@ -109,7 +122,7 @@ export function identityRefreshStore(
   directory: Pick<IdentityStub, 'putSessionRefresh' | 'sessionRefresh' | 'deleteSessionRefresh'>,
 ): RefreshStore {
   return {
-    put: (sid, entry) => directory.putSessionRefresh(sid, entry),
+    put: (sid, entry, how) => directory.putSessionRefresh(sid, entry, how),
     get: (sid) => directory.sessionRefresh(sid),
     delete: (sid) => directory.deleteSessionRefresh(sid),
   };

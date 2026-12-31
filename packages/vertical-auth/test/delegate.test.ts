@@ -217,6 +217,13 @@ describe('delegatedToken', () => {
     expect(w.state.seen).toHaveLength(before);
   });
 
+  it('keeps no renewed token for a session whose row went while the issuer was asked', async () => {
+    w.state.meanwhile = async () => void (await w.store.delete(sid));
+    expect((await ask()).token).toBe('delegated-at');
+    expect(await w.store.get(sid)).toBeNull();
+    expect(await failure(ask())).toEqual({ kind: 'reauth', step: 'refresh', code: null });
+  });
+
   it('forgets the row when the rotated refresh token cannot be kept, so the spent one is never presented', async () => {
     const store: RefreshStore = { ...w.store, put: async () => Promise.reject(new Error('storage down')) };
     expect((await ask({ ...w.deps, store })).token).toBe('delegated-at');
