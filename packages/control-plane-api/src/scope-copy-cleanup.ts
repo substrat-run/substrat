@@ -3,7 +3,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
-import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn } from './sign-in-move.js';
+import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn, type LeftRecords } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -403,6 +403,26 @@ async function settleCopyBackInUse(
   return over && live !== 'elsewhere' ? settle('done') : 'skipped';
 }
 
+/**
+ * Whether an erasure of the scope is still owed and this script, which does not say what it holds of the sign-in
+ * records, may be one it waits for. An erasure asks the scripts a live entry names and no others, so an entry
+ * settled now would let it end with the person still held here. It ends once the script takes the mark or hands its
+ * records over (the app pushed again), once the script is gone, or with the app, whose removal names it anew.
+ */
+export async function erasureMayWaitFor(
+  { admin, actor }: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, scope: Scope, ref: string,
+): Promise<boolean> {
+  const owed = (await admin.owedErasures?.(actor, scope.tenantId))?.erasures.some((e) => e.scopeId === scope.id) ?? false;
+  return owed && !(await scriptKeepsNoSignInStore(admin, actor, scope, ref));
+}
+
+/**
+ * The dispatch runtime's own words for a script its namespace does not hold, as `VerticalClient.reach` carries them
+ * in its 502 ("app unreachable during kept-copy: Worker not found."). A removed script, not a down one: nothing
+ * will answer for it later.
+ */
+export const isScriptGone = (e: unknown): boolean => e instanceof ControlPlaneError && e.status === 502 && /\bWorker not found\b/.test(e.message);
+
 /** `retryScopeScriptCopy`, telling a wipe this runner made from one it found already made (#3540's receipts). */
 async function retryEligibleCopy(
   input: ScopeCopyCleanup, copy: ScopeScriptCopy, sweptAt?: Date,
@@ -418,7 +438,17 @@ async function retryEligibleCopy(
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
   // The other store of the copy, before anything of it goes: changed there, the copy is kept whole.
   const records = { admin: input.admin, actor: input.actor, copy, holder, primary: isPrimaryScope(scope), resolveRef: (ref: string) => input.resolveRef(ref, scope), route };
-  const left = await leftRecordsOf(records);
+  let left: LeftRecords;
+  try {
+    left = await leftRecordsOf(records);
+  } catch (e) {
+    // A script that is gone took its storage with it. Its entry would fail for good, and an owed erasure with it. The
+    // script asked last may have been another, so this one is asked itself.
+    if (!isScriptGone(e) || !(await holder.keptCopy(copy.scopeId).then(() => false, isScriptGone))
+      || !(await erasureMayWaitFor(input, scope, copy.scriptRef))) throw e;
+    await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId, 'done');
+    return 'done';
+  }
   // The app's sign-in store has no seal, so a request that comes by an earlier route may still change it. It stays, to be
   // compared again, until none can come: the route changed inside the move's lease, which its entry keeps.
   if (sweptAt && left.state !== 'none' && !(left.state === 'changed' && left.missing)
@@ -470,6 +500,7 @@ async function retryEligibleCopy(
       'retained', { loadStamp: copy.loadStamp, revision: copy.revision });
     return 'retained';
   }
+  if (left.state === 'none' && left.unknown && (await erasureMayWaitFor(input, scope, copy.scriptRef))) return 'skipped';
   await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
     'done', { loadStamp: copy.loadStamp, revision: copy.revision });
   return result.wiped ? 'done' : 'foundWiped';

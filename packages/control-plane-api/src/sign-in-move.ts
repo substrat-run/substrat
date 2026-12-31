@@ -319,7 +319,8 @@ export const SIGN_IN_RECORDS_CHANGED = 'sign-in-records-changed';
 
 /** What the script a scope has left holds of its sign-in records, for whoever is about to wipe its copy there. */
 export type LeftRecords =
-  | { state: 'none' }
+  /** Nothing here is for the clean-up to remove. `unknown`: the script may hold records all the same, since it does not say or they stay. */
+  | { state: 'none'; unknown?: true }
   /** As the move read them: they go with the scope's copy (`dropLeftRecords`). `arrivedWith`: the move that had brought them here. */
   | { state: 'left'; digest: string; arrivedWith?: string }
   /**
@@ -374,13 +375,13 @@ const destinationOf = async (admin: HostAdmin, actor: PlatformActorId, { tenantI
  */
 export async function leftRecordsOf(input: LeftRecordsInput): Promise<LeftRecords> {
   const { admin, actor, copy: { tenantId, scopeId, scriptRef, moveId }, holder, primary, resolveRef, route } = input;
-  if (typeof holder.signInRecords !== 'function') return { state: 'none' };
+  if (typeof holder.signInRecords !== 'function') return { state: 'none', unknown: true };
   let held: SignInRecords;
   try {
     held = await holder.signInRecords('read', tenantId, scopeId, {});
   } catch (e) {
     if (!noSignInAnswer(e)) throw e;
-    if (!(await recordsWentWith(input))) return { state: 'none' };
+    if (!(await recordsWentWith(input))) return { state: 'none', unknown: true };
     throw new Error(`the sign-in records of scope ${scopeId} in '${scriptRef}' cannot be compared, so its copy there stays`);
   }
   const { left } = held.marks;
@@ -395,7 +396,8 @@ export async function leftRecordsOf(input: LeftRecordsInput): Promise<LeftRecord
     if (left.digest !== held.digest) return { state: 'changed' };
     return { state: 'left', digest: held.digest, ...(held.marks.arrived ? { arrivedWith: held.marks.arrived.moveId } : {}) };
   }
-  return held.empty || !primary ? { state: 'none' } : { state: 'changed' };
+  if (held.empty) return { state: 'none' };
+  return primary ? { state: 'changed' } : { state: 'none', unknown: true };
 }
 
 /** Staff's words for a copy kept because the script the scope runs on lacks its records. */

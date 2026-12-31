@@ -38,9 +38,17 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
   const kept = new Set<string>();
   /** Scripts that cannot remove a copy under a fence, so that it stays where a scope left it. */
   const unfenced = new Set<string>();
+  /** Scripts that are no longer there: the platform's own words for one, whatever is asked. */
+  const removed = new Set<string>();
   const tables = (ids: string[]): ScopeDumpTable[] => [{ name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: ids.map((id) => [id]) }];
   const hooks: { loaded?: (ref: string) => void; seat?: string } = {};
-  const deployment = (ref: string): VerticalClient =>
+  const deployment = (ref: string): VerticalClient => {
+    const client = deployed(ref);
+    if (!removed.has(ref)) return client;
+    const none = async () => { throw new ControlPlaneError(502, 'app unreachable: Worker not found.'); };
+    return Object.fromEntries(Object.entries(client).map(([key, of]) => [key, typeof of === 'function' ? none : of])) as unknown as VerticalClient;
+  };
+  const deployed = (ref: string): VerticalClient =>
     ({
       ...NO_SERVICE_ACCOUNTS,
       ...signIn.of(ref),
@@ -79,6 +87,8 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       },
       ownerSeat: async () => ({ state: hooks.seat ?? 'claimed' }),
       reconcileInstance: async () => ({ owner: null }),
+      redactSubject: async () => ({ redactedEvents: 0 }),
+      deleteScope: async ({ scopeId: sid }: { scopeId: string }) => void stores.delete(`${ref} ${sid}`),
     }) as unknown as VerticalClient;
 
   let dir: string;
@@ -116,7 +126,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
   const serve = (slug: string, versionId: string) =>
     host.admin.setVerticalServing(staff, slug, { ref: `${slug}-serving`, versionId, doClasses: ['ScopeDO', 'IdentityDO'], migrationTag: 't1' });
   /** An install on a version's own script, with its data and, unless told otherwise, its sign-in records there. */
-  const installOn = async (of: App, versionId: string, opts: { fill?: boolean } = {}): Promise<ScopeId> => {
+  const installOn = async (of: App, versionId: string, opts: { fill?: boolean; also?: string } = {}): Promise<ScopeId> => {
     const sid = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: of.slug });
     await host.admin.activateScope(staff, t, sid);
@@ -124,6 +134,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     await host.admin.setScopeServingRef(staff, t, sid, null);
     Object.assign(storeOf(of.ref(versionId), sid), { ids: ['first'], loadStamp: ulid() });
     if (opts.fill !== false) signIn.fill(of.ref(versionId), t, sid);
+    if (opts.also) signIn.run(of.ref(versionId), t, 'INSERT INTO identity VALUES (?, ?, ?)', sid, 'sub|also', opts.also);
     return sid;
   };
   const routed = async (sid: ScopeId) => {
@@ -139,7 +150,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     sweepScopeScriptCopies({ admin: host.admin, actor: staff, resolveRef: async (ref) => deployment(ref) }, { tenantId: t, scopeId: sid, now });
 
   interface Move { of: App; sid: ScopeId; from: string; to: string; go: () => Promise<{ status: number; body: Record<string, any> }> }
-  type Making = { fill?: boolean; first?: object[]; next?: object[] };
+  type Making = { fill?: boolean; also?: string; first?: object[]; next?: object[] };
   const adopt = async (making: Making = {}): Promise<Move> => {
     const of = await newApp();
     const [v1, v2] = [await of.version('1.0.0', making.first), await of.version('1.1.0', making.next)];
@@ -191,6 +202,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     signIn.after = undefined;
     signIn.unsealed.clear();
     signIn.without.clear();
+    removed.clear();
   });
   afterAll(async () => {
     await host.close();
@@ -872,6 +884,78 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
         expect([await stateOf(B), await told()]).toEqual(['done', [row]]);
       });
 
+      describe('while an erasure is owed in the script that does not say so', () => {
+        /** `gone` signed in on every script, and was erased once A had stopped saying what it holds. B is cleaned. */
+        const erasedWhileSilent = async (before?: (w: Awaited<ReturnType<typeof movedOn>>) => Promise<void>) => {
+          const gone = ulid();
+          const w = await movedOn({ also: gone });
+          await before?.(w);
+          signIn.without.set(w.A, silent);
+          const erased = await post(`/tenants/${t}/scopes/${w.sid}/subjects/${gone}/shred`);
+          expect(erased.status, JSON.stringify(erased.body)).toBe(202);
+          await w.clean(w.B);
+          expect(await w.stateOf(w.B)).toBe('done');
+          const later = new Date(Date.now() + 2 * 24 * 3_600_000).toISOString();
+          return {
+            ...w, gone,
+            retry: () => app.retryOwedErasures({ actor: staff, now: later }),
+            holds: async (ref: string) => (await signIn.held(ref, t, w.sid)).people.includes(gone),
+            owed: async () => (await host.admin.owedErasures(staff, t)).erasures.filter((e) => e.scopeId === w.sid).length,
+          };
+        };
+
+        it('stays named, so that the erasure is not done before it', async () => {
+          const { sid, A, clean, stateOf, retry, holds, owed, row, told } = await erasedWhileSilent();
+          for (let pass = 0; pass < 2; pass++) {
+            await clean(A);
+            await retry();
+          }
+          expect([await stateOf(A), storeOf(A, sid).ids, await holds(A), await owed()]).toEqual(['eligible', [], true, 1]);
+          expect((await told()).filter(([stage]) => stage === row[0])).toEqual([row]);
+        });
+
+        it.each(['clean-up', 'erasure'])('ends once it is pushed again, the %s first', async (first) => {
+          const { A, clean, stateOf, retry, holds, owed } = await erasedWhileSilent();
+          await clean(A);
+          signIn.without.clear();
+          for (const step of first === 'erasure' ? [retry, () => clean(A)] : [() => clean(A), retry]) await step();
+          expect([await stateOf(A), await holds(A), await owed()]).toEqual(['done', false, 0]);
+        });
+
+        it('ends once the script is no longer there', async () => {
+          const { A, clean, stateOf, retry, owed } = await erasedWhileSilent();
+          await clean(A);
+          removed.add(A);
+          await clean(A);
+          await retry();
+          expect([await stateOf(A), await owed()]).toEqual(['done', 0]);
+        });
+
+        it('ends with the app, whose removal goes on naming the script', async () => {
+          const { sid, A, clean, stateOf, retry, owed } = await erasedWhileSilent();
+          await clean(A);
+          await host.admin.archiveScope(staff, t, sid);
+          const res = await post(`/tenants/${t}/scopes/${sid}/reap`, { backup: false });
+          expect([res.status, res.body.signInRecordsLeft], JSON.stringify(res.body)).toEqual([200, [A]]);
+          await retry();
+          expect([await stateOf(A), await owed()]).toEqual(['done', 0]);
+        });
+
+        it('stays named too when staff discard the copy that was kept there', async () => {
+          const { sid, A, stateOf, retry, holds, owed } = await erasedWhileSilent(async ({ sid: s, A: a, clean }) => {
+            storeOf(a, s).revision++;
+            await clean(a);
+          });
+          const res = await post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { script: A, action: 'discard', acknowledge: { discard: true } });
+          expect(res.status, JSON.stringify(res.body)).toBe(200);
+          await retry();
+          expect([await stateOf(A), await holds(A), await owed()]).toEqual(['kept', true, 1]);
+          signIn.without.clear();
+          await retry();
+          expect([await holds(A), await owed()]).toEqual([false, 0]);
+        });
+      });
+
       it('that changed is told as kept as well', async () => {
         const { sid, A, B, clean, stateOf } = await movedOn();
         signIn.without.set(A, silent);
@@ -887,12 +971,15 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
         ['whose script says what it holds', {}],
         ['of an app that keeps no sign-in store', { first: [], fill: false }],
       ] as const)('%s goes, and nobody is told', async (_what, making) => {
+        const owed = vi.spyOn(host.admin, 'owedErasures');
         for (const order of [0, 1]) {
           const { A, B, clean, stateOf, told } = await movedOn(making as Making);
           if ('first' in making) for (const ref of [A, B]) signIn.without.set(ref, silent);
           for (const script of order ? [A, B] : [B, A]) await clean(script);
           expect([await stateOf(A), await stateOf(B), await told()]).toEqual(['done', 'done', []]);
         }
+        // The owed erasures are read for a script that does not say what it holds, and for no other.
+        expect(owed).not.toHaveBeenCalled();
       });
     });
 
