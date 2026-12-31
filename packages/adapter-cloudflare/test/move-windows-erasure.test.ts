@@ -134,6 +134,8 @@ describe.each(MOVERS)('a person erased around %s', (_name, make) => {
   });
 
   it('while something else writes to the old copy leaves that to be seen: the copy is kept', async () => {
+    // The other write is an erasure that finds nothing. It moves the revision only because a statement of it with a quoted
+    // `;` is counted as a write (`isWriteStatement`). Red once that is no longer so: write something else here then.
     const { n, gone, go, from } = await make();
     await ok(go());
     at('after', '/internal/redact-subject', 'A', () => runInDurableObject(w.objectOf(n, 'A'), (app) =>

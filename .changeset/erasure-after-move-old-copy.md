@@ -2,4 +2,4 @@
 '@substrat-run/control-plane-api': patch
 ---
 
-Erasing a person just after an app moved no longer keeps the app's old copy for staff.
+The clean-up after a move takes an app's old copy also when a person was erased in between.
