@@ -602,6 +602,9 @@ const attachmentTextTaken = z.union([
   z.object({ taken: z.number().int().nonnegative(), queued: z.number().int().nonnegative().optional(), marker: loadMarkerWire }),
 ]);
 
+/** How long a store is given to answer a call that ends its hold (`moveSeal`). */
+const MOVE_SEAL_CALL_DEADLINE_MS = 5_000;
+
 /**
  * Run the WHOLE exchange `run` under one deadline (#2064): the request, its status, and the
  * body, whether that body is the answer or a refusal. A vertical that answers its headers in
@@ -610,9 +613,6 @@ const attachmentTextTaken = z.union([
  * response body stream, so the call stops rather than idling on. The caller is answered `504`
  * whether or not `run` ever settles.
  */
-/** How long a store is given to answer a call that ends its hold (`moveSeal`). */
-const MOVE_SEAL_CALL_DEADLINE_MS = 5_000;
-
 async function withDeadline<T>(verb: string, ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;

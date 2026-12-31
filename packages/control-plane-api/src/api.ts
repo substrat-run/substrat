@@ -9878,7 +9878,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const landed = !!binding?.moveId && wasPending === false && await boundInLedger(binding);
       if (binding?.copy) {
         // The ledger and the route may be two objects' to write, so only its time is sure to stop a bind that gave no answer.
-        if (!landed && wasPending !== false && mapError(error).status >= 500) await outlastBind(binding);
+        // Nothing is wiped here, so with neither store held there is nothing to wait for.
+        const holds = !(binding.sourceNotSealed && binding.targetNotHeld);
+        if (holds && !landed && wasPending !== false && mapError(error).status >= 500) await outlastBind(binding);
         await endMove(binding.copy, sourceRef, routeNow, retryTransient, sourceNotLeft(c, scope, binding.copy.moveId));
       }
       const now = landed ? await c.var.admin.getScopeRecord(actor, tenantId, scopeId).catch(() => undefined) : undefined;
@@ -10764,7 +10766,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * `unanswered`: the bind gave no answer, and may land until its time is up. Nothing is let go or wiped before.
    */
   const dropUnboundCopy = async (
-    c: ReqCtx, scope: Scope, versionId: string, carried: Carried, opts: { bound?: boolean; unanswered?: { notAfter: string } & MoveUnheld } = {},
+    c: ReqCtx, scope: Scope, versionId: string, carried: Carried, opts: { bound?: boolean; unanswered?: { notAfter: string } } = {},
   ): Promise<void> => {
     let route: string | null = null;
     try {
