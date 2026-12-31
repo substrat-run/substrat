@@ -5,7 +5,7 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { CloudflareScopeHost, connectionSweepName, type ConnectionSweepDo } from '@substrat-run/adapter-cloudflare';
+import { CloudflareScopeHost, CONNECTION_SWEEP_COMMON_NAME, connectionSweepName, type ConnectionSweepDo } from '@substrat-run/adapter-cloudflare';
 import { PlanimaMock } from '@substrat-run/connector-planima';
 import { connectionId, permissionKey, platformActorId, scopeId, tenantId, type Connection } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
@@ -15,6 +15,7 @@ import {
   CONNECTION_SWEEP_DAILY_LIMITS,
   connectionSweepLimited,
   connectionSweepRefOf,
+  noticeConnectionSweepCount,
 } from '../src/connection-sweep.js';
 import { connectionInspectorsFor, connectorSweepReadsLong } from '../src/connectors.js';
 import worker, { armUpsertedConnections, ConnectionSweepDO } from '../src/worker.js';
@@ -173,7 +174,10 @@ describe('a connection at its daily limit', () => {
 
 describe("a connection's limits as the worker's object applies them", () => {
   it('are 200 runs and 80 minutes active, and 160 for a connector that declares long passes', async () => {
-    expect(CONNECTION_SWEEP_DAILY_LIMITS).toEqual({ runs: 200, activeMs: 80 * MIN, longPassActiveMs: 160 * MIN });
+    expect(CONNECTION_SWEEP_DAILY_LIMITS).toEqual({
+      runs: 200, activeMs: 80 * MIN, longPassActiveMs: 160 * MIN,
+      guaranteedMs: 20 * MIN, commonMs: 320 * MIN, sizedForConnections: 70, noticeAboveConnections: 60,
+    });
     expect(['planima', 'fortnox', 'app.connector'].map(connectorSweepReadsLong)).toEqual([true, false, false]);
     // Armed for tomorrow and recorded, or not, after this much active time today.
     const stoppedAfter = async (provider: string, minutes: number) => {
@@ -187,6 +191,62 @@ describe("a connection's limits as the worker's object applies them", () => {
     expect(await stoppedAfter('fortnox', 80)).toBe(true);
     expect(await stoppedAfter('planima', 159)).toBe(false);
     expect(await stoppedAfter('planima', 160)).toBe(true);
+  });
+});
+
+describe('the common part of the daily time', () => {
+  const failures = async (operation: string) => host().admin.listOpsFailures(staff, { operation, limit: 100 });
+
+  it('records which connection uses it, and holds one off the pass once it is used up', async () => {
+    const c = await connection();
+    const day = new Date().toISOString().slice(0, 10);
+    const common = sweeps().get(sweeps().idFromName(CONNECTION_SWEEP_COMMON_NAME));
+    // A connection that was failing before the common part stopped it.
+    await host().admin.recordSweepRun({ kind: 'connector', unit: c.id, connectionId: c.id, tenantId: c.tenantId, outcome: 'failed', error: 'refused' });
+    await runInDurableObject(common, async (_i, state) => state.storage.put('common', { day, usedMs: CONNECTION_SWEEP_DAILY_LIMITS.commonMs, open: [] }));
+    try {
+      await runInDurableObject(stubOf(c.id), async (_i, state) => {
+        const object = new ConnectionSweepDO(state, { ...env, CONNECTOR_SWEEP_OWNER: 'connection' } as never);
+        await object.ensure(connectionSweepRefOf(c));
+        await state.storage.put('day', { day, runs: 0, activeMs: 21 * MIN });
+        await object.alarm!();
+      });
+      // Who used the common part, and that it stopped this one: two notices, no sweep's outcome.
+      expect((await rowsOf(c)).filter((r) => r.kind !== 'connector').map((r) => [r.kind, r.error]).sort()).toEqual([
+        ['connector-limit', expect.stringContaining('stopped: the common part of the daily sweep time is used up (0 runs, 21 minutes')],
+        ['connector-limit', expect.stringContaining('using the common part of the daily sweep time: 21 minutes')],
+      ]);
+      expect(await connectionSweepLimited(host(), c, Date.now())).toBe(true);
+      // No `connector` row was added, so no attempt is settled and the run of failures stands.
+      expect((await rowsOf(c)).filter((r) => r.kind === 'connector')).toHaveLength(1);
+      const streaks = await host().admin.listConnectorSweepStreaks(staff, {
+        connections: [{ id: c.id, tenantId: c.tenantId }],
+        succeededSince: new Date(Date.now() - 24 * 60 * MIN).toISOString(),
+      });
+      expect(streaks).toEqual([expect.objectContaining({ unit: c.id, failures: 1, reason: 'refused' })]);
+    } finally {
+      await runInDurableObject(common, async (_i, state) => state.storage.deleteAll());
+    }
+  });
+
+  it('tells staff once a day when the objects sweep more connections than the bound was sized for', async () => {
+    const h = host();
+    const notices = async () => (await failures('connector.sweep-connections')).map((f) => f.message);
+    await noticeConnectionSweepCount(h, staff, 60, Date.now());
+    expect(await notices()).toEqual([]);
+    await noticeConnectionSweepCount(h, staff, 61, Date.now());
+    await noticeConnectionSweepCount(h, staff, 62, Date.now());
+    expect(await notices()).toEqual([expect.stringContaining('sweeps 61 connections on their own schedule, above 60')]);
+  });
+});
+
+describe('a sweep row of a kind this build does not know', () => {
+  it('reads as unknown, and the rest of the page with it', async () => {
+    const unit = ulid();
+    await host().admin.recordSweepRun({ kind: 'schedule', unit, outcome: 'ok' });
+    // What a newer build writes: no writer here can name it.
+    await host().admin.recordSweepRun({ kind: 'made-up' as never, unit, outcome: 'skipped' });
+    expect((await host().admin.listSweepRuns(staff, { unit })).map((r) => r.kind).sort()).toEqual(['schedule', 'unknown']);
   });
 });
 

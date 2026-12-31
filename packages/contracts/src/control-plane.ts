@@ -2086,8 +2086,9 @@ export type IssueEntry = z.infer<typeof issueEntry>;
  * off instead of running it again on the next pass. Staff's alone: the row carries no tenant, so a
  * tenant's read never meets it, and its readers are the sweep itself and the console.
  *
- * `connector-limit` is a notice, not a sweep: a connection's scheduled syncs stopped at a daily
- * limit, and `error` says until when. `unit` is the connection id. It is no `connector` row's
+ * `connector-limit` is a notice, not a sweep, about a connection's daily sweep limits: `error` says
+ * that its scheduled syncs stopped and until when, or that it uses the part all connections share.
+ * `unit` is the connection id. It is no `connector` row's
  * outcome, so it ends no attempt and no run of failures, and says nothing about the connection's
  * health.
  */
@@ -2181,7 +2182,7 @@ export type PlatformRequestDrainTotalsEntry = z.infer<typeof platformRequestDrai
  */
 export const sweepRunEntry = z.object({
   id: z.string().min(1), // ULID, stamped platform-side; sortable = chronological
-  kind: sweepRunKind,
+  kind: orUnknown(sweepRunKind),
   unit: z.string().min(1),
   outcome: orUnknown(sweepRunOutcome),
   tenantId: tenantId.nullable(),

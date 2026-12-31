@@ -189,6 +189,14 @@ alarm and clears itself without polling the provider.
 - **The object decides only when.** Its alarm runs the pass's own `runConnectorSweep` for its one
   connection, with the pass's options. The attempt rows, the crash back-off, the per-connection
   budget, the landings and `CONNECTOR_SWEEP_PAUSED` all hold unchanged.
+- **All connections together are bounded too.** Each has 20 minutes a day of its own
+  (`guaranteedMs`); above that they share 320 (`commonMs`), the same in every environment, so a day
+  costs at most 20 minutes times the connections plus 320. One more instance of the sweep class
+  (`common`) counts it. A run inside the guaranteed time is never refused; one above it reserves its
+  share first and settles it after. With the common part used up the connection waits for the next
+  day, and with it only reserved by open runs, for its next interval. A `connector-limit` row names
+  each connection that used it; `GET /ops-failures` says when an environment sweeps more than 60
+  connections (the bound was sized for 70 in all, both environments together).
 - **A day is bounded.** One connection's object starts at most 200 runs in a UTC day and is active
   for at most 80 minutes, or 160 where its connector declares long passes (`sweepLongPass`); the
   three numbers are `CONNECTION_SWEEP_DAILY_LIMITS` in the control plane. At either limit nothing runs until the next 00:00 UTC; the cursor and the data are kept. A run is

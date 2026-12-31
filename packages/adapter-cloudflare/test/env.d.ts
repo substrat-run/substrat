@@ -82,6 +82,7 @@ declare namespace Cloudflare {
     CONNECTION_SWEEP_TEST: DurableObjectNamespace;
     CONNECTION_SWEEP_UNOWNED: DurableObjectNamespace;
     CONNECTION_SWEEP_LIMITED: DurableObjectNamespace;
+    CONNECTION_SWEEP_SHARED: DurableObjectNamespace;
     /** K-69's safety net (#3540): the tenant due index, and due-work objects noting into it (tenant-due-index.test.ts). */
     TENANT_DUE_INDEX_TEST: DurableObjectNamespace;
     TENANT_DUE_INDEXED_WORK: DurableObjectNamespace;
