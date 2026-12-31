@@ -226,16 +226,19 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   scope's data and leaves the sign-in rows of the script the scope runs on as they are, so it is refused where those hold nobody who
   signs in and the kept copy does, until one person signs in there or the app is pushed again. Rows that could not be removed, or whose script does not say what it holds, keep the ledger's entry.
 
-  A script that holds data of the scope which no move on record left there refuses every move onto it (`TargetHoldsData`), until
-  staff have looked at it. `GET …/kept-copy?script=` shows that copy beside the store the scope is served from, counted table by
-  table, with the marker of the copy (`left.marker`) and whether sign-in records are there. `POST …/kept-copy/resolve` with
-  `discard`, and with that marker as `expect`, lets it go, and its sign-in records with it. It is refused for the script the scope
-  is served from, for one a move that has not ended names, for a scope with no script on record or that has not come up, for a script
-  that keeps no marker or cannot say what it holds, where the served store has no rows of the app's own (the platform's do not count) or cannot say, where only this copy has sign-in
-  records, and when the copy changed since it was shown. For a script without a marker the way on is to push the app again, built with
-  a current kernel, and to move the scope onto that version; the copy stays, and can be exported. It runs under the scope's move mark, so no move or rebind changes the route
-  meanwhile. The admin log keeps who, the script and the counts, in a row before the
-  wipe (`started`) and one of how it ended; `started` alone is a wipe whose answer was lost. No move, promote or sweep does this by itself.
+  A script that holds data or sign-in records of the scope which no move on record left there refuses every move onto it, until staff
+  have looked. `GET …/kept-copy?script=` shows what is there beside the store the scope is served from, counted table by table, what a
+  discard would take (`left.discards`) and the marker of it (`left.marker`: the store's own, and the digest of the sign-in records).
+  `POST …/kept-copy/resolve` with `discard`, and with that marker as `expect`, lets the data go, the sign-in records with it, or the
+  records alone where no data has to go. Records that could not be removed are shown again, and the same call lets them go. It is
+  refused for the script the scope is served from, for one a move that has not ended names, for a scope with no script on record or
+  that has not come up, where the served store has no rows of the app's own (the platform's do not count) or cannot say, where the
+  served script does not hold sign-in records of the people who sign in, and when anything changed since it was shown. For a script
+  that keeps no marker, or does not say whether sign-in records are there, the way on is to push the app again, built with a current
+  kernel, and to move the scope onto that version. It runs under the scope's move mark, so no move or rebind changes the route
+  meanwhile, and each call has a deadline that ends before the mark does. A copy its store marked as kept because it was written to
+  just then is held to the same rules, as long as no move on record left it. The admin log keeps who, the script and the counts, in a
+  row before (`started`) and one of how it ended; `started` alone is an answer that was lost. No move, promote or sweep does this by itself.
 
   No seal holds the sign-in store. Most of what an app writes there it begins in the scope (a newcomer's role, an invite's
   single use, a member's roles taken back), so the seal refuses it, the sign-in store hears nothing, and it is made when it is sent again.

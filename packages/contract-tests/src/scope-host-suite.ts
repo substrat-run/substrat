@@ -8389,10 +8389,10 @@ export function scopeHostContractSuite(
       // A copy that was not marked as kept: with what was there, counted.
       const tables = [{ name: 'books', rows: 2 }];
       await host.admin.recordKeptCopyResolution(staff, t1, s, {
-        action: 'discard', script: 'demo-v1', liveScript: 'demo-v2', keptAt: null, revisionBefore: '3', revisionAfter: null, tables, outcome: 'started',
+        action: 'discard', script: 'demo-v1', liveScript: 'demo-v2', keptAt: null, revisionBefore: '3', revisionAfter: null, tables, signInRecords: 6, outcome: 'started',
       });
       const rows = await host.admin.auditLog(staff, { action: 'resolveKeptCopy', scopeId: s });
-      expect(rows.filter((r) => (r.before as { tables?: unknown }).tables)).toMatchObject([{ before: { tables }, after: { action: 'discard', outcome: 'started' } }]);
+      expect(rows.filter((r) => (r.before as { tables?: unknown }).tables)).toMatchObject([{ before: { tables, signInRecords: 6 }, after: { action: 'discard', outcome: 'started' } }]);
       const other = scopeId.parse(ulid());
       await expect(
         host.admin.recordKeptCopyResolution(staff, t1, other, {

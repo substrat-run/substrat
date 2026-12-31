@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { SCOPE_COPY_LEASE_MS, previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
+import { SCOPE_COPY_LEASE_MS, moveMarkOf, previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
 import { migrationDigestOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { SCOPE_STORE_BINDING, heldManifest } from './held-manifest.js';
 import {
@@ -20,6 +20,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { LEFT_COPY_CALL_DEADLINE_MS } from '../src/left-copy.js';
 import { MOVE_SEAL_TIMES } from '../src/scope-move-seal.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -41,6 +42,9 @@ describe('a move whose source changes after its copy was read', () => {
   const stores = new Map<string, Store>();
   const signIn = new SignInStores();
   /** What the apps published from here on bind beside the scope's store. */
+  const kept = new Set<string>();
+  /** What a call of a discard was given to answer in. */
+  const deadlines: [string, number | undefined][] = [];
   let alsoBound: { class_name: string }[] = [];
   const storeOf = (ref: string, sid: string): Store => {
     const key = `${ref} ${sid}`;
@@ -126,15 +130,28 @@ describe('a move whose source changes after its copy was read', () => {
         return { owner: null };
       },
       // Without `wiping`, a script from before the fenced wipe.
-      wipeCarriedCopy: async ({ scopeId: sid, expectLoadStamp, expectRevision }: { scopeId: string; expectLoadStamp: string | null; expectRevision?: string | null }) => {
+      wipeCarriedCopy: async ({ scopeId: sid, expectLoadStamp, expectRevision }: { scopeId: string; expectLoadStamp: string | null; expectRevision?: string | null }, opts?: { deadlineMs?: number }) => {
         if (!hooks.wiping) return 'unfenced';
+        deadlines.push(['wipe', opts?.deadlineMs]);
         await hooks.wiping();
         const now = storeOf(ref, sid);
-        if (now.loadStamp !== expectLoadStamp || (expectRevision !== undefined && String(now.revision) !== expectRevision)) return { wiped: false };
+        if (now.loadStamp !== expectLoadStamp || (expectRevision !== undefined && String(now.revision) !== expectRevision)) {
+          // Written and not loaded: the store marks the copy as kept, in its own transaction.
+          if (now.loadStamp === expectLoadStamp) kept.add(`${ref} ${sid}`);
+          return { wiped: false };
+        }
         stores.set(`${ref} ${sid}`, { ids: [], loadStamp: null, revision: now.revision + 1 });
         return { wiped: true };
       },
-      keptCopy: async () => null,
+      keptCopy: async (sid: string) => (kept.has(`${ref} ${sid}`) ? { carriedTo: 'elsewhere', keptAt: '2026-10-03T00:00:00.000Z', revision: String(storeOf(ref, sid).revision) } : null),
+      discardKeptCopy: async ({ scopeId: sid, revision, loadStamp }: { scopeId: string; revision: string | null; loadStamp?: string | null }, opts?: { deadlineMs?: number }) => {
+        deadlines.push(['discard', opts?.deadlineMs]);
+        const now = storeOf(ref, sid);
+        if (now.loadStamp !== loadStamp || String(now.revision) !== revision) return { refused: 'changed' };
+        kept.delete(`${ref} ${sid}`);
+        stores.set(`${ref} ${sid}`, { ids: [], loadStamp: null, revision: now.revision + 1 });
+        return { discarded: true };
+      },
       deleteScope: async ({ scopeId: sid }: { scopeId: string }) => void stores.delete(`${ref} ${sid}`),
     }) as unknown as VerticalClient;
 
@@ -762,7 +779,7 @@ describe('a move whose source changes after its copy was read', () => {
         hooks.scope = sid;
         hooks.wiping = () => {};
         const at = `/tenants/${t}/scopes/${sid}/kept-copy`;
-        const marker = () => ({ loadStamp: storeOf(to, sid).loadStamp, revision: String(storeOf(to, sid).revision) });
+        const marker = (signInRecords: string | null = null) => ({ loadStamp: storeOf(to, sid).loadStamp, revision: String(storeOf(to, sid).revision), signInRecords });
         return {
           slug, sid, from, to, died, marker,
           move: () => post(`/tenants/${t}/scopes/${sid}/version`, { versionId: v2 }),
@@ -781,7 +798,7 @@ describe('a move whose source changes after its copy was read', () => {
         expect((await move()).status).toBe(409);
         expect(await shown()).toEqual({
           scopeId: sid, script: to, kept: null, routesTo: from, refusal: null, signInRecords: 'none',
-          left: { marker: marker(), tables: [{ name: 'books', rows: 2 }], servedTables: [{ name: 'books', rows: 1 }], entries: [{ moveId: died, state: 'retained', role: 'destination' }] },
+          left: { marker: marker(), discards: ['data'], tables: [{ name: 'books', rows: 2 }], servedTables: [{ name: 'books', rows: 1 }], entries: [{ moveId: died, state: 'retained', role: 'destination' }] },
         });
         const seen = marker();
         const res = await letGo();
@@ -909,20 +926,75 @@ describe('a move whose source changes after its copy was read', () => {
         const l = await leftBehind();
         signIn.fill(l.to, t, l.sid);
         expect(await l.shown()).toMatchObject({ signInRecords: 'go-with-the-copy' });
-        const only = await l.letGo();
+        const digest = async () => ((await l.shown()) as { left: { marker: { signInRecords: string } } }).left.marker.signInRecords;
+        const only = await l.letGo(l.marker(await digest()));
         expect([only.status, await only.text()]).toEqual([409, expect.stringMatching(/holds no sign-in records/)]);
         expect([l.both(), (await signIn.held(l.to, t, l.sid)).people]).toEqual([[['first'], ['theirs', 'more']], ['member', 'owner']]);
         signIn.fill(l.from, t, l.sid);
-        const res = await l.letGo();
+        expect((await l.letGo()).status).toBe(412); // sent back without them
+        const res = await l.letGo(l.marker(await digest()));
         expect([res.status, await res.json()]).toMatchObject([200, { signInRecords: 'removed' }]);
+        expect((await resolutions(l.sid)).map((e) => (e.before as { signInRecords?: number }).signInRecords)).toEqual([6, 6]);
         expect([(await signIn.held(l.to, t, l.sid)).people, (await signIn.held(l.from, t, l.sid)).people]).toEqual([[], ['member', 'owner']]);
+      });
+
+      it('starts no call that could go on past its mark, and gives each its own deadline', async () => {
+        const real = Date.now.bind(Date);
+        let ahead = 0;
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + ahead);
+        try {
+          expect([LEFT_COPY_CALL_DEADLINE_MS, UNDER_MARK_MS]).toEqual([30_000, 70_000]);
+          const l = await leftBehind();
+          for (const ref of [l.from, l.to]) signIn.fill(ref, t, l.sid);
+          const { left } = (await l.shown()) as { left: { marker: unknown } };
+          deadlines.length = 0;
+          signIn.calls.length = 0;
+          hooks.listing = (ref) => { if (ref === l.to) ahead += UNDER_MARK_MS - LEFT_COPY_CALL_DEADLINE_MS + 1; };
+          const late = await l.letGo(left.marker);
+          expect([late.status, await late.text(), l.both(), deadlines]).toEqual([409, expect.stringMatching(/took too long/), [['first'], ['theirs', 'more']], []]);
+          delete hooks.listing;
+          // Time for the wipe, and none after it for the records.
+          hooks.wiping = () => void (ahead += UNDER_MARK_MS - LEFT_COPY_CALL_DEADLINE_MS + 1);
+          expect(await (await l.letGo(left.marker)).json()).toMatchObject({ signInRecords: 'still-there' });
+          expect([deadlines, signIn.calls.filter((call) => call.endsWith(' clear')), of(l.sid, '')]).toEqual([[['wipe', LEFT_COPY_CALL_DEADLINE_MS]], [], []]);
+          signIn.deadlines.length = 0;
+          const alone = (await l.shown()) as { left: { marker: unknown } };
+          expect(await (await l.letGo(alone.left.marker)).json()).toMatchObject({ signInRecords: 'removed' });
+          expect(signIn.deadlines).toEqual([['clear', LEFT_COPY_CALL_DEADLINE_MS]]);
+        } finally {
+          clock.mockRestore();
+        }
+      });
+
+      it('one its store marked as kept, for a write as it was wiped, is held to the same rules and mark', async () => {
+        const l = await leftBehind();
+        hooks.wiping = once(() => write(l.to, l.sid, 'late'));
+        expect((await l.letGo()).status).toBe(412);
+        const seen = (await l.shown()) as { kept: unknown; left: { marker: unknown } };
+        expect([seen.kept, seen.left.marker]).toEqual([expect.anything(), l.marker()]);
+        const as = async (served: string[], why: RegExp) => {
+          storeOf(l.from, l.sid).ids = served;
+          const res = await l.letGo();
+          expect([res.status, await res.text(), storeOf(l.to, l.sid).ids]).toEqual([409, expect.stringMatching(why), ['theirs', 'more', 'late']]);
+        };
+        await as([], /holds no rows of the app's own/);
+        const other = ulid();
+        await host.admin.markScopeMove!(staff, t, l.sid, other);
+        await as(['first'], /being moved or changed/);
+        await host.admin.releaseScopeSettings!(staff, t, l.sid, moveMarkOf(other));
+        expect((await l.letGo(null)).status).toBe(409);
+        deadlines.length = 0;
+        expect((await l.letGo()).status).toBe(200);
+        expect(deadlines).toEqual([['discard', LEFT_COPY_CALL_DEADLINE_MS]]);
+        expect([l.both(), (await l.move()).status]).toEqual([[['first'], []], 200]);
       });
 
       it('says so where the sign-in records there could not be removed, and tells staff', async () => {
         const l = await leftBehind();
         for (const ref of [l.from, l.to]) signIn.fill(ref, t, l.sid);
         signIn.before = (_ref, op) => { if (op === 'clear') throw new ControlPlaneError(503, 'no answer'); };
-        const res = await l.letGo().finally(() => { signIn.before = undefined; });
+        const { left } = (await l.shown()) as { left: { marker: unknown } };
+        const res = await l.letGo(left.marker).finally(() => { signIn.before = undefined; });
         expect([res.status, await res.json()]).toMatchObject([200, { signInRecords: 'still-there' }]);
         expect(l.both()).toEqual([['first'], []]);
         expect((await host.admin.listOpsFailures(staff, { scopeId: l.sid, limit: 100 })).map((r) => r.stage)).toContain('sign-in-copy-left');
