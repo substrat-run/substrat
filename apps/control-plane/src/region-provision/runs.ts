@@ -826,6 +826,8 @@ async function removeHeld(storage: DurableObjectStorage, deps: RegionRunsDeps, r
     const unplaced = 'NOT EXISTS (SELECT 1 FROM fleet_tenant_regions WHERE region_id = ?)';
     const ours = `EXISTS (SELECT 1 FROM fleet_regions WHERE id = ? AND bucket = ?)`;
     await db.batch([
+      // A publication pass writes this row once the region has answered; it references the region, so it goes first.
+      db.prepare(`DELETE FROM fleet_region_status WHERE region_id = ? AND ${unplaced} AND ${ours}`).bind(regionId, regionId, regionId, bucket),
       db.prepare(`DELETE FROM fleet_region_credentials WHERE region_id = ? AND ${unplaced} AND ${ours}`).bind(regionId, regionId, regionId, bucket),
       db.prepare(`DELETE FROM fleet_region_nodes WHERE region_id = ? AND ${unplaced} AND ${ours}`).bind(regionId, regionId, regionId, bucket),
       db.prepare(`DELETE FROM fleet_regions WHERE id = ? AND bucket = ? AND ${unplaced}`).bind(regionId, bucket, regionId),
