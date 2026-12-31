@@ -1,5 +1,25 @@
 # @substrat-run/control-plane-client
 
+## 0.33.0
+
+### Minor Changes
+
+- 1bfa562: A moved scope is served only from the move's own copy, and only where that holds what the source confirmed: writes are refused while the route changes (503, `scope_moving`, send again), and the old copy takes none after it. The answer and the admin log name an end that could not be held (`sourceNotSealed`, `targetNotHeld`).
+- c4e0120: A move to another script takes the scope's rows in the app's `IdentityDO` along: who signs in, open invites, the owner's seat and its settings. Such an app is no longer refused for keeping them. A rebind onto another app takes the sign-in setting and names the others in `settingsLeftOut`.
+- 1bfa562: A rebind onto another app is refused before anything is copied where the install keeps files or a tenant database, and the review names them (`storesNotMoved`).
+
+### Patch Changes
+
+- Updated dependencies [84a5792]
+- Updated dependencies [1bfa562]
+- Updated dependencies [43f73e0]
+- Updated dependencies [0387215]
+- Updated dependencies [b7b090e]
+- Updated dependencies [ba25109]
+- Updated dependencies [bb6d267]
+- Updated dependencies [029464d]
+  - @substrat-run/contracts@0.298.0
+
 ## 0.32.1
 
 ### Patch Changes

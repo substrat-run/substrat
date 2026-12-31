@@ -1,5 +1,21 @@
 # @substrat-run/contracts
 
+## 0.298.0
+
+### Minor Changes
+
+- 84a5792: An app's own connector can say how often its connection is swept: `sweepEveryMinutes`, from 15 to 1440.
+- 1bfa562: A moved scope is served only from the move's own copy, and only where that holds what the source confirmed: writes are refused while the route changes (503, `scope_moving`, send again), and the old copy takes none after it. The answer and the admin log name an end that could not be held (`sourceNotSealed`, `targetNotHeld`).
+- 43f73e0: For the teams a control plane names (`publishApprovalTeams`, none by default), an owner or admin of the team publishes the first version of an app made in the builder and every version that changes its permissions or data. The admin log records who approved it and why that was needed. What a schedule runs with counts as permissions. `builtForScope` is taken from staff alone when an app is registered over HTTP: the platform records it from a scope builder's own sign-in.
+- b7b090e: A failed connector call may name the host a request was sent on to (`hop: { host }`, a host and nothing else), for the platform to judge and, if it admits it, call again with that host admitted. Optional: a failure without it parses and reads as before.
+- bb6d267: The to-do list of an auth server's rewind says from when it is whole (`wholeFrom`) when the rewind is older than the window the platform keeps its admin log in.
+- 029464d: The address an app-defined connector's provider calls carries the platform's mark, so an invented one is refused before anything is looked up. Storing a credential answers the address when the request sets `webhookAddress: true`. `connectorWebhookPath` takes the mark as its second argument. An address an app puts together itself is answered 404: read it from the platform, do not build it. A source is limited at each connection, never across them.
+
+### Patch Changes
+
+- 0387215: The cost rollup names the team each builder object serves: an agent by the name the platform gave it, a sandbox by its container's label that day. Neither is billed, so what a team is billed for does not change.
+- ba25109: The log, metrics and object-namespace reads by script name answer for the environment's own services, and refuse any other name. The outside connectors' egress worker is a reserved platform script name.
+
 ## 0.297.0
 
 ### Minor Changes

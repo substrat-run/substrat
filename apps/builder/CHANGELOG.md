@@ -1,5 +1,64 @@
 # @substrat-run/builder
 
+## 0.21.20
+
+### Patch Changes
+
+- 43f73e0: The dashboard answers whether a person is an owner or admin of a team, and the builder answers whether an app was made in it, so the control plane can ask before a publish. Off until a team is named.
+- Updated dependencies [52e90ac]
+- Updated dependencies [84a5792]
+- Updated dependencies [563c3e8]
+- Updated dependencies [be46c90]
+- Updated dependencies [1bfa562]
+- Updated dependencies [c4e0120]
+- Updated dependencies [9562e61]
+- Updated dependencies [1bfa562]
+- Updated dependencies [a94594d]
+- Updated dependencies [27ce487]
+- Updated dependencies [43f73e0]
+- Updated dependencies [a832c43]
+- Updated dependencies [9a46499]
+- Updated dependencies [0387215]
+- Updated dependencies [96568a3]
+- Updated dependencies [bfd203f]
+- Updated dependencies [b570c6b]
+- Updated dependencies [0f35216]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [08b7e0d]
+- Updated dependencies [b7b090e]
+- Updated dependencies [9819e8c]
+- Updated dependencies [be49b7a]
+- Updated dependencies [c4e0120]
+- Updated dependencies [92c4e5d]
+- Updated dependencies [c4e0120]
+- Updated dependencies [0a50fc1]
+- Updated dependencies [13e9fcc]
+- Updated dependencies [c4e0120]
+- Updated dependencies [ba25109]
+- Updated dependencies [386a14a]
+- Updated dependencies [08b7e0d]
+- Updated dependencies [386a14a]
+- Updated dependencies [795783f]
+- Updated dependencies [e73cf16]
+- Updated dependencies [7334328]
+- Updated dependencies [bb6d267]
+- Updated dependencies [07fc043]
+- Updated dependencies [029464d]
+- Updated dependencies [bfc2646]
+  - @substrat-run/control-plane-api@0.310.0
+  - @substrat-run/contracts@0.298.0
+  - @substrat-run/kernel@0.310.0
+  - @substrat-run/adapter-cloudflare@0.310.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.84
+  - @substrat-run/cli@0.114.1
+  - @substrat-run/model-providers@0.9.18
+  - @substrat-run/builder-generator@0.12.120
+
 ## 0.21.19
 
 ### Patch Changes

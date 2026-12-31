@@ -1,5 +1,36 @@
 # @substrat-run/vertical-host
 
+## 0.310.0
+
+### Minor Changes
+
+- 84a5792: An app's own connector can say how often its connection is swept: `sweepEveryMinutes`, from 15 to 1440.
+- 1bfa562: A moved scope is served only from the move's own copy, and only where that holds what the source confirmed: writes are refused while the route changes (503, `scope_moving`, send again), and the old copy takes none after it. The answer and the admin log name an end that could not be held (`sourceNotSealed`, `targetNotHeld`).
+
+### Patch Changes
+
+- 92c4e5d: A kept copy runs no schedules. A mark left on the copy a scope is served from is taken off by the move, the clean-up pass and the reconcile.
+- Updated dependencies [84a5792]
+- Updated dependencies [563c3e8]
+- Updated dependencies [1bfa562]
+- Updated dependencies [a94594d]
+- Updated dependencies [43f73e0]
+- Updated dependencies [a832c43]
+- Updated dependencies [9a46499]
+- Updated dependencies [0387215]
+- Updated dependencies [b570c6b]
+- Updated dependencies [386a14a]
+- Updated dependencies [08b7e0d]
+- Updated dependencies [b7b090e]
+- Updated dependencies [c4e0120]
+- Updated dependencies [ba25109]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [bb6d267]
+- Updated dependencies [029464d]
+  - @substrat-run/contracts@0.298.0
+  - @substrat-run/kernel@0.310.0
+
 ## 0.309.0
 
 ### Minor Changes
