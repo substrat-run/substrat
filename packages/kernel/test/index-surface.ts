@@ -1484,6 +1484,8 @@ export const INDEX_VALUE_EXPORTS = [
   'moveMarkOf',
   'moveSealInForce',
   'moveSwitch',
+  // Which ends of a move were not held still, written on the bind's admin row by both adapters.
+  'moveUnheldOf',
   // D-83 (#3530 step 5): the named environment a scope is and may act as now (active, pinned), or null.
   'namedEnvironmentScopeIn',
   'newImpersonationSession',

@@ -341,6 +341,7 @@ import {
   isMaskedDump,
 } from '@substrat-run/contracts';
 import {
+  moveUnheldOf,
   actorOf,
   asPrincipal,
   assertAllowed,
@@ -15005,6 +15006,7 @@ export class SqliteScopeHost implements ScopeHost {
             // #3638: an environment's acknowledgement is recorded with this bind, as a serve's is with its record.
             ...(ack.exportBreak || envAck ? { acknowledged: { ...ack, ...envAck } } : {}),
             ...(opts?.approval ? { approval: opts.approval } : {}),
+            ...moveUnheldOf(opts?.confirmMove),
           });
         // #3638 (D-83): a bind of a named environment's preview is judged against what that environment
         // serves, in the write that moves it, so a push carried onto it before its first own-script serve
@@ -15481,7 +15483,7 @@ export class SqliteScopeHost implements ScopeHost {
         if (!this.moveScopeRow('serving_ref = ?', [servingRef], tenantId, scopeId, opts,
           () => this.recordAdmin(actor, 'setScopeServingRef', { tenantId, scopeId },
             { servingRef: scope.serving_ref },
-            { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}) }))) {
+            { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}), ...moveUnheldOf(opts?.confirmMove) }))) {
           throw substratError('precondition_failed', 'scope erasure or reap changed; reload and retry');
         }
       },

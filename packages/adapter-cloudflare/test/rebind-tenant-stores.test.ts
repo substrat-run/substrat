@@ -56,6 +56,21 @@ describe("an install's tenant stores when it moves", () => {
     expect(await read(n)).toBe('kept');
   });
 
+  it('onto another app: with an attached file put there while it was copied it is refused before its route changes, and takes notes', async () => {
+    const [from, to] = [await w.publish(['A'], 'A', FILES), await w.publish(['B'], 'B', FILES)];
+    const n = await w.install(from, 'live');
+    w.steps.before = async ({ s, act }) => {
+      if (s !== n.s || act !== 'seal') return;
+      delete w.steps.before;
+      await stores[0][3].put(n);
+    };
+    const moved = await w.rebind(n, to).finally(() => delete w.steps.before);
+    expect([moved.status, moved.text]).toEqual([409, expect.stringContaining('1 attached file in ATTACHMENTS')]);
+    expect((await w.recordOf(n)).vertical).toBe(from.app);
+    await w.save(n, 'after');
+    expect(await stores[0][3].read(n)).toBe('kept');
+  });
+
   it('onto another app: with a bucket and no file in it, it moves', async () => {
     const [from, to] = [await w.publish(['A'], 'A', FILES), await w.publish(['B'], 'B', FILES)];
     const n = await w.install(from, 'live');

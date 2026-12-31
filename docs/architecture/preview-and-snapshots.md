@@ -187,11 +187,18 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   - The source is sealed in the step that reads it last. It answers reads and refuses a write with a
     503 (`scope_moving`), to be sent again. A source that changed since the export is copied again.
   - The directory changes the route within 30 seconds of that or not at all (`notAfter` on the
-    confirmed move). The source then takes no write again, and answers `scope_moved`.
-  - A move that ends earlier lets both stores go. One that died says nothing: a store lets itself go
-    60 seconds after it was sealed, by its own clock.
-  - A script built before the seal is read right before the route changes and not held, and the answer
-    says so (`sourceNotSealed`). A copy that took a write after the move is kept for staff.
+    confirmed move), judged in the write itself: in both adapters, and in the tenant's own directory
+    object where the route is written there.
+  - What the stores are told when the move ends follows the route, read once no bind of the move can
+    land. A source the scope is still routed to takes writes at once. One it is routed away from takes
+    none again and answers `scope_moved`, until its clean-up or another load. If the scope is routed
+    back to it without a load, the next move's tail or the clean-up opens it, and so does staff's
+    release (`POST …/kept-copy/resolve`).
+  - A move that died says nothing: a store it held lets itself go 60 seconds after, by its own clock.
+  - An end whose script does not answer the call is read right before the route changes and not held.
+    The move's answer and the bind's row in the admin log say so (`sourceNotSealed`, `targetNotHeld`).
+  - A copy that took a write after the move is kept for staff when the clean-up finds it.
+  - An event the broker delivers to a scope held this way waits a few seconds, and that is no attempt.
 
   An app's sign-in records (its `IdentityDO`: who signs in, open invites, the owner's seat, the settings
   delivered to it) are in a store of their own, one per team and script, and a move takes the scope's rows there along
@@ -222,7 +229,8 @@ Two adapter implementations behind one interface, mirroring the whole platform:
 
   A move back onto a script is refused while the copy left there changed after the scope left it. A
   rebind onto another app is refused, and names the stores, where the install has attached files or a
-  tenant database: the directory holds both under the app's name.
+  tenant database: the directory holds both under the app's name. It is asked before anything is
+  copied, and again while the source is sealed.
 
   A copy into a scope's store is refused before its first page when the source is larger than
   `COPY_MAX_BYTES` (4 GiB, `copyMaxBytes` on the control-plane API). The refusal is 413 and names

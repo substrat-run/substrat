@@ -20,6 +20,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { MOVE_SEAL_TIMES } from '../src/scope-move-seal.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
@@ -119,6 +120,7 @@ describe('a move whose source changes after its copy was read', () => {
   let host: SqliteScopeHost;
   let options: Parameters<typeof createControlPlaneApi>[0];
   let app: ReturnType<typeof createControlPlaneApi>;
+  const times = { ...MOVE_SEAL_TIMES };
   const post = (path: string, body: unknown = {}) => app.request(path, { method: 'POST', headers, body: JSON.stringify(body) });
   const record = async (sid: ScopeId) => {
     const s = (await host.admin.getScopeRecord(staff, t, sid))!;
@@ -262,11 +264,13 @@ describe('a move whose source changes after its copy was read', () => {
       platformBaseDomains: ['global.substrat.run'],
       moveRetryWaitsMs: [1, 1],
     };
+    options.moveSealTimes = times;
     app = createControlPlaneApi(options);
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
     await host.admin.createTenant(staff, { id: publisher, slug: 'publisher', name: 'publisher' });
   });
   afterEach(() => {
+    Object.assign(times, MOVE_SEAL_TIMES);
     delete hooks.scope;
     delete hooks.beforeLoad;
     delete hooks.afterLoad;
@@ -534,6 +538,7 @@ describe('a move whose source changes after its copy was read', () => {
       const before = await record(sid);
       let late: (() => Promise<unknown>) | undefined;
       atBind = async (land) => { late = land; throw new Error('the directory did not answer'); };
+      times.flipMs = 300; // it is waited for until its time is up
       expect((await go()).status).toBe(500);
       expect(of(sid, '')).toEqual([]);
       await expect(late!()).rejects.toThrow(/reload the scope/);

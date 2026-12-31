@@ -242,6 +242,12 @@ export const moveWorld = async (opts: {
     adopt: (n: Node) => send(path(n, 'adopt-serving'), {}),
     rebind: (n: Node, to: App) => send(path(n, 'rebind-vertical'), { vertical: to.app }),
     bind: (n: Node, versionId: string) => send(path(n, 'version'), { versionId }),
+    resolve: (n: Node, script: string) => send(path(n, 'kept-copy/resolve'), { script, action: 'release', acknowledge: { release: true } }),
+    /** One script's own object for the install. */
+    objectOf: (n: Node, script: Script) => {
+      const ns = script === 'A' ? env.MOVE_WINDOW_A_SCOPE : env.MOVE_WINDOW_B_SCOPE;
+      return ns.get(ns.idFromName(n.s));
+    },
     review: async (n: Node, to: App) =>
       (await api.request(`${path(n, 'rebind-review')}?vertical=${to.app}`, { headers: auth })).text(),
     /** Staff remove a person's data from the install, and the install itself. */

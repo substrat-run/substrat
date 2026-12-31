@@ -570,7 +570,7 @@ describe('who publishes a version of an app made in the builder', () => {
       expect(moved.status, await moved.clone().text()).toBe(200);
       expect([await boundTo(s), at('serving-acme-next').get(s)]).toEqual([target, notes('kept', 'late')]);
       // Nothing is asked between the seal and the route change.
-      expect(order.slice(order.indexOf('seal'))).toEqual(['seal', 'leave', 'release']);
+      expect(order.slice(order.indexOf('seal'))).toEqual(['seal', 'leave', 'release', 'open']);
     });
 
     it('onto another app without its data is asked again right before the route flips too', async () => {

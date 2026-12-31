@@ -58,6 +58,7 @@ import {
   type RelayRefusal,
   type ReceiverDelivery,
   type WithheldEvent,
+  scopeMovingOf,
 } from '@substrat-run/contracts';
 import { screenRelayBody, screenRelayError } from './broker-relay-erasure.js';
 import { RELAY_SUBSCRIPTION } from './broker-modes.js';
@@ -213,6 +214,9 @@ export const BROKER_WAIT_MAX_MS = 24 * 60 * 60_000;
 
 /** How many items of each kind one relay pass attempts before it yields. */
 export const RELAY_PASS_BATCH = 50;
+
+/** How long an event waits for a scope a move holds still (`scope_moving`): a move changes its route within seconds. */
+export const SCOPE_MOVING_WAIT_MS = 5_000;
 
 /**
  * How long a settled relay row is kept: the window a repeated hop is recognised in. Past it a
@@ -444,6 +448,8 @@ export class BrokerRelay {
         } catch (err) {
           const e = (err ?? {}) as { message?: unknown; status?: unknown; retryAfterMs?: unknown; permanent?: unknown; name?: unknown };
           const text = screenRelayError(this.sql, envelope.tenantId, envelope.target.scopeId, err instanceof Error ? err.message : String(err));
+          // A move holds the scope for seconds, and nothing of the event was applied: it waits, whether or not a repeat is safe.
+          if (scopeMovingOf(err)) throw new DeliveryFailure(text, { waitMs: SCOPE_MOVING_WAIT_MS });
           throw new DeliveryFailure(text, {
             ...(typeof e.status === 'number' ? { status: e.status } : {}),
             ...(typeof e.retryAfterMs === 'number' ? { retryAfterMs: e.retryAfterMs } : {}),

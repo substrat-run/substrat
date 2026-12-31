@@ -9,6 +9,7 @@ import {
   ControlPlaneError, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, createControlPlaneApi, STALE_ROUTE_MS, sweepScopeScriptCopies, type VerticalClient,
 } from '../src/index.js';
 import { AUDITED_CALL_DEADLINE_MS } from '../src/vertical-client.js';
+import { MOVE_SEAL_TIMES } from '../src/scope-move-seal.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
 import { SCOPE_STORE_BINDING, heldVersion } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -83,6 +84,8 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
   let dir: string;
   let host: SqliteScopeHost;
   let options: Parameters<typeof createControlPlaneApi>[0];
+  /** A bind that gives no answer is waited for until its time is up, so a test of one shortens that (`flipMs`). */
+  const times = { ...MOVE_SEAL_TIMES };
   let app: ReturnType<typeof createControlPlaneApi>;
   const refs = new Map<string, string>();
   const post = async (path: string, body: unknown = {}) => {
@@ -172,6 +175,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       authenticate: UNSAFE_devPlatformActorAuth(),
       provisionRetryDelaysMs: [1],
       moveRetryWaitsMs: [1, 1],
+      moveSealTimes: times,
       resolveVerticalRef: async (ref: string) => deployment(ref),
       resolveVerticalVersion: async (_slug: string, versionId: string) => deployment(refs.get(versionId)!),
     };
@@ -180,6 +184,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    Object.assign(times, MOVE_SEAL_TIMES);
     delete hooks.loaded;
     delete hooks.seat;
     signIn.before = undefined;
@@ -246,6 +251,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
 
     it('whose bind is refused leaves none of them there, and is made when it is asked for again', async () => {
       const { sid, from, to, go } = await make();
+      times.flipMs = 300;
       const refused = vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new Error('the directory did not answer'));
       expect((await go()).status).toBe(500);
       refused.mockRestore();
@@ -253,6 +259,22 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect((await signIn.held(to, t, sid)).people).toEqual([]);
       expect((await go()).status).toBe(200);
       expect((await signIn.held(to, t, sid)).people).toEqual(['member', 'owner']);
+    });
+
+    it('whose bind gave no answer and lands while it is waited for keeps them where the scope runs', async () => {
+      const { sid, from, to, go } = await make();
+      times.flipMs = 300;
+      const real = host.admin.bindScopeVersion.bind(host.admin);
+      let landed: Promise<unknown> | undefined;
+      // The route and the ledger may be two objects' to write: this one lands although the ledger has settled its move.
+      vi.spyOn(host.admin, 'bindScopeVersion').mockImplementationOnce(async (actor, tenant, scope, version, { confirmMove: _, ...opts } = {}) => {
+        landed = new Promise((resolve) => setTimeout(resolve, 100)).then(() => real(actor, tenant, scope, version, opts));
+        throw new Error('the directory did not answer');
+      });
+      expect((await go()).status).toBe(500);
+      await landed!;
+      expect([await routed(sid), (await signIn.held(to, t, sid)).people]).toEqual([to, ['member', 'owner']]);
+      expect(await deployment(from).moveSeal(sid, { act: 'open', moveId: null })).toMatchObject({ left: expect.any(String) });
     });
 
     it('whose write of them lost its answer leaves none of them there', async () => {
@@ -269,6 +291,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     it('that could not take them back is made over them the next time', async () => {
       const { sid, to, go } = await make();
       signIn.before = (ref, op) => { if (ref === to && op === 'clear') throw new ControlPlaneError(503, 'app unreachable'); };
+      times.flipMs = 300;
       const refused = vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new Error('the directory did not answer'));
       expect((await go()).status).toBe(500);
       refused.mockRestore();
@@ -320,11 +343,11 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect(await rowsFor(sid)).toEqual([expect.objectContaining({ stage: 'sign-in-unread' })]);
     });
 
-    it('is refused, with nothing left behind, when an earlier version is uploaded over the script it leaves while its data is copied', async () => {
+    it.each(['leaves', 'goes to'] as const)('is refused, with nothing left behind, when an earlier version is uploaded over the script it %s while its data is copied', async (end) => {
       const { sid, from, to, go } = await make();
-      hooks.loaded = () => void signIn.unsealed.add(from);
+      hooks.loaded = () => void signIn.unsealed.add(end === 'leaves' ? from : to);
       const res = await go();
-      expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(/Push the app again/)]);
+      expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(new RegExp(`the script it ${end} .*Push the app again`))]);
       expect(await routed(sid)).toBe(from);
       expect([(await signIn.held(from, t, sid)).people, (await signIn.held(to, t, sid)).people]).toEqual([['member', 'owner'], []]);
     });
@@ -449,6 +472,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       const { of, a, b, c, sid } = await chain();
       expect((await bind(sid, b)).status).toBe(200);
       if (!arrived) signIn.run(of.ref(b), t, "DELETE FROM substrat_scope_carry WHERE kind = 'arrived'");
+      times.flipMs = 300;
       const refused = vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new Error('the directory did not answer'));
       expect((await bind(sid, c)).status).toBe(500);
       refused.mockRestore();

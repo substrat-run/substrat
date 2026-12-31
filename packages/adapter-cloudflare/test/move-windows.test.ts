@@ -268,7 +268,7 @@ describe('an app bound to one version by two requests at once answers with its n
       died();
       return new Promise<never>(() => {}); // the platform's next request is never answered, so nothing after it runs
     });
-    await Promise.race([dead, first]);
+    expect(await Promise.race([dead.then(() => 'died'), first.then((r) => `answered ${r.status}`)])).toBe('died');
     delete w.steps.before;
     expect(second()?.status).toBeGreaterThanOrEqual(400);
     await w.sweep();

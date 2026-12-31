@@ -611,6 +611,9 @@ const attachmentTextTaken = z.union([
  * response body stream, so the call stops rather than idling on. The caller is answered `504`
  * whether or not `run` ever settles.
  */
+/** How long a store is given to answer a call that ends its hold (`moveSeal`). */
+const MOVE_SEAL_CALL_DEADLINE_MS = 5_000;
+
 async function withDeadline<T>(verb: string, ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -3256,11 +3259,14 @@ export class VerticalClient {
    */
   async moveSeal(scopeId: ScopeId, call: MoveSealCall): Promise<MoveSealAnswer | 'unfenced'> {
     const verb = 'move-seal';
-    const answer = await this.routeAnswer(verb, FENCED, () => this.postRaw('/internal/move-seal', { scopeId, ...call }));
+    const ask = (signal?: AbortSignal) =>
+      this.routeAnswer(verb, FENCED, () => this.postRaw('/internal/move-seal', { scopeId, ...call }, signal));
+    // What lets a store go follows a route that is already decided, so it never holds up the answer to the move for long.
+    const answer = call.act === 'seal' || call.act === 'hold' ? await ask() : await withDeadline(verb, MOVE_SEAL_CALL_DEADLINE_MS, ask);
     if (answer === PREDATES) return 'unfenced';
-    const { done, refused } = (answer ?? {}) as { done?: unknown; refused?: unknown };
+    const { done, refused, left } = (answer ?? {}) as { done?: unknown; refused?: unknown; left?: unknown };
     if (done === true) return { done };
-    if (refused === 'changed' || refused === 'busy') return { refused };
+    if (refused === 'changed' || refused === 'busy') return { refused, ...(typeof left === 'string' ? { left } : {}) };
     throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
   }
 
