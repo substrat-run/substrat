@@ -1805,5 +1805,11 @@ needed:
   are compared both ways, since they were set in no environment before. For a call out to carry the mark: the app named in the control plane's
   `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's
   `GATED_FENCE=on`.
+- Switching the fence on. `GATED_FENCE=on` is set in one step on both workers of the environment: the egress
+  worker (`apps/vertical-egress/wrangler.jsonc`), which holds the calls, and the control plane
+  (`apps/control-plane/wrangler.jsonc`), which tells a team whether its own list of outside hosts is in effect.
+  It is a var in both files, never a secret, and `pnpm lint:wrangler-config` refuses one without the other. A
+  list a team saved before that day holds from the app's next call, so every team that keeps one is told first,
+  with the date: the teams are those whose `tenants` row has an `egress_policies`.
 - A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing
   measures it, so Cloudflare's validation 10021 would be the first to say it is too much.

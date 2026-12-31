@@ -211,8 +211,10 @@ describe("a tenant's own egress policy for one app (D-91)", () => {
       await install(t, 'board');
       await write(t, 'crm', as, { deny: [A, B] });
       await write(t, 'board', as, { deny: [A] });
-      const refused = await rebind(t, s, as, 'board', app, abandonData ? { abandonData } : {});
-      expect([refused.status, await runs(t, s), await held(t, 'board')]).toEqual([409, 'crm', { deny: [A] }]);
+      // Judged before anything moves: no data is copied for a move that is refused.
+      let copies = 0;
+      const refused = await rebind(t, s, as, 'board', moving(async () => { copies += 1; }), abandonData ? { abandonData } : {});
+      expect([refused.status, await runs(t, s), await held(t, 'board'), copies]).toEqual([409, 'crm', { deny: [A] }, 0]);
       expect(refused.body).toMatch(/'crm' and 'board'.*Save the same list for both apps, then retry\. Nothing was moved/);
       // The way past it: the same hosts for both, in any order.
       await write(t, 'board', as, { deny: [B, A] });
