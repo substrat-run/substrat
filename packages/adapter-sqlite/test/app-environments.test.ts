@@ -12,8 +12,8 @@ const fixture = async () => {
   const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
   return {
     host,
-    plantEgressPolicies: async (tenant: string, column: string) => {
-      (host as unknown as { directory: Database }).directory.prepare('UPDATE tenants SET egress_policies = ? WHERE tenant_id = ?').run(column, tenant);
+    reapUnaware: async (tenant: string) => {
+      (host as unknown as { directory: Database }).directory.prepare(`UPDATE tenants SET status = 'reaped' WHERE tenant_id = ?`).run(tenant);
     },
     cleanup: async () => {
       await host.close();

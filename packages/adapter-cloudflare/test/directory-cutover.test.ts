@@ -3545,15 +3545,31 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
       expect([await app(), await held(), await removals()]).toEqual([0, [null, null], [1, 1]]);
     });
 
-    it('drains a bounded number of tenants in the step that deletes, and is refused past it', async () => {
-      const { directory, app, remove } = await listed();
-      const behind = () => runInDurableObject(directory, (_i, state) => Number(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM directory_mirror_cutover_behind`).one()['n']));
-      // Ten are brought level before it, a step each, which leaves it one more than it takes.
-      await runInDurableObject(directory, (_i, state) => { for (let i = 0; i < 21; i++) state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, ulid(), NOW); });
-      await expect(() => remove()).rejects.toThrow(/not deleted.*try again/);
-      expect([await app(), await behind()]).toEqual([1, 11]);
+    it('asks a bounded number of objects a call and goes on where it stopped, the name held until no list is left', async () => {
+      const { directory, held, removals, app, remove } = await listed();
+      // Three tenants behind, then the two lists: five objects, two a call.
+      const bound = await runInDurableObject(directory, (instance, state) => {
+        for (let i = 0; i < 3; i++) state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, ulid(), NOW);
+        const own = instance as unknown as { appDeleteTenantsMax: () => number };
+        const standing = own.appDeleteTenantsMax();
+        own.appDeleteTenantsMax = () => 2;
+        return standing;
+      });
+      expect(bound).toBe(100);
+      const left = async () => [
+        await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT 1 FROM directory_mirror_cutover_behind`).toArray().length),
+        (await held()).filter((p) => p !== null).length,
+      ];
+      const again = () => directory.insertVertical(APP, 'Another', 'cli', null, null, null, 0, NOW);
+      for (const now of [[1, 2], [0, 1]]) {
+        await expect(() => remove()).rejects.toThrow(/not deleted.*try again/);
+        expect(await left()).toEqual(now);
+        await expect(() => again()).rejects.toThrow(/UNIQUE/);
+      }
       await remove();
-      expect([await app(), await behind()]).toEqual([0, 0]);
+      expect([await app(), await left(), await removals()]).toEqual([0, [0, 0], [1, 1]]);
+      await again();
+      expect(await held()).toEqual([null, null]);
     });
   });
 

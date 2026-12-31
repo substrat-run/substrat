@@ -10,10 +10,10 @@ beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
 
 const fixture = async () => {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
-  const plantEgressPolicies = (tenant: string, column: string) =>
+  const reapUnaware = (tenant: string) =>
     runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_i, state) =>
-      void state.storage.sql.exec('UPDATE tenants SET egress_policies = ? WHERE tenant_id = ?', column, tenant));
-  return { host, plantEgressPolicies, cleanup: async () => host.close() };
+      void state.storage.sql.exec(`UPDATE tenants SET status = 'reaped' WHERE tenant_id = ?`, tenant));
+  return { host, reapUnaware, cleanup: async () => host.close() };
 };
 
 appEnvironmentsContractSuite('adapter-cloudflare', fixture);

@@ -4,8 +4,8 @@ import { ulid, type ScopeHost } from '@substrat-run/kernel';
 
 export interface EgressPolicyFixture {
   host: ScopeHost;
-  /** Write the tenant's stored column past every door, as a release that did not know it would have left it. */
-  plantEgressPolicies(tenant: TenantId, column: string): Promise<void>;
+  /** Reap the tenant's row as a release that does not know the lists does: they stay on it. */
+  reapUnaware(tenant: TenantId): Promise<void>;
   cleanup(): Promise<void>;
 }
 
@@ -130,9 +130,10 @@ export function egressPolicyContractSuite(adapterName: string, makeFixture: () =
       const t = await team();
       const slug = `acme/late-${ulid().toLowerCase()}`;
       await register(slug);
-      await admin.setTenantStatus(staff, t, 'deleting');
-      await admin.reapTenant(staff, t);
-      await fixture.plantEgressPolicies(t, JSON.stringify({ [APP]: DENY, [slug]: DENY }));
+      await set(t, DENY);
+      await set(t, DENY, slug);
+      await fixture.reapUnaware(t);
+      expect([await held(t), await held(t, slug)]).toEqual([DENY, DENY]);
       expect(await set(t, null)).toEqual({ changed: true, before: DENY });
       await admin.deleteVertical(staff, slug);
       expect([await held(t), await held(t, slug)]).toEqual([null, null]);

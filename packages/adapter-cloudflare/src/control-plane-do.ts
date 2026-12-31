@@ -475,8 +475,10 @@ type InstallProjectingStub = {
 };
 /** How many times a restarting object is asked. */
 const INSTALL_REPROJECT_ATTEMPTS = 10;
-/** #5265, D-91: the most tenants one exclusive step over many (a script-holds read, an app's delete) drains first; more is refused, to be tried again. */
-const OBJECT_DRAIN_MAX = 10;
+/** #5265: the most tenants a script-holds read drains before it reads; more is refused, to be tried again. */
+const SCRIPT_HOLDS_DRAIN_MAX = 10;
+/** D-91: the most tenants' objects one call to delete an app asks, a step each; the call made again asks the rest. */
+const APP_DELETE_TENANTS_MAX = 100;
 /** K-68 3f, B3: the largest page of the fleet's scopes one read of the install indexes answers, and how many it reads at once. */
 const FLEET_SCOPES_PAGE_MAX = 200;
 const FLEET_SCOPES_FANOUT = 8;
@@ -8219,7 +8221,8 @@ export class ControlPlaneDO extends DurableObject {
     // one exclusive step for each, so the directory answers its other callers between two of them.
     const run = (index?: InstallsHeld, closeHeld?: () => void): void | Promise<void> => {
       const cutover = this.directoryCutover;
-      const first = cutover ? [...new Set([...cutover.behindTenants(OBJECT_DRAIN_MAX), ...this.egressPolicyHolders(slug).apart])] : [];
+      const max = this.appDeleteTenantsMax();
+      const first = cutover ? [...new Set([...cutover.behindTenants(max), ...this.egressPolicyHolders(slug).apart])].slice(0, max) : [];
       if (!cutover || first.length === 0) return deleteNow(index, closeHeld);
       return this.deleteVerticalApart(slug, first, () => judge(index), forgotten, () => deleteNow(index, closeHeld));
     };
@@ -8249,20 +8252,20 @@ export class ControlPlaneDO extends DurableObject {
 
   /**
    * `deleteVertical` where tenants keep their own row (K-68): one exclusive step for each of `tenants`, which
-   * brings this copy level with its object, judges the app, and takes the tenant's list for it. Then the step
-   * that deletes, on a copy with no tenant behind and no list left in an object; a tenant that saved one on the
-   * way refuses it. A refusal goes to whoever owns the app, so it names no tenant: the log does.
+   * brings this copy level with its object, judges the app, and takes the tenant's list for it. No step asks
+   * more than one object. The app's row, and with it the name, goes last: the step that deletes asks no object
+   * and refuses while a tenant is behind or a list is left in one, past the bound or saved on the way. A list
+   * taken is not asked for again. A refusal goes to whoever owns the app, so it names no tenant: the log does.
    */
   private async deleteVerticalApart(
     slug: string, tenants: readonly string[], judge: () => unknown, forgotten: (tenantId: string) => CutoverAdminEntry | null,
     deleteNow: () => void,
   ): Promise<void> {
     const cutover = this.directoryCutover!;
-    const waits = (why: unknown) => {
-      console.error(`app delete: '${slug}' was refused, to be tried again`, why);
-      return substratError('unavailable', `app '${slug}' was not deleted: a team's own row is not yet applied here; try again`);
-    };
-    const reached = (tenantId: string, call: Promise<unknown>) => call.catch((err: unknown) => { throw waits({ tenantId, err }); });
+    const reached = (tenantId: string, call: Promise<unknown>) => call.catch((err: unknown) => {
+      console.error(`app delete: '${slug}' was refused, to be tried again: the object of ${tenantId} was not reached`, err);
+      throw substratError('unavailable', `app '${slug}' was not deleted: a team's own row is not yet applied here; try again`);
+    });
     for (const t of tenants) {
       await this.exclusive(async () => {
         await reached(t, cutover.catchUpScopes(t));
@@ -8276,16 +8279,16 @@ export class ControlPlaneDO extends DurableObject {
     }
     await this.exclusive(async () => {
       judge();
-      const behind = cutover.behindTenants(OBJECT_DRAIN_MAX + 1);
-      if (behind.length > OBJECT_DRAIN_MAX) {
-        await cutover.armDrain();
-        throw waits(`more than ${OBJECT_DRAIN_MAX} tenants behind`);
+      if (cutover.behindTenants(1).length > 0 || this.egressPolicyHolders(slug).apart.length > 0) {
+        throw substratError('unavailable', `app '${slug}' was not deleted: the teams' own lists for it are not all taken away yet; try again to go on`);
       }
-      for (const t of behind) await reached(t, cutover.catchUpScopes(t));
-      const left = this.egressPolicyHolders(slug).apart.length;
-      if (left > 0) throw waits(`${left} tenants keep a list for it in their own object`);
       deleteNow();
     });
+  }
+
+  /** How many tenants' objects one call to delete an app asks. A host option: a test directory sets a small one. */
+  protected appDeleteTenantsMax(): number {
+    return APP_DELETE_TENANTS_MAX;
   }
 
   /**
@@ -9772,10 +9775,10 @@ export class ControlPlaneDO extends DurableObject {
     const cutover = this.directoryCutover;
     if (!cutover) return read();
     return this.exclusive(async () => {
-      const behind = cutover.behindTenants(OBJECT_DRAIN_MAX + 1);
-      if (behind.length > OBJECT_DRAIN_MAX) {
+      const behind = cutover.behindTenants(SCRIPT_HOLDS_DRAIN_MAX + 1);
+      if (behind.length > SCRIPT_HOLDS_DRAIN_MAX) {
         await cutover.armDrain();
-        throw substratError('unavailable', `more than ${OBJECT_DRAIN_MAX} tenants' directory objects hold writes not yet applied here; try again`);
+        throw substratError('unavailable', `more than ${SCRIPT_HOLDS_DRAIN_MAX} tenants' directory objects hold writes not yet applied here; try again`);
       }
       for (const tenantId of behind) await cutover.catchUpScopes(tenantId);
       if (cutover.behindTenants(1).length > 0) throw substratError('unavailable', "a tenant's directory object holds writes not yet applied here; try again");
