@@ -609,6 +609,7 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
         ...baseOptions(),
         authenticate: UNSAFE_devPlatformActorAuth(),
         resolveVerticalRef: async (ref: string) => (ref === GONE ? gone : deployment(ref)),
+        listNamespaceScripts: async () => [SERVING],
       });
       const sid = (await legacyPreview('kept-gone', v1, 'row')).scopeId;
       const discard = { script: GONE, action: 'discard', acknowledge: { discard: true } };

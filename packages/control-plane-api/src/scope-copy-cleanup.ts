@@ -435,7 +435,7 @@ const saysNotFound = (e: unknown): boolean => e instanceof ControlPlaneError && 
  * everywhere (K-29), and an app can answer them itself. The namespace's own list answers it. One that cannot be read, or
  * is empty, says nothing, and the script is then not taken to be gone.
  */
-async function noLongerThere(input: Pick<ScopeCopyCleanup, 'listScripts'>, ref: string, e: unknown): Promise<boolean> {
+export async function noLongerThere(input: Pick<ScopeCopyCleanup, 'listScripts'>, ref: string, e: unknown): Promise<boolean> {
   if (!input.listScripts || !saysNotFound(e)) return false;
   try {
     const scripts = await input.listScripts();
@@ -447,7 +447,7 @@ async function noLongerThere(input: Pick<ScopeCopyCleanup, 'listScripts'>, ref: 
 }
 
 /** `input` whose list of scripts is read once at most, a failed read included: for one run over many copies. */
-function listingOnce(input: ScopeCopyCleanup): ScopeCopyCleanup {
+export function listingOnce<T extends Pick<ScopeCopyCleanup, 'listScripts'>>(input: T): T {
   const { listScripts } = input;
   if (!listScripts) return input;
   let read: Promise<readonly string[]> | undefined;

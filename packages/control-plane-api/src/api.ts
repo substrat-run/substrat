@@ -464,7 +464,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -4183,12 +4183,6 @@ async function answeredMessage(res: Response): Promise<string> {
   return detail ?? error ?? str('title') ?? `HTTP ${res.status}`;
 }
 
-/**
- * The dispatch runtime's own words for a script its namespace does not hold, as `VerticalClient.reach`
- * carries them in its 502 ("app unreachable during kept-copy: Worker not found."). A removed script, not
- * a down one: nothing will answer for it later.
- */
-const SCRIPT_GONE = /\bWorker not found\b/;
 /** No deployment answers for a script by its name, and none will: 404. */
 class ScriptGone extends ControlPlaneError {
   constructor(script: string, why = '') {
@@ -13903,13 +13897,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // By script: one script can carry several ledger entries, and it holds one copy.
     const asked = page.filter((row, i) => row.scopeId !== page[i - 1]?.scopeId || row.scriptRef !== page[i - 1]?.scriptRef);
     const copies: KeptCopyListing[] = [];
+    const { listScripts } = listingOnce({ listScripts: options.listNamespaceScripts });
     for (let i = 0; i < asked.length; i += KEPT_COPIES_AT_ONCE) {
       const batch = await Promise.all(asked.slice(i, i + KEPT_COPIES_AT_ONCE).map(async ({ tenantId, scopeId, scriptRef, moveId }): Promise<KeptCopyListing | null> => {
         const at = { tenantId, scopeId, scriptRef, moveId };
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const { kept } = await Promise.race([
-            keptCopyIn(scriptRef, { tenantId, id: scopeId }, scopeId),
+            keptCopyIn(scriptRef, { tenantId, id: scopeId }, scopeId, listScripts),
             new Promise<never>((_, late) => { timer = setTimeout(() => late(new Error('no answer in time')), options.keptCopyWaitMs ?? KEPT_COPY_WAIT_MS); }),
           ]);
           return kept && { ...at, kept: { keptAt: kept.keptAt } };
@@ -18375,18 +18370,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * The kept-copy marker in the named script, read through its holder. A script the dispatch namespace
    * no longer has (a version script retired since the ledger named it) answers the runtime's own
    * "Worker not found", which `reach` reports as the 502 of an app that is down. Nothing will ever
-   * answer for that script, so it is the 404 `keptHolder` gives a script nothing resolves.
+   * answer for that script, so it is the 404 `keptHolder` gives a script nothing resolves. A script just
+   * uploaded may answer the same for a while, so the namespace's own list decides (`noLongerThere`).
    */
   const keptCopyIn = async (
     script: string,
     on: ClientScope,
     scopeId: ScopeId,
+    listScripts = options.listNamespaceScripts,
   ): Promise<{ holder: VerticalClient; kept: KeptCopy | null }> => {
     const holder = await keptHolder(script, on);
     try {
       return { holder, kept: await holder.keptCopy(scopeId) };
     } catch (e) {
-      if (e instanceof ControlPlaneError && e.status === 502 && SCRIPT_GONE.test(e.message)) {
+      if (await noLongerThere({ ...(listScripts ? { listScripts } : {}) }, script, e)) {
         throw new ScriptGone(script, ': the dispatch namespace has no such script');
       }
       throw e;
