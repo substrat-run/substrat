@@ -88,10 +88,10 @@ export async function signInStoreChange(
   const [before, after] = await Promise.all([served.versionId, incomingId].map((id) => admin.versionManifest(actor, vertical, id)));
   const [was, is] = [boundClassesOf(before), boundClassesOf(after)];
   if (!was || !is) return undefined;
-  // Bound twice is not a store the entry reads, and it is not the lack of one either: nothing is said of it.
-  const store = !was.includes(PLATFORM_IDENTITY_CLASS) && bindsSignInStore(after) ? (served.doClasses.includes(PLATFORM_IDENTITY_CLASS) ? 'returning' : 'new')
-    : !is.includes(PLATFORM_IDENTITY_CLASS) && bindsSignInStore(before) ? 'left' : undefined;
-  if (!store) return undefined;
+  // Bound more than once it is the store too: the platform's entry reads the first. Only a move needs it bound once.
+  const [had, has] = [was.includes(PLATFORM_IDENTITY_CLASS), is.includes(PLATFORM_IDENTITY_CLASS)];
+  if (had === has) return undefined;
+  const store = had ? 'left' : served.doClasses.includes(PLATFORM_IDENTITY_CLASS) ? 'returning' : 'new';
   const scopes = await admin.listScopes(actor, { vertical, status: ['active', 'suspended', 'archived'] });
   if (!scopes.some((s) => s.servingRef === served.ref && !s.forkedFrom && s.kind !== 'preview')) return undefined;
   const dropped = (uncarriedClassesOf(before) ?? []).filter((cls) => cls !== PLATFORM_IDENTITY_CLASS && was.includes(cls) && !is.includes(cls));

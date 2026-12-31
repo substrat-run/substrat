@@ -170,9 +170,9 @@ describe('a scope whose version holds state a move does not carry stays where it
 
   it('and a release that changes where installs keep sign-in says so in its review and its answer, and goes through', async () => {
     // A version keeps every class its migrations named, also one it binds no more.
-    const keeping = (version: string, own: string, history: string[]) => push('desk', version, [own], [], 'acme', history);
+    const keeping = (version: string, own: string, history: string[], more: Parameters<typeof push>[3] = []) => push('desk', version, [own], more, 'acme', history);
     const [config, identity, identityLater, configLater, identityAgain] = [
-      await keeping('1.0.0', 'ConfigDO', []), await keeping('1.1.0', 'IdentityDO', ['ConfigDO']), await keeping('1.2.0', 'IdentityDO', ['ConfigDO']),
+      await keeping('1.0.0', 'ConfigDO', []), await keeping('1.1.0', 'IdentityDO', ['ConfigDO']), await keeping('1.2.0', 'IdentityDO', ['ConfigDO'], [bound('ALSO', 'IdentityDO')]),
       await keeping('1.3.0', 'ConfigDO', ['IdentityDO']), await keeping('1.4.0', 'IdentityDO', ['ConfigDO']),
     ];
     const versions = `/verticals/${encodeURIComponent(config.slug)}/versions`;
@@ -218,7 +218,8 @@ describe('a scope whose version holds state a move does not carry stays where it
     expect(await said(next.id)).toEqual(starts);
 
     // Over a version production does not run, as an environment's review is, nothing is said of the installs here.
-    const later = await push('till', '1.2.0', ['IdentityDO']);
+    // It binds the store twice, which is the store too.
+    const later = await push('till', '1.2.0', ['IdentityDO'], [bound('ALSO', 'IdentityDO')]);
     expect(await said(later.id, next.id)).toBeUndefined();
     // After a serve that failed the channel names that version, and what runs is still the one before it.
     vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 500 }));

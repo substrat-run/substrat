@@ -215,6 +215,8 @@ function readMembers(team: ReturnType<typeof teamApi>, setCursor: (c: string | n
   });
 }
 
+type Notice = { status: 'success' | 'warning' | 'danger'; title: string; detail?: string };
+
 export function App() {
   const [me, setMe] = useState<MeResult | null | undefined>(undefined);
   const [newTeamOpen, setNewTeamOpen] = useState(false);
@@ -257,7 +259,13 @@ export function App() {
   const [paletteModels, setPaletteModels] = useState<PaletteContext['models']>({});
   const [notifs, setNotifs] = useState(false);
   const [unread, setUnread] = useState(DEV_MOCK);
-  const [toast, setToast] = useState<{ status: 'success' | 'warning' | 'danger'; title: string; detail?: string }>();
+  const [toast, setPassingToast] = useState<Notice>();
+  // A warning says what a person has to do, so each stays until they close it, whatever is said after it.
+  const [warnings, setWarnings] = useState<Notice[]>([]);
+  const setToast = useCallback((notice: Notice) => {
+    if (notice.status === 'warning') setWarnings((open) => [...open, notice]);
+    else setPassingToast(notice);
+  }, []);
   // Set when a signed-in user follows an invite meant for a different email — shown
   // instead of dropping them into onboarding ("create a team").
   const [inviteBlock, setInviteBlock] = useState<{ token: string; teamName?: string; invitedEmail?: string; signedInAs?: string; refusal?: string } | null>(null);
@@ -590,9 +598,8 @@ export function App() {
   }, [me, route.team]);
 
   useEffect(() => {
-    // A warning says what a person has to do, so it stays until they close it.
-    if (!toast || toast.status === 'warning') return;
-    const t = setTimeout(() => setToast(undefined), 4500);
+    if (!toast) return;
+    const t = setTimeout(() => setPassingToast(undefined), 4500);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -1468,10 +1475,15 @@ export function App() {
         />
       )}
 
-      {toast && (
-        <div style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 60 }}>
-          <Toast status={toast.status} title={toast.title} detail={toast.detail} />
-          {toast.status === 'warning' && <Button size="sm" variant="secondary" onClick={() => setToast(undefined)}>Close</Button>}
+      {(toast || warnings.length > 0) && (
+        <div style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 60, display: 'grid', gap: 12 }}>
+          {warnings.map((warning, i) => (
+            <div key={i}>
+              <Toast status={warning.status} title={warning.title} detail={warning.detail} />
+              <Button size="sm" variant="secondary" onClick={() => setWarnings((open) => open.filter((w) => w !== warning))}>Close</Button>
+            </div>
+          ))}
+          {toast && <Toast status={toast.status} title={toast.title} detail={toast.detail} />}
         </div>
       )}
     </DashShell>
