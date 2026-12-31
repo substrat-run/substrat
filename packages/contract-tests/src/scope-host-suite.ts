@@ -7737,7 +7737,7 @@ export function scopeHostContractSuite(
       // A live move: both ends renew to the same new end, past the one recorded.
       const move = ulid();
       await host.admin.recordScopeScriptCopy(staff, t1, s, from, move, { role: 'source', leaseMs: 60_000 });
-      await host.admin.recordScopeScriptCopy(staff, t1, s, to, move, { role: 'destination', leaseMs: 60_000 });
+      await host.admin.recordScopeScriptCopy(staff, t1, s, to, move, { role: 'destination', loadStamp: 'load', leaseMs: 60_000 });
       const before = await leases();
       const renewed = await host.admin.renewScopeScriptCopy(staff, t1, s, move, { leaseMs: 3_600_000 });
       expect(renewed).toEqual({ renewedAt: expect.any(Number), leaseUntil: expect.any(String) });
@@ -7756,6 +7756,9 @@ export function scopeHostContractSuite(
 
       // One end settled: the move can no longer be confirmed, so neither end renews.
       expect(await host.admin.settleScopeScriptCopy(staff, t1, s, to, move, 'retained')).toBe(true);
+      // It goes on saying which load was its move's.
+      expect((await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s })).find((c) => c.moveId === move && c.scriptRef === to))
+        .toMatchObject({ state: 'retained', loadStamp: 'load' });
       const held = await leases();
       expect(await host.admin.renewScopeScriptCopy(staff, t1, s, move)).toBeNull();
       expect(await leases()).toEqual(held);

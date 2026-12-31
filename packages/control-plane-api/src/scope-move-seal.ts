@@ -2,6 +2,7 @@ import type { PlatformActorId, Scope, ScopeId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { MOVE_FLIP_MS, MOVE_SEAL_MS, type HostAdmin, type LoadMarker, type MoveUnheld } from '@substrat-run/kernel';
 import { listAllScopeScriptCopies, retryScopeScriptCopy } from './scope-copy-cleanup.js';
+import { storeHoldsData } from './scope-held.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /**
@@ -154,7 +155,7 @@ export async function endMove(
  *
  * Answers what the copy holds where it is the one left there, so the load is fenced on that and not on a later reading.
  */
-export async function refuseOverChangedCopy(
+async function refuseOverChangedCopy(
   input: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string, holder: VerticalClient,
 ): Promise<LoadMarker | undefined> {
   const { admin, actor } = input;
@@ -180,4 +181,89 @@ export async function refuseOverChangedCopy(
     `the copy an earlier move left in '${script}' changed since, so it is kept for staff and the app is served as it was; ` +
       'promote this version again once staff has settled that copy',
   );
+}
+
+/** The target of a move holds data of the scope that no move on record left there. Staff have a row of it, so no caller files another. */
+export class TargetHoldsData extends InstallLeft {
+  constructor(readonly scopeId: ScopeId, script: string) {
+    super(
+      409,
+      `'${script}' holds data of scope ${scopeId} that no move on record left there, so nothing was loaded over it and nothing was ` +
+        'moved or bound. Which of the two is right is for platform staff to say: both are as they were',
+      `the script it goes to holds data of it that no move on record left there, so nothing was loaded over it and the app is served as it ` +
+        'was; platform staff have to look at both first',
+    );
+  }
+}
+
+/**
+ * Whether the ledger accounts for what a script holds of a scope, `at` being its marker: the copy a move that landed
+ * left there, or the one a move that did not loaded. By the stamp of the load where both name one: a move whose load
+ * never landed names a stamp the store does not hold. An entry of no move (a backfill's) names the script while it is open.
+ */
+const accountedFor = (copies: Awaited<ReturnType<typeof listAllScopeScriptCopies>>, script: string, at: LoadMarker | 'unfenced'): boolean =>
+  copies.some((c) => {
+    if (c.scriptRef !== script || c.state === 'stranded') return false;
+    const other = copies.find((o) => o.moveId === c.moveId && o.role !== null && o.role !== c.role);
+    if (c.role === 'destination') {
+      if (c.loadStamp === null) return false; // it loaded nothing
+      // A `done` target was served since, unless the same move copied again: then its source is `done` with no marker.
+      if (c.state === 'done' && !(other?.state === 'done' && other.loadStamp === null)) return false;
+    } else if (c.loadStamp === null) {
+      // A source with no marker was left by its move only where that move's target is `done`: otherwise the scope stayed.
+      return c.state !== 'done' && (other === undefined || other.state === 'done');
+    }
+    return at === 'unfenced' ? c.state !== 'done' : c.loadStamp === at.loadStamp;
+  });
+
+/** Once for a scope and a script, whatever is tried again. The refusal stands without it. */
+async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string): Promise<void> {
+  const row = { operation: 'scope.move', scopeId: scope.id, reference: script };
+  const stage = 'target-holds-data';
+  try {
+    if ((await admin.listOpsFailures(actor, { ...row, limit: 100 })).some((f) => f.stage === stage)) return;
+    await admin.recordOpsFailure({
+      ...row, actor, stage, tenantId: null, status: 409, code: 'conflict',
+      message: `scope ${scope.id} was to be moved onto '${script}', which holds data of it that no move on record left there. Nothing was moved, and no move ` +
+        'loads over it until someone has looked at both',
+    });
+  } catch (err) {
+    console.error('move: a target holds data no move accounts for, and staff could not be told; the next try tells them', { scopeId: scope.id, script, err });
+  }
+}
+
+/**
+ * Asked by every move that loads a scope into a script, before it writes anything. The load replaces what the script
+ * holds of the scope, so that has to be nothing, or a copy the ledger accounts for, as the move that left it read it
+ * (`refuseOverChangedCopy`). Anything else is refused and left as it is, and so is a script that cannot say.
+ *
+ * Answers the marker of what was judged, for the load to be fenced on: a write that comes after it refuses the load.
+ * `undefined` where the script keeps no marker.
+ */
+export async function judgeMoveTarget(
+  input: { admin: HostAdmin; actor: PlatformActorId; retry: Retry }, scope: Scope, script: string, holder: VerticalClient,
+): Promise<LoadMarker | undefined> {
+  const { admin, actor, retry } = input;
+  const left = await refuseOverChangedCopy(input, scope, script, holder);
+  if (left) return left;
+  let at: LoadMarker | 'unfenced';
+  let filled: boolean;
+  try {
+    // Before the tables, so that a write between the two refuses the load.
+    at = await retry(() => holder.loadMarker(scope.id));
+    filled = !accountedFor(await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id), script, at)
+      && await storeHoldsData(holder, scope.id, retry);
+  } catch (e) {
+    throw new InstallLeft(
+      409,
+      `'${script}' could not say whether it holds data of scope ${scope.id} (${e instanceof Error ? e.message : String(e)}), so nothing was loaded ` +
+        'there and nothing was moved or bound. Send this again',
+      'the script it goes to could not say whether it holds data of it, so it is served as it was; promote this version again',
+    );
+  }
+  if (filled) {
+    await tellStaffOfHeldTarget(input, scope, script);
+    throw new TargetHoldsData(scope.id, script);
+  }
+  return at === 'unfenced' ? undefined : at;
 }
