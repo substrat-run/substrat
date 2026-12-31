@@ -7397,6 +7397,8 @@ export interface KeptCopyResolution {
   revisionAfter: string | null;
   /** What was there, counted, of a copy that was let go without being marked as kept. */
   tables?: readonly { name: string; rows: number }[];
+  /** Of such a copy: a row is written before the wipe, and one of how it ended after. `started` alone is an answer that was lost. */
+  outcome?: 'started' | 'discarded' | 'not-discarded';
 }
 
 /** What a `deleteSnapshot` may say about itself (#5537). */

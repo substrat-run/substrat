@@ -18307,16 +18307,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await tellOfSilentSource({ admin, actor, resolveRef: async (ref) => options.resolveVerticalRef?.(ref, scope) }, scope, route, held?.marks.arrived?.moveId);
       if (mark && Date.now() >= mark.until) throw refused(409, `looking at both copies of scope ${scopeId} took too long; try again`);
       const lineage = copyLineageOf(scope);
+      // Before the wipe, so that one whose answer is lost is on record: it then stands as `started`.
+      const record = (outcome: 'started' | 'discarded' | 'not-discarded') => admin.recordKeptCopyResolution(actor, tenantId, scopeId, {
+        action: 'discard', outcome, script, liveScript: route, keptAt: null, revisionBefore: expect.revision, revisionAfter: null, tables: left.tables,
+      });
+      await record('started');
       unanswered = true;
       const wiped = await holder.wipeCarriedCopy({
         scopeId, expectLoadStamp: expect.loadStamp, expectRevision: expect.revision, carriedTo: route!, at: new Date().toISOString(),
         ...(lineage ? { markCopy: lineage } : {}),
       });
       unanswered = false;
-      if (wiped === 'unfenced' || !wiped.wiped) throw changed();
-      await admin.recordKeptCopyResolution(actor, tenantId, scopeId, {
-        action: 'discard', script, liveScript: route, keptAt: null, revisionBefore: expect.revision, revisionAfter: null, tables: left.tables,
-      });
+      if (wiped === 'unfenced' || !wiped.wiped) {
+        await record('not-discarded');
+        throw changed();
+      }
       let signInRecords: 'removed' | 'none' | 'still-there' = held && !held.empty ? 'removed' : 'none';
       try {
         if (records instanceof SignInRecordsRefused) throw records;
@@ -18328,6 +18333,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           message: `scope ${scopeId}'s copy in '${script}' was discarded, and its sign-in records there are still there`,
         }, e);
       }
+      await record('discarded');
       return { scopeId, script, action: 'discard' as const, revisionBefore: expect.revision, tables: left.tables, signInRecords };
     } finally {
       // A wipe that gave no answer may still run: the mark then ends by itself.

@@ -231,10 +231,11 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   table, with the marker of the copy (`left.marker`) and whether sign-in records are there. `POST …/kept-copy/resolve` with
   `discard`, and with that marker as `expect`, lets it go, and its sign-in records with it. It is refused for the script the scope
   is served from, for one a move that has not ended names, for a scope with no script on record or that has not come up, for a script
-  that keeps no marker or cannot say what it holds, where the served store is empty or cannot say, where only this copy has sign-in
+  that keeps no marker or cannot say what it holds, where the served store has no rows of the app's own (the platform's do not count) or cannot say, where only this copy has sign-in
   records, and when the copy changed since it was shown. For a script without a marker the way on is to push the app again, built with
   a current kernel, and to move the scope onto that version; the copy stays, and can be exported. It runs under the scope's move mark, so no move or rebind changes the route
-  meanwhile. The admin log keeps who, the script and the counts. No move, promote or sweep does this by itself.
+  meanwhile. The admin log keeps who, the script and the counts, in a row before the
+  wipe (`started`) and one of how it ended; `started` alone is a wipe whose answer was lost. No move, promote or sweep does this by itself.
 
   No seal holds the sign-in store. Most of what an app writes there it begins in the scope (a newcomer's role, an invite's
   single use, a member's roles taken back), so the seal refuses it, the sign-in store hears nothing, and it is made when it is sent again.

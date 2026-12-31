@@ -12902,7 +12902,7 @@ export class CloudflareScopeHost implements ScopeHost {
           'resolveKeptCopy',
           { tenantId, scopeId },
           { script: r.script, keptAt: r.keptAt, revision: r.revisionBefore, ...(r.tables ? { tables: r.tables } : {}) },
-          { action: r.action, liveScript: r.liveScript, revision: r.revisionAfter },
+          { action: r.action, liveScript: r.liveScript, revision: r.revisionAfter, ...(r.outcome ? { outcome: r.outcome } : {}) },
         );
       },
       setScopeExpiresAt: async (actor, tenantId, scopeId, expiresAt) => {

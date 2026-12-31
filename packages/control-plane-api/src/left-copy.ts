@@ -1,5 +1,5 @@
-import type { PlatformActorId, Scope } from '@substrat-run/contracts';
-import type { HostAdmin, LoadMarker, ScopeCopyRole } from '@substrat-run/kernel';
+import { namesSpineTable, type PlatformActorId, type Scope } from '@substrat-run/contracts';
+import { VIRTUAL_TABLE_SHADOW_SUFFIXES, type HostAdmin, type LoadMarker, type ScopeCopyRole } from '@substrat-run/kernel';
 import { listAllScopeScriptCopies } from './scope-copy-cleanup.js';
 import { holdsData } from './scope-held.js';
 import { accountedFor } from './scope-move-seal.js';
@@ -27,6 +27,25 @@ const countsIn = async (holder: Pick<VerticalClient, 'listScopeTables'>, scope: 
     throw e;
   }
 };
+
+/** What a virtual table's module keeps whatever it was created with; the others depend on its options. */
+const OPTIONAL_SHADOWS = new Set(['content', 'docsize', 'stat']);
+
+/**
+ * Whether a store holds rows of the app's own modules. Not `holdsData`, which the movers ask: the platform's rows count
+ * there, and a store with nothing else is the one beside which a copy may be the only data. The tables SQLite keeps
+ * behind a text index do not count either: an empty index has rows in them.
+ */
+export function holdsOwnRows(tables: readonly TableCount[]): boolean {
+  const names = new Set(tables.map((t) => t.name.toLowerCase()));
+  const behindAnIndex = (name: string) =>
+    Object.values(VIRTUAL_TABLE_SHADOW_SUFFIXES).some((suffixes) => suffixes.some((suffix) => {
+      if (!name.endsWith(`_${suffix}`)) return false;
+      const index = name.slice(0, -suffix.length - 1);
+      return names.has(index) && suffixes.every((s) => OPTIONAL_SHADOWS.has(s) || names.has(`${index}_${s}`));
+    }));
+  return tables.some((t) => t.rows > 0 && !namesSpineTable(t.name) && !behindAnIndex(t.name.toLowerCase()));
+}
 
 /**
  * What a script holds of a scope that a move onto it refuses (`TargetHoldsData`), and why that may not be let go, if
@@ -59,7 +78,7 @@ export async function leftCopyIn(
     : named.some((c) => c.state === 'pending') ? `a move of scope ${scope.id} that has not ended names '${script}'`
     : at === 'unfenced' ? `'${script}' keeps no marker of what it holds, so nothing there can be held to what you were shown: push the app again, built with a current kernel, and move the scope onto that version`
     : servedTables === null ? `'${route}', which scope ${scope.id} is served from, could not say what it holds`
-    : !holdsData(servedTables) ? `'${route}', which scope ${scope.id} is served from, holds no data of it, so the copy in '${script}' may be the only one`
+    : !holdsOwnRows(servedTables) ? `'${route}', which scope ${scope.id} is served from, holds no rows of the app's own, at most the platform's, so the copy in '${script}' may be the only one`
     : null;
   return {
     left: { marker: at === 'unfenced' ? null : at, tables, servedTables, entries: named.map(({ moveId, state, role }) => ({ moveId, state, role })) },

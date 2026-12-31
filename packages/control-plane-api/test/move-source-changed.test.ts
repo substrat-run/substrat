@@ -52,7 +52,7 @@ describe('a move whose source changes after its copy was read', () => {
   ];
   /** `found`: a scope with data in every script but the one it runs on. `listing`: its tables are asked for.
    *  What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
-  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; wiping?: () => void | Promise<void>; unmarked?: string } = {};
+  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; wiping?: () => void | Promise<void>; unmarked?: string } = {};
   /** The copies a reconcile reached, as `<script> <scope>`. */
   const reconciled: string[] = [];
   const deployment = (ref: string): VerticalClient =>
@@ -72,7 +72,14 @@ describe('a move whose source changes after its copy was read', () => {
       listScopeTables: async (sid: string) => {
         const during = sid === hooks.scope ? hooks.listing?.(ref) : undefined;
         if (during) await during;
-        return [{ name: 'books', rowCount: storeOf(ref, sid).ids.length, system: false }];
+        return [
+          { name: 'books', rowCount: storeOf(ref, sid).ids.length, system: false },
+          // What a store has with nothing of the app's in it: the platform's rows, and those behind an empty text index.
+          ...(ref === hooks.platformRows
+            ? Object.entries({ _substrat_migrations: 4, _substrat_tuples: 2, find: 0, find_data: 2, find_idx: 0, find_docsize: 0, find_config: 1 })
+              .map(([name, rowCount]) => ({ name, rowCount, system: name.startsWith('_') }))
+            : []),
+        ];
       },
       loadMarker: async (sid: string) => {
         if (sid === hooks.scope) hooks.asked?.(ref);
@@ -296,6 +303,7 @@ describe('a move whose source changes after its copy was read', () => {
     delete hooks.found;
     delete hooks.listing;
     delete hooks.wiping;
+    delete hooks.platformRows;
     delete hooks.unmarked;
   });
   afterAll(async () => {
@@ -766,6 +774,7 @@ describe('a move whose source changes after its copy was read', () => {
         };
       };
       const resolutions = async (sid: ScopeId) => (await host.admin.auditLog(staff, { tenantId: t })).filter((e) => e.action === 'resolveKeptCopy' && e.scopeId === sid);
+      const outcomes = async (sid: ScopeId) => (await resolutions(sid)).map((e) => (e.after as { outcome?: string }).outcome);
 
       it('is shown and let go, the next move lands with the data that is served, and a second try finds nothing to do', async () => {
         const { sid, from, to, died, marker, move, shown, letGo, both } = await leftBehind();
@@ -778,12 +787,13 @@ describe('a move whose source changes after its copy was read', () => {
         const res = await letGo();
         expect([res.status, await res.json()]).toEqual([200, { scopeId: sid, script: to, action: 'discard', revisionBefore: '3', tables: [{ name: 'books', rows: 2 }], signInRecords: 'none' }]);
         expect([both(), of(sid, '')]).toEqual([[['first'], []], []]);
-        expect(await resolutions(sid)).toMatchObject([{ actor: staff, before: { script: to, revision: '3', tables: [{ name: 'books', rows: 2 }] }, after: { action: 'discard', liveScript: from } }]);
+        expect(await resolutions(sid)).toMatchObject(['started', 'discarded'].map((outcome) =>
+          ({ actor: staff, before: { script: to, revision: '3', tables: [{ name: 'books', rows: 2 }] }, after: { action: 'discard', liveScript: from, outcome } })));
 
         const again = await letGo(seen);
         expect([again.status, await again.text()]).toEqual([409, expect.stringMatching(/holds nothing of .*has to be resolved/)]);
         expect(await shown()).toMatchObject({ left: null });
-        expect((await resolutions(sid)).length).toBe(1);
+        expect((await resolutions(sid)).length).toBe(2);
         const moved = await move();
         expect(moved.status, await moved.clone().text()).toBe(200);
         expect([await routed(sid), storeOf(to, sid).ids]).toEqual([to, ['first']]);
@@ -806,7 +816,7 @@ describe('a move whose source changes after its copy was read', () => {
         ['whose store cannot say what it holds', (l) => listing(l.to, down), 503, /app unreachable/],
         ['whose store keeps no marker', (l) => void (hooks.unmarked = l.to), 409, /keeps no marker.*push the app again/],
         ['while the served store cannot say what it holds', (l) => listing(l.from, down), 409, /could not say what it holds/],
-        ['while the served store is empty', (l) => void (storeOf(l.from, l.sid).ids = []), 409, /holds no data of it/],
+        ['while the served store is empty', (l) => void (storeOf(l.from, l.sid).ids = []), 409, /holds no rows of the app's own/],
         ['that a move can replace by itself', async (l) => {
           const mine = ulid();
           await host.admin.recordScopeScriptCopy(staff, t, l.sid, l.from, mine, { role: 'source' });
@@ -839,7 +849,8 @@ describe('a move whose source changes after its copy was read', () => {
         expect((await l.letGo(seen)).status).toBe(412);
         expect((await l.letGo(seen)).status).toBe(412);
         expect([storeOf(l.from, l.sid).ids, storeOf(l.to, l.sid).ids.slice(0, 2)]).toEqual([['first'], ['theirs', 'more']]);
-        expect(await resolutions(l.sid)).toEqual([]);
+        // The one that reached the store, and how it ended there.
+        expect(await outcomes(l.sid)).toEqual(['started', 'not-discarded']);
       });
 
       it('no move or rebind without the data gets the scope while its copy is let go, and none is let go while one has it', async () => {
@@ -870,11 +881,28 @@ describe('a move whose source changes after its copy was read', () => {
         expect([await routed(m.sid), storeOf(m.to, m.sid).ids]).toEqual([m.to, ['theirs', 'more']]);
       });
 
+      it("a served store with the platform's rows alone refuses it and says so, and one row of the app's lets it through", async () => {
+        const l = await leftBehind();
+        storeOf(l.from, l.sid).ids = [];
+        hooks.platformRows = l.from;
+        expect(await l.shown()).toMatchObject({ refusal: expect.stringMatching(/holds no rows of the app's own/) });
+        expect([(await l.letGo()).status, l.both(), await outcomes(l.sid)]).toEqual([409, [[], ['theirs', 'more']], []]);
+        storeOf(l.from, l.sid).ids = ['one'];
+        expect([(await l.letGo()).status, l.both()]).toEqual([200, [['one'], []]]);
+      });
+
+      it('nothing is wiped where the directory cannot record that it is about to be', async () => {
+        const l = await leftBehind();
+        const recording = vi.spyOn(host.admin, 'recordKeptCopyResolution').mockRejectedValue(new ControlPlaneError(503, 'no answer'));
+        const res = await l.letGo().finally(() => recording.mockRestore());
+        expect([res.status, l.both(), of(l.sid, '')]).toEqual([503, [['first'], ['theirs', 'more']], []]);
+      });
+
       it('a wipe that gave no answer may still run, so the scope stays marked until the mark ends by itself', async () => {
         const l = await leftBehind();
         hooks.wiping = () => { throw new ControlPlaneError(503, 'no answer'); };
         expect((await l.letGo()).status).toBe(503);
-        expect([of(l.sid, 'move:').length, await resolutions(l.sid)]).toEqual([1, []]);
+        expect([of(l.sid, 'move:').length, await outcomes(l.sid)]).toEqual([1, ['started']]);
       });
 
       it('takes the sign-in records there with it and says so, unless the script the scope runs on has none', async () => {
