@@ -41,7 +41,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
   /** Scripts the dispatch does not find: the runtime's own words for one, whatever is asked, by what puts them on the wire. */
   const removed = new Map<string, string>();
   const tables = (ids: string[]): ScopeDumpTable[] => [{ name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: ids.map((id) => [id]) }];
-  const hooks: { loaded?: (ref: string) => void; seat?: string } = {};
+  const hooks: { loaded?: (ref: string) => void; seat?: string; wipe?: (ref: string) => void } = {};
   const deployment = (ref: string): VerticalClient => {
     const client = deployed(ref);
     const words = removed.get(ref);
@@ -71,6 +71,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
         return { tables: dump.length };
       },
       wipeCarriedCopy: async (input: { scopeId: string; expectLoadStamp: string | null; expectRevision?: string | null; protectIfChanged?: boolean }) => {
+        hooks.wipe?.(ref);
         if (unfenced.has(ref)) return 'unfenced';
         const now = storeOf(ref, input.scopeId);
         if (now.loadStamp !== input.expectLoadStamp || (input.expectRevision !== undefined && String(now.revision) !== input.expectRevision)) {
@@ -199,6 +200,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     vi.restoreAllMocks();
     Object.assign(times, MOVE_SEAL_TIMES);
     delete hooks.loaded;
+    delete hooks.wipe;
     delete hooks.seat;
     signIn.before = undefined;
     signIn.after = undefined;
@@ -567,6 +569,72 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     const res = await bind(sid, v2);
     expect([res.status, res.body.leftBehind]).toEqual([200, expect.stringMatching(/sign in or be invited again/)]);
     expect((await signIn.held(of.ref(v2), t, sid)).people).toEqual([]);
+  });
+
+  describe.each(['preview', 'fork'] as const)('a %s moved to another version and put back', (what) => {
+    const copy = async () => {
+      const of = await newApp();
+      const [v1, v2] = [await of.version('1.0.0'), await of.version('1.1.0')];
+      const sid = scopeId.parse(ulid());
+      const forkedFrom = what === 'fork' ? await installOn(of, v1, { fill: false }) : undefined;
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: of.slug,
+        ...(forkedFrom ? { forkedFrom } : { kind: 'preview' as const, slug: previewScopeSlug(of.slug, 'pr-2') }) });
+      await host.admin.activateScope(staff, t, sid);
+      await host.admin.bindScopeVersion(staff, t, sid, v1);
+      await host.admin.setScopeServingRef(staff, t, sid, null);
+      Object.assign(storeOf(of.ref(v1), sid), { ids: ['first'], loadStamp: ulid() });
+      signIn.fill(of.ref(v1), t, sid);
+      signIn.run(of.ref(v1), t, "INSERT INTO person_erased VALUES (?, 'gone')", sid);
+      const settings = (await signIn.held(of.ref(v1), t, sid)).settings;
+      return { sid, v1, v2, from: of.ref(v1), settings };
+    };
+    const erased = (ref: string, sid: string) => signIn.run(ref, t, 'SELECT principal FROM person_erased WHERE scope_id = ?', sid);
+
+    it('finds its settings and nobody who signed in there before', async () => {
+      const { sid, v1, v2, from, settings } = await copy();
+      expect((await bind(sid, v2)).status).toBe(200);
+      expect((await ledger(sid)).map(([, , state]) => state)).toEqual(['done', 'done']);
+      expect((await bind(sid, v1)).status).toBe(200);
+      expect([await routed(sid), storeOf(from, sid).ids]).toEqual([from, ['first']]);
+      expect(await signIn.held(from, t, sid)).toMatchObject({ people: [], settings });
+      expect([signIn.run(from, t, 'SELECT * FROM owner_of_record WHERE scope_id = ?', sid), erased(from, sid)]).toEqual([[], [{ principal: 'gone' }]]);
+      expect(signIn.run(from, t, 'SELECT name FROM site WHERE scope_id = ?', sid)).toEqual([{ name: 'Desk' }]);
+    });
+
+    it('finds them all where any changed after the move read them', async () => {
+      const { sid, v2, from, settings } = await copy();
+      hooks.wipe = () => signIn.run(from, t, "INSERT OR IGNORE INTO identity VALUES (?, 'sub|late', 'late')", sid);
+      expect((await bind(sid, v2)).status).toBe(200);
+      expect((await ledger(sid)).map(([, , state]) => state)).toEqual(['done', 'done']);
+      expect(await signIn.held(from, t, sid)).toMatchObject({ people: ['late', 'member', 'owner'], settings });
+    });
+
+    it('finds the same where the scheduled clean-up had to finish the move', async () => {
+      const { sid, v2, from, settings } = await copy();
+      hooks.wipe = () => { throw new ControlPlaneError(400, 'the script is away'); };
+      expect((await bind(sid, v2)).status).toBe(200);
+      expect((await signIn.held(from, t, sid)).people).toEqual(['member', 'owner']);
+      delete hooks.wipe;
+      await sweep(sid);
+      expect((await ledger(sid)).map(([, , state]) => state)).toEqual(['done', 'done']);
+      expect(await signIn.held(from, t, sid)).toMatchObject({ people: [], settings });
+    });
+  });
+
+  it('a preview leaves a script that cannot hand its records over as it did before', async () => {
+    const of = await newApp();
+    const [v1, v2] = [await of.version('1.0.0'), await of.version('1.1.0')];
+    const sid = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: of.slug, kind: 'preview', slug: previewScopeSlug(of.slug, 'pr-3') });
+    await host.admin.activateScope(staff, t, sid);
+    await host.admin.bindScopeVersion(staff, t, sid, v1);
+    await host.admin.setScopeServingRef(staff, t, sid, null);
+    Object.assign(storeOf(of.ref(v1), sid), { ids: ['first'], loadStamp: ulid() });
+    signIn.fill(of.ref(v1), t, sid);
+    signIn.without.set(of.ref(v1), () => new Response(null, { status: 404 }));
+    expect((await bind(sid, v2)).status).toBe(200);
+    expect((await ledger(sid)).map(([, , state]) => state)).toEqual(['done', 'done']);
+    expect((await signIn.held(of.ref(v1), t, sid)).people).toEqual(['member', 'owner']);
   });
 
   describe('the old copy', () => {

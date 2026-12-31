@@ -3,7 +3,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
-import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn, type LeftRecords } from './sign-in-move.js';
+import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, dropPeopleLeft, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn, type LeftRecords } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import type { ListNamespaceScriptsFn } from './pruned-marks.js';
 import type { VerticalClient } from './vertical-client.js';
@@ -529,6 +529,7 @@ async function retryEligibleCopy(
       'retained', { loadStamp: copy.loadStamp, revision: copy.revision });
     return 'retained';
   }
+  if (!isPrimaryScope(scope)) await dropPeopleLeft(holder, copy);
   if (left.state === 'none' && left.unknown && (await erasureMayWaitFor(input, scope, copy.scriptRef))) return 'skipped';
   await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
     'done', { loadStamp: copy.loadStamp, revision: copy.revision });

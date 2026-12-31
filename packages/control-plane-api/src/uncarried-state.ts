@@ -110,7 +110,7 @@ export async function uncarriedStateRefusal(
 
 /** What a preview's or a fork's carry says of the state it did not bring: allowed, since the scope holds a copy, but never silent. */
 export const leftBehindNote = (refusal: InstallNotMovable): string =>
-  `${refusal.why}. Only the scope's own store was moved: anything else stays on the script it left, so people may have to sign in or be invited again`;
+  `${refusal.why}. Only the scope's own store was moved, so people may have to sign in or be invited again`;
 
 /**
  * {@link InstallNotMovable} where moving `scope` alone onto the script `to` would part it from its parent or

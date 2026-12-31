@@ -259,6 +259,49 @@ export async function openSignInMove(input: SignInMoveInput): Promise<SignInMove
   };
 }
 
+/** The tables a preview or a fork leaves behind as they are: its settings and its own row, which name nobody. */
+const STAYING_TABLES: readonly string[] = [SETTINGS_TABLE, 'site', ERASED_TABLE];
+/** The mark of such rows, told apart from `left`, which says that the records went along with the move. */
+const staysOf = (moveId: string): string => `stays:${moveId}`;
+
+/**
+ * A preview or a fork takes none of these records along when it moves to another version's script. Say in the script it
+ * leaves what they are, right before the bind, so `dropPeopleLeft` can tell whether anything changed them since.
+ * Never throws: a script that cannot say keeps them.
+ */
+export async function markPeopleLeft(
+  holder: Partial<Pick<VerticalClient, 'signInRecords'>>, { tenantId, scopeId, moveId }: Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'moveId'>,
+): Promise<void> {
+  if (typeof holder.signInRecords !== 'function') return;
+  try {
+    const { empty, digest } = await holder.signInRecords('read', tenantId, scopeId, {});
+    if (!empty) await holder.signInRecords('look', tenantId, scopeId, { digest, leaving: staysOf(moveId) });
+  } catch (e) {
+    if (!noSignInAnswer(e)) console.error("sign-in records: a preview or a fork moves, and what it leaves could not be marked; it stays", { scopeId, moveId, err: e });
+  }
+}
+
+/**
+ * Once its old copy is wiped, remove whoever those records name or let in, and keep the settings: moved back there, it
+ * signs people in as before, and lets in nobody who has not signed in or been invited again. Nothing else names that
+ * script by then, so an erasure would not reach them. The store keeps its erasure marks by itself. Records changed
+ * since `markPeopleLeft` are left whole. Never throws.
+ */
+export async function dropPeopleLeft(
+  holder: Partial<Pick<VerticalClient, 'signInRecords'>>, { tenantId, scopeId, moveId }: Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'moveId'>,
+): Promise<void> {
+  if (typeof holder.signInRecords !== 'function') return;
+  try {
+    const { rows, digest, marks: { left } } = await holder.signInRecords('read', tenantId, scopeId, {});
+    if (left?.moveId !== staysOf(moveId) || left.digest !== digest) return;
+    const staying = Object.fromEntries(Object.entries(rows).filter(([table]) => STAYING_TABLES.includes(table)));
+    await holder.signInRecords('replace', tenantId, scopeId,
+      { scopes: [{ scopeId, moveId: left.moveId, expect: { kind: 'left', moveId: left.moveId, digest }, rows: staying }], ended: [] });
+  } catch (e) {
+    if (!noSignInAnswer(e)) console.error("sign-in records: a preview or a fork moved, and who it left behind could not be removed", { scopeId, moveId, err: e });
+  }
+}
+
 /** What this script holds of the scope's sign-in records, or null for one with no such store the platform knows. A store that refuses is thrown. */
 export async function signInRecordsIn(holder: VerticalClient, tenantId: TenantId, scopeId: ScopeId): Promise<SignInRecords | null> {
   if (typeof holder.signInRecords !== 'function') return null;
@@ -334,7 +377,7 @@ export interface LeftRecordsInput {
   actor: PlatformActorId;
   copy: Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'moveId'>;
   holder: VerticalClient;
-  /** Preview and fork moves of their own leave these records behind, and say so when they are made. */
+  /** Preview and fork moves of their own leave these records behind, and say so when they are made (`dropPeopleLeft`). */
   primary: boolean;
   resolveRef: (scriptRef: string) => Promise<VerticalClient | undefined>;
   /** The script the scope runs on now. */

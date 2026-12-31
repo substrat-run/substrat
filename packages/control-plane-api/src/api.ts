@@ -466,7 +466,7 @@ import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
-import { cannotHoldStill, holdsStillOrRefused, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
+import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import {
   MODEL_USAGE_HISTORY,
@@ -10656,6 +10656,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         fence: copyRestoreFence(moveId, move.leasedAt, copyLeaseMs, erasureEpoch),
         textFrom: source,
       });
+      if (!isPrimaryScope(scope)) await markPeopleLeft(source, { tenantId: scope.tenantId, scopeId: scope.id, moveId });
       return {
         ...(move.signIn ? { signIn: move.signIn } : {}),
         moveId,
@@ -11099,12 +11100,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     carried: Carried,
     expect: { loadStamp: string | null; revision: string | null },
   ): Promise<void> => {
+    const wipedNow = async (): Promise<void> => {
+      if (!isPrimaryScope(scope)) await dropPeopleLeft(carried.source, { tenantId: scope.tenantId, scopeId: scope.id, moveId: carried.moveId });
+      await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
+    };
     // The caller read the route elsewhere, so a copy that changed in any way since the export (a
     // load as much as a write: a staff restore-forward into it racing this carry, Codex #2008 r8)
     // is kept in the store rather than left an unmarked orphan.
     const wiped = await wipeCarriedCopy(carried.source, scope, expect, carried.to, true);
     if (wiped === 'wiped') {
-      await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
+      await wipedNow();
       return;
     }
     if (wiped === 'unfenced') {
@@ -11115,7 +11120,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // The clean-up got there first: the source is already the tombstone.
     if (await isCarriedAway(carried.source, scope)) {
-      await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
+      await wipedNow();
       return;
     }
     // A rollback that restored into it since made it the live store again: it is no kept copy, and
@@ -11126,7 +11131,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return;
     }
     if (route === carried.to && (await bringClearForward(c, scope, versionId, carried))) {
-      await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
+      await wipedNow();
       return;
     }
     await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'kept', expect);
