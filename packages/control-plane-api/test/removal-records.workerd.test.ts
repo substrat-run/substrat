@@ -19,7 +19,7 @@ import { VerticalClient } from '../src/vertical-client.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
 import { drainScopeScriptCopies, reapSignInRecords, sweepScopeScriptCopies } from '../src/scope-copy-cleanup.js';
 import { markErasedSignIns } from '../src/erased-in-old-copies.js';
-import { leftRecordsOf } from '../src/sign-in-move.js';
+import { dropPeopleLeft, leftRecordsOf, markPeopleLeft } from '../src/sign-in-move.js';
 import { SignInRecordsRefused } from '../src/sign-in-records.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
@@ -463,6 +463,40 @@ describe('what an erasure asks of a script that cannot be told in full', () => {
   it('counts a script nothing reaches as not told', async () => {
     const asked = markErasedSignIns({ admin: host.admin, actor: staff }, { id: SCOPE, tenantId: TENANT } as never, 'P-ann', new Map([['gone', undefined]]));
     await expect(asked).rejects.toThrow(/'gone' \(not reached\)$/);
+  });
+});
+
+describe('the records a preview leaves in its earlier version’s script', () => {
+  it('keep its settings, and nobody they named gets in until they are let in anew', async () => {
+    const left = script('preview-left');
+    const { t, sc } = await installed(left);
+    const sql = (query: string, ...params: unknown[]) => left.store(t, 'run', query, params);
+    // Beside who signed in: a seat nobody claimed yet, open to whoever comes first, with its link and its address.
+    await sql('INSERT INTO pending_owner (scope_id, principal, claim_until) VALUES (?, ?, ?)', sc, 'P-owner', 9e12);
+    await sql('INSERT OR REPLACE INTO owner_address (scope_id, email) VALUES (?, ?)', sc, 'owner@acme.example');
+    await sql('INSERT INTO owner_claim_capability (scope_id, capability_id, token_hash, expires_at) VALUES (?, ?, ?, ?)', sc, 'C-owner', 'h', 9e12);
+    await sql('INSERT INTO person_call_login (scope_id, install, sub, principal, status, expires_at, roles) VALUES (?, ?, ?, ?, ?, ?, ?)', sc, 'i', 'sub|ann', 'P-ann', 'in', '2027-01-01', '[]');
+    await sql('INSERT INTO owner_transfer (scope_id, prev_principal, principal, state) VALUES (?, ?, ?, ?)', sc, 'P-before', 'P-owner', 'open');
+    await left.store(t, 'markPersonErased', sc, 'P-gone');
+    const tables = (await sql("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'"))
+      .map((r: { name: string }) => r.name).filter((name: string) => !TENANT_WIDE.includes(name) && name !== 'substrat_scope_carry').sort();
+    const holding = async () => {
+      const found: string[] = [];
+      for (const table of tables) if ((await sql(`SELECT 1 FROM ${table} WHERE scope_id = ? LIMIT 1`, sc)).length > 0) found.push(table);
+      return found;
+    };
+    // Every table the store keeps by scope, so one added later has to be filled here and judged.
+    expect(await holding()).toEqual(tables);
+    const move = { tenantId: t, scopeId: sc, moveId: ulid() };
+    await markPeopleLeft(left.client, move);
+    await dropPeopleLeft(left.client, move);
+    expect(await left.store(t, 'getScopeConfig', sc)).toEqual({ GREETING: 'hello' });
+    expect(await holding()).toEqual(['person_erased', 'scope_config', 'site']);
+    for (const sub of ['sub|owner', 'sub|ann', 'sub|stranger']) expect(await left.store(t, 'resolvePrincipal', sc, sub), sub).toBeNull();
+    expect(await left.store(t, 'claimOwnerByAddress', sc, 'sub|again', 'owner@acme.example')).toBeNull();
+    expect(await left.store(t, 'personErased', sc, 'P-gone')).toBe(true);
+    await left.store(t, 'bindNewcomer', sc, 'sub|owner', 'P-new');
+    expect(await left.store(t, 'resolvePrincipal', sc, 'sub|owner')).toBe('P-new');
   });
 });
 
