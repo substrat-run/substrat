@@ -5,7 +5,7 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import type { RelayEnvelope } from '@substrat-run/contracts';
+import { scopeMovingRefusal, type RelayEnvelope } from '@substrat-run/contracts';
 import {
   BrokerRelay,
   IMPORT_SUBSCRIPTION,
@@ -13,6 +13,7 @@ import {
   importSubscriptionsOf,
   RELAY_SUBSCRIPTION,
   relayedMessageId,
+  SCOPE_MOVING_WAIT_MS,
   type RelayImport,
 } from '../src/broker-relay.js';
 import { BrokerStore, runDeliveryPass, type BrokerSql } from '../src/delivery-broker.js';
@@ -76,6 +77,23 @@ const opened = (sql: BrokerSql, imports: readonly RelayImport[], deliver: (e: Re
 };
 
 describe("K-74's receiver's half, across a broker reopened over its own database", () => {
+  it('waits out a move that holds the receiving scope, as no attempt of an event that is never repeated', async () => {
+    const once: RelayImport[] = [{ from: FROM, type: TYPE, delivery: { attempts: 1, repeatSafe: false } }];
+    const reached: string[] = [];
+    let moving = true;
+    const broker = opened(sqlOf(new DatabaseSync(':memory:')), once, async (e) => {
+      if (moving) throw scopeMovingRefusal();
+      reached.push(e.message.id);
+    });
+    const sent = envelope();
+    broker.relay.accept(sent);
+    await broker.pass();
+    expect(broker.store.deadLetters({}, NOW)).toEqual([]);
+    moving = false;
+    await runDeliveryPass(broker.store, { [importSubscription(FROM, TYPE)]: broker.relay.importReceiver() }, () => NOW + SCOPE_MOVING_WAIT_MS);
+    expect(reached).toEqual([sent.message.id]);
+  });
+
   it('moves what a dropped import left open to the undeclared subscription, where it is delivered or resent', async () => {
     const sql = sqlOf(new DatabaseSync(':memory:'));
     const pending = envelope();

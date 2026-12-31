@@ -1429,6 +1429,7 @@ const moveSealBody = z.discriminatedUnion('act', [
   z.object({ scopeId: scopeIdOf, act: z.literal('seal'), moveId: z.string().min(1), ms: moveSealMs, expect: z.object({ loadStamp: storeMark, revision: storeMark }) }),
   z.object({ scopeId: scopeIdOf, act: z.literal('hold'), moveId: z.string().min(1), ms: moveSealMs, expect: z.object({ loadStamp: storeMark }) }),
   z.object({ scopeId: scopeIdOf, act: z.enum(['release', 'leave']), moveId: z.string().min(1) }),
+  z.object({ scopeId: scopeIdOf, act: z.literal('open'), moveId: z.string().min(1).nullable() }),
 ]);
 
 const wipeCarriedBody = z.object({

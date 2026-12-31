@@ -107,13 +107,36 @@ const RELEASE_TRIES = 3;
 /** What `releaseLiveCopy` needs of the directory, and of the deployment holding the store. */
 export type LiveCopyAdmin = Pick<HostAdmin,
   'getScopeRecord' | 'getVersion' | 'listScopeScriptCopies' | 'settleScopeScriptCopy' | 'recordKeptCopyResolution' | 'recordOpsFailure'>;
-export type LiveCopyHolder = Pick<VerticalClient, 'keptCopy' | 'loadMarker' | 'releaseKeptCopy'>;
+export type LiveCopyHolder = Pick<VerticalClient, 'keptCopy' | 'loadMarker' | 'releaseKeptCopy'> & Partial<Pick<VerticalClient, 'moveSeal'>>;
+
+/**
+ * Open a store a move left (`MoveSealCall`, `leave`) where the scope is routed to it again without a load: the route is
+ * what says which store takes writes. Which move left it is read before the route, and the opening names that move, so
+ * one that leaves the store meanwhile stands. True when this opened it.
+ */
+export async function openServedStore(
+  { admin, actor }: { admin: Pick<HostAdmin, 'getScopeRecord' | 'getVersion'>; actor: PlatformActorId },
+  { tenantId, scopeId }: { tenantId: TenantId; scopeId: ScopeId },
+  script: string,
+  holder: Partial<Pick<VerticalClient, 'moveSeal'>>,
+  routeNow?: () => Promise<string | null>,
+): Promise<boolean> {
+  if (typeof holder.moveSeal !== 'function') return false;
+  const asked = await holder.moveSeal(scopeId, { act: 'open', moveId: null });
+  if (asked === 'unfenced' || !('left' in asked) || asked.left === undefined) return false;
+  const scope = routeNow ? null : await admin.getScopeRecord(actor, tenantId, scopeId);
+  const route = routeNow ? await routeNow() : scope ? await routeOfScope({ admin, actor }, scope) : null;
+  if (route !== script) return false;
+  const opened = await holder.moveSeal(scopeId, { act: 'open', moveId: asked.left });
+  return opened !== 'unfenced' && 'done' in opened;
+}
 
 /**
  * Take a kept copy's mark off the store a scope is served from (#1722). A wipe that is refused marks the store it
  * was sent to, and a move back to that script can land between the wipe's reading of the route and the wipe, or
  * between the move's load and its route change. The mark then stands on the live store, which runs no background
  * work and refuses every load. So whoever may have marked a store, or has just routed a scope to one, asks here.
+ * One a move left is opened first (`openServedStore`).
  *
  * `script` is where `holder`'s store is. Nothing is done where there is no mark (`unmarked`) or where the scope is
  * not routed to that script (`elsewhere`: a kept copy, for staff). The store is read before the route and the
@@ -131,6 +154,7 @@ export async function releaseLiveCopy(
   /** Where the scope is routed now; a carry has its own reading (`currentRoute`). */
   routeNow?: () => Promise<string | null>,
 ): Promise<'unmarked' | 'elsewhere' | 'released' | 'marked'> {
+  await openServedStore({ admin, actor }, { tenantId, scopeId }, script, holder, routeNow);
   let kept = await holder.keptCopy(scopeId);
   if (!kept) return 'unmarked';
   let revision: string | null = null;

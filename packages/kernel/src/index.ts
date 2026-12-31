@@ -292,9 +292,11 @@ export {
   MOVE_SEAL_MS,
   judgeMoveSeal,
   moveSealInForce,
+  moveUnheldOf,
   type MoveSeal,
   type MoveSealAnswer,
   type MoveSealCall,
+  type MoveUnheld,
 } from './scope-move-seal.js';
 export {
   SCRIPT_HOLDS_INDEX_DDL,

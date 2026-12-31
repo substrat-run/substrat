@@ -6,7 +6,7 @@ describe('a store held still for a move', () => {
   const store = { loadStamp: 'l1', revision: '7' };
   const seal: MoveSealCall = { act: 'seal', moveId: 'm1', ms: 100, expect: store };
   const hold: MoveSealCall = { act: 'hold', moveId: 'm1', ms: 100, expect: { loadStamp: 'l1' } };
-  const source: MoveSeal = { moveId: 'm1', side: 'source', until: 1_100 };
+  const source: MoveSeal = { moveId: 'm1', side: 'source', loadStamp: 'l1', until: 1_100 };
   const other: MoveSeal = { ...source, moveId: 'm2' };
   const left: MoveSeal = { ...source, left: true };
   const changed = { refused: 'changed' };
@@ -25,6 +25,10 @@ describe('a store held still for a move', () => {
     ['stands for good once its scope has left', source, { act: 'leave', moveId: 'm1' }, { seal: left }],
     ['stands for good though its time ran out first', { ...source, until: 1_000 }, { act: 'leave', moveId: 'm1' }, { seal: { ...left, until: 1_000 } }],
     ['is not let go once its scope has left', left, { act: 'release', moveId: 'm1' }, changed],
+    ['opens for the move that left it', left, { act: 'open', moveId: 'm1' }, { seal: null }],
+    ['says which move left it, and stands', left, { act: 'open', moveId: null }, { refused: 'changed', left: 'm1' }],
+    ['does not open for another move', left, { act: 'open', moveId: 'm2' }, { refused: 'changed', left: 'm1' }],
+    ['has nothing to open while it is only sealed', source, { act: 'open', moveId: 'm1' }, changed],
     ['is not sealed again once its scope has left', left, { ...seal, moveId: 'm3' }, changed],
   ])('%s', (_what, held, call, answer) => {
     expect(judgeMoveSeal(held, store, call, 1_000)).toEqual(answer);
