@@ -209,11 +209,12 @@ const accountedFor = (copies: Awaited<ReturnType<typeof listAllScopeScriptCopies
       if (c.loadStamp === null) return false; // it loaded nothing
       // A `done` target was served since, unless the same move copied again: then its source is `done` with no marker.
       if (c.state === 'done' && !(other?.state === 'done' && other.loadStamp === null)) return false;
-    } else if (c.loadStamp === null) {
+    } else {
+      if (c.state === 'done') return false; // the copy it named is gone
       // A source with no marker was left by its move only where that move's target is `done`: otherwise the scope stayed.
-      return c.state !== 'done' && (other === undefined || other.state === 'done');
+      if (c.loadStamp === null) return other === undefined || other.state === 'done';
     }
-    return at === 'unfenced' ? c.state !== 'done' : c.loadStamp === at.loadStamp;
+    return at !== 'unfenced' && c.loadStamp === at.loadStamp;
   });
 
 /** Once for a scope and a script, whatever is tried again. The refusal stands without it. */

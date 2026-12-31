@@ -18330,8 +18330,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Best effort: the list above and the reap ask the store either way.
     const settleLedger = async (): Promise<void> => {
       try {
-        // By its stamp, a released copy stays one a move back may load over (`judgeMoveTarget`).
-        for (const copy of owed) await c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done', { loadStamp: copy.loadStamp, revision: copy.revision });
+        for (const copy of owed) await c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done');
       } catch (err) {
         console.error('kept copy: resolved, but its ledger entry could not be settled', { scopeId, err });
       }

@@ -363,6 +363,32 @@ describe('a move whose source changes after its copy was read', () => {
       expect([res.status < 300, (JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved], text).toEqual([true, undefined]);
     });
 
+    it('a family stays where it is when one of its children is refused a move between majors', async () => {
+      const { sid, go } = await major('child');
+      const parent = (await host.admin.getScopeRecord(staff, t, sid))!.parentScopeId!;
+      const before = await record(parent);
+      hooks.found = { sid, from: await routed(sid) };
+      await refused(await go(), sid, /holds data of .*no move/);
+      expect(await record(parent)).toEqual(before);
+    });
+
+    it('an install left for it does not keep the others of its app where they are', async () => {
+      const { slug, v1, v2 } = await pushed();
+      const [left, moved] = [await scopeOn(slug, v1), await scopeOn(slug, v1)];
+      await serve(slug, stableDeploymentRefFor(slug), v2);
+      hooks.found = { sid: left, from: await routed(left) };
+      const res = await post(`/verticals/${encodeURIComponent(slug)}/adopt-serving`);
+      expect([res.status, await res.json()]).toMatchObject([409, { adopted: [moved], installsNotMoved: [{ scopeId: left, intact: true }] }]);
+    });
+
+    it('data that reaches the target right after it was judged refuses the load', async () => {
+      const { sid, two, there } = await twoScripts();
+      hooks.scope = sid;
+      hooks.listing = (ref) => { if (ref === two) queueMicrotask(() => write(two, sid, 'theirs')); };
+      expect((await there()).status).not.toBe(200);
+      expect(storeOf(two, sid).ids).toEqual(['theirs']);
+    });
+
     it('data that reaches the target after it was judged is not loaded over, then or on the next try', async () => {
       const { sid, two, there } = await twoScripts();
       hooks.scope = sid;
@@ -407,18 +433,18 @@ describe('a move whose source changes after its copy was read', () => {
       ['a move that died with its data loaded', 'destination', 'retained', true, 'retained', 200],
       ['a copy its own move was to replace', 'destination', 'done', true, 'done', 200],
       ['a move that left no marker', 'source', 'retained', false, 'done', 200],
-      ['a kept copy that staff released', 'source', 'done', true, 'done', 200],
       ['something else, where a move died before it loaded', 'destination', 'retained', false, 'retained', 409],
+      ['something else, where a move loaded nothing', 'destination', 'retained', null, 'retained', 409],
       ['the scope as it was served there', 'destination', 'done', true, 'eligible', 409],
       ['the scope as it ran there, where a move of it died', 'source', 'retained', false, 'retained', 409],
     ] as const)('a target that holds the data of %s', async (_, role, end, loaded, otherEnd, status) => {
       const { sid, one, two, there } = await twoScripts();
       const [moveId, stamp] = [ulid(), ulid()];
       const other = role === 'source' ? 'destination' : 'source';
-      const stampOf = (r: typeof role | typeof other, own: string) => (r === 'destination' ? { loadStamp: own } : {});
-      await host.admin.recordScopeScriptCopy(staff, t, sid, two, moveId, { role, ...stampOf(role, loaded ? stamp : ulid()) });
+      const stampOf = (r: typeof role | typeof other, own: string | null) => (r === 'destination' && own ? { loadStamp: own } : {});
+      await host.admin.recordScopeScriptCopy(staff, t, sid, two, moveId, { role, ...stampOf(role, loaded === null ? null : loaded ? stamp : ulid()) });
       await host.admin.recordScopeScriptCopy(staff, t, sid, one, moveId, { role: other, ...stampOf(other, ulid()) });
-      await host.admin.settleScopeScriptCopy(staff, t, sid, two, moveId, end, role === 'source' && loaded ? { loadStamp: stamp, revision: '1' } : undefined);
+      await host.admin.settleScopeScriptCopy(staff, t, sid, two, moveId, end);
       await host.admin.settleScopeScriptCopy(staff, t, sid, one, moveId, otherEnd, otherEnd === 'eligible' ? { loadStamp: ulid(), revision: '1' } : undefined);
       Object.assign(storeOf(two, sid), { ids: ['theirs'], loadStamp: stamp });
       const res = await there();
