@@ -444,6 +444,22 @@ describe('what an erasure asks of a script that cannot be told in full', () => {
     expect(appends).toBe(writes);
   });
 
+  it.each([
+    ['still waits for them', 'P-ann', false, /'old' \(not-stored\)$/],
+    ['is closed with it', 'P-ann', true, null],
+    ['waits for somebody else', 'P-bo', false, null],
+  ])('a store that takes the mark, where the owner seat %s', async (_what, owner, closes, owed) => {
+    const seat = { pending_owner: [{ principal: owner }] };
+    let marked = false;
+    const holder = { signInRecords: async (op: string) => {
+      if (op === 'append') marked = true;
+      return op === 'append' ? {} : held(marked && closes ? {} : seat);
+    } };
+    const asked = markErasedSignIns({ admin: host.admin, actor: staff }, { id: SCOPE, tenantId: TENANT } as never, 'P-ann', new Map([['old', holder as never]]));
+    if (owed) await expect(asked).rejects.toThrow(owed);
+    else await asked;
+  });
+
   it('counts a script nothing reaches as not told', async () => {
     const asked = markErasedSignIns({ admin: host.admin, actor: staff }, { id: SCOPE, tenantId: TENANT } as never, 'P-ann', new Map([['gone', undefined]]));
     await expect(asked).rejects.toThrow(/'gone' \(not reached\)$/);

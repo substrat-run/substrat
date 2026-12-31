@@ -77,10 +77,14 @@ async function markIn(
   }
   // The sweep keeps a copy whose rows are no longer what the move read. Where only erasures changed
   // them, the store is told again that these are the rows that left.
-  const left = before.marks.left;
-  if (!left || left.digest !== before.digest) return;
+  const left = before.marks.left?.digest === before.digest ? before.marks.left : null;
+  const waiting = (rows: SignInRecords['rows']) => rows['pending_owner']?.some((row) => row['principal'] === principal) ?? false;
+  if (!left && !waiting(before.rows)) return;
   const after = await holder.signInRecords('read', tenantId, scopeId, {});
-  if (onlyErasuresBetween(before.rows, after.rows)) {
+  // A script from before the mark closed an unclaimed owner seat takes the mark and leaves the seat, which a sign-in
+  // could still claim. The erasure stays owed until the app is pushed again.
+  if (waiting(after.rows)) throw new SignInRecordsRefused(409, 'not-stored', 'the owner seat of a person erased is still open');
+  if (left && onlyErasuresBetween(before.rows, after.rows)) {
     await holder.signInRecords('look', tenantId, scopeId, { digest: after.digest, leaving: left.moveId });
   }
 }
