@@ -698,7 +698,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
           since(move);
         });
         const res = await forward();
-        expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(/may be the only ones/)]);
+        expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(/may be the only ones.*one person signs in to the app where it runs now, or the app is pushed again/)]);
         expect([storeOf(to, sid).ids, storeOf(from, sid).ids, await state()]).toEqual([['first'], ['first', 'late'], 'kept']);
         expect((await signIn.held(from, t, sid)).people).toEqual(['member', 'owner']);
       });
@@ -768,6 +768,156 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
         await sweep(sid);
         expect((await ledger(sid)).filter(([ref]) => ref === to).map(([, , s]) => s)).toEqual([state]);
       }
+    });
+
+    describe('of a scope that moved on since', () => {
+      const silent = () => new Response('not found', { status: 404 });
+      /** Moved from A to B to C, neither old copy cleaned yet. `clean` sweeps the copies in these scripts alone. */
+      const movedOn = async (making: Making = {}) => {
+        const of = await newApp();
+        const [a, b, c] = [await of.version('1.0.0', making.first), await of.version('1.1.0', making.first), await of.version('1.2.0', making.first)];
+        const sid = await installOn(of, a, making);
+        for (const to of [b, c]) expect((await bind(sid, to)).status).toBe(200);
+        const [A, B] = [of.ref(a), of.ref(b)];
+        const gone = new Set<string>();
+        const clean = (...scripts: string[]) => sweepScopeScriptCopies(
+          { admin: host.admin, actor: staff, resolveRef: async (ref) => (gone.has(ref) ? undefined : deployment(ref)) },
+          { tenantId: t, scopeId: sid, now: new Date(Date.now() + SCOPE_COPY_LEASE_MS + STALE_ROUTE_MS), skip: (copy) => !scripts.includes(copy.scriptRef) });
+        const stateOf = async (script: string) => (await ledger(sid)).find(([ref, role]) => ref === script && role === 'source')![2];
+        const told = async () => (await rowsFor(sid)).map((r) => [r.stage, r.reference]);
+        const firstMove = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).find((copy) => copy.scriptRef === A)!.moveId;
+        return { sid, A, B, gone, clean, stateOf, told, row: ['sign-in-not-compared', firstMove] };
+      };
+
+      it.each(['first', 'last'])('is told to staff once when its script does not say what it holds, cleaned %s', async (order) => {
+        const { sid, A, B, clean, stateOf, told, row } = await movedOn();
+        signIn.without.set(A, silent);
+        if (order === 'first') {
+          await clean(A);
+          expect([await stateOf(A), await told()]).toEqual(['eligible', []]);
+        }
+        // The first try gets no further than the word to staff.
+        signIn.before = (ref, op) => { if (ref === B && op === 'clear') throw new ControlPlaneError(503, 'app unreachable'); };
+        await clean(B);
+        expect([await stateOf(B), await told()]).toEqual(['eligible', [row]]);
+        signIn.before = undefined;
+        await clean(B);
+        expect([await stateOf(B), (await signIn.held(B, t, sid)).people]).toEqual(['done', []]);
+        await clean(A, B);
+        await clean(A, B);
+        expect([await stateOf(A), await told()]).toEqual(['done', [row]]);
+      });
+
+      it('waits while its script is only down, and nobody is told', async () => {
+        const { sid, A, B, clean, stateOf, told } = await movedOn();
+        signIn.without.set(A, () => new Response('bad gateway', { status: 502 }));
+        await clean(B);
+        expect([await stateOf(B), (await signIn.held(B, t, sid)).people, await told()]).toEqual(['eligible', ['member', 'owner'], []]);
+        signIn.without.clear();
+        await clean(A, B);
+        expect([await stateOf(A), await stateOf(B), await told()]).toEqual(['done', 'done', []]);
+      });
+
+      it('stays named while the script it went to cannot be asked, and waits for it no longer once that was cleaned', async () => {
+        const { A, B, gone, clean, stateOf, told, row } = await movedOn();
+        signIn.without.set(A, silent);
+        gone.add(B);
+        await clean(A, B);
+        expect([await stateOf(A), await stateOf(B)]).toEqual(['eligible', 'eligible']);
+        gone.clear();
+        await clean(B);
+        gone.add(B);
+        await clean(A);
+        expect([await stateOf(A), await told()]).toEqual(['done', [row]]);
+      });
+
+      it('is told to staff too when it is they who settle the copy it went to', async () => {
+        const { sid, A, B, clean, stateOf, told, row } = await movedOn();
+        signIn.set(B, t, sid, 'GREETING', 'too late');
+        await clean(B);
+        expect(await stateOf(B)).toBe('kept');
+        signIn.without.set(A, silent);
+        const res = await post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { script: B, action: 'discard', acknowledge: { discard: true } });
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect([await stateOf(B), await told()]).toEqual(['done', [row]]);
+      });
+
+      it.each([
+        ['discard', { discard: true }],
+        ['restore-forward', { replacesLiveWritesSince: '2026-10-03T00:00:00.000Z' }],
+      ])('holds back a %s of the copy it went to while its script is only down: nothing is done, and the next try is whole', async (action, acknowledge) => {
+        const { sid, A, B, clean, stateOf, told } = await movedOn();
+        storeOf(B, sid).ids.push('late');
+        storeOf(B, sid).revision++;
+        await clean(B);
+        const live = await routed(sid);
+        const resolve = () => post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { script: B, action, acknowledge });
+        const now = async () => [storeOf(B, sid).ids, (await signIn.held(B, t, sid)).people, storeOf(live, sid).ids, await stateOf(B)];
+        signIn.without.set(A, () => new Response('bad gateway', { status: 502 }));
+        expect((await resolve()).status).toBe(502);
+        expect(await now()).toEqual([['first', 'late'], ['member', 'owner'], ['first'], 'kept']);
+        signIn.without.clear();
+        const again = await resolve();
+        expect(again.status, JSON.stringify(again.body)).toBe(200);
+        expect(await now()).toEqual([[], [], action === 'discard' ? ['first'] : ['first', 'late'], 'done']);
+        expect(await told()).toEqual([]);
+      });
+
+      it('and was kept before its script stopped saying so is told to staff too', async () => {
+        const { sid, A, B, clean, stateOf, told, row } = await movedOn();
+        storeOf(A, sid).revision++;
+        await clean(A);
+        expect(await stateOf(A)).toBe('kept');
+        signIn.without.set(A, silent);
+        await clean(B);
+        expect([await stateOf(B), await told()]).toEqual(['done', [row]]);
+      });
+
+      it('that changed is told as kept as well', async () => {
+        const { sid, A, B, clean, stateOf } = await movedOn();
+        signIn.without.set(A, silent);
+        storeOf(A, sid).revision++;
+        await clean(B);
+        await clean(A);
+        expect(await stateOf(A)).toBe('kept');
+        const stages = (await host.admin.listOpsFailures(staff, { limit: 200 })).filter((f) => f.scopeId === sid).map((f) => f.stage);
+        expect(stages.sort()).toEqual(['sign-in-not-compared', 'source-copy-kept']);
+      });
+
+      it.each([
+        ['whose script says what it holds', {}],
+        ['of an app that keeps no sign-in store', { first: [], fill: false }],
+      ] as const)('%s goes, and nobody is told', async (_what, making) => {
+        for (const order of [0, 1]) {
+          const { A, B, clean, stateOf, told } = await movedOn(making as Making);
+          if ('first' in making) for (const ref of [A, B]) signIn.without.set(ref, silent);
+          for (const script of order ? [A, B] : [B, A]) await clean(script);
+          expect([await stateOf(A), await stateOf(B), await told()]).toEqual(['done', 'done', []]);
+        }
+      });
+    });
+
+    it('stays while the script the scope runs on, which may say that records went there, cannot be asked', async () => {
+      const { sid, from, to, go } = await carry();
+      expect((await go()).status).toBe(200);
+      signIn.without.set(from, () => new Response('not found', { status: 404 }));
+      await sweepScopeScriptCopies(
+        { admin: host.admin, actor: staff, resolveRef: async (ref) => (ref === to ? undefined : deployment(ref)) },
+        { tenantId: t, scopeId: sid, now: new Date(Date.now() + SCOPE_COPY_LEASE_MS + STALE_ROUTE_MS) });
+      expect((await ledger(sid)).find(([ref]) => ref === from)![2]).toBe('eligible');
+    });
+
+    it('of a scope that went back says nothing of the script it runs on again', async () => {
+      const { sid, from, to, go } = await carry();
+      const v1 = (await host.admin.getScopeRecord(staff, t, sid))!.verticalVersionId!;
+      expect((await go()).status).toBe(200);
+      expect((await bind(sid, v1)).status).toBe(200);
+      signIn.without.set(from, () => new Response('not found', { status: 404 }));
+      await sweep(sid);
+      expect((await ledger(sid)).find(([ref, role]) => ref === to && role === 'source')![2]).toBe('kept');
+      const res = await post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { script: to, action: 'discard', acknowledge: { discard: true } });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect((await rowsFor(sid)).map((r) => r.stage)).toEqual(['sign-in-missing']);
     });
 
     it('stays for a later sweep while its script cannot answer', async () => {
