@@ -15498,7 +15498,7 @@ export class SqliteScopeHost implements ScopeHost {
           actor,
           'resolveKeptCopy',
           { tenantId, scopeId },
-          { script: r.script, keptAt: r.keptAt, revision: r.revisionBefore },
+          { script: r.script, keptAt: r.keptAt, revision: r.revisionBefore, ...(r.tables ? { tables: r.tables } : {}) },
           { action: r.action, liveScript: r.liveScript, revision: r.revisionAfter },
         );
       },

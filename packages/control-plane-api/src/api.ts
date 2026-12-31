@@ -493,6 +493,7 @@ import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type Preview
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
+import { leftCopyIn } from './left-copy.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
@@ -18195,6 +18196,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         script: z.string().min(1),
         action: z.literal('discard'),
         acknowledge: z.object({ discard: z.literal(true) }).strict(),
+        /** The marker the person was shown (`left.marker`). A copy that is not marked as kept goes only with it. */
+        expect: z.object({ loadStamp: z.string().nullable(), revision: z.string().nullable() }).strict().optional(),
       })
       .strict(),
     z
@@ -18248,9 +18251,89 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { script } = keptScriptQuery.parse(c.req.query());
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const { kept } = await keptCopyIn(script, scope, scopeId);
-    return c.json({ scopeId, script, kept, routesTo: await routeOf(c, scope) });
+    const { holder, kept } = await keptCopyIn(script, scope, scopeId);
+    const routesTo = await routeOf(c, scope);
+    if (kept) return c.json({ scopeId, script, kept, routesTo, signInRecords: await signInIn(holder, scope) });
+    // Not marked as kept: what a move onto this script is refused for, if that is there (`leftCopyIn`).
+    const { left, refusal } = await leftCopy(c, scope, script, routesTo, holder);
+    return c.json({ scopeId, script, kept, routesTo, left, ...(left ? { refusal, signInRecords: await signInIn(holder, scope) } : {}) });
   });
+
+  /** Whether sign-in records of the scope are in this script: a discard of the copy there takes them too. */
+  const signInIn = async (holder: VerticalClient, scope: Scope): Promise<'go-with-the-copy' | 'none' | 'not-known'> => {
+    try {
+      const held = await signInRecordsIn(holder, scope.tenantId, scope.id);
+      return held && !held.empty ? 'go-with-the-copy' : 'none';
+    } catch {
+      return 'not-known';
+    }
+  };
+
+  const leftCopy = (c: ReqCtx, scope: Scope, script: string, route: string | null, holder: VerticalClient) =>
+    leftCopyIn({ admin: c.var.admin, actor: c.get('actor'), retry: retryTransient }, scope, script, route, holder, () => keptHolder(route!, scope));
+
+  /**
+   * Staff let a copy go that a move onto its script is refused for (`leftCopyIn`), at the marker they were shown. Under
+   * the scope's move mark, so no move changes its route meanwhile: one under way refuses this, and this one it.
+   */
+  const discardLeftCopy = async (
+    c: ReqCtx, { tenantId, id: scopeId }: Scope, script: string, holder: VerticalClient, expect: LoadMarker | undefined,
+  ) => {
+    const actor = c.get('actor');
+    const admin = c.var.admin;
+    const refused = (status: 409 | 412, why: string) => new ControlPlaneError(status, `${why}. Nothing was discarded`);
+    const { mark } = await markMove({ admin, actor }, tenantId, scopeId, ulid(), moveMarkWaitMs);
+    if (mark === null) throw refused(409, `scope ${scopeId} is being moved or changed by the platform; try again in a moment`);
+    let unanswered = false;
+    try {
+      const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+      if (!scope) throw refused(409, `scope ${scopeId} is gone`);
+      const route = await routeOf(c, scope);
+      const { left, refusal } = await leftCopy(c, scope, script, route, holder);
+      if (!left || refusal) throw refused(409, refusal!);
+      const marker = left.marker!;
+      if (!expect) throw refused(409, `send back what you were shown of the copy in '${script}': expect, as left.marker of GET …/kept-copy answers it`);
+      const changed = () => refused(412, `the copy of scope ${scopeId} in '${script}' changed since you were shown it; read it again`);
+      if (expect.loadStamp !== marker.loadStamp || expect.revision !== marker.revision) throw changed();
+      // They go with the copy, as with one marked as kept: unless the script the scope runs on has none.
+      const records = await signInRecordsIn(holder, tenantId, scopeId).catch((e: unknown) => {
+        if (e instanceof SignInRecordsRefused) return e;
+        throw e;
+      });
+      const held = records instanceof SignInRecordsRefused ? null : records;
+      if (held && isPrimaryScope(scope) && onlyInKeptCopy(held, await signInRecordsIn(await keptHolder(route!, scope), tenantId, scopeId))) {
+        throw refused(409, `the script scope ${scopeId} runs on ('${route}') holds no sign-in records of the people who sign in to it, and '${script}' does`);
+      }
+      await tellOfSilentSource({ admin, actor, resolveRef: async (ref) => options.resolveVerticalRef?.(ref, scope) }, scope, route, held?.marks.arrived?.moveId);
+      if (mark && Date.now() >= mark.until) throw refused(409, `looking at both copies of scope ${scopeId} took too long; try again`);
+      const lineage = copyLineageOf(scope);
+      unanswered = true;
+      const wiped = await holder.wipeCarriedCopy({
+        scopeId, expectLoadStamp: expect.loadStamp, expectRevision: expect.revision, carriedTo: route!, at: new Date().toISOString(),
+        ...(lineage ? { markCopy: lineage } : {}),
+      });
+      unanswered = false;
+      if (wiped === 'unfenced' || !wiped.wiped) throw changed();
+      await admin.recordKeptCopyResolution(actor, tenantId, scopeId, {
+        action: 'discard', script, liveScript: route, keptAt: null, revisionBefore: expect.revision, revisionAfter: null, tables: left.tables,
+      });
+      let signInRecords: 'removed' | 'none' | 'still-there' = held && !held.empty ? 'removed' : 'none';
+      try {
+        if (records instanceof SignInRecordsRefused) throw records;
+        if (signInRecords === 'removed') await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'digest', digest: held!.digest } });
+      } catch (e) {
+        signInRecords = 'still-there';
+        recordFailure({
+          actor, operation: 'scope.carry', stage: 'sign-in-copy-left', tenantId: null, scopeId, status: mapError(e).status,
+          message: `scope ${scopeId}'s copy in '${script}' was discarded, and its sign-in records there are still there`,
+        }, e);
+      }
+      return { scopeId, script, action: 'discard' as const, revisionBefore: expect.revision, tables: left.tables, signInRecords };
+    } finally {
+      // A wipe that gave no answer may still run: the mark then ends by itself.
+      if (!unanswered) await mark?.release();
+    }
+  };
 
   // The kept copy's own dump, for reconciling by hand before a discard: the governed export's
   // rules exactly (`GET …/export` above). Refused outside `global` residency, masked unless
@@ -18276,7 +18359,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       );
     }
     const { holder, kept } = await keptCopyIn(script, { tenantId, id: scopeId }, scopeId);
-    if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${script}'`);
+    // Or one a move onto this script is refused for: never the store the scope is served from.
+    if (!kept && !(await leftCopy(c, scope, script, await routeOf(c, scope), holder)).left) {
+      return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${script}'`);
+    }
     const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
     const read = await readScopeForExport(holder, scopeId, exportBudget(), { retry: retryTransient, quiet: true });
     const tables = viewedDumpTables(read, full === 'true');
@@ -18302,6 +18388,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
       return c.json({ scopeId, script: body.script, action: 'release', revisionBefore: revision });
     }
+    if (!kept && body.action === 'discard') return c.json(await discardLeftCopy(c, scope, body.script, holder, body.expect));
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${body.script}'`);
     const route = await routeOf(c, scope);
     // `release` is for a kept copy the scope routes to (a rollback bound it after a carry kept
@@ -18329,6 +18416,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // has replaced since this read (a kept copy refuses every load but its own resolution, so this
     // is the same fence stated where the act is, not a new one).
     const stampFence = before === 'unfenced' ? {} : { loadStamp: before.loadStamp };
+    if (body.action === 'discard' && body.expect && (before === 'unfenced' || before.loadStamp !== body.expect.loadStamp || before.revision !== body.expect.revision)) {
+      return refuse(c, 'precondition_failed', `the kept copy of scope ${scopeId} changed since it was read; nothing was discarded`);
+    }
     // #2005 (Codex #2008 r10): whatever the resolution leaves in that store, it is a copy when
     // the directory says the scope is not primary, marker or no marker.
     const lineage = copyLineageOf(scope);
@@ -18391,17 +18481,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await tellOfSilentSource({ admin: c.var.admin, actor, resolveRef: async (ref) => options.resolveVerticalRef?.(ref, scope) }, scope, route, records.marks.arrived?.moveId);
     };
     /** Once the scope's own copy is gone: its sign-in records go too, and only then is the ledger's entry settled. */
-    const endKeptSignIn = async (records: Awaited<ReturnType<typeof keptSignIn>>, how: string): Promise<void> => {
+    const endKeptSignIn = async (records: Awaited<ReturnType<typeof keptSignIn>>, how: string): Promise<'removed' | 'none' | 'still-there'> => {
       try {
         if (records instanceof SignInRecordsRefused) throw records;
         if (records && !records.empty) await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'digest', digest: records.digest } });
         await settleLedger();
+        return records && !records.empty ? 'removed' : 'none';
       } catch (e) {
         // The ledger goes on naming the script, for a reap and an erasure.
         recordFailure({
           actor, operation: 'scope.carry', stage: 'sign-in-copy-left', tenantId: null, scopeId, status: mapError(e).status,
           message: `scope ${scopeId}'s kept copy in '${body.script}' was ${how}, and its sign-in records there are still there`,
         }, e);
+        return 'still-there';
       }
     };
 
@@ -18414,8 +18506,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       const revisionAfter = await revisionOf(holder);
       await record('discard', revisionAfter);
-      await endKeptSignIn(records, 'discarded');
-      return c.json({ scopeId, script: body.script, action: 'discard', revisionBefore, revisionAfter });
+      const signInRecords = await endKeptSignIn(records, 'discarded');
+      return c.json({ scopeId, script: body.script, action: 'discard', revisionBefore, revisionAfter, signInRecords });
     }
 
     // restore-forward: the acknowledgement names what is replaced, as the marker says it.

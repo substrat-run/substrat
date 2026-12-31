@@ -7395,6 +7395,8 @@ export interface KeptCopyResolution {
   revisionBefore: string | null;
   /** The write revision of the store the resolution changed, after it. */
   revisionAfter: string | null;
+  /** What was there, counted, of a copy that was let go without being marked as kept. */
+  tables?: readonly { name: string; rows: number }[];
 }
 
 /** What a `deleteSnapshot` may say about itself (#5537). */
