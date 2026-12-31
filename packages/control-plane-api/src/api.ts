@@ -227,6 +227,7 @@ import {
   REDRAIN_BATCH,
   migrationsOnTop,
   promotionNeeds,
+  signInStoreWarning,
   storeClassDiff,
   substratError,
   errorCodeOf,
@@ -300,7 +301,7 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import {
-  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentConnectorRecordingBody, setEnvironmentPeerPairBody, setEnvironmentSettingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
+  defineEnvironmentBody, serveEnvironmentBody, setEnvironmentEffectsBody, setEnvironmentPeerRecordingBody, setEnvironmentConnectorRecordingBody, setEnvironmentPeerPairBody, setEnvironmentSettingBody, environmentServeAcknowledgement, type AppEnvironmentView, type EarlierMajor, type EnvironmentEarlierMajor, type EnvironmentServeAcknowledgement,
 } from '@substrat-run/contracts';
 import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
@@ -465,7 +466,7 @@ import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedM
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
-import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
+import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import {
@@ -19737,13 +19738,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       base: base ?? null,
       digest: await promoteReviewDigest(baseline, incoming),
     };
+    const classes = baseline ? storeClassDiff(baseline.doClasses, incoming.doClasses) : undefined;
+    const signIn = classes?.known ? await signInChangeOf(c, slug, incomingId, (m) => m.versionId === base) : undefined;
     // #2351: whether the incoming set was read from the version's bundle, or only declared by its
     // push (pushed before the read, or a bundle that exposes no registrations). A version storing none was
     // compared with nothing, whatever it recorded.
     const readFromBundle = incoming.migrations !== null && !!(await c.var.admin.versionMigrationsExtracted?.(c.get('actor'), slug, incomingId));
     return c.json({
       migrations: incoming.migrations === null ? null : migrationsOnTop(incoming.migrations, baseline ? baseline.migrations : undefined),
-      ...(baseline ? { classes: storeClassDiff(baseline.doClasses, incoming.doClasses), needs: promotionNeeds(baseline, incoming) } : {}),
+      ...(baseline ? { classes: { ...classes, ...(signIn ? { signIn } : {}) }, needs: promotionNeeds(baseline, incoming) } : {}),
       review,
       readFromBundle,
     });
@@ -20538,6 +20541,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const major = incoming ? majorOf(incoming.version) : null;
     const earlier = served ? majorOf(served.version) : null;
     return major !== null && earlier !== null && major > earlier ? { major, earlier } : null;
+  };
+
+  /**
+   * What releasing a version changes about where the installs it reaches keep sign-in (`signInStoreChange`): those
+   * on the earlier major `released` picks, and otherwise on the serving script, which a new major leaves as it is.
+   * It is for a warning, so a read that fails is logged, says nothing and stops nothing.
+   */
+  const signInChangeOf = async (c: ReqCtx, slug: string, versionId: string, released: (major: EarlierMajor) => boolean) => {
+    const [admin, actor] = [c.var.admin, c.get('actor')];
+    try {
+      const earlier = (await verticalOf(admin, actor, slug))?.earlierMajors?.find(released);
+      const served = earlier ?? (await admin.verticalServing(actor, slug));
+      if (!served || (!earlier && (await newMajorOf(admin, actor, slug, versionId, served)))) return undefined;
+      return await signInStoreChange(admin, actor, slug, served, versionId);
+    } catch (cause) {
+      console.warn('where a release keeps sign-in could not be compared, so it is not mentioned', { vertical: slug, versionId, error: messageOfThrow(cause) });
+      return undefined;
+    }
   };
 
   /**
@@ -22656,6 +22677,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const promotedFrom = earlierMajor !== undefined
       ? ((await verticalOf(c.var.admin, c.get('actor'), slug))?.earlierMajors?.find((m) => m.major === earlierMajor)?.versionId ?? null)
       : ((await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === channel)?.versionId ?? null);
+    // Read before the serve too, which replaces the version it compares with. A warning: it refuses nothing.
+    const signIn = channel === 'prod' ? await signInChangeOf(c, slug, versionId, (m) => m.major === earlierMajor) : undefined;
+    const warningsAnswer = signIn ? { warnings: [signInStoreWarning(signIn)] } : {};
     // The audit row names the installs that were in fact skipped, not every id the caller sent.
     const skippedIds = safetyCopiesSkipped.map((s) => s.scopeId).filter((id) => acknowledgedSkips.has(id));
     const { copySkipped: _sent, ...rest } = acknowledge ?? {};
@@ -22706,6 +22730,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return c.json({
             ...promoted,
             earlierMajor: { major: earlierMajor, versionId },
+            ...warningsAnswer,
             ...heldAnswer,
             ...(roles.unread > 0 ? { roleStateUnread: { scopes: roles.unread, note: ROLE_STATE_UNREAD_NOTE } } : {}),
             ...storeBackfillAnswer(majorBackfill, confinedTenant(c.get('principal'))),
@@ -22811,6 +22836,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // The installs left behind for the marked copy beside it, so that refusal does not hide them.
           ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
           ...(adopted.unheld ? { installsMovedUnheld: adopted.unheld } : {}),
+          ...warningsAnswer,
           // Narrowed as the success answer's is: a builder never reads another tenant's id here.
           ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
           ...peopleBindingsAnswer(people, confinedTenant(c.get('principal'))),
@@ -22850,6 +22876,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
       // The installs it moved between deployments of which one could not be held still for it.
       ...(adopted.unheld ? { installsMovedUnheld: adopted.unheld } : {}),
+      ...warningsAnswer,
       // #2446: scopes whose deployment predates the role-state read were moved unjudged, in counts.
       ...(roles.unread > 0 ? { roleStateUnread: { scopes: roles.unread, note: ROLE_STATE_UNREAD_NOTE } } : {}),
       ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),

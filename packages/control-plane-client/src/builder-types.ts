@@ -254,6 +254,8 @@ export interface PromoteResult {
   installsNotMoved?: InstallNotMoved[];
   /** The installs it moved between deployments of which one could not be held still for it. */
   installsMovedUnheld?: InstallMovedUnheld[];
+  /** What the release changed for the installs already here that a person should know of: where they keep sign-in. */
+  warnings?: string[];
   /**
    * K-65 (#3539): present when the promote released the version into an earlier major, on that
    * major's own script. `channel` and `versionId` are then prod's as they stand, untouched.

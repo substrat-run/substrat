@@ -701,6 +701,12 @@ unaffected; one from before the SQL was hashed is refused at push, and the refus
 it. Versions stored before the control plane derived the digest are derived the same way when they
 are next read, so a promote compares derived digests on both sides.
 
+When only one of the two versions keeps sign-in in `IdentityDO` and the app has installs, the review
+and the promote's answer (`warnings`) say so, and the promote goes on. A store the app's script never
+had starts empty, so nobody who signed in before is known in it. Saving **Identity** in the dashboard
+gives an install its sign-in settings in that store. It does not bring back the owner or anyone else
+who had access.
+
 A version whose manifest carries no migrations gives the platform nothing to compare: one pushed
 before manifests carried them, or one whose SQL is over what a manifest carries, which
 `substrat push` warns about. Its digest equals no other version's, so **every promote to or over it

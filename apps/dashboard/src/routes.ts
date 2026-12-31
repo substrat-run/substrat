@@ -682,7 +682,11 @@ const migrationDiff = z.object({
 
 /** The Durable Object classes a version adds or removes (contracts `StoreClassDiff`). */
 const storeClassDiffOut = z.union([
-  z.object({ known: z.literal(true), added: z.array(z.string()), removed: z.array(z.string()), relisted: z.boolean() }),
+  z.object({
+    known: z.literal(true), added: z.array(z.string()), removed: z.array(z.string()), relisted: z.boolean(),
+    // Where the installs keep sign-in, when the release changes it.
+    signIn: z.object({ store: z.enum(['new', 'returning', 'left']), dropped: z.array(z.string()) }).optional(),
+  }),
   z.object({ known: z.literal(false), unrecorded: z.enum(['serving', 'incoming', 'both']) }),
 ]);
 
