@@ -513,7 +513,8 @@ migrations, and send each install's token with the acknowledgement. When a versi
 them, they read it again and ask again from scratch.
 
 A team's own list of [outside hosts](/platform/dashboard) is kept per app, and a rebind does not take
-it along: the scope runs under the team's list for the app it moved onto, or none.
+it along: the list that counts is the team's for the app it moved onto, if it has one. These lists are
+saved and not in effect today, so none of them restricts a scope yet.
 
 The compatibility rule is the promote's: `--ack-migrations` without a token is refused when the
 digests differ, and the refusal says to upgrade to a CLI release whose `substrat scope rebind`

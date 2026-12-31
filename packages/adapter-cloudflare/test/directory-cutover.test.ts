@@ -3501,7 +3501,10 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     const policy = { deny: ['api.example.com'] };
     /** Two tenants, each with its own object and a list for the app. */
     const listed = async () => {
-      const { directory, world: { t, other } } = await verified((sql) => sql.exec(`INSERT INTO verticals (slug, name, source, created_at) VALUES (?, ?, 'cli', ?)`, APP, APP, NOW));
+      const { directory, world: { t, other } } = await verified((sql) => {
+        sql.exec(`INSERT INTO verticals (slug, name, source, created_at) VALUES (?, ?, 'cli', ?)`, APP, APP, NOW);
+        sql.exec(`INSERT INTO _substrat_vertical_owners (slug, since) VALUES (?, ?)`, APP, NOW);
+      });
       for (const id of [t, other]) {
         await flip(directory, id, 'on');
         await directory.setEgressPolicy(id, APP, policy, entry(id, 'setEgressPolicy') as never);
@@ -3545,7 +3548,7 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
       expect([await app(), await held(), await removals()]).toEqual([0, [null, null], [1, 1]]);
     });
 
-    it.each([['another owner', true, NOW], ['the same owner, later', false, '2027-01-01T00:00:00.000Z']])('leaves the app of %s that took the name while it ran, and the list for it', async (_, foreign, createdAt) => {
+    it.each([['another owner', true, NOW], ['the same owner, at the same instant', false, NOW]])('leaves the app of %s that took the name while it ran, and the list for it', async (_, foreign, createdAt) => {
       const { directory, t, other, app } = await listed();
       const outcome = await runInDurableObject(directory, async (instance) => {
         const own = instance as unknown as { deleteVerticalApart?: (...a: unknown[]) => Promise<void> };

@@ -85,7 +85,7 @@ it('replaces an unreadable list by a saved one, clears it only by an act of its 
   expect([disabled(save()), disabled(clear())]).toEqual([false, true]);
   client.setAppEgressPolicy.mockRejectedValue(new Error('no list can be saved or cleared'));
   await act(async () => save().click());
-  expect(container.textContent).toContain('cannot be read, and it was not replaced');
+  expect(container.textContent).toContain('it is not confirmed that this one replaced it. What you typed is kept. Reload the page');
   expect(container.textContent).not.toContain('replaces it');
   await act(async () => type(boxes()[0]!, ''));
   client.setAppEgressPolicy.mockResolvedValue(NONE);

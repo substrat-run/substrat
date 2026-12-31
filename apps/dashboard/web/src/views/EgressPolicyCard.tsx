@@ -76,7 +76,7 @@ export function EgressPolicyCard({ teamId, app }: { teamId: string; app: AppRow 
           : <>The version your team runs declares: <span style={mono}>{view.declared.join(', ')}</span></>}
     </div>}
     {view?.unreadable && <div role="note" style={{ fontSize: 13, color: 'var(--status-warning-fg)' }}>
-      {error ? 'The saved list cannot be read, and it was not replaced.'
+      {error ? 'The saved list could not be read, and it is not confirmed that this one replaced it. What you typed is kept. Reload the page to see what is saved.'
         : view.mayManage ? 'The saved list cannot be read. Saving one here replaces it. Clearing it leaves the app with every host its version declares.'
           : 'The saved list cannot be read. An owner or admin of the team can replace it.'}
     </div>}
