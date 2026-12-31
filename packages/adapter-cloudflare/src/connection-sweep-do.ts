@@ -23,6 +23,13 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
  * after every check and every arm, and `null` when it clears, so the pass can read which connections
  * are overdue instead of asking every one. It arms first and notes second; a note that fails is only
  * reported. The index is a hint: the alarm decides when the sweep runs.
+ *
+ * How long and how often one connection's sweep runs in a UTC day is bounded: a number of runs and an
+ * active time. At either limit nothing runs until the next 00:00 UTC (spread by id, as a first run
+ * is), whoever asks: the alarm checks before it runs, and `ensure` never arms sooner. The two counts
+ * are the only other thing an object keeps, and they go with the rest when it clears. A run is charged
+ * before it starts, at {@link CONNECTION_SWEEP_RUN_CHARGE_MS}, and corrected to its real length when
+ * it ends, so a run that dies half-way stays charged.
  */
 
 /** Which connection an object sweeps: what the deployment needs to read it back. */
@@ -57,6 +64,24 @@ export interface ConnectionSweepDo {
   ensure(connection: ConnectionSweepRef): Promise<ConnectionSweepCheck>;
 }
 
+/** What a connection had used when it reached a daily limit, and when its sweep starts again. */
+export interface ConnectionSweepLimit {
+  runs: number;
+  activeMs: number;
+  /** Epoch ms. */
+  resumesAt: number;
+}
+
+/** One connection's use of one UTC day. */
+export interface ConnectionSweepDay {
+  /** `YYYY-MM-DD`, UTC. */
+  day: string;
+  runs: number;
+  activeMs: number;
+  /** The deployment's `onLimit` has answered for this day. */
+  told?: true;
+}
+
 /** The one object per connection: `ns.get(ns.idFromName(connectionSweepName(connectionId)))`. */
 export function connectionSweepName(connectionId: string): string {
   return `connection:${connectionId}`;
@@ -73,6 +98,18 @@ export const CONNECTION_SWEEP_OVERDUE_MS = 60 * 60_000;
  * pass would otherwise start every sweep in the same second.
  */
 export const CONNECTION_SWEEP_FIRST_SPREAD_MS = 5 * 60_000;
+
+/**
+ * The most runs one connection's sweep starts in a UTC day. The shortest interval a connector can
+ * declare is 15 minutes, counted from a run's end, so a healthy connection starts at most 96.
+ */
+export const CONNECTION_SWEEP_DAILY_RUNS = 150;
+
+/** The most time one connection's sweep is active in a UTC day, where its deployment names no other. */
+export const CONNECTION_SWEEP_DAILY_ACTIVE_MS = 30 * 60_000;
+
+/** What a run is charged before it starts: the longest an alarm handler may run (15 minutes). */
+export const CONNECTION_SWEEP_RUN_CHARGE_MS = 15 * 60_000;
 
 /** The least gap between two runs, so a sweep that answers a time already gone never spins. */
 const MIN_GAP_MS = 60_000;
@@ -108,6 +145,17 @@ export interface ConnectionSweepConfig<Env> {
   /** Delay before a connection's first run. Default: spread over {@link CONNECTION_SWEEP_FIRST_SPREAD_MS} by id. */
   firstDelayMs?(connectionId: string): number;
   onError?(err: unknown, env: Env): void;
+  /** Default {@link CONNECTION_SWEEP_DAILY_RUNS}. */
+  dailyRuns?: number;
+  /** This connection's active time a day, ms. Default {@link CONNECTION_SWEEP_DAILY_ACTIVE_MS}. */
+  dailyActiveMs?(env: Env, connection: ConnectionSweepRef): number;
+  /** Default {@link CONNECTION_SWEEP_RUN_CHARGE_MS}. */
+  runChargeMs?: number;
+  /**
+   * The connection reached a limit: the deployment records it where staff and the pass can read it.
+   * Asked once a day; a throw is logged, and asked again at the next alarm or `ensure`.
+   */
+  onLimit?(env: Env, connection: ConnectionSweepRef, limit: ConnectionSweepLimit): Promise<void>;
   /**
    * #3376: where this object notes when its alarm is next due (`tenant-due-index-do.ts`). Read on every
    * note, so a deployment turns it on and off without a call to the object. Absent, or answering
@@ -117,6 +165,10 @@ export interface ConnectionSweepConfig<Env> {
 }
 
 const KEY = 'connection';
+const DAY_KEY = 'day';
+const DAY_MS = 24 * 60 * 60_000;
+
+const utcDayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 const sameRef = (a: ConnectionSweepRef, b: ConnectionSweepRef): boolean =>
   a.id === b.id && a.tenantId === b.tenantId && a.vertical === b.vertical && a.provider === b.provider;
@@ -127,9 +179,46 @@ export function defineConnectionSweepDO<Env>(
   const intervalMs = config.intervalMs ?? CONNECTION_SWEEP_INTERVAL_MS;
   const overdueAfterMs = config.overdueAfterMs ?? CONNECTION_SWEEP_OVERDUE_MS;
   const firstDelayMs = config.firstDelayMs ?? ((id: string) => spreadOf(id, CONNECTION_SWEEP_FIRST_SPREAD_MS));
+  const dailyRuns = config.dailyRuns ?? CONNECTION_SWEEP_DAILY_RUNS;
+  const runChargeMs = config.runChargeMs ?? CONNECTION_SWEEP_RUN_CHARGE_MS;
   return class ConnectionSweepDO extends DurableObject<Env> {
     /** The last stamp this instance noted, so its stamps never go backwards. */
     #stamp = 0;
+    /** A run is in progress, so the day holds its charge and not yet its real length. */
+    #running = false;
+
+    /** What the connection has used of the UTC day `now` falls in. */
+    async #day(now: number): Promise<ConnectionSweepDay> {
+      const day = utcDayOf(now);
+      const stored = await this.ctx.storage.get<ConnectionSweepDay>(DAY_KEY);
+      return stored?.day === day ? stored : { day, runs: 0, activeMs: 0 };
+    }
+
+    /** The limit `used` has reached, or undefined while the connection may still run that day. */
+    #limit(connection: ConnectionSweepRef, used: ConnectionSweepDay): ConnectionSweepLimit | undefined {
+      const activeMs = config.dailyActiveMs?.(this.env, connection) ?? CONNECTION_SWEEP_DAILY_ACTIVE_MS;
+      if (used.runs < dailyRuns && used.activeMs < activeMs) return undefined;
+      const resumesAt = Date.parse(used.day) + DAY_MS + Math.max(0, firstDelayMs(connection.id));
+      return { runs: used.runs, activeMs: used.activeMs, resumesAt };
+    }
+
+    /** Tell the deployment, once a day. Never throws. */
+    async #tell(connection: ConnectionSweepRef, used: ConnectionSweepDay, limit: ConnectionSweepLimit): Promise<void> {
+      if (used.told || !config.onLimit) return;
+      try {
+        await config.onLimit(this.env, connection, limit);
+        await this.ctx.storage.put(DAY_KEY, { ...used, told: true } satisfies ConnectionSweepDay);
+      } catch (err) {
+        console.error('connection sweep: the daily limit could not be recorded; the limit stands', { connectionId: connection.id, err });
+      }
+    }
+
+    /** Arm nothing before the limit's day is over. */
+    async #hold(connection: ConnectionSweepRef, used: ConnectionSweepDay, limit: ConnectionSweepLimit): Promise<void> {
+      await this.ctx.storage.setAlarm(limit.resumesAt);
+      await this.#note(connection, limit.resumesAt);
+      await this.#tell(connection, used, limit);
+    }
 
     /** Tell the index when this connection is next due, or `null` once cleared. Never throws. */
     async #note(connection: ConnectionSweepRef, nextAt: number | null): Promise<void> {
@@ -155,19 +244,22 @@ export function defineConnectionSweepDO<Env>(
       if (!stored || !sameRef(stored, connection)) await this.ctx.storage.put(KEY, connection);
       const at = await this.ctx.storage.getAlarm();
       const now = Date.now();
+      const used = await this.#day(now);
+      const limit = this.#limit(connection, used);
+      let found: ConnectionSweepCheck = 'held';
+      let next = at;
       if (at === null) {
-        const first = now + Math.max(0, firstDelayMs(connection.id));
-        await this.ctx.storage.setAlarm(first);
-        await this.#note(connection, first);
-        return 'started';
+        found = 'started';
+        next = limit?.resumesAt ?? now + Math.max(0, firstDelayMs(connection.id));
+      } else if (at < now - overdueAfterMs) {
+        found = 'overdue';
+        next = limit?.resumesAt ?? now;
       }
-      if (at < now - overdueAfterMs) {
-        await this.ctx.storage.setAlarm(now);
-        await this.#note(connection, now);
-        return 'overdue';
-      }
-      await this.#note(connection, at);
-      return 'held';
+      if (next !== at) await this.ctx.storage.setAlarm(next!);
+      await this.#note(connection, next!);
+      // A record the alarm could not make, or a run that died before it: the next check makes it.
+      if (limit && !this.#running) await this.#tell(connection, used, limit);
+      return found;
     }
 
     async alarm(): Promise<void> {
@@ -176,15 +268,37 @@ export function defineConnectionSweepDO<Env>(
         await this.#clear(connection);
         return;
       }
+      const started = Date.now();
+      const before = await this.#day(started);
+      const limited = this.#limit(connection, before);
+      if (limited) {
+        await this.#hold(connection, before, limited);
+        return;
+      }
+      // Charged before the run: one that dies with its isolate is never corrected down.
+      const charged: ConnectionSweepDay = { ...before, runs: before.runs + 1, activeMs: before.activeMs + runChargeMs };
+      await this.ctx.storage.put(DAY_KEY, charged);
       let run: ConnectionSweepRun = {};
+      this.#running = true;
       try {
         run = await config.run(this.env, connection);
       } catch (err) {
         if (config.onError) config.onError(err, this.env);
         else console.error('connection sweep: the run failed; the next is armed at the interval', { connectionId: connection.id, err });
+      } finally {
+        this.#running = false;
       }
       if (run.gone) {
         await this.#clear(connection);
+        return;
+      }
+      const ended = Date.now();
+      const used: ConnectionSweepDay = { ...charged, activeMs: before.activeMs + (ended - started) };
+      await this.ctx.storage.put(DAY_KEY, used);
+      // A run that ran past midnight is charged to the day it started in, which is over.
+      const reached = used.day === utcDayOf(ended) ? this.#limit(connection, used) : undefined;
+      if (reached) {
+        await this.#hold(connection, used, reached);
         return;
       }
       // From the run's end: a provider's poll interval is judged against the outcome row its sweep

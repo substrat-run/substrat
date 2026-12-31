@@ -1,0 +1,147 @@
+/**
+ * A connection at its daily limit (`connection-sweep-do.ts`), through the worker's own
+ * `ConnectionSweepDO` and directory: nothing that arms or sweeps a connection starts it again that day,
+ * staff read that it stopped and until when, and with the pass owning the sweep nothing changes.
+ */
+import { env, runInDurableObject } from 'cloudflare:test';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { CloudflareScopeHost, connectionSweepName, type ConnectionSweepDo } from '@substrat-run/adapter-cloudflare';
+import { connectionId, permissionKey, platformActorId, scopeId, tenantId, type Connection } from '@substrat-run/contracts';
+import { ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
+import { checkConnectionSweeps, checkOverdueConnectionSweeps, connectionSweepLimited, connectionSweepRefOf } from '../src/connection-sweep.js';
+import { connectionInspectorsFor, connectorSweepDailyActiveMsFor } from '../src/connectors.js';
+import worker, { armUpsertedConnections } from '../src/worker.js';
+import { warmControlPlane } from './do-warmup.js';
+
+const MIN = 60_000;
+const staff = platformActorId.parse(ulid());
+const sweeps = () => Reflect.get(env, 'CONNECTION_SWEEP') as DurableObjectNamespace;
+const stubOf = (id: string) => sweeps().get(sweeps().idFromName(connectionSweepName(id)));
+const host = () =>
+  new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('sb1', Uint8Array.from(atob(env.SECRET_BOX_KEY!), (ch) => ch.charCodeAt(0))),
+  });
+
+beforeAll(async () => {
+  await warmControlPlane(env.CONTROL_PLANE);
+});
+
+/** A live connection bound to one scope, so a sweep of it has something to poll and leaves a row. */
+async function connection(): Promise<Connection> {
+  const t = tenantId.parse(ulid());
+  const h = host();
+  await h.admin.createTenant(staff, { id: t, slug: `cap-${t.toLowerCase()}`, name: 'Cap' });
+  await h.admin.registerVertical(staff, { slug: 'capped', name: 'Capped', source: 'cli' }).catch(() => undefined);
+  const id = connectionId.parse(ulid());
+  await h.admin.createConnection(staff, { id, tenantId: t, vertical: 'capped', provider: 'fortnox', label: 'fortnox', scopes: [], secret: { token: 'x' } });
+  const row = (await h.admin.listConnections(staff, { tenantId: t }))[0]!;
+  const door = {
+    admin: h.admin,
+    connectionGrantsInScope: async () => [{ connectionId: id, permission: permissionKey.parse('ledger:record') }],
+  } as unknown as ScopeHost;
+  await connectionInspectorsFor({})['fortnox']!.bindScope!(door, row, {
+    tenantId: t, scopeId: scopeId.parse(ulid()), vertical: 'capped', operation: 'ledger/record-period', permission: 'ledger:record',
+  });
+  return row;
+}
+
+/** Use up today's runs, as the object counts them, and let a check find it: armed for tomorrow and recorded. */
+async function atLimit(c: Connection): Promise<number> {
+  await runInDurableObject(stubOf(c.id), async (_i, state) =>
+    state.storage.put('day', { day: new Date().toISOString().slice(0, 10), runs: 150, activeMs: 0 }));
+  await (stubOf(c.id) as unknown as ConnectionSweepDo).ensure(connectionSweepRefOf(c));
+  return (await alarmOf(c))!;
+}
+
+const alarmOf = (c: Connection) => runInDurableObject(stubOf(c.id), async (_i, state) => state.storage.getAlarm());
+const rowsOf = (c: Connection) => host().admin.listSweepRuns(staff, { kind: 'connector', unit: c.id });
+const unreachable = {
+  idFromName: (name: string) => name,
+  get: () => ({ ensure: async () => Promise.reject(new Error('unreachable')) }),
+} as unknown as DurableObjectNamespace;
+const quiet = () => [vi.spyOn(console, 'warn'), vi.spyOn(console, 'log'), vi.spyOn(console, 'error')].map((s) => s.mockImplementation(() => {}));
+
+describe('a connection at its daily limit', () => {
+  it('is recorded once for staff, with when its scheduled syncs start again', async () => {
+    const c = await connection();
+    const resumes = await atLimit(c);
+    const nextDay = Date.parse(new Date().toISOString().slice(0, 10)) + 24 * 60 * MIN;
+    // 00:00 UTC, spread over the first run's five minutes.
+    expect(resumes - nextDay).toBeGreaterThanOrEqual(0);
+    expect(resumes - nextDay).toBeLessThan(5 * MIN);
+    await (stubOf(c.id) as unknown as ConnectionSweepDo).ensure(connectionSweepRefOf(c));
+    expect(await rowsOf(c)).toEqual([
+      expect.objectContaining({
+        outcome: 'skipped',
+        connectionId: c.id,
+        error: expect.stringContaining(`scheduled syncs start again at ${new Date(resumes).toISOString()}`),
+      }),
+    ]);
+    expect(await connectionSweepLimited(host(), c, Date.now())).toBe(true);
+    expect(await connectionSweepLimited(host(), c, resumes)).toBe(false);
+  });
+
+  it('is not swept by the pass when its object cannot be reached, and is by a pass that owns every sweep', async () => {
+    const [capped, other] = [await connection(), await connection()];
+    await atLimit(capped);
+    // Without the box no credential opens, so a sweep that runs fails before a provider is asked.
+    const passEnv = { ...env, SECRET_BOX_KEY: undefined, CONNECTION_SWEEP: unreachable };
+    const spies = quiet();
+    try {
+      await worker.scheduled({} as ScheduledController, { ...passEnv, CONNECTOR_SWEEP_OWNER: 'connection' } as never);
+      expect((await rowsOf(capped)).map((r) => r.outcome)).toEqual(['skipped']);
+      expect((await rowsOf(other)).map((r) => r.outcome)).toEqual(['failed']);
+
+      // Unset, the limit's note is read by nobody: the pass sweeps it as it always has.
+      await worker.scheduled({} as ScheduledController, passEnv as never);
+      expect((await rowsOf(capped)).map((r) => r.outcome).sort()).toEqual(['failed', 'skipped']);
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+    }
+  });
+
+  it('a note that cannot be read leaves an unreachable connection for the next pass', async () => {
+    const c = await connection();
+    const broken = { admin: { getConnectorState: async () => Promise.reject(new Error('directory down')) } } as unknown as ScopeHost;
+    const spies = quiet();
+    try {
+      const { sweepInPass } = await checkConnectionSweeps(unreachable, [c], 'connection', (x) => connectionSweepLimited(broken, x, Date.now()));
+      expect(sweepInPass).toEqual([]);
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+    }
+  });
+
+  it('is not started again by the check, by the index check or by a re-stored credential', async () => {
+    const c = await connection();
+    const resumes = await atLimit(c);
+    const spies = quiet();
+    try {
+      expect((await checkConnectionSweeps(sweeps(), [c])).check.held).toBe(1);
+      expect(await alarmOf(c)).toBe(resumes);
+      const index = { overdueConnections: async () => ({ connections: [{ ...connectionSweepRefOf(c), nextAt: 0, lagMs: 2 * 60 * MIN }], next: null }) };
+      expect((await checkOverdueConnectionSweeps(index, sweeps(), Date.now())).held).toBe(1);
+      expect(await alarmOf(c)).toBe(resumes);
+      await armUpsertedConnections(
+        { ...env, CONNECTOR_SWEEP_OWNER: 'connection', CONNECTOR_SWEEP_CHECK: 'compare' } as never,
+        { tenantId: c.tenantId, vertical: c.vertical, provider: c.provider },
+      );
+      expect(await alarmOf(c)).toBe(resumes);
+      // The log line says the upsert did ask the object.
+      expect(spies[1]).toHaveBeenCalledWith('connector-upsert-arm', expect.objectContaining({ held: 1 }));
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+    }
+  });
+});
+
+describe("what a connector's declaration asks for", () => {
+  it('is a full pass at every turn of its cadence and one to spare, and nothing without a declared pass', () => {
+    // Planima: twelve turns of two hours a day, eight minutes each.
+    expect(connectorSweepDailyActiveMsFor('planima')).toBe(13 * 8 * MIN);
+    expect(connectorSweepDailyActiveMsFor('fortnox')).toBeUndefined();
+    expect(connectorSweepDailyActiveMsFor('app.connector')).toBeUndefined();
+  });
+});

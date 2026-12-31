@@ -4,9 +4,18 @@
  * ran and answers what the test wrote for it.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import { connectionSweepName, spreadOf, type ConnectionSweepDo, type ConnectionSweepRef } from '../src/connection-sweep-do.js';
+import {
+  CONNECTION_SWEEP_DAILY_ACTIVE_MS,
+  CONNECTION_SWEEP_DAILY_RUNS,
+  CONNECTION_SWEEP_RUN_CHARGE_MS,
+  connectionSweepName,
+  spreadOf,
+  type ConnectionSweepDay,
+  type ConnectionSweepDo,
+  type ConnectionSweepRef,
+} from '../src/connection-sweep-do.js';
 import { TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '../src/tenant-due-index-do.js';
 
 const log = () => env.KICK_LOG.get(env.KICK_LOG.idFromName('log')) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
@@ -103,5 +112,108 @@ describe("a connection's own sweep object (K-69, step 4.2)", () => {
     expect(at.every((ms) => ms >= 0 && ms < spread)).toBe(true);
     expect(new Set(at).size).toBeGreaterThan(40);
     expect(ids.map((i) => spreadOf(i, spread))).toEqual(at);
+  });
+});
+
+describe("a connection's daily limits", () => {
+  const DAY_MS = 24 * 60 * MIN;
+  const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  /** 00:00 UTC after now, and the first delay: where a connection at its limit is armed. */
+  const tomorrow = () => Date.parse(dayOf(Date.now())) + DAY_MS + MIN;
+  const usedOf = (stub: DurableObjectStub) => runInDurableObject(stub, async (_i, state) => state.storage.get<ConnectionSweepDay>('day'));
+  const plant = (stub: DurableObjectStub, used: Partial<ConnectionSweepDay>, daysAgo = 0) =>
+    runInDurableObject(stub, async (_i, state) => state.storage.put('day', { day: dayOf(Date.now() - daysAgo * DAY_MS), runs: 0, activeMs: 0, ...used }));
+  const toldOf = async (id: string) => (await log().lines()).filter((l) => l.startsWith(`limit:${id}=`));
+  const limited = () => {
+    const id = ulid();
+    return { id, ref: refOf(id), stub: objectOf(env.CONNECTION_SWEEP_LIMITED, id) };
+  };
+
+  it('starts at 150 runs, 30 minutes active, and a charge of the longest run an alarm has', () => {
+    expect([CONNECTION_SWEEP_DAILY_RUNS, CONNECTION_SWEEP_DAILY_ACTIVE_MS, CONNECTION_SWEEP_RUN_CHARGE_MS]).toEqual([150, 30 * MIN, 15 * MIN]);
+  });
+
+  it('stops after the last run of the day, says so once, and starts again the next day', async () => {
+    const { id, ref, stub } = limited();
+    await ensure(stub, ref);
+    await runDurableObjectAlarm(stub);
+    expect((await storageOf(stub)).alarm).toBeLessThan(Date.now() + 11 * MIN);
+    await runDurableObjectAlarm(stub);
+    const resumes = tomorrow();
+    expect((await storageOf(stub)).alarm).toBe(resumes);
+    expect(await notedAt(id)).toBe(resumes);
+    // Corrected to what the two runs really took, not their two charges.
+    expect((await usedOf(stub))!.activeMs).toBeLessThan(MIN);
+
+    await runDurableObjectAlarm(stub);
+    expect(await runsOf(id)).toBe(2);
+    expect((await storageOf(stub)).alarm).toBe(resumes);
+    expect(await toldOf(id)).toEqual([`limit:${id}=${resumes}`]);
+
+    await plant(stub, { runs: 2, told: true }, 1);
+    await runDurableObjectAlarm(stub);
+    expect(await runsOf(id)).toBe(3);
+    expect(await usedOf(stub)).toMatchObject({ day: dayOf(Date.now()), runs: 1 });
+  });
+
+  it('stops at the active time, however few runs', async () => {
+    const { id, ref, stub } = limited();
+    await ensure(stub, ref);
+    await plant(stub, { activeMs: 10 * MIN - 1 });
+    await log().record(`answer:${id}=hold`);
+    const running = runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await runsOf(id)).toBe(1));
+    await new Promise((r) => setTimeout(r, 5));
+    await log().record(`release:${id}`);
+    await running;
+    expect((await storageOf(stub)).alarm).toBe(tomorrow());
+    expect(await toldOf(id)).toHaveLength(1);
+  });
+
+  it('charges a run before it starts, so one that dies half-way still counts', async () => {
+    const { id, ref, stub } = limited();
+    await ensure(stub, ref);
+    await log().record(`answer:${id}=hold`);
+    const running = runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await runsOf(id)).toBe(1));
+    // What a dead isolate would leave behind: the run and its whole charge.
+    expect(await usedOf(stub)).toMatchObject({ runs: 1, activeMs: 4 * MIN });
+    await log().record(`release:${id}`);
+    await running;
+    expect((await usedOf(stub))!.activeMs).toBeLessThan(MIN);
+  });
+
+  it.each([
+    ['no alarm', null, 'started'],
+    ['an overdue alarm', MIN, 'overdue'],
+  ])('a check of a connection at its limit with %s arms it for the next day, never for now', async (_name, offset, found) => {
+    const { id, ref, stub } = limited();
+    await ensure(stub, ref);
+    await plant(stub, { runs: 2 });
+    const answered = await runInDurableObject(stub, async (instance, state) => {
+      if (offset === null) await state.storage.deleteAlarm();
+      else await state.storage.setAlarm(Date.now() + offset);
+      return (instance as unknown as ConnectionSweepDo).ensure(ref);
+    });
+    expect(answered).toBe(found);
+    expect((await storageOf(stub)).alarm).toBe(tomorrow());
+    // The limit was never recorded (the run that reached it died): the check records it.
+    expect(await toldOf(id)).toHaveLength(1);
+    expect(await runsOf(id)).toBe(0);
+  });
+
+  it('a record that could not be written is written at the next check, and the limit stands meanwhile', async () => {
+    const { id, ref, stub } = limited();
+    await log().record(`limitfails:${id}`);
+    await ensure(stub, ref);
+    await plant(stub, { runs: 2 });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await runDurableObjectAlarm(stub);
+    error.mockRestore();
+    expect((await storageOf(stub)).alarm).toBe(tomorrow());
+    expect(await toldOf(id)).toEqual([]);
+    await ensure(stub, ref);
+    expect(await toldOf(id)).toHaveLength(1);
+    expect(await runsOf(id)).toBe(0);
   });
 });

@@ -96,6 +96,7 @@
       // K-69, step 4.2: a connection's own sweep object, owned and handed back.
       { "name": "CONNECTION_SWEEP_TEST", "class_name": "ConnectionSweepTestDO" },
       { "name": "CONNECTION_SWEEP_UNOWNED", "class_name": "ConnectionSweepUnownedDO" },
+      { "name": "CONNECTION_SWEEP_LIMITED", "class_name": "ConnectionSweepLimitedDO" },
       // K-69's safety net (#3540): the tenant due index, and due-work objects noting into it.
       { "name": "TENANT_DUE_INDEX_TEST", "class_name": "TenantDueIndexTestDO" },
       { "name": "TENANT_DUE_INDEXED_WORK", "class_name": "TenantDueIndexedWorkDO" },
@@ -323,7 +324,7 @@
     },
     {
       "tag": "v28",
-      "new_sqlite_classes": ["ConnectionSweepTestDO", "ConnectionSweepUnownedDO"]
+      "new_sqlite_classes": ["ConnectionSweepTestDO", "ConnectionSweepUnownedDO", "ConnectionSweepLimitedDO"]
     },
     {
       "tag": "v29",
