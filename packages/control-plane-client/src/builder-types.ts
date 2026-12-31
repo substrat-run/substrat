@@ -425,8 +425,8 @@ export interface RebindReview<M> {
   classes?: StoreClassDiff | null;
   /**
    * What the scope keeps outside its own store that a move onto another app does not take along, by name: its
-   * attached files, the tenant's databases and a database the app binds by id. The rebind is refused while there is
-   * any. Absent from an older plane.
+   * attached files, the tenant's databases, and a database the app binds by id where the other app does not. The
+   * rebind is refused while there is any. Absent from an older plane.
    */
   storesNotMoved?: string[];
   review: PromoteReviewBinding;

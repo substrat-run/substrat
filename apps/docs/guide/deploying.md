@@ -479,8 +479,8 @@ the same team runs in the same script, and where the script it leaves or the one
 before the platform could move these rows: push the app again, and move it then. So there is no moving back
 to such an older script. A `scope rebind` onto another app takes the sign-in setting
 along, and its answer names the other settings, which are set again there. It is refused while the version the
-scope runs binds a D1 database by id in its `wrangler` config, because the other app does not bind that database;
-within the same app nothing changes.
+scope runs binds a D1 database by id in its `wrangler` config and the other app's served version does not bind
+that same id. Within the same app nothing changes.
 
 A script keeps every class it was ever given, with what the class holds, also after a later version of the app
 stops declaring it. A move within the app, such as an update to a new major, goes on and leaves that behind: the

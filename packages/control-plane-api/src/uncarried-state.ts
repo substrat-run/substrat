@@ -24,7 +24,7 @@ const PLATFORM_CLASSES: ReadonlySet<string> = new Set([
 
 const storedState = z.object({
   doClasses: z.array(z.string()).optional(),
-  bindings: z.array(z.object({ type: z.string(), name: z.string(), class_name: z.string().optional(), script_name: z.string().optional() })),
+  bindings: z.array(z.object({ type: z.string(), name: z.string(), class_name: z.string().optional(), script_name: z.string().optional(), id: z.string().optional() })),
 });
 
 /** What a stored manifest declares of the state it keeps, or null when it is missing or unreadable. */
@@ -85,13 +85,19 @@ async function runningManifestOf(admin: StateAdmin, actor: PlatformActorId, scop
 }
 
 /**
- * The databases the version `scope` runs names by id in its own configuration, by binding, or null when that
- * cannot be read. The app made each one and every scope of the app shares it; the directory's ledger, which
- * holds the databases the platform makes for a tenant, does not have it.
+ * The databases the version `scope` runs names by id in its own configuration and `target`, the version it would
+ * run, does not, by binding; or null when what it runs cannot be read. The app made each one and every scope of the
+ * app shares it; the directory's ledger, which holds the databases the platform makes for a tenant, does not have
+ * it. A target that names the same database reaches the same data, whatever it calls the binding.
  */
-export async function ownDatabasesOf(admin: StateAdmin, actor: PlatformActorId, scope: RunningScope): Promise<string[] | null> {
-  const stored = storedStateOf((await runningManifestOf(admin, actor, scope))?.manifest);
-  return stored && stored.bindings.filter((b) => b.type === 'd1').map((b) => b.name).sort();
+export async function ownDatabasesLeft(
+  admin: StateAdmin, actor: PlatformActorId, scope: RunningScope, target: { slug: string; versionId: string },
+): Promise<string[] | null> {
+  const databases = (json: string | null | undefined) => storedStateOf(json)?.bindings.filter((b) => b.type === 'd1');
+  const own = databases((await runningManifestOf(admin, actor, scope))?.manifest);
+  if (!own?.length) return own ? [] : null;
+  const reached = new Set(databases(await admin.versionManifest(actor, target.slug, target.versionId))?.map((b) => b.id));
+  return own.filter((b) => !b.id || !reached.has(b.id)).map((b) => b.name).sort();
 }
 
 /**
@@ -123,9 +129,9 @@ export async function classesLeftBy(admin: StateAdmin, actor: PlatformActorId, s
   return classes.length > 0 ? { script: scope.servingRef!, classes } : undefined;
 }
 
-/** What a push's notes say of the classes its move left (`classesLeftBy`), for the scope moved and each that followed it. */
-export const classesLeftNotes = (moved: readonly MoveUnheld[]): string[] => moved.flatMap(({ classesLeft: left }) => left
-  ? [`Left behind: ${left.classes ? `what ${left.classes.join(', ')} holds, which an earlier version declared` : 'what an earlier version may have kept in a class of its own'}, stays on the script it left (${left.script}).`]
+/** What a push's notes say of the classes its move left (`classesLeftBy`), for the scope moved and, by its id, each that followed it. */
+export const classesLeftNotes = (moved: readonly (MoveUnheld & { scopeId?: string })[]): string[] => moved.flatMap(({ classesLeft: left, scopeId }) => left
+  ? [`Left behind: ${left.classes ? `what ${left.classes.join(', ')} holds, which an earlier version declared` : 'what an earlier version may have kept in a class of its own'}, stays on the script ${scopeId ? `its child ${scopeId}` : 'it'} left (${left.script}).`]
   : []);
 
 /**

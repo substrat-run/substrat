@@ -200,13 +200,17 @@ describe('a scope whose version holds state a move does not carry stays where it
       expect(await where(s)).toEqual(before);
     }
     // Within its app a class is named by the answer, never by the request.
-    expect((await rebind({ vertical: own.slug, leaveClasses: OWN })).status).toBe(400);
+    const other = await installed(own.slug, own.id);
+    expect((await post(`/tenants/${t}/scopes/${other}/rebind-vertical`, { vertical: own.slug, leaveClasses: OWN })).status).toBe(400);
 
     const classesLeft = { script, classes: OWN };
     const moved = await rebind({ leaveClasses: OWN });
     expect([moved.status, moved.body]).toEqual([200, expect.objectContaining({ tables: 1, classesLeft })]);
     const rows = await host.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'bindScopeVersion' });
     expect(rows.filter((r) => (r.after as { classesLeft?: unknown })?.classesLeft)).toEqual([expect.objectContaining({ after: expect.objectContaining({ versionId: target.id, classesLeft }) })]);
+    // The same request again, as a caller sends that never got its answer: the scope is there, and it says so.
+    const again = await rebind({ leaveClasses: OWN });
+    expect([again.status, again.body.alreadyBound]).toEqual([200, true]);
   });
 
   it('at a rebind onto another app, where what its script was given cannot be read; one its version still declares is not let through by its name', async () => {
@@ -230,18 +234,24 @@ describe('a scope whose version holds state a move does not carry stays where it
     }
   });
 
-  it('at a rebind onto another app, where its version names a database of its own; within its app it moves', async () => {
+  it('at a rebind onto another app, where its version names a database the other does not; one that names it too, and its own app, take it', async () => {
     const own = await push('almanac', '1.0.0', [], [{ type: 'd1', name: 'PAGES', id: 'db-1' }]);
-    const target = await push('almanac-two', '1.0.0');
-    for (const v of [own, target]) expect((await promote(v.slug, v.id)).status).toBe(200);
+    const target = await push('almanac-two', '1.0.0', [], [{ type: 'd1', name: 'PAGES', id: 'db-2' }]);
+    const same = await push('almanac-three', '1.0.0', [], [{ type: 'd1', name: 'LEAVES', id: 'db-1' }]);
+    for (const v of [own, target, same]) expect((await promote(v.slug, v.id)).status).toBe(200);
     const s = await installed(own.slug, own.id);
     const res = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: target.slug });
     expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining("the app's own database PAGES")]);
     expect(await where(s)).toEqual(stayed(own.id));
 
-    const within = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: own.slug });
-    expect([within.status, within.body.tables]).toEqual([200, 1]);
-    expect(await where(s)).toMatchObject({ servingRef: within.body.servingRef, versionId: own.id });
+    const review = async (slug: string) => ((await (await app.request(`/tenants/${t}/scopes/${s}/rebind-review?vertical=${encodeURIComponent(slug)}`, { headers })).json()) as { storesNotMoved: string[] }).storesNotMoved;
+    expect([await review(target.slug), await review(same.slug)]).toEqual([["the app's own database PAGES"], []]);
+
+    for (const [slug, versionId] of [[own.slug, own.id], [same.slug, same.id]] as const) {
+      const moved = await post(`/tenants/${t}/scopes/${s}/rebind-vertical`, { vertical: slug });
+      expect([moved.status, moved.body.tables]).toEqual([200, 1]);
+      expect(await where(s)).toMatchObject({ servingRef: moved.body.servingRef, versionId });
+    }
   });
 
   it('but a push onto an existing preview goes on, and says beside the copied data what stayed', async () => {
@@ -257,6 +267,34 @@ describe('a scope whose version holds state a move does not carry stays where it
     expect(await pushed(next.id)).toMatch(/was copied into .*Not copied: version 1\.0\.0 .*\(NotesDO\)\. .*invited again\.$/);
     // From a version that keeps nothing beside its store, nothing more is said.
     expect(await pushed(after.id)).toMatch(/while this push ran may be lost\.$/);
+  });
+
+  it.each([
+    ['what the version it leaves declares', 'versionManifest', undefined],
+    ['which classes its script was given', 'listEnvironments', 'pinned-script'],
+  ] as const)('and a push onto an existing preview that cannot read %s puts its copy aside', async (_what, read, pin) => {
+    const own = await push(`folio-${read.toLowerCase()}`, '1.0.0');
+    const next = await push(`folio-${read.toLowerCase()}`, '1.1.0');
+    const preview = await installed(own.slug, own.id, { preview: true });
+    const copy = storeOf(await archiveOf(own.slug, next.id));
+    if (pin) {
+      await host.admin.setScopeServingRef(staff, t, preview, pin);
+      storeOf(pin).set(preview, ROWS);
+    }
+    // Away once the copy has landed, for as long as this push runs. The bind's own read is the only one of the
+    // script's classes; the one before it reads the manifest of a version, which a pinned preview has none of.
+    const real = (host.admin[read] as (...a: unknown[]) => Promise<unknown>).bind(host.admin);
+    let seen = 0;
+    const away = vi.spyOn(host.admin, read as 'versionManifest').mockImplementation(async (...a) => {
+      if (copy.has(preview) && ++seen > (pin ? 1 : 0)) throw new Error('directory away');
+      return (await real(...a)) as string | null;
+    });
+    const res = await post(`/verticals/${encodeURIComponent(own.slug)}/previews`, { tenantId: t, tag: 'pr-1', versionId: next.id, empty: true });
+    away.mockRestore();
+    expect(res.status, JSON.stringify(res.body)).toBe(500);
+    expect((await host.admin.getScopeRecord(staff, t, preview))!.verticalVersionId).toBe(own.id);
+    const copies = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: preview });
+    expect(copies.map((e) => [e.role, e.state]).sort()).toEqual([['destination', 'retained'], ['source', 'done']]);
   });
 
   it("at a bind that would carry an install to another version's script; a preview's goes on, and its answer says what stayed", async () => {

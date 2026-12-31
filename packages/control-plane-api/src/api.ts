@@ -9569,9 +9569,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const refusal = installBoundRefusal(await retireBlockersOf({ admin: c.var.admin, actor }, scope));
       if (refusal) throw new ControlPlaneError(409, refusal);
     }
-    if (opts.leaveClasses && scope.vertical === target) {
-      throw new ControlPlaneError(400, '`leaveClasses` is for a move onto another app: one within the app names what it left in its answer. Nothing was moved');
-    }
     const serving = await c.var.admin.verticalServing(actor, target);
     if (!serving) {
       throw new ControlPlaneError(
@@ -9588,6 +9585,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // #1674: a rebind retried after its re-assert failed lands here; re-assert, as adopt does.
       await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId });
       return { servingRef: serving.ref, versionId: serving.versionId, alreadyBound: true };
+    }
+    if (opts.leaveClasses && scope.vertical === target) {
+      throw new ControlPlaneError(400, '`leaveClasses` is for a move onto another app: one within the app names what it left in its answer. Nothing was moved');
     }
     await refuseLeavingUnrecordedStore(c, scope, serving.ref);
     // Judged before anything is copied, and again right before the route flips.
@@ -9610,7 +9610,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // An install moved onto another app keeps nothing in the tenant's stores under the old one. One moved without its data has none.
     const from = scope.vertical !== target && !opts.abandonData ? await verticalForScope(c, scope) : undefined;
     const storesStayEmpty = async (): Promise<void> => {
-      const refusal = from && storesNotMovedRefusal(scope, target, await storesNotMoved(c.var.admin, actor, scope, from));
+      const refusal = from && storesNotMovedRefusal(scope, target, await storesNotMoved(c.var.admin, actor, scope, from, { slug: target, versionId: serving.versionId }));
       if (refusal) throw refusal;
     };
     await storesStayEmpty();
@@ -18326,7 +18326,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // version every class is listed, as every migration is.
       classes: withheld ? null : storeClassDiff(base ? base.doClasses : [], incoming.doClasses),
       migrationsWithheld: withheld,
-      storesNotMoved: source ? await storesNotMoved(c.var.admin, actor, scope, source) : [],
+      storesNotMoved: source ? await storesNotMoved(c.var.admin, actor, scope, source, { slug: target, versionId: incoming.id }) : [],
       review,
     });
   });
@@ -26347,7 +26347,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       try {
         const scope = carryScope;
         // Read before the bind, off the version it leaves, as a preview's version bind does.
-        if (carried) behind = await uncarriedStateRefusal(c.var.admin, actor, scope, { ownStoreOnly: true });
+        if (carried) {
+          const copy = carried;
+          behind = await uncarriedStateRefusal(c.var.admin, actor, scope, { ownStoreOnly: true })
+            .catch(async (e: unknown) => { await dropUnboundCopy(c, scope, opts.versionId, copy); throw e; });
+        }
         unheld = await bindAfterCarry(c, scope, opts.versionId, carried, {
           clearServingRef: true,
           ...(opts.acknowledge ? { environmentAcknowledge: opts.acknowledge } : {}),
