@@ -104,6 +104,13 @@ async function writtenBy(run: () => Promise<unknown>): Promise<Record<string, nu
   }
 }
 
+/** What a move that died before its bind leaves: the scope still routed to the script it was to leave, and an entry for each end. */
+async function deadMove({ h, t, s }: Pick<Awaited<ReturnType<typeof provision>>, 'h' | 't' | 's'>, to: string, moveId: string, loadStamp: string) {
+  await h.admin.setScopeServingRef(actor, t, s, 'copy-source');
+  await h.admin.recordScopeScriptCopy(actor, t, s, 'copy-source', moveId, { role: 'source', leaseMs: 0 });
+  await h.admin.recordScopeScriptCopy(actor, t, s, to, moveId, { role: 'destination', loadStamp, leaseMs: 0 });
+}
+
 async function provision(preview: boolean, expiresAt?: string) {
   const h = host();
   const t = tenantId.parse(ulid());
@@ -309,10 +316,8 @@ describe('K-69 tenant due work', () => {
     const preview = await provision(true);
     const copy = await provision(false);
     const move = ulid();
-    await copy.h.admin.recordScopeScriptCopy(actor, copy.t, copy.s, 'copy-destination', move, {
-      role: 'destination', loadStamp: 'initial', leaseMs: 0,
-    });
-    const copies = () => copy.h.admin.listScopeScriptCopies(actor, { tenantId: copy.t, scopeId: copy.s });
+    await deadMove(copy, 'copy-destination', move, 'initial');
+    const copies = async () => (await copy.h.admin.listScopeScriptCopies(actor, { tenantId: copy.t, scopeId: copy.s })).filter((c) => c.role === 'destination');
     const record = () => preview.h.admin.getScopeRecord(actor, preview.t, preview.s);
     const wipes: unknown[] = [];
     const bindings = {
@@ -427,10 +432,8 @@ describe('K-69 tenant due work', () => {
   it('keeps a failed copy claim and arms a retry', async () => {
     const { h, t, s } = await provision(false);
     const move = ulid();
-    await h.admin.recordScopeScriptCopy(actor, t, s, 'copy-destination', move, {
-      role: 'destination', loadStamp: 'initial', leaseMs: 0,
-    });
-    const copies = () => h.admin.listScopeScriptCopies(actor, { tenantId: t });
+    await deadMove({ h, t, s }, 'copy-destination', move, 'initial');
+    const copies = async () => (await h.admin.listScopeScriptCopies(actor, { tenantId: t })).filter((c) => c.role === 'destination');
     const bindings = { PLATFORM_SECRET: 'test-secret', DISPATCH: {} };
     const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
     await pass({ ...bindings, TENANT_DUE_WORK });
@@ -1392,7 +1395,7 @@ describe('K-69 tenant due work', () => {
           const at = await provision(false);
           // The process's mint never goes back in time, so an id from the past is its time half and a fresh random half.
           const moveId = ulidFloor(began).slice(0, 10) + ulid().slice(10);
-          await at.h.admin.recordScopeScriptCopy(actor, tenantId.parse(at.t), scopeId.parse(at.s), 'copy-dead', moveId, { role: 'destination', loadStamp: 'restored', leaseMs: 0 });
+          await deadMove(at, 'copy-dead', moveId, 'restored');
           return { ...at, moveId };
         };
         // Its claim run out, as a lease later: what the next run after a failing one meets every other time.

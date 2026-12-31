@@ -3,7 +3,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
-import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing } from './sign-in-move.js';
+import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -314,6 +314,8 @@ const KEPT_SOURCE = {
   'sign-in-records-kept': (copy: ScopeScriptCopy) => `scope ${copy.scopeId}'s old copy in '${copy.scriptRef}' was removed after move ${copy.moveId}, but its sign-in ` +
     'records there changed as they were about to go, so they were kept: a setting, an invite, or who may sign in. Only they are left, so there is no ' +
     'kept copy to resolve, and the scope is not moved back to that script until someone has looked at them',
+  'sign-in-not-compared': (copy: ScopeScriptCopy) => `the script '${copy.scriptRef}', which scope ${copy.scopeId} left with move ${copy.moveId}, does not say what it ` +
+    'holds of the scope\'s sign-in records, so they cannot be compared with what that move took along. Someone has to look at them there: once a newer version is uploaded to it, or by hand where it is a version\'s own script',
 };
 
 /**
@@ -323,9 +325,10 @@ const KEPT_SOURCE = {
  */
 async function recordKeptSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeScriptCopy, why: keyof typeof KEPT_SOURCE = 'source-copy-kept'): Promise<void> {
   const row = { operation: 'scope.carry', scopeId: copy.scopeId, reference: copy.moveId };
-  // Another row of the move says that its copy holds something, but for one that says it is not known (`follow`). None
-  // says that the scope runs without its records, or that only these are left.
-  const told = (stage: string | null | undefined) => stage === why || (why === 'source-copy-kept' && stage !== 'sign-in-unread');
+  // Another row of the move says that its copy holds something, but for those that say it is not known (`follow`,
+  // `tellOfSilentSource`). None says that the scope runs without its records, or that only these are left.
+  const told = (stage: string | null | undefined) =>
+    stage === why || (why === 'source-copy-kept' && stage !== 'sign-in-unread' && stage !== 'sign-in-not-compared');
   if ((await admin.listOpsFailures(actor, { ...row, limit: 100 })).some((f) => told(f.stage))) return;
   await admin.recordOpsFailure({
     ...row,
@@ -336,6 +339,30 @@ async function recordKeptSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeS
     code: 'conflict',
     message: KEPT_SOURCE[why](copy),
   });
+}
+
+/**
+ * Asked right before a script's sign-in records of the scope go, for the move that had brought them there
+ * (`broughtBy`): they are what says that this move took any along. Where the script it left has a copy still to be
+ * settled and does not say what it holds, nobody can say so afterwards, so staff are told now, once per move. A script
+ * that is only down throws, and the records stay for a later try. One that refuses keeps its own copy named.
+ */
+export async function tellOfSilentSource(
+  input: ScopeCopyCleanup, scope: Scope, route: string | null, broughtBy: string | undefined,
+): Promise<void> {
+  if (!broughtBy) return;
+  const source = (await listAllScopeScriptCopies(input.admin, input.actor, scope.tenantId, scope.id)).find((c) =>
+    c.moveId === broughtBy && c.role === 'source' && c.scriptRef !== route && (c.state === 'eligible' || c.state === 'kept'));
+  if (!source) return;
+  const holder = await input.resolveRef(source.scriptRef, scope);
+  if (!holder) throw new ControlPlaneError(502, `copy script '${source.scriptRef}' cannot be reached`);
+  try {
+    if ((await signInRecordsIn(holder, scope.tenantId, scope.id)) !== null) return;
+  } catch (e) {
+    if (e instanceof SignInRecordsRefused && e.why !== 'failed') return;
+    throw e;
+  }
+  await recordKeptSource(input, source, 'sign-in-not-compared');
 }
 
 /**
@@ -435,6 +462,7 @@ async function retryEligibleCopy(
       return 'kept';
     }
   }
+  if (left.state === 'left') await tellOfSilentSource(input, scope, route, left.arrivedWith);
   // The scope's own copy is gone. What changed in the other store between the two stays, named for staff, reap and erasure.
   if (left.state === 'changed' || (left.state === 'left' && !(await dropLeftRecords(records, left.digest)))) {
     await recordKeptSource(input, copy, left.state === 'changed' && left.missing ? 'sign-in-missing' : 'sign-in-records-kept');
@@ -490,6 +518,9 @@ export async function retryScopeScriptCopies(
  * An expired entry has no confirmed bind (the confirmation settles every entry of the move in
  * the bind's own write). So for each one:
  * - the scope routes to its script: that store is live, and the route reaches it (`done`);
+ * - a destination of a scope with no script on record, or of a move that names none it read from: `retained`. The
+ *   scope may run in that store or have its only data there, and the sweep never wipes a script the scope resolves to,
+ *   by its pin, its version or its app's slug;
  * - a destination another open move is going to: `retained`, that move's to settle;
  * - a destination the scope does not route to: its restore, if it ever landed, is wiped, fenced
  *   on the load stamp the move recorded before restoring. The wipe loads the tombstone over the
@@ -552,6 +583,12 @@ async function tookSignIn(input: ScopeCopyCleanup, copy: ScopeScriptCopy, scope:
   return !source || keepsSignInRecords(source, copy.tenantId, copy.scopeId);
 }
 
+/** Whether the ledger names the script this entry's move read the scope from: another one than it goes to. */
+async function namesSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeScriptCopy): Promise<boolean> {
+  return (await listAllScopeScriptCopies(admin, actor, copy.tenantId, copy.scopeId))
+    .some((c) => c.moveId === copy.moveId && c.role === 'source');
+}
+
 /** `dead`: the moves this pass claimed, none of which can land any more. */
 async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, dead: readonly string[]): Promise<'done' | 'retained'> {
   const scope = await input.admin.getScopeRecord(input.actor, copy.tenantId, copy.scopeId);
@@ -559,6 +596,9 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy, de
   const route = await routeOf(input, copy.tenantId, copy.scopeId);
   if (route === copy.scriptRef) return 'done';
   if (copy.role !== 'destination' || !copy.loadStamp) return 'retained';
+  // With no script on record the scope may run in this one, as its app resolves by slug. And a move that names no script
+  // it read from may have read this one: then it is the scope's own store, whatever it was bound to since.
+  if (route === null || !(await namesSource(input, copy))) return 'retained';
   const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
   // First, and whatever the rest answers: this move can no longer land, so the sign-in records it brought are nobody's.
