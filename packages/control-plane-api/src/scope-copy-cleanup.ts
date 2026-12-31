@@ -258,7 +258,7 @@ const KEPT_SOURCE = {
     'records there changed as they were about to go, so they were kept: a setting, an invite, or who may sign in. Only they are left, so there is no ' +
     'kept copy to resolve, and the scope is not moved back to that script until someone has looked at them',
   'sign-in-not-compared': (copy: ScopeScriptCopy) => `the script '${copy.scriptRef}', which scope ${copy.scopeId} left with move ${copy.moveId}, does not say what it ` +
-    'holds of the scope\'s sign-in records, so they cannot be compared with what that move took along. Push a version there that does, and look at them',
+    'holds of the scope\'s sign-in records, so they cannot be compared with what that move took along. Someone has to look at them there: once a newer version is uploaded to it, or by hand where it is a version\'s own script',
 };
 
 /**
@@ -298,7 +298,7 @@ export async function tellOfSilentSource(
     c.moveId === broughtBy && c.role === 'source' && c.scriptRef !== route && (c.state === 'eligible' || c.state === 'kept'));
   if (!source) return;
   const holder = await input.resolveRef(source.scriptRef, scope);
-  if (!holder) throw new Error(`copy script '${source.scriptRef}' cannot be reached`);
+  if (!holder) throw new ControlPlaneError(502, `copy script '${source.scriptRef}' cannot be reached`);
   try {
     if ((await signInRecordsIn(holder, scope.tenantId, scope.id)) !== null) return;
   } catch (e) {

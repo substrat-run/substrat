@@ -306,11 +306,11 @@ export interface LeftRecordsInput {
 
 /**
  * Whether the script that move went to says that the scope's sign-in records arrived there with it. One that cannot be
- * asked is no answer, and this throws, until its own copy of a primary scope was cleaned: that clean-up said what there
+ * asked is no answer, and this throws, until its own copy was cleaned: that clean-up said what there
  * was to say (`tellOfSilentSource`), so nothing waits for that script any more.
  */
-export async function recordsWentWith(input: Pick<LeftRecordsInput, 'admin' | 'actor' | 'copy' | 'primary' | 'resolveRef' | 'route'>): Promise<boolean> {
-  const { admin, actor, copy: { tenantId, scopeId, moveId }, primary, resolveRef, route } = input;
+export async function recordsWentWith(input: Pick<LeftRecordsInput, 'admin' | 'actor' | 'copy' | 'resolveRef' | 'route'>): Promise<boolean> {
+  const { admin, actor, copy: { tenantId, scopeId, moveId }, resolveRef, route } = input;
   const to = await destinationOf(admin, actor, input.copy);
   if (!to) return false;
   try {
@@ -318,7 +318,7 @@ export async function recordsWentWith(input: Pick<LeftRecordsInput, 'admin' | 'a
     if (!dest) throw new ControlPlaneError(502, `script '${to}' cannot be reached, so what move ${moveId} of scope ${scopeId} brought there is not known`);
     return (await signInRecordsIn(dest, tenantId, scopeId))?.marks.arrived?.moveId === moveId;
   } catch (e) {
-    if (!primary || to === route) throw e;
+    if (to === route) throw e;
     if ((await listAllScopeScriptCopies(admin, actor, tenantId, scopeId)).some((c) => c.scriptRef === to && isLiveCopyState(c.state))) throw e;
     return false;
   }

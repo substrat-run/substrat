@@ -841,6 +841,37 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
         expect([await stateOf(B), await told()]).toEqual(['done', [row]]);
       });
 
+      it.each([
+        ['discard', { discard: true }],
+        ['restore-forward', { replacesLiveWritesSince: '2026-10-03T00:00:00.000Z' }],
+      ])('holds back a %s of the copy it went to while its script is only down: nothing is done, and the next try is whole', async (action, acknowledge) => {
+        const { sid, A, B, clean, stateOf, told } = await movedOn();
+        storeOf(B, sid).ids.push('late');
+        storeOf(B, sid).revision++;
+        await clean(B);
+        const live = await routed(sid);
+        const resolve = () => post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { script: B, action, acknowledge });
+        const now = async () => [storeOf(B, sid).ids, (await signIn.held(B, t, sid)).people, storeOf(live, sid).ids, await stateOf(B)];
+        signIn.without.set(A, () => new Response('bad gateway', { status: 502 }));
+        expect((await resolve()).status).toBe(502);
+        expect(await now()).toEqual([['first', 'late'], ['member', 'owner'], ['first'], 'kept']);
+        signIn.without.clear();
+        const again = await resolve();
+        expect(again.status, JSON.stringify(again.body)).toBe(200);
+        expect(await now()).toEqual([[], [], action === 'discard' ? ['first'] : ['first', 'late'], 'done']);
+        expect(await told()).toEqual([]);
+      });
+
+      it('and was kept before its script stopped saying so is told to staff too', async () => {
+        const { sid, A, B, clean, stateOf, told, row } = await movedOn();
+        storeOf(A, sid).revision++;
+        await clean(A);
+        expect(await stateOf(A)).toBe('kept');
+        signIn.without.set(A, silent);
+        await clean(B);
+        expect([await stateOf(B), await told()]).toEqual(['done', [row]]);
+      });
+
       it('that changed is told as kept as well', async () => {
         const { sid, A, B, clean, stateOf } = await movedOn();
         signIn.without.set(A, silent);
@@ -863,6 +894,29 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
           expect([await stateOf(A), await stateOf(B), await told()]).toEqual(['done', 'done', []]);
         }
       });
+    });
+
+    it('stays while the script the scope runs on, which may say that records went there, cannot be asked', async () => {
+      const { sid, from, to, go } = await carry();
+      expect((await go()).status).toBe(200);
+      signIn.without.set(from, () => new Response('not found', { status: 404 }));
+      await sweepScopeScriptCopies(
+        { admin: host.admin, actor: staff, resolveRef: async (ref) => (ref === to ? undefined : deployment(ref)) },
+        { tenantId: t, scopeId: sid, now: new Date(Date.now() + SCOPE_COPY_LEASE_MS + STALE_ROUTE_MS) });
+      expect((await ledger(sid)).find(([ref]) => ref === from)![2]).toBe('eligible');
+    });
+
+    it('of a scope that went back says nothing of the script it runs on again', async () => {
+      const { sid, from, to, go } = await carry();
+      const v1 = (await host.admin.getScopeRecord(staff, t, sid))!.verticalVersionId!;
+      expect((await go()).status).toBe(200);
+      expect((await bind(sid, v1)).status).toBe(200);
+      signIn.without.set(from, () => new Response('not found', { status: 404 }));
+      await sweep(sid);
+      expect((await ledger(sid)).find(([ref, role]) => ref === to && role === 'source')![2]).toBe('kept');
+      const res = await post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { script: to, action: 'discard', acknowledge: { discard: true } });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect((await rowsFor(sid)).map((r) => r.stage)).toEqual(['sign-in-missing']);
     });
 
     it('stays for a later sweep while its script cannot answer', async () => {
