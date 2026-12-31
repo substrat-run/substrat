@@ -84,6 +84,32 @@ export async function anotherMoveGoesTo(
     && c.leaseUntil !== null && Date.parse(c.leaseUntil) > now);
 }
 
+/**
+ * Run an erasure's redaction in a script the scope left. It writes to the copy there, and the clean-up keeps a copy
+ * written to since its move read it. So where the copy is as the move read it, and the redaction is the one write it
+ * takes, the entry says from now on what the copy holds. Anything else written meanwhile makes it more than one, and
+ * the copy is kept as before. An entry that cannot be brought along leaves the copy kept too, and the erasure stands.
+ */
+export async function redactingLeftCopy<T>(
+  { admin, actor }: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, copies: readonly ScopeScriptCopy[], script: string,
+  holder: Pick<VerticalClient, 'loadMarker'>, redact: () => Promise<T>,
+): Promise<T> {
+  const entries = copies.filter((c) => c.scriptRef === script && c.state === 'eligible' && c.revision !== null && c.moveId !== SIGN_IN_RECORDS_MOVE_ID);
+  const marker = () => holder.loadMarker(entries[0]!.scopeId);
+  const before = entries.length > 0 ? await marker().catch(() => null) : null;
+  const redacted = await redact();
+  if (!before || before === 'unfenced') return redacted;
+  const asRead = entries.filter((c) => c.loadStamp === before.loadStamp && c.revision === before.revision);
+  try {
+    const after = asRead.length > 0 ? await marker() : null;
+    if (!after || after === 'unfenced' || after.loadStamp !== before.loadStamp || Number(after.revision) !== Number(before.revision) + 1) return redacted;
+    for (const c of asRead) await admin.settleScopeScriptCopy(actor, c.tenantId, c.scopeId, script, c.moveId, 'eligible', after);
+  } catch (err) {
+    console.error('erasure: the copy a move left was redacted, and its entry could not be brought along; it is kept for staff', { scopeId: entries[0]!.scopeId, err });
+  }
+  return redacted;
+}
+
 /** The directory's current routing decision, with no fallback to a different script. */
 async function routeOf(input: ScopeCopyCleanup, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
   const scope = await input.admin.getScopeRecord(input.actor, tenantId, scopeId);

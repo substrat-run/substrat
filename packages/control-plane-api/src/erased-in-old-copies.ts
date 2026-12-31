@@ -7,8 +7,8 @@ import type { PlatformActorId, Scope } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { isNamelessSnapshot } from './scope-copy-cleanup.js';
-import { scriptKeepsNoSignInStore } from './sign-in-move.js';
-import { SignInRecordsRefused, type SignInRecords, type SignInRows } from './sign-in-records.js';
+import { PERSON_TABLES, onlyErasuresBetween, scriptKeepsNoSignInStore } from './sign-in-move.js';
+import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import type { VerticalClient } from './vertical-client.js';
 
 export interface SignInMarks {
@@ -75,30 +75,12 @@ async function markIn(
     if (e instanceof SignInRecordsRefused && e.why === 'missing-table' && !holds) return;
     throw e;
   }
-  // The sweep keeps a copy whose rows are no longer what the move read. Where only this erasure changed
+  // The sweep keeps a copy whose rows are no longer what the move read. Where only erasures changed
   // them, the store is told again that these are the rows that left.
   const left = before.marks.left;
   if (!left || left.digest !== before.digest) return;
   const after = await holder.signInRecords('read', tenantId, scopeId, {});
-  if (onlyErased(before.rows, after.rows, principal)) {
+  if (onlyErasuresBetween(before.rows, after.rows)) {
     await holder.signInRecords('look', tenantId, scopeId, { digest: after.digest, leaving: left.moveId });
   }
-}
-
-/** The tables an `append` of an erasure removes a person's rows from (`platform-entry/identity-carry.ts`). */
-const PERSON_TABLES: readonly string[] = ['person_seat', 'person_profile', 'identity', 'invite'];
-const ERASED_TABLE = 'person_erased';
-
-/**
- * Whether `after` is `before` less what is held about `principal`, their erasure mark aside. A table this
- * misses leaves the two unequal, so the copy is kept for staff rather than wiped.
- */
-function onlyErased(before: SignInRows, after: SignInRows, principal: string): boolean {
-  const others = (rows: SignInRows, table: string, without: readonly string[]) => (rows[table] ?? [])
-    .filter((row) => !(without.includes(table) && row['principal'] === principal))
-    .map((row) => JSON.stringify(Object.entries(row).filter(([, value]) => value !== null).sort()))
-    .sort()
-    .join('\n');
-  return [...new Set([...Object.keys(before), ...Object.keys(after)])].every((table) =>
-    others(before, table, [...PERSON_TABLES, ERASED_TABLE]) === others(after, table, [ERASED_TABLE]));
 }

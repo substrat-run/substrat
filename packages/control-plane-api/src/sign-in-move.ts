@@ -131,11 +131,33 @@ async function expectedAt(input: SignInMoveInput, dest: SignInRecords, source: S
     if (entry?.state === 'retained' || (entry?.state === 'pending' && arrived.moveId === own)) return { kind: 'arrived', moveId: arrived.moveId };
     if (entry?.state === 'pending') throw new InstallNotMovable(scopeId, 'another move of it to that script is under way. Try again once that one is over');
   }
+  // Marks of people erased and nothing else: a replace adds to these, and never takes one away.
+  if (onlyErasureMarks(dest.rows)) return { kind: 'digest', digest: dest.digest };
   if (left && left.digest === dest.digest && source.marks.arrived) return { kind: 'left', moveId: left.moveId, digest: left.digest };
   throw new InstallNotMovable(scopeId, 'the script it goes to holds sign-in records of it that no move accounts for, so platform staff have to look at them first');
 }
 
 const erasedIn = (rows: SignInRows): string[] => (rows[ERASED_TABLE] ?? []).map((row) => String(row['principal']));
+
+/** Whether a store holds nothing of a scope but who was erased from it. */
+const onlyErasureMarks = (rows: SignInRows): boolean => Object.entries(rows).every(([table, of]) => table === ERASED_TABLE || of.length === 0);
+
+/** The tables an `append` of an erasure removes a person's rows from (`platform-entry/identity-carry.ts`). */
+export const PERSON_TABLES: readonly string[] = ['person_seat', 'person_profile', LOGINS_TABLE, 'invite'];
+
+/**
+ * Whether `after` is `before` less what is held about the people it marks erased, their marks aside. A table this
+ * misses leaves the two unequal, so the copy is kept for staff rather than wiped.
+ */
+export function onlyErasuresBetween(before: SignInRows, after: SignInRows): boolean {
+  const erased = new Set(erasedIn(after));
+  const others = (rows: SignInRows, table: string) => (rows[table] ?? [])
+    .filter((row) => !(PERSON_TABLES.includes(table) && erased.has(String(row['principal']))))
+    .map((row) => JSON.stringify(Object.entries(row).filter(([, value]) => value !== null).sort()))
+    .sort()
+    .join('\n');
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].every((table) => table === ERASED_TABLE || others(before, table) === others(after, table));
+}
 
 /** Judge the move and answer what carries it out. Reads both stores and writes neither. */
 export async function openSignInMove(input: SignInMoveInput): Promise<SignInMove> {
@@ -143,6 +165,7 @@ export async function openSignInMove(input: SignInMoveInput): Promise<SignInMove
   const readDest = () => asked(scopeId, () => retry(() => dest.signInRecords('read', tenantId, scopeId, {})));
   /** What `land` read in the source, and what the destination held once it had written. */
   let digest: string | undefined;
+  let taken: SignInRows = {};
   let landed: string | undefined;
   let written: string | undefined;
   await expectedAt(input, await readDest(), await signInRecordsToMove(input), input.replaces);
@@ -183,6 +206,7 @@ export async function openSignInMove(input: SignInMoveInput): Promise<SignInMove
       const answer = await asked(scopeId, () => dest.signInRecords('replace', tenantId, scopeId, { scopes: [{ scopeId, moveId, expect, rows }], ended: held.ended }));
       landed = answer.scopes[0]!.digest;
       digest = held.digest;
+      taken = held.rows;
     },
     async unchanged(moveId) {
       return (await asked(scopeId, () => retry(() => source.signInRecords('look', tenantId, scopeId, { digest: digest!, leaving: moveId })))).unchanged;
@@ -197,6 +221,8 @@ export async function openSignInMove(input: SignInMoveInput): Promise<SignInMove
         }
         // Empty, and the mark of their leaving gone: a sweep found them as they were read, and took them away.
         if (now.digest === digest || (now.empty && !now.marks.left)) return;
+        // People erased meanwhile, and nothing else: the script it goes to has their marks by now.
+        if (onlyErasuresBetween(taken, now.rows)) return;
         await tellStaff('sign-in-changed', moveId, `scope ${scopeId}'s sign-in records changed in the script it left while move ${moveId} was being ` +
           'made, so the copy it runs on may lack the change: a setting, an invite, or who may sign in');
       } catch (e) {

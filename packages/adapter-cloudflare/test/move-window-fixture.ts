@@ -243,6 +243,10 @@ export const moveWorld = async (opts: {
     rebind: (n: Node, to: App) => send(path(n, 'rebind-vertical'), { vertical: to.app }),
     bind: (n: Node, versionId: string) => send(path(n, 'version'), { versionId }),
     resolve: (n: Node, script: string) => send(path(n, 'kept-copy/resolve'), { script, action: 'release', acknowledge: { release: true } }),
+    /** Staff put what a kept copy holds over the store the install is served from. */
+    restoreForward: async (n: Node, script: string) => send(path(n, 'kept-copy/resolve'), {
+      script, action: 'restore-forward', acknowledge: { replacesLiveWritesSince: (await clientFor(script).keptCopy(n.s))!.keptAt },
+    }),
     /** One script's own object for the install. */
     objectOf: (n: Node, script: Script) => {
       const ns = script === 'A' ? env.MOVE_WINDOW_A_SCOPE : env.MOVE_WINDOW_B_SCOPE;
@@ -252,6 +256,8 @@ export const moveWorld = async (opts: {
       (await api.request(`${path(n, 'rebind-review')}?vertical=${to.app}`, { headers: auth })).text(),
     /** Staff remove a person's data from the install, and the install itself. */
     shred: (n: Node, subject: string) => send(path(n, `subjects/${subject}/shred`), {}),
+    /** The scheduled pass over the erasures still owed, at a time when each is due. */
+    retryErasures: () => api.retryOwedErasures({ actor: staff, now: new Date(Date.now() + 2 * 24 * 3_600_000).toISOString() }),
     remove: async (n: Node) => {
       await dir.admin.archiveScope(staff, n.t, n.s);
       return send(path(n, 'reap'), { backup: false });

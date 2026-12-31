@@ -464,7 +464,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, outlastBind, refuseOverChangedCopy, sealMove, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, openServedStore, reapSignInRecords, recordStrandedStorage, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, familyRefusal, leftBehindNote, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, holdsStillOrRefused, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -11186,7 +11186,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
       }
       // Only now may the sweep wipe the source: the destination holds the data.
-      const eligible = await c.var.admin.settleScopeScriptCopy(
+      // Where the bind said so already, and nothing was carried again, the entry stands: an erasure since may have
+      // written what the copy holds now (`redactingLeftCopy`).
+      const said = !!carried.signIn && sourceMarker.revision === carried.sourceRevision && sourceMarker.loadStamp === carried.sourceStamp
+        && (await listAllScopeScriptCopies(c.var.admin, actor, scope.tenantId, scope.id))
+          .some((copy) => copy.scriptRef === carried.from && copy.moveId === carried.moveId && copy.state === 'eligible');
+      const eligible = said || await c.var.admin.settleScopeScriptCopy(
         actor, scope.tenantId, scope.id, carried.from, carried.moveId, 'eligible', sourceMarker,
       );
       if (!eligible) {
@@ -14874,7 +14879,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // ledger was read adds an entry, which the fence refuses. This skips the scope's data alone; the sign-in rows have their own step.
       const open = copies.some((copy) => copy.scriptRef === ref && copy.state === 'pending');
       if (ref !== currentRef && !open && (await isCarriedAway(script, scope).catch(() => false))) continue;
-      redactions.push(await script.redactSubject(scopeId, subjectId));
+      const redact = () => script.redactSubject(scopeId, subjectId);
+      redactions.push(ref === currentRef ? await redact()
+        : await redactingLeftCopy({ admin: c.var.admin, actor: c.get('actor') }, copies, ref, script, redact));
     }
     if (bySlug) {
       await markedIn(bySlug.scriptRef ?? scope.vertical!, bySlug);
