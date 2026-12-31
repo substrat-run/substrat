@@ -1,4 +1,4 @@
-import { credentialInsert, deployKeyElsewhere, deployKeyRefusal, publicDeployment, regionCredential, regionDeployKeyId, type Envelope } from './region-credentials.js';
+import { credentialInsert, deployKeyElsewhere, deployKeyRefusal, publicDeployment, regionCredential, regionNodeCredentials, type Envelope, type RegionNodeSecrets } from './region-credentials.js';
 import { fleetRegionBuild } from '@substrat-run/contracts';
 import { pollRegion } from './region-health.js';
 import { deployRegion } from './region-deploy.js';
@@ -61,7 +61,7 @@ async function registry(db: D1Database, bindings: object): Promise<FleetRegistry
  * provisioning run's register step (#4646) both write through here, so the two cannot part.
  */
 export async function insertRegion(
-  db: D1Database, bindings: object, input: FleetRegionSubmission, actor: PlatformActorId, ownDeployKeyId?: string,
+  db: D1Database, bindings: object, input: FleetRegionSubmission, actor: PlatformActorId, nodeSecrets: RegionNodeSecrets = {},
 ): Promise<'inserted' | 'conflict' | 'unsealable' | { readonly refused: string }> {
   const { id, provider, zone, bucket, bucketRegion, endpoint, baseDomain, nodes } = input;
   const prefix = 'REGION_' + id.toUpperCase().replaceAll('-', '_');
@@ -71,9 +71,9 @@ export async function insertRegion(
   const publicKey = input.credentials?.publicKey;
   if (publicKey) {
     const before = await deployKeyElsewhere(db, bindings, id, publicKey);
-    if (before) return (await ownRow(db, bindings, input, ownDeployKeyId)) ? ((await firstHolderKeeps(db, bindings, id, publicKey)) ?? 'conflict') : { refused: deployKeyRefusal(before) };
+    if (before) return (await ownRow(db, bindings, input, nodeSecrets)) ? ((await firstHolderKeeps(db, bindings, id, publicKey)) ?? 'conflict') : { refused: deployKeyRefusal(before) };
   }
-  const inserts = await credentialInsert(db, bindings, input).catch(() => null);
+  const inserts = await credentialInsert(db, bindings, input, nodeSecrets).catch(() => null);
   if (!inserts) return 'unsealable';
   try {
     await db.batch([
@@ -87,10 +87,10 @@ export async function insertRegion(
     ]);
   } catch (error) {
     if (!String(error).includes('UNIQUE constraint failed')) throw error;
-    // A run's retry over a row it wrote itself (the same id and bucket, and the deploy key it made) has
+    // A run's retry over a row it wrote itself (the same id and bucket, and the nodes' key it sealed) has
     // the same after-insert rule run again: an attempt that wrote its rows and stopped before the rule must
     // not keep a key another region held first. Any other row is someone else's and is never touched.
-    if (!publicKey || !(await ownRow(db, bindings, input, ownDeployKeyId))) return 'conflict';
+    if (!publicKey || !(await ownRow(db, bindings, input, nodeSecrets))) return 'conflict';
     return (await firstHolderKeeps(db, bindings, id, publicKey)) ?? 'conflict';
   }
   if (publicKey) {
@@ -101,14 +101,13 @@ export async function insertRegion(
 }
 
 /**
- * Whether the region row under this id is one a run wrote itself: the same bucket, and the deploy key id the
- * run made at the provider. Only a run passes one; the staff route passes none, so no row is ever its own to
- * take back.
+ * Whether the region row under this id is one a run wrote itself: the same bucket, and the nodes' key id the
+ * run seals. The staff route seals none, so no row is ever its own to take back.
  */
-async function ownRow(db: D1Database, bindings: object, input: FleetRegionSubmission, ownDeployKeyId: string | undefined): Promise<boolean> {
-  if (ownDeployKeyId === undefined) return false;
-  const held = await regionDeployKeyId(db, bindings, input.id);
-  return held !== undefined && held.bucket === input.bucket && held.keyId === ownDeployKeyId;
+async function ownRow(db: D1Database, bindings: object, input: FleetRegionSubmission, nodeSecrets: RegionNodeSecrets): Promise<boolean> {
+  if (nodeSecrets.nodeKeyId === undefined) return false;
+  const held = await regionNodeCredentials(db, bindings, input.id);
+  return held.ok && held.bucket === input.bucket && held.nodeKeyId === nodeSecrets.nodeKeyId;
 }
 
 /**

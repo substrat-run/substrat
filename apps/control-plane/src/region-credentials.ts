@@ -1,5 +1,5 @@
 import { base64url } from 'jose';
-import { fleetRegionCredentials, type FleetRegionSubmission } from '@substrat-run/contracts';
+import { fleetRegionCredentials, z, type FleetRegionSubmission } from '@substrat-run/contracts';
 
 type Destination = Pick<FleetRegionSubmission, 'id' | 'endpoint' | 'bucket' | 'bucketRegion' | 'baseDomain'>;
 type Master = { version: number; key: string };
@@ -7,6 +7,20 @@ export type Envelope = { key_version: number; wrapped_key: string; ciphertext: s
 
 export const masterBinding = 'fleet_region_credentials'.toUpperCase() + '_KEY';
 
+/**
+ * What only the platform puts in a region's sealed record, never a staff member's submission (#4646): the
+ * nodes' own bucket key (a node must not do what a deploy can) and a random cluster key. Optional, so a record
+ * sealed before them still opens; both are made by a provisioning run's register step and nowhere else.
+ */
+export const regionNodeSecrets = z.object({
+  nodeKeyId: fleetRegionCredentials.shape.keyId,
+  nodeSecret: fleetRegionCredentials.shape.secret,
+  clusterKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+}).partial().strict();
+export type RegionNodeSecrets = z.infer<typeof regionNodeSecrets>;
+/** The record as it is sealed: what a submission carries, and what only a run adds. */
+const storedCredentials = fleetRegionCredentials.extend(regionNodeSecrets.shape).strict()
+  .refine((c) => (c.nodeKeyId === undefined) === (c.nodeSecret === undefined), 'a node key needs its id and its secret');
 const encoder = new TextEncoder();
 const random = (size: number) => crypto.getRandomValues(new Uint8Array(size));
 
@@ -42,12 +56,13 @@ async function open(key: Uint8Array, text: string, additionalData: Uint8Array) {
     { name: 'AES-GCM', iv: base64url.decode(nonce), additionalData }, await aes(key), base64url.decode(body)));
 }
 
-export async function credentialInsert(db: D1Database, bindings: object, input: FleetRegionSubmission) {
+export async function credentialInsert(db: D1Database, bindings: object, input: FleetRegionSubmission, nodeSecrets: RegionNodeSecrets = {}) {
   if (!input.credentials) return [];
   const master = masters(bindings);
   const dataKey = random(32);
   const wrapped = await seal(base64url.decode(master.key), dataKey, context(input, master.version));
-  const body = await seal(dataKey, encoder.encode(JSON.stringify(input.credentials)), context(input));
+  const record = storedCredentials.parse({ ...input.credentials, ...regionNodeSecrets.parse(nodeSecrets) });
+  const body = await seal(dataKey, encoder.encode(JSON.stringify(record)), context(input));
   return [db.prepare(`INSERT INTO fleet_region_credentials (region_id, key_version, wrapped_key, ciphertext)
     VALUES (?, ?, ?, ?)`).bind(input.id, master.version, wrapped, body)];
 }
@@ -58,7 +73,7 @@ async function decrypt(bindings: object, row: Destination & Envelope) {
   if (!master || master.version !== row.key_version) throw new Error();
   const dataKey = await open(base64url.decode(master.key), row.wrapped_key, context(row, master.version));
   const plaintext = await open(dataKey, row.ciphertext, context(row));
-  const credentials = fleetRegionCredentials.parse(JSON.parse(new TextDecoder().decode(plaintext)));
+  const credentials = storedCredentials.parse(JSON.parse(new TextDecoder().decode(plaintext)));
   return { current, master, dataKey, credentials };
 }
 
@@ -97,7 +112,8 @@ export async function regionCredential(db: D1Database, bindings: object, id: str
       return typeof legacy === 'string' ? legacy : undefined;
     }
     const { current, master, dataKey, credentials } = await decrypt(bindings, row);
-    const { platformSecret, ...auth } = credentials;
+    // The deploy reader: the deploy key and its public half only, never what the nodes hold.
+    const { platformSecret, nodeKeyId: _id, nodeSecret: _secret, clusterKey: _cluster, ...auth } = credentials;
     if (master.version !== current.version) {
       // The scheduled publication visits every region. Rewrap only after authenticating
       // the entire record, without overwriting a concurrent rotation.
@@ -113,21 +129,48 @@ export async function regionCredential(db: D1Database, bindings: object, id: str
   }
 }
 
+/** The nodes' prefix from the deploy's fleet prefix (`<prefix>/v1`, as a provisioning run registers it); undefined for any other. */
+const nodePrefixOf = (fleetPrefix: string | undefined): string | undefined =>
+  fleetPrefix && /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/v1$/.test(fleetPrefix) ? fleetPrefix.slice(0, -'/v1'.length) : undefined;
+
 /**
- * The deploy key id a region's sealed record holds, and its bucket: never a secret. A provisioning run's
- * register step (#4646) reads it back to know its write landed, and to know a row it meets is its own.
+ * What a region's nodes are handed at their boot exchange (#4646), and the only reader of the node key and
+ * the cluster key: the region secret, the nodes' bucket key, the cluster key, and where the bucket is. It
+ * never returns the deploy key, whose reader is `regionCredential(…, 'bucket', …)`. A record sealed before
+ * the node fields says which are missing, rather than handing out anything else in their place. No route
+ * calls it yet: the exchange is its own change.
  */
-export async function regionDeployKeyId(db: D1Database, bindings: object, id: string): Promise<{ readonly keyId: string; readonly bucket: string } | undefined> {
+export async function regionNodeCredentials(db: D1Database, bindings: object, id: string): Promise<
+  | {
+      readonly ok: true; readonly regionSecret: string; readonly nodeKeyId: string; readonly nodeSecret: string; readonly clusterKey: string;
+      readonly endpoint: string; readonly bucket: string; readonly bucketRegion: string;
+      /** `s3://<bucket>/<prefix>`: everything of the region lives under it, and the nodes' policy reaches inside it only. */
+      readonly bucketAddress: string;
+    }
+  | { readonly ok: false; readonly missing: readonly ('record' | 'node key' | 'cluster key' | 'bucket prefix')[] }
+> {
+  let row: (Destination & Envelope) | null;
+  let credentials: z.infer<typeof storedCredentials>;
   try {
-    const row = await db.prepare(`SELECT id, endpoint, bucket, bucket_region AS bucketRegion, base_domain AS baseDomain,
+    row = await db.prepare(`SELECT id, endpoint, bucket, bucket_region AS bucketRegion, base_domain AS baseDomain,
       key_version, wrapped_key, ciphertext FROM fleet_region_credentials
       JOIN fleet_regions ON id = region_id WHERE region_id = ?`).bind(id).first<Destination & Envelope>();
-    if (!row) return undefined;
-    const { credentials } = await decrypt(bindings, row);
-    return { keyId: credentials.keyId, bucket: row.bucket };
+    if (!row) return { ok: false, missing: ['record'] };
+    ({ credentials } = await decrypt(bindings, row));
   } catch {
     throw new Error('Regional credentials unavailable');
   }
+  const missing = [
+    ...(credentials.nodeKeyId === undefined || credentials.nodeSecret === undefined ? ['node key' as const] : []),
+    ...(credentials.clusterKey === undefined ? ['cluster key' as const] : []),
+    ...(nodePrefixOf(credentials.fleetPrefix) === undefined ? ['bucket prefix' as const] : []),
+  ];
+  if (missing.length > 0) return { ok: false, missing };
+  return {
+    ok: true, regionSecret: credentials.platformSecret, nodeKeyId: credentials.nodeKeyId!, nodeSecret: credentials.nodeSecret!,
+    clusterKey: credentials.clusterKey!, endpoint: row.endpoint, bucket: row.bucket, bucketRegion: row.bucketRegion,
+    bucketAddress: `s3://${row.bucket}/${nodePrefixOf(credentials.fleetPrefix)!}`,
+  };
 }
 
 /**

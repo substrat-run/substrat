@@ -1,11 +1,11 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { fleetRegionSubmission, platformActorId } from '@substrat-run/contracts';
+import { fleetRegionCredentials, fleetRegionSubmission, platformActorId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { insertRegion } from '../src/fleet-regions.js';
+import { fleetRegionRoutes, insertRegion } from '../src/fleet-regions.js';
 import { publishRegionDirectories } from '../src/region-directory.js';
-import { masterBinding, regionCredential, regionDeployKeyId } from '../src/region-credentials.js';
+import { masterBinding, regionCredential, regionNodeCredentials } from '../src/region-credentials.js';
 import { diskName, provisionForm, resourceName } from '../src/region-provision/plan.js';
 import { RUN_LABEL, type ProviderClient, type ResourceSpec } from '../src/region-provision/provider.js';
 import { ACCOUNT_SEES_NONE, NODES_NOT_BUILT, REVOKE_ATTEMPTS, stopRun, UNCERTAIN_CAP } from '../src/region-provision/run.js';
@@ -149,9 +149,17 @@ describe('a run, from submit to the registry', () => {
       const deployKey = (await stepIds(storage, planned.runId))['key-deploy'];
       expect(credential).toMatchObject({ keyId: deployKey, publicKey: deployKeyOf(regionId), bucket: resourceName(planned.runId, 'bucket') });
       expect(w.secrets).toContain(credential.secret);
-      expect(await regionDeployKeyId(env.AUTH_DB, bindings, regionId)).toEqual({ keyId: deployKey, bucket: credential.bucket });
-      // The record keeps the deploy key alone: nothing of the nodes'.
+      // The deploy reader hands out nothing of the nodes', and the nodes' reader nothing of the deploy key.
+      expect(Object.keys(credential)).not.toEqual(expect.arrayContaining(['nodeKeyId']));
       expect(Object.keys(credential).filter((k) => /node|cluster/i.test(k))).toEqual([]);
+      const forNodes = await regionNodeCredentials(env.AUTH_DB, bindings, regionId);
+      if (!forNodes.ok) throw new Error(`no node credentials: ${forNodes.missing.join(', ')}`);
+      expect(forNodes).toMatchObject({ nodeKeyId: (await stepIds(storage, planned.runId))['key-nodes'], bucket: credential.bucket, endpoint: credential.endpoint });
+      expect(w.secrets).toContain(forNodes.nodeSecret);
+      expect(forNodes.nodeSecret).not.toBe(credential.secret);
+      expect(forNodes.clusterKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      const handed = JSON.stringify(forNodes);
+      for (const deployValue of [credential.secret, credential.keyId, deployKeyOf(regionId)]) expect(handed).not.toContain(deployValue);
       const nodes = await env.AUTH_DB.prepare('SELECT node_id FROM fleet_region_nodes WHERE region_id = ? ORDER BY node_id').bind(regionId).all<{ node_id: string }>();
       expect(nodes.results.map((n) => n.node_id)).toEqual([resourceName(planned.runId, 'server-1'), resourceName(planned.runId, 'server-2')]);
       // The registry gets the bucket's own region, the one each node's boot data signs with, never the zone.
@@ -167,16 +175,18 @@ describe('a run, from submit to the registry', () => {
 });
 
 /** A region's record as a first register wrote it, before the run's own register step comes round. */
-async function registeredFirst(regionId: string, bucket: string, deployPublicKey: string, keyId = 'first-deploy-key') {
+async function registeredFirst(regionId: string, bucket: string, deployPublicKey: string, nodeSecrets: { nodeKeyId?: string; nodeSecret?: string; clusterKey?: string }) {
   const submission = fleetRegionSubmission.parse({
     id: regionId, provider: 'example', zone: 'zone-1', bucket, bucketRegion: 'zone-1', endpoint: `https://${regionId}.first.example.test`,
     baseDomain: `${regionId}.first.example.test`, nodes: [],
-    credentials: { keyId, secret: 'first-deploy-secret-0123456789', publicKey: deployPublicKey, platformSecret: 'R'.repeat(43), fleetPrefix: 'fleet/v1' },
+    credentials: { keyId: 'first-deploy-key', secret: 'first-deploy-secret-0123456789', publicKey: deployPublicKey, platformSecret: 'R'.repeat(43), fleetPrefix: 'fleet/v1' },
   });
-  expect(await insertRegion(env.AUTH_DB, bindings, submission, actor, keyId)).toBe('inserted');
+  expect(await insertRegion(env.AUTH_DB, bindings, submission, actor, nodeSecrets)).toBe('inserted');
 }
 
-describe('the register step and the record it reads back', () => {
+describe('the nodes\' sealed keys (CHECKPOINT: stored credential shape)', () => {
+  const FIRST_CLUSTER_KEY = 'C'.repeat(42) + 'A';
+
   it('a register retried over its own first record goes through and keeps the first values', async () => {
     const w = world();
     const regionId = 'run-register-retry';
@@ -184,33 +194,32 @@ describe('the register step and the record it reads back', () => {
       const { runId } = await submitted(storage, w, regionId);
       await confirm(storage, w.deps, runId, actor);
       await drive(storage, w, runId, (r) => r.steps.find((s) => s.status !== 'done')?.key === 'register');
-      const deployKeyId = (await stepIds(storage, runId))['key-deploy']!;
-      await registeredFirst(regionId, resourceName(runId, 'bucket'), deployKeyOf(regionId), deployKeyId);
+      const nodeKeyId = (await stepIds(storage, runId))['key-nodes']!;
+      await registeredFirst(regionId, resourceName(runId, 'bucket'), deployKeyOf(regionId), { nodeKeyId, nodeSecret: 'first-node-secret-0123456789', clusterKey: FIRST_CLUSTER_KEY });
       const done = await drive(storage, w, runId);
       expect(done).toMatchObject({ status: 'done' });
       // The view says how the token ended, on the revoke step alone: no other step's outcome (provider ids) is shown.
       expect(done.steps.filter((s) => 'outcome' in s)).toEqual([expect.objectContaining({ key: 'revoke', outcome: 'revoked' })]);
-      expect(JSON.parse((await regionCredential(env.AUTH_DB, bindings, regionId, 'bucket', 'UNUSED'))!)).toMatchObject({
-        keyId: deployKeyId, secret: 'first-deploy-secret-0123456789', endpoint: `https://${regionId}.first.example.test`,
+      expect(await regionNodeCredentials(env.AUTH_DB, bindings, regionId)).toMatchObject({
+        ok: true, nodeKeyId, nodeSecret: 'first-node-secret-0123456789', clusterKey: FIRST_CLUSTER_KEY, endpoint: `https://${regionId}.first.example.test`,
       });
     });
   });
 
-  it('a register meeting a record for its id and bucket that holds ANOTHER deploy key is not done, names the region and no value, keeps that record, and the secrets still go at the stop', async () => {
+  it('a register whose record does not read back with the run\'s nodes\' key is not done, and the secrets still go at the stop', async () => {
     const w = world();
-    const regionId = 'run-register-other-key';
+    const regionId = 'run-register-readback';
     await inObject(regionId, async (storage) => {
       const { runId } = await submitted(storage, w, regionId);
       await confirm(storage, w.deps, runId, actor);
       await drive(storage, w, runId, (r) => r.steps.find((s) => s.status !== 'done')?.key === 'register');
-      const mine = (await stepIds(storage, runId))['key-deploy']!;
-      await registeredFirst(regionId, resourceName(runId, 'bucket'), deployKeyOf(regionId), 'another-runs-deploy-key');
+      // A record from before the node fields: it opens, and says what it lacks.
+      await registeredFirst(regionId, resourceName(runId, 'bucket'), deployKeyOf(regionId), {});
+      expect(await regionNodeCredentials(env.AUTH_DB, bindings, regionId)).toEqual({ ok: false, missing: ['node key', 'cluster key'] });
+      expect(JSON.parse((await regionCredential(env.AUTH_DB, bindings, regionId, 'bucket', 'UNUSED'))!)).toMatchObject({ keyId: 'first-deploy-key' });
       const ended = await drive(storage, w, runId);
       expect(ended.steps.find((s) => s.key === 'register')?.status).not.toBe('done');
-      expect(ended).toMatchObject({ status: 'stopped', reason: expect.stringContaining(`region ${regionId}'s credential record holds another deploy key than this run made`) });
-      expect(ended.reason).not.toContain('another-runs-deploy-key');
-      expect(ended.reason).not.toContain(mine);
-      expect(await regionDeployKeyId(env.AUTH_DB, bindings, regionId)).toMatchObject({ keyId: 'another-runs-deploy-key' });
+      expect(ended).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/does not hold its node key or cluster key/) });
       expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
     });
   });
@@ -219,7 +228,7 @@ describe('the register step and the record it reads back', () => {
     const w = world();
     const regionId = 'run-register-shared-key';
     const shared = deployKeyOf('run-register-key-holder');
-    await registeredFirst('run-register-key-holder', 'holder-bucket', shared);
+    await registeredFirst('run-register-key-holder', 'holder-bucket', shared, { clusterKey: FIRST_CLUSTER_KEY });
     await inObject(regionId, async (storage) => {
       const answer = w.kept(await submit(storage, w.deps, { form: formFor(regionId, '60', shared), token: TOKEN, tokenExpiresAt: new Date(START + 2 * 3600_000).toISOString(), actor }));
       if (!answer.ok) throw new Error(answer.detail);
@@ -231,9 +240,26 @@ describe('the register step and the record it reads back', () => {
   });
 });
 
-describe('one deploy key per region, held at every registration', () => {
+describe('the nodes\' sealed keys, held by the shape and by the run (CHECKPOINT: stored credential shape)', () => {
+  it('a register meeting a record for its id and bucket that holds ANOTHER nodes\' key is not done, names the region and no value, and keeps that record', async () => {
+    const w = world();
+    const regionId = 'run-register-other-key';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.status !== 'done')?.key === 'register');
+      const mine = (await stepIds(storage, runId))['key-nodes']!;
+      await registeredFirst(regionId, resourceName(runId, 'bucket'), deployKeyOf(regionId), { nodeKeyId: 'another-runs-node-key', nodeSecret: 'another-runs-node-secret-0123', clusterKey: 'K'.repeat(42) + 'A' });
+      const ended = await drive(storage, w, runId);
+      expect(ended.steps.find((s) => s.key === 'register')?.status).not.toBe('done');
+      expect(ended).toMatchObject({ status: 'stopped', reason: expect.stringContaining(`region ${regionId}'s credential record holds another nodes' key than this run made`) });
+      for (const value of ['another-runs-node-key', 'another-runs-node-secret-0123', 'K'.repeat(42), mine]) expect(ended.reason).not.toContain(value);
+      expect(await regionNodeCredentials(env.AUTH_DB, bindings, regionId)).toMatchObject({ ok: true, nodeKeyId: 'another-runs-node-key' });
+    });
+  });
+
   it('refuses a registration while another region\'s record cannot be read, naming that region: unknown is not "no duplicate"', async () => {
-    await registeredFirst('reg-unreadable', 'unreadable-bucket', deployKeyOf('reg-unreadable'));
+    await registeredFirst('reg-unreadable', 'unreadable-bucket', deployKeyOf('reg-unreadable'), {});
     const row = await env.AUTH_DB.prepare('SELECT ciphertext FROM fleet_region_credentials WHERE region_id = ?').bind('reg-unreadable').first<{ ciphertext: string }>();
     await env.AUTH_DB.prepare('UPDATE fleet_region_credentials SET ciphertext = ? WHERE region_id = ?').bind('damaged', 'reg-unreadable').run();
     try {
@@ -276,25 +302,24 @@ describe('one deploy key per region, held at every registration', () => {
 
   describe('a run\'s retry over rows an earlier attempt wrote has the after-insert rule run again', () => {
     const KEY = deployKeyOf('reg-retry-holder');
-    const submissionOf = (id: string, keyId = `${id}-deploy-key`, bucket = `${id}-bucket`) => fleetRegionSubmission.parse({
+    const submissionOf = (id: string, bucket = `${id}-bucket`) => fleetRegionSubmission.parse({
       id, provider: 'example', zone: 'zone-1', bucket, bucketRegion: 'zone-1', endpoint: `https://${id}.example.test`,
       baseDomain: `${id}.example.test`, nodes: ['node-a'],
-      credentials: { keyId, secret: 'secret-0123456789', publicKey: KEY, platformSecret: 'R'.repeat(43), fleetPrefix: 'fleet/v1' },
+      credentials: { keyId: 'k', secret: 'secret-0123456789', publicKey: KEY, platformSecret: 'R'.repeat(43), fleetPrefix: 'fleet/v1' },
     });
-    /** A run's registration: the deploy key id it made is the one it passes. */
-    const asRun = (db: D1Database, submission: ReturnType<typeof submissionOf>) => insertRegion(db, bindings, submission, actor, submission.credentials!.keyId);
+    const secretsOf = (nodeKeyId: string) => ({ nodeKeyId, nodeSecret: 'node-secret-0123456789', clusterKey: 'C'.repeat(42) + 'A' });
     const counts = async (id: string) => Promise.all(['fleet_regions WHERE id', 'fleet_region_nodes WHERE region_id', 'fleet_region_credentials WHERE region_id']
       .map(async (table) => (await env.AUTH_DB.prepare(`SELECT count(*) AS n FROM ${table} = ?`).bind(id).first<{ n: number }>())!.n));
     // An attempt that wrote its rows and stopped before the rule: the other-holder check sees nothing.
     const blind = { prepare: (sql: string) => sql.includes('region_id != ?')
       ? { bind: () => ({ all: async () => ({ results: [] }) }) } : env.AUTH_DB.prepare(sql), batch: (s: D1PreparedStatement[]) => env.AUTH_DB.batch(s) } as unknown as D1Database;
     beforeAll(async () => {
-      expect(await asRun(env.AUTH_DB, submissionOf('reg-retry-holder'))).toBe('inserted');
+      expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-retry-holder'), actor, secretsOf('holder-node-key'))).toBe('inserted');
     });
 
     it('rows an attempt left before the rule are taken back on the retry, and the earlier holder is untouched', async () => {
-      expect(await asRun(blind, submissionOf('reg-retry-crashed'))).toBe('inserted');
-      expect(await asRun(env.AUTH_DB, submissionOf('reg-retry-crashed')))
+      expect(await insertRegion(blind, bindings, submissionOf('reg-retry-crashed'), actor, secretsOf('crashed-node-key'))).toBe('inserted');
+      expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-retry-crashed'), actor, { ...secretsOf('crashed-node-key'), nodeSecret: 'retry-node-secret-0123' }))
         .toEqual({ refused: 'region reg-retry-holder already holds this deploy public key: each region needs its own' });
       expect(await counts('reg-retry-crashed')).toEqual([0, 0, 0]);
       expect(await counts('reg-retry-holder')).toEqual([1, 1, 1]);
@@ -309,48 +334,100 @@ describe('one deploy key per region, held at every registration', () => {
       let inserted = false;
       // The check before the insert is blind too, as on an attempt racing the holder's registration.
       const first = { prepare: (sql: string) => (inserted ? flaky : blind).prepare(sql), batch: (s: D1PreparedStatement[]) => flaky.batch(s) } as unknown as D1Database;
-      await expect(asRun(first, submissionOf('reg-retry-flaky'))).rejects.toThrow('D1 unavailable');
+      await expect(insertRegion(first, bindings, submissionOf('reg-retry-flaky'), actor, secretsOf('flaky-node-key'))).rejects.toThrow('D1 unavailable');
       expect(await counts('reg-retry-flaky')).toEqual([1, 1, 1]);
-      expect(await asRun(env.AUTH_DB, submissionOf('reg-retry-flaky')))
+      expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-retry-flaky'), actor, secretsOf('flaky-node-key')))
         .toEqual({ refused: 'region reg-retry-holder already holds this deploy public key: each region needs its own' });
       expect(await counts('reg-retry-flaky')).toEqual([0, 0, 0]);
       expect(await counts('reg-retry-holder')).toEqual([1, 1, 1]);
     });
 
-    it('a row under the id with another deploy key or another bucket is not the run\'s, and is never deleted', async () => {
-      expect(await asRun(blind, submissionOf('reg-retry-foreign-key', 'someone-elses-deploy-key'))).toBe('inserted');
-      expect(await asRun(env.AUTH_DB, submissionOf('reg-retry-foreign-key', 'this-runs-deploy-key'))).toMatchObject({ refused: expect.any(String) });
+    it('a row under the id with another nodes\' key or another bucket is not the run\'s, and is never deleted', async () => {
+      expect(await insertRegion(blind, bindings, submissionOf('reg-retry-foreign-key'), actor, secretsOf('someone-elses-node-key'))).toBe('inserted');
+      expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-retry-foreign-key'), actor, secretsOf('this-runs-node-key'))).toMatchObject({ refused: expect.any(String) });
       expect(await counts('reg-retry-foreign-key')).toEqual([1, 1, 1]);
-      expect(await asRun(blind, submissionOf('reg-retry-foreign-bucket', 'bucket-deploy-key', 'another-bucket'))).toBe('inserted');
-      expect(await asRun(env.AUTH_DB, submissionOf('reg-retry-foreign-bucket', 'bucket-deploy-key'))).toMatchObject({ refused: expect.any(String) });
+      expect(await insertRegion(blind, bindings, submissionOf('reg-retry-foreign-bucket', 'another-bucket'), actor, secretsOf('bucket-node-key'))).toBe('inserted');
+      expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-retry-foreign-bucket'), actor, secretsOf('bucket-node-key'))).toMatchObject({ refused: expect.any(String) });
       expect(await counts('reg-retry-foreign-bucket')).toEqual([1, 1, 1]);
       expect(await counts('reg-retry-holder')).toEqual([1, 1, 1]);
     });
 
     it('on the insert\'s conflict too: an own row is judged by the rule, another\'s is a conflict and kept', async () => {
       const key = deployKeyOf('reg-conflict-own');
-      const own = (id: string, keyId?: string) => fleetRegionSubmission.parse({ ...submissionOf(id, keyId), credentials: { ...submissionOf(id, keyId).credentials!, publicKey: key } });
-      expect(await asRun(env.AUTH_DB, own('reg-conflict-own', 'own-deploy-key'))).toBe('inserted');
-      expect(await asRun(env.AUTH_DB, own('reg-conflict-own', 'own-deploy-key'))).toBe('conflict');
-      expect(await asRun(env.AUTH_DB, own('reg-conflict-own', 'not-this-deploy-key'))).toBe('conflict');
+      const own = (id: string) => fleetRegionSubmission.parse({ ...submissionOf(id), credentials: { ...submissionOf(id).credentials!, publicKey: key } });
+      expect(await insertRegion(env.AUTH_DB, bindings, own('reg-conflict-own'), actor, secretsOf('own-node-key'))).toBe('inserted');
+      expect(await insertRegion(env.AUTH_DB, bindings, own('reg-conflict-own'), actor, secretsOf('own-node-key'))).toBe('conflict');
+      expect(await insertRegion(env.AUTH_DB, bindings, own('reg-conflict-own'), actor, secretsOf('not-this-node-key'))).toBe('conflict');
       // Another region's record turns unreadable between the check before the insert and the insert itself.
       const row = await env.AUTH_DB.prepare('SELECT ciphertext FROM fleet_region_credentials WHERE region_id = ?').bind('reg-retry-holder').first<{ ciphertext: string }>();
-      const damaged = async (keyId: string) => {
+      const damaged = async (nodeKeyId: string) => {
         const damaging = { prepare: (sql: string) => env.AUTH_DB.prepare(sql), batch: async (s: D1PreparedStatement[]) => {
           await env.AUTH_DB.prepare('UPDATE fleet_region_credentials SET ciphertext = ? WHERE region_id = ?').bind('damaged', 'reg-retry-holder').run();
           return env.AUTH_DB.batch(s);
         } } as unknown as D1Database;
         try {
-          return await asRun(damaging, own('reg-conflict-own', keyId));
+          return await insertRegion(damaging, bindings, own('reg-conflict-own'), actor, secretsOf(nodeKeyId));
         } finally {
           await env.AUTH_DB.prepare('UPDATE fleet_region_credentials SET ciphertext = ? WHERE region_id = ?').bind(row!.ciphertext, 'reg-retry-holder').run();
         }
       };
-      expect(await damaged('not-this-deploy-key')).toBe('conflict');
+      expect(await damaged('not-this-node-key')).toBe('conflict');
       expect(await counts('reg-conflict-own')).toEqual([1, 1, 1]);
-      expect(await damaged('own-deploy-key')).toMatchObject({ refused: expect.stringContaining('reg-retry-holder') });
+      expect(await damaged('own-node-key')).toMatchObject({ refused: expect.stringContaining('reg-retry-holder') });
       expect(await counts('reg-conflict-own')).toEqual([0, 0, 0]);
     });
+  });
+
+  it('seals a different random cluster key for each run', async () => {
+    const keys: string[] = [];
+    for (const regionId of ['run-cluster-key-a', 'run-cluster-key-b']) {
+      const w = world();
+      await inObject(regionId, async (storage) => {
+        const { runId } = await submitted(storage, w, regionId);
+        await confirm(storage, w.deps, runId, actor);
+        expect(await drive(storage, w, runId)).toMatchObject({ status: 'done' });
+      });
+      const read = await regionNodeCredentials(env.AUTH_DB, bindings, regionId);
+      if (!read.ok) throw new Error(read.missing.join(', '));
+      keys.push(read.clusterKey);
+      // The nodes' bucket address carries the prefix both users' policies are held inside.
+      expect(read.bucketAddress).toBe(`s3://${read.bucket}/fleet`);
+    }
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('gives the nodes no bucket address for a record without the prefix a run registers, and says so', async () => {
+    for (const [regionId, fleetPrefix] of [['reg-no-prefix', undefined], ['reg-other-prefix', 'regions/test']] as const) {
+      const submission = fleetRegionSubmission.parse({
+        id: regionId, provider: 'example', zone: 'zone-1', bucket: `${regionId}-bucket`, bucketRegion: 'zone-1', endpoint: `https://${regionId}.example.test`,
+        baseDomain: `${regionId}.example.test`, nodes: [],
+        credentials: { keyId: 'k', secret: 'secret-0123456789', publicKey: deployKeyOf(regionId), platformSecret: 'R'.repeat(43), ...(fleetPrefix ? { fleetPrefix } : {}) },
+      });
+      expect(await insertRegion(env.AUTH_DB, bindings, submission, actor, { nodeKeyId: 'id', nodeSecret: 'secret-0123456789', clusterKey: 'C'.repeat(42) + 'A' })).toBe('inserted');
+      expect(await regionNodeCredentials(env.AUTH_DB, bindings, regionId)).toEqual({ ok: false, missing: ['bucket prefix'] });
+    }
+  });
+
+  it('a reader from before the node fields refuses such a record rather than misreading it, naming the fields and no value', () => {
+    // The strict shape an older control plane opens every record with: it fails closed on a record a run sealed.
+    const sealed = { keyId: 'k', secret: 'secret-0123456789', publicKey: deployKeyOf('reg-older-reader'), platformSecret: 'R'.repeat(43), fleetPrefix: 'fleet/v1',
+      nodeKeyId: 'node-key-id', nodeSecret: 'node-secret-0123456789', clusterKey: 'C'.repeat(42) + 'A' };
+    const read = fleetRegionCredentials.safeParse(sealed);
+    expect(read.success).toBe(false);
+    expect(read.error!.issues).toEqual([expect.objectContaining({ code: 'unrecognized_keys', keys: ['nodeKeyId', 'nodeSecret', 'clusterKey'] })]);
+    expect(JSON.stringify(read.error!.issues)).not.toMatch(/node-secret-0123456789|C{42}A/);
+  });
+
+  it('refuses to seal a node key id without its secret, or a cluster key that is not 43 characters', async () => {
+    const submissionOf = (id: string) => fleetRegionSubmission.parse({
+      id, provider: 'example', zone: 'zone-1', bucket: `${id}-bucket`, bucketRegion: 'zone-1', endpoint: `https://${id}.example.test`,
+      baseDomain: `${id}.example.test`, nodes: [],
+      credentials: { keyId: 'k', secret: 'secret-0123456789', publicKey: deployKeyOf(id), platformSecret: 'R'.repeat(43) },
+    });
+    expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-seal-pair'), actor, { nodeKeyId: 'only-the-id' })).toBe('unsealable');
+    expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-seal-short'), actor, { clusterKey: 'C'.repeat(42) })).toBe('unsealable');
+    expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-seal-long'), actor, { clusterKey: 'C'.repeat(44) })).toBe('unsealable');
+    expect(await insertRegion(env.AUTH_DB, bindings, submissionOf('reg-seal-ok'), actor, { nodeKeyId: 'id', nodeSecret: 'secret-0123456789', clusterKey: 'C'.repeat(42) + 'A' })).toBe('inserted');
   });
 });
 
@@ -568,7 +645,7 @@ describe('a run that stops keeps no token and no secret, and its undo removes th
   });
 });
 
-it('keeps the token and every key secret out of storage, logs, console, answers and the registry, also when the provider echoes the token', async () => {
+it('keeps the token and every key secret out of storage, logs, console, answers and the registry, also when the provider echoes the token; the nodes\' key and the cluster key are held only sealed', async () => {
   const w = world({ echoToken: true });
   const snapshots: unknown[] = [];
   let keptStorageOf = '';
@@ -604,14 +681,28 @@ it('keeps the token and every key secret out of storage, logs, console, answers 
   const routes = regionRunRoutes({ enabled: true, staff: async () => actor, runs: () => ns().get(ns().idFromName('run-secrets-route')), regions: async () => [] });
   const refused = await routes.request('/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ form: formFor('run-secrets-route'), token: `${TOKEN} two`, tokenExpiresAt: 'soon' }) });
   w.answers.push(await refused.text());
+  // The sealed record holds the nodes' key and the cluster key: its one reader opens them, so the search below
+  // looks for values that are really stored.
+  const forNodes = await regionNodeCredentials(env.AUTH_DB, bindings, 'run-secrets');
+  if (!forNodes.ok) throw new Error(`no node credentials: ${forNodes.missing.join(', ')}`);
+  expect(w.secrets).toContain(forNodes.nodeSecret);
+  // What staff read of the registry, and what the deploy reader hands out.
+  const registry = fleetRegionRoutes({ db: env.AUTH_DB, bindings, staff: async () => actor, scope: async () => undefined, releaseOf: async () => undefined, manifestOf: async () => null, activeScopes: async () => [], recordPause: async () => {} });
+  const listed = await registry.request('/');
+  expect(listed.status).toBe(200);
+  w.answers.push(await listed.text());
+  // The deploy reader hands out the deploy key, its job, and nothing of the nodes'.
+  const forDeploy = (await regionCredential(env.AUTH_DB, bindings, 'run-secrets', 'bucket', 'UNUSED'))!;
+  for (const value of [forNodes.nodeSecret, forNodes.clusterKey, forNodes.nodeKeyId]) expect(forDeploy.includes(value)).toBe(false);
 
-  const tables = ['fleet_regions', 'fleet_region_nodes', 'fleet_region_credentials', 'fleet_tenant_regions', 'fleet_app_placements'];
-  const rows = await Promise.all(tables.map((t) => env.AUTH_DB.prepare(`SELECT * FROM ${t}`).all()));
+  const tables = (await env.AUTH_DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all<{ name: string }>()).results.map((t) => t.name);
+  expect(tables).toEqual(expect.arrayContaining(['fleet_regions', 'fleet_region_nodes', 'fleet_region_credentials']));
+  const rows = await Promise.all(tables.map((t) => env.AUTH_DB.prepare(`SELECT * FROM "${t}"`).all()));
   const everything = JSON.stringify({ snapshots, logs: w.logs, written, answers: w.answers, rows: rows.map((r) => r.results) });
   // The provider does repeat a token, in its labels and its error text: a raw call shows it.
   expect(JSON.stringify(await w.cloud.as('probe-token-0123').labelled('storage', keptStorageOf))).toContain('probe-token-0123');
   expect(w.secrets.length).toBeGreaterThanOrEqual(4);
-  for (const secret of [TOKEN, UNDO_TOKEN, TOKEN_2, UNDO_TOKEN_2, ...w.secrets]) expect(everything.includes(secret), `${secret.slice(0, 12)}… was written`).toBe(false);
+  for (const secret of [TOKEN, UNDO_TOKEN, TOKEN_2, UNDO_TOKEN_2, ...w.secrets, forNodes.clusterKey]) expect(everything.includes(secret), `${secret.slice(0, 12)}… was written`).toBe(false);
 });
 
 describe('the stored run, under the run\'s guarantees', () => {
@@ -823,7 +914,7 @@ describe('removing a registered region', () => {
       expect(next.ok && Number(next.run.plan.earlierMonthly)).toBeGreaterThan(0);
       if (next.ok) await cancel(storage, w.deps, next.run.runId, actor);
       // The id is taken by another region since: its row is not this run's, so it is left, and the removal goes on.
-      await registeredFirst(regionId, 'another-regions-bucket', deployKeyOf(`${regionId}-other`));
+      await registeredFirst(regionId, 'another-regions-bucket', deployKeyOf(`${regionId}-other`), {});
       try {
         const finished = await removeRegion(storage, w.deps, runId, { confirmRegion: regionId, token: UNDO_TOKEN_2, tokenExpiresAt: soon(w), actor, deleteBucket: true });
         expect(finished).toMatchObject({ ok: true, run: { status: 'undone' }, outcome: { failed: [], remaining: 0 } });
@@ -895,8 +986,8 @@ describe('removing a registered region', () => {
       const { runId } = await submitted(storage, w, regionId);
       await confirm(storage, w.deps, runId, actor);
       await drive(storage, w, runId, (r) => r.steps.find((s) => s.status !== 'done')?.key === 'register');
-      // Rows under the run's bucket that do not read back with its deploy key: the step refuses with them written.
-      await registeredFirst(regionId, resourceName(runId, 'bucket'), deployKeyOf(regionId));
+      // Rows under the run's bucket that do not read back with its nodes' key: the step refuses with them written.
+      await registeredFirst(regionId, resourceName(runId, 'bucket'), deployKeyOf(regionId), {});
       const ended = await drive(storage, w, runId);
       expect(ended.steps.find((s) => s.key === 'register')).toMatchObject({ status: 'refused' });
       expect(await rowsOf(regionId)).toMatchObject({ regions: 1 });

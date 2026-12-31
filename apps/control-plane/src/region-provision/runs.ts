@@ -3,7 +3,7 @@ import { addDecimal, fleetRegionSubmission, type PlatformActorId } from '@substr
 import { ulid } from '@substrat-run/kernel';
 import { base64url } from 'jose';
 import { insertRegion } from '../fleet-regions.js';
-import { openRunSecret, regionDeployKeyId, sealRunSecret } from '../region-credentials.js';
+import { openRunSecret, regionNodeCredentials, sealRunSecret } from '../region-credentials.js';
 import { doubtsInWords, factsOf, plan, resourceName, stillCosting, type EarlierRun, type Plan, type ProvisionForm, REGION_FLEET_PREFIX } from './plan.js';
 import { guardedProvider, ProviderError, type CloudProvider, type ProviderClient } from './provider.js';
 import {
@@ -20,8 +20,8 @@ import {
  * - The token is wiped at the end of the run (after its revoke step), at a cancel, when the plan is not
  *   confirmed within `CONFIRM_WITHIN_MS`, at the run's deadline, and on any stop. An undo is handed a
  *   new token, uses it for that call and stores it nowhere.
- * - The keys' secrets are wiped once the register step has written the deploy key into the region's
- *   credential record and read it back from there (the record keeps no key of the nodes'),
+ * - A key's secret is wiped once the register step has written it into the region's credential record and
+ *   read it back from there,
  *   or with the token on any stop: a stopped run keeps no secret without an end, and the keys themselves
  *   are removed by an undo (found by the run's label, so by id).
  *
@@ -421,6 +421,8 @@ async function register(deps: RegionRunsDeps, run: StoredRun, provider: CloudPro
   if (!deps.db) throw new Error('no fleet registry bound');
   const deploy = await vault.secret(resourceName(run.runId, 'key-deploy'));
   if (!deploy.secret) return "the deploy key's secret is not held";
+  const nodes = await vault.secret(resourceName(run.runId, 'key-nodes'));
+  if (!nodes.secret) return "the nodes' key's secret is not held";
   const submission = fleetRegionSubmission.safeParse({
     id: input.regionId, provider: provider.id, zone: input.zone, bucket: input.bucket, bucketRegion: input.bucketRegion,
     endpoint: input.endpoint, baseDomain: input.baseDomain, nodes: input.nodes,
@@ -431,8 +433,10 @@ async function register(deps: RegionRunsDeps, run: StoredRun, provider: CloudPro
   });
   // The issues' paths only: a message could carry a value, and a value could be the secret.
   if (!submission.success) return `the region's registration does not parse at ${submission.error.issues.map((i) => i.path.join('.')).join(', ')}`;
-  // A row already written is never written again: a retry finds its own row by the deploy key it made.
-  const inserted = await insertRegion(deps.db, deps.bindings, submission.data, run.actor, deploy.keyId);
+  // Made here and sealed with the record; a retry's new values are dropped, since a row already written is
+  // never written again, so the first value is the one kept.
+  const nodeSecrets = { nodeKeyId: nodes.keyId, nodeSecret: nodes.secret, clusterKey: base64url.encode(crypto.getRandomValues(new Uint8Array(32))) };
+  const inserted = await insertRegion(deps.db, deps.bindings, submission.data, run.actor, nodeSecrets);
   if (inserted === 'unsealable') throw new Error('regional credential encryption unavailable');
   // One deploy key per region (the key itself compared, in insertRegion); this region's own record is a retry.
   if (typeof inserted === 'object') return inserted.refused;
@@ -441,10 +445,10 @@ async function register(deps: RegionRunsDeps, run: StoredRun, provider: CloudPro
     if (row?.bucket !== input.bucket) return 'the registry holds another region under this id, domain or bucket';
   }
   // Done on a read of the record, not on the insert's answer: the held secrets are wiped once this step is
-  // done, so the record must already hand back the deploy key the run made.
-  const stored = await regionDeployKeyId(deps.db, deps.bindings, input.regionId);
-  if (!stored) return "the region's credential record is not there";
-  if (stored.keyId !== deploy.keyId) return `region ${input.regionId}'s credential record holds another deploy key than this run made: it is kept as it is, and a person looks`;
+  // done, so the record must already hand back the nodes' key the run holds.
+  const stored = await regionNodeCredentials(deps.db, deps.bindings, input.regionId);
+  if (!stored.ok) return `the region's credential record does not hold its ${stored.missing.join(' or ')}`;
+  if (stored.nodeKeyId !== nodes.keyId) return `region ${input.regionId}'s credential record holds another nodes' key than this run made: it is kept as it is, and a person looks`;
 }
 
 /**
