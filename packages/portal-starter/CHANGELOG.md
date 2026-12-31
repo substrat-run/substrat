@@ -1,5 +1,12 @@
 # @substrat-run/portal-starter
 
+## 0.1.111
+
+### Patch Changes
+
+- @substrat-run/app-client@0.3.2
+- @substrat-run/elements@0.15.4
+
 ## 0.1.110
 
 ### Patch Changes
