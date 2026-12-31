@@ -8162,9 +8162,11 @@ export class ControlPlaneDO extends DurableObject {
     // period, on this DO's own reading of that clock; anything but an instant is refused.
     const closedAt = until === undefined ? verticalOwnerNow() : instant.parse(until);
     // The deleting unit, in this method so the directory-split inventory finds its `writeAndAudit` here.
+    // The app this call is for: a later step may find the name another's, once a second delete has ended.
+    const begun = this.readVertical(slug);
     const judge = (index?: InstallsHeld, log = false): NonNullable<ReturnType<ControlPlaneDO['readVertical']>> => {
       const existing = this.readVertical(slug);
-      if (!existing) throw substratError('not_found', `unknown app '${slug}'`);
+      if (!existing || existing.created_at !== begun?.created_at || existing.owner_tenant !== begun.owner_tenant) throw substratError('not_found', `unknown app '${slug}'`);
       // An `archived` scope (a deleted app) still blocks — unarchive can bring it back — but the
       // refusal names reap/restore, because the app itself is already gone.
       const bound = this.countScopesForVertical(slug);

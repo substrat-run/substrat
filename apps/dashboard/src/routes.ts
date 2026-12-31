@@ -897,8 +897,8 @@ export const connectorCallsView = z.object({
     durationP50: z.number(), durationP95: z.number(),
   })),
 });
-/** D-91: the plane's answer for one app, and whether the person asking may change it. */
-export const appEgressPolicyView = egressPolicyView.extend({ mayManage: z.boolean() });
+/** D-91: the plane's answer for one app, and whether the person asking may change it. `inEffect` is the plane's word: one this build does not know is passed on, not refused after a save. */
+export const appEgressPolicyView = egressPolicyView.extend({ inEffect: z.string(), mayManage: z.boolean() });
 
 /**
  * D-86: this team's public reads per app and host. `available: false` when the plane has no egress

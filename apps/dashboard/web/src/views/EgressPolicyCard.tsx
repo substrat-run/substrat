@@ -63,7 +63,7 @@ export function EgressPolicyCard({ teamId, app }: { teamId: string; app: AppRow 
     {view?.inEffect === 'some' && <HonestyBanner>
       In effect for some of this app’s installations in your team, and not for the others. Where it is, the saved list and every change to it hold from the app’s next call. The others can still call every host their version declares.
     </HonestyBanner>}
-    {view?.inEffect === 'none' && <HonestyBanner>
+    {view && view.inEffect !== 'some' && view.inEffect !== 'all' && <HonestyBanner>
       Not in effect yet. You can save a list here, but the platform does not hold apps to it today: this app can still call every host its version declares. Once it does, the saved list and every change to it hold from the app’s next call.
     </HonestyBanner>}
     <div style={muted}>

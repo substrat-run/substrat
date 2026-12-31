@@ -31,10 +31,13 @@ const boxes = () => [...container.querySelectorAll<HTMLElement & { value: string
 const save = () => button('Save list', container)!;
 
 it('says the list is not in effect and what the app can still call, for all of its installations or for some, only while that is so', async () => {
-  await render({});
-  expect(container.textContent).toMatch(/Not in effect yet.*can still call every host its version declares.*Once it does.*from the app’s next call.*api\.example\.com/);
-  await act(async () => root.unmount());
-  root = createRoot(container);
+  // A word this page does not know is no promise that the list holds.
+  for (const inEffect of ['none', 'a word of a later platform']) {
+    await render({ inEffect });
+    expect(container.textContent).toMatch(/Not in effect yet.*can still call every host its version declares.*Once it does.*from the app’s next call.*api\.example\.com/);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+  }
   await render({ inEffect: 'some' });
   expect(container.textContent).toMatch(/In effect for some of this app’s installations.*from the app’s next call.*The others can still call every host/);
   expect(container.textContent).not.toMatch(/Not in effect|does not hold apps/);

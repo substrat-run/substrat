@@ -3545,6 +3545,24 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
       expect([await app(), await held(), await removals()]).toEqual([0, [null, null], [1, 1]]);
     });
 
+    it.each([['another owner', true, NOW], ['the same owner, later', false, '2027-01-01T00:00:00.000Z']])('leaves the app of %s that took the name while it ran, and the list for it', async (_, foreign, createdAt) => {
+      const { directory, t, other, app } = await listed();
+      const outcome = await runInDurableObject(directory, async (instance) => {
+        const own = instance as unknown as { deleteVerticalApart?: (...a: unknown[]) => Promise<void> };
+        const steps = own.deleteVerticalApart!;
+        // Before this delete's first step another one ends, and the name is taken again.
+        own.deleteVerticalApart = async (...args) => {
+          delete own.deleteVerticalApart;
+          await instance.deleteVertical(APP);
+          instance.insertVertical(APP, 'Another', 'cli', foreign ? other : null, null, null, 0, createdAt);
+          await instance.setEgressPolicy(t, APP, policy, entry(t, 'setEgressPolicy') as never);
+          return steps.apply(instance, args);
+        };
+        return (instance.deleteVertical(APP) as Promise<void>).then(() => 'deleted', (e: { code: string }) => e.code);
+      });
+      expect([outcome, await app(), await directory.egressPolicyOf(t, APP)]).toEqual(['not_found', 1, policy]);
+    });
+
     it('asks a bounded number of objects a call and goes on where it stopped, the name held until no list is left', async () => {
       const { directory, held, removals, app, remove } = await listed();
       // Three tenants behind, then the two lists: five objects, two a call.

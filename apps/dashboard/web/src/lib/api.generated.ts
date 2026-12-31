@@ -601,7 +601,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/egress-policy` — `dashboard/app-egress-policy`
    */
-  appEgressPolicy(input: { scopeId: string }): Promise<{ vertical: string; policy: { deny?: string[]; allow?: string[] } | null; unreadable: boolean; declared: string[] | null; inEffect: "none" | "some" | "all"; mayManage: boolean }>;
+  appEgressPolicy(input: { scopeId: string }): Promise<{ vertical: string; policy: { deny?: string[]; allow?: string[] } | null; unreadable: boolean; declared: string[] | null; inEffect: string; mayManage: boolean }>;
 
   /**
    * Read email sending permission for a vertical owned by this team
@@ -1823,7 +1823,7 @@ export interface DashboardClient {
    *
    * `PUT /apps/{scopeId}/egress-policy` — `dashboard/set-app-egress-policy`
    */
-  setAppEgressPolicy(input: { scopeId: string; policy: { deny?: string[]; allow?: string[] } | null }): Promise<{ vertical: string; policy: { deny?: string[]; allow?: string[] } | null; unreadable: boolean; declared: string[] | null; inEffect: "none" | "some" | "all"; mayManage: boolean }>;
+  setAppEgressPolicy(input: { scopeId: string; policy: { deny?: string[]; allow?: string[] } | null }): Promise<{ vertical: string; policy: { deny?: string[]; allow?: string[] } | null; unreadable: boolean; declared: string[] | null; inEffect: string; mayManage: boolean }>;
 
   /**
    * Enable or disable email sending across all installations of this team’s vertical
