@@ -3099,7 +3099,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       await pumpToDone();
       // Nobody came back for the carry; another load of the scope in v2's script replaces its quiet stage.
       const v2 = hostFor('v2');
-      const stub = (v2 as unknown as { scopeStub(id: ScopeId): DurableObjectStub }).scopeStub(sid);
+      const stub = env.PC_V2_SCOPE.get(env.PC_V2_SCOPE.idFromName(sid));
       await runInDurableObject(stub, (_, state) => {
         const kv = state.storage.kv;
         const touched = kv.get<{ stageId: string; at: number }>('substrat:stage-touched')!;
