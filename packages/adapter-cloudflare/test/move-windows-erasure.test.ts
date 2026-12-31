@@ -5,6 +5,7 @@
  */
 import { runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { isScopeMovedRefusal } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { moveWorld, type MoveWorld, type Node, type Script } from './move-window-fixture.js';
 
@@ -114,6 +115,22 @@ describe.each(MOVERS)('a person erased around %s', (_name, make) => {
     await w.identityAt('B', n.t).markPersonErased(n.s, gone);
     await ok(go());
     expect([await letIn(n), await erasedIn(n, 'B', gone)]).toEqual([[gone, null, n.owner], true]);
+  });
+
+  it('while the app writes to the old copy: each write is refused, so none is taken for the erasure’s', async () => {
+    const { n, gone, go, from } = await make();
+    await ok(go());
+    const refused: unknown[] = [];
+    const write = async (body: string) => {
+      const app = await w.hostAt(from).getScope(n.owner, n.t, n.s);
+      refused.push(await app.invoke('mwnote/save', { body } as never).then(() => `took ${body}`, (e: unknown) => isScopeMovedRefusal(e)));
+    };
+    at('before', '/internal/redact-subject', 'A', () => write('before'));
+    at('after', '/internal/redact-subject', 'A', () => write('after'));
+    await ok(w.shred(n, gone));
+    expect(refused).toEqual([true, true]);
+    await w.sweep();
+    expect([await stateOf(n, from), await w.told(n)]).toEqual([['done'], []]);
   });
 
   it('while something else writes to the old copy leaves that to be seen: the copy is kept', async () => {
