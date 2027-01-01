@@ -965,7 +965,14 @@ async function yearToRead(
 export async function syncFortnoxScope(
   conn: FortnoxOpened,
   binding: FortnoxBinding,
-  options: FortnoxPassOptions & { period?: { from: string; to: string } },
+  options: FortnoxPassOptions & {
+    /**
+     * On a summary binding this window lands in place of its whole year. A later pass without a period
+     * lands that year whole again only if the binding reads it: the current year, or one within `years`.
+     * For any other year, name the whole year.
+     */
+    period?: { from: string; to: string };
+  },
 ): Promise<FortnoxSyncResult> {
   if (binding.kind !== undefined && binding.kind !== 'ledger') {
     throw new Error(`ledger sync cannot use Fortnox binding kind '${String(binding.kind)}'`);
@@ -2297,6 +2304,11 @@ async function releasePollLease(state: FortnoxConnectionState, scopeId: string, 
 export async function sweepFortnoxLedger(
   door: FortnoxConnectionDoor,
   options: FortnoxPassOptions & {
+    /**
+     * On a summary binding this window lands in place of its whole year. A later pass without a period
+     * lands that year whole again only if the binding reads it: the current year, or one within `years`.
+     * For any other year, name the whole year.
+     */
     period?: { from: string; to: string };
     /** Poll only this scope's bindings (#2672): the same pass, budget and deadline, for one scope. */
     scopeId?: string;
