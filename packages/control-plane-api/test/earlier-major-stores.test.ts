@@ -28,6 +28,12 @@ describe('an install with no script on record, of an app with more scripts than 
   const stores = new Map<string, string[]>();
   const rowsOf = (ref: string, sid: string) => stores.get(`${ref} ${sid}`) ?? [];
   const signIn = new SignInStores();
+  /** The stamp of the last load into a script's store, and how many there were. */
+  const loads = new Map<string, { loadStamp: string | null; revision: number }>();
+  const markerOf = (ref: string, sid: string) => {
+    const { loadStamp, revision } = loads.get(`${ref} ${sid}`) ?? { loadStamp: null, revision: 0 };
+    return { loadStamp, revision: String(revision) };
+  };
   /** What a script answers instead of doing what it is asked. */
   const failing = new Map<string, ControlPlaneError>();
   const unresolved = new Set<string>();
@@ -39,6 +45,8 @@ describe('an install with no script on record, of an app with more scripts than 
   const silent = new Set<string>();
   /** The store of a script that was wiped once its data had gone to another, and which. */
   const carriedTo = new Map<string, string>();
+  /** A script from before it could say what it holds, and the status it answers with. */
+  const tooOld = new Map<string, number>();
   const calls: string[] = [];
   /** The dispatch namespace's own list of scripts, where the control plane has one. */
   let listed: (() => Promise<string[]>) | undefined;
@@ -52,6 +60,7 @@ describe('an install with no script on record, of an app with more scripts than 
     };
     return {
       ...NO_SERVICE_ACCOUNTS,
+      ...signIn.sealsOf(ref, (sid) => markerOf(ref, sid)),
       scriptRef: ref,
       signInRecords: (async (...args: Parameters<VerticalClient['signInRecords']>) => {
         asked(`sign-in ${args[0]}`);
@@ -60,6 +69,7 @@ describe('an install with no script on record, of an app with more scripts than 
       keptCopy: async () => null,
       listScopeTables: async (sid: string) => {
         asked('tables');
+        if (tooOld.has(ref)) throw new ControlPlaneError(tooOld.get(ref)!, 'no such route');
         if (carriedTo.has(ref) || !stores.has(`${ref} ${sid}`)) throw new ControlPlaneError(409, scopeNotHeldRefusal(scopeId.parse(sid)));
         if (onlyIn.has(ref)) return [{ name: onlyIn.get(ref)!, rowCount: 1, system: true }];
         return [{ name: '_substrat_migrations', rowCount: 1, system: true }, { name: 'books', rowCount: rowsOf(ref, sid).length, system: false }];
@@ -69,7 +79,16 @@ describe('an install with no script on record, of an app with more scripts than 
         const to = carriedTo.get(ref);
         return { table: '_substrat_meta', columns: ['key', 'value'], rows: to ? [['carried_away', JSON.stringify({ to, at: '2026-10-03T00:00:00.000Z' })]] : [] };
       },
-      loadMarker: async () => ({ loadStamp: null, revision: '1' }),
+      loadMarker: async (sid: string) => markerOf(ref, sid),
+      databaseSize: async () => 1024,
+      exportScopeStamped: async (sid: string) => ({
+        tables: [{ name: 'books', ddl: 'CREATE TABLE books (who TEXT)', columns: ['who'], rows: rowsOf(ref, sid).map((who) => [who]) }], ...markerOf(ref, sid),
+      }),
+      restoreScope: async (_t: string, sid: string, dump: ScopeDumpTable[], opts?: { loadStamp?: string }) => {
+        stores.set(`${ref} ${sid}`, dump[0]!.rows.map(([who]) => String(who)));
+        loads.set(`${ref} ${sid}`, { loadStamp: opts?.loadStamp ?? null, revision: Number(markerOf(ref, sid).revision) + 1 });
+        return { tables: dump.length };
+      },
       exportScope: async (sid: string): Promise<ScopeDumpTable[]> => [
         { name: 'books', ddl: 'CREATE TABLE books (who TEXT)', columns: ['who'], rows: rowsOf(ref, sid).map((who) => [who]) },
       ],
@@ -97,9 +116,10 @@ describe('an install with no script on record, of an app with more scripts than 
   /**
    * An app served from a script of its own for each of `versions`' majors, and an install recorded before the
    * first. `scripts` are those, oldest first, and `own` is the prod version's own. With `unserved` the first promote
-   * serves nothing when the install is recorded, and is made again after.
+   * serves nothing when the install is recorded, and is made again after. With `adopted` the install is put on record
+   * as running in the newest script, where nothing of it is.
    */
-  const world = async (versions = ['1.0.0', '2.0.0'], { bare = false, unserved = false } = {}) => {
+  const world = async (versions = ['1.0.0', '2.0.0'], { bare = false, unserved = false, adopted = false } = {}) => {
     const name = `desk-${++n}`;
     const pushed: string[] = [];
     let slug = '';
@@ -137,8 +157,9 @@ describe('an install with no script on record, of an app with more scripts than 
     }
     await ok(await post(`/tenants/${t}/scopes/${sid}/activate`));
     expect(new Set(scripts).size).toBe(versions.length);
+    if (adopted) await ok(await post(`/tenants/${t}/scopes/${sid}/adopt-serving`));
     const record = (await host.admin.getScopeRecord(staff, t, sid))!;
-    expect([record.servingRef ?? null, record.verticalVersionId ?? null]).toEqual([null, null]);
+    expect([record.servingRef ?? null, record.verticalVersionId ?? null]).toEqual(adopted ? [scripts.at(-1), pushed.at(-1)] : [null, null]);
     const own = (await host.admin.getVersion(staff, pushed.at(-1)!, slug))!.deploymentRef!;
     expect(scripts).not.toContain(own);
     calls.length = 0;
@@ -178,6 +199,7 @@ describe('an install with no script on record, of an app with more scripts than 
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       provisionRetryDelaysMs: [1],
+      moveRetryWaitsMs: [1, 1],
       deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
       fetchVerticalModules: async () => [
         { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
@@ -203,6 +225,7 @@ describe('an install with no script on record, of an app with more scripts than 
     onlyIn.clear();
     silent.clear();
     carriedTo.clear();
+    tooOld.clear();
     listed = undefined;
     vi.restoreAllMocks();
   });
@@ -332,8 +355,22 @@ describe('an install with no script on record, of an app with more scripts than 
       const who = personIn(scripts[1]!, sid);
       failing.set(scripts[0]!, new ControlPlaneError(502, NOT_FOUND));
       listed = async () => [scripts[1]!];
-      await ok(await shred(sid, who));
+      const res = await shred(sid, who);
+      await ok(res);
+      expect(await res.json()).toMatchObject({ scriptsGone: [scripts[0]] });
       expect(await leftIn(scripts[1]!, sid)).toEqual([['another'], ['member', 'owner']]);
+    });
+
+    it.each([404, 501])('stays owed while an earlier script is too old to be asked (%s), and staff are told once', async (status) => {
+      const { sid, scripts } = await world();
+      const who = personIn(scripts[0]!, sid);
+      tooOld.set(scripts[0]!, status);
+      await expectOwed(await shred(sid, who), status === 501 ? 405 : 404);
+      expect(await pass(who)).toEqual({ erased: 0, settled: 0, owed: 1 });
+      const told = (await host.admin.listOpsFailures(staff, { limit: 100 })).filter((f) => f.scopeId === sid && f.operation === 'subject-erasure');
+      expect(told.map((f) => f.stage)).toEqual(['refused']);
+      tooOld.clear();
+      expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
     });
 
     it('stays owed while the record of the earlier majors cannot be read', async () => {
@@ -433,6 +470,77 @@ describe('an install with no script on record, of an app with more scripts than 
       await ok(await reap(sid));
       expect(await statusOf(sid)).toBe('reaped');
     });
+  });
+
+  describe('once it is on record as running in the newest script, where nothing of it is', () => {
+    it.each<[string, { unserved?: boolean }, (w: { scripts: string[]; own: string }) => string]>([
+      ["an earlier major's script", {}, ({ scripts }) => scripts[0]!],
+      ["the prod version's own script, of an app with one major", { unserved: true }, ({ own }) => own],
+    ])('an erasure and a reap still reach %s', async (_, opts, where) => {
+      const w = await world(opts.unserved ? ['1.0.0'] : undefined, { ...opts, adopted: true });
+      const ref = where(w);
+      const who = personIn(ref, w.sid);
+      signIn.before = (at) => { if (at === ref) throw new ControlPlaneError(503, 'app unreachable'); };
+      try {
+        await expectOwed(await shred(w.sid, who), 502);
+        calls.length = 0;
+        expect(await pass(who)).toEqual({ erased: 0, settled: 0, owed: 1 });
+        expect(calls.filter((c) => c.endsWith(' redact'))).toEqual([]);
+      } finally {
+        signIn.before = undefined;
+      }
+      expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(await leftIn(ref, w.sid)).toEqual([['another'], ['member', 'owner']]);
+      await archive(w.sid);
+      await ok(await post(`/tenants/${t}/scopes/${w.sid}/reap`), 409);
+      expect(rowsOf(ref, w.sid)).toEqual(['another']);
+      await ok(await reap(w.sid));
+      expect(await leftIn(ref, w.sid)).toEqual([[], []]);
+    });
+
+    /** The ledger's word on a copy of the install that a move left in `ref`. */
+    const leftByAMove = async (sid: ScopeId, ref: string, state: 'done' | 'retained') => {
+      const moveId = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, sid, ref, moveId, { role: 'source', leaseMs: 60_000 });
+      await host.admin.settleScopeScriptCopy(staff, t, sid, ref, moveId, state);
+    };
+
+    it('an erasure and a reap ask nothing of a script whose copy the ledger says was wiped', async () => {
+      const { sid, scripts } = await world(undefined, { adopted: true });
+      const who = personIn(scripts[1]!, sid);
+      await leftByAMove(sid, scripts[0]!, 'done');
+      await ok(await shred(sid, who));
+      await archive(sid);
+      await ok(await reap(sid));
+      expect(calls.filter((c) => c.startsWith(`${scripts[0]} `))).toEqual([]);
+    });
+
+    it('a reap takes its copy past one a move left on purpose, and wipes that too', async () => {
+      const { sid, scripts } = await world(undefined, { adopted: true });
+      for (const ref of scripts) personIn(ref, sid);
+      await leftByAMove(sid, scripts[0]!, 'retained');
+      await archive(sid);
+      await ok(await post(`/tenants/${t}/scopes/${sid}/reap`));
+      expect(await leftIn(scripts[0]!, sid)).toEqual([[], []]);
+    });
+  });
+
+  it('asks its own script alone for an install born on record of an app with one major, for one read of the registry', async () => {
+    const { slug, scripts } = await world(['1.0.0']);
+    const sid = scopeId.parse(ulid());
+    await ok(await post('/scopes', { tenantId: t, scopeId: sid, vertical: slug }), 201);
+    await ok(await post(`/tenants/${t}/scopes/${sid}/activate`));
+    const who = personIn(scripts[0]!, sid);
+    const registry = vi.spyOn(host.admin, 'listVerticals');
+    const channels = vi.spyOn(host.admin, 'listChannels');
+    calls.length = 0;
+    await ok(await shred(sid, who));
+    expect(calls).toEqual(['sign-in read', 'sign-in append', 'redact'].map((op) => `${scripts[0]} ${op}`));
+    expect([registry.mock.calls.length, channels.mock.calls.length]).toEqual([1, 0]);
+    await archive(sid);
+    calls.length = 0;
+    await ok(await reap(sid));
+    expect(calls).toEqual(['delete', 'sign-in read', 'sign-in clear'].map((op) => `${scripts[0]} ${op}`));
   });
 
   it("asks the serving script and the prod version's own where its app serves one major, and the second only what it holds", async () => {

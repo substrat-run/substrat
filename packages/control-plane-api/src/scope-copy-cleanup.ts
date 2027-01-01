@@ -430,6 +430,23 @@ export async function erasureMayWaitFor(
 const saysNotFound = (e: unknown): boolean => e instanceof ControlPlaneError && /\bWorker not found\b/.test(e.message);
 
 /**
+ * Whether the ledger says the scope's copy in script `ref`, which it does not run on, was wiped: the last move that names
+ * the script left it, and that entry is settled. A move that went there says nothing of it: its entry is settled when it
+ * lands, with the data in place. Move ids are in the order they were made.
+ */
+export function wipedByLedger(copies: readonly ScopeScriptCopy[], ref: string): boolean {
+  const last = copies.filter((c) => c.scriptRef === ref && c.role !== null).sort((a, b) => (a.moveId < b.moveId ? -1 : 1)).at(-1);
+  return last?.role === 'source' && last.state === 'done';
+}
+
+/**
+ * Whether a move brought the scope where it is from a script it did not name: one with none on record then. A fork's first
+ * entry names none either, but that is the copy it was made by, which landed there.
+ */
+export const cameFromUnnamedScript = (scope: Pick<Scope, 'forkedFrom'>, copies: readonly ScopeScriptCopy[]): boolean =>
+  !scope.forkedFrom && copies.some((to) => to.role === 'destination' && !copies.some((from) => from.moveId === to.moveId && from.role === 'source'));
+
+/**
  * Whether script `ref`, which failed with `e`, is gone from the dispatch namespace. The runtime's words for one it does
  * not find only raise the question: it says them of a script just uploaded too, for as long as that is not found
  * everywhere (K-29), and an app can answer them itself. The namespace's own list answers it. One that cannot be read, or
@@ -969,9 +986,11 @@ export async function drainScopeScriptCopies(
     refuseUndeletable?: boolean;
     /** The scheduled team reap, which wipes a kept copy too: each one wiped is named in the admin log. */
     recordKeptWiped?: boolean;
+    /** The scope's ledger, read by the caller under the reap's claim, which lets no move add to it. */
+    copies?: readonly ScopeScriptCopy[];
   } = {},
 ): Promise<{ storageStranded: boolean }> {
-  const copies = await listAllScopeScriptCopies(input.admin, input.actor, tenantId, scopeId);
+  const copies = opts.copies ?? await listAllScopeScriptCopies(input.admin, input.actor, tenantId, scopeId);
   const current = await routeOf(input, tenantId, scopeId);
   // A stranded entry (#5537) is not asked again: its script predates the delete, and its row stays as it is. Nor is
   // the route when a stranded entry is all that names it (a reap tried again after it stranded there); a live entry

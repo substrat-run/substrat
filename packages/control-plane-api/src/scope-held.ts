@@ -65,7 +65,11 @@ export const holdsScopeData = (tables: readonly { name: string; rows: readonly u
 export const holdsData = (tables: readonly { name: string; rows: number }[]): boolean =>
   tables.some((t) => t.rows > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
 
-/** The other spine tables an erasure redacts a person in, or that name what they uploaded. None has a row in a store that merely woke. */
+/**
+ * The other spine tables an erasure redacts a person in, or that name what they uploaded. A store that merely woke may
+ * have a row in one: the wake itself can ask for a `provision-reconcile` in `_substrat_platform_requests`. An erasure
+ * sent there for that row alone finds nothing of the person.
+ */
 export const SPINE_PAYLOAD_TABLES: ReadonlySet<string> = new Set([
   '_substrat_platform_requests', '_substrat_job_runs', '_substrat_job_steps', '_substrat_idempotency', '_substrat_attachments', '_substrat_source_uploads',
 ]);
