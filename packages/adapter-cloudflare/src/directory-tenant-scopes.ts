@@ -50,7 +50,7 @@ import {
 import type { ControlPlaneDO, ScopeRow } from './control-plane-do.js';
 import { confirmCopyMoveIn } from './directory-tenant-copies.js';
 import type { CarriedWrite } from './directory-cutover.js';
-import { deleteScopeHostnamesIn } from './directory-tenant-hostnames.js';
+import { deleteScopeHostnamesIn, releaseKeptOverLimitIn } from './directory-tenant-hostnames.js';
 import { forgetSwitchesIn } from './directory-tenant-switches.js';
 import { forgetScopeStorageIn, retireScopeStorageIn } from './directory-tenant-storage.js';
 import { invalidatePeerBindingsIn } from './directory-tenant-row.js';
@@ -308,7 +308,9 @@ export function setMigrationStateIn(
 export type TransitionOutcome = { ok: true; status: string; vertical: string | null } | { ok: false; code: ErrorCode; message: string };
 
 export type FamilyArchiveOutcome =
-  | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[] }
+  | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[];
+      /** #5796: the kept addresses the archive released, oldest first; absent when it released none. */
+      released?: string[] }
   | { ok: false; code: ErrorCode; message: string };
 
 /** A transition's refusal, read in the same synchronous turn as the write that follows it. */
@@ -416,6 +418,8 @@ export function archiveScopeFamilyIn(
   store: ScopeStore, tenantId: string, scopeId: string, from: readonly string[], action: string, at: string,
   /** `unjudgedArchiveIn`'s list, given only where `store` holds the bindings. */
   judgedBindings?: readonly JudgedBinding[],
+  /** #5796: who archives, for the rows of what the team's limit releases; given only where `store` holds the hostnames. */
+  release?: ScopeAdminEntry | null,
 ): FamilyArchiveOutcome {
   const judged = judgeTransitionIn(store.sql, tenantId, scopeId, from, 'archived', action);
   if (!judged.ok) return judged;
@@ -432,7 +436,8 @@ export function archiveScopeFamilyIn(
     .toArray() as { scope_id: string; status: string; vertical: string | null }[]).map((c) => ({ scopeId: c.scope_id, status: c.status, vertical: c.vertical }));
   for (const child of children) applyTransitionIn(store, tenantId, child.scopeId, child.status, 'archived', at);
   applyTransitionIn(store, tenantId, scopeId, judged.status, 'archived', at);
-  return { ...judged, children };
+  const released = release ? releaseKeptOverLimitIn(store, tenantId, [scopeId, ...children.map((c) => c.scopeId)], release) : [];
+  return { ...judged, children, ...(released.length > 0 ? { released } : {}) };
 }
 
 // -- a fork's deadline, its binding and route --------------------------------
@@ -862,8 +867,9 @@ export type ScopeOp =
   | { kind: 'provision'; scopeId: string; record: ScopeProvisionRecord; createdAt: string; servingRef: string | null }
   | { kind: 'migrationState'; scopeId: string; schemaVersion: string; failure: { version: string; error: string } | null; at: string }
   | ({ kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string } & OwnedOnWire)
-  // `judged` (#4401): sent where the object holds the bindings; one that predates it archives as before.
-  | ({ kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string; judged?: JudgedBinding[] } & OwnedOnWire)
+  // `judged` (#4401): sent where the object holds the bindings; one that predates it archives as before. `release`
+  // (#5796) likewise where it holds the hostnames.
+  | ({ kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string; judged?: JudgedBinding[]; release?: ScopeAdminEntry } & OwnedOnWire)
   // `judgeEnvironment` (D-83): this object holds the tenant's environments, so an expiry on a named
   // environment's preview is refused in this unit, answered as `environment:<name>`.
   | { kind: 'expiresAt'; scopeId: string; expiresAt: string | null; audit: ScopeAdminEntry | null; judgeEnvironment?: boolean }
@@ -926,7 +932,7 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
     case 'transition':
       return transitionScopeIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.to, op.action, op.at);
     case 'archiveFamily':
-      return archiveScopeFamilyIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.action, op.at, op.judged);
+      return archiveScopeFamilyIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.action, op.at, op.judged, op.release);
     case 'expiresAt': {
       const pinned = op.judgeEnvironment ? environmentPinnedNameIn(kernelSqlOf(store.sql), tenantId, op.scopeId, op.expiresAt) : null;
       if (pinned !== null) return `environment:${pinned}`;

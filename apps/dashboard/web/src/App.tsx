@@ -1,5 +1,6 @@
 import { BUILD_PAGE } from '@substrat-run/contracts';
 import { sortApps } from './lib/name-order';
+import { releasedWords } from './lib/kept-addresses';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget } from '@substrat-run/ui';
 import { Button, Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
@@ -664,21 +665,23 @@ export function App() {
       try {
         // #5537: the words for stored data the plane could not delete, or nothing.
         let dataLeft = '';
+        let released = '';
         if (DEV_MOCK) setApps((a) => a.filter((x) => x.id !== app.id));
         else {
           const answer = await teamClient().removeApp({ id: app.id, ...(opts?.exportOffered ? { exportOffered: 'true' as const } : {}) });
           const why = answer.dataKept;
           if (answer.dataLeft) dataLeft = ' Some of its stored data could not be deleted; we have recorded it.';
+          released = releasedWords(answer.releasedAddresses);
           await reloadApps();
           if (why !== undefined) {
             if (!opts?.stay) go('/apps');
-            setDataKept({ app, why: why + dataLeft });
+            setDataKept({ app, why: why + dataLeft + released });
             return;
           }
         }
         // #3614: a plugin deleted from its host's page leaves the reader there.
         if (!opts?.stay) go('/apps');
-        setToast({ status: dataLeft ? 'warning' : 'success', title: `${app.name} deleted`, detail: `Its hostname is offline; audit history is retained.${dataLeft}` });
+        setToast({ status: dataLeft ? 'warning' : 'success', title: `${app.name} deleted`, detail: `Its hostname is offline; audit history is retained.${dataLeft}${released}` });
       } catch (e) {
         // D-84: the server found a plugin the page did not know was one; the dialog then asks for the export.
         if (isApiError(e) && e.status === 412 && JSON.stringify(e.body ?? '').includes('plugin_export_not_offered')) return 'export-first';

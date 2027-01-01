@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { scopeScriptKey } from '@substrat-run/control-plane-api';
-import { ulid } from '@substrat-run/kernel';
+import { outboxPruneHour, ulid } from '@substrat-run/kernel';
 import worker from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -257,3 +257,34 @@ describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
     expect(issuer.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: 0 })]);
   });
 });
+
+it("with the lake's net on for the app, the canary takes a left scope in its own prune hour only, riding the lake's visit", async () => {
+  // Two more scopes of the app, both due for the gauge: one whose prune hour is now, one whose hour is not.
+  const host = hostOf();
+  const hour = new Date().getUTCHours();
+  const made: Record<'inHour' | 'outHour', ScopeId> = {} as never;
+  for (const kind of ['inHour', 'outHour'] as const) {
+    let s = scopeId.parse(ulid());
+    while ((outboxPruneHour(s) === hour) !== (kind === 'inHour')) s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: s, vertical: app });
+    await host.admin.activateScope(staff, tenant, s);
+    await gaugeTried([s], new Date(Date.now() - 2 * 24 * HOUR).toISOString());
+    made[kind] = s;
+  }
+  const lakeOn = {
+    INTENT_DRAIN_NET: `on:${app}`,
+    LAKE_PASS_NET: `on:${app}`,
+    LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - 8 * 24 * HOUR).toISOString().slice(0, 10),
+  };
+  const run = await pass(lakeOn);
+  expect(run.asked(made.inHour)).toBe(1);
+  expect(run.asked(made.outHour)).toBe(0);
+  // Without the lake's net, the canary takes both, as before.
+  await gaugeTried([made.inHour], new Date(Date.now() - 2 * 24 * HOUR).toISOString());
+  const plain = await pass({ INTENT_DRAIN_NET: `on:${app}` });
+  expect([plain.asked(made.inHour), plain.asked(made.outHour)]).toEqual([1, 1]);
+  // And at the full day, as before: one read 23.5 hours ago is not due without the lake's window.
+  await gaugeTried([made.inHour], new Date(Date.now() - 23.5 * HOUR).toISOString());
+  expect((await pass({ INTENT_DRAIN_NET: `on:${app}` })).asked(made.inHour)).toBe(0);
+});
+

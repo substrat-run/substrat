@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { answerPlanRead, archiveAsConfirmed, retireOutcomeOf, retireOutcomeWords, type ArchiveAsk, type PlanRead } from '../lib/retire';
+import { answerPlanRead, archiveAsConfirmed, releasedWords, retireOutcomeOf, retireOutcomeWords, type ArchiveAsk, type PlanRead } from '../lib/retire';
 import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
 import type { ScopeRuns } from '../lib/use-scope-run';
 import { ArchiveDialog } from '../patterns/ArchiveDialog';
@@ -301,8 +301,8 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
                 onClick={() => {
                   const opened: ArchiveAsk = { plan: null, changes: [] };
                   setArchiveAsk(opened);
-                  api.retirePlan(scope.tenantId, scope.id).then(
-                    (plan) => setArchiveAsk(answerPlanRead(opened, plan)),
+                  Promise.all([api.retirePlan(scope.tenantId, scope.id), api.keptAddresses(scope.tenantId, [scope.id])]).then(
+                    ([plan, { releases }]) => setArchiveAsk(answerPlanRead(opened, plan, { releases })),
                     (e: unknown) => {
                       setArchiveAsk(answerPlanRead(opened, null));
                       onToast('Could not read what the archive would change', e instanceof Error ? e.message : String(e), 'danger');
@@ -690,13 +690,16 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
           setArchiveAsk(null);
           void run(
             async () => {
-              const moved = await archiveAsConfirmed(api, scope, plan);
-              if (moved) setArchiveAsk(moved);
-              return moved;
+              const answer = await archiveAsConfirmed(api, scope, plan);
+              if ('moved' in answer) setArchiveAsk(answer.moved);
+              return answer;
             },
             'Scope archived',
-            scope.slug,
-            (moved) => moved && { title: 'Not archived', detail: `${scope.slug} changed after you confirmed; review it and confirm again` },
+            (answer) => `${scope.slug}${'released' in answer ? releasedWords(answer.released) : ''}`,
+            (answer) =>
+              'moved' in answer
+                ? { title: 'Not archived', detail: `${scope.slug} changed after you confirmed; review it and confirm again` }
+                : null,
           );
         }}
         onCancel={() => setArchiveAsk(null)}

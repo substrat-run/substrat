@@ -1131,6 +1131,13 @@ export interface DashboardClient {
   getFindingExplanation(input: { id: string; status?: string; kind?: string }): Promise<ExplanationView>;
 
   /**
+   * How many addresses this team keeps and its limit, and which of them archiving the named apps would release
+   *
+   * `GET /domains/kept/limit` — `dashboard/get-kept-address-limit`
+   */
+  getKeptAddressLimit(input: { archiving?: string }): Promise<{ kept: number; limit: number; releases: string[] }>;
+
+  /**
    * The newest AI note under one app's process map, and today's budget
    *
    * `GET /apps/{scopeId}/processes/note` — `dashboard/get-process-note`
@@ -1655,7 +1662,7 @@ export interface DashboardClient {
    *
    * `DELETE /apps/{id}` — `dashboard/remove-app`
    */
-  removeApp(input: { id: string; exportOffered?: "true" | "false" }): Promise<{ removed: true; dataKept?: string; dataLeft?: true }>;
+  removeApp(input: { id: string; exportOffered?: "true" | "false" }): Promise<{ removed: true; dataKept?: string; dataLeft?: true; releasedAddresses?: string[] }>;
 
   /**
    * Take this app off one of the team's connections; the connection, its other apps and what this app received stay
@@ -1739,7 +1746,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/scopes/retire` — `dashboard/retire-scopes`
    */
-  retireScopes(input: { slug: string; scopeIds: string[]; confirm: string; exportOffered?: boolean; withoutCopy?: { scopeId: string; acknowledge: string; reason: string } }): Promise<{ retired: string[]; failure: { scopeId: string; message: string; copyRefused?: true; unanswered?: true } | null; dataLeft?: string[]; needsExport?: { scopeId: string; name: string; canExport?: boolean }[] }>;
+  retireScopes(input: { slug: string; scopeIds: string[]; confirm: string; exportOffered?: boolean; withoutCopy?: { scopeId: string; acknowledge: string; reason: string } }): Promise<{ retired: string[]; failure: { scopeId: string; message: string; copyRefused?: true; unanswered?: true } | null; dataLeft?: string[]; releasedAddresses?: string[]; needsExport?: { scopeId: string; name: string; canExport?: boolean }[] }>;
 
   /**
    * Re-provision a failed app under a fresh scope (409 unless it failed)
@@ -2112,6 +2119,8 @@ export const reads = {
   getDeploymentTraffic: read("dashboard/get-deployment-traffic", "getDeploymentTraffic"),
   /** The newest AI explanation of one of this team's findings, and today's budget */
   getFindingExplanation: read("dashboard/get-finding-explanation", "getFindingExplanation"),
+  /** How many addresses this team keeps and its limit, and which of them archiving the named apps would release */
+  getKeptAddressLimit: read("dashboard/get-kept-address-limit", "getKeptAddressLimit"),
   /** The newest AI note under one app's process map, and today's budget */
   getProcessNote: read("dashboard/get-process-note", "getProcessNote"),
   /** What promoting a version to prod would change in the permission surface and the SQL, read before the acknowledgement is given */
@@ -2481,6 +2490,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/deployments/${encodeURIComponent(String(input.slug))}/traffic`, "GET", undefined, omit(input, ["slug"])),
     getFindingExplanation: (input: Args) =>
       send(`/findings/${encodeURIComponent(String(input.id))}/explanation`, "GET", undefined, omit(input, ["id"])),
+    getKeptAddressLimit: (input: Args) =>
+      send("/domains/kept/limit", "GET", undefined, input),
     getProcessNote: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/processes/note`, "GET", undefined, omit(input, ["scopeId"])),
     getPromotionReview: (input: Args) =>

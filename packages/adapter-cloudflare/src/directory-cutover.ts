@@ -386,6 +386,9 @@ export type CarriedWrite =
   // `switches`: it forgot the scope's switch records too (the thirteenth), here and on a removal; `storage`: its
   // storage window (the seventeenth); `peers`: invalidated the bindings to it (the eighteenth).
   | { kind: 'scopeTransitioned'; tenantId: string; scopeId: string; to: ScopeStatus; lifecycle?: true; switches?: true; storage?: true; peers?: true }
+  // #5796: an archive's release over the team's limit of kept addresses, for a tenant flipped before its hostnames
+  // were cut over (the tenth family). `archivedAt` tells the scopes this archive moved from any archived before.
+  | { kind: 'keptOverLimit'; tenantId: string; scopeId: string; archivedAt: string; audit: CutoverAdminEntry }
   // The eleventh family (`directory-tenant-lifecycle.ts`): the tenant's status, for a tenant flipped before its row was its object's.
   | { kind: 'tenantStatusSet'; tenantId: string; status: TenantStatus; deletingAt: string | null }
   // A move that confirmed a copy (#1722): the move's ledger entries settled, the backfilled ones superseded;

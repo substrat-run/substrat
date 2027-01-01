@@ -1,7 +1,7 @@
 import { knowingMoves } from './scope-moved.js';
 import type {
   EgressTenantPolicy,
-  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRollbackStateWire, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -201,6 +201,7 @@ import {
   studioRemovalKeptAudit,
   deliveryRedriveAudit,
   builderSenderErasureAudit,
+  FACET_MOVE_ADMIN_ACTIONS,
   facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
@@ -605,6 +606,7 @@ import {
   type FetchLike,
   type SecretBox,
   type HostAdmin,
+  type KeptAddresses,
   type ScopeSeatResult,
   type ConnectionNamedBy,
   type ConnectionOfTenant,
@@ -1272,8 +1274,9 @@ export interface ControlPlaneStub {
     from: string[],
     action: string,
     judged: JudgedBinding[] | null,
+    release: AdminEntry,
   ): Promise<
-    | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[] }
+    | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[]; released?: string[] }
     | { ok: false; code: ErrorCode | null; message: string }
   >;
   /** #2995: a scope's children in the given statuses, oldest first. */
@@ -1413,6 +1416,7 @@ export interface ControlPlaneStub {
     audit?: AdminEntry,
   ): Promise<boolean>;
   deleteHostname(hostname: string, owner?: { tenantId: string; scopeId: string }, audit?: AdminEntry, free?: boolean): Promise<{ tenant_id: string; scope_id: string; status: string } | { kept: true } | null>;
+  keptAddresses(tenantId: string, archiving: readonly string[]): Promise<KeptAddresses>;
   listHostnames(
     filter: { tenantId?: string; scopeId?: string; status?: string; verticalSlug?: string; held?: 'include' | 'only' } & ListPage,
   ): Promise<HostnameRow[]>;
@@ -2749,7 +2753,7 @@ interface ScopeStubRpc {
   /** Track B: the rollback by wakes registered on the scope, or null. */
   facetRollbackRequested(): Promise<FacetRollbackRequest | null>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }>;
+  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -11919,6 +11923,11 @@ export class CloudflareScopeHost implements ScopeHost {
           free)) as { kept?: true } | null;
         return answer === null ? 'absent' : answer.kept ? 'kept' : 'removed';
       },
+      keptAddresses: async (actor, tenantId, opts) => {
+        const answer = await this.cp.keptAddresses(tenantId, opts?.archiving ?? []);
+        await this.recordAccess(actor, 'keptAddresses', { tenantId, scopeId: opts?.archiving?.length === 1 ? opts.archiving[0]! : null }, null, answer.kept);
+        return answer;
+      },
       listHostnames: async (actor, filter) => {
         const rows = await this.cp.listHostnames({
           tenantId: filter?.tenantId,
@@ -13956,6 +13965,7 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         const before = await this.cp.archiveScopeFamilyOrRefusal(
           tenantId, scopeId, from, 'archiveScope', opts?.judgedBindings ? [...opts.judgedBindings] : null,
+          this.adminEntry(actor, 'unbindHostname', { tenantId }, null, null),
         );
         if (!before.ok) throw before.code ? substratError(before.code, before.message) : new Error(before.message);
         for (const child of before.children) {
@@ -13970,6 +13980,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAdmin(actor, 'archiveScope', { tenantId, scopeId, vertical: before.vertical }, { status: before.status }, { status: 'archived' });
         for (const child of before.children) await this.deliverLifecycles(actor, { scopeId: child.scopeId as ScopeId });
         await this.deliverLifecycles(actor, { scopeId });
+        return { released: before.released ?? [] };
       },
       unarchiveScope: async (actor, tenantId, scopeId, opts) => {
         // An archived scope is outside `fanOut`'s status filter (#1386), so every
@@ -14990,7 +15001,7 @@ export class CloudflareScopeHost implements ScopeHost {
       /** Track B: one staff move on a scope's place, written after the scope's own answer. */
       recordFacetMove: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = facetMoveAudit.parse(entry);
-        await this.recordAdmin(actor, action === 'request' ? 'requestScopeFacetMove' : action === 'withdraw' ? 'withdrawScopeFacetMove' : 'rollBackScopeFacet', { tenantId, scopeId }, null, after);
+        await this.recordAdmin(actor, FACET_MOVE_ADMIN_ACTIONS[action], { tenantId, scopeId }, null, after);
       },
       /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
       recordBrokerDeadLetter: async (actor, entry) => {
@@ -16582,9 +16593,9 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Where one scope's move stands: the class serving it, and a move still owed. */
   async facetMoveStateLocal(
     scopeId: ScopeId,
-    /** `wakeRoute`: also the route's last move by the scope's own wake, which the staff read shows. */
+    /** `wakeRoute`, the staff read: also the route's last move by the scope's own wake, and the rollback by wakes. */
     opts: { wakeRoute?: boolean } = {},
-  ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }> {
+  ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }> {
     return this.objectFormStub(scopeId).facetMoveState(opts);
   }
 
