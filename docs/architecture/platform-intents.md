@@ -747,7 +747,9 @@ A kick that does not reach the drain object is not tried again at once: the obje
 another call makes worse. The scope goes on asking instead, and a held scope is answered `pass` only when its
 drain object took the kick. Two kicks have no ask of the scope's behind them, a return from a hold and a failed
 request staff made pending again: one of those that is lost is tried once more 15 seconds later
-(`DRAIN_KICK_LATER_TRY_MS`), after the caller has its answer.
+(`DRAIN_KICK_LATER_TRY_MS`), after the caller has its answer. That try is not stored: where it is lost too, or the
+worker stops before it, the request waits for the platform's next look at the scope, which is up to a day away once
+the scheduled pass is gone.
 
 **What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
 `Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object
