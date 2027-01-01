@@ -7818,6 +7818,32 @@ export function scopeHostContractSuite(
       expect(await host.admin.renewScopeScriptCopy(staff, t1, s, other)).not.toBeNull();
     });
 
+    it('a move recorded with `unlessMoving` is not recorded while another move of its scope is open', async () => {
+      const [s, beside] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+      for (const id of [s, beside]) await host.provisionScope(staff, { tenantId: t1, scopeId: id });
+      const refs = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s })).map((c) => c.scriptRef).sort();
+      const record = (ref: string, move: string, opts: { leaseMs?: number; unlessMoving?: string[] } = {}, id = s) =>
+        host.admin.recordScopeScriptCopy(staff, t1, id, ref, move, { role: 'source', leaseMs: 60_000, ...opts });
+      const [first, next] = [ulid(), ulid()];
+      // Both entries of a move, each asking: its own are not another's.
+      expect(await record('a', first, { unlessMoving: [] })).toBeUndefined();
+      expect(await record('b', first, { unlessMoving: [], leaseMs: 90_000 })).toBeUndefined();
+      const until = (await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s })).find((c) => c.scriptRef === 'b')!.leaseUntil;
+      expect(await record('c', next, { unlessMoving: [] })).toEqual({ movingUntil: until });
+      expect(await refs()).toEqual(['a', 'b']);
+      // Another scope's is not in the way; one that replaces the first goes on, and so does one that does not ask.
+      expect(await record('a', ulid(), { unlessMoving: [] }, beside)).toBeUndefined();
+      expect(await record('c', next, { unlessMoving: [first] })).toBeUndefined();
+      expect(await record('d', ulid())).toBeUndefined();
+      expect(await refs()).toEqual(['a', 'b', 'c', 'd']);
+      // What has ended, or whose time is up, holds nothing off.
+      for (const c of await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s })) {
+        await host.admin.settleScopeScriptCopy(staff, t1, s, c.scriptRef, c.moveId, 'retained');
+      }
+      expect(await record('e', ulid(), { unlessMoving: [], leaseMs: 0 })).toBeUndefined();
+      expect(await record('f', ulid(), { unlessMoving: [] })).toBeUndefined();
+    });
+
     it("a tenant's claim of expired copies takes only that tenant's entries (K-69, #3650)", async () => {
       const [a, b] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
       await host.provisionScope(staff, { tenantId: t1, scopeId: a });

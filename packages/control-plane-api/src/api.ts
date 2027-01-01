@@ -316,7 +316,7 @@ import type { DumpObjectRow } from '@substrat-run/contracts';
 import { ERASE_MARK_OWED_REASON, owedForTheMarkAlone, rebindRaceRefusal, rebindReviewRefusalOf, schemaObjectsGone, setSweepFailing, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertNoSignInRecordsLeft, assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
-import { SCOPE_COPY_LEASE_MS, ulidTime, COPY_RESTORE_FENCE_LAPSED, copyRestoreFence, moveUnheldOf, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
+import { type ScopeCopyRole, SCOPE_COPY_LEASE_MS, ulidTime, COPY_RESTORE_FENCE_LAPSED, copyRestoreFence, moveUnheldOf, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
 import { answerQuestion, assistantAskInput, type StaffAssistant } from './assistant.js';
@@ -467,7 +467,7 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
-import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
+import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, MOVES_ONE_WAY, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
@@ -1241,6 +1241,8 @@ export interface ControlPlaneApiOptions {
   /** #1722: how long a copy move owns its ledger entries, and so how long its restore may land
    *  (`CopyRestoreFence`). `SCOPE_COPY_LEASE_MS` unless a test needs a lease it can outlive. */
   copyLeaseMs?: number;
+  /** Whether an install is refused a move onto a script it was served from: `MOVES_ONE_WAY`, unless a test moves one back. */
+  movesOneWay?: boolean;
   /** How long a move holds its two stores still, and how long within that its route may change. `MOVE_SEAL_TIMES`
    *  unless a test needs times it can outlive. */
   moveSealTimes?: MoveSealTimes;
@@ -2283,6 +2285,27 @@ const anotherMoveUnderWay = (scopeId: ScopeId): InstallLeft => new InstallLeft(
   `another move of scope ${scopeId} is changing where it is served, so this one moved and bound nothing. Try again in a minute`,
   'another move of it was under way; promote this version again',
 );
+
+/**
+ * Record a move's first entry, and refuse it (409) while another move of the install is open. `own`: the earlier moves
+ * of the same request, which this one replaces. A preview or a fork is a copy, and its moves are not held to this.
+ */
+async function beginInstallMove(
+  admin: HostAdmin, actor: PlatformActorId, scope: Scope, script: string, moveId: string,
+  opts: { role: ScopeCopyRole; loadStamp?: string | null; leaseMs?: number }, own: readonly string[] = [],
+): Promise<void> {
+  const recorded = await admin.recordScopeScriptCopy(actor, scope.tenantId, scope.id, script, moveId,
+    { ...opts, ...(isPrimaryScope(scope) ? { unlessMoving: own } : {}) });
+  if (!recorded) return;
+  // The minute after: a try sent in the minute the other one's time ends could still be refused.
+  const at = new Date(Date.parse(recorded.movingUntil) + 60_000).toISOString().slice(11, 16);
+  throw new InstallLeft(
+    409,
+    `This app is already being moved, so this second move was not started and nothing was changed by it. Wait for the first one to finish. ` +
+      `If it does not, try again after ${at} UTC`,
+    `it was already being moved, so it was left to that move; if it still runs the version before this one after ${at} UTC, promote this version again`,
+  );
+}
 
 /** What a route answers beside the sentence of an `ExportBreakRefused`: the listing. */
 function exportBreaksOf(e: ControlPlaneError): { exportBreaks?: { affected: ExportBreak[] } } {
@@ -4267,6 +4290,7 @@ export type ControlPlaneApi = Hono<{ Variables: Vars }> & {
 export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlPlaneApi {
   const { host, authenticate, authenticateBuilder, authenticateTenantService } = options;
   const copyLeaseMs = options.copyLeaseMs ?? SCOPE_COPY_LEASE_MS;
+  const movesOneWay = options.movesOneWay ?? MOVES_ONE_WAY;
   const moveSealTimes = options.moveSealTimes ?? MOVE_SEAL_TIMES;
   const moveRetryWaitsMs = options.moveRetryWaitsMs ?? MOVE_RETRY_WAITS_MS;
   const moveMarkWaitMs = options.moveMarkWaitMs ?? MOVE_WAIT_MS;
@@ -8934,7 +8958,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const dest = await options.resolveVerticalRef?.(current.ref, scope);
     if (!source || !dest) throw new ControlPlaneError(501, 'a move between majors needs dispatch resolution for both scripts');
     // Asked here, before a store is bound or a snapshot taken, as the size is (#2450). The move asks both again.
-    await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient }, scope, current.ref, dest);
+    await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient, oneWay: movesOneWay }, scope, current.ref, dest);
     await assertCopyFits(source, scopeId, copyMaxBytes, retryTransient);
     return { scope, slug, current, newest, on, source, dest, classesLeft: await classesLeftBy(c.var.admin, actor, scope) };
   };
@@ -9678,7 +9702,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ];
       let marked: MoveMark | null | undefined;
       try {
-        for (const { ref, role } of ends) await c.var.admin.recordScopeScriptCopy(actor, tenantId, scopeId, ref, moveId, { role });
+        for (const { ref, role } of ends) await beginInstallMove(c.var.admin, actor, scope, ref, moveId, { role });
         // Again, and before the mark: it waits on another service.
         approval = await opts.approve(scope, serving.versionId);
         marked = (await markMove({ admin: c.var.admin, actor }, tenantId, scopeId, moveId, moveMarkWaitMs)).mark;
@@ -9841,7 +9865,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // A scope with no script on record may run in the target already, and that data is its own. A resolver that does not name
     // its scripts leaves it to the copy to find one store at both ends.
     const inTarget = sourceRef === servingRef || (sourceRef === null && (source.scriptRef === undefined || source.scriptRef === servingRef));
-    const judged = inTarget ? undefined : await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient }, scope, servingRef, dest);
+    const judged = inTarget ? undefined : await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient, oneWay: movesOneWay }, scope, servingRef, dest);
     const signIn = sourceRef === servingRef ? undefined
       : await signInMoveOf(c, scope, { versionId: routeOpts.bind?.versionId, from: sourceRef, ref: servingRef, source, dest });
     const settle = (ref: string, moveId: string, state: 'done' | 'retained', ifPending = true) =>
@@ -9869,12 +9893,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const beginCopy = async () => {
       const move = { moveId: sourceRef !== servingRef ? ulid() : null, restoredStamp: ulid(), recordedAt: Date.now() };
       if (!move.moveId) return move;
+      const own = [...open];
       open.add(move.moveId);
-      if (sourceRef) {
-        await c.var.admin.recordScopeScriptCopy(actor, tenantId, scopeId, sourceRef, move.moveId, { role: 'source', leaseMs: copyLeaseMs });
-      }
-      await c.var.admin.recordScopeScriptCopy(actor, tenantId, scopeId, servingRef, move.moveId,
-        { role: 'destination', loadStamp: move.restoredStamp, leaseMs: copyLeaseMs });
+      if (sourceRef) await beginInstallMove(c.var.admin, actor, scope, sourceRef, move.moveId, { role: 'source', leaseMs: copyLeaseMs }, own);
+      await beginInstallMove(c.var.admin, actor, scope, servingRef, move.moveId,
+        { role: 'destination', loadStamp: move.restoredStamp, leaseMs: copyLeaseMs }, own);
       await (signIn ? setAside : settleReplaced)(move.moveId);
       return move;
     };
@@ -9920,7 +9943,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const destMarker = attempt === 1 && judged ? judged : await retryTransient(() => dest.loadMarker(scopeId));
         if (landedStamp && (destMarker === 'unfenced' ? judged : destMarker.loadStamp !== landedStamp)) {
           // Another load. Data no move accounts for is refused there, and told to staff; the rest is another move's.
-          await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient }, scope, servingRef, dest);
+          await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient, oneWay: movesOneWay }, scope, servingRef, dest);
           throw changed();
         }
         // #2450: a page at a time into the destination's stage, so a scope of any size moves.
@@ -10441,7 +10464,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
         const expected = spec.expected;
         // Again: the copy took as long as it took, and the target may have been loaded or written to meanwhile.
-        const destMarker = await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient }, scope, spec.destRef, dest);
+        const destMarker = await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient, oneWay: movesOneWay }, scope, spec.destRef, dest);
         return carryWith(c, scope, versionId, {
           moveId: spec.moveId, erasureEpoch: spec.erasureEpoch, from: spec.sourceRef, to: spec.destRef,
           source, dest, restoredStamp: spec.restoredStamp, leasedAt: lease.renewedAt, expected, ...(destMarker ? { destMarker } : {}),
@@ -10598,7 +10621,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!ends) return null;
     const { source, dest, from, to, signIn } = ends;
     const actor = c.get('actor');
-    const destMarker = await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient }, scope, to, dest);
+    const destMarker = await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient, oneWay: movesOneWay }, scope, to, dest);
     // Before exporting or restoring anything, retain the script identity in the directory, so a
     // failed carry stays named for reap and erasure. Both entries are leased to this move: if this
     // request dies, a sweep settles them once the lease runs out, and the move can then no longer
@@ -10609,7 +10632,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // destination's entry names before the restore so a crash-recovery sweep can fence on it.
     const restoredStamp = ulid();
     const recordedAt = Date.now();
-    await c.var.admin.recordScopeScriptCopy(actor, scope.tenantId, scope.id, from, moveId, { role: 'source', leaseMs: copyLeaseMs });
+    await beginInstallMove(c.var.admin, actor, scope, from, moveId, { role: 'source', leaseMs: copyLeaseMs }, opts.replaces ? [opts.replaces] : []);
     try {
       // The unbound destination can also survive a refused bind or a failed best-effort
       // cleanup. Name it before any bytes are restored so reap and erasure can find it.
@@ -21792,7 +21815,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       leaves.set(moving.id, await classesLeftBy(admin, actor, moving));
       // Without a `base` the script is made by this serve, and the move asks it once it is there.
       const target = base ? await deps.resolveVerticalRef(ref, moving) : undefined;
-      if (target) await judgeMoveTarget({ admin, actor, retry: retryTransient }, moving, ref, target);
+      if (target) await judgeMoveTarget({ admin, actor, retry: retryTransient, oneWay: movesOneWay }, moving, ref, target);
       if (!state.signIn) continue;
       // Asked now, since the move's own checks come after the upload.
       const from = await routeOf(c, moving);

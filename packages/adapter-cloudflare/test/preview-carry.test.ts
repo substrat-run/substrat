@@ -2461,8 +2461,10 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     it('a clean-up whose wipe lands between the load and the route change of a rebind leaves no mark on the live copy', async () => {
       const { stable, target } = await servingSetup();
       const sid = await legacyInstall();
+      const wayBack = createControlPlaneApi({ ...apiOptions, movesOneWay: false });
       const move = async (how: 'adopt' | 'rebind', to: string) => {
-        const res = await moveScope(how, sid, to);
+        const res = await wayBack.request(`/tenants/${t}/scopes/${sid}/${how === 'adopt' ? 'adopt-serving' : 'rebind-vertical'}`,
+          { method: 'POST', headers: auth, ...(how === 'rebind' ? { body: JSON.stringify({ vertical: to }) } : {}) });
         expect(res.status, await res.clone().text()).toBe(200);
       };
       await move('adopt', slug);
@@ -4118,7 +4120,14 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         },
       };
     };
+    /** A move begins while another is open, as one does whose lease has run out while its request goes on. */
+    const movesTogether = () => {
+      const real = dir.admin.recordScopeScriptCopy.bind(dir.admin);
+      vi.spyOn(dir.admin, 'recordScopeScriptCopy').mockImplementation((actor, tenant, scope, ref, move, { unlessMoving: _, ...rest } = {}) =>
+        real(actor, tenant, scope, ref, move, rest));
+    };
     afterEach(() => {
+      vi.restoreAllMocks();
       paged = false;
       for (const k of Object.keys(hooks) as (keyof typeof hooks)[]) delete hooks[k];
     });
@@ -4127,6 +4136,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     // takes several pages meets this sooner: the first one's stage refuses the second (#2450).
     it('a second move that lands first, and what is written after it, stand', async () => {
       const w = await movable('late-whole', 'first');
+      movesTogether();
       let first: Response | undefined;
       hooks.restore = async (_ref, sid) => {
         if (sid !== w.sid) return;
@@ -4146,6 +4156,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     // Its load is what the late move read, and only its bind and a person's write come after.
     it('a second move that binds after the late one read its copy, and what is written after it, stand', async () => {
       const w = await movable('late-bound', 'first');
+      movesTogether();
       const loaded = deferred();
       const bind = deferred();
       hooks.restored = async (_ref, sid) => {
@@ -4173,6 +4184,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
 
     it('a deployment that predates the marker: a move that lands during the read refuses the late one', async () => {
       const w = await movable('late-unfenced', 'first');
+      movesTogether();
       unfenced.add(w.stable);
       let first: Response | undefined;
       hooks.export = async (_ref, sid) => {
@@ -4490,7 +4502,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       return { app, stable, a: ids[1]!, b: ids[2]!, install, promote };
     };
 
-    it('leaves both kinds of install to the later one, with their data, and names them', async () => {
+    it('names both kinds of install, and the later one made again serves them with their data', async () => {
       const w = await raced('overtaken');
       const legacy = await w.install('legacy');
       const routed = await w.install('v1 copy');
@@ -4504,12 +4516,14 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       };
       const res = await w.promote(w.a);
       expect(later?.status, await later?.clone().text()).toBe(200);
-      expect(await later!.json()).not.toHaveProperty('installsNotMoved');
+      // The one that is being moved is left to that move, and the later promote is to be made again for it.
+      expect(await later!.json()).toMatchObject({ installsNotMoved: [{ scopeId: legacy, intact: true, reason: expect.stringContaining('promote this version again') }] });
       expect(res.status, await res.clone().text()).toBe(200);
       expect(await res.json()).toMatchObject({
         versionId: w.b,
         installsNotMoved: [{ scopeId: legacy, overtaken: true }, { scopeId: routed, overtaken: true }],
       });
+      expect(await (await w.promote(w.b)).json()).not.toHaveProperty('installsNotMoved');
       for (const [sid, body] of [[legacy, 'legacy'], [routed, 'routed']] as const) {
         expect(await dir.admin.getScopeRecord(staff, t, sid)).toMatchObject({ servingRef: w.stable, verticalVersionId: w.b });
         expect(bodiesIn(await hostOf.get(w.stable)!.exportScopeLocal(sid))).toEqual([body]);
