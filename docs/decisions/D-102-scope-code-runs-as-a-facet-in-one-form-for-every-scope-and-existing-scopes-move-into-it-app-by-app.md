@@ -28,7 +28,7 @@ serves it. The second is not built. Deleting the old class is a step after that,
 
 **Existing data moves, app by app.** An app first ships a release that carries both forms, and from then on its
 new scopes start in a facet. Its existing scopes move after that. The order is: the trial in TEST, there and
-back; one of the owner's own apps in production, new installs only; after a quiet day, that app's existing
+back; one of the owner's own apps in production, new installs only; then, once that is seen to work, that app's existing
 install. Only when that has been seen do any other app's existing scopes move. A person takes a backup right
 before each move. A moved scope can be moved back for as long as the app's
 release carries both forms. **Each step in production is asked on its own**: the release with both forms, the
