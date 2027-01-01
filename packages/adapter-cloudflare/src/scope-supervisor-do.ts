@@ -1279,15 +1279,16 @@ export function defineScopeSupervisorDO(
      * #3466, Track B row 25: `serveCall` with the control plane's proof of the door call it came
      * through (`SignedPlatformProof`), for a method this supervisor holds to it
      * (`PLATFORM_HELD_SCOPE_METHODS`, while `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on). `routedUnder`
-     * is null where the caller holds no route token (an app that runs this class alone). The proof is
-     * never handed to the facet. Any other method ignores it.
+     * is null where the caller holds no route token (an app that runs this class alone), and `upTo` is
+     * the object form's word, as in `serveCall`. A proof is spent before the facet answers, a moved
+     * answer included. The proof is never handed to the facet. Any other method ignores it.
      */
-    async serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<ServedCall> {
+    async serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown, upTo?: number): Promise<ServedCall> {
       if (!scopeOwn.has(method) || NOT_SERVED_HERE.has(method)) {
         throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
       }
       return this.#door.through(async () => {
-        const answer = await this.#forward(method, args, routedUnder ?? undefined, proof);
+        const answer = await this.#forward(method, args, routedUnder ?? undefined, proof, upTo);
         return answer.moved ? { moved: true } : { served: answer.value };
       });
     }
