@@ -1,17 +1,20 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type ScopeTable } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { scopeRepointContractSuite } from '@substrat-run/contract-tests';
 import {
+  AUDITED_CALL_DEADLINE_MS,
   ControlPlaneError,
   createControlPlaneApi,
   drainScopePlatformRequests,
   DEV_ACTOR_HEADER,
+  UNDER_MARK_MS,
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '@substrat-run/control-plane-api';
 import { heldVersion } from '@substrat-run/contract-tests';
+import { SCOPE_MARK_MS } from '../src/directory-tenant-sign-in.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -247,6 +250,9 @@ describe('preview fork and carry re-point on real DO namespaces (#1869)', () => 
             expect: opts?.expect,
           }),
         ),
+      // As the storage says it: a store these tests fill by a load alone has no receipt that says it holds the scope.
+      listScopeTables: (sid: ScopeId) =>
+        relay(() => (host as unknown as { scopeStub(id: ScopeId): { introspectTables(): Promise<ScopeTable[]> } }).scopeStub(sid).introspectTables()),
       loadMarker: (sid: ScopeId) => relay(() => host.loadMarkerLocal(sid)),
       keptCopy: (sid: ScopeId) => relay(() => host.keptCopyLocal(sid)),
       releaseKeptCopy: (input: { scopeId: ScopeId; revision: string | null; markCopy?: ScopeLineage; loadStamp?: string | null }) =>
@@ -481,5 +487,107 @@ describe("the ScopeDO's importDump keeps capability rows in their scope (#1686)"
     await host.snapshotScopeLocal(self, snap);
     expect(capsIn(await host.exportScopeLocal(snap))).toEqual(none);
     expect(capsIn(await host.exportScopeLocal(self))).toEqual(held('d'));
+  });
+});
+
+describe('a delivery to an app and a move of it, in the directory the host runs on', () => {
+  it('the delivery marks the scope while it is sent and frees it after, and is refused while a move has the scope', async () => {
+    // A mark outlives whatever is done under it, with time left for a call given up here and still carried out there.
+    expect(SCOPE_MARK_MS - Math.max(UNDER_MARK_MS, AUDITED_CALL_DEADLINE_MS)).toBeGreaterThanOrEqual(20_000);
+
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox });
+    const staff = platformActorId.parse(ulid());
+    const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+    type Marked = { mark: string } | { refused: string };
+    const move = (verb: 'markScopeMove' | 'releaseScopeMark', ...rest: string[]) =>
+      runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (dir) =>
+        (dir as unknown as Record<string, (...args: string[]) => Marked>)[verb]!(t, s, ...rest));
+    const during: Marked[] = [];
+    let answer: ControlPlaneError | null = null;
+    const plane = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      resolveVertical: async () => ({ configureInstance: async () => {
+        during.push(await move('markScopeMove', ulid()));
+        if (answer) throw answer;
+      } }) as unknown as VerticalClient,
+      settingsMoveWaitMs: 0,
+    });
+    await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Acme' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'todo' });
+    const configure = () => plane.request(`/tenants/${t}/scopes/${s}/configure`, {
+      method: 'POST',
+      headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' },
+      body: JSON.stringify({ entries: [{ key: 'GREETING', value: 'hi' }] }),
+    });
+
+    expect((await configure()).status).toBe(200);
+    expect(during).toEqual([{ refused: 'delivering' }]);
+    const taken = await move('markScopeMove', ulid()) as { mark: string };
+    expect(taken.mark).toMatch(/^move:/);
+    expect((await configure()).status).toBe(409);
+    expect(during).toHaveLength(1);
+    await move('releaseScopeMark', taken.mark);
+    expect((await configure()).status).toBe(200);
+
+    // The app's refusal frees the scope. A call without an answer may still be carried out: no move meanwhile.
+    answer = new ControlPlaneError(422, 'not a setting of this app');
+    expect((await configure()).status).toBe(422);
+    const again = await move('markScopeMove', ulid()) as { mark: string };
+    expect(again.mark).toMatch(/^move:/);
+    await move('releaseScopeMark', again.mark);
+    answer = new ControlPlaneError(504, 'the app did not answer configure within 45 s');
+    expect((await configure()).status).toBe(504);
+    expect(await move('markScopeMove', ulid())).toEqual({ refused: 'delivering' });
+    await host.close();
+  });
+
+  it('a marked move’s bind lands only while its mark stands, and ends it', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox });
+    const { admin } = host;
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    await admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Acme' });
+    const provisioned = async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'todo' });
+      return s;
+    };
+    const [s, other] = [await provisioned(), await provisioned()];
+    const moveId = ulid();
+    await admin.recordScopeScriptCopy(staff, t, s, 'script-b', moveId, { role: 'destination', leaseMs: 60_000 });
+    const moving = async (at = s) => {
+      const given = await admin.markScopeMove!(staff, t, at, moveId);
+      if (!('mark' in given)) throw new Error(`refused: ${given.refused}`);
+      return given.mark;
+    };
+    const bind = () => admin.setScopeServingRef(staff, t, s, 'script-b', { confirmMove: { moveId, source: 'retained', marked: true } });
+    const refused = async () => {
+      await expect(bind()).rejects.toMatchObject({ code: 'precondition_failed' });
+      expect((await admin.getScopeRecord(staff, t, s))!.servingRef ?? null).toBeNull();
+      expect((await admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: s })).map((c) => c.state)).toEqual(['pending']);
+    };
+
+    // The move's mark on another scope is none here, and neither is a delivery's.
+    await moving(other);
+    await refused();
+    const settings = (await admin.markScopeSettings!(staff, t, s))!.mark;
+    await refused();
+    await admin.releaseScopeSettings!(staff, t, s, settings);
+    const released = await moving();
+    await admin.releaseScopeSettings!(staff, t, s, released);
+    await refused();
+    const lapsed = await moving();
+    await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_dir, state) =>
+      state.storage.sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE token = ?`, lapsed));
+    await refused();
+
+    // A bind refused for another reason leaves the move its mark.
+    await moving();
+    await expect(admin.setScopeServingRef(staff, t, s, 'script-b', { expectedErasureEpoch: 9, confirmMove: { moveId, source: 'retained', marked: true } })).rejects.toMatchObject({ code: 'precondition_failed' });
+    expect(await admin.markScopeSettings!(staff, t, s)).toBeNull();
+    await bind();
+    expect(await admin.markScopeSettings!(staff, t, s)).toMatchObject({ servingRef: 'script-b' });
+    await host.close();
   });
 });

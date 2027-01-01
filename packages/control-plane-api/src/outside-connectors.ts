@@ -57,12 +57,13 @@ import {
   type OutsideConnectorManifest,
   type OutsideConnectorReleaseAudit,
   type PlatformActorId,
+  type TenantId,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { ulid, type HostAdmin, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord } from '@substrat-run/kernel';
 import { bundleDigestOf } from './bundle-digest.js';
 import type { OutsideConnectorReleaseOf } from './connection-relay.js';
-import { PLATFORM_MODULES } from './platform-entry.js';
+import { reservedModuleName } from './platform-entry.js';
 
 /** Where a release's bytes are kept. The store-driver release bucket's interface satisfies it. */
 export interface OutsideConnectorReleaseBytes {
@@ -146,7 +147,7 @@ export function decodeOutsideConnectorRelease(raw: unknown): DecodedOutsideConne
   let total = 0;
   const modules = parsed.data.modules.map((m): Module => {
     if (names.has(m.name)) throw new ControlPlaneError(422, `an outside connector release ships '${m.name}' twice`);
-    if (PLATFORM_MODULES.has(m.name)) throw new ControlPlaneError(422, `'${m.name}' is a module the platform adds; a release may not ship it`);
+    if (reservedModuleName([m.name])) throw new ControlPlaneError(422, `'${m.name}' is a module the platform adds; a release may not ship it`);
     names.add(m.name);
     const content = decodeBase64(m.contentBase64);
     total += content.byteLength;
@@ -660,6 +661,11 @@ export async function selectOutsideConnectorRelease(input: {
       });
     }
   }
+  // A first pin touches no grant, so a connection holding a key the release does not name is connected again instead.
+  if (from === null) {
+    const extra = await unnamedConnectionGrants(admin, actor, connection.tenantId, connection.id, target.release.manifest.grants);
+    if (extra.length > 0) throw substratError('conflict', `connection ${connection.id} holds keys release ${to} of '${provider}' does not name; connect the account again`, { reason: OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON });
+  }
   const { approvalId } = target.approval;
   if (!(await admin.selectOutsideConnectorRelease(actor, { connectionId: connection.id, from, to, approvalId }))) throw movedMeanwhile();
   const still = await liveOutsideConnectorApproval({ admin, actor, provider, digest: to });
@@ -856,4 +862,44 @@ export async function callOutsideConnector(input: {
     return { ...answer.data, result: result.data };
   }
   return answer.data;
+}
+
+/** A live grant of a connection that its release's manifest does not name. */
+export type UnnamedGrant = { permission: string; scopeId: string | null };
+
+/** Every live grant `connection` holds, on any scope, that `named` does not list. */
+export async function unnamedConnectionGrants(
+  admin: Pick<HostAdmin, 'listConnectionGrants'>,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  connectionId: string,
+  named: readonly string[],
+): Promise<UnnamedGrant[]> {
+  const kept = new Set(named);
+  return (await admin.listConnectionGrants(actor, tenantId))
+    .filter((g) => g.connectionId === connectionId && g.revokedAt === null && !kept.has(g.permission))
+    .map((g) => ({ permission: g.permission, scopeId: g.scopeId }));
+}
+
+/**
+ * A connection pinned to its release holds the release's grants. Before the pin, every other key it holds is
+ * taken back, on every scope it holds one, so a failure leaves it unpinned and the next try does it all again.
+ * A tenant-wide key has no scope-level take-back: it is refused, and the account is connected again.
+ */
+export async function takeBackUnnamedGrants(
+  admin: Pick<HostAdmin, 'listConnectionGrants' | 'revokeFromConnection'>,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  connectionId: string,
+  named: readonly string[],
+): Promise<void> {
+  const extra = await unnamedConnectionGrants(admin, actor, tenantId, connectionId, named);
+  if (extra.some((g) => g.scopeId === null)) throw substratError('conflict', 'this connection holds keys its release does not name; connect the account again', { reason: OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON });
+  const seen = new Set<string>();
+  for (const g of extra) {
+    const key = `${g.scopeId}\u0000${g.permission}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    await admin.revokeFromConnection(actor, { connectionId, permission: g.permission as never, node: { tenantId, scopeId: g.scopeId as never } });
+  }
 }

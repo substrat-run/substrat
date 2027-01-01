@@ -1,3 +1,4 @@
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -44,6 +45,8 @@ describe('a route whose default is an act reads its body strictly (#1724)', () =
         calls.push(`export ${ref} ${sid}`);
         return { tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null };
       },
+      listScopeTables: async () => [],
+      loadMarker: async () => 'unfenced',
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         calls.push(`restore ${ref} ${sid}`);
         storeOf(ref).set(sid, tables);
@@ -132,7 +135,7 @@ describe('a route whose default is an act reads its body strictly (#1724)', () =
         const id = ulid();
         await host.admin.publishVersion(staff, {
           id, verticalSlug: slug, version, manifestDigest: `m-${version}`, permissionDigest: 'p',
-          migrationDigest: 'g', deploymentRef: `${slug}-${id.toLowerCase()}`,
+          migrationDigest: 'g', deploymentRef: `${slug}-${id.toLowerCase()}`, manifestJson: JSON.stringify({ bindings: [SCOPE_STORE_BINDING] }),
         });
         return id;
       };

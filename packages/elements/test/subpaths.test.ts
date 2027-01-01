@@ -8,17 +8,32 @@
 import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 
-const ELEMENTS = ['assistant', 'auth-gate', 'avatar', 'date-input', 'entity-form', 'entity-table', 'kanban', 'reference-picker', 'user-menu'];
+const ELEMENTS = ['activity', 'app-shell', 'assistant', 'attachments', 'auth-gate', 'avatar', 'chart', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'filter-bar', 'kanban', 'reference-picker', 'row-menu', 'stat-tile', 'user-menu'];
 
-/** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, and `./entity-form` the date input and reference picker it draws. */
+/** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, `./app-shell` draws the user menu, `./entity-detail` the table its related lists are, and `./entity-form` the date input and reference picker it draws. */
 const CARRIES: Record<string, string[]> = {
+  './app-shell': ['app-shell', 'avatar', 'user-menu'],
+  './app-shell-model': [],
   './assistant': ['assistant'],
   './assistant-model': [],
+  './activity': ['activity'],
+  './activity-model': [],
+  './attachments': ['attachments'],
+  './row-menu': ['row-menu'],
+  './row-menu-model': [],
+  './chart': ['chart'],
+  './chart-model': [],
+  './stat-tile': ['stat-tile'],
+  './attachments-model': [],
   './auth-gate': ['auth-gate'],
   './avatar': ['avatar'],
   './user-menu': ['avatar', 'user-menu'],
-  './entity-table': ['entity-table'],
+  './entity-detail': ['entity-detail', 'entity-table', 'filter-bar'],
+  './entity-detail-model': [],
+  './entity-table': ['entity-table', 'filter-bar'],
   './entity-table-model': [],
+  './filter-bar': ['filter-bar'],
+  './filter-bar-model': [],
   './kanban': ['kanban'],
   './kanban-model': [],
   './date-input': ['date-input'],
@@ -29,6 +44,12 @@ const CARRIES: Record<string, string[]> = {
   './reference-picker-model': [],
   './session': [],
   './controls': [],
+  './controls/accordion': [],
+  './controls/drawer': [],
+  './controls/toast': [],
+  './controls/tooltip': [],
+  './controls/pagination': [],
+  './controls/number-input': [],
 };
 
 /** `./jsx` is types and `./themes/*` is CSS, so neither has a module graph to hold. */
@@ -78,7 +99,7 @@ describe('subpaths', () => {
     expect(ELEMENTS.filter((element) => reached.has(element))).toEqual([...elements].sort());
   });
 
-  it.each(['./assistant-model', './date-input-model', './entity-form-model', './entity-table-model', './kanban-model', './reference-picker-model', './session'])('%s imports nothing, so a helper costs no element', (path) => {
+  it.each(['./assistant-model', './date-input-model', './entity-form-model', './filter-bar-model', './kanban-model', './reference-picker-model', './session'])('%s imports nothing, so a helper costs no element', (path) => {
     expect([...reach(path.slice(2))]).toEqual([path.slice(2)]);
   });
 
@@ -89,5 +110,49 @@ describe('subpaths', () => {
   it('gives every module the root exports a subpath, so no helper forces the root import', () => {
     const modules = runtimeImports(sourceOf('index')).map((spec) => spec.replace(/\.js$/, ''));
     expect(exported).toEqual(expect.arrayContaining(modules));
+  });
+
+  it('has the app shell’s model reach only the shared link rule', () => {
+    expect([...reach('app-shell-model')].sort()).toEqual(['app-shell-model', 'internal/safe-href']);
+  });
+
+  it('keeps the app shell off the root: only /app-shell and /app-shell-model carry it', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('app-shell'))).toEqual([]);
+    expect(sourceOf('index')).not.toMatch(/app-shell/);
+  });
+
+  it('keeps the detail view off the root, and its model clear of every element', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('entity-detail'))).toEqual([]);
+    const reached = reach('entity-detail-model');
+    expect(ELEMENTS.filter((element) => reached.has(element))).toEqual([]);
+    expect([...reached].filter((spec) => !spec.startsWith('.') && !/^(entity-|filter-bar-model|internal\/)/.test(spec))).toEqual([]);
+  });
+
+  it('has the table’s model reach only the filter bar’s, and neither reach an element', () => {
+    expect([...reach('entity-table-model')].sort()).toEqual(['entity-table-model', 'filter-bar-model']);
+  });
+
+  it('keeps the filter bar off the root: only /filter-bar and /filter-bar-model carry it, and the table carries it', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('filter-bar'))).toEqual([]);
+  });
+
+  it('keeps the row menu off the root: the table loads it on first use, and its model reaches the table’s model alone', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('row-menu'))).toEqual([]);
+    expect([...reach('row-menu-model')].sort()).toEqual(['entity-table-model', 'filter-bar-model', 'row-menu-model']);
+  });
+
+  it('keeps the chart and the tile off the root, and the chart model importing nothing', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => /chart|stat-tile/.test(spec))).toEqual([]);
+    expect([...reach('chart-model')]).toEqual(['chart-model']);
+  });
+
+  it('keeps the activity strip off the root, and its model importing nothing', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('activity'))).toEqual([]);
+    expect([...reach('activity-model')]).toEqual(['activity-model']);
+  });
+
+  it('keeps the attachments panel off the root, and its model to the one address rule', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('attachments'))).toEqual([]);
+    expect([...reach('attachments-model')].sort()).toEqual(['attachments-model', 'internal/safe-href']);
   });
 });

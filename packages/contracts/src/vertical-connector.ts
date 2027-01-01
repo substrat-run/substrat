@@ -5,8 +5,10 @@ import { instant, permissionKey, scopeId, tenantId } from './ids.js';
 import { connectionActivitySource, connectionId, connectionProvider } from './connections.js';
 import { connectionLandingOperation, connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
+import { connectorPersonWait } from './connection-person-wait.js';
 import { credentialBinding } from './credential-binding.js';
 import { recordedConnector } from './dev-recording.js';
+import { CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS } from './connector-call-limits.js';
 import { connectorWebhookDeclaration, connectorWebhookDelivery } from './connector-webhook.js';
 import { connectorFieldInjection, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
@@ -84,6 +86,17 @@ export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' |
   return field.secret && field.sentTo && field.sentTo.hosts.length > 0 && field.injectAs && field.injectAs.as !== 'sigv4' ? field.injectAs : null;
 }
 
+/** The shortest and the longest interval an app's connector may ask to be swept at, in minutes. */
+export const CONNECTOR_SWEEP_EVERY_MINUTES_MIN = 15;
+export const CONNECTOR_SWEEP_EVERY_MINUTES_MAX = 1440;
+const SWEEP_EVERY_WORDS = `sweepEveryMinutes is a whole number of minutes, from ${CONNECTOR_SWEEP_EVERY_MINUTES_MIN} to ${CONNECTOR_SWEEP_EVERY_MINUTES_MAX} (a day)`;
+/** How often a connector asks to be swept. One message for every way to be wrong, since a push prints it. */
+export const connectorSweepEveryMinutes = z
+  .number({ error: SWEEP_EVERY_WORDS })
+  .int(SWEEP_EVERY_WORDS)
+  .min(CONNECTOR_SWEEP_EVERY_MINUTES_MIN, SWEEP_EVERY_WORDS)
+  .max(CONNECTOR_SWEEP_EVERY_MINUTES_MAX, SWEEP_EVERY_WORDS);
+
 /**
  * The static half of one `defineConnectors` entry (§5.1), as the push manifest carries it.
  *
@@ -121,6 +134,9 @@ export const verticalConnectorDeclaration = z
       .refine((es) => new Set(es).size === es.length, { message: 'routed event types must be unique' }),
     sweeps: z.boolean(),
     sweepsConnection: z.literal(true).optional(),
+    // How often the connection is swept after a sweep that went well. Optional, so a manifest without it reads
+    // as it did before the field existed, and is swept at the platform's own cadence.
+    sweepEveryMinutes: connectorSweepEveryMinutes.optional(),
     binds: z.boolean(),
     dispatches: z.boolean(),
     // #4315: the code answers a presigned read of one item (`presign`), signed by this scheme, so
@@ -241,6 +257,9 @@ export const verticalConnectorDeclaration = z
     if (d.sweepsConnection && !d.sweeps) {
       ctx.addIssue({ code: 'custom', path: ['sweepsConnection'], message: 'a connector that sweeps a whole connection also sweeps one binding (sweeps: true)' });
     }
+    if (d.sweepEveryMinutes !== undefined && !d.sweeps) {
+      ctx.addIssue({ code: 'custom', path: ['sweepEveryMinutes'], message: 'sweepEveryMinutes says how often sweep runs, and this connector defines no sweep' });
+    }
     if (d.dispatches !== d.events.length > 0) {
       ctx.addIssue({
         code: 'custom',
@@ -275,8 +294,6 @@ export const CONNECTOR_CALL_STATE_MAX_BYTES = 512 * 1024;
 export const CONNECTOR_CALL_STATE_MAX_KEYS = 2000;
 /** Recorded uses one call may report. */
 export const CONNECTOR_CALL_MAX_USES = 100;
-/** Bindings one `sweep-connection` call carries (#3376). A connection with more is swept per binding. */
-export const CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS = 100;
 /** Landing inputs one `sweep-connection` answer may carry, across every scope (#3376). More waits for `more`. */
 export const CONNECTOR_CONNECTION_SWEEP_MAX_LANDS = 500;
 
@@ -570,7 +587,8 @@ function connectorCallRequestOf<
   N extends z.ZodRawShape,
   M extends z.ZodRawShape,
   R extends z.ZodRawShape,
->(provider: P, probeExtra: C, sweepExtra: S, dispatchExtra: D, connectionExtra: N, sendExtra: M, reconcileExtra: R) {
+  W extends z.ZodRawShape,
+>(provider: P, probeExtra: C, sweepExtra: S, dispatchExtra: D, connectionExtra: N, sendExtra: M, reconcileExtra: R, sweepRoleExtra: W) {
   const connection = connectorCallConnectionOf(provider, connectionExtra);
   return z
     .discriminatedUnion('role', [
@@ -612,6 +630,7 @@ function connectorCallRequestOf<
           binding: verticalConnectorBinding,
           state: connectorCallState,
           ...sweepExtra,
+          ...sweepRoleExtra,
         })
         .strict(),
       // #3377 (Scrive first): the return path of a connector whose own records say where an answer
@@ -755,7 +774,7 @@ function connectionIsForProvider(parsed: unknown, ctx: z.RefinementCtx): void {
   }
 }
 
-const verticalCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra, {}, {});
+const verticalCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra, {}, {}, {});
 
 /**
  * #4806: one verified webhook delivery, handed to the app after the platform answered the provider.
@@ -884,6 +903,11 @@ export const CONNECTOR_DESCRIBE_PATH = '/internal/connector-describe';
 export const connectorScriptDescription = z.object({
   provider: firstPartyConnectorProvider,
   credentialBinding: z.boolean(),
+  /**
+   * It serves a `sweep` that lands through the door the call carries (§5.1). Absent from a version that
+   * does not, which a control plane reads as no: that sweep stays in process.
+   */
+  sweepDoor: z.boolean().optional(),
 });
 export type ConnectorScriptDescription = z.infer<typeof connectorScriptDescription>;
 
@@ -906,7 +930,8 @@ export type ConnectorScriptDescription = z.infer<typeof connectorScriptDescripti
  * A dispatch may also carry what the platform opened for it (`opened`, #3377): see {@link connectorCallOpened}.
  *
  * A first-party call has one role a vertical's has not: `checkout` (#3377, Stripe first), see
- * {@link connectorCheckoutCall}.
+ * {@link connectorCheckoutCall}. `prepare` is no member either: it is a call of its own, made in the
+ * control plane's process alone ({@link connectorPrepareCall}).
  */
 const firstPartyCallRequest = connectorCallRequestOf(
   firstPartyConnectorProvider,
@@ -925,6 +950,11 @@ const firstPartyCallRequest = connectorCallRequestOf(
   // §5.1 (owner decision 2026-12-08): a reconcile placed on a script carries the door the router signed for
   // it, through which it lands (`connector-landing-door.ts`), and the credential's binding, as a send does.
   // One served in process is handed its doors.
+  { door: connectorLandingDoor.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
+  // §5.1, for a scope's sweep (the same door, the same binding, both optional): a sweep placed on a script
+  // that lands as it goes, through the door the router signed for it, as a reconcile does. A sweep served in
+  // process carries neither, and a script built before these fields existed refuses a call carrying one
+  // (the contract is strict), so a rollback between the declaration and the call sends nothing half.
   { door: connectorLandingDoor.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
 );
 
@@ -963,6 +993,42 @@ export type ConnectorScriptCallRequest = z.infer<typeof connectorScriptCallReque
 export function connectorScriptCallBody(request: unknown): string {
   return JSON.stringify(connectorScriptCallRequest.parse(request));
 }
+
+/**
+ * #3377 (D-73, WooCommerce first): finish a credential a person entered, before it is checked and
+ * stored: judge it, ask the provider what it is for, and answer the credential to store. `previous` is
+ * the credential the connection holds, absent at a first connect; there is no connection to name yet.
+ * The answer's `result` is {@link connectorPrepareResult}.
+ *
+ * The answer carries a credential, so the call is made in the control plane's own process and nowhere
+ * else: it is deliberately not a member of {@link connectorScriptCallRequest}, which is all the router
+ * sends a script ({@link connectorScriptCallBody} refuses it). Optional: a connector that prepares
+ * nothing does not serve it. The offline half of a preparation (D-93 Q4) is no call.
+ */
+export const connectorPrepareCall = z
+  .object({
+    role: z.literal('prepare'),
+    provider: firstPartyConnectorProvider,
+    candidate: z.record(z.string(), z.string()),
+    previous: z.record(z.string(), z.string()).optional(),
+    config: connectorScriptConfig.optional(),
+  })
+  .strict();
+export type ConnectorPrepareCall = z.infer<typeof connectorPrepareCall>;
+
+/**
+ * The roles a connector script's signed door covers (docs/rfc/connector-scripts.md §3.5, D-73): the
+ * router signs a call to a script with its K-58 key only for these, behind its `CONNECTOR_SCRIPT_WIRE`
+ * switch, and a script whose wire state is `signed-only` refuses every other role before it runs
+ * anything, signed or not. A script keeps no nonce memory, so a role is listed only when a replay inside
+ * the envelope's window acts on nothing outside: the probes mint a token and make one authenticated read.
+ * A role that acts at the provider joins only once something stops a second act, and one that carries
+ * bytes beside the call only once its declarations carry their digests.
+ */
+export const CONNECTOR_SCRIPT_SIGNED_ROLES = Object.freeze(['probe-candidate', 'probe'] as const);
+
+/** The header a connector script answers its wire state in (`legacy-only`, `dual` or `signed-only`), for the router's log line. */
+export const CONNECTOR_SCRIPT_WIRE_STATE_HEADER = 'x-substrat-wire-state';
 
 const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
 
@@ -1010,6 +1076,28 @@ export const connectorCallFailure = z
      * Read by that caller alone; every other caller of a failure ignores it, as it did before the field.
      */
     land: connectorCallLandings.optional(),
+    /**
+     * A failed `sweep` that had begun nothing in its scope: no landing, no operation, no upload. An app's
+     * connector lands in its own deployment, where the platform does not see it, so only the app's host can
+     * say so. Counted by what was begun, never by what succeeded: a landing whose answer was lost was begun.
+     * Absent says nothing either way.
+     */
+    nothingLanded: z.literal(true).optional(),
+    /**
+     * A failed `sweep` or `sweep-connection` that can only go on once a person has done something at the
+     * provider. The platform then stops the scheduled calls until that is done, and says so on the connection.
+     */
+    waitsForPerson: connectorPersonWait.optional(),
+    /**
+     * A calendar-style connector that was sent on to another host than the one it was admitted to: the host, and
+     * nothing else (no scheme, port, path or query), for the platform to judge and, if it admits it, call again with
+     * that host admitted in the call's egress and in the credential's binding. The script trusts nothing the
+     * platform says back and never receives a URL; this is a request, not a decision.
+     */
+    hop: z
+      .object({ host: z.string().min(1).max(253).regex(/^[a-z0-9.-]+$/) })
+      .strict()
+      .optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {
@@ -1139,3 +1227,15 @@ export type ConnectorConnectionSweepResult = z.infer<typeof connectorConnectionS
  */
 export const connectorBindResult = z.object({ options: z.record(z.string(), z.unknown()), label: sourceBindingLabel.optional() });
 export type ConnectorBindResult = z.infer<typeof connectorBindResult>;
+
+/**
+ * `result` of a `prepare` call: the credential to store, with the expiry the provider knows (`null`
+ * clears the one the connection holds, absent leaves it), or why it will not be stored, in words for
+ * the person connecting. A refusal is the call's answer, not its failure: `422` for a credential that
+ * will not do, `503` for a provider that did not say. Its words carry no credential.
+ */
+export const connectorPrepareResult = z.union([
+  z.object({ secret: z.record(z.string(), z.string()), expiresAt: instant.nullable().optional() }).strict(),
+  z.object({ refusal: z.object({ status: z.union([z.literal(422), z.literal(503)]), error: z.string().min(1).max(600) }).strict() }).strict(),
+]);
+export type ConnectorPrepareResult = z.infer<typeof connectorPrepareResult>;

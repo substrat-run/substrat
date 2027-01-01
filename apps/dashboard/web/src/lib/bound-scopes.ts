@@ -22,6 +22,9 @@ interface DeploymentLike {
  * that lies; the server refusing is the guard, this is what keeps the dialog honest about it.
  */
 
+/** What a person types to delete a snapshot fork without a copy (#5537). The worker's twin re-checks it. */
+export const WITHOUT_COPY_PHRASE = 'delete without a copy';
+
 /** Whether what was typed arms retiring `count` scopes: the count itself, in digits. */
 export function isRetireArmed(typed: string, count: number): boolean {
   return count > 0 && typed.trim() === String(count);
@@ -143,4 +146,14 @@ export function moveBindings<R extends MoveReviewLike>(scopes: readonly R[]): Re
  */
 export function reviewMoved(reason: string | undefined): boolean {
   return reason === 'rebind_review_stale' || reason === 'rebind_review_unbound';
+}
+
+/**
+ * What a retire says of the installs some of whose stored data could not be deleted (#5537), after
+ * its count. Only what holds: the plane recorded it. No next step is offered: nothing follows it up today. Empty when none.
+ */
+export function dataLeftWords(dataLeft: readonly string[] | undefined, scopes: readonly { id: string; slug: string }[]): string {
+  if (!dataLeft || dataLeft.length === 0) return '';
+  const names = dataLeft.map((id) => scopes.find((s) => s.id === id)?.slug ?? id).join(', ');
+  return ` Some stored data of ${names} could not be deleted; we have recorded it.`;
 }

@@ -18,6 +18,8 @@ import {
   type RouteTarget,
 } from '@substrat-run/contracts';
 import {
+  freshPeerCallRead,
+  freshRouteRead,
   peerCallKvKey,
   readModelPeerCallLookup,
   readModelPeerCallRead,
@@ -250,6 +252,32 @@ export function createRouteResolver(controlPlane: DurableObjectNamespace): Route
       controlPlane.idFromName('control-plane'),
     ) as unknown as HostnameReader;
     return toRouteTarget(await cp.readRoute(normalizeHostname(hostname)));
+  };
+}
+
+/**
+ * A route asked of the directory again, never of the read model: a copy of the scope the router routed to
+ * answered that it is no longer the one served (`SCOPE_MOVED_HEADER`). With the router's memory (`cache`), what
+ * it kept for the hostname is dropped and the directory's answer is kept in its place, so the requests after
+ * this one read it there. The directory is asked to publish what it answers, as on any miss. Where the
+ * directory's own answer is already held and `reuse` takes it (another script for the same scope), it is
+ * answered from memory without a read: of the requests refused during one move, only the first pays.
+ */
+export function createFreshRouteResolver(opts: {
+  controlPlane: DurableObjectNamespace;
+  cache?: RouteMemoryCache;
+  now?: () => number;
+}): (hostname: string, reuse?: (target: RouteTarget) => boolean) => Promise<RouteTarget | undefined> {
+  const directory = async (hostname: string) => {
+    const cp = opts.controlPlane.get(opts.controlPlane.idFromName('control-plane')) as unknown as HostnameReader;
+    return cp.readRoute(hostname, { publish: true });
+  };
+  const read: ReturnType<typeof freshRouteRead> = opts.cache
+    ? freshRouteRead({ cache: opts.cache, directory, ...(opts.now ? { now: opts.now } : {}) })
+    : (hostname) => directory(hostname);
+  return async (hostname, reuse) => {
+    const taken = reuse ? (row: RouteRowLike) => { const t = toRouteTarget(row); return t !== undefined && reuse(t); } : undefined;
+    return toRouteTarget(await read(normalizeHostname(hostname), taken));
   };
 }
 
@@ -675,7 +703,20 @@ export function createPeerCallResolver(
    * for the target app (`ENVIRONMENT_RECORDED_PEER_CALLS`). Off, such a caller is refused as before.
    */
   opts?: { recorded?: boolean },
-): (caller: PeerCaller, target: string, scopeId?: string, personCall?: boolean) => Promise<PeerCallDecision> {
+): (
+  caller: PeerCaller,
+  target: string,
+  scopeId?: string,
+  personCall?: boolean,
+  /**
+   * Asked again: the target's copy answered that it is no longer the one served (`SCOPE_MOVED_HEADER`). What
+   * the router's memory kept for the call is dropped first. A call as the app is then asked of the directory,
+   * never of KV; a person's call reads published entries alone, as it always does. A call as the app whose
+   * directory answer is already held, and taken by `reuse`, is answered from it without a read.
+   */
+  fresh?: boolean,
+  reuse?: (decision: PeerCallDecision) => boolean,
+) => Promise<PeerCallDecision> {
   // Per call, never held: a stub belongs to the request that created it (see above).
   // `explain` (#3707): only `on` asks the directory to say why it answers, so `compare`'s ask is unchanged.
   const directory = (publish: boolean, explain = false) => (k: PeerCallKey & { serving?: string }): Promise<PeerCallTargetRowLike> => {
@@ -693,7 +734,8 @@ export function createPeerCallResolver(
   };
   const read = peerCallRead(directory, readModel);
   const readPerson = readModel && readModelPeerCallLookup({ ...readModel, memoryTtlMs: PERSON_PEER_MEMORY_TTL_MS }, 'person:');
-  return async (caller, target, scopeId, personCall) => {
+  const readFresh = readModel && freshPeerCallRead({ cache: readModel.cache, directory: directory(true), ...(readModel.now ? { now: readModel.now } : {}) });
+  return async (caller, target, scopeId, personCall, fresh, reuse) => {
     if (caller.depth >= PEER_CALL_DEPTH_MAX) {
       return { outcome: 'refused', code: 'forbidden', message: callDepthMessage(caller.depth) };
     }
@@ -709,6 +751,10 @@ export function createPeerCallResolver(
     const key: PeerCallKey = { tenantId: caller.tenantId, callerScopeId: caller.scopeId, callerVertical: caller.vertical, vertical: target, ...(scopeId === undefined ? {} : { scopeId }) };
     // D-96: only published routing facts can authorize a person call. Keep their short memory
     // lifetime separate from the regular peer cache, which can also contain directory answers.
+    if (fresh === true && personCall === true && readModel) {
+      const kvKey = peerCallKvKey(key);
+      for (const k of [`answer:${kvKey}`, kvKey, `person:${kvKey}`]) readModel.cache.delete(k);
+    }
     if (personCall === true) {
       const missKey = `person-miss:${peerCallKvKey(key)}`;
       const now = readModel?.now ?? Date.now;
@@ -746,6 +792,10 @@ export function createPeerCallResolver(
     if (scopeId !== undefined && caller.serving?.scopeId === scopeId && servingNamed(caller.serving.vertical, target)) {
       const row = await directory(false)({ ...key, serving: scopeId });
       return peerCallDecisionOf(caller, target, row, scopeId, true);
+    }
+    if (fresh === true) {
+      const taken = reuse ? (row: PeerCallTargetRowLike) => reuse(peerCallDecisionOf(caller, target, row, scopeId)) : undefined;
+      return peerCallDecisionOf(caller, target, await (readFresh ? readFresh(key, taken) : directory(true)(key)), scopeId);
     }
     return read(key, (row) => peerCallDecisionOf(caller, target, row, scopeId));
   };

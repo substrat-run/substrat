@@ -116,6 +116,16 @@ export function platformContractSuite(adapterName: string, makeFixture: () => Pr
       expect(rows).toHaveLength(2);
     });
 
+    it('writes a region pause and resume to the admin log as platform rows', async () => {
+      await fixture.host.admin.recordRegionPause(staff, { regionId: 'west', paused: true, placedScopes: 2 });
+      await fixture.host.admin.recordRegionPause(staff, { regionId: 'west', paused: false });
+      const rows = await fixture.host.admin.auditLog(staff, { action: ['pauseRegion', 'resumeRegion'] });
+      expect(rows.map((r) => [r.action, r.tenantId, r.after])).toEqual(
+        expect.arrayContaining([['pauseRegion', null, { regionId: 'west', placedScopes: 2 }], ['resumeRegion', null, { regionId: 'west' }]]),
+      );
+      expect(rows).toHaveLength(2);
+    });
+
     it("writes an install confirmed in the studio to the holding tenant's admin log, and refuses a scope that is not its", async () => {
       const after = { vertical: 'acme/store-plugin', versionId: 'v-1', issuer: 'https://login.acme.test', sub: 'person-1', installScopeId: scopeId.parse(ulid()), reviewDigest: 'a'.repeat(64) };
       await fixture.host.admin.confirmStudioInstall!(staff, { tenantId: t, scopeId: s, ...after });

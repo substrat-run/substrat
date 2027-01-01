@@ -35,7 +35,7 @@ logged, and the permission suite in `packages/contract-tests` holds all of that.
 refused checks are built too, in the scope-local `_substrat_denials` twin §4.6 describes,
 with the reader #867 gave it. So is the retention half: the
 platform sweep's last phase (`packages/kernel/src/platform-sweep.ts`) ships drained
-batches to Tier 2 as `access-log/<firstId>-<lastId>.ndjson` in R2 and prunes what it
+batches to Tier 2 as `access-log/<firstId>-<lastId>-<digest>.ndjson` in R2 and prunes what it
 shipped, and old batches age out of R2 on their own window
 ([#557](https://github.com/substrat-run/substrat/issues/557)). What is **not** built
 is a read surface: the log is queried through `HostAdmin.accessLog`, with no HTTP route
@@ -382,6 +382,19 @@ Three decisions worth not re-litigating:
   the wipe, its snapshot forks go after it too, and a repeated Delete goes on from where the copy is. Until the wipe is done the app still counts toward the team's storage (intended). Once deletion has begun the dashboard's record of the app is marked (`failed`, `delete_unfinished`) before its names go, and the lists, the registration passes, Retry and recovery all leave it alone; if staff bring the archived scope back after that, the row stays "Deletion not finished" until Delete is pressed again, and nothing un-marks it by itself. The staff way past a refused copy is
   still explicit: a plain archive (the console's Archive, which sends no body), the copy taken as a job
   (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
+- **A fork's delete may take a copy first** (#5537): `POST …/scopes/:s/delete`, with an optional `{ "plan": … }`. The plan is
+  compared as an archive's is, before the copy and again after it; the copy is taken and checked while the names are still bound, and
+  one that cannot be made refuses the delete with the fork as it was. The console's retire and the dashboard's Retire use it.
+  `DELETE …/scopes/:s` is unchanged and takes no copy. It is a route of its own rather than a field on the `DELETE`, so a control
+  plane that cannot take the copy has no route to act on: a newer client is refused there and nothing is deleted.
+  **No route reads a deleted fork's copy**: the fork's row goes with it, and the backup download and restore look that row up,
+  so the object is only held, for up to `FORK_DELETE_COPY_DAYS` (30, K-84's window). An erasure of a person does not rewrite a
+  stored copy. No procedure for bringing such a fork back is written.
+  A fork holds a copy of real people's data, so **a refused copy is never a dead end**: the refusal is marked `copyRefused`, and
+  `{ "withoutCopy": { "reason": … } }` on the same route then deletes the fork without one, the reason going into the
+  `deleteSnapshot` audit entry. The console (on a single
+  retire) and the dashboard's Retire offer it only after such a refusal, behind a typed phrase. A delete of an app still takes its
+  forks with it and asks for no copy of them.
 - **A retirement may be held to the plan the person confirmed** (#4696). `GET …/retire-plan` answers the
   scope's family (its unreaped children and itself), each member's status, archive time and archived-from
   status and whether it is a fork, every name bound to them, and `plan`, a digest of all of it. The whole
@@ -431,12 +444,13 @@ bounded by key destruction — this window is the cost/hygiene bound, not the pr
 backup window allows removal on the next sweep. The archive window (`SCOPE_RETENTION_DAYS`) is a day at
 least: `0` reads as unset. Past it the sweep reaps an app only on a whole copy taken since its archive, and
 takes none itself: an app without one stays archived and is recorded as a failure for staff, asked again a day later, until
-one is taken. A copy counts only if it will still be there 30 days after the reap: with `SCOPE_BACKUP_RETENTION_DAYS` set, one older than that window less 30 days does not (the age prune deletes it at the window, whatever end the reap gave), so a window under 30 days leaves no copy the check can count, and the failure record says so in those words. An app refused on seven asks in a row files, on the eighth, one more record, `scope.retention-waiting`, which the staff failure digest mails. A copy also counts only if it was taken at the scope's current erasure epoch: each copy carries the epoch read before its first page, every erasure in the scope (a subject's shred, a dependent app's erasure of a person, a restore's re-erasure) moves the epoch, and a copy without the field, or from before an erasure, does not count, so the sweep asks for a fresh one. A platform with no backup store reaps none by the window; a person's reap with `backup: false` is the only wipe without a copy. A null field means that window is unset. A null
+one is taken. A copy counts only if it will still be there 30 days after the reap: with `SCOPE_BACKUP_RETENTION_DAYS` set, one older than that window less 30 days does not (the age prune deletes it at the window, whatever end the reap gave), so a window under 30 days leaves no copy the check can count, and the failure record says so in those words. An app refused on seven asks in a row files, on the eighth, one more record, `scope.retention-waiting`, which the staff failure digest mails. A copy also counts only if it was taken at the scope's current erasure epoch: each copy carries the epoch read before its first page, every erasure in the scope (a subject's shred, a dependent app's erasure of a person, a restore's re-erasure), and a removal of a member, role, grant or capability made while the scope is being moved to another script, moves the epoch, and a copy without the field, or from before either, does not count, so the sweep asks for a fresh one. A platform with no backup store reaps none by the window; a person's reap with `backup: false` is the only wipe without a copy. A null field means that window is unset. A null
 response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
 deletes the copies whose end has passed, read from those keys alone, so it reaches no backup a person
-took of a living app, whatever window is set or not set.
+took of a living app, whatever window is set or not set. A copy is not listed, read or restored from the moment its
+end passes; the sweep deletes its bytes after that.
 **A deleted scope's copies are the other (K-84).** Every path that ends a scope (a scope or tenant reap, a fork's or
 preview's delete, the sweeps) files the same kind of end for each copy it has, 30 days on: the reap's own,
 a person's, and one cut off half-way. That comes after the wipe and before the directory row changes, so a refused
@@ -1037,10 +1051,13 @@ the point).
 
 Tier 2 is an **`AccessLogSink`** (kernel) — a seam, not a vendor. The control plane binds
 an R2 implementation that writes **NDJSON**, one row per line, to
-`access-log/<firstId>-<lastId>.ndjson` in the platform's own backup bucket. The key is the
+`access-log/<firstId>-<lastId>-<digest>.ndjson` in the platform's own backup bucket. The key is the
 batch's id range, which is also its time range (a ULID sorts chronologically), so *"which
-object holds March"* is answered without a manifest, and re-shipping a batch overwrites in
-place rather than accumulating duplicates.
+object holds March"* is answered without a manifest, followed by 16 hex characters of the
+SHA-256 of the batch's ids. Re-shipping an identical batch overwrites in place rather than
+accumulating duplicates, and two batches with the same first and last id but other rows between
+them are two objects, so neither replaces the other. Objects written before the digest
+(`access-log/<firstId>-<lastId>.ndjson`) are still dated by their key.
 
 NDJSON rather than a JSON array because a truncated object still parses up to its last
 newline, and because a line format is what Splunk, Datadog, a compliance-automation
@@ -1052,17 +1069,27 @@ The platform sweep runs one cycle per pass, and **the order is the whole safety 
 
 1. read the oldest undrained rows (bounded per pass — a cron tick has a budget);
 2. **ship** them, and let the sink confirm durability before it resolves;
-3. only **then** stamp `drained_at`, which is what licenses deletion;
-4. **prune** drained rows.
+3. only **then** delete what was shipped (`deleteShippedAccessLog`): the batch's own rows, by
+   id, while undrained, in one write. It used to stamp `drained_at` and then delete in a
+   second write; one write is one row written per access row instead of two. By id: a row
+   is removed only once its own shipment is confirmed, and any other row waits for its own
+   (an id is minted where the read happened, so one object's id range may start below the
+   previous one's end);
+4. **prune** rows an earlier release stamped `drained_at` and did not delete.
 
 Reversing 2 and 3 turns one failed upload into permanently deleted evidence. A throw
 anywhere leaves every row exactly where it was, and the next tick retries — the shipment is
-idempotent by key, and the stamp is idempotent by its `IS NULL` guard. Step 4 prunes
-independently of what this pass shipped, so a tick that died between stamp and prune
-self-heals rather than stranding rows.
+idempotent by key, and the delete is idempotent by its `drained_at IS NULL` guard. A tick
+that died between 2 and 3 ships the same rows again. Step 4 prunes independently of what
+this pass shipped, so a stamp left behind by an earlier release self-heals rather than
+stranding rows.
 
-The egress is itself audited: `drainAccessLog` in the admin log records how many rows left
-and where they landed, and `pruneAccessLog` records how many were then deleted — both with
+The egress is itself audited: `drainAccessLog` in the admin log records how many rows left,
+the batch's last id (`upToId`), and the object they landed in with the rows put in it (`ref`,
+`rows`), so a staff read of the admin log alone can hold each drain to an object that holds at
+least its rows (a batch deleted in slices names one object on each slice's entry, so its
+`rows` is held against the sum of `drained` over the entries naming it); and `pruneAccessLog` records how many were then deleted — written in
+the delete's own transaction, as they were for the stamp and the prune, and both with
 the applied payload in `after`, per `adminLogEntry`'s contract. *Which* rows a pruned range
 covered is answerable from the permanent log, not only from the object store.
 
@@ -1134,6 +1161,16 @@ owning tenant are active (#1713). The uncached directory read returns no route f
 any non-active lifecycle state; the router returns its existing neutral 404. Bindings
 are preserved, so restoring lifecycle needs no rebind. Active previews and embedded
 scopes without a deployment still resolve, with stable/per-version selection unchanged.
+
+**An archived app keeps its platform address.** The binding itself is the hold, with no table
+or column of its own (`hostnameIsHeld`): an `active` row with no custom-hostname id, whose
+first label has no `--`, on a non-fork scope that is `archiving`, `archived` or `reaped`. Each
+adapter judges it inside the unit that acts on the row. `unbindHostname` answers `kept` and
+writes nothing; `listHostnames` leaves held rows out unless asked (`held`); a reap, of one scope or of a tenant, leaves them; and `bindHostname`
+refuses another tenant as it refuses any taken name, until the tenant is reaped and twelve
+months have passed since the scope was archived. Staff release one with `free`, naming the
+holder. A custom domain set `active` on a deployment with no custom-hostname provisioner has no
+id to tell it by, and is held too; the staff release is the way out.
 
 This corrects the earlier getScope-only rationale: CP-less deployments do not consult
 the directory in `getScope`. CP-backed `getScope` retains its own gate. Suspension
@@ -1659,10 +1696,19 @@ mutate the directory, so a copy is of a settled directory rather than one mid-sw
   day, 44 % of the directory's rows written, and most of it was five tables: the admin log and
   the version migrations (append-only) and the admin log, access log, ops failures and sweep runs
   (logs). The admin log is a **log**, not append-only, because the K-70 window prune can take its rows.
+  The cost days (`_substrat_cost_days`) are read so too, as a log: a read day's numbers are never written
+  again, and what changes in place is whom a row is attributed to, which the rollup brings up to date after a restore.
+  A day whose scripts were counted before it could be read has its rows replaced when it is: a copy that has not
+  read the table to its end by then is refused, since the new rows may take the old ones' row ids in another order.
   With `DIRECTORY_BACKUP_BY_REFERENCE=on` those are not copied; their pages read the live table
   up to the rowid it held at the first page. An append-only table that loses a row under that
   horizon while the copy is read refuses the copy, and a deploy that alters one of the tables
-  does too; what each log may lose or change, and why the copy is still right, is in
+  does too. A log table may lose any number of rows meanwhile, but when it has been read to its end the
+  rows it still holds under the horizon are counted, and a copy that carries fewer is refused: one row
+  read for each of them, once a copy. Stored with the copy (`left`) is at least how many left. It is a count, so a gap no
+  larger than the number of rows that left after they were read is not seen. A refused copy is not stored:
+  the copies before it are kept, staff get one `refused` fault for the day, and a new copy is tried after six hours. What
+  each log may lose or change, and why the copy is still right, is in
   `adapter-cloudflare/src/directory-copy-reference.ts`. `verify` copies as before and reports
   what a by-reference copy would have held; unset or `off` is the copy as before.
 
@@ -1719,8 +1765,8 @@ restore → keep serving), which is what turns this from a claim into a procedur
    the backup actually running?*, and the reason the routes 501 rather than answering an empty
    list when no store is bound: "nothing held" and "nobody is looking" must not read alike.
 1a. `GET /api/directory/backups/reference` (#3389) — can the by-reference copy be relied on. `verdict` is
-   `whole` (the last copy that read tables by reference holds every row it should, and `lastByReference.capturedAt`
-   says when), `not-whole`, `none` (the switch has not produced one yet) or `newest-not-by-reference` (a newer copy
+   `whole` (the last copy that read tables by reference passed its counts, and `lastByReference.capturedAt`
+   says when; the note says what was counted, and that log tables were not on a copy stored before they were), `not-whole`, `none` (the switch has not produced one yet) or `newest-not-by-reference` (a newer copy
    was taken the old way, so read `faults`). `faults` are the failure-ledger rows `directory.backup.reference`, one
    per day's copy and cause (`differs`, `refused`, `read-failed`), each saying what failed and what to do.
    `newestSizes` is the newest copy's own count of each table, largest first: the rows its pages carry and the bytes
@@ -1739,7 +1785,7 @@ restore → keep serving), which is what turns this from a claim into a procedur
    **Turning it on in TEST, and reading one night.** Set `DIRECTORY_BACKUP_BY_REFERENCE=verify` first and read
    `faults` after a night: an empty list and a `whole`-less `none` verdict mean `verify` found nothing differing
    (it still copies everything). Then `on`; the next due pass stores one copy, and the same read says `whole` with
-   that copy's `capturedAt` and per-table `expected` and `read`. A `refused` fault on two days running means a
+   that copy's `capturedAt` and per-table `expected`, `read` and `left`. A `refused` fault on two days running means a
    prune or a deploy is changing a table under the copy every night: find it and report it. Whatever the fault,
    leave the switch as it is: the copies already stored are kept, and a refused or failed copy is tried again
    within hours. Turning it `off` is not the way back, because the next copy is then a snapshot of every table

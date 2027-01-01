@@ -139,7 +139,7 @@ describe('an outside connector release, admitted on its bytes (#2614)', () => {
     { what: 'a manifest naming another provider', path: 'docbox', body: upload({ provider: 'other' }), status: 422 },
     { what: 'a protocol major this platform does not speak', path: 'docbox', body: upload({ protocolMajor: 2 }), status: 422 },
     { what: 'an entry that is not a module', path: 'docbox', body: upload({ entry: 'missing.js' }), status: 422 },
-    { what: 'a module the platform adds, which the digest leaves out', path: 'docbox', body: upload({}, [{ name: PLATFORM_ENTRY_MODULE, contentBase64: b64('x') }]), status: 422 },
+    { what: 'a module the platform adds, which the digest leaves out', path: 'docbox', body: upload({}, [{ name: `./${PLATFORM_ENTRY_MODULE}`, contentBase64: b64('x') }]), status: 422 },
     { what: 'no manifest', path: 'docbox', body: { modules: [{ name: 'index.js', contentBase64: b64(SOURCE) }] }, status: 422 },
     { what: 'a binding option named for a key every binding carries', path: 'docbox', body: upload({ bindingOptions: [{ name: 'scopeId', type: 'string' }] }), status: 422 },
     { what: 'a binding option declared twice', path: 'docbox', body: upload({ bindingOptions: [{ name: 'folder', type: 'string' }, { name: 'folder', type: 'boolean' }] }), status: 422 },

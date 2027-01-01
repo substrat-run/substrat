@@ -1,3 +1,5 @@
+import { MASKED_VALUE } from '@substrat-run/contracts';
+
 /**
  * The value generator behind the masked scope export (#1034).
  *
@@ -63,7 +65,7 @@ export type PiiKind =
   | 'redact';
 
 /** The literal a cell keeps when there is nothing honest to generate for it. */
-export const MASKED = '[masked]';
+export const MASKED = MASKED_VALUE;
 
 // Small, deliberately boring value lists. Sized to a power of two so an index is a
 // plain mask over a hash byte pair and every entry is equally likely.
@@ -217,7 +219,9 @@ function reshape(original: string, seed: Seed, keepLeadingDigits: number): strin
   return out;
 }
 
-const looksLikeEmail = (value: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+// The bound keeps the pattern cheap: with many dots its cost grows with the square of the length,
+// and no address is longer than 320.
+const looksLikeEmail = (value: string): boolean => value.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 
 const slug = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
 

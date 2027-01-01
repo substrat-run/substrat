@@ -6,6 +6,7 @@ import { createApi } from '../src/lib/api';
 import type { RecentLogEvent } from '../src/lib/api';
 import type { TableProps } from '@substrat-run/ui/wa';
 import {
+  LOGS_EMPTY_BECAUSE,
   LOGS_EMPTY_COMPLETE,
   LOGS_EMPTY_INCOMPLETE,
   LOGS_IDLE,
@@ -91,6 +92,16 @@ describe('what the recent-logs card shows', () => {
     expect(logsLoaded({ events: [line], incomplete: false })).toEqual({ state: 'ready', events: [line], incomplete: false, error: '' });
   });
 
+  it('an empty page says the reason the plane gave, and an incomplete one does not claim it', () => {
+    for (const reason of ['no-calls', 'mounted-with-calls', 'unknown'] as const) {
+      const answered = logsLoaded({ events: [], incomplete: false, emptyReason: reason });
+      expect(logsPanelOf(answered).emptyRow).toBe(LOGS_EMPTY_BECAUSE[reason]);
+      expect(logsLoading(answered).emptyReason).toBeUndefined();
+    }
+    expect(logsPanelOf(logsLoaded({ events: [], incomplete: true, emptyReason: 'no-calls' })).emptyRow).toBe(LOGS_EMPTY_INCOMPLETE);
+    expect(new Set(Object.values(LOGS_EMPTY_BECAUSE)).size).toBe(3);
+  });
+
   it('a new read clears the flag, and a failed one never keeps it', () => {
     const answered = logsLoaded({ events: [line], incomplete: true });
     expect(logsPanelOf(logsLoading(answered))).toMatchObject({ notice: false, emptyRow: null });
@@ -125,6 +136,13 @@ describe('the recent-logs card, rendered', () => {
     expect(html).not.toContain(LOGS_EMPTY_COMPLETE);
     expect(html).not.toContain(LOGS_EMPTY_INCOMPLETE);
     expect(html).not.toContain('Loading…');
+  });
+
+  it('says how many lines were left out for naming no namespace, on an empty page too, and drops it with the next read', () => {
+    const answered = logsLoaded({ events: [line], incomplete: true, unplaced: 2 });
+    expect(render(answered)).toContain(`${LOGS_INCOMPLETE_NOTICE} 2 lines left out: they name no namespace.`);
+    expect(render(logsLoaded({ events: [], incomplete: true, unplaced: 1 }))).toContain('1 line left out: it names no namespace.');
+    expect(render(logsLoading(answered))).not.toContain('left out');
   });
 
   it('twin: an answered, complete page shows its lines and no notice', () => {

@@ -131,6 +131,7 @@ import {
   sweeperOffence,
   type ScheduleRef,
 } from './schedule-sweeper.js';
+import { scheduleInputOffences } from './schedule-input.js';
 
 /**
  * Where this push runs: the generated deploy workflow runs THIS SAME CLI inside GitHub
@@ -588,6 +589,29 @@ export async function importBundledAsData<T>(dir: string, stem: string, contents
   }
 }
 
+/** The file `specifier` names when imported from `dir` under the `node` and `import` conditions, or null. */
+export async function resolveFromApp(dir: string, specifier: string): Promise<string | null> {
+  let found: string | null = null;
+  await build({
+    stdin: { contents: '', resolveDir: dir, loader: 'js' },
+    platform: 'node',
+    format: 'esm',
+    write: false,
+    nodePaths: [],
+    logLevel: 'silent',
+    plugins: [{
+      name: 'substrat-resolve-from-app',
+      setup(b) {
+        b.onStart(async () => {
+          const r = await b.resolve(specifier, { kind: 'import-statement', resolveDir: dir });
+          found = r.errors.length === 0 && r.path !== '' && !r.external ? r.path : null;
+        });
+      },
+    }],
+  });
+  return found;
+}
+
 // A source upload must not execute the project's code. Follow local imports from the
 // permissions entry for literal manifest keys. During --check the loaded registrations
 // decide which keys count, including computed ones, with the entry as a fallback location.
@@ -739,6 +763,9 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
     ...sourceWriteDeclarationOffences(mod.permissions.modules.flatMap((m) => m.manifest.sourceWrites ?? []), mod.permissions.modules),
   ];
   if (sourceOffences.length > 0) throw new Error(`${basename(resolve(dir))}: ${sourceOffences.join('; ')}.`);
+  // A schedule whose operation refuses the input the schedule hands it fails on every run.
+  const scheduleOffences = scheduleInputOffences(mod.permissions.modules);
+  if (scheduleOffences.length > 0) throw new Error(`${basename(resolve(dir))}: ${scheduleOffences.join('; ')}.`);
   // #2430: a key a module declares `holder: 'system'` in a role a person can hold, an entity grant
   // shape or an owner grant (a module's, or this package's `substrat.ownerGrants`, which an install
   // grants its owner), refused before anything uploads, in `lint:permissions`' own words. The
@@ -2138,12 +2165,6 @@ export interface PushOptions {
   /** Measure the heap the built worker's module scope leaves, beside the rest of the build. The platform's build asks for it. */
   measureStartup?: boolean;
   /**
-   * False holds the push's request open while the platform builds (`SUBSTRAT_ASYNC_BUILD=0`).
-   * Otherwise it asks the platform to accept the build and answer at once, then follows it to its
-   * version (#2951), printing the same; a platform that cannot accept one builds while it waits.
-   */
-  asyncBuild?: boolean;
-  /**
    * The receipt from a check the caller already ran on THIS directory (#955) — the CLI's
    * pre-flight, which gates before the registry round-trip so a violation never costs a
    * network call first. Anything else, including a receipt for another directory, lints.
@@ -3002,14 +3023,6 @@ const builderBusy = (status: number, body: string): boolean =>
  */
 export type PushedRelease = { id: string; admission: string; deploymentRef: string; verticalSlug: string; version?: string; warnings?: string[]; dataLoss: DataLossCheck };
 
-/**
- * Whether a push asks for an accepted build: yes (D-66), unless SUBSTRAT_ASYNC_BUILD is 0, false or
- * no. --async-build, how a push asked before it was the default, says so over the variable.
- */
-export function asyncBuildAsked(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
-  return argv.includes('--async-build') || !/^(0|false|no)$/i.test((env.SUBSTRAT_ASYNC_BUILD ?? '').trim());
-}
-
 /** Submit persisted source input; the platform returns the release after building it. */
 /**
  * The inline snapshot from which a push asks the platform which files its builder holds (#4196).
@@ -3096,7 +3109,7 @@ export function nameHeldFiles(snapshot: SourceSnapshot, held: ReadonlySet<string
  * it is sent as it is, and that refusal says to push again.
  */
 export async function uploadSource(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
@@ -3129,7 +3142,7 @@ export async function uploadSource(
 
 async function sendSource(
   plane: ReturnType<typeof planeFor>,
-  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
+  opts: { controlPlaneUrl: string; slug: string; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const path = `/verticals/${encodeURIComponent(opts.slug)}/deploy`;
@@ -3140,15 +3153,17 @@ async function sendSource(
   // before it and stream the snapshot on to the builder rather than hold it; one that reads the
   // body whole reads it in any order, and ignores the header.
   const { snapshot, ...scalars } = input;
-  const asks = opts.asyncBuild !== false;
+  if (/^(0|false|no)$/i.test((process.env.SUBSTRAT_ASYNC_BUILD ?? '').trim())) {
+    (opts.log ?? console.log)('SUBSTRAT_ASYNC_BUILD is set to hold the push open, which this CLI no longer does: it asks for an accepted build and follows it. Unset it.');
+  }
   const sent = JSON.stringify(snapshot ? { ...scalars, snapshot } : input);
-  // #2951: asked to, the platform accepts the build and answers 202 at once; a platform that cannot
-  // ignores the preference and answers once it has built, so the rest of this reads either answer.
+  // D-66: every push asks for an accepted build: the platform answers 202 at once and the push
+  // follows it. A push that did not ask may be refused with a 426 naming this.
   const headers = {
     'content-type': 'application/json',
     ...(snapshot ? { [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST } : {}),
-    ...(asks ? { prefer: RESPOND_ASYNC } : {}),
-    // D-66: which CLI asked, so the platform can count the waited-for builds still asked for.
+    prefer: RESPOND_ASYNC,
+    // Which CLI asked, so the platform can name it in a refusal.
     [DEPLOY_CLIENT_HEADER]: deployClientHeader('cli', cliVersion()),
   };
   const attempts = 1 + BUILDER_BUSY_BACKOFF_MS.length;
@@ -3162,7 +3177,7 @@ async function sendSource(
       continue;
     }
     if (!res.ok) throw new Error(failureMessage('platform build failed', res.status, body));
-    if (asks && res.status === 202) {
+    if (res.status === 202) {
       const accepted = sourceDeployAccepted.safeParse(parseJsonBody(body, url));
       if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
       const { buildId, status } = accepted.data;
@@ -3238,8 +3253,7 @@ const UNREPORTED_DATA_LOSS: DataLossCheck = { status: 'skipped', why: 'the platf
 
 /**
  * Follow a build the deploy route accepted to the version it published, reading its progress
- * route, and answer what the deploy route would have answered had the push waited. A failed build
- * throws with the sentence a waited-for deploy would have refused with.
+ * route, and answer with the release. A failed build throws with the sentence the platform gave.
  */
 async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string, log: (line: string) => void = console.log): Promise<PushedRelease> {
   // Said whenever the push stops following with the build's outcome still to come: the build goes on.

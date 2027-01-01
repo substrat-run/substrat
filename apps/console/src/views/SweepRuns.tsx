@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { SweepRunEntry, SweepRunKind, Tenant, TenantId } from '@substrat-run/contracts';
+import type { SweepRunEntry, SweepRunKind, SweepRunOutcome, Tenant, TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Input, Select, Table, Tag, UNSET_BUTTON } from '../components';
 import type { Api } from '../lib/api';
 
@@ -25,6 +25,12 @@ const OUTCOME_BADGE: Record<string, 'success' | 'danger' | 'warning'> = {
   failed: 'danger',
   skipped: 'warning',
   unsupported: 'warning',
+  partial: 'warning',
+};
+
+const DETAIL_COLOR: Partial<Record<SweepRunEntry['outcome'], string>> = {
+  failed: 'var(--status-danger-fg)',
+  partial: 'var(--status-warning-fg)',
 };
 
 /** Expanded receipt detail; a neutral limitation on a successful poll is not a failure. */
@@ -39,7 +45,7 @@ export function SweepRunDetail({ entry }: { entry: SweepRunEntry }) {
       <div style={{ ...style, color: 'var(--status-danger-fg)' }}>{entry.error.slice(mixedFailure + 1)}</div>
     </>
   ) : (
-    <div style={{ ...style, color: entry.outcome === 'failed' ? 'var(--status-danger-fg)' : 'var(--text-tertiary)' }}>
+    <div style={{ ...style, color: DETAIL_COLOR[entry.outcome] ?? 'var(--text-tertiary)' }}>
       {entry.error}
     </div>
   );
@@ -61,7 +67,7 @@ export function SweepRuns({ api, tenants }: SweepRunsProps) {
 
   const [tenantFilter, setTenantFilter] = useState('all');
   const [kindFilter, setKindFilter] = useState<'all' | SweepRunKind>('all');
-  const [outcomeFilter, setOutcomeFilter] = useState<'all' | SweepRunEntry['outcome']>('all');
+  const [outcomeFilter, setOutcomeFilter] = useState<'all' | SweepRunOutcome>('all');
   const [unitInput, setUnitInput] = useState('');
   // Server-side narrowing is EXACT match (the unit key) — debounced so typing
   // doesn't refetch per keystroke. Free-text stays client-side.
@@ -149,6 +155,7 @@ export function SweepRuns({ api, tenants }: SweepRunsProps) {
             { value: 'model-reconcile', label: 'Model reconciliation' },
             // #3324: a connection's sweep noted before its work; one with no connector row after it died with its pass.
             { value: 'connector-attempt', label: 'Connector attempts' },
+            { value: 'connector-limit', label: 'Daily limits' },
           ]}
           value={kindFilter}
           onChange={(e) => setKindFilter(e.target.value as typeof kindFilter)}
@@ -159,6 +166,7 @@ export function SweepRuns({ api, tenants }: SweepRunsProps) {
             { value: 'all', label: 'All outcomes' },
             { value: 'ok', label: 'ok' },
             { value: 'failed', label: 'failed' },
+            { value: 'partial', label: 'partial' },
             { value: 'skipped', label: 'skipped' },
             { value: 'unsupported', label: 'unsupported' },
             { value: 'started', label: 'started' },
@@ -208,6 +216,7 @@ export function SweepRuns({ api, tenants }: SweepRunsProps) {
                   <span>
                     drained {e.platformRequests.drained} · done {e.platformRequests.done} · failed {e.platformRequests.failed} · pending{' '}
                     {e.platformRequests.pending} · {e.platformRequests.scopes} scopes
+                    {e.platformRequests.missing ? ` · ${e.platformRequests.missing.length + (e.platformRequests.missingUnnamed ?? 0)} not drained` : ''}
                   </span>
                 )}
               </div>

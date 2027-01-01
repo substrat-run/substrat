@@ -17,6 +17,7 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { parseJsonc } from './jsonc.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const APPS = join(ROOT, 'apps');
@@ -99,4 +100,19 @@ if (findings.length) {
   );
   process.exit(1);
 }
-console.log('wrangler-config: no committed config names an account id');
+/**
+ * D-91: `GATED_FENCE` says the same on both workers in each environment. The egress worker decides by it
+ * whether an app's calls are held to a team's own list of outside hosts; the control plane tells the team by
+ * it whether they are. One set without the other makes that statement untrue.
+ */
+const FENCE_WORKERS = ['control-plane', 'vertical-egress'];
+const [plane, egress] = FENCE_WORKERS.map((app) => {
+  const config = parseJsonc(readFileSync(join(APPS, app, 'wrangler.jsonc'), 'utf8'));
+  return { production: config.vars ?? {}, ...Object.fromEntries(Object.entries(config.env ?? {}).map(([name, env]) => [name, env.vars ?? {}])) };
+});
+const apart = [...new Set([...Object.keys(plane), ...Object.keys(egress)])].filter((env) => plane[env]?.GATED_FENCE !== egress[env]?.GATED_FENCE);
+if (apart.length) {
+  console.error(`✗ wrangler-config: GATED_FENCE differs between ${FENCE_WORKERS.map((a) => `apps/${a}`).join(' and ')} in: ${apart.join(', ')}.\n  Set it alike on both (docs/architecture/scope-facets.md, "Switching the fence on").`);
+  process.exit(1);
+}
+console.log('wrangler-config: no committed config names an account id, and GATED_FENCE is alike on both workers');

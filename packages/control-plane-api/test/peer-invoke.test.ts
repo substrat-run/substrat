@@ -10,6 +10,8 @@ import {
   platformRequestId,
   platformActorId,
   principalId,
+  SCOPE_MOVED_HEADER,
+  SCOPE_MOVED_REASON,
   scopeId,
   tenantId,
   type PeerCaller,
@@ -285,6 +287,20 @@ describe('peerInvokeHandler (#1706)', () => {
     }
   });
 
+  it("a copy of the target that is no longer the one served leaves the call pending, so a later pass reaches where it is served", async () => {
+    const answering = (headers: Headers) =>
+      ({
+        verticalInvoke: async () => {
+          throw new ControlPlaneError(409, 'no longer the one served', undefined, { body: JSON.stringify({ code: 'conflict', reason: SCOPE_MOVED_REASON }), headers });
+        },
+      }) as unknown as VerticalClient;
+    const request = () => intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } });
+    const moved = new Headers({ [SCOPE_MOVED_HEADER]: scopeId.parse(ulid()) });
+    expect(await handler({ client: answering(moved) })(ctx, request())).toMatchObject({ status: 'pending' });
+    // The same 409 without the store's word is the target's own refusal, and settles.
+    expect(await handler({ client: answering(new Headers()) })(ctx, request())).toMatchObject({ status: 'failed' });
+  });
+
   /** D-90: the caller's scope is told how the call ended, by an event its settle writes. */
   describe('the settle announces the end of the call (D-90)', () => {
     const answering = (status: number, code?: string) =>
@@ -389,7 +405,7 @@ describe('peerInvokeHandler (#1706)', () => {
         intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }),
       );
       expect(outcome).toMatchObject({ status: 'failed', failure: { code: 'permission_denied' } });
-      expect(String(outcome.error)).toMatch(/substrat\.calls/);
+      expect(String(outcome.error)).toMatch(/substrat\.dependencies/);
       expect(calls).toHaveLength(0);
     });
 

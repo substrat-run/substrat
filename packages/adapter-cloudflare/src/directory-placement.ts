@@ -216,8 +216,10 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: 'not covered (#37, after the RFC)',
     ambiguous:
       'A subject erasure the platform owes at one of the tenant’s scopes, until every copy has answered: D, beside the dependents’ ' +
-      'ledger. Never mirrored and in no cut-over family yet: each try is written with its admin row in one unit, so it moves to the ' +
-      'tenant’s object with the admin log’s writer (step 3f, B5), never before. It holds only what is owed, so it does not grow with time.',
+      'ledger. Mirrored as a copy only, and in no cut-over family yet: it is held, tried, claimed and read in the directory alone, and ' +
+      'the tenant’s object copy is read by nothing, so that no reader of it is added before its writer moves. Each try is written with ' +
+      'its admin row in one unit, so it moves to the tenant’s object with the admin log’s writer (step 3f, B5), never before, from a ' +
+      'copy step 3d has compared. It holds only what is owed, so it does not grow with time.',
   },
   _substrat_membership_fences: { to: 'tenant', rfc: 'D' },
   _substrat_membership_copies: {
@@ -371,6 +373,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['tenants', 'serving_checked_at TEXT'],
   ['tenants', 'serving_notice TEXT'],
   ['tenants', 'background_paused_until TEXT'],
+  ['tenants', 'egress_policies TEXT'],
   ['hostnames', 'custom_hostname_id TEXT'],
   ['hostnames', 'validation_records TEXT'],
   ['_substrat_tenant_tuples', 'revoked_at TEXT'],
@@ -433,6 +436,8 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['peer_bindings', 'contracts TEXT'],
   // K-63: the tenant bound the target as the caller's people master.
   ['peer_bindings', 'people INTEGER'],
+  // #5537: the storage class of the script a stranded copy is in.
+  ['scope_script_copies', 'stranded_class TEXT'],
 ];
 /** Added by `buildDirectorySchema` after #1764's held-back statements, which create the first table. */
 const COLUMNS_ADDED_AFTER_HELD: readonly (readonly [string, string])[] = [

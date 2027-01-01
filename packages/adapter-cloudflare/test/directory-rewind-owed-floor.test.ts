@@ -122,7 +122,7 @@ async function landRewind(t: string, atPoint: Ledger): Promise<void> {
 /** A forced rewind through the directory's staff door, landed at `atPoint`. */
 async function rewound(directory: Directory, t: string, atPoint: Ledger) {
   await armRewind(t);
-  const out = await directory.rewindDirectoryObject(t, { at: new Date(Date.now() - 60_000).toISOString(), force: true }, 'staff:test');
+  const out = await directory.rewindDirectoryObject(t, { bookmark: 'bm-before', force: true }, 'staff:test');
   if ('refused' in out) throw new Error(out.refused);
   await landRewind(t, atPoint);
   return out;
@@ -173,7 +173,7 @@ describe('a forced rewind of a cut-over tenant and the owed ledger (K-68 step 3e
       Object.assign(state, { abort: () => undefined });
     });
     await armRewind(t);
-    const out = await directory.rewindDirectoryObject(t, { at: new Date(Date.now() - 60_000).toISOString(), force: true }, 'staff:test');
+    const out = await directory.rewindDirectoryObject(t, { bookmark: 'bm-before', force: true }, 'staff:test');
     expect(out).toMatchObject({ owedLost: 0 });
     // Refused, never taken: the restore would take its ledger entry back.
     await expect(() => define(directory, t, 'refused')).rejects.toThrow(/was rewound/);
@@ -250,7 +250,7 @@ describe('a forced rewind of a cut-over tenant and the owed ledger (K-68 step 3e
       return () => (own ? Object.defineProperty(proto, 'rewind', own) : delete (proto as { rewind?: unknown }).rewind);
     });
     try {
-      await expect(() => directory.rewindDirectoryObject(t, { at: new Date(Date.now() - 60_000).toISOString(), force: true }, 'staff:test')).rejects.toThrow(/reply was lost/);
+      await expect(() => directory.rewindDirectoryObject(t, { bookmark: 'bm-before', force: true }, 'staff:test')).rejects.toThrow(/reply was lost/);
     } finally {
       restore();
     }

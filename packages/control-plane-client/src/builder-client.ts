@@ -1,3 +1,4 @@
+import { dumpFromJson, jsonDump } from '@substrat-run/contracts';
 import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, ConnectionShares, EntitlementGrant, EntitlementGrantInput, NotBillableInput, NotBillableReading, OpsFailureEntry, Page, RoleSeatTakeBack, RoleSeatTakeBackInput, RoleSeats, VerticalChanges } from '@substrat-run/contracts';
 
 import type {
@@ -199,10 +200,11 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
    * Which installed apps promoting `versionId` would break (#1705 PR 3), read BEFORE promoting:
    * the caller's own tenant's apps by name, any other tenant's only as a count. The same listing
    * a refused promote carries, so `substrat promote --review-only` can show the whole review. Also
-   * names the workspaces a renamed entitlement would strand.
+   * names the workspaces a renamed entitlement would strand. `roles` also asks which scopes refuse the
+   * version's roles (#3721), which can read every scope the promote would move.
    */
-  promotionImpact(slug: string, channel: string, versionId: string): Promise<PromotionImpact> {
-    return this.read(`/verticals/${seg(slug)}/channels/${seg(channel)}/promote-impact?versionId=${seg(versionId)}`);
+  promotionImpact(slug: string, channel: string, versionId: string, ask: { roles?: boolean } = {}): Promise<PromotionImpact> {
+    return this.read(`/verticals/${seg(slug)}/channels/${seg(channel)}/promote-impact?versionId=${seg(versionId)}${ask.roles ? '&roles=1' : ''}`);
   }
 
   /**
@@ -354,14 +356,14 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
     return this.read(`${this.scopePath(tenantId, scopeId)}/role-seats/take-back`, this.write('POST', seat));
   }
 
-  exportScope(tenantId: string, scopeId: string, full: boolean): Promise<PulledDump> {
-    return this.read(`${this.scopePath(tenantId, scopeId)}/export${full ? '?full=true' : ''}`);
+  async exportScope(tenantId: string, scopeId: string, full: boolean): Promise<PulledDump> {
+    return dumpFromJson(await this.read<PulledDump>(`${this.scopePath(tenantId, scopeId)}/export${full ? '?full=true' : ''}`));
   }
 
   /** The restore's answer carries nothing the caller reads — only that it landed. */
   restoreScope(tenantId: string, scopeId: string, body: RestoreBody): Promise<void> {
     const path = `${this.scopePath(tenantId, scopeId)}/restore`;
-    return this.send(path, this.write('POST', body)).then(() => undefined);
+    return this.send(path, this.write('POST', jsonDump(body))).then(() => undefined);
   }
 
   adoptServing(tenantId: string, scopeId: string, body: ExportBreakAck): Promise<AdoptServingResult> {

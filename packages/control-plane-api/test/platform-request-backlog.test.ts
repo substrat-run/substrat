@@ -121,7 +121,7 @@ describe('GET /platform-requests/backlog (#1690)', () => {
    * reads what the producer produces rather than a hand-built body.
    */
   describe('pending, as of the last drain pass (#1840)', () => {
-    const pass = (pending: number, at: string, outcome: 'ok' | 'failed' = 'ok') =>
+    const pass = (pending: number, at: string, outcome: 'ok' | 'failed' | 'partial' = 'ok') =>
       host.admin.recordSweepRun({
         kind: 'platform-request',
         unit: 'fleet',
@@ -156,6 +156,11 @@ describe('GET /platform-requests/backlog (#1690)', () => {
       expect((await read()).pending).toMatchObject({ count: 4, floor: true });
     });
 
+    it('so does one whose missing scopes are all standing', async () => {
+      await pass(3, t(4), 'partial');
+      expect((await read()).pending).toMatchObject({ count: 3, floor: true });
+    });
+
     it('the fleet row is not in a builder\'s slice of the sweep record — staff only', async () => {
       const asBuilderRows = await app.request('/sweep-runs?kind=platform-request', { headers: asBuilder });
       expect(asBuilderRows.status).toBe(200);
@@ -185,9 +190,14 @@ describe('GET /platform-requests/backlog (#1690)', () => {
       expect((await read()).pending).toEqual(before);
     });
 
-    // Last: it leaves the newest fleet row without totals.
-    it('a fleet row carrying no totals reads as no pass — null, never an invented 0', async () => {
-      await host.admin.recordSweepRun({ kind: 'platform-request', unit: 'fleet', outcome: 'ok', at: t(0) });
+    // Last: it leaves the newest fleet rows without totals.
+    it('a pass that threw counted nothing: the last count stands with its own time, then nothing is known — never 0', async () => {
+      const before = (await read()).pending;
+      const threw = () => host.admin.recordSweepRun({ kind: 'platform-request', unit: 'fleet', outcome: 'failed', at: t(0) });
+      await threw();
+      expect(before).not.toBeNull();
+      expect((await read()).pending).toEqual(before);
+      for (let i = 1; i < 20; i += 1) await threw();
       expect((await read()).pending).toBeNull();
     });
   });

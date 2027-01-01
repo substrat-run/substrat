@@ -719,7 +719,24 @@ export interface EnvironmentSettingResult {
   changed: boolean;
   secret?: boolean;
   delivered?: boolean;
+  /** On an unset: whether the running app confirmed it no longer holds the environment's own value. */
+  removedFromApp?: boolean;
+  /** On an unset: the running app was given production's value in its place, for a key it carries. */
+  fromProduction?: boolean;
   note?: string;
+}
+
+/**
+ * What `substrat environment unset` prints: the control plane's answer as it is, whether the running app
+ * took the value off and what it holds now, or that it still holds it and what to do. Never a value.
+ */
+export function unsetMessage(r: EnvironmentSettingResult): string {
+  const own = r.changed ? `'${r.name}' no longer has its own ${r.secret ? 'secret ' : ''}'${r.key}'` : `'${r.name}' has no '${r.key}' of its own`;
+  if (r.fromProduction) return `✓ ${own}; the running app now has production's value`;
+  if (r.removedFromApp) return `✓ ${own}, and the running app no longer holds it`;
+  if (r.removedFromApp === false) return `! ${own}: ${r.note ?? 'the running app did not confirm it no longer holds it; set a new value to replace it'}`;
+  // A control plane that does not say what the running app holds.
+  return `${r.changed ? '✓' : '='} ${own}. ${r.note ?? 'Whether the running app still holds it was not said'}`;
 }
 
 /**

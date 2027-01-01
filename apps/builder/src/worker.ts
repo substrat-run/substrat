@@ -40,6 +40,7 @@ import { acceptInterrupted, BUILD_ID_HEADER, buildIdFrom, interruptionOf, isBuil
 import { pruneLegacySnapshots } from './build-snapshots.js';
 import { BUILDER_TOOLCHAIN } from './toolchain-version.js';
 import { heldFilesAnswer } from './held-files.js';
+import { withPagePolicy } from './page-policy.js';
 import { interruptedResponse, refuse, unhandledResponse } from './problem.js';
 import {
 	FramedSignInCache,
@@ -794,7 +795,7 @@ app.all('*', async (c) => await c.env.ASSETS.fetch(c.req.raw));
  * logged and changes nothing it did not finish; the next one repeats it.
  */
 export default {
-	fetch: app.fetch,
+	fetch: withPagePolicy(app.fetch),
 	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
 		ctx.waitUntil(
 			// Before deleting, every place the backfill asks is asked again: the mark's agent, the team's, and

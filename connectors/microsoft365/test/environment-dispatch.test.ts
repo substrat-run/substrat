@@ -338,7 +338,7 @@ describe("Microsoft 365's routed write through a named environment's own connect
     await choose('none');
     const sandbox = calls().sandbox;
     expect(await drain(env, await send(env, 'after.txt'))).toMatchObject({ status: 'failed', lastError: INERT_SCOPE_REASON });
-    expect((await sweepMicrosoft365Files(host, own, options())).failed).toEqual([{ scopeId: env, error: expect.stringContaining(INERT_SCOPE_REASON) }]);
+    expect((await sweepMicrosoft365Files(host, own, options())).failed).toEqual([{ scopeId: env, error: expect.stringContaining(INERT_SCOPE_REASON), whole: true }]);
     expect(calls().sandbox).toBe(sandbox);
     expect(drives.sandbox.childrenNamed(folders.sandbox)).toEqual(expect.not.arrayContaining(['after.txt', 'unwired.txt', 'inert.txt', 'waiting.txt']));
 

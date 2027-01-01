@@ -96,6 +96,10 @@ writeFileSync(
         { name: 'ALARM_LOG_SCOPE', class_name: 'AlarmLogScopeDO' },
         // `move-rounds.test.ts`: the object form whose wake holds the scope's calls for 50 ms at most.
         { name: 'OBJECT_SCOPE_SHORT_HOLD', class_name: 'ObjectScopeShortHoldDO' },
+        // `kept-copy.test.ts`: the object form whose wake wipes a copy left unserved after 200 ms.
+        { name: 'OBJECT_SCOPE_KEPT_COPY', class_name: 'ObjectScopeKeptCopyDO' },
+        // `read-signals-moved.test.ts`: the object form with signals for reads on, moving into `SIGNALS_SCOPE`.
+        { name: 'OBJECT_SIGNALS_SCOPE', class_name: 'ObjectSignalsScopeDO' },
       ],
     },
     migrations: [
@@ -122,6 +126,8 @@ writeFileSync(
       { tag: 'v21', new_sqlite_classes: ['AlarmLogScopeDO'] },
       { tag: 'v22', new_sqlite_classes: ['FirstDueFacetScopeDO', 'FirstDueObjectScopeDO', 'FirstDueFacetSweeperDO'] },
       { tag: 'v23', new_sqlite_classes: ['ObjectScopeShortHoldDO'] },
+      { tag: 'v24', new_sqlite_classes: ['ObjectScopeKeptCopyDO'] },
+      { tag: 'v25', new_sqlite_classes: ['ObjectSignalsScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

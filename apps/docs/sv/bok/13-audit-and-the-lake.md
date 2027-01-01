@@ -243,14 +243,13 @@ Här är det som **inte är byggt**, sagt där du annars skulle anta att det var
   `available: false`) tills en operatör konfigurerar den: dess R2 SQL-klient har ännu inte körts mot
   den riktiga sjön, och dashboarden har ingen skärm för den än. Tills den slås på frågas sjön, som
   tidigare, av den som har läsbehörighet till hinken, vilket betyder operatörer.
-- **Radering når sjön bara för förseglade rader.** Om inte kontrollplanets brytare
-  `LAKE_PAYLOAD_SEAL` är `off` förseglar tömningen varje nyttolast som bär personuppgifter under
-  dess subjekts egen nyckel på vägen ut, på samma sätt som en säkerhetskopia förseglas. Nyckeln bor
+- **Radering når sjön bara för förseglade rader.** Tömningen förseglar varje nyttolast som bär
+  personuppgifter under dess subjekts egen nyckel på vägen ut, på samma sätt som en säkerhetskopia förseglas. Nyckeln bor
   i katalogen och en radering förstör den, så sjöns kopia kan inte längre öppnas. En händelse om ett
-  subjekt som redan är raderat skickas utan nyttolast. Försegling är standard, och ett kontrollplan
-  utan sin omslagsnyckel håller tillbaka sin sjö i stället för att skicka i klartext. Rader som
-  skickats i klartext, innan försegling ställdes in eller med brytaren `off`, har sina nyttolaster
-  oförseglade: **ett raderat subjekts nyttolaster i de raderna överlever i nivå 2**, och en
+  subjekt som redan är raderat skickas utan nyttolast. Ingen inställning stänger av detta: ett
+  kontrollplan utan sin omslagsnyckel håller tillbaka sin sjö i stället för att skicka i klartext, och
+  säger det till personalen en gång om dagen. Rader som en äldre version skickat i klartext har sina
+  nyttolaster oförseglade: **ett raderat subjekts nyttolaster i de raderna överlever i nivå 2**, och en
   driftsättning som tömmer till en sjö måste ta hänsyn till det. Det gäller också en händelse som
   klassats som att den inte bär några personuppgifter, som skickas som den är. Bara nyttolasten
   förseglas; `subject_id` och de andra id:na förblir läsbara.

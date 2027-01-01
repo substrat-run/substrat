@@ -15,6 +15,25 @@ tracking: ["#3316"]
 > (§5.6). Nothing in it is built.
 >
 > **Ratified 2026-12-09 by the owner.**
+>
+> **Amended 2026-12-28, by owner decision: a test holds the rule.** CI runs an app nobody uses through
+> two simulated hours, a routine one and the one holding the once-a-day work, and refuses a change that
+> makes it read or write more rows, fire more alarms, wake an object more often or make more calls than a
+> checked-in budget ([`idle-day.test.ts`](../../apps/control-plane/test/idle-day/idle-day.test.ts)). The
+> budget is what the code did when the test was written, not the target below. Lowering it is free, and
+> the test asks for it. Raising it takes the approval this record requires, and shows in the pull
+> request's diff; CI cannot tell whether it was given. For what the test counts, that answers the third
+> open choice below: a change adds nothing without approval.
+>
+> **What the test does not say.** Its world is one tenant, one app and one scope, with the platform's own
+> fixed work in the same numbers, so they are not one tenant's share and not money. It runs on local
+> workerd with a faked clock, which measures no duration, CPU, memory or stored bytes and no rows inside
+> D1, and it does not run what needs a production secret. It counts two hours, not a day: work tied to
+> another hour of the day is not seen, and what grows with a day of history is smaller there than in
+> use. The test itself leaves out requests between Durable
+> Objects, the delivery broker and the start of the objects every tenant shares, and evicting an idle
+> object is its assumption. A custom domain, a per-tenant database or bucket,
+> and logs kept from earlier use are not in its world.
 
 **A tenant nobody uses costs the platform its stored bytes and nothing else.** No scheduled job wakes
 its objects, writes rows for it, or calls Cloudflare on its behalf

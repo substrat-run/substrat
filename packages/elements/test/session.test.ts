@@ -29,6 +29,12 @@ describe('parseSessionState (#4640)', () => {
     [{ principal: 'p1', display: 'Ada' }, { phase: 'signed-in', session: { principal: 'p1', display: 'Ada' } }],
     [{ status: 'no-access', principal: null, email: 'ann@x.se' }, { phase: 'no-access', visitor: { display: 'ann@x.se', email: 'ann@x.se' } }],
     [{ status: 'no-access', principal: null }, { phase: 'signed-out' }],
+    [
+      { status: 'no-access', principal: null, display: 'Ann', ownerSeatUnclaimed: true, ownerAddressReserved: true },
+      { phase: 'no-access', visitor: { display: 'Ann', seat: 'reserved' } },
+    ],
+    [{ status: 'no-access', principal: null, display: 'Ann', ownerSeatUnclaimed: true }, { phase: 'no-access', visitor: { display: 'Ann', seat: 'unclaimed' } }],
+    [{ status: 'no-access', principal: null, display: 'Ann', ownerSeatUnclaimed: true, firstSignInOpen: true }, { phase: 'no-access', visitor: { display: 'Ann' } }],
     [{ status: 'signed-out' }, { phase: 'signed-out' }],
     // A seat nobody can claim by signing in (#3723): signed out, and told so — a sign-in binds nobody.
     [{ status: 'needs-setup', firstSignInOpen: false }, { phase: 'signed-out', seatClosed: true }],

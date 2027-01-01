@@ -4,6 +4,7 @@ import { downloadAppExport } from '../lib/export-download';
 import { teamApi, type BoundScopeRow, type BoundScopesView, type Deployment, type MoveReviewRow } from '../lib/api';
 import {
   boundScopesSummary,
+  dataLeftWords,
   hasBoundScopes,
   isRetireArmed,
   looksStrandedByRename,
@@ -12,6 +13,7 @@ import {
   partitionBoundScopes,
   reviewMoved,
   reviewsToShow,
+  WITHOUT_COPY_PHRASE,
 } from '../lib/bound-scopes';
 import { PromoteMigrations } from '../components/PromoteMigrations';
 import { DEV_MOCK, MOCK_BOUND_SCOPES } from '../lib/mock';
@@ -85,6 +87,9 @@ export function BoundScopes({
   const [review, setReview] = useState<MoveReviewRow[] | null>(null);
   const [reviewChanged, setReviewChanged] = useState(false);
   const [typed, setTyped] = useState('');
+  const [noCopy, setNoCopy] = useState<{ scopeId: string; name: string; unanswered: boolean } | null>(null);
+  const [noCopyTyped, setNoCopyTyped] = useState('');
+  const [noCopyReason, setNoCopyReason] = useState('');
   // Set once the worker says a plugin is among the chosen installs: its data goes with it (D-84).
   const [pluginAmong, setPluginAmong] = useState<{ scopeId: string; name: string; canExport?: boolean }[]>([]);
   const [exportErr, setExportErr] = useState<string | null>(null);
@@ -129,6 +134,7 @@ export function BoundScopes({
     setRefusal(null);
     forgetReview();
     setTyped('');
+    setNoCopy(null);
     setPluginAmong([]);
     setWithoutExport(false);
     exportRun.current += 1;
@@ -147,6 +153,7 @@ export function BoundScopes({
 
   const openRetire = () => {
     setTyped('');
+    setNoCopy(null);
     setRefusal(null);
     setNotice(null);
     setDialog('retire');
@@ -226,9 +233,49 @@ export function BoundScopes({
     setExportErr(null);
   }, [selected]);
 
+  // #5537: a fork whose copy was just refused. Set by that refusal alone, so deleting without a copy is never
+  // offered first and never happens by itself.
+  const offerWithoutCopy = (failure: { scopeId: string; copyRefused?: true; unanswered?: true }) => {
+    const name = scopes.find((s) => s.id === failure.scopeId)?.slug ?? failure.scopeId;
+    setNoCopy(failure.copyRefused ? { scopeId: failure.scopeId, name, unanswered: failure.unanswered === true } : null);
+    setNoCopyTyped('');
+    setNoCopyReason('');
+  };
+
+  const deleteWithoutCopy = async () => {
+    if (!noCopy) return;
+    setBusy(true);
+    setRefusal(null);
+    try {
+      // That one fork alone, armed by the typed phrase; the rest of the selection waits for its own Retire.
+      const result = await teamApi(teamId).retireScopes({
+        slug: d.slug,
+        scopeIds: [noCopy.scopeId],
+        confirm: '1',
+        ...(withoutExport ? { exportOffered: true } : {}),
+        withoutCopy: { scopeId: noCopy.scopeId, acknowledge: noCopyTyped, reason: noCopyReason.trim() },
+      });
+      await load();
+      if (result.failure) {
+        setRefusal(`${noCopy.name}: ${result.failure.message}`);
+      } else {
+        onChanged();
+        setSelected((sel) => new Set([...sel].filter((id) => id !== noCopy.scopeId)));
+        setNotice(`${noCopy.name} deleted without a copy.${dataLeftWords(result.dataLeft, scopes)}`);
+        setNoCopy(null);
+        closeDialog();
+      }
+    } catch (e) {
+      setRefusal(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const retire = async () => {
     setBusy(true);
     setRefusal(null);
+    setNoCopy(null);
     try {
       const ids = chosen.map((s) => s.id);
       const result = DEV_MOCK
@@ -242,10 +289,11 @@ export function BoundScopes({
         setPluginAmong(result.needsExport);
         setRefusal(result.failure?.message ?? null);
       } else if (result.failure) {
+        offerWithoutCopy(result.failure);
         const who = scopes.find((s) => s.id === result.failure!.scopeId)?.slug ?? result.failure.scopeId;
-        setRefusal(`${result.retired.length > 0 ? `${plural(result.retired.length, 'install')} retired. ` : ''}Stopped at ${who}: ${result.failure.message}`);
+        setRefusal(`${result.retired.length > 0 ? `${plural(result.retired.length, 'install')} retired.${dataLeftWords(result.dataLeft, scopes)} ` : ''}Stopped at ${who}: ${result.failure.message}`);
       } else {
-        setNotice(`${plural(result.retired.length, 'install')} retired.`);
+        setNotice(`${plural(result.retired.length, 'install')} retired.${dataLeftWords(result.dataLeft, scopes)}`);
         closeDialog();
       }
     } catch (e) {
@@ -467,7 +515,7 @@ export function BoundScopes({
         open={dialog === 'retire'}
         danger
         title={`Retire ${plural(chosen.length, 'install')}`}
-        description="For each: a backup is taken while it is still running — if it can’t be, that install is left running and nothing changes. Then it is archived and its names are released, a last backup is taken, and its storage is wiped; if that one can’t be, the install is left archived, not wiped. Snapshot forks are deleted outright. Every backup of a wiped install or a deleted fork is itself deleted within 30 days. There is no restore from here."
+        description="For each: a backup is taken while it is still running — if it can’t be, that install is left running and nothing changes. Then it is archived and its names are released, a last backup is taken, and its storage is wiped; if that one can’t be, the install is left archived, not wiped. A snapshot fork is copied first and then deleted; if no copy can be made it is left as it was, and you can then choose to delete it without one. Every backup of a wiped install or a deleted fork is itself deleted within 30 days. There is no restore from here."
         confirmLabel="Retire"
         confirmDisabled={!isRetireArmed(typed, chosen.length)}
         busy={busy}
@@ -520,6 +568,42 @@ export function BoundScopes({
             </div>
           )}
           {refusal && <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{refusal}</div>}
+          {noCopy && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontSize: 12.5 }}>
+                {noCopy.unanswered ? (
+                  <>
+                    The delete of <MonoTag>{noCopy.name}</MonoTag> got no answer, so it is not known whether it was deleted, or is
+                    still being deleted. Reload and check first. If it is still there, you can delete it without a copy.
+                  </>
+                ) : (
+                  <>
+                    No copy of <MonoTag>{noCopy.name}</MonoTag> could be made, so it was not deleted. You can delete it anyway.
+                  </>
+                )}{' '}
+                That takes no copy, and it cannot be undone.
+              </div>
+              <Input
+                label="Why it has to be deleted without one (kept in the audit log)"
+                value={noCopyReason}
+                onChange={(e) => setNoCopyReason(e.target.value.slice(0, 500))}
+              />
+              <Input
+                label={`Type ${WITHOUT_COPY_PHRASE} to confirm`}
+                mono
+                placeholder={WITHOUT_COPY_PHRASE}
+                value={noCopyTyped}
+                onChange={(e) => setNoCopyTyped(e.target.value)}
+              />
+              <Button
+                variant="danger"
+                disabled={busy || noCopyTyped !== WITHOUT_COPY_PHRASE || noCopyReason.trim() === ''}
+                onClick={() => void deleteWithoutCopy()}
+              >
+                Delete without a copy
+              </Button>
+            </div>
+          )}
         </div>
       </Dialog>
     </section>

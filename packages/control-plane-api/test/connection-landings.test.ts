@@ -600,7 +600,7 @@ describe('declared connection landings (#2316)', () => {
 
     expect(report.connectionLandings).toEqual({ granted: 1, bound: 1, failed: 0 });
     expect(lastRun(plan)).toMatchObject({ outcome: 'ok' });
-    expect(report.errors).toEqual([{ kind: 'scope-row', id: unreadable, error: expect.stringMatching(/\(vertical\)/) }]);
+    expect(report.errors).toEqual([{ kind: 'scope-row', id: unreadable, error: expect.stringMatching(/\(vertical\)/), own: true }]);
   });
 
   it('writes nothing on a pass that finds everything in place, and keeps the sync cursor', async () => {
@@ -803,6 +803,42 @@ describe('declared connection landings (#2316)', () => {
     expect(await listPlanimaBindings(connectionBindingDoor(host, plan).state)).toEqual([]);
     expect(lastRun(plan)).toMatchObject({ outcome: 'failed', error: expect.stringMatching(/^1 declared landing could not be granted or bound \(reference \w{26}\)$/) });
     expect(report.errors).toEqual([expect.objectContaining({ kind: 'sweep', id: plan, error: expect.stringContaining(`scope ${s}`) })]);
+  });
+
+  it.each([
+    ['is polled on every pass', undefined],
+    ['is polled every two hours', { planima: 120 }],
+  ])('waits out a binding that never lands where the provider %s, and lands it once a release fixes it', async (_name, everyMinutes) => {
+    const typo = DECLARED.map((l) => (l.provider === 'planima' ? { ...l, options: { horizonYear: 50 } } : l));
+    await host.admin.bindScopeVersion(staff, t, s, await publish(manifestDeclaring(typo)));
+    const plan = await connect('planima');
+    let now = Date.now();
+    const filed: unknown[] = [];
+    const tick = async () => {
+      const report = await pass(everyMinutes, (entry) => void filed.push(entry), {
+        clock: () => now,
+        recordSweepRun: async (e) => {
+          runs.push(e);
+          await host.admin.recordSweepRun(e);
+        },
+        recordSweepAttempt: (e) => host.admin.recordSweepRun(e),
+      });
+      now += 15 * 60_000;
+      return report;
+    };
+
+    await tick();
+    await tick();
+    expect(runs.map((r) => r.outcome)).toEqual(['failed', 'failed']);
+    const waiting = await tick();
+    expect(waiting).toMatchObject({ connectionsBackingOff: 1, connectionLandings: { failed: 0 }, errors: [] });
+    expect(runs).toHaveLength(2);
+    expect(filed).toHaveLength(2);
+
+    await host.admin.bindScopeVersion(staff, t, s, await publish(manifestDeclaring(DECLARED)));
+    const fixed = await tick();
+    expect(fixed).toMatchObject({ connectionsBackingOff: 0, connectionLandings: { bound: 1, failed: 0 } });
+    expect(await listPlanimaBindings(connectionBindingDoor(host, plan).state)).toHaveLength(1);
   });
 });
 

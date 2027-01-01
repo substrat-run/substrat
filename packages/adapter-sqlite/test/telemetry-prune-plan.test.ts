@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { telemetryRetentionStatements } from '@substrat-run/kernel';
+import { clearMailFailureText, telemetryRetentionStatements } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '../src/index.js';
 
 /**
@@ -39,4 +39,23 @@ describe('#1632: telemetry retention query plans', () => {
       expect(plan.filter((d) => /^SCAN /.test(d))).toEqual([]);
     });
   }
+
+  it('the look at old mail failures reads what is past its days, by the same indexes', () => {
+    const plans: string[] = [];
+    const now = new Date().toISOString();
+    clearMailFailureText(
+      {
+        all: (sql, ...params) => {
+          plans.push((db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((r) => r.detail).join(' | '));
+          return [];
+        },
+        run: () => {},
+      },
+      { now, mode: 'count', limit: 500 },
+    );
+    expect(plans).toEqual([
+      expect.stringMatching(/^SEARCH _substrat_ops_failures USING INDEX _substrat_ops_failures_at/),
+      expect.stringMatching(/^SEARCH _substrat_issues USING INDEX _substrat_issues_seen/),
+    ]);
+  });
 });

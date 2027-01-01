@@ -1,4 +1,5 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import type { EgressTenantPolicy } from '@substrat-run/contracts';
+import { connectorOAuthLapsed, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice, type InstallReview } from '@substrat-run/control-plane-api';
 import { installChoiceIn, installChoicesOn } from '@substrat-run/control-plane-api/app-install';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
@@ -22,13 +23,13 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { pricedModelCatalog } from '@substrat-run/model-providers';
-import { refuseUnlistedModels } from './model-setting.js';
+import { refuseMalformedCounts, refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type SourceBuildRequest } from '@substrat-run/contracts';
+import { connectionPersonWaitOf, credentialsTheAppSees, typedHostFieldOf, importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type PromoteNoCopy, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
@@ -45,7 +46,7 @@ import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthVie
 import { DELETE_UNFINISHED } from './rows.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, correctAppEnvDelivery, keptHostnameRefusal, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -64,6 +65,7 @@ import { createModelHost, type ModelHost, type ModelTool } from '@substrat-run/v
 import { answeredTurn, cleanText, endedTurn, fitToolOutput, readFailed, rowsOf, shapeForModel, type AskRead } from '@substrat-run/contracts/assistant-turn';
 import { ASK_MAX_STEPS, ASK_SYSTEM, READ_FAILED, REFUSED, askSummary, exposedReads, toolNameOf } from './ask.js';
 import { conceptPage } from './concept.js';
+import { permissionsMdOfRegistry } from './review-permissions.js';
 import {
   DEFAULT_EXPLANATION_MODEL,
   EXPLANATION_SENT,
@@ -117,11 +119,12 @@ import {
   type TeamRecordDirectory,
 } from './team-record-copy.js';
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
+import { directoryKeyAnswer, type DirectoryKeyAnswer } from './directory-key.js';
 import { reconcileProjections } from './projection-reconcile.js';
 import { convertScopeMembership, takeUnmatchedSeat, type ConvertTuple, type ScopeMembershipConvertDeps } from './scope-membership-convert.js';
 import { membershipCopiesOwedPage, redriveOwedCopy, type MembershipCopiesOwedDeps, type RedriveCopyDeps } from './scope-membership-owed.js';
 import { directoryFor } from './directory-shadow.js';
-import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes } from './bound-scopes.js';
+import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes, WITHOUT_COPY_PHRASE } from './bound-scopes.js';
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { sendServingNotice } from './billing-notices.js';
@@ -158,7 +161,7 @@ import {
 } from './connect-round.js';
 import { completeFortnoxConsent, fortnoxConsentUrl, FortnoxApiError, FORTNOX_CONSENT_SCOPES } from '@substrat-run/connector-fortnox';
 import type { SendEmailBinding } from '@substrat-run/adapter-email';
-import { notMovedIn, notMovedSentence } from './not-moved.js';
+import { notMovedIn, notMovedSentence, promoteWarningsIn } from './not-moved.js';
 
 /**
  * The selected-team cookie. Identity (who you are) lives on `sb_session`; this
@@ -1040,34 +1043,64 @@ export class BillingNotices extends WorkerEntrypoint<Env> {
   async notify(notice: unknown): Promise<{ sent: number; owners: number }> {
     return sendServingNotice({ host: hostFor(this.env, { directory: 'local' }), staff: STAFF, transport: transportFor(this.env), from: senderFor(this.env) }, notice);
   }
+
+  /**
+   * K-74: whether this dashboard holds the key its own directory's secrets were sealed under. It is here, and
+   * not on an entrypoint of its own, because the control plane alone binds this one: the member of staff it
+   * names was signed in there. It stores nothing but the access receipt, under that person's id.
+   */
+  async holdsDirectoryKey(actor: string): Promise<DirectoryKeyAnswer> {
+    return directoryKeyAnswer(this.env, async () =>
+      hostFor(this.env, { directory: 'local' }).admin.secretBoxCanaryPreflight(platformActorId.parse(actor)));
+  }
 }
 
 // Older links identify the team but omit its dashboard scope. Memoize only that
 // address per isolate. Membership and permissions are resolved on every call.
 const studioScopes = new Map<TenantId, ScopeId>();
 
-// Private service binding. The builder supplies its verified OIDC subject, never a browser principal.
+/** Whether `principal` passes `gate` in the team's own dashboard scope, `known` when their identity names it. */
+async function passesInTeam(
+  host: CloudflareScopeHost, id: TenantId, principal: PrincipalId, known: ScopeId | null | undefined, gate: Parameters<typeof assertMay>[2],
+): Promise<boolean> {
+  let dashboard = known ?? studioScopes.get(id);
+  if (!dashboard) {
+    const [scope] = await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL });
+    if (!scope) return false;
+    dashboard = scope.id;
+    studioScopes.set(id, dashboard);
+  }
+  try {
+    await assertMay(host, { tenantId: id, scopeId: dashboard, principal }, gate);
+    return true;
+  } catch (error) {
+    if (errorCodeOf(error) === 'permission_denied') return false;
+    if (!known) studioScopes.delete(id);
+    throw error;
+  }
+}
+
+// Private service binding. The caller supplies a subject or a principal it verified, never one a browser sent.
 export class StudioAccess extends WorkerEntrypoint<Env> {
   async allowed(team: string, subject: string): Promise<boolean> {
     const host = hostFor(this.env);
     const id = tenantId.parse(team);
     const identity = await host.admin.resolveIdentity(id, PROVIDER, subject);
-    if (!identity) return false;
-    let dashboard = identity.scopeId ?? studioScopes.get(id);
-    if (!dashboard) {
-      const [scope] = await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL });
-      if (!scope) return false;
-      dashboard = scope.id;
-      studioScopes.set(id, dashboard);
-    }
-    try {
-      await assertMayManageApps(host, { tenantId: id, scopeId: dashboard, principal: identity.principal });
-      return true;
-    } catch (error) {
-      if (errorCodeOf(error) === 'permission_denied') return false;
-      if (!identity.scopeId) studioScopes.delete(id);
-      throw error;
-    }
+    return !!identity && passesInTeam(host, id, identity.principal, identity.scopeId, 'dashboard/authorize-scope-change');
+  }
+
+  /**
+   * Whether this person is an owner or admin of the team now, and as which principal. The control plane
+   * asks it of the person its own credential names, before a publish that needs one of them.
+   */
+  async mayApprove(team: string, person: { subject: string } | { principal: string }): Promise<{ allowed: boolean; principal?: string }> {
+    const host = hostFor(this.env);
+    const id = tenantId.parse(team);
+    const identity = 'subject' in person
+      ? await host.admin.resolveIdentity(id, PROVIDER, person.subject)
+      : { principal: principalId.parse(person.principal), scopeId: undefined };
+    if (!identity || !await passesInTeam(host, id, identity.principal, identity.scopeId, 'dashboard/authorize-publish')) return { allowed: false };
+    return { allowed: true, principal: identity.principal };
   }
 }
 
@@ -2279,7 +2312,12 @@ async function removeDomainIn(ctx: TeamContext, hostname: string): Promise<{ del
   const name = hostname.toLowerCase();
   const own = await cp.listTenantHostnames().catch(() => []);
   const match = own.find((h) => h.hostname === name);
-  if (!match) throw new HTTPException(404, { message: 'domain not found' });
+  if (!match) {
+    // An archived app's address is not in that list: say why it stays, rather than "not found".
+    const kept = await cp.listTenantHostnames('only').catch(() => []);
+    if (kept.some((h) => h.hostname === name)) throw new HTTPException(409, { message: keptHostnameRefusal(name) });
+    throw new HTTPException(404, { message: 'domain not found' });
+  }
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   if (await appByScopeId(dash, match.scopeId)) return removeAppHostnameIn(ctx, match.scopeId, name);
   // No app row to ask: a preview's domain, or one a deleted app left behind. A preview keeps its own
@@ -2288,8 +2326,35 @@ async function removeDomainIn(ctx: TeamContext, hostname: string): Promise<{ del
   if (scope?.kind === 'preview' && isPreviewAddress(name, scope.slug)) {
     throw new HTTPException(409, { message: `'${name}' is the preview's own address — delete the preview to retire it` });
   }
-  await cp.unbindHostname(scopeId.parse(match.scopeId), name);
+  if ((await cp.unbindHostname(scopeId.parse(match.scopeId), name)) === 'kept') {
+    throw new HTTPException(409, { message: keptHostnameRefusal(name) });
+  }
   return { deleted: name };
+}
+
+/**
+ * One page of the platform addresses the team's archived apps keep: only this team can use them again.
+ * Each is named by its app, as the plane records it, with the day it was archived.
+ */
+async function listKeptDomainsIn({ c, node }: TeamContext, page: ListPageQuery) {
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const res = await cp
+    .listTenantHostnamesPage(page, 'only')
+    .catch(() => ({ entries: [], nextCursor: null as string | null }));
+  const scopes = new Map(await Promise.all(
+    [...new Set(res.entries.map((h) => h.scopeId))].map(async (id) =>
+      [id, await cp.scopeRecord(scopeId.parse(id)).catch(() => null)] as const),
+  ));
+  return {
+    // Only an archived or reaped app's rows: a plane from before `held` answers with every name.
+    entries: res.entries.flatMap((h) => {
+      const app = scopes.get(h.scopeId);
+      return app?.status === 'archived' || app?.status === 'reaped'
+        ? [{ hostname: h.hostname, app: app.name ?? h.scopeId, archivedAt: app.archivedAt ?? null }]
+        : [];
+    }),
+    nextCursor: res.nextCursor,
+  };
 }
 
 /**
@@ -2327,14 +2392,23 @@ async function appEventsPage(host: CloudflareScopeHost, node: DashboardNode, app
  * `list-apps`, so a foreign scope id is a 404, and the read goes through the tenant-narrowed plane.
  * Whole, it is the team's Audit page (#1447), entries naming no scope included.
  */
+/**
+ * K-70: a customer is told only from when the page is whole (`before`); why the platform did not read the rest is
+ * the platform's own reason, kept for staff.
+ */
+function customerAuditPage<P extends { entries: unknown[]; nextCursor: string | null; notRead?: { before: string } }>(page: P) {
+  const { notRead, ...rest } = page;
+  return { ...rest, ...(notRead ? { notRead: { before: notRead.before } } : {}) };
+}
+
 async function auditLogOf(c: Context<{ Bindings: Env }>, host: CloudflareScopeHost, node: DashboardNode, page: ListPageQuery, asked?: string) {
-  if (!asked) return controlPlaneFor(c.env, node.tenantId, node.principal).auditLogPage({ limit: page.limit, cursor: page.cursor });
+  if (!asked) return customerAuditPage(await controlPlaneFor(c.env, node.tenantId, node.principal).auditLogPage({ limit: page.limit, cursor: page.cursor }));
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const appRow = await appByScopeId(dash, asked);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   // After the lookup: a foreign scope id is a 404 whether or not a control plane is bound.
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
-  return cp.auditLogPage({ limit: page.limit, cursor: page.cursor }, scopeId.parse(appRow.app_scope_id));
+  return customerAuditPage(await cp.auditLogPage({ limit: page.limit, cursor: page.cursor }, scopeId.parse(appRow.app_scope_id)));
 }
 
 /**
@@ -3269,7 +3343,7 @@ async function updateInstalledAppIn(ctx: TeamContext, appScopeId: string, body: 
   const { appRow } = await teamAppTarget(ctx, appScopeId);
   return updateApp(host, {
     node, appScopeId: scopeId.parse(appRow.app_scope_id), verticalSlug: appRow.vertical_slug,
-    snapshot: body.snapshot, acknowledge: body.acknowledge,
+    snapshot: body.snapshot, acknowledge: body.acknowledge, ...ownBaseDomain(c.env),
     controlPlane: controlPlaneFor(c.env, node.tenantId, node.principal),
   });
 }
@@ -3331,41 +3405,64 @@ const connectorLine = (c: unknown): string => {
   return `${k.label ?? k.provider} (${k.provider})${asks ? ` — asks for ${asks}` : ''}${does ? ` — ${does}` : ''}`;
 };
 
-/** The review as the move's dialog draws it: every fact the review has, in lines (#3614). */
-async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
-  const review = await moveReviewRead(ctx, appScopeId);
-  if (!review) return { review: null };
-  const { roles, permissions: declared, ...otherRegistry } = (review.permissions ?? {}) as Record<string, unknown> & {
-    roles?: { key: string; permissions: string[] }[]; permissions?: { key: string; description: string; holder?: string }[];
+/** A connector declaration as the review's screen words it, with its whole declaration line beside. */
+const connectorView = (c: NonNullable<InstallReview['connectors']>[number]) => {
+  const declared = { ...c, fields: c.fields ?? [] };
+  return {
+    name: reviewLine(c.label ?? c.provider),
+    description: reviewLine(c.description ?? ''),
+    asks: declared.fields.map((f) => reviewLine(f.label ?? f.key)),
+    readable: credentialsTheAppSees(declared).map((f) => reviewLine(f.label ?? f.key)),
+    typedHost: typedHostFieldOf(declared) !== undefined,
+    detail: connectorLine(c),
   };
-  const registry = Object.entries(otherRegistry)
-    .filter(([name, rows]) => name !== 'permissions' && Array.isArray(rows) && rows.length > 0)
+};
+
+/** A plane's review as the install form and the move dialog draw it: every fact it has, in lines (#3614). */
+function reviewView(review: InstallReview) {
+  const allows = new Map<string, string>((review.permissions?.permissions ?? []).map((p) => [p.key, p.description]));
+  const registryRows = (review.permissions ?? {}) as Record<string, unknown>;
+  const registry = Object.entries(registryRows)
+    // The permission half is `permissionsMd`; each other declaration is a line per row.
+    .filter(([name, rows]) => !['permissions', 'roles', 'entityGrants'].includes(name) && Array.isArray(rows) && rows.length > 0)
     .map(([name, rows]) => ({ name, rows: (rows as unknown[]).map(lineOf) }));
   const contracts = Object.entries(review.contracts ?? {}).map(([name, value]) => ({
     name,
     rows: name === 'plugin' ? ['a plugin: installed under a host it binds to'] : Object.entries((value ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([contract, members]) => contractLine(contract, members)),
   }));
   return {
-    review: {
-      versionId: review.version.versionId,
-      version: review.version.version,
-      major: review.version.major,
-      digest: review.review.digest,
-      permissionDefs: (declared ?? []).map((d) => ({ key: d.key, description: d.description, system: d.holder === 'system' })),
-      roles: (roles ?? []).map((r) => ({ key: r.key, permissions: [...r.permissions] })),
-      registry,
-      ownerGrants: [...(review.ownerGrants ?? [])],
-      outbound: [...(review.outbound ?? [])],
-      connectors: (review.connectors ?? []).map(connectorLine),
-      publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
-      apps: review.apps.named.map((n) => `${n.app} (${n.via.join(', ')})`),
-      dependencies: (review.dependencies ?? []).map(lineOf),
-      contracts,
-      // null is "not available", never "none" (InstallReviewFacts).
-      migrations: review.migrations === null || review.migrations === undefined ? null : review.migrations.length,
-      unreadable: [...review.unreadable],
-    },
+    versionId: review.version.versionId,
+    version: review.version.version,
+    major: review.version.major,
+    digest: review.review.digest,
+    permissionsMd: review.permissions ? permissionsMdOfRegistry(review.permissions) : null,
+    registry,
+    ownerGrants: (review.ownerGrants ?? []).map((key) => ({ key, description: allows.has(key) ? reviewLine(allows.get(key)!) : null })),
+    outbound: [...(review.outbound ?? [])],
+    connectors: (review.connectors ?? []).map(connectorView),
+    publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
+    apps: review.apps.named.map((n) => ({ app: n.app, people: n.via.includes('people') })),
+    dependencies: (review.dependencies ?? []).map(lineOf),
+    contracts,
+    // null is "not available", never "none" (InstallReviewFacts).
+    migrations: review.migrations === null || review.migrations === undefined ? null : review.migrations.length,
+    unreadable: [...review.unreadable],
   };
+}
+
+async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
+  const review = await moveReviewRead(ctx, appScopeId);
+  return { review: review ? reviewView(review) : null };
+}
+
+/**
+ * D-84 (#3614, plugin-listing.md §5): the review of the version a new install of `verticalSlug` would
+ * bind, for the install form. The plane decides whether the team may read the app. Null when nothing
+ * serves yet or the plane predates the read; an app the team may not read, or an outage, is thrown.
+ */
+async function installReviewIn({ c, node }: TeamContext, verticalSlug: string) {
+  const review = await controlPlaneFor(c.env, node.tenantId, node.principal).installReview(verticalSlug);
+  return { review: review ? reviewView(review) : null };
 }
 
 /**
@@ -3507,15 +3604,16 @@ async function subjectAccessIn(ctx: TeamContext, appScopeId: string, subjectId: 
 }
 
 /** The helper checks restore permission before its safety copy and data replacement. */
-async function restoreInstalledAppIn(ctx: TeamContext, appScopeId: string, tables: ScopeDumpTable[], stores: ScopeStoreDump[], sourceScopeId: unknown) {
+async function restoreInstalledAppIn(ctx: TeamContext, appScopeId: string, tables: ScopeDumpTable[], stores: ScopeStoreDump[], sourceScopeId: unknown, masked: unknown) {
   const { c, host, node } = ctx;
   const { appRow } = await teamAppTarget(ctx, appScopeId);
   // The uploaded file's source id is provenance for grant re-pointing, never the target.
   const fileScope = scopeId.safeParse(sourceScopeId);
   return restoreAppData(host, {
-    node, appScopeId: scopeId.parse(appRow.app_scope_id), tables, stores,
+    node, appScopeId: scopeId.parse(appRow.app_scope_id), tables, stores, masked,
     ...(fileScope.success ? { sourceScopeId: fileScope.data } : {}),
     appHostname: appRow.hostname,
+    ...ownBaseDomain(c.env),
     controlPlane: controlPlaneFor(c.env, node.tenantId, node.principal),
   });
 }
@@ -3569,6 +3667,7 @@ function validateModelEntries(
 ): void {
   const modelKeys = new Set(spec.filter((s) => s.kind === 'model').map((s) => s.key));
   refuseUnlistedModels(entries, modelKeys, (key) => stored.find((v) => v.key === key)?.value);
+  refuseMalformedCounts(entries, new Set(spec.filter((s) => s.kind === 'count').map((s) => s.key)));
 }
 
 async function installerRecovery(dash: Pick<ScopeStub, 'invoke'>, creator: string, caller: string) {
@@ -3643,13 +3742,53 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
           `support and bind a version); save again to retry once it does.`
         : `Saved, but not applied: ${cause}`;
   }
+  // The one rule after a delivery (`correctAppEnvDelivery`): a value removed here while this save was
+  // delivering it is taken off the app again. Unconfirmed, the save is not called applied.
+  if (delivered) {
+    const fix = await correctAppEnvDelivery(dash, cp, scopeId.parse(appRow.app_scope_id),
+      { set: authored.filter((entry) => entry.value !== '').map((entry) => entry.key), removed: [] });
+    if (fix.failed.length > 0) {
+      delivered = false;
+      note = `${fix.failed.join(', ')} was removed while it was being saved, and the running app may still hold it: not confirmed. Save it again to replace it.`;
+    }
+  }
   return { ...saved, delivered, ...(note ? { note } : {}) };
 }
 
+/**
+ * Remove one env value here and from the running app, as a save delivers one. Asked of the app on every
+ * call, so a removal it did not confirm the first time is tried again; only an app setting's name reaches
+ * it. The answer says whether the app confirmed it: an app that did not still holds the value, and saving
+ * a new one replaces it there at once. Never a value in the answer.
+ */
 async function deleteAppEnvIn(ctx: TeamContext, appScopeId: string, key: string) {
   const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
   await dash.invoke('dashboard/delete-app-env', { appScopeId: appRow.app_scope_id, key });
-  return { deleted: key };
+  // An install that did not finish is retried under a new scope, built from the values held here.
+  if (appRow.status === 'failed') return { deleted: key, removedFromApp: false, note: 'Removed here. The install did not finish, and retrying it does not give the app this value.' };
+  const taken = await takeAppEnvOff(ctx, appRow.app_scope_id, [key]);
+  // The one rule after a delivery (`correctAppEnvDelivery`): a value saved again while this removal was
+  // delivered is handed back to the app.
+  if (taken.removed.includes(key)) {
+    const fix = await correctAppEnvDelivery(dash, controlPlaneFor(ctx.c.env, ctx.node.tenantId, ctx.node.principal), scopeId.parse(appRow.app_scope_id), { set: [], removed: [key] });
+    if (fix.corrected.length) return { deleted: key, removedFromApp: false, note: `A new ${key} was saved meanwhile, and the running app has it.` };
+    if (fix.failed.length) return { deleted: key, removedFromApp: false, note: `A new ${key} was saved meanwhile, and the running app may not have it: not confirmed. Save it again so the running app has it.` };
+  }
+  if (taken.removed.includes(key)) return { deleted: key, removedFromApp: true };
+  return {
+    deleted: key, removedFromApp: false,
+    note: `Removed here, but the running app still holds the value it was last given${taken.cause ? ` (${taken.cause})` : ''}. ` +
+      'Save a new value to replace it in the app now.',
+  };
+}
+
+/** Remove settings from an app's running scope; the keys it confirmed, or none and why. Never throws. */
+async function takeAppEnvOff({ c, node }: TeamContext, appScopeId: string, keys: string[]): Promise<{ removed: string[]; cause?: string }> {
+  try {
+    return await controlPlaneFor(c.env, node.tenantId, node.principal).unconfigureInstance(scopeId.parse(appScopeId), keys);
+  } catch (e) {
+    return { removed: [], cause: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 /** The Previews tab's archive forks; create and delete retain the scope's app-management gate. */
@@ -3671,6 +3810,7 @@ async function createAppSnapshotIn(ctx: TeamContext, appScopeId: string, ttlDays
     appScopeId: scopeId.parse(appRow.app_scope_id),
     ttlDays,
     appHostname: appRow.hostname,
+    ...ownBaseDomain(c.env),
     controlPlane: controlPlaneFor(c.env, node.tenantId, node.principal),
   });
 }
@@ -3773,6 +3913,10 @@ const connectionView = (r: {
   lastError: r.lastError,
   lastErrorAt: r.lastErrorAt,
   createdAt: r.createdAt,
+  // #4806: a lapse records exactly this reason and leaves the row in `error` (refreshConnectorOAuth).
+  lapsed: connectorOAuthLapsed(r),
+  // Its app's connector answered that a person has to act at the provider; read off the platform's own line.
+  waitsFor: connectionPersonWaitOf(r),
 });
 
 const providerForm = (spec: ProviderSpec, env: Env) => ({
@@ -4171,6 +4315,111 @@ async function disconnectTeamConnectionIn(ctx: TeamContext, wantedId: string) {
   return { disconnected: row.id };
 }
 
+/**
+ * #4315 (rfc §25): which of the team's apps one storage connection is bound into, each with its mode as it applies
+ * now, for the team Integrations page, asked when a person opens the connection. Gated on the in-scope
+ * `dashboard:manage-integrations` check before the control plane is asked anything. The folder's name is never
+ * shown here: it comes from what the app supplied, and managing the team's integrations does not make a person
+ * someone the app lets read its records; one app's connection page shows it where the person chooses uploads.
+ */
+async function connectionFoldersIn(ctx: TeamContext, provider: string, wantedId: string) {
+  const { c, node } = ctx;
+  if (!isVerticalConnectorProvider(provider)) throw new HTTPException(404, { message: 'no such connection' });
+  const dash = await teamScope(ctx);
+  await dash.invoke('dashboard/begin-connection', { provider });
+  const row = (await connectionsFor(c.env, node.tenantId, node.principal)).find(
+    (r) => r.id === wantedId && r.provider === provider && r.status !== 'revoked',
+  );
+  if (!row) throw new HTTPException(404, { message: 'no such connection' });
+  const list = await controlPlaneFor(c.env, node.tenantId, node.principal).connectionFolders(row.id);
+  // Uploads off on the plane, or a connector the app's serving version declares no upload for: no mode to show.
+  if (!list || !list.takesUploads) return { offered: false, folders: [], elsewhere: 0, beyond: 0 };
+  const names = new Map((await allApps(dash)).map((a) => [a.app_scope_id, a.name]));
+  const folders = list.folders.flatMap((f) => {
+    const name = names.get(f.scopeId);
+    return name === undefined ? [] : [{ scopeId: f.scopeId as string, name, mode: f.mode, setAt: f.setAt, boundAt: f.boundAt }];
+  });
+  return { offered: true, folders, elsewhere: list.folders.length - folders.length, beyond: list.total - list.folders.length };
+}
+
+/**
+ * D-99: the share list of one of the team's own connections, as the Integrations page shows it. Gated on the
+ * in-scope `dashboard:manage-integrations` check, which names the person: that name is compared with who
+ * connected it, and only the holder is told they may add. Anyone else who may manage integrations sees the
+ * list and may take an app off it, as the plane allows; nobody is told who the holder is.
+ */
+async function connectionShareTargetIn(ctx: TeamContext, wantedId: string) {
+  const { c, node } = ctx;
+  const dash = await teamScope(ctx);
+  const row = (await connectionsFor(c.env, node.tenantId, node.principal)).find(
+    (r) =>
+      r.id === wantedId &&
+      r.status !== 'revoked' &&
+      r.ownerScopeId === null &&
+      (Object.hasOwn(PROVIDERS, r.provider) || isVerticalConnectorProvider(r.provider)),
+  );
+  if (!row) throw new HTTPException(404, { message: 'no such connection' });
+  const { principal } = (await dash.invoke('dashboard/begin-connection', { provider: row.provider })) as { principal: string };
+  return { dash, row, principal, cp: controlPlaneFor(c.env, node.tenantId, node.principal), holder: principal === row.createdBy };
+}
+
+async function connectionShareViewIn(target: Awaited<ReturnType<typeof connectionShareTargetIn>>) {
+  const { dash, row, cp, holder } = target;
+  const [list, apps] = await Promise.all([cp.listConnectionShares(row.id), allApps(dash)]);
+  const names = new Map(apps.map((a) => [a.app_scope_id, a.name]));
+  const on = new Set(list.scopes.map((s) => s.scopeId as string));
+  return {
+    shares: list.scopes.map((s) => ({ scopeId: s.scopeId as string, name: names.get(s.scopeId) ?? s.scopeId, sharedAt: s.sharedAt })),
+    canShare: holder,
+    candidates: holder
+      ? apps
+          .filter((a) => a.vertical_slug === row.vertical && a.status === 'active' && !on.has(a.app_scope_id))
+          .map((a) => ({ scopeId: a.app_scope_id, name: a.name }))
+      : [],
+  };
+}
+
+async function connectionSharesIn(ctx: TeamContext, connectionId: string) {
+  return connectionShareViewIn(await connectionShareTargetIn(ctx, connectionId));
+}
+
+/** #4806: for a person who may manage integrations, held to the same connections and the same check as the share list. */
+async function connectionWebhookAddressIn(ctx: TeamContext, connectionId: string) {
+  const { cp, row } = await connectionShareTargetIn(ctx, connectionId);
+  ctx.c.header('cache-control', 'no-store');
+  return cp.connectionWebhookAddress(row.id);
+}
+
+async function shareConnectionIn(ctx: TeamContext, connectionId: string, app: string) {
+  const target = await connectionShareTargetIn(ctx, connectionId);
+  if (!target.holder) throw new HTTPException(403, { message: 'only the person who connected it may share it with another app' });
+  await target.cp.shareConnectionScope(target.row.id, scopeId.parse(app), target.principal);
+  return connectionShareViewIn(target);
+}
+
+async function unshareConnectionIn(ctx: TeamContext, connectionId: string, app: string) {
+  const target = await connectionShareTargetIn(ctx, connectionId);
+  await target.cp.unshareConnectionScope(target.row.id, scopeId.parse(app), target.principal);
+  return connectionShareViewIn(target);
+}
+
+/**
+ * #4806: connect an app connector's lapsed sign-in again. Answers the URL the person's browser is sent to;
+ * the round comes back to `returnPath`, renews this connection for the account it already holds, and stores
+ * nothing for any other. The plane picks the install it runs through. Gated as connecting is. An app's own connection stays that app's to renew (#2732).
+ */
+async function reconnectConnectionIn(ctx: TeamContext, wantedId: string, returnPath: string) {
+  const { c, node } = ctx;
+  const dash = await teamScope(ctx);
+  const row = (await connectionsFor(c.env, node.tenantId, node.principal)).find(
+    (r) => r.id === wantedId && r.status !== 'revoked' && r.ownerScopeId === null && isVerticalConnectorProvider(r.provider),
+  );
+  if (!row) throw new HTTPException(404, { message: 'no such connection' });
+  const { principal } = (await dash.invoke('dashboard/begin-connection', { provider: row.provider })) as { principal: string };
+  const round = await controlPlaneFor(c.env, node.tenantId, node.principal).reconnectConnection(row.id, principal, returnPath);
+  return { url: round.url };
+}
+
 async function disconnectAppConnectionIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string) {
   const { connectionId, cp } = await inspectableConnection(ctx, appScopeId, provider, wantedId, { revoke: true });
   await cp.revokeConnection(connectionId);
@@ -4489,10 +4738,12 @@ async function teamIntegrationsIn({ c, host, node }: TeamContext) {
           // #3201: a scope's own connection is that one app's, not every app of its vertical's.
           apps: apps
             .filter((a) => a.vertical_slug === r.vertical && servesApp(r, a.app_scope_id))
-            .map((a) => ({ scopeId: a.app_scope_id, name: a.name })),
+            .map((a) => ({ scopeId: a.app_scope_id, name: a.name, hostname: a.hostname ?? null })),
           sweepRuns: sweepByConnection.get(r.id) ?? [],
         })),
         connectTargets: targets,
+        // #4315 (rfc §25): the connector takes platform-signed uploads, so its folders have a mode to list.
+        takesUploads: spec.uploads === true,
       };
     }),
   };
@@ -5081,6 +5332,7 @@ async function addAppHostnameIn(
       surface: body.surface,
       ...(body.domain ? { customDomain: body.domain } : {}),
       appHostname: appRow.hostname,
+      ...ownBaseDomain(c.env),
       platformBases: parsePlatformBaseDomains(c.env.PLATFORM_BASE_DOMAINS),
       controlPlane: controlPlaneFor(c.env, node.tenantId, node.principal),
     });
@@ -5395,6 +5647,15 @@ function installBaseDomain(env: Env): { baseDomain: string } {
   return { baseDomain: platformHostnameDomain(env) };
 }
 
+/**
+ * The same domain for a name derived from an app's own. Unlike an install it refuses nothing when unset:
+ * the app has a name to derive from, and an update or a copy does not fail for want of a second one.
+ */
+function ownBaseDomain(env: Env): { baseDomain?: string } {
+  const baseDomain = env.PLATFORM_HOSTNAME_DOMAIN?.trim().toLowerCase();
+  return baseDomain ? { baseDomain } : {};
+}
+
 async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof installAppInput>): Promise<DashboardAppRow> {
   // Provision on the shared control plane through the tenant-narrowed seam, so the app
   // is reachable via the router.
@@ -5502,8 +5763,8 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
   return (await installChoicesOn(controlPlaneFor(c.env, node.tenantId, node.principal), verticalSlug, 'contracts')).contracts;
 }
 
-/** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. */
-async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOffered: boolean): Promise<string | null> {
+/** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. `onDataLeft` as `deleteApp`'s. */
+async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOffered: boolean, onDataLeft: () => void): Promise<string | null> {
   // Resolve the app to its scope id + hostname from the team's OWN apps only — the
   // id is theirs or it does not exist to them (list-apps is tenant-scoped).
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
@@ -5534,12 +5795,16 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOff
     appRow.app_scope_id,
     await teamIssuersFor(host, cp, apps),
   );
-  return deleteApp(host, {
-    node,
-    appScopeId: scopeId.parse(appRow.app_scope_id),
-    controlPlane: cp,
-    ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
-  });
+  return deleteApp(
+    host,
+    {
+      node,
+      appScopeId: scopeId.parse(appRow.app_scope_id),
+      controlPlane: cp,
+      ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
+    },
+    onDataLeft,
+  );
 }
 
 /**
@@ -6323,6 +6588,8 @@ async function assertMay(
     | 'dashboard/authorize-event-lake-read'
     | 'dashboard/authorize-dead-letters'
     | 'dashboard/authorize-support-grants'
+    | 'dashboard/authorize-publish'
+    | 'dashboard/authorize-egress-policy'
     | 'dashboard/authorize-support-trace-read',
 ): Promise<void> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
@@ -7036,10 +7303,18 @@ class CopySkipRefused extends Error {
   }
 }
 
+/** K-79 (amended): the same for a promote refused for the installs that get no copy at all, in counts. */
+class NoCopyRefused extends Error {
+  constructor(message: string, readonly noCopy: PromoteNoCopy) {
+    super(message);
+    this.name = 'NoCopyRefused';
+  }
+}
+
 async function promoteDeploymentIn(
   ctx: TeamContext,
   { slug, channel, versionId, acknowledge }: z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['input']>,
-): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }> {
+): Promise<z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['output']>> {
   await assertMayManageApps(ctx.host, ctx.node);
   const cp = teamPlane(ctx);
   const target = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
@@ -7060,17 +7335,20 @@ async function promoteDeploymentIn(
     // dialog lists and the person acknowledges by name.
     const copySkipped = prePromoteCopySkipsIn(body);
     if (copySkipped) throw new CopySkipRefused(e instanceof Error ? e.message : String(e), copySkipped);
+    // And one that would change installs it takes no copy of at all, with how many, for the person to accept.
+    const noCopy = prePromoteNoCopyIn(body);
+    if (noCopy) throw new NoCopyRefused(e instanceof Error ? e.message : String(e), noCopy);
     // Track B: a version without the supervisor class, refused while installs live in facets (a
     // rollback is where a team meets it). Its reason rides along, so the page says what to do.
     if (e instanceof ControlPlaneError && problemReasonOf(e.body) === FACET_SCOPES_NEED_CLASS_REASON) {
       throw substratError('conflict', e.message, { reason: FACET_SCOPES_NEED_CLASS_REASON });
     }
     // A promote that served but could not move one install beside another refusal (an export break)
-    // names the installs it left behind, in the words the success toast uses.
+    // names the installs it left behind and what it warns of, in the words the success toast uses.
     if (e instanceof ControlPlaneError && e.status === 409) {
-      const left = notMovedIn(e.body);
-      if (left.length > 0) {
-        e.message = `${e.message} ${left.map(notMovedSentence).join(' ')}`; // the body stays, for the dialog's own reads
+      const said = [...notMovedIn(e.body).map(notMovedSentence), ...promoteWarningsIn(e.body)];
+      if (said.length > 0) {
+        e.message = `${e.message} ${said.join(' ')}`; // the body stays, for the dialog's own reads
       }
     }
     throw e;
@@ -7079,7 +7357,14 @@ async function promoteDeploymentIn(
   // that the migration runs on it without one.
   const skipped = answer?.safetyCopiesSkipped ?? [];
   const notMoved = answer?.installsNotMoved ?? [];
-  return { promoted: true, ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}), ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}) };
+  const warnings = promoteWarningsIn(answer);
+  return {
+    promoted: true,
+    ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}),
+    ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}),
+    ...(answer?.heldInstalls ? { heldInstalls: answer.heldInstalls } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }
 
 /**
@@ -7263,13 +7548,30 @@ async function moveScopesIn(
   return asHttp(() => moveBoundScopes(cp, { vertical: slug, ...body }));
 }
 
-async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: string[]; confirm: string; exportOffered?: boolean }) {
+async function retireScopesIn(
+  ctx: TeamContext,
+  slug: string,
+  body: {
+    scopeIds: string[];
+    confirm: string;
+    exportOffered?: boolean;
+    withoutCopy?: { scopeId: string; acknowledge: string; reason: string };
+  },
+) {
+  // #5537: re-checked here as `confirm` is, before anything is read or written.
+  if (body.withoutCopy && body.withoutCopy.acknowledge !== WITHOUT_COPY_PHRASE) {
+    throw new HTTPException(400, { message: `type “${WITHOUT_COPY_PHRASE}” to delete a snapshot fork without a copy — nothing was deleted` });
+  }
   const { cp, dash } = await boundScopesIn(ctx, slug, true);
   // D-84, as `removeAppIn` asks of a single delete, and by the same reading (`pluginInstalls`): a plugin's
   // data goes with it, so retiring one carries the confirmation that its export was offered. Judged before
   // the first install is taken down, so the answer changes nothing. It is an answer and not an error: the
   // dialog lists the plugins and offers each one's export, and an older page shows the failure's words.
-  const { exportOffered, ...retire } = body;
+  const { exportOffered, withoutCopy, ...rest } = body;
+  const retire = {
+    ...rest,
+    ...(withoutCopy ? { withoutCopy: { scopeId: withoutCopy.scopeId, reason: withoutCopy.reason } } : {}),
+  };
   if (!exportOffered) {
     const plugins = await cp.pluginInstalls();
     const asked = [...new Set(retire.scopeIds)].filter((id) => plugins.has(id));
@@ -7392,6 +7694,23 @@ async function appEmailSenderIn(ctx: TeamContext, appScopeId: string, granted?: 
   const cp = teamPlane(ctx);
   await assertOwnedFromCp(cp, row.vertical_slug);
   return granted === undefined ? cp.emailSender(row.vertical_slug) : cp.setEmailSender(row.vertical_slug, granted);
+}
+
+/**
+ * D-91: the team's own egress policy for one app, read by anyone on the team and set by whoever manages
+ * integrations. Asked by the app the scope runs, off the plane's own row: the name the policy is kept under.
+ */
+async function appEgressPolicyIn(ctx: TeamContext, appScopeId: string, change?: { policy: EgressTenantPolicy | null }) {
+  const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
+  if (change) await assertMay(ctx.host, ctx.node, 'dashboard/authorize-egress-policy');
+  const cp = teamPlane(ctx);
+  const vertical = (await cp.scopeRecord(scopeId.parse(appRow.app_scope_id)))?.vertical;
+  if (!vertical) throw new HTTPException(404, { message: 'app not found' });
+  const [view, mayManage] = await Promise.all([
+    change ? cp.setEgressPolicy(vertical, change.policy) : cp.egressPolicy(vertical),
+    dash.invoke<boolean>('dashboard/may-manage-integrations', {}),
+  ]);
+  return { ...view, mayManage };
 }
 
 /** #3358: the app's trace rates, read by anyone on the team and set by whoever may manage apps. */
@@ -7641,6 +7960,8 @@ const routeHandlers = {
     return { versionId: runningId, ...conceptPage(markdown, section, offset), unavailable: null };
   },
   'dashboard/app-email-sender': (ctx, { scopeId }) => appEmailSenderIn(ctx, scopeId),
+  'dashboard/app-egress-policy': (ctx, { scopeId }) => appEgressPolicyIn(ctx, scopeId),
+  'dashboard/set-app-egress-policy': (ctx, { scopeId, policy }) => appEgressPolicyIn(ctx, scopeId, { policy }),
   'dashboard/set-app-email-sender': (ctx, { scopeId, granted }) => appEmailSenderIn(ctx, scopeId, granted),
   'dashboard/app-trace-sampling': (ctx, { scopeId }) => appTraceSamplingIn(ctx, scopeId),
   'dashboard/set-app-trace-sampling': (ctx, { scopeId, serving, previews }) => appTraceSamplingIn(ctx, scopeId, { serving, previews }),
@@ -7831,8 +8152,9 @@ const routeHandlers = {
   // Each write that can change a delegation grant re-delivers the team's (#3161).
   'dashboard/install-app': async (ctx, body) => thenSyncDelegations(ctx, installAppIn(ctx, body)),
   'dashboard/remove-app': async (ctx, { id, exportOffered }) => {
-    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id, exportOffered === 'true'));
-    return { removed: true as const, ...(dataKept === null ? {} : { dataKept }) };
+    let dataLeft = false;
+    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id, exportOffered === 'true', () => { dataLeft = true; }));
+    return { removed: true as const, ...(dataKept === null ? {} : { dataKept }), ...(dataLeft ? { dataLeft: true as const } : {}) };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed, peopleMaster, contracts }) =>
     thenSyncDelegations(ctx, retryAppIn(ctx, failed, peopleMaster, contracts)),
@@ -7853,13 +8175,14 @@ const routeHandlers = {
   'dashboard/get-app-release-comparison': async (ctx, { scopeId: app }) => appReleaseComparisonIn(ctx, app),
   'dashboard/get-app-release-notice': async (ctx, { scopeId: app }) => appReleaseNoticeIn(ctx, app),
   'dashboard/get-app-move-review': async (ctx, { scopeId: app }) => appMoveReviewIn(ctx, app),
+  'dashboard/install-review': async (ctx, { verticalSlug }) => installReviewIn(ctx, verticalSlug),
   'dashboard/move-installed-app-major': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, moveInstalledAppMajorIn(ctx, app, body)),
   'dashboard/rewind-app': async (ctx, { scopeId: app, bookmark }) => rewindAppIn(ctx, app, bookmark),
   'dashboard/export-installed-app': async (ctx, { scopeId: app }) => exportInstalledAppIn(ctx, app),
   'dashboard/subject-access': async (ctx, { scopeId: app, subjectId, reference, requesterVerified }) =>
     subjectAccessIn(ctx, app, subjectId, { reference, requesterVerified }),
-  'dashboard/restore-installed-app': async (ctx, { scopeId: app, tables, stores, sourceScopeId }) => restoreInstalledAppIn(ctx, app, tables, stores, sourceScopeId),
+  'dashboard/restore-installed-app': async (ctx, { scopeId: app, tables, stores, sourceScopeId, masked }) => restoreInstalledAppIn(ctx, app, tables, stores, sourceScopeId, masked),
   'dashboard/app-peers': async (ctx, { scopeId: app }) => appPeersIn(ctx, app),
   'dashboard/switch-app-peer': async (ctx, { scopeId: app, vertical, to, reason }) => switchAppPeerIn(ctx, app, { vertical, to, reason }),
   'dashboard/set-app-peer-binding': async (ctx, { scopeId: app, vertical, targetScopeId }) => setAppPeerBindingIn(ctx, app, vertical, targetScopeId),
@@ -7887,6 +8210,12 @@ const routeHandlers = {
   'dashboard/set-app-mail-in': async (ctx, { scopeId: app, action, allowlist }) => actOnAppMailInIn(ctx, app, { action, allowlist }),
   'dashboard/list-team-integrations': async (ctx) => teamIntegrationsIn(ctx),
   'dashboard/disconnect-team-connection': async (ctx, { connectionId: id }) => disconnectTeamConnectionIn(ctx, id),
+  'dashboard/connection-folders': async (ctx, { provider, connectionId: id }) => connectionFoldersIn(ctx, provider, id),
+  'dashboard/connection-shares': async (ctx, { connectionId: id }) => connectionSharesIn(ctx, id),
+  'dashboard/connection-webhook-address': async (ctx, { connectionId: id }) => connectionWebhookAddressIn(ctx, id),
+  'dashboard/reconnect-connection': async (ctx, { connectionId: id, returnPath }) => reconnectConnectionIn(ctx, id, returnPath),
+  'dashboard/share-connection': async (ctx, { connectionId: id, scopeId: app }) => shareConnectionIn(ctx, id, app),
+  'dashboard/unshare-connection': async (ctx, { connectionId: id, scopeId: app }) => unshareConnectionIn(ctx, id, app),
   'dashboard/connect-app-integration': async (ctx, { scopeId: app, provider, secret, label }) =>
     connectAppIntegrationIn(ctx, app, provider, { secret, label }),
   'dashboard/disconnect-app-integration': async (ctx, { scopeId: app, provider }) =>
@@ -7915,6 +8244,7 @@ const routeHandlers = {
   'dashboard/revoke-app-connect-link': async (ctx, { scopeId: app, provider, linkId }) =>
     revokeAppConnectLinkIn(ctx, app, provider, linkId),
   'dashboard/list-domains': async (ctx, page) => listDomainsIn(ctx, listPageQuery.parse(page)),
+  'dashboard/list-kept-domains': async (ctx, page) => listKeptDomainsIn(ctx, listPageQuery.parse(page)),
   'dashboard/add-domain': async (ctx, body) => addDomainIn(ctx, body),
   'dashboard/verify-domain': async (ctx, { hostname }) => verifyDomainIn(ctx, hostname),
   'dashboard/remove-domain': async (ctx, { hostname }) => removeDomainIn(ctx, hostname),
@@ -7926,7 +8256,10 @@ const routeHandlers = {
   },
   'dashboard/delete-app-environment-setting': async (ctx, { scopeId: app, name, key }) => {
     const r = await appEnvironmentSettingIn(ctx, app, name, key, null);
-    return { key: r.key, changed: r.changed, ...(r.note ? { note: r.note } : {}) };
+    return {
+      key: r.key, changed: r.changed, ...(r.removedFromApp !== undefined ? { removedFromApp: r.removedFromApp } : {}),
+      ...(r.fromProduction ? { fromProduction: true } : {}), ...(r.note ? { note: r.note } : {}),
+    };
   },
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),
@@ -9062,6 +9395,9 @@ app.onError((err, c) => {
   if (err instanceof CopySkipRefused) {
     return problem(c, 412, m, { reason: PRE_PROMOTE_COPY_SKIPPED_REASON, copySkipped: err.copySkipped });
   }
+  if (err instanceof NoCopyRefused) {
+    return problem(c, 412, m, { reason: PRE_PROMOTE_NO_COPY_REASON, noCopy: err.noCopy });
+  }
   // A ControlPlaneError carries the plane's OWN status. Honor it rather than letting the
   // `: 400` default below flatten an upstream 5xx to a 400 — that mislabels a server/upstream
   // fault (e.g. the CF observability token 403 that the plane surfaces as a 500 `internal error`)
@@ -9083,6 +9419,12 @@ app.onError((err, c) => {
     });
   }
   return problem(c, err instanceof HTTPException ? err.status : 400, m);
+});
+
+// Last: a method and path no route above owns is refused like any other request here, rather than
+// with Hono's text 404.
+app.all('/api/*', (c) => {
+  throw substratError('not_found', `no such route: ${c.req.method} ${c.req.path}`);
 });
 
 export default app;

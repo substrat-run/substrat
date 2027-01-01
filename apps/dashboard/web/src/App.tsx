@@ -2,13 +2,13 @@ import { BUILD_PAGE } from '@substrat-run/contracts';
 import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget } from '@substrat-run/ui';
-import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
-import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, showsSignedOut, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
-import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
+import { Button, Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
+import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, showsSignedOut, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type InstallReview, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
+import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_INSTALL_REVIEW, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
 import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
 import { mockPromote, mockRemove, mockTeam } from './lib/mock-live';
 import { removalRefusalDetail } from './lib/bound-scopes';
-import { promotedToast, promoteFailureToast, promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint, type SkippedSafetyCopy } from './lib/promote-review';
+import { promotedToast, promoteFailureToast, promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint, type HeldInstalls, type SkippedSafetyCopy } from './lib/promote-review';
 import { navigate as go, appPagePath, obsPath, setTeamSlug, teamPath } from './lib/router';
 import { verticalMeta } from './lib/demo';
 import { DashShell, type Crumb, type NavKey } from './components/DashShell';
@@ -215,6 +215,8 @@ function readMembers(team: ReturnType<typeof teamApi>, setCursor: (c: string | n
   });
 }
 
+type Notice = { status: 'success' | 'warning' | 'danger'; title: string; detail?: string };
+
 export function App() {
   const [me, setMe] = useState<MeResult | null | undefined>(undefined);
   const [newTeamOpen, setNewTeamOpen] = useState(false);
@@ -250,13 +252,6 @@ export function App() {
   const [membersLoadingMore, setMembersLoadingMore] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [route, setRoute] = useState<Route>(parsePath);
-  const [dark, setDark] = useState(() => {
-    // `?theme=dark|light` wins on load (handy for demos + screenshots); otherwise
-    // the per-user preference persisted in localStorage.
-    const forced = new URLSearchParams(window.location.search).get('theme');
-    if (forced === 'dark' || forced === 'light') return forced === 'dark';
-    return localStorage.getItem('substrat.dash.theme') === 'dark';
-  });
   const [palette, setPalette] = useState(false);
   // #1921: each app's declared lifecycles and entities, read the first time the overlay
   // opens and kept for the session — what lets it offer process maps and open a pasted id
@@ -264,17 +259,16 @@ export function App() {
   const [paletteModels, setPaletteModels] = useState<PaletteContext['models']>({});
   const [notifs, setNotifs] = useState(false);
   const [unread, setUnread] = useState(DEV_MOCK);
-  const [toast, setToast] = useState<{ status: 'success' | 'warning' | 'danger'; title: string; detail?: string }>();
+  const [toast, setPassingToast] = useState<Notice>();
+  // A warning says what a person has to do, so each stays until they close it, whatever is said after it.
+  const [warnings, setWarnings] = useState<Notice[]>([]);
+  const setToast = useCallback((notice: Notice) => {
+    if (notice.status === 'warning') setWarnings((open) => [...open, notice]);
+    else setPassingToast(notice);
+  }, []);
   // Set when a signed-in user follows an invite meant for a different email — shown
   // instead of dropping them into onboarding ("create a team").
   const [inviteBlock, setInviteBlock] = useState<{ token: string; teamName?: string; invitedEmail?: string; signedInAs?: string; refusal?: string } | null>(null);
-
-  // Theme → data-theme on the root (every token flips; no per-theme overrides).
-  useEffect(() => {
-    document.documentElement.dataset['theme'] = dark ? 'dark' : 'light';
-    document.documentElement.classList.toggle('wa-dark', dark);
-    localStorage.setItem('substrat.dash.theme', dark ? 'dark' : 'light');
-  }, [dark]);
 
   // Path routing (History API): Back/Forward and our own `navigate()` both fire
   // `popstate`, so re-parse the location from there.
@@ -393,6 +387,13 @@ export function App() {
       DEV_MOCK || !currentTeamId
         ? Promise.resolve({ plugin: false, hosts: [], uses: [], refusal: null, hostUses: [] })
         : teamApi(currentTeamId).contractChoices({ verticalSlug }),
+    [currentTeamId],
+  );
+
+  // D-84 (#3614): what an install of somebody else's app asks of the team, for the Configure step.
+  const loadInstallReview = useCallback(
+    (verticalSlug: string): Promise<InstallReview | null> =>
+      DEV_MOCK || !currentTeamId ? Promise.resolve(DEV_MOCK ? MOCK_INSTALL_REVIEW : null) : teamApi(currentTeamId).installReview({ verticalSlug }).then((r) => r.review),
     [currentTeamId],
   );
 
@@ -598,7 +599,7 @@ export function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(undefined), 4500);
+    const t = setTimeout(() => setPassingToast(undefined), 4500);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -656,30 +657,35 @@ export function App() {
   const [dataKept, setDataKept] = useState<{ app: AppRow; why: string } | null>(null);
   const deletingRef = useRef(false);
   const deleteApp = useCallback(
-    async (app: AppRow, opts?: { exportOffered: boolean }): Promise<'export-first' | undefined> => {
+    async (app: AppRow, opts?: { exportOffered: boolean; stay?: boolean }): Promise<'export-first' | undefined> => {
       // Guard the double-click: ignore a second delete while one is already in flight.
       if (deletingRef.current) return;
       deletingRef.current = true;
       try {
+        // #5537: the words for stored data the plane could not delete, or nothing.
+        let dataLeft = '';
         if (DEV_MOCK) setApps((a) => a.filter((x) => x.id !== app.id));
         else {
-          const { dataKept: why } = await teamClient().removeApp({ id: app.id, ...(opts?.exportOffered ? { exportOffered: 'true' as const } : {}) });
+          const answer = await teamClient().removeApp({ id: app.id, ...(opts?.exportOffered ? { exportOffered: 'true' as const } : {}) });
+          const why = answer.dataKept;
+          if (answer.dataLeft) dataLeft = ' Some of its stored data could not be deleted; we have recorded it.';
           await reloadApps();
           if (why !== undefined) {
-            go('/apps');
-            setDataKept({ app, why });
+            if (!opts?.stay) go('/apps');
+            setDataKept({ app, why: why + dataLeft });
             return;
           }
         }
-        go('/apps');
-        setToast({ status: 'success', title: `${app.name} deleted`, detail: 'Its hostname is offline; audit history is retained.' });
+        // #3614: a plugin deleted from its host's page leaves the reader there.
+        if (!opts?.stay) go('/apps');
+        setToast({ status: dataLeft ? 'warning' : 'success', title: `${app.name} deleted`, detail: `Its hostname is offline; audit history is retained.${dataLeft}` });
       } catch (e) {
         // D-84: the server found a plugin the page did not know was one; the dialog then asks for the export.
         if (isApiError(e) && e.status === 412 && JSON.stringify(e.body ?? '').includes('plugin_export_not_offered')) return 'export-first';
         // Already gone (e.g. a slipped double-submit) is the state we wanted, not an error.
         if (isApiError(e) && e.status === 404) {
           await reloadApps();
-          go('/apps');
+          if (!opts?.stay) go('/apps');
         } else {
           setToast({ status: 'danger', title: 'Delete failed', detail: e instanceof Error ? e.message : String(e) });
         }
@@ -778,6 +784,8 @@ export function App() {
       // K-79: the installs the promote took no safety copy of, named in the toast.
       let skipped: SkippedSafetyCopy[] = [];
       let notMoved: SkippedSafetyCopy[] = [];
+      let held: HeldInstalls | undefined;
+      let warnings: string[] = [];
       try {
         if (DEV_MOCK) {
           await act(async () => mockPromote(slug, versionId, channel));
@@ -800,6 +808,8 @@ export function App() {
               const answer = await act(() => teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) }));
               skipped = answer?.safetyCopiesSkipped ?? [];
               notMoved = answer?.installsNotMoved ?? [];
+              held = answer?.heldInstalls;
+              warnings = answer?.warnings ?? [];
             },
             ask: (checkpoint) =>
               new Promise<Acks | null>((resolve) => {
@@ -819,7 +829,7 @@ export function App() {
           }
         }
         await answered(reads.listDeployments({}));
-        setToast(promotedToast(slug, channel, skipped, notMoved));
+        setToast(promotedToast(slug, channel, skipped, notMoved, held, warnings));
       } catch (e) {
         setToast({ status: 'danger', ...promoteFailureToast(e) });
       } finally {
@@ -1209,7 +1219,6 @@ export function App() {
       userName={me.name ?? me.email?.split('@')[0] ?? 'Account'}
       crumbs={crumbs}
       unread={unread}
-      onToggleTheme={() => setDark((d) => !d)}
       onOpenPalette={() => setPalette(true)}
       onOpenNotifications={() => { setNotifs(true); setUnread(false); }}
       onSignOut={signOut}
@@ -1234,6 +1243,7 @@ export function App() {
           loadModelCatalog={loadModelCatalog}
           loadPeopleChoices={loadPeopleChoices}
           loadContractChoices={loadContractChoices}
+          loadInstallReview={loadInstallReview}
           preselect={new URLSearchParams(window.location.search).get('app')}
         />
       ) : route.section === 'apps' && openApp ? (
@@ -1248,6 +1258,8 @@ export function App() {
           onDeleted={(opts) => deleteApp(openApp, opts)}
           authServers={authServers}
           teamApps={apps.map((a) => a.app_scope_id)}
+          apps={apps}
+          onDeletePlugin={(plugin, opts) => deleteApp(plugin, { exportOffered: opts?.exportOffered ?? false, stay: true })}
           canRestore={isTeamAdmin}
           canManageApp={canManageApp}
           ownedVertical={ownedVerticalOf(openApp, deployments)}
@@ -1463,9 +1475,15 @@ export function App() {
         />
       )}
 
-      {toast && (
-        <div style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 60 }}>
-          <Toast status={toast.status} title={toast.title} detail={toast.detail} />
+      {(toast || warnings.length > 0) && (
+        <div style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 60, display: 'grid', gap: 12 }}>
+          {warnings.map((warning, i) => (
+            <div key={i}>
+              <Toast status={warning.status} title={warning.title} detail={warning.detail} />
+              <Button size="sm" variant="secondary" onClick={() => setWarnings((open) => open.filter((w) => w !== warning))}>Close</Button>
+            </div>
+          ))}
+          {toast && <Toast status={toast.status} title={toast.title} detail={toast.detail} />}
         </div>
       )}
     </DashShell>

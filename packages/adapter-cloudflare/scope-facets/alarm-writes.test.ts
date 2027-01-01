@@ -6,7 +6,7 @@
  * arms only when the runtime retries it, which no run of resets in a row ever leaves without a wake.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
@@ -334,5 +334,158 @@ describe('the supervisor\'s alarm writes', () => {
 
     await stub().holdAlarms(false);
     expect(await until(() => alarmOf(stub()), (a) => a === null, 10_000)).toBeNull();
+  });
+});
+
+/**
+ * K-69: the supervisor's own settle at the end of its alarm. The alarm that ran is spent, so a settle that throws can
+ * leave none standing: the run fails, the runtime runs it again, and that retry pre-arms before anything else. Each
+ * test calls `alarm()` itself, as the runtime does, with the alarm that fired already gone, and makes the settle's
+ * `getAlarm` throw (on a first run it is the run's first `getAlarm`; on a retry, the pre-arm's comes first).
+ */
+describe("the supervisor's alarm whose own settle throws", () => {
+  const SETTLE_FAILED = new Error('alarm-writes test: the settle could not read the alarm');
+  type Outcome = 'ok' | 'settle-error' | { other: string };
+  const runAlarm = (stub: DurableObjectStub, isRetry: boolean, failing: (call: number) => boolean, more?: (state: DurableObjectState, alarmCalls: () => number) => () => void) =>
+    runInDurableObject(stub, async (instance, state): Promise<Outcome> => {
+      await state.storage.deleteAlarm();
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const real = storage['getAlarm']!.bind(state.storage);
+      let call = 0;
+      storage['getAlarm'] = (...a: unknown[]) => (failing(++call) ? Promise.reject(SETTLE_FAILED) : real(...a));
+      const undo = more?.(state, () => call);
+      try {
+        await (instance as unknown as { alarm(info: AlarmInvocationInfo): Promise<void> }).alarm({ isRetry, retryCount: isRetry ? 1 : 0, scheduledTime: Date.now() });
+        return 'ok';
+      } catch (err) {
+        return err === SETTLE_FAILED ? 'settle-error' : { other: String(err) };
+      } finally {
+        delete storage['getAlarm'];
+        undo?.();
+      }
+    });
+  const wantOf = (stub: DurableObjectStub) =>
+    runInDurableObject(stub, (_i, state) => {
+      const row = state.storage.sql.exec<{ value: string }>(`SELECT value FROM _substrat_supervisor WHERE key = 'want_at'`).toArray()[0];
+      return row === undefined ? null : Number(row.value);
+    });
+  const setWant = (stub: DurableObjectStub, at: number) =>
+    runInDurableObject(stub, (_i, state) => {
+      state.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_supervisor (key, value) VALUES ('want_at', ?)`, String(at));
+    });
+  const settledScope = async () => {
+    const { t, s } = await freshScope(held);
+    const stub = stubIn(e.HELD_SCOPE, s);
+    expect(await runAlarm(stub, false, () => false)).toBe('ok');
+    return { t, s, stub };
+  };
+  let errors: { mock: { calls: unknown[][] }; mockRestore(): void };
+  beforeEach(() => {
+    errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => errors.mockRestore());
+
+  it('a run that reads its own time as the alarm standing, until it sets one, leaves the next alarm set for what it wants', async () => {
+    const { stub } = await settledScope();
+    // A wake the run leaves wanted (one due is the run's own work, and the facet here asks for none after it).
+    const wanted = Date.now() + 5_000;
+    await setWant(stub, wanted);
+    let ran = 0;
+    // Every read inside the run answers the time being run until the run sets an alarm, which a read then shows. The
+    // runtime never answers so by itself (inside a handler the time being run reads as none); the stand-in holds that
+    // the settles inside the run only bring the alarm earlier, so the run's closing settle sets the next one.
+    const outcome = await runAlarm(stub, false, () => false, (state) => {
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const realGet = storage['getAlarm']!;
+      const realSet = storage['setAlarm']!.bind(state.storage);
+      let set = false;
+      ran = Date.now();
+      storage['getAlarm'] = (...a: unknown[]) => (set ? realGet(...a) : Promise.resolve(ran));
+      storage['setAlarm'] = (...a: unknown[]) => {
+        set = true;
+        return realSet(...a);
+      };
+      return () => void delete storage['setAlarm'];
+    });
+    expect(outcome).toBe('ok');
+    expect(await alarmOf(stub)).toBe(wanted);
+  });
+
+  it('fails the run once, keeping what the facet wanted, and the retry leaves the alarm standing for it', async () => {
+    const { stub } = await settledScope();
+    const want = Date.now() + 10 * 60_000;
+    await setWant(stub, want);
+    expect(await runAlarm(stub, false, (call) => call === 1)).toBe('settle-error');
+    // Nothing stands: before this the run returned here, and only the runtime's retry of a failed run wakes the scope.
+    expect(await alarmOf(stub)).toBeNull();
+    expect(await wantOf(stub)).toBe(want);
+    expect(await runAlarm(stub, true, () => false)).toBe('ok');
+    expect(await alarmOf(stub)).toBe(want);
+  });
+
+  it('never leaves the scope to the runtime\'s cap on retries when the settle throws every time: each retry pre-arms first', async () => {
+    const { stub } = await settledScope();
+    for (let retry = 1; retry <= 3; retry++) {
+      const before = Date.now();
+      expect(await runAlarm(stub, true, (call) => call >= 2)).toBe('settle-error');
+      const at = await alarmOf(stub);
+      expect(at).toBeGreaterThanOrEqual(before + HELD_PREARM_MS);
+      expect(at).toBeLessThanOrEqual(Date.now() + HELD_PREARM_MS);
+    }
+  });
+
+  it('keeps the want of an alarm a held door deferred, whose settle then throws', async () => {
+    const { stub } = await settledScope();
+    const supervisor = stub as unknown as { holdCalls(id: string, ms: number): Promise<{ held: boolean }>; releaseCalls(id: string): Promise<void> };
+    const holdMs = 5_000;
+    const before = Date.now();
+    expect(await supervisor.holdCalls('settle-test', holdMs)).toEqual({ held: true });
+    try {
+      expect(await runAlarm(stub, false, (call) => call === 1)).toBe('settle-error');
+      expect(await wantOf(stub)).toBeGreaterThanOrEqual(before + holdMs);
+    } finally {
+      await supervisor.releaseCalls('settle-test');
+    }
+  });
+
+  it("runs the facet's alarm again on the retry, which finds nothing left to do and writes nothing in the facet", async () => {
+    const { stub } = await settledScope();
+    await stub.rowsTallied();
+    const { alarms } = await stub.probe();
+    expect(await runAlarm(stub, false, (call) => call === 1)).toBe('settle-error');
+    await stub.rowsTallied();
+    expect(await runAlarm(stub, true, () => false)).toBe('ok');
+    expect((await stub.probe()).alarms).toBe(alarms + 2);
+    expect(await stub.rowsTallied()).toEqual({});
+  });
+
+  it("throws the settle's error when what follows it throws too, and that one alone when the settle did not", async () => {
+    const { stub } = await settledScope();
+    // Only once the settle has read the alarm (a first run's first `getAlarm`): it reads the sockets before that, and
+    // after it only the catch-up does.
+    const socketsThrow = (state: DurableObjectState, alarmCalls: () => number) => {
+      const ctx = state as unknown as Record<string, unknown>;
+      const real = state.getWebSockets.bind(state);
+      ctx['getWebSockets'] = (...a: [string?]) => {
+        if (alarmCalls() === 0) return real(...a);
+        throw new Error('alarm-writes test: no sockets to read');
+      };
+      return () => delete ctx['getWebSockets'];
+    };
+    expect(await runAlarm(stub, false, (call) => call === 1, socketsThrow)).toBe('settle-error');
+    expect(errors.mock.calls.some((c) => String(c[0]).includes('could not finish its alarm after an unsettled alarm'))).toBe(true);
+    expect(await runAlarm(stub, false, () => false, socketsThrow)).toEqual({ other: expect.stringContaining('no sockets to read') });
+  });
+
+  it('BUDGET: an idle alarm writes the same rows as before in the supervisor and in the facet, and fails nothing', async () => {
+    const { stub } = await settledScope();
+    await stub.rowsTallied();
+    await stub.rowsTallied();
+    const counter = await runInDurableObject(stub, (_i, state) => tallyRows(state.storage));
+    expect(await runAlarm(stub, false, () => false)).toBe('ok');
+    const supervisorRows = counter.read();
+    counter.stop();
+    // MEASURED on main before this change, and the same after.
+    expect({ supervisor: supervisorRows, facet: await stub.rowsTallied() }).toEqual({ supervisor: {}, facet: {} });
   });
 });

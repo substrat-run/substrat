@@ -51,11 +51,31 @@ export interface Limits {
    */
   firewallSources: number;
   idleMs: number;
+  /**
+   * How long a write to the client may make no progress, and the flush limit of a clean end: a client too slow to take what is
+   * queued within it is ended, and the end is an abort, so it looks like the cut it is.
+   */
   stallMs: number;
   upgradeMs: number;
   pingMs: number;
-  /** After a drain, how long the app has to say goodbye before the bridge closes anyway. */
+  /** After a drain, how long the app has to say goodbye. When it runs out with the app not closed, the end is a cut, whatever is queued; an idle client sees one too. */
   drainMs: number;
+  /**
+   * After the bridge closes its WebSocket, how long the app has to close its end before the bridge ends the connection to it.
+   * If the client drops and the app has not read for longer than this, the app can lose the end of the client's upload and
+   * sees the connection lost (1006).
+   */
+  appCloseMs: number;
+  /**
+   * After a clean end has written its last byte and before it sends its own end, the bridge reads and discards what the client
+   * still sends, until the client has sent nothing for an eighth of `lingerMs`, `lingerMs` have passed, or `lingerBytes` have
+   * come. A socket closed with received data unread makes the system reset the connection, and the client then loses what it
+   * had been sent but not yet read. A client still sending past either bound is closed on, as before.
+   */
+  lingerMs: number;
+  lingerBytes: number;
+  /** How long a connection's place is kept while its socket is being closed; then the place is freed. */
+  closeMs: number;
 }
 
 export interface BridgeConfig {
@@ -89,6 +109,10 @@ export const DEFAULT_LIMITS: Limits = {
   upgradeMs: 10_000,
   pingMs: 5 * 60_000,
   drainMs: 10_000,
+  appCloseMs: 3_000,
+  closeMs: 3_000,
+  lingerMs: 2_000,
+  lingerBytes: 1024 * 1024,
 };
 
 /**
@@ -118,5 +142,9 @@ export function configProblems(cfg: BridgeConfig): string[] {
   positive('perPrefix');
   positive('newPerPrefixPerMinute');
   positive('bufferBudget');
+  positive('appCloseMs');
+  positive('closeMs');
+  positive('lingerMs');
+  positive('lingerBytes');
   return out;
 }

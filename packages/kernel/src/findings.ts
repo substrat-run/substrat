@@ -102,6 +102,13 @@ export interface FindingObservation {
 }
 
 /**
+ * Whether the ledger holds a row with no tenant like this one (`OpsFailureInput.once`): its fingerprint
+ * (operation, stage and code), scope, app and version, in that order.
+ */
+export const OPS_FAILURE_HELD_SQL =
+  'SELECT 1 FROM _substrat_ops_failures WHERE fingerprint = ? AND tenant_id IS NULL AND scope_id IS ? AND vertical IS ? AND version IS ? LIMIT 1';
+
+/**
  * The Recurring source: a tenant's own ops failure, keyed on the same fingerprint as the fleet
  * issue. A failure with no tenant is the platform's own and stays in the staff issue store.
  */

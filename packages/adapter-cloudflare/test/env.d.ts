@@ -81,6 +81,8 @@ declare namespace Cloudflare {
     /** K-69, step 4.2: a connection's own sweep object, owned and handed back — connection-sweep-do.test.ts. */
     CONNECTION_SWEEP_TEST: DurableObjectNamespace;
     CONNECTION_SWEEP_UNOWNED: DurableObjectNamespace;
+    CONNECTION_SWEEP_LIMITED: DurableObjectNamespace;
+    CONNECTION_SWEEP_SHARED: DurableObjectNamespace;
     /** K-69's safety net (#3540): the tenant due index, and due-work objects noting into it (tenant-due-index.test.ts). */
     TENANT_DUE_INDEX_TEST: DurableObjectNamespace;
     TENANT_DUE_INDEXED_WORK: DurableObjectNamespace;
@@ -134,6 +136,11 @@ declare namespace Cloudflare {
     CADENCE_DUE_SWEEPER: DurableObjectNamespace;
     /** K-69, K-74: `FirstDueScopeDO`, executor first attempts on the alarm — cadence-due.test.ts. */
     FIRST_DUE_SCOPE: DurableObjectNamespace;
+    /** Two scripts of one app a scope is moved between — moved-scope-reconcile.test.ts. */
+    MOVED_FROM_SCOPE: DurableObjectNamespace;
+    MOVED_TO_SCOPE: DurableObjectNamespace;
+    MOVE_WINDOW_A_SCOPE: DurableObjectNamespace;
+    MOVE_WINDOW_B_SCOPE: DurableObjectNamespace;
     /** #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts. */
     SCOPE_TYPES_SCOPE: DurableObjectNamespace;
     /** K-74: scopes over the recording broker, over the holding broker, and with none bound; the two brokers. */

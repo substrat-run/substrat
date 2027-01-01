@@ -109,8 +109,9 @@ pnpm add @substrat-run/adapter-cloudflare
   A provider's callback and a delivered mail name no tenant, only a connection id or a minted
   address; `DIRECTORY_CONNECTION_LOOKUP` says whether the one directory answers whose it is (the
   default) or the registry, where each tenant's object claims them.
-  The access and admin logs are not copied: each is written once, in the directory, which stays the
-  only complete copy and the only place that ships it to the lake. A comparison and the mirror's
+  The access and admin logs are not copied: each is written once, in the directory, which is the only
+  place that ships it to the lake. An access row is deleted there once the lake has confirmed that very
+  row. A comparison and the mirror's
   status name both as not mirrored, and a directory that used to copy them drops their triggers on
   its next start and deletes nothing.
   Staff recover one split object by a point-in-time rewind, or a tenant's object from its export
@@ -132,7 +133,10 @@ pnpm add @substrat-run/adapter-cloudflare
   as a facet (`defineScopeFacet`) loaded in an isolate of its own: the supervisor keeps the
   platform's bindings, the alarm and the live-read sockets, and forwards the facet only the listed
   surface; `defineDeliveryBrokerSupervisorDO` and `defineDeliveryBrokerFacet` do the same for the
-  delivery broker. A generated entry opts in with `substrat.entry.scopes: "supervised"`. It is shown
+  delivery broker, whose queued peer calls the supervisor makes for it. A generated entry opts in with
+  `substrat.entry.scopes: "supervised"`, and with `substrat.entry.broker: "supervised"` for the broker.
+  Registered with `keepObjectBrokers`, a broker object that already holds rows stays an object and every
+  other runs through the supervisor (`chooseBrokerForm`). It is shown
   in local workerd; an upload carries both facets only where the control plane's `SCOPE_FACETS`
   switch is on (TEST), and production's refuses a push that declares either.
 - **An app's routes in an isolate of their own** — `loadRoutesFacet` loads an app's routes per
@@ -146,7 +150,8 @@ pnpm add @substrat-run/adapter-cloudflare
 - **The tenant's due-work object** — `defineTenantDueWorkDO` keeps one object per tenant whose one
   alarm runs that tenant's due work, instead of a phase of the `*/15` pass (K-69): reaps, the
   cleanup after a preview copy, a custom hostname's issuance and heal, every lifecycle delivery the
-  heal used to make, and a scope's storage-gauge reading. A directory write arms it after commit,
+  heal used to make, a scope's storage-gauge reading, an install's provision reconcile, the tenant's
+  meter reading of the day and a subject erasure still owed. A directory write arms it after commit,
   and the pass still hands it what a missed handoff left. Reaps, copy cleanup, lifecycle deliveries
   and gauge readings are the alarm's wherever the object is bound and the deployment can reach a
   script: the pass no longer does them itself. A custom hostname's issuance and heal still move behind
@@ -170,7 +175,9 @@ pnpm add @substrat-run/adapter-cloudflare
   and the hosts that version declares taken from the props the loading script sets. A refused call is
   answered 403 with a problem document and nothing is sent; an address literal is refused; and a gate
   whose deployment names no platform domains (`SUBSTRAT_PLATFORM_DOMAINS`) refuses every call. A
-  credential reference passes through unresolved, for the fence to inject or refuse.
+  credential reference passes through unresolved, for the fence to inject or refuse. Given a
+  `tenantPolicy` port, it also holds the call to the tenant's own list for the app, asked only once the
+  app's version admits the host: it narrows, and one that cannot be read refuses the call.
 - **Live reads** — `host.liveReads` subscribes a principal to a scope's change feed. The
   scope checks the declared read permission before sending a hint; the client re-reads
   through its normal operation. Narrowed feeds, session expiry and per-principal socket
@@ -300,7 +307,9 @@ listed them as deferred:
   adapter's own configuration), a schedule with a fixed cadence runs
   from the same alarm, its cadence after its last run, and the sweeper's pass only re-arms it. The
   platform-intent drain arms the scope's own wake too. The lake drain stays the hosted control
-  plane's pass, which answers a scope's ask for it `pass`. The `*/15` pass still runs, as the check.
+  plane's pass, which answers a scope's ask for it `pass`, except for a scope whose lake its delivery
+  broker owns: that one leaves an event to the broker for ten minutes (`SCOPE_WAKE_LAKE_HOLD_MS`) and
+  then asks for the shipment from its own wake. The `*/15` pass still runs, as the check.
 - **An erasure that reaches a master's dependents** — the `ControlPlaneDO` keeps a ledger of the
   erasures owed to apps that take their people from an erased person's app
   (`_substrat_dependent_erasures`, tenant-placed for the split). Each dependent is held as owed

@@ -47,7 +47,7 @@ export const PENDING_STALE_MINUTES = 45;
 
 /** How the tile reads a `PlatformRequestBacklog.pending`, beside the failure count. */
 export type PendingReading =
-  /** No drain pass on record — never shown as 0, which is a different fact. */
+  /** No drain pass that counted on record — never shown as 0, which is a different fact. */
   | { kind: 'none' }
   | { kind: 'count'; count: number; floor: boolean; minutesAgo: number; stale: boolean };
 
@@ -70,11 +70,11 @@ export function pendingWarns(reading: PendingReading): boolean {
 /** The tile's sentence for a pending reading — always its age, and why it may be low. */
 export function pendingCaption(reading: PendingReading): string {
   if (reading.kind === 'none') {
-    // Either no pass has ever run, or none has in the whole retention window — the row
-    // would have been pruned. Both mean the same to the reader: nothing is known.
-    return `Pending: no sweep pass on record in the last ${SWEEP_RUN_RETENTION_DAYS} days, so nothing is known about what is waiting.`;
+    // No pass has run in the whole retention window, or the newest ones all stopped before they
+    // counted. Both mean the same to the reader: nothing is known. Sweeps tells them apart.
+    return `Pending: no recent sweep pass counted what is waiting (records are kept ${SWEEP_RUN_RETENTION_DAYS} days), so nothing is known. See Sweeps.`;
   }
-  const stale = reading.stale ? '; the sweep has not recorded a pass since' : '';
+  const stale = reading.stale ? '; no pass has counted since' : '';
   const floor = reading.floor ? '. At least this many: some scopes could not be drained that pass' : '';
   return `Pending: still waiting as of the last sweep pass, ${reading.minutesAgo} min ago — not live${stale}${floor}.`;
 }
@@ -86,8 +86,8 @@ export const SWEEP_LOOP_ROWS = 20;
  * The "Sweep loops" tile's rows (#1840): sweep UNITS only. The `platform-request` row is
  * the drain's fleet-wide pass summary, written every pass — left in, it would always be
  * "last", and a floor pass would paint the tile red over units that all swept fine. It has
- * its own tile (Platform requests).
+ * its own tile (Platform requests). A `connector-limit` row is a notice and no unit's run.
  */
 export function sweepLoopRows<T extends Pick<SweepRunEntry, 'kind'>>(rows: T[]): T[] {
-  return rows.filter((r) => r.kind !== 'platform-request').slice(0, SWEEP_LOOP_ROWS);
+  return rows.filter((r) => r.kind !== 'platform-request' && r.kind !== 'connector-limit').slice(0, SWEEP_LOOP_ROWS);
 }

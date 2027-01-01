@@ -445,7 +445,7 @@ afterEach(async () => {
 
 async function listen(app: Hono<{ Bindings: Env }>): Promise<ServerType> {
   const server = await new Promise<ServerType>((resolve) => {
-    const started: ServerType = serve({ fetch: (req) => app.fetch(req, ENV), port: 0 }, () => resolve(started));
+    const started: ServerType = serve({ fetch: (req) => app.fetch(req, ENV), port: 0, hostname: '127.0.0.1' }, () => resolve(started));
   });
   servers.push(server);
   return server;

@@ -19,4 +19,12 @@ describe('shop domain', () => {
   ])('refuses %j', (input, error) => {
     expect(() => shopDomain(input)).toThrow(error);
   });
+
+  it.each([
+    ['shpss_madeup0001', "'shpss_••••' is not a Shopify shop handle"],
+    ['shpss_madeup0001.example', "'shpss_••••.example' is not a myshopify.com address"],
+  ])('masks a secret pasted as the shop: %s', (typed, words) => {
+    expect(() => shopDomain(typed)).toThrow(words);
+    expect(() => shopDomain(typed)).not.toThrow(/madeup/);
+  });
 });

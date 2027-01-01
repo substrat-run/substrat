@@ -59,8 +59,8 @@ export const connectorScriptCallTarget = z
     tenantId: tenantId.nullable(),
     hosts: z.array(outboundHost).min(1).max(32),
     /**
-     * §5.1 (owner decision 2026-12-08): on a `reconcile` only, the door the control plane opened for the
-     * call, which the router signs and hands the script in the call (`connector-landing-door.ts`).
+     * §5.1 (owner decision 2026-12-08): on a `reconcile` and on a `sweep` only, the door the control plane
+     * opened for the call, which the router signs and hands the script in the call (`connector-landing-door.ts`).
      */
     door: connectorLandingDoorAsk.optional(),
   })

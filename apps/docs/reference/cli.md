@@ -177,10 +177,11 @@ written from the declarations the rest of the project is emitted from.
 | `routes` | a module exporting `mountRoutes`, the project's own HTTP routes, mounted after sign-in and before the operations. They are outside the generated client, the OpenAPI document and every gate that reads the model |
 | `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section, `unbound: true` for an `/api/me` that tells signed out from signed in without a seat |
 | `host` | a module exporting `configureHost(host)`, called on every host the entry builds, for a declaration the host itself must carry, such as a connector the app declares |
+| `connectors` | `true`: mounts the module `substrat.connectors` names, for an app that [defines its own connector](/connectors/your-own), and routes the events its connectors declare |
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
 | `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
-| `signUp` | `{ "role", "admits"?, "record"?, "setting"? }`: open sign-up, below |
+| `signUp` | `{ "role", "admits"?, "record"?, "setting"?, "rateSetting"? }`: open sign-up, below |
 
 **Open sign-up.** With `signUp`, someone signed in whom nothing else lets in (no binding, no open
 owner seat, no invite) and whose issuer verified their address is seated in `role`, and the door
@@ -191,6 +192,14 @@ It is off unless declared: a tenant cannot open it. With `setting`, a non-secret
 module's `envSpec` declares, each install closes or reopens it for itself in its Settings: only
 `open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
 shut, while whoever is already bound still signs in.
+
+With `rateSetting`, a non-secret key the `envSpec` declares with `kind: "count"`, each install limits how
+many new people it lets in a minute, in the same Settings. No value is no limit. `0`, and a value that
+is not a whole number, lets nobody in: a mistyped limit never reads as no limit, and Settings refuses
+one when it is saved. A newcomer past the limit is answered as when sign-up is closed (401), so nothing
+says a limit exists, and only people the app's `admits` lets through spend any of it. The count is held
+in the app's identity object's memory: exact while it stays there, and after an eviction the minute starts
+again. It is a brake on a flood, not a ledger.
 
 With `admits`, an operation that takes no input, the door runs it as the newcomer before it seats
 the role or runs `record`, and a refusal (`permission_denied` or `forbidden`) lets them not in, as if
@@ -206,6 +215,10 @@ part of your source, so upgrading model-emit is the change that moves it. Commit
 `substrat entry --check` in CI so a hand edit or a stale entry fails the build. It refuses (exit 2)
 a declaration the modules do not bear out, such as an `ownerRole` no role defines, and a
 `src/worker.ts` left beside the generated entry.
+
+It warns, and goes on, about a key under `substrat.entry` that nothing reads, naming the nearest one
+that is read, and about connectors your app defines that the generated entry does not mount.
+`substrat push` and `substrat serve` print the same warnings.
 
 `substrat push` (and `push --check`) and `substrat serve` make the same check before they build
 anything, so a project that declares `substrat.entry` cannot ship or serve an entry that is
@@ -281,6 +294,7 @@ substrat client --from https://desk.example/api --out src/desk.generated.ts --ch
 
 The file is left alone when it is the same. The token is sent only over https, or to a local
 address. A fetched client grows old when the app moves on: fetch it again to follow.
+[Signing in from outside](/guide/signing-in-from-outside) says how to get the token.
 
 ### `surface`
 
@@ -995,7 +1009,11 @@ push token, and `--without-copy` does not stand in for it. An install not named 
 A release that takes no copy at all (a listed app's, one into an earlier major, or a platform app's past
 the number of installs one promote copies) is refused the same way when it changes the database. The
 refusal gives two counts, installs and teams, and prints the command with `--no-copy <installs>:<teams>`;
-if either count has grown when you run it, it asks again. See
+if either count has grown when you run it, it asks again. The release also prints how many installs of
+other teams it copied, and how many suspended and archived ones it did not copy (an
+app built with `@substrat-run/adapter-cloudflare` older than 0.308.0 may migrate one before it is active again,
+without a copy). `--without-copy` covers
+your own installs only: other teams' go without a copy when you acknowledge their counts too. See
 [a release that changes the database](/guide/deploying#copy-before-the-release).
 
 For a non-production environment — test, canary, a PR preview — you do **not** promote a second
@@ -1342,6 +1360,17 @@ The pull crosses the platform's trust boundary on purpose, so the server side is
   recognise is not touched, so the file stays personal data — ids and numbers pass through
   too, which is what keeps the copy debuggable. `--full` is the explicit break-glass for
   full fidelity, and the CLI prints a treat-as-production warning.
+- **What is not in it** — stored idempotency results and job records; errors, a queued request's
+  result, link labels and file names are emptied, and so is every cell holding bytes. A copy loaded from the file runs a repeated
+  client call again and has no jobs. Event and request payloads keep every field whose name is
+  not recognized. A masked file is for looking, not for putting back.
+- **Ids are kept as they are** — the platform's ids, table names and the ids inside references
+  (`type:id`). An app that uses an address as an id shows it in a masked file.
+- **Not restorable over a live app** — the file carries a `substrat_masked_copy` table saying what
+  it is. Restoring it over a live app is refused and nothing changes: ask support, who can see what
+  can be restored. It loads into a preview, a named environment or a local world. An install in
+  another deployment of the platform (a test plane's app) is a live app there too, so a masked
+  file goes into a preview of it.
 - **Audited** — every pull writes an access-log entry against your actor.
 - **Jurisdiction-checked** — a scope pinned tighter than `global` is refused: pulling would
   move its data outside the pin.

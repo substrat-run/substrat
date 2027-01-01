@@ -49,8 +49,8 @@
  * calls go on resolving to production by the kernel's one rule (`resolvePeerInstanceFrom`).
  *
  * The queued leg (`peer-invoke`) reaches the same pair by the same rule, placed through the router's
- * peer transport by the control plane while it is switched on (`ENVIRONMENT_QUEUED_PEER_CALLS`); off,
- * the drain settles it inert for every scope that is not an install, as before.
+ * peer transport by the control plane unless it is stopped (`ENVIRONMENT_QUEUED_PEER_CALLS` at `off`);
+ * stopped, the drain settles it inert for every scope that is not an install.
  *
  * What is deliberately not here: a pairing that names two different environments. A named
  * environment's scope is a preview, so everything but its own connections, its own broker and its

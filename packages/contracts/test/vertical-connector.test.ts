@@ -16,7 +16,11 @@ import {
   connectorCallResponse,
   connectorCallTarget,
   connectorCallState,
+  connectorPrepareCall,
+  connectorPrepareResult,
+  connectorScriptCallBody,
   connectorScriptCallRequest,
+  connectorScriptDescription,
   isConnectionLevelConnectorRole,
   connectorSendResult,
   connectorScriptCallTarget,
@@ -415,6 +419,23 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     }
   });
 
+  it("keeps a prepare (#3377) out of what the router sends a script, since its answer carries a credential", () => {
+    const prepare = { role: 'prepare', provider: 'woocommerce', candidate: { consumerSecret: 'made-up-secret' }, previous: { consumerSecret: 'made-up-held' } };
+    expect(connectorPrepareCall.parse(prepare)).toEqual(prepare);
+    expect(connectorPrepareCall.safeParse({ ...prepare, connection: {} }).success).toBe(false);
+    expect(connectorScriptCallRequest.safeParse(prepare).success).toBe(false);
+    const refused = (() => { try { return connectorScriptCallBody(prepare); } catch (e) { return e as Error; } })();
+    expect(refused).toBeInstanceOf(Error);
+    expect(String(refused)).not.toContain('made-up');
+  });
+
+  it("reads a prepare's answer as a credential to store or a refusal, never both", () => {
+    const secret = { consumerSecret: 'made-up-secret' };
+    const refusal = { status: 422, error: 'the store refused the key' };
+    for (const answer of [{ secret }, { secret, expiresAt: null }, { refusal }]) expect(connectorPrepareResult.parse(answer)).toEqual(answer);
+    for (const answer of [{ secret, refusal }, { refusal: { ...refusal, status: 500 } }, null]) expect(connectorPrepareResult.safeParse(answer).success).toBe(false);
+  });
+
   it('carries a per-call config on a whole-connection sweep (#3377), only on a first-party call', () => {
     const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'planima', externalAccountRef: null, expiresAt: null, secret: {} };
     const binding = { scopeId: '01HZ0000000000000000000001', operation: 'maintenance/record-plan', permission: 'plan:record', options: {}, declared: {}, boundAt: '2026-06-01T00:00:00.000Z' };
@@ -558,5 +579,38 @@ describe('connectorCallFailureOf: a throw read as the drain reads it (#3377)', (
       code: 'permission_denied',
       permission: 'protocol:read',
     });
+  });
+});
+
+describe("a first-party scope's sweep, placed on a script (§5.1)", () => {
+  const sweep = {
+    role: 'sweep',
+    provider: 'ics',
+    connection: { id: '01JDV6QZ1H9F8X3K2M4N5P6R7S', tenantId: '01JDV6QZ1H9F8X3K2M4N5P6R70', vertical: 'todo', provider: 'ics', externalAccountRef: null, expiresAt: null, secret: { url: 'https://example.test/feed.ics' } },
+    binding: { scopeId: '01JDV6QZ1H9F8X3K2M4N5P6R71', operation: 'calendar/land', permission: 'calendar:land', options: {}, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' },
+    state: [],
+  };
+  const door = { id: 'AAAAAAAAAAAAAAAAAAAAAA', envelope: 'e', signature: 's' };
+
+  it('takes a door and a credential binding as optional additions: a sweep that carries neither parses as it always did', () => {
+    expect(connectorScriptCallRequest.safeParse(sweep).success).toBe(true);
+    expect(connectorScriptCallRequest.safeParse({ ...sweep, door, credentialBinding: { url: { hosts: ['example.test'], methods: ['GET'] } } }).success).toBe(true);
+    // Strict still: a field it does not name is refused, as a script built before these fields refuses a sweep that carries them.
+    expect(connectorScriptCallRequest.safeParse({ ...sweep, door, extra: 1 }).success).toBe(false);
+  });
+
+  it("declares a script's sweep door as an optional word, absent meaning no", () => {
+    expect(connectorScriptDescription.parse({ provider: 'ics', credentialBinding: true })).toEqual({ provider: 'ics', credentialBinding: true });
+    expect(connectorScriptDescription.parse({ provider: 'ics', credentialBinding: true, sweepDoor: true })).toMatchObject({ sweepDoor: true });
+  });
+
+  it("lets a failed call name the host a request was sent on to, and nothing but a host", () => {
+    const failed = { ok: false, refused: false, error: 'moved', uses: [], status: 403 };
+    expect(connectorCallResponse.safeParse(failed).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...failed, hop: { host: 'cal.moved.example' } }).success).toBe(true);
+    for (const host of ['https://cal.moved.example', 'cal.moved.example/x', 'cal.moved.example:8443', 'Cal.Moved.Example', '']) {
+      expect(connectorCallResponse.safeParse({ ...failed, hop: { host } }).success, host).toBe(false);
+    }
+    expect(connectorCallResponse.safeParse({ ...failed, hop: { host: 'cal.moved.example', path: '/x' } }).success).toBe(false);
   });
 });

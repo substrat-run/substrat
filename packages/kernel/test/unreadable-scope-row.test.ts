@@ -137,7 +137,7 @@ describe('runPlatformSweep over a directory with an unreadable row', () => {
     expect(reads.strict).toBe(0);
     // Named once for the whole pass, by id and field, however many phases met it.
     expect(report.errors).toEqual([
-      { kind: 'scope-row', id: bad.scope_id, error: expect.stringMatching(new RegExp(`tenant ${T} .*\\(vertical\\)`)) },
+      { kind: 'scope-row', id: bad.scope_id, error: expect.stringMatching(new RegExp(`tenant ${T} .*\\(vertical\\)`)), own: true },
     ]);
   });
 
@@ -169,6 +169,8 @@ describe('runPlatformSweep over a directory with an unreadable row', () => {
         listTenants: async (_a: unknown, filter?: { provisionedByTenant?: string }) =>
           filter?.provisionedByTenant ? [] : [{ id: T, status: 'deleting', deletingAt: '2000-01-01T00:00:00.000Z' }],
         archiveScope: async () => {},
+        // No removed app left sign-in records anywhere.
+        listScopeScriptCopies: async () => [],
         reapTenant: async (_a: unknown, t: string) => void cleared.push(t),
       });
       const report = await runPlatformSweep(host, {
@@ -206,7 +208,7 @@ describe('runPlatformSweep over a directory with an unreadable row', () => {
       { tenantId: good[0]!.tenantId, scopeId: good[0]!.id },
     );
     expect(reads.strict).toBe(0);
-    expect(out.errors).toEqual([{ kind: 'scope-row', id: bad.scope_id, error: expect.stringMatching(/\(vertical\)/) }]);
+    expect(out.errors).toEqual([{ kind: 'scope-row', id: bad.scope_id, error: expect.stringMatching(/\(vertical\)/), own: true }]);
   });
 
   it('samples resting scopes for the storage gauge beside the row', async () => {

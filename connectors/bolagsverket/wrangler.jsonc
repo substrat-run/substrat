@@ -9,6 +9,20 @@
 // It declares NO bindings — no storage, no secret, no vars, no service — and must keep declaring
 // none: the credential and the configuration arrive in each call, and nothing outlives one. The
 // control plane's workerd suite reads this file and fails if a binding appears.
+//
+// The signed door (docs/rfc/connector-scripts.md §3.5, src/wire-door.ts) reads two PUBLIC values
+// here; without them the script is `legacy-only`. They are committed by a reviewed PR, per
+// environment:
+//
+//   "env": { "<name>": {
+//     "name": "substrat-connector-bolagsverket",
+//     "vars": { "SUBSTRAT_WIRE_ROUTER_KEYS": "<in use>,<standby>", "SUBSTRAT_WIRE_STATE": "dual" } } }
+//
+// and the deploy then takes `--env <name>` beside `--dispatch-namespace`. The block names the script
+// itself: without it wrangler deploys an environment as `<name>-<env>`, and the router would not find
+// it. `vars` are not inherited by an environment, and a deploy replaces uncommitted ones, which would
+// put the script back to `legacy-only` silently: that is why they are committed. The same PR lets the
+// workerd suite admit exactly those two vars and the block's name.
 {
 	"name": "substrat-connector-bolagsverket",
 	"main": "src/script.ts",

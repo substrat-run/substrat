@@ -235,14 +235,19 @@ door asks it whenever it renews an answer, and the platform keeps the answer as 
 beside the login rows, outside any scope. Module code reads it with
 `ctx.personProfile(principal)` and has no way to write it. Read it when you show it and never
 copy it into your own tables: the copy is the platform's so that an erasure can reach it, and a
-name your module copied is one nothing reaches. A first app that does not answer the question
+name your module copied into a field it does not mark `erasable` is one nothing reaches. A first app that does not answer the question
 shuts nobody out.
 
 **An erasure in the first app reaches every plugin.** The platform's erasure of a person finds
 every scope of the tenant whose running version takes its people from the erased person's app,
 and asks each one's door to remove the person's login and seat rows, the roles seated for them,
-and the profile copy. The receipt names each plugin and its outcome, and one that does not answer
-is kept as outstanding and asked again until it does.
+and the profile copy. Once a door has answered, the plugin's own data about the person goes too,
+for good: the same erasure the first app's scope had, run in the plugin's scope, over what its
+running version declares. The receipt names each plugin, its door's outcome and its own data's
+(`erased`, `owed` and retried, or `nothing-declared`), and one that does not answer is kept as
+outstanding and asked again until it does, holding up no other plugin. An app that takes its
+people from a plugin is reached the same way, to the end of the chain, on a line whose `via` names
+the plugin between.
 
 The app that owns the people implements the operation with that input and output, declares
 its key `holder: 'system'` so no person's role can carry it (chapter 6), and allowlists the
@@ -328,13 +333,17 @@ The mechanism is an OAuth token exchange (RFC 8693) in five steps:
    guards and derived handlers. The call can do at most what the person holds **and** what was
    delegated.
 
-The plugin opts in by declaring it, in its manifest:
+The plugin opts in by offering a contract, in its manifest, which the first app uses as the
+person:
 
 ```ts
-delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write', 'item-note:read'], channels: ['peer'] }]
+offers: [{ contract: '@notes/notepad@1', permissions: ['note:read', 'note:write', 'item-note:read'] }]
 ```
 
-The declaration travels in the permission registry, so it appears in `PERMISSIONS.md` and in a
+The plugin names no app: the tenant binds the first app's install to the plugin's for the
+contract, and only that install may call with these keys, and only for a person. (A `delegations`
+entry naming the first app on the `peer` channel said the same before; the offer replaces it,
+D-89.) The offer travels in the permission registry, so it appears in `PERMISSIONS.md` and in a
 promote's permission diff. Letting another app act for your people is a widening, and chapter
 6's checkpoint reads it like any other.
 

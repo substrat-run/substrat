@@ -107,6 +107,7 @@ beforeEach(async () => {
     }),
     list: async () => [],
     get: async () => null,
+    holds: async () => false,
     endAll: async () => undefined,
   };
   const plane = tenantPlane(host, staff, { sourceBuilds: sourceBuildService({ fetch: builder }, SERVICE_TOKEN), scopeBackups });
@@ -548,13 +549,13 @@ describe('deployments: reads and the two writes', () => {
     planeAnswers = (method, path) =>
       method === 'POST' && path.endsWith('/channels/prod/promote')
         ? Response.json(
-            { type: 'https://substrat.net/errors/conflict', title: 'Conflict', status: 409, code: 'conflict', detail: said, error: said, installsNotMoved: [left] },
+            { type: 'https://substrat.net/errors/conflict', title: 'Conflict', status: 409, code: 'conflict', detail: said, error: said, installsNotMoved: [left], warnings: ['Sign-in moved.'] },
             { status: 409, headers: { 'content-type': 'application/problem+json' } },
           )
         : undefined;
     const res = await req('POST', inTeam(a, `${slugPath(a.vertical)}/promote`), { body: { channel: 'prod', versionId: 'v1' } });
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ detail: expect.stringContaining(`${said} ${notMovedSentence(left)}`) });
+    expect(await res.json()).toMatchObject({ detail: expect.stringContaining(`${said} ${notMovedSentence(left)} Sign-in moved.`) });
   });
 
   it('a listed vertical is not promoted or deleted self-serve, in its own team', async () => {
@@ -742,6 +743,16 @@ describe('the installs a vertical still backs', () => {
     const res = await req('POST', inTeam(a, `${slugPath(a.vertical)}/scopes/retire`), { body: { scopeIds: [mine], confirm: 'yes' } });
     expect(res.status).toBe(400);
     expect(await res.text()).toMatch(/type 1 to confirm/);
+    expect((await host.admin.getScopeRecord(staff, a.tenant, mine))?.status).toBe('active');
+  });
+
+  it('a delete without a copy is re-checked for the typed phrase before anything is read or changed (#5537)', async () => {
+    const { a } = await teams();
+    const mine = await install(a, a.vertical, 'hr');
+    const body = { scopeIds: [mine], confirm: '1', withoutCopy: { scopeId: mine, acknowledge: 'yes', reason: 'x' } };
+    const res = await req('POST', inTeam(a, `${slugPath(a.vertical)}/scopes/retire`), { body });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toMatch(/type “delete without a copy”/);
     expect((await host.admin.getScopeRecord(staff, a.tenant, mine))?.status).toBe('active');
   });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ControlPlaneClient, ControlPlaneError, ControlPlaneStaffClient } from '../src/index.js';
 import { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER } from '../src/auth.js';
-import { LOGS_INCOMPLETE_HEADER } from '../src/observability.js';
+import { LOGS_INCOMPLETE_HEADER, LOGS_UNPLACED_HEADER } from '../src/observability.js';
 
 /**
  * The staff client (#971) is the console's hand-rolled client moved behind the shared
@@ -130,6 +130,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   directoryCopyReference: [(c) => c.directoryCopyReference(), 'GET', '/directory/backups/reference'],
   backupDirectory: [(c) => c.backupDirectory(), 'POST', '/directory/backups'],
   deleteScope: [(c) => c.deleteScope(T as never, S as never), 'DELETE', `/tenants/${T}/scopes/${S}`],
+  deleteScopeAfterCopy: [(c) => c.deleteScopeAfterCopy(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/delete`, {}],
   listRoles: [(c) => c.listRoles({ tenantId: T as never, source: 'vertical' }), 'GET', `/roles?tenantId=${T}&source=vertical`],
   assignRole: [(c) => c.assignRole(T as never, { principalId: 'p-1' as never, roleKey: 'admin' }), 'POST', `/tenants/${T}/role-assignments`, { principalId: 'p-1', roleKey: 'admin' }],
   unassignRole: [(c) => c.unassignRole(T as never, { principalId: 'p-1' as never, roleKey: 'admin' }), 'DELETE', `/tenants/${T}/role-assignments`, { principalId: 'p-1', roleKey: 'admin' }],
@@ -142,6 +143,8 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   provisionInstance: [(c) => c.provisionInstance('my vertical', { tenantId: T as never, scopeId: S as never, owner: 'o', slug: 's', name: 'n' }), 'POST', '/verticals/my%20vertical/instances', { tenantId: T, scopeId: S, owner: 'o', slug: 's', name: 'n' }],
   adminLog: [(c) => c.adminLog({ action: ['tenant.create', 'scope.reap'] as never, actor: 'x' }), 'GET', '/admin-log?action=tenant.create&action=scope.reap&actor=x'],
   listOpsFailures: [(c) => c.listOpsFailures({ reference: 'r1' }), 'GET', '/ops-failures?reference=r1'],
+  listStrandedCopies: [(c) => c.listStrandedCopies(), 'GET', '/scope-copies/stranded'],
+  listKeptCopies: [(c) => c.listKeptCopies({ cursor: 'a:b', limit: 1 }), 'GET', '/scope-copies/kept?cursor=a%3Ab&limit=1'],
   listSweepRuns: [(c) => c.listSweepRuns({ kind: 'connection' as never, outcome: 'failed' }), 'GET', '/sweep-runs?kind=connection&outcome=failed'],
   listFailingSyncs: [(c) => c.listFailingSyncs({ tenantId: T as never }), 'GET', `/failing-syncs?tenantId=${T}`],
   listBuilderTurns: [(c) => c.listBuilderTurns({ troubled: true, redGate: 'model-emit' }), 'GET', '/builder-turns?troubled=true&redGate=model-emit'],
@@ -183,6 +186,8 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   registerRegion: [(c) => c.registerRegion(region), 'POST', '/regions', region],
   deployRegion: [(c) => c.deployRegion('eu', { proof: 'signed', source: 'module' }), 'POST', '/regions/eu/deploy', { proof: 'signed', source: 'module' }],
   placeApp: [(c) => c.placeApp(placement), 'POST', '/regions/placements', placement],
+  pauseRegion: [(c) => c.pauseRegion('eu', 2), 'POST', '/regions/eu/pause', { acknowledgeScopes: 2 }],
+  resumeRegion: [(c) => c.resumeRegion('eu'), 'POST', '/regions/eu/resume', {}],
   listMembers: [(c) => c.listMembers(), 'GET', '/members'],
   grantStaffAccess: [(c) => c.grantStaffAccess('a@b.c', 'A'), 'POST', '/members/staff', { email: 'a@b.c', name: 'A' }],
   revokeStaffAccess: [(c) => c.revokeStaffAccess('a@b.c'), 'POST', '/members/staff/revoke', { email: 'a@b.c' }],
@@ -391,6 +396,11 @@ describe('ControlPlaneStaffClient — the logs-incomplete header (#2520)', () =>
   it('a header value other than 1 is not the plane saying the page is incomplete', async () => {
     const odd = answering({ [LOGS_INCOMPLETE_HEADER]: '0' });
     expect((await make(odd.fetch).recentLogsRead()).incomplete).toBe(false);
+  });
+
+  it('says how many lines were left out for naming no namespace', async () => {
+    const some = answering({ [LOGS_INCOMPLETE_HEADER]: '1', [LOGS_UNPLACED_HEADER]: '3' });
+    expect(await make(some.fetch).recentLogsRead()).toEqual({ events: lines, incomplete: true, unplaced: 3 });
   });
 
   it('recentLogs keeps answering the bare list, header or not', async () => {

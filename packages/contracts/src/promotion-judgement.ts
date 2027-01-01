@@ -1,3 +1,4 @@
+import type { PlatformActorId, PrincipalId, TenantId } from './ids.js';
 import { SUPERVISED_SCOPE_CLASS } from './manifest.js';
 import { reviewLine } from './review-text.js';
 
@@ -34,6 +35,61 @@ export function promotionNeeds(base: JudgedVersion | null | undefined, incoming:
   };
 }
 
+/**
+ * Why a version may need a team admin before it is published. `first`: nothing of the app is published
+ * yet. `permissions` and `data`: what it asks for, or what it stores and how, differs from what runs.
+ * `source`: it was built from another project than what is published. `unknown`: a side could not be read.
+ */
+export type PublishApprovalKind = 'first' | 'permissions' | 'data' | 'source' | 'unknown';
+
+/**
+ * Who approved one version, recorded on the admin row of the call that moved it. The call is the
+ * approval: it is given for that version alone, and nothing is stored that could be used later.
+ */
+export interface PublishApproval {
+  needed: readonly PublishApprovalKind[];
+  by: { principal: PrincipalId } | { staff: PlatformActorId };
+  /** The team that owns the app, or whose install moved. */
+  team: TenantId;
+}
+
+/** The machine-readable `reason` of a publish that was refused for want of an approval. */
+export const PUBLISH_APPROVAL_REASONS = {
+  /** An owner or admin of the team has to publish it. `needed` says why. */
+  needed: 'publish_approval_needed',
+  /** Whether that is so, or whether this person is one, could not be answered. */
+  unanswered: 'publish_approval_unanswered',
+} as const;
+
+/**
+ * The app's sign-in store (`IdentityDO`) is used by only one of the version served and the incoming one, on a
+ * script with installs. `new`: the script never had it, so it starts empty. `returning`: an earlier version
+ * used it, so it holds what it held then. `left`: the served version uses it and the incoming one does not.
+ */
+export interface SignInStoreChange {
+  store: 'new' | 'returning' | 'left';
+  /** The other classes the served version binds and the incoming one does not. None of them is known to hold sign-in. */
+  dropped: string[];
+}
+
+/**
+ * What a release says of {@link SignInStoreChange}: a warning, which refuses nothing. It is read before the
+ * release and after it, so it never says "the served version".
+ */
+export function signInStoreWarning({ store, dropped }: SignInStoreChange): string {
+  const names = dropped.map(reviewLine).join(', ');
+  const also = dropped.length > 0 ? `; the version it replaces uses ${names} and this one does not` : '';
+  if (store === 'left') {
+    return `The version this one replaces keeps sign-in in IdentityDO and this one does not, so nobody can sign in with the records it has${also}. ` +
+      "The records stay on the app's script, and a later version that uses IdentityDO reads them again.";
+  }
+  const held = store === 'new'
+    ? 'This version keeps sign-in in IdentityDO, which starts empty for the installs already here. Nobody signed in before is known in it'
+    : 'This version keeps sign-in in IdentityDO, which the version it replaces does not use. It holds what an earlier version left there, and nobody added since is known in it';
+  return `${held}${also}. After the release, save Identity in the dashboard for each install: that gives it its sign-in settings. ` +
+    'It does not bring back its owner or anyone else who had access.';
+}
+
 /** The Durable Object classes a version declares over another's. */
 export type StoreClassDiff =
   | {
@@ -42,6 +98,8 @@ export type StoreClassDiff =
       removed: string[];
       /** The same classes, declared in another order or more than once. The migration digest covers that too. */
       relisted: boolean;
+      /** Set by the control plane, which alone knows the installs and what their script was given. */
+      signIn?: SignInStoreChange;
     }
   /** A side recorded no classes, so nothing can say whether one is added. Never "none". */
   | { known: false; unrecorded: 'serving' | 'incoming' | 'both' };
@@ -104,6 +162,7 @@ export function storeClassNotes(classes: StoreClassDiff | null | undefined, unex
         : `Durable Object class ${reviewLine(raw)} is no longer declared. A class that has been served is not taken back: it stays on the app's script with what it stores.`,
     })),
   ];
+  if (classes.signIn) notes.push({ kind: 'note', className: null, text: signInStoreWarning(classes.signIn) });
   if (classes.relisted) notes.push({ kind: 'note', className: null, text: 'The same Durable Object classes are declared in another order. None is added or removed.' });
   if (notes.length === 0 && unexplained) {
     notes.push({

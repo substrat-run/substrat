@@ -87,6 +87,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/create-substrat/template/**",
+        "$TURBO_ROOT$/packages/create-substrat/template-blank/**",
         "$TURBO_ROOT$/apps/builder/project/src/**",
         "$TURBO_ROOT$/tools/template-sync.mjs"
       ],
@@ -94,6 +95,7 @@
         "src/**",
         "test/**",
         "builder/**",
+        "blank/**",
         "tsconfig.json",
         "tsconfig.worker.json",
         "vitest.config.ts",

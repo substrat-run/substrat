@@ -13,6 +13,14 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
 
 /**
+ * D-66: the name a build with no owning tenant is kept under, an app the platform itself owns. The waited-for
+ * path already sent it to the builder as its tenant; an accepted build is kept and followed under it too. It
+ * is no tenant id (those are ULIDs), so no tenant row is ever read for it and none is metered, and it is
+ * reached by a push from staff alone, never by a tenant's credential.
+ */
+export const PLATFORM_BUILD_TENANT = 'platform';
+
+/**
  * The largest deploy request, as sent, that the deploy route reads whole to judge whether its build
  * can be accepted, when its client sends the snapshot last and asks for `Prefer: respond-async`. The
  * accepted bound counts a snapshot's base64 alone, while a request carries its paths, JSON framing
@@ -319,13 +327,13 @@ export function sourceBuildService(
       if (!rows.success) throw new ControlPlaneError(502, 'The builder returned invalid project metadata.');
       return rows.data;
     },
-    async repository(tenantId, slug, association) {
+    async repository(tenantId, slug, association, asks) {
       // #2953: a read names the slug in the query; an association is a PUT carrying the repository.
       const response = association
         ? await request(tenantId, 'project-repository', {
           method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, association }),
         })
-        : await request(tenantId, `project-repository?slug=${encodeURIComponent(slug)}`);
+        : await request(tenantId, `project-repository?slug=${encodeURIComponent(slug)}${asks?.madeInBuilder ? '&made=1' : ''}`);
       // A builder from before #2953 has no such route, and says only that.
       if (response.status === 404) throw new ControlPlaneError(501, 'the build service does not keep project repositories for a connected repository yet');
       if (!response.ok) {
