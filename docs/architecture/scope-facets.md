@@ -489,6 +489,11 @@ run there and the facet goes on serving the scope; withdraw a registered rollbac
 version. No wake runs the rollback without the supervisor class bound. Staff register, read and withdraw one
 through the app's door (below). Shown in local workerd (`rollback-wakes.test.ts`).
 
+**The facet a rollback leaves.** It is a tombstone without the app's tables, and what its alarm was armed for went to the object
+form before the seal. So its next wake drops those records (the due alarm, the scope's wake, the alarm's prune, the
+handoff's retry, whose marks stay) and arms nothing, in a facet rolled back before this was so as well. A store whose
+migration failed is no tombstone, and keeps asking every quarter of an hour (`emptied-facet-wakes.test.ts`).
+
 **A write while a rollback by wakes runs.** The facet serves the scope through every wake, so a write lands
 there and the copy's capture carries it: into a later page, or into a round of changes. The seal is fenced on the
 revision the last round read, so a write past that refuses the seal and is copied first. During the hold at the

@@ -7809,6 +7809,12 @@ function scopeClass(
             console.error('substrat: the live expiry could not be armed; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
             await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
           }
+          // A copy carried away and wiped (#1722) has no work left: its tables are gone, and every step below would fail
+          // on its migration and ask again. A store whose migration failed is not this one, and keeps asking.
+          if (this.carriedAwayCopy) {
+            this.forgetWipedWork();
+            return;
+          }
           // A kept copy (#1722) does none of the scope's work: the scope runs where it was carried. What this copy
           // was armed for stays recorded, and `releaseKeptCopy` arms the alarm again if it turns out to be the live
           // store. What still runs here is an owed erasure (above) and closing a live socket whose time is up.
@@ -7831,6 +7837,29 @@ function scopeClass(
       } finally {
         this.#alarmRuns--;
       }
+    }
+
+    /**
+     * Drop what a wiped copy's alarm was armed for (#1722). The scope's work is where it was carried, so nothing here
+     * is due again, whenever the copy was wiped. The handoff keeps its marks, which say what the broker acknowledged,
+     * and loses its retry. Deletes only what is there, in one step, so no load lands between.
+     */
+    private forgetWipedWork(): void {
+      const { storage } = this.ctx;
+      storage.transactionSync(() => {
+        for (const key of [PURGE_ALARM_KEY, SCOPE_WAKE_KEY]) {
+          if (storage.kv.get(key) !== undefined) storage.kv.delete(key);
+        }
+        // What the alarm's prune deleted and no visit has acknowledged stays, behind the marker a plain visit leaves.
+        if (liveOutboxPruneState(storage.kv.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY))) {
+          if (storage.kv.get(OUTBOX_PRUNE_REPORT_KEY) === undefined) storage.kv.delete(OUTBOX_PRUNE_ALARM_KEY);
+          else storage.kv.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: 0, stopped: true } satisfies OutboxPruneAlarmState);
+        }
+        const handoff = storage.kv.get<HandoffState>(DELIVERY_HANDOFF_KEY);
+        if (handoff?.due === undefined) return;
+        const { due: _due, retries: _retries, ...kept } = handoff;
+        storage.kv.put(DELIVERY_HANDOFF_KEY, kept satisfies HandoffState);
+      });
     }
 
     // -- Track B: the facet's doors for its supervisor (`defineScopeFacet`) ---------------
