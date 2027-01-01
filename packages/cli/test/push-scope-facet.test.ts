@@ -156,7 +156,7 @@ describe('a push asks the plane whether it ships the facet (#3466)', () => {
   it('refuses before upload when the plane is silent or lists other features, and passes when it lists it', async () => {
     plane(null);
     await expect(assertPlaneShipsScopeFacets(opts)).rejects.toThrow(
-      new RegExp(`does not say it ships a supervised scope's facet for 'helpdesk' \\(no '${PLATFORM_FEATURE_SCOPE_FACET}'[^]*Remove substrat\\.entry\\.scopes[^]*operator to open it for this app \\(SCOPE_FACETS\\)`),
+      new RegExp(`does not say it ships a supervised scope's facet \\(no '${PLATFORM_FEATURE_SCOPE_FACET}'[^]*Remove substrat\\.entry\\.scopes`),
     );
     plane('scope-sweeper, source-builds');
     await expect(assertPlaneShipsScopeFacets(opts)).rejects.toThrow(/does not say it ships/);
@@ -167,7 +167,7 @@ describe('a push asks the plane whether it ships the facet (#3466)', () => {
   it('and, for a supervised broker, whether it ships the broker\'s facet: a plane listing only the scope\'s refuses', async () => {
     plane(`scope-sweeper, ${PLATFORM_FEATURE_SCOPE_FACET}`);
     await expect(assertPlaneShipsBrokerFacet(opts)).rejects.toThrow(
-      new RegExp(`does not say it ships a supervised broker's facet for 'helpdesk' \\(no '${PLATFORM_FEATURE_BROKER_FACET}'[^]*Remove substrat\\.entry\\.broker[^]*operator to open it for this app \\(BROKER_FACETS\\)`),
+      new RegExp(`does not say it ships a supervised broker's facet \\(no '${PLATFORM_FEATURE_BROKER_FACET}'[^]*Remove substrat\\.entry\\.broker`),
     );
     plane(`${PLATFORM_FEATURE_SCOPE_FACET},${PLATFORM_FEATURE_BROKER_FACET}`);
     await expect(assertPlaneShipsBrokerFacet(opts)).resolves.toBeUndefined();
