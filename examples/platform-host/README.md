@@ -46,7 +46,7 @@ them. Never push to production.
    |---|---|---|
    | the app is not in the control plane's `FACET_EGRESS_APPS` | `no network` | `no network` |
    | it is, and was pushed again since; the fence is off | 403 `forbidden` | 403 `undeclared` |
-   | and `GATED_FENCE=on` | 200 and the length | 403 `undeclared` |
+   | and `GATED_FENCE=on` | 200, first line `GNU AFFERO GENERAL PUBLIC LICENSE` | 403 `undeclared` |
 
 5. Provision a second install and list its notes: it has none of the first one's.
 

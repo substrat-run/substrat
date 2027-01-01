@@ -292,9 +292,9 @@ describe("the platform-host fixture's outside calls", () => {
     });
 
     expect(out.calls).toEqual([
-      { host: 'raw.githubusercontent.com', status: 200, bytes: 'out there'.length },
+      { host: declared[0], status: 200, firstLine: 'out there' },
       { host: 'example.com', status: 403, code: 'undeclared' },
     ]);
-    expect(sent.map((r) => new URL(r.url).hostname)).toEqual(['raw.githubusercontent.com']);
+    expect(sent.map((r) => new URL(r.url).hostname)).toEqual(declared);
   });
 });

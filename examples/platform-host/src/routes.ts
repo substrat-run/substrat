@@ -21,12 +21,12 @@
 import type { Hono } from 'hono';
 import type { EntryRoutes, RoutesEnv } from './worker.generated.js';
 
-/** This repository's own licence: a fixed public text, read with no account. */
+/** This repository's own licence, a fixed public text whose first line is `GNU AFFERO GENERAL PUBLIC LICENSE`. */
 const DECLARED_URL = 'https://raw.githubusercontent.com/substrat-run/substrat/main/LICENSE';
 const UNDECLARED_URL = 'https://example.com/';
 
-/** One outside call, as what it got: its status and length, or the code of the refusal that stopped it. */
-async function reached(url: string): Promise<{ host: string; status: number | 'no network'; bytes?: number; code?: string | null }> {
+/** One outside call, as what it got: its status and first line, or the code of the refusal that stopped it. */
+async function reached(url: string): Promise<{ host: string; status: number | 'no network'; firstLine?: string; code?: string | null }> {
   const { host } = new URL(url);
   let res: Response;
   try {
@@ -34,7 +34,7 @@ async function reached(url: string): Promise<{ host: string; status: number | 'n
   } catch {
     return { host, status: 'no network' };
   }
-  if (res.ok) return { host, status: res.status, bytes: (await res.arrayBuffer()).byteLength };
+  if (res.ok) return { host, status: res.status, firstLine: (await res.text()).split('\n', 1)[0]!.trim() };
   const problem = (await res.json().catch(() => null)) as { code?: unknown } | null;
   return { host, status: res.status, code: typeof problem?.code === 'string' ? problem.code : null };
 }
