@@ -468,6 +468,12 @@ export function enclosingNames(names, all) {
  * a script under tools/ needs no entry: a change there already runs everything.
  */
 export const READS = [
+  // Notes' module as a plugin's facet, built from its source by path: Notes depends on Todo, so the edge cannot be declared (#3535).
+  {
+    reader: '@substrat-run/demo-todo',
+    paths: /^demos\/notes\/(?:src|spec)\//,
+    suite: 'demos/todo/test/workerd-plugin-releases/plugin-releases.test.ts',
+  },
   { reader: '@substrat-run/console', paths: /^engines\/[^/]+\/src\/index\.ts$/, suite: 'apps/console/test/skus.test.ts' },
   // The engine keys contracts publishes, held to what every engine declares on disk.
   {
