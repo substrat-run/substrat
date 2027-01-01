@@ -30,6 +30,7 @@ const ROUTES: readonly [string, string, unknown][] = [
   ['POST', '/internal/connector-invoke', {}],
   ['POST', '/internal/snapshot', {}],
   ['GET', '/internal/facet-move?scopeId=' + S, undefined],
+  ['GET', '/internal/switch-holds', undefined],
   ['POST', '/internal/facet-move', { scopeId: S }],
   ['POST', '/internal/facet-move/withdraw', { scopeId: S }],
   ['POST', '/internal/facet-rollback', { tenantId: T, scopeId: S }],

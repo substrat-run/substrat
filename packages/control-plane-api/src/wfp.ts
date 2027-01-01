@@ -52,7 +52,7 @@ import {
   SCOPE_WORK_VERTICAL_BINDING,
 } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { DeployUploadError, nextMigrationTag } from './deploy.js';
+import { DeployUploadError, nextMigrationTag, supervisorBoundAsScope } from './deploy.js';
 import { saysStartupTooSlow } from './startup-refusal.js';
 import type { ReadScriptBindingsFn } from './uncarried-state.js';
 import { propsUnread } from './wire-settings.js';
@@ -487,6 +487,8 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     if (refusedName !== undefined) {
       throw new Error(`WfP uploader refused: '${refusedName}' carries a value no pushed script is given`);
     }
+    const asScope = supervisorBoundAsScope(declared.bindings as readonly { name: string; class_name?: unknown }[]);
+    if (asScope !== null) throw new Error(`WfP uploader refused '${deploymentRef}': ${asScope}; nothing was uploaded`);
     // #1893: the platform's entry goes in front of the vertical's, so every request the
     // script serves is stamped whether or not the vertical mounted `invocationLog`.
     const bundle = withPlatformEntry(declared);

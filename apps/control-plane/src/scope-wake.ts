@@ -11,8 +11,8 @@
  *   answered `pass` and ships nothing, and the pass ships every scope's events, as it always has;
  *   but under `LAKE_PASS_NET=on` (#3540 c), for a scope the pass leaves outside its own hour, the answer
  *   is `scope` while its drain can ship (`lakeBackstopAsk` in the control plane), so the scope asks again
- *   on its back-off until nothing is left, and `pass` again when its drain is retired or only rows the
- *   lake refuses remain (`LAKE_REFUSED_ONLY_KEY`).
+ *   on its back-off until nothing is left, and `pass` again when only rows the lake
+ *   refuses remain (`LAKE_REFUSED_ONLY_KEY`).
  *   `SCOPE_WAKE_PHASES` named whether the scopes owned it (`events`); it is no longer read, so nothing
  *   depends on a value no one can read back. The lake leaves the pass per install through its broker
  *   instead (K-74, A6: `DELIVERY_BROKER_LAKE`), which never read this switch.

@@ -139,3 +139,23 @@ test('a wave that fails to publish stops the waves after it, with its exit code'
   assert.equal(code, 7);
   assert.deepEqual(waves, [['@s/contracts']]);
 });
+
+test('a scaffold pin npm never serves stops the release before the scaffold is published', async () => {
+  const members = new Map([...RELEASE, ...membersOf({ 'create-substrat': ['0.2.0'] })]);
+  const published = [];
+  const npm = fakeRegistry();
+  const code = await publishInWaves(members, {
+    pins: ['@s/cli'],
+    log: () => {},
+    publishWave: async (wave) => {
+      for (const name of wave) {
+        published.push(name);
+        npm.publish(name, members.get(name).version, name === '@s/cli' ? { listAfterMs: 0, tarballAfterMs: Infinity } : {});
+      }
+      return 0;
+    },
+    waitFor: (needs) => waitUntilServed(needs, { registry: REGISTRY, fetch: npm.fetch, sleep: npm.sleep, now: npm.now, intervalMs: 10_000, timeoutMs: 30_000, log: () => {} }),
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(published, ['@s/contracts', '@s/kernel', '@s/cli']);
+});
