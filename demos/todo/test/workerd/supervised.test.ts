@@ -292,6 +292,33 @@ describe("Todo's generated entry, its scopes served by the supervisor (#3466)", 
       });
     }
   });
+
+  it('where the entry runs both classes, starts and serves with the supervisor class as SCOPE and no second binding', async () => {
+    const at = () => ({ t: tenantId.parse(ulid()), s: scopeId.parse(ulid()), owner: principalId.parse(ulid()) });
+    const platform = { 'content-type': 'application/json', 'x-substrat-platform': e.PLATFORM_SECRET };
+    const both = hostOver({ scope: e.BOTH_SCOPE, supervisedScope: e.BOTH_SUPERVISED });
+    // One that started in a facet under both bindings, and one that starts after the change.
+    const [before, after] = [at(), at()];
+    await provisionAt('both.test', before);
+    await withList(before.t, before.s, before.owner, both);
+    for (const scope of [before, after]) await provisionAt('end.test', scope);
+    for (const [scope, rows] of [[before, [['Groceries']]], [after, []]] as const) {
+      const res = await SELF.fetch('https://end.test/internal/query', {
+        method: 'POST', headers: platform, body: JSON.stringify({ scopeId: scope.s, sql: 'SELECT name FROM todo_lists' }),
+      });
+      expect([res.status, ((await res.json()) as ScopeQueryResult).rows]).toEqual([200, rows]);
+    }
+    const holds = await SELF.fetch('https://end.test/internal/switch-holds', { headers: platform });
+    expect([holds.status, await holds.json()]).toEqual([200, { class: 'supervised', holds: [] }]);
+    // One its object form still serves: refused where the call says it exists, and its rows stay.
+    const old = at();
+    const object = hostOver({ scope: e.BOTH_SCOPE });
+    await object.provisionScopeLocal({ tenantId: old.t, scopeId: old.s, owner: old.owner, roles: ROLES, ownerRoleKey: 'admin' });
+    const refused = await SELF.fetch('https://end.test/internal/provision', {
+      method: 'POST', headers: platform, body: JSON.stringify({ tenantId: old.t, scopeId: old.s, owner: old.owner, existing: true }),
+    });
+    expect(refused.status).toBe(409);
+  });
 });
 
 /**

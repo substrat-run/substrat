@@ -283,10 +283,16 @@ describe('renderEntry', () => {
     const scopeClass = (s: string) => s.match(/^export const ScopeDO = [^]*?;$/m)?.[0];
     expect(scopeClass(out)).toBe(scopeClass(object));
     expect(out).toContain("export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: 'todo' });");
-    expect(out).toContain('  SCOPE_SUPERVISED: DurableObjectNamespace;\n');
-    expect(out).toMatch(/ supervisedScope: env\.SCOPE_SUPERVISED,\n +newScopes: 'supervised',\n/);
+    // Read off the env, so the same module also starts in a script that binds `SCOPE` alone.
+    expect(out).toContain('  SCOPE_SUPERVISED?: DurableObjectNamespace;\n');
+    const both = { ...BASE, supervisor: { app: 'todo', newScopesOnly: true } };
+    for (const entry of [out, renderEntry({ ...both, door: './door.js', services: 'serviceAccounts' } as EntryConfig)]) {
+      expect(entry).toContain('  supervisedScopesFrom,\n');
+      expect(entry).toContain('    ...supervisedScopesFrom(env),\n');
+      expect(entry).not.toMatch(/env\.SCOPE_SUPERVISED/);
+    }
     // `scopes: "supervised"` has one class, so its host is told of no other.
-    expect(renderEntry({ ...BASE, supervisor: { app: 'todo' } })).not.toMatch(/SupervisedScopeDO|SCOPE_SUPERVISED|newScopes/);
+    expect(renderEntry({ ...BASE, supervisor: { app: 'todo' } })).not.toMatch(/SupervisedScopeDO|SCOPE_SUPERVISED|supervisedScopesFrom/);
   });
 
   it.each<[string, Partial<EntryConfig>, RegExp]>([
@@ -321,6 +327,7 @@ describe('renderEntry', () => {
       /a supervised scope cannot read the profile copy/,
     ],
     ['an operations bag named scopeFacetCodeFrom', { operations: [{ from: './a.js', names: ['scopeFacetCodeFrom'] }] }, /"scopeFacetCodeFrom" is a name/],
+    ['an operations bag named supervisedScopesFrom', { operations: [{ from: './a.js', names: ['supervisedScopesFrom'] }] }, /"supervisedScopesFrom" is a name/],
     ['an operations bag named SupervisedScopeDO', { operations: [{ from: './a.js', names: ['SupervisedScopeDO'] }] }, /"SupervisedScopeDO" is a name/],
     ['an operations bag named DeliveryBrokerDO', { operations: [{ from: './a.js', names: ['DeliveryBrokerDO'] }] }, /"DeliveryBrokerDO" is a name/],
   ])('refuses %s', (_case, patch, message) => {

@@ -111,10 +111,10 @@ export async function publishUntilSettled(run, { wait = sleep, waitMs = WAIT_BEF
  * handed every workspace dependency the wave pins and resolves to those npm still does not
  * serve: any left over stop the release there, before the wave that needs them.
  */
-export async function publishInWaves(members, { publishWave, waitFor, log = (line) => console.error(line) }) {
-  const waves = publishWaves(members);
+export async function publishInWaves(members, { publishWave, waitFor, pins, log = (line) => console.error(line) }) {
+  const waves = publishWaves(members, pins);
   for (const [i, wave] of waves.entries()) {
-    const needs = needsBefore(wave, members);
+    const needs = needsBefore(wave, members, pins);
     if (needs.length > 0) {
       log(`\nwave ${i + 1} of ${waves.length}: waiting until npm serves the ${needs.length} it depends on`);
       const missing = await waitFor(needs);
