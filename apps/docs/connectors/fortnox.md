@@ -92,7 +92,8 @@ connections: [
 ],
 ```
 
-See [the whole SIE file](#the-whole-sie-file). Changing either option re-binds the landing, and a
+See [the whole SIE file](#the-whole-sie-file). `years` applies to the monthly sums too; see
+[more than one year](#more-than-one-year). Changing either option re-binds the landing, and a
 re-bound landing starts over. A re-bind that changes nothing keeps the years already landed.
 
 The platform validates the option before binding. A connection can have **one Fortnox landing
@@ -148,6 +149,35 @@ out, it keeps none.
   a year that does, it is the latest one that has begun. Once the new year is open, the year before it
   is an older year, and it needs `years` (`1` is enough) to be kept up to date past the turn of the
   year: a December voucher booked in January lands within a day.
+
+### More than one year
+
+Without `years`, a ledger landing only ever moves forward: when the company opens a new financial
+year, that one lands and the year that ended is not read again. With `years`, landings of different
+years **arrive in turn**, and an older year can land after the current one: a December voucher booked
+in January lands the ended year again.
+
+```ts
+connections: [
+  { provider: 'fortnox', operation: 'ledger/record-period', permission: 'ledger:record',
+    options: { years: 1 } },
+],
+```
+
+Every page, and every whole file, names the year it is for in `financialYear: { id, from, to }`.
+An app that sets `years` keeps these rules in its landing operation:
+
+- **Key what you store by `connectionId` and `financialYear.id`.** A landing replaces that year and no
+  other. Never clear the whole ledger on `final`: that puts one year in place of another.
+- **Commit per `syncId`.** The pages of one landing share it. On `final`, swap in that landing's rows
+  for its year.
+- **Decide which year is the current one from the dates**, not from what landed last: the year whose
+  `from` and `to` contain today, or, with none, the latest that has begun.
+
+Change the landing operation before, or in the same version as, the option. For the monthly sums,
+`years` is on only while the declaration says so: a version without it, one rolled back to included,
+gets the current year alone again, landed once more. The reads are bounded as for whole files: one older
+year a pass, each at most once a day.
 
 ### What an invoice binding lands
 
@@ -298,7 +328,8 @@ and promote that version first. A connection made from the dashboard or a connec
 tenant's, as above.
 
 Each due pass writes one row per connection, shown in Health › Connections: **ok** when every
-polled binding, ledger or invoice, landed or was unchanged, **skipped** when the connection has
+polled binding, ledger or invoice, landed or was unchanged (with a note beside it while the company has
+not opened its current financial year, naming the year that is read meanwhile), **skipped** when the connection has
 no binding, and **failed**, naming the scope, when a scope could not be landed in or a declared
 landing could not be granted or bound. An operation that refuses the invoice page fails its
 scope this way, naming the scope, and so does an invoice that is set aside because it cannot be read.
@@ -655,9 +686,9 @@ does.
 can start mid-month (24 April, say). Searching for "the year containing 1 January" finds nothing,
 and the sync reports empty books for a company with a full year of bookkeeping.
 
-**A summary follows the current year alone.** Once the company has opened the new year, the summary
-lands that one and no longer reads the one that ended, so a December voucher booked in January does not
-reach it. An app that needs it takes [the whole SIE file](#the-whole-sie-file) with `years: 1`.
+**A summary follows the current year alone, unless it asks for more.** Once the company has opened the
+new year, the summary lands that one and no longer reads the one that ended, so a December voucher booked
+in January does not reach it. An app that needs it sets [`years: 1`](#more-than-one-year).
 
 **Amounts are debit-positive, and this connector does not normalize them.** A cost account carries
 a positive amount for a cost; a revenue account (a credit) carries a negative one. That is correct
