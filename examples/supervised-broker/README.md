@@ -28,7 +28,8 @@ pnpm run push      # renders the entry, then `substrat push` to the plane you ar
 ```
 
 `substrat push` asks the control plane for the `scope-facet` and `broker-facet` features and refuses
-unless it lists both; that is `SCOPE_FACETS`, on in TEST and off in production. `substrat push
+unless it lists both; that is `SCOPE_FACETS` and `BROKER_FACETS`, each
+opening every app or the apps it names. `substrat push
 --check` refuses by itself, since nothing offline can say a plane ships them. Never push to production.
 
 ## What to look at

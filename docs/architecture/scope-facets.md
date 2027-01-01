@@ -271,7 +271,7 @@ is sealed and recorded while it is still empty, as a move would leave it, and a 
 (`newScopes: 'supervised'` on the scope host). A release that runs the object form alone (the
 declaration taken back) refuses a scope started this way, as one routed before the move, and a
 rollback (below) gives it its rows in the object form. It is behind the same switches as the first
-spelling: on in TEST since 16 December, off in production.
+spelling, for the apps the control plane's `SCOPE_FACETS` opens (§7).
 
 **The studio's default for a new app.** Where the builder's `STUDIO_SUPERVISED_SCOPES` is on beside its
 `SCOPE_FACETS` (`scope-facets-switch.ts`), the studio writes
@@ -822,8 +822,17 @@ serves and tries again from the start after its backoff. Shown in local workerd 
 ## 7. What is not built, and what is not measured
 
 - **Wiring.** The generated entry (D-76) emits a supervisor when declared (§6), and a push can ship
-  its facet, behind two switches (#3466): `SCOPE_FACETS` on the control plane and the builder, on in
-  TEST since 16 December for new scopes and off in production. A deployed var holds
+  its facet, behind two switches of one name (#3466). `SCOPE_FACETS` on the control plane says which apps may
+  upload one: `on` for every app, or exact registry app IDs, comma-separated; unset, `off` or a value
+  it cannot read opens none, and an unreadable one is logged (`facetApps`). On the builder it is `on`
+  or off for every build. An app the control plane's setting leaves out still uploads a facet it
+  **already runs** (`facetsRunBy`): one shipped by a version its own script, an earlier major's or a
+  named environment's serves now, or that an install on no such script is bound to. The plane also
+  refuses a version without the facet those scopes need, so refusing both would leave the app with
+  nothing to push. Each push records what it ships (`platformScopeFacet`, `platformBrokerFacet`); for a
+  version from before the record its stored bundle is read, and where that fails the push is answered
+  503 and nothing is uploaded. Staff read which apps the two settings open at
+  `GET /api/old-build-paths?only=switches`. A deployed var holds
   5 KB and a facet carries the kernel, so the upload does not use `SCOPE_FACET`: `substrat push`
   adds the facet to the release as a Text module, `substrat-scope-facet.txt`, inside the bundle
   digest, and the uploader adds a `worker_loader` binding named `SCOPE_LOADER` and has the platform
@@ -835,11 +844,12 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   never uploaded with its scopes unservable. Three doors keep a release from deploying where the
   facet is not shipped, so none deploys to fail every scope call:
   - `substrat push` and `substrat preview create` ask the control plane first and refuse unless
-    its features header lists `scope-facet`, which it does only with its `SCOPE_FACETS` switch on;
+    its features header lists `scope-facet`, which it does in its answer about the app the push lands on,
+    where `SCOPE_FACETS` opens it or the app already runs it;
     an older control plane lists nothing, so the push is refused;
   - the platform build refuses the entry (`entryVerdict`), for a release from the studio as well,
     unless the builder's own `SCOPE_FACETS` switch is on;
-  - the push route refuses a bundle carrying a facet unless the control plane's switch is on.
+  - the push route refuses a bundle carrying a facet by the same rule, naming the app and the setting.
 
   `substrat push --check` asks no control plane, so it always refuses an entry that declares
   `scopes: "supervised"`. `substrat serve` does not refuse one, and binds what one needs itself
@@ -1245,14 +1255,15 @@ points when it hands them on. A binding the script lacks is off, as in a script 
 facet records no delivery events for it. Held in local workerd
 (`packages/adapter-cloudflare/broker-facets/`).
 
-**An upload carries it** (#3466), `switched` behind the switch that ships a scope's facet
-(`SCOPE_FACETS`, on in TEST and off in production). `substrat push` asks the control plane first and
-refuses unless it lists `broker-facet` in its features header, which it does only beside `scope-facet`;
+**An upload carries it** (#3466), `switched` behind a setting of the control plane's own, `BROKER_FACETS`,
+in the forms `SCOPE_FACETS` takes (§7) and never opened by it, since this step is one-way (below).
+`substrat push` asks the control plane first and refuses unless it lists `broker-facet` in its features
+header for the app, which it does only beside `scope-facet`;
 then `buildRelease` packages the broker (`bundleBrokerFacet`, from the adapter-cloudflare and kernel the
 app pins) into the release as a second Text module, `substrat-broker-facet.txt`, inside the bundle
 digest. The platform build adds it only where the builder's `SCOPE_FACETS` switch is on and refuses the
 release otherwise, and `substrat push --check`, which asks no control plane, always refuses it. The
-push route refuses a bundle carrying one unless the control plane's switch is on, and then only beside a
+push route refuses a bundle carrying one unless that setting opens it for the app or the app already runs one, and then only beside a
 scope facet the same upload ships, with the platform's own broker supplied, and from an
 adapter-cloudflare that reads the published text (`platformBrokerFacetDecision`; every later upload of
 the version reads the same answer from the same bundle). The class the uploader binds as
@@ -1328,10 +1339,11 @@ an older adapter's supervisor would refuse every broker holding rows. That relea
 floor for such an app, written here and in its pull request. An older control plane reads the record as
 absent rather than failing, and never erases one, since only a push writes the stored manifest; but a
 version pushed through one (while the new release deploys, or after a rollback) carries no record, and
-falls into the exception above. Nor is the scope-facets switch (`SCOPE_FACETS`) a way back for such an app:
-with it off, a push that carries the broker facet is refused, and one without it is refused at every
-promote and serve onto the script, so no new version reaches it until the switch is on again. A version
-accepted while it was on is still served.
+falls into the exception above. Nor are the settings (`SCOPE_FACETS`, `BROKER_FACETS`) a way back for such
+an app: taking it out of them changes nothing for it while a script of its runs the broker's facet. A push
+that carries the facet is still taken, since the app already runs it (§7), and one without it is still
+refused at every promote and serve onto the script. They stop only an app that runs none yet. A version
+accepted while it was named is still served, so an app that pushed one can be promoted to it later.
 
 **The relay** (#3469, #3491) is carried through the same handle. Where the supervisor's script binds the
 relay's transport (`SUPERVISOR_RELAY_BINDING`, which the uploader gives a script carrying the platform's
@@ -1833,14 +1845,14 @@ needed:
 - An app on the host, pushed. Tock declares it and runs as uploaded in local workerd only. Nothing pushes it, and
   no fixture to push exists as `examples/supervised-broker` does for the broker.
 - The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
-  `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which is on in TEST. For a source push, the builder's
+  `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which must open the app. For a source push, the builder's
   `ROUTES_FACETS` and `PLATFORM_HOST` too. The control plane names the switches that are on with every request to the
   builder (`PLATFORM_SWITCHES_HEADER`), and the builder, when its own differ, refuses the build of an app that declares
   what the differing switch decides, and no other: `SCOPE_FACETS` for supervised scopes and a supervised broker,
   `ROUTES_FACETS` for the routes facet, `PLATFORM_HOST` for the platform's host. The operator's instruction is in
   the build's log line, and the app's author is told it is the platform's setting and not theirs. Any other build
   goes through as before, so a mistake in the settings stops no ordinary push. `SCOPE_FACETS` is compared one way
-  only (the control plane on, the builder off), since a builder has long been set for it beside a plane that is
+  only (the control plane open for the app built, the builder off), since a builder has long been set for it beside a plane that is
   not, and a supervised release it builds there is refused at upload by the plane all the same; the other two
   are compared both ways, since they were set in no environment before. For a call out to carry the mark: the app named in the control plane's
   `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's

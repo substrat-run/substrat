@@ -767,6 +767,7 @@ import {
   ownReservedModule,
   reservedModuleName,
 } from './platform-entry.js';
+import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
 import {
   extractedMigrationsDigest,
   extractedMigrationsProblem,
@@ -1364,17 +1365,23 @@ export interface ControlPlaneApiOptions {
   /** The largest request body read whole, its snapshot not sent last: `BUFFERED_SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
   bufferedSourceRequestBytesMax?: number;
   /**
-   * Ship a supervised scope's facet (#3466, Track B): a push whose bundle carries one is uploaded with
-   * the Worker Loader it is loaded through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET`, which
-   * `substrat push` asks for. A supervised broker's facet rides the same switch
-   * (`PLATFORM_FEATURE_BROKER_FACET`, scope-facets.md §8). Absent ⇒ off: such a push is refused, and
-   * nothing is listed. A version accepted while it was on is never refused at a later upload.
+   * Ship a supervised scope's facet (#3466, Track B) for these apps (exact registry IDs, or `all`,
+   * `facetApps`): a push whose bundle carries one is uploaded with the Worker Loader it is loaded
+   * through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET` in its answer to `substrat push`'s
+   * question about the app. Any other app's such push is refused, unless the app already runs one
+   * (`facetsRunBy`). Absent ⇒ none. A version accepted once is never refused at a later upload.
    */
-  scopeFacets?: boolean;
+  scopeFacetApps?: ReadonlySet<string> | 'all';
+  /**
+   * The same for a supervised broker's facet (`PLATFORM_FEATURE_BROKER_FACET`, scope-facets.md §8), which
+   * is one-way for the script that runs it: a list of its own, never opened by `scopeFacetApps`, and only
+   * of use beside it, since a broker's facet ships only beside a scope's.
+   */
+  brokerFacetApps?: ReadonlySet<string> | 'all';
   /**
    * Serve an app's routes facet (25d A, scope-facets.md §9): a push whose bundle carries one
    * (`PLATFORM_ROUTES_FACET_MODULE`) is uploaded with the platform's routes module in front of its entry,
-   * and the plane lists `PLATFORM_FEATURE_ROUTES_FACET`. Its own switch, beside `scopeFacets` and only
+   * and the plane lists `PLATFORM_FEATURE_ROUTES_FACET`. Its own switch, beside `scopeFacetApps` and only
    * for a release whose scopes are supervised. Absent ⇒ off: such a push is refused, and nothing is
    * listed. A version accepted while it was on is never refused at a later upload.
    */
@@ -2059,6 +2066,8 @@ type Vars = {
    * `x-substrat-request-id` header. A failure's reference reuses it, so the caller quotes one id.
    */
   substratInvocationId?: string;
+  /** Which facets the app this request is about may push (`facetsOpenTo`), for the features header. Unset: no app was asked about. */
+  facetsOpen?: Facets;
 };
 
 /** A failure's reference: the request's own id where the host minted one, else a fresh ULID. */
@@ -4578,14 +4587,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // scope sweeper. The CLI asks before omitting one and refuses on silence, which is what an
   // older plane answers.
   const advisory = options.cliAdvisory;
+  const facetsNamed = (slug: string | undefined): Facets => ({
+    scope: selectsApp(options.scopeFacetApps, slug), broker: selectsApp(options.brokerFacetApps, slug),
+  });
+  const openFacetFeatures = (open: Facets): string[] =>
+    // A broker's facet ships only beside a scope's. An entry written by hand ships the same scope facet, so it is open to the same apps.
+    open.scope ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_HAND_WRITTEN_SCOPES, ...(open.broker ? [PLATFORM_FEATURE_BROKER_FACET] : [])] : [];
   app.use('*', async (c, next) => {
     await next();
     c.header(PLATFORM_FEATURES_HEADER, [
       PLATFORM_FEATURE_SCOPE_SWEEPER,
       ...(options.sourceBuilds ? [PLATFORM_FEATURE_SOURCE_BUILDS] : []),
       ...(options.sourceBuilds?.toolchain ? [PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN] : []),
-      // #3466: a supervised broker's facet rides the same switch as the scope's.
-      ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_HAND_WRITTEN_SCOPES, PLATFORM_FEATURE_BROKER_FACET] : []),
+      // #3466: the facets the app asked about may push, or with no app in hand, those every app may.
+      ...openFacetFeatures(c.get('facetsOpen') ?? facetsNamed(undefined)),
       // 25d A: a routes facet, behind its own switch.
       ...(options.routesFacets ? [PLATFORM_FEATURE_ROUTES_FACET] : []),
       // RFC §6.4: the platform's own host as a release's main module, behind its own switch.
@@ -19452,6 +19467,39 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return (await ownerOf(c.var.admin, actor, prefixed)) !== undefined ? prefixed : raw;
   };
 
+  /**
+   * Which of the facets in `asks` the app `slug` may push: those a setting opens to it, and those it
+   * already runs. What it runs is read only for a facet asked about that no setting opens, and throws
+   * where it cannot be told.
+   */
+  const facetsOpenTo = async (c: Context<{ Variables: Vars }>, slug: string, asks: Facets): Promise<Facets> => {
+    const named = facetsNamed(slug);
+    if ((named.scope || !asks.scope) && (named.broker || !asks.broker)) return named;
+    const actor = c.get('actor');
+    const runs = await facetsRunBy(c.var.admin, actor, slug, await verticalOf(c.var.admin, actor, slug), options.fetchVerticalModules);
+    return { scope: named.scope || runs.scope, broker: named.broker || runs.broker };
+  };
+  /**
+   * `substrat push`'s question, `GET /verticals/:slug/versions?limit=1`, before it uploads: the features
+   * header answers it for the app the push would land on, which need not exist yet, so the slug is
+   * resolved as a pinned push claims it (`buildSlugOf`), not as a read addresses it. Any other read of the
+   * versions is answered with what every app may push. Where what the app runs cannot be read, the
+   * settings alone answer, and the push is refused before it uploads.
+   */
+  const answerOpenFacets = async (c: Context<{ Variables: Vars }>, raw: string): Promise<void> => {
+    const p = c.get('principal');
+    if (p.kind === 'tenant' || c.req.query('limit') !== '1' || c.req.query('id') !== undefined) return;
+    try {
+      const pin = p.kind === 'builder' ? undefined : c.req.header(TENANT_HEADER)?.trim();
+      const workspace = pin ? (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.slug === pin || t.id === pin) : undefined;
+      const slug = workspace ? await buildSlugOf(c, workspace, raw) : effectiveSlug(p, raw);
+      c.set('facetsOpen', facetsNamed(slug));
+      c.set('facetsOpen', await facetsOpenTo(c, slug, { scope: true, broker: true }));
+    } catch (e) {
+      console.warn('facets.open-unread', { slug: raw, detail: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
   app.get('/verticals', async (c) => {
     const page = pageParams(c);
     const p = c.get('principal');
@@ -19640,6 +19688,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   app.get('/verticals/:slug/versions', async (c) => {
     const p = c.get('principal');
+    await answerOpenFacets(c, c.req.param('slug'));
     const slug = await resolveVerticalId(c, c.req.param('slug'));
     // A builder reading a vertical it does not own gets 404 — indistinguishable from
     // absent, the same fail-closed reflex K-3 uses for a cross-tenant scope.
@@ -19735,9 +19784,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (raw !== null && typeof raw === 'object' && 'platformKernelScope' in raw) {
         return refuseManifest({ path: ['platformKernelScope'], message: 'recorded by the platform from an upload, never published' });
       }
-      // scope-facets.md §8: what the control plane recorded at a push it made; nothing published here was.
-      if (checked.data.platformBrokerFacet !== undefined) {
-        return refuseManifest({ path: ['platformBrokerFacet'], message: 'recorded by the control plane at push, never sent' });
+      // scope-facets.md §7 and §8: what the control plane recorded at a push it made; nothing published here was.
+      for (const key of ['platformScopeFacet', 'platformBrokerFacet'] as const) {
+        if (checked.data[key] !== undefined) return refuseManifest({ path: [key], message: 'recorded by the control plane at push, never sent' });
       }
       publishedManifest = checked.data;
       if (checked.data.modules !== undefined && !checked.data.registry) {
@@ -23490,25 +23539,42 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // D-85 (#3752): container-placed jobs the platform cannot run are refused while this is a push.
     const passesSupply = platformPassesDecision({ entry: manifest.entry, modules });
     if ('refuse' in passesSupply) return refuseStatus(c, 422, passesSupply.refuse);
-    // #3466 (Track B): a supervised scope's facet is shipped only by a plane switched to ship it, and
-    // only when the bundle can take it. Refused now, while it is a push, never at a later upload.
-    if (modules.some((m) => m.name === PLATFORM_SCOPE_FACET_MODULE) && !options.scopeFacets) {
+    // #3466 (Track B): a supervised scope's facet is shipped only for an app the plane is set to ship it
+    // for, or one that already runs it, and only when the bundle can take it. Refused now, while it is a
+    // push, never at a later upload.
+    const facetsAsked: Facets = {
+      scope: modules.some((m) => m.name === PLATFORM_SCOPE_FACET_MODULE), broker: modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE),
+    };
+    let facetsOpen: Facets;
+    try {
+      facetsOpen = await facetsOpenTo(c, slug, facetsAsked);
+    } catch (e) {
+      console.error('facets.open-unread', { slug, detail: e instanceof Error ? e.message : String(e) });
+      return refuse(c, 'unavailable', `whether '${slug}' already runs the facets this release carries could not be read, and no setting opens them to it: nothing was uploaded. Push again`);
+    }
+    c.set('facetsOpen', facetsOpen);
+    // Taken though no setting opens it: the app already runs it. Said, so a list that left it out is seen.
+    const settingOpens = facetsNamed(slug);
+    for (const facet of ['scope', 'broker'] as const) {
+      if (facetsAsked[facet] && facetsOpen[facet] && !settingOpens[facet]) console.log('facets.kept-running', JSON.stringify({ slug, facet }));
+    }
+    if (facetsAsked.scope && !facetsOpen.scope) {
       return refuseStatus(
         c,
         422,
-        'this release serves its scopes through the supervisor (substrat.entry.scopes: "supervised"), and this platform ' +
-          'does not ship a supervised scope\'s facet: remove substrat.entry.scopes, run `substrat entry`, and push again',
+        `this release serves its scopes through the supervisor (substrat.entry.scopes, or substrat.handWrittenEntry), and this platform does not ship a supervised scope's facet for '${slug}': ` +
+          `remove substrat.entry.scopes and run \`substrat entry\`, or remove substrat.handWrittenEntry, and push again, or ask the platform's operator to open it for '${slug}' (${SCOPE_FACETS_SETTING})`,
       );
     }
     const facetSupply = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetSupply) return refuseStatus(c, 422, facetSupply.refuse);
-    // #3466 (scope-facets.md §8): a supervised broker's facet, behind the same switch.
-    if (modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE) && !options.scopeFacets) {
+    // #3466 (scope-facets.md §8): a supervised broker's facet, behind a setting of its own.
+    if (facetsAsked.broker && !facetsOpen.broker) {
       return refuseStatus(
         c,
         422,
-        'this release serves its broker through the supervisor (substrat.entry.broker: "supervised"), and this platform ' +
-          'does not ship a supervised broker\'s facet: remove substrat.entry.broker, run `substrat entry`, and push again',
+        `this release serves its broker through the supervisor (substrat.entry.broker), and this platform does not ship a supervised broker's facet for '${slug}': ` +
+          `remove substrat.entry.broker, run \`substrat entry\`, and push again, or ask the platform's operator to open it for '${slug}' (${BROKER_FACETS_SETTING})`,
       );
     }
     const brokerFacetSupply = platformBrokerFacetDecision({ modules }, brokerSupply, facetSupply, declaresSupervisedClass(manifest.doClasses));
@@ -23739,7 +23805,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply,
             // Only an exempt version carries the key, and only the platform writes it: a pushed manifest's own is dropped by the parse.
             ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}),
-            platformBrokerFacet: brokerFacetSupply.supply }),
+            platformScopeFacet: facetSupply.supply, platformBrokerFacet: brokerFacetSupply.supply }),
         });
       } catch (e) {
         await dropUnrecordedUpload(c, slug, id, deploymentRef);
