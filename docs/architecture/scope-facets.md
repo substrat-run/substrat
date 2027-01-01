@@ -1160,7 +1160,7 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   pair as before. On, its envelope names no environment and the supervisor knows none of its own, so
   it is judged by the same pins as production's: admitted only at the scope it was signed
   for, never at production's install. The switch widens no signer's trust. A proof is admitted once, whatever happens to its call. When the facet answers a signed
-  call as moved (the scope restarted after the door's gate read it, and nothing ran), the door gates
+  call as moved (the scope restarted after the door's gate read it, or a later move overtook the call; nothing ran), the door gates
   again and sends the identical proof. Its nonce stays spent and nothing is admitted on it, but the
   supervisor, which keeps a digest of that proof in memory until the proof expires (at most 64),
   refuses the first such send as `unavailable` ("make the call again") rather than as a replay. Any
