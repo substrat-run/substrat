@@ -2,15 +2,19 @@
 //
 // A schema is never free: `z.string().min(1)` leaves about 1.8 kB on the heap, and this package
 // wrote it out some five hundred times. Every worker that loads the package builds each copy while
-// its module scope runs and keeps it for the isolate's life (#4442). A zod schema does not change
-// after it is made (`.optional()`, `.min()` and the rest answer a new one), so the copies are one
-// value spelled many times. This moves each expression the build repeats into
-// `dist/shared-schemas.js` and has every place that wrote it read the one instance.
+// its module scope runs and keeps it for the isolate's life (#4442). This moves each expression the
+// build repeats into `dist/shared-schemas.js` and has every place that wrote it read the one instance.
 //
-// An expression is shared when it says everything about itself: a chain of calls on `z` whose
+// That is right only while no call changes a schema or answers anything but one, and zod has calls
+// that do: `.register()` records the instance it is called on, `.parse()` answers a value, and
+// `z.registry()` something meant to be its own. So the calls are a list (`SHAREABLE`), and a
+// repeatable expression with any other stops the build and names it.
+//
+// An expression is shared when it says everything about itself: a chain of calls on zod's `z` whose
 // arguments are literals, or more such chains. One that names anything else or holds a function
 // stays where it is, and so does one that is a whole declaration: two exported schemas stay two
-// values, whatever they have in common.
+// values, whatever they have in common. (`.brand()` and `.register()` answer the very schema they are
+// called on, so what comes before them in a declaration is not shared either.)
 //
 // Nothing is deferred. Fields behind a `shape` accessor would free more, but zod reads such an
 // object as one that may contain itself and keeps the slower, cycle-tracking parse for it.
@@ -20,6 +24,14 @@ import { parse } from '@babel/parser';
 export const SHARED_MODULE = 'shared-schemas.js';
 const PREFIX = '__shared_';
 const ENTRY = new RegExp(`^export const (${PREFIX}[0-9a-f]+) = /\\* @__PURE__ \\*/ \\(\\(\\) => (.*)\\)\\(\\);$`, 'gm');
+
+/** The calls that answer a schema and change nothing: a new one, or for `.finite()` the one it is called on. */
+const SHAREABLE = new Set([
+  'array', 'boolean', 'catch', 'datetime', 'default', 'discriminatedUnion', 'email', 'enum', 'finite',
+  'int', 'literal', 'looseObject', 'max', 'min', 'never', 'nonnegative', 'null', 'nullable',
+  'nullish', 'number', 'object', 'optional', 'passthrough', 'positive', 'record', 'regex', 'strict',
+  'string', 'trim', 'tuple', 'union', 'unknown', 'url', 'uuid',
+]);
 
 const isLiteral = (node) => {
   switch (node?.type) {
@@ -43,7 +55,16 @@ const isLiteral = (node) => {
 const isSchemaChain = (node) => {
   if (node?.type !== 'CallExpression' || node.callee.type !== 'MemberExpression' || node.callee.computed) return false;
   const on = node.callee.object;
-  return ((on.type === 'Identifier' && on.name === 'z') || isSchemaChain(on)) && node.arguments.every(isSelfContained);
+  if (!((on.type === 'Identifier' && on.name === 'z') || isSchemaChain(on)) || !node.arguments.every(isSelfContained)) return false;
+  const method = node.callee.property.name;
+  if (!SHAREABLE.has(method)) {
+    throw new Error(`share-schemas: \`.${method}()\` is not among the calls known to be safe to share. Add it to SHAREABLE if it answers a schema and changes nothing; otherwise keep it out of a self-contained expression.`);
+  }
+  // A parse hands these values out: a default copied one level deep, a `.catch()` as it is. One with
+  // anything in it to change would be one value for the readers of every place that wrote it.
+  const within = (arg) => arg.elements ?? arg.properties;
+  if (method === 'catch') return !node.arguments.some(within);
+  return method !== 'default' || !node.arguments.some((arg) => within(arg)?.length);
 };
 const isSelfContained = (node) => isLiteral(node) || isSchemaChain(node);
 
@@ -60,6 +81,9 @@ const chainsAt = (node) => {
 function shareable(source) {
   const found = [];
   const { program, comments } = parse(source, { sourceType: 'module' });
+  // Only zod's own `z`: another module's may be anything.
+  const importsZ = (s) => s.type === 'ImportDeclaration' && s.source.value === 'zod' && s.specifiers.some((it) => it.local.name === 'z' && it.imported?.name === 'z');
+  if (!program.body.some(importsZ)) return { found, textOf: () => '' };
   const textOf = ({ start, end }) => {
     let text = '';
     for (const comment of comments) {
@@ -92,8 +116,11 @@ function shareable(source) {
  */
 export function shareSchemas(files) {
   const out = new Map(files);
-  const known = new Map([...(files.get(SHARED_MODULE) ?? '').matchAll(ENTRY)].map(([, name, text]) => [text, name]));
   out.delete(SHARED_MODULE);
+  // What an earlier run shared, for the files that still read it. `tsc` rewrites every file but leaves
+  // that module behind, and an entry nothing reads must not decide what this build shares.
+  const inUse = new Set([...out.values()].flatMap((source) => source.match(new RegExp(`${PREFIX}[0-9a-f]+`, 'g')) ?? []));
+  const known = new Map([...(files.get(SHARED_MODULE) ?? '').matchAll(ENTRY)].filter(([, name]) => inUse.has(name)).map(([, name, text]) => [text, name]));
 
   const read = [...out].map(([file, source]) => ({ file, ...shareable(source) }));
   // Every chain is counted, at every depth, before any is chosen.
