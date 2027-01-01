@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
@@ -12264,13 +12264,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * applied answer (logged at error level, the `asked` row standing); after a failed call the call's
    * own error is the answer. A non-`ControlPlaneError` is thrown.
    */
+  type FacetMoveAnswered = FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack | FacetRollbackRequested | FacetRollbackWithdrawn;
   type FacetMoveStep =
-    | { ok: true; outcome: string; class?: ScopeClassName; answer: FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack }
+    | { ok: true; outcome: string; class?: ScopeClassName; answer: FacetMoveAnswered }
     | { ok: false; outcome: string; error: ControlPlaneError };
   const facetMoveStep = async (
     c: Context<{ Variables: Vars }>,
     at: { tenantId: TenantId; scopeId: ScopeId; vertical: VerticalClient },
-    action: FacetMoveWaveInput['action'],
+    action: FacetMoveAudit['action'],
   ): Promise<FacetMoveStep> => {
     const record = (outcome: string, cls?: ScopeClassName) =>
       c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action, outcome, ...(cls ? { class: cls } : {}) });
@@ -12315,20 +12316,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   const facetMoveStepAsked = async (
     c: Context<{ Variables: Vars }>,
     at: { tenantId: TenantId; scopeId: ScopeId; vertical: VerticalClient },
-    action: FacetMoveWaveInput['action'],
+    action: FacetMoveAudit['action'],
     record: (outcome: string, cls?: ScopeClassName) => Promise<void>,
     unwritten: (outcome: string) => (e: unknown) => void,
     strandedBy: () => Promise<string | null>,
   ): Promise<FacetMoveStep> => {
     await record('asked');
-    let answer: FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack;
+    let answer: FacetMoveAnswered;
     try {
       answer =
         action === 'request'
           ? await at.vertical.requestFacetMove(at.scopeId)
           : action === 'withdraw'
             ? await at.vertical.withdrawFacetMove(at.scopeId)
-            : await at.vertical.rollbackScopeFromFacet(at.tenantId, at.scopeId);
+            : action === 'request-rollback'
+              ? await at.vertical.requestFacetRollback(at.scopeId)
+              : action === 'withdraw-rollback'
+                ? await at.vertical.withdrawFacetRollback(at.scopeId)
+                : await at.vertical.rollbackScopeFromFacet(at.tenantId, at.scopeId);
     } catch (e) {
       const outcome = e instanceof ControlPlaneError ? `failed-${e.status}` : 'failed';
       await record(outcome).catch(unwritten(outcome));
@@ -12359,6 +12364,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const w = answer as FacetMoveWithdrawn;
       outcome = 'refused' in w ? w.refused : w.withdrawn ? 'withdrawn' : 'not-registered';
       cls = 'class' in w ? w.class : undefined;
+    } else if (action === 'request-rollback') {
+      outcome = 'refused' in answer ? answer.refused : 'registered';
+    } else if (action === 'withdraw-rollback') {
+      outcome = 'refused' in answer ? answer.refused : (answer as { withdrawn: boolean }).withdrawn ? 'withdrawn' : 'not-registered';
     } else {
       outcome = 'rolled-back';
       cls = 'object';
@@ -12410,6 +12419,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json(step.answer);
   });
 
+  /** The refusal of a rollback, now or by wakes, of a scope no facet serves; null where one does. */
+  const noFacetToRollBack = (c: Context<{ Variables: Vars }>, state: FacetMoveStateWire) =>
+    state.class === 'supervised'
+      ? null
+      : refuse(
+          c,
+          'conflict',
+          state.registration
+            ? 'no facet serves this scope, so there is nothing to roll back; a move registered on it has not finished: withdraw it to stop it (refused while a run of the move holds the scope; ask again once that run ends). Nothing was asked'
+            : 'no facet serves this scope, so there is nothing to roll back. Nothing was asked',
+          { reason: state.registration ? 'move-registered' : 'not-moved' },
+        );
+
   app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback', async (c) => {
     const at = await facetMoveScope(c, 'rolling a scope back out of a facet');
     if ('refused' in at) return at.refused;
@@ -12423,19 +12445,72 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
-    if (state.class !== 'supervised') {
-      const reason = state.registration ? 'move-registered' : 'not-moved';
+    const nothing = noFacetToRollBack(c, state);
+    if (nothing) return nothing;
+    const step = await facetMoveStep(c, at, 'rollback');
+    if (!step.ok) return relayRefusal(c, step.error);
+    return c.json(step.answer);
+  });
+
+  // The same rollback run by the moved scope's own wakes, for one too large for the call above: asked, read
+  // (`rollback` in the state read, `GET …/facet-move`) and withdrawn as a move is. Both doors read the state
+  // first, and a version of the app built before them, whose state has no `rollback`, is refused and not asked.
+  const facetRollbackDoor = async (c: Context<{ Variables: Vars }>, verb: string) => {
+    const at = await facetMoveScope(c, verb);
+    if ('refused' in at) return { refused: at.refused } as const;
+    try {
+      const state = await at.vertical.facetMoveState(at.scopeId);
+      if (state.rollback !== undefined) return { ...at, state } as const;
+      // A scope its own object serves has nothing to roll back, whatever its version can do.
+      const refused = noFacetToRollBack(c, state) ?? refuse(
+        c,
+        'conflict',
+        'the version of the app that serves this scope cannot run a rollback by the scope\'s own wakes: it was built before that was possible. Push and promote a version built on a current release, then ask again. Nothing was asked',
+        { reason: 'rollback-by-wakes-unsupported' },
+      );
+      return { refused } as const;
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return { refused: relayRefusal(c, e) } as const;
+      throw e;
+    }
+  };
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback/request', async (c) => {
+    const at = await facetRollbackDoor(c, 'rolling a scope back out of a facet');
+    if ('refused' in at) return at.refused;
+    const nothing = noFacetToRollBack(c, at.state);
+    if (nothing) return nothing;
+    const step = await facetMoveStep(c, at, 'request-rollback');
+    if (!step.ok) return relayRefusal(c, step.error);
+    if (step.outcome !== 'registered') {
       return refuse(
         c,
         'conflict',
-        state.registration
-          ? 'no facet serves this scope, so there is nothing to roll back; a move registered on it has not finished: withdraw it to stop it (refused while a run of the move holds the scope; ask again once that run ends). Nothing was asked'
-          : 'no facet serves this scope, so there is nothing to roll back. Nothing was asked',
-        { reason },
+        step.outcome === 'no-class'
+          ? 'the version of the app that serves this scope binds no supervisor class, so its wakes cannot read the facet; nothing was registered'
+          : 'the move of this scope has not finished, or the scope was rolled back meanwhile; nothing was registered. Read where it stands and ask again',
+        { reason: step.outcome },
       );
     }
-    const step = await facetMoveStep(c, at, 'rollback');
+    return c.json(step.answer, 202);
+  });
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback/withdraw', async (c) => {
+    const at = await facetRollbackDoor(c, 'withdrawing a scope rollback');
+    if ('refused' in at) return at.refused;
+    const step = await facetMoveStep(c, at, 'withdraw-rollback');
     if (!step.ok) return relayRefusal(c, step.error);
+    if (step.outcome === 'held') {
+      return refuse(c, 'conflict', 'another move, rollback, erasure or deletion holds the scope now; nothing was withdrawn. Ask again once it ends', { reason: step.outcome });
+    }
+    if (step.outcome === 'sealed') {
+      return refuse(
+        c,
+        'conflict',
+        'the rollback is past its seal, its point of no return, and will finish; nothing was withdrawn. The scope\'s own object serves it next',
+        { reason: step.outcome },
+      );
+    }
     return c.json(step.answer);
   });
 
@@ -12523,7 +12598,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (!vertical) return { ...at, standing: 'unreachable' };
       const state = await vertical.facetMoveState(scope.id).catch(() => null);
       if (!state) return { ...at, standing: 'unreachable' };
-      if (state.class === 'supervised') return { ...at, standing: 'supervised' };
+      if (state.class === 'supervised') {
+        const back = state.rollback?.registration;
+        return {
+          ...at,
+          standing: 'supervised',
+          ...(back ? { rollback: { attempts: back.attempts, ...(back.lastError ? { lastError: back.lastError } : {}), ...(back.stopped ? { stopped: back.stopped.detail } : {}) } } : {}),
+        };
+      }
       const reg = state.registration;
       if (!reg) return { ...at, standing: 'object' };
       return {

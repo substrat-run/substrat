@@ -359,6 +359,9 @@ export const adminAction = z.enum([
   'requestScopeFacetMove',
   'withdrawScopeFacetMove',
   'rollBackScopeFacet',
+  // Track B — staff registered a rollback that the moved scope's own wakes run, or withdrew one. As above.
+  'requestScopeFacetRollback',
+  'withdrawScopeFacetRollback',
   // #3474 — a person resent or discarded a message the app's delivery broker gave up on (K-74): the
   // tenant's admin from the dashboard, or staff from the console. Names the app instance it was asked
   // through, the message, the receiver when one was named, and how many deliveries moved. No content.
@@ -509,12 +512,20 @@ export const facetMoveAudit = z
   .object({
     tenantId,
     scopeId,
-    action: z.enum(['request', 'withdraw', 'rollback']),
+    action: z.enum(['request', 'withdraw', 'rollback', 'request-rollback', 'withdraw-rollback']),
     outcome: z.string().min(1).max(64),
     class: z.enum(['object', 'supervised']).optional(),
   })
   .strict();
 export type FacetMoveAudit = z.infer<typeof facetMoveAudit>;
+/** The admin-log action each staff move on a scope's place is kept under. */
+export const FACET_MOVE_ADMIN_ACTIONS = {
+  request: 'requestScopeFacetMove',
+  withdraw: 'withdrawScopeFacetMove',
+  rollback: 'rollBackScopeFacet',
+  'request-rollback': 'requestScopeFacetRollback',
+  'withdraw-rollback': 'withdrawScopeFacetRollback',
+} as const satisfies Record<FacetMoveAudit['action'], string>;
 
 export const orphanSweepAudit = z
   .object({

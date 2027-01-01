@@ -171,6 +171,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   requestScopeFacetMove: after('outcome', 'class'),
   withdrawScopeFacetMove: after('outcome', 'class'),
   rollBackScopeFacet: after('outcome', 'class'),
+  requestScopeFacetRollback: after('outcome', 'class'),
+  withdrawScopeFacetRollback: after('outcome', 'class'),
   resendBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
   discardBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
   resumeBrokerReceiver: after('receiver', 'moved'),
