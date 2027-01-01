@@ -2202,6 +2202,19 @@ describe('a move whose source changes after its copy was read', () => {
         expect([asked, w.seats, await routed(fresh)]).toEqual([[], [`${w.current} ${fresh}`], w.current]);
       });
 
+      it('by the install route, also where its app would be seated through a client that is not the serving script', async () => {
+        const w = await coming();
+        w.fill(w.earlier);
+        const elsewhere = { ...w.at(w.current), scriptRef: undefined } as unknown as VerticalClient;
+        const plane = createControlPlaneApi({ ...options, verticals: { [w.slug]: elsewhere } });
+        const res = await plane.request(`${w.app_}/instances`, {
+          method: 'POST', headers, body: JSON.stringify({ tenantId: t, scopeId: w.sid, owner: 'owner', slug: 'desk', name: 'Desk' }),
+        });
+        expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`its rows are in '${w.earlier}'`)]);
+        expect(w.seats).toEqual([]);
+        await asItWas(w);
+      });
+
       it.each(CASES.flatMap(([what, status]) => (['sibling', 'tenant'] as const).map((kind) => [kind, what, status] as const)))(
         'by the drain of a %s, with %s (%i): that intent alone stops, staff can read it, and the next one is done', async (kind, _, status) => {
           const w = await coming();

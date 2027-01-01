@@ -19,6 +19,7 @@ const DEFINERS = [
 ];
 const CALLERS = [
   'packages/control-plane-api/src/api.ts', // isCarriedAway
+  'packages/control-plane-api/src/earlier-major.ts', // sealedMarkOf: reads the mark alone
   'packages/control-plane-api/src/scope-copy-cleanup.ts', // hasCarriedAwayTombstone
   'packages/control-plane-api/src/scope-scripts.ts', // carriedAwayIn: reads the mark alone, for a reap
 ];
