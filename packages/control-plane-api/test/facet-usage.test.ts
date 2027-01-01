@@ -43,7 +43,7 @@ describe('the forms a version declares', () => {
   const json = (manifest: Record<string, unknown>) => JSON.stringify({ doClasses: ['ScopeDO'], ...manifest });
   const both = { doClasses: ['ScopeDO', SUPERVISED_SCOPE_CLASS] };
   const late = '2026-12-20T00:00:00.000Z';
-  it.each<[string, string | null, string, string, string]>([
+  it.each<[string, string | null, string | undefined, string, string]>([
     ['recorded: neither facet', json({ platformScopeFacet: false, platformBrokerFacet: false }), late, 'object/recorded', 'no-facet/recorded'],
     ['recorded: the scope facet alone', json({ platformScopeFacet: true, platformBrokerFacet: false }), late, 'supervised/recorded', 'no-facet/recorded'],
     ['recorded: both', json({ platformScopeFacet: true, platformBrokerFacet: true }), late, 'supervised/recorded', 'facet/recorded'],
@@ -57,6 +57,8 @@ describe('the forms a version declares', () => {
     ['no record, pushed the day a broker facet could be', json({}), BROKER_FACET_PUSHES_SINCE, 'unknown/not-recorded', 'unknown/not-recorded'],
     ['no record, pushed before any facet could be', json({}), '2026-12-02T23:59:59.999Z', 'object/pushed-before', 'no-facet/pushed-before'],
     ['no record, pushed the day a scope facet could be', json({}), SCOPE_FACET_PUSHES_SINCE, 'unknown/not-recorded', 'no-facet/pushed-before'],
+    ['no record and no push date', json({}), undefined, 'unknown/not-recorded', 'unknown/not-recorded'],
+    ['no record and a push date that does not read', json({}), 'yesterday', 'unknown/not-recorded', 'unknown/not-recorded'],
     ['no stored manifest', null, late, 'unknown/not-recorded', 'unknown/not-recorded'],
     ['a manifest that does not read', '{', late, 'unknown/unreadable', 'unknown/unreadable'],
   ])('%s', (_, manifest, pushedAt, scopes, broker) => {

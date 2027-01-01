@@ -14,9 +14,10 @@ import {
 import { runningVersionOf, type HostAdmin, type ServingPointer } from '@substrat-run/kernel';
 
 /**
- * Before these instants no control plane could take the facet, so a version pushed earlier ships none. The first
- * change that let an upload carry a scope's facet merged on 3 December 2026 (#3862), a broker's in the first hour
- * of 17 December, Madrid time (#4734). Each is the start of the UTC day it merged on.
+ * Before these instants no control plane could take the facet, so a version pushed earlier ships none. Each is the
+ * start of the UTC day on which the first change that let an upload carry the facet merged: a scope's in 560f4b5db6
+ * (#3862, 2026-12-03T20:52:38Z), a broker's in fd59c8db3a (#4734, 2026-12-16T23:30:51Z). A version with no push
+ * date that reads is never judged by them.
  */
 export const SCOPE_FACET_PUSHES_SINCE = '2026-12-03T00:00:00.000Z';
 export const BROKER_FACET_PUSHES_SINCE = '2026-12-16T00:00:00.000Z';
