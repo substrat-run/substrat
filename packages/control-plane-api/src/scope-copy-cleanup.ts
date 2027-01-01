@@ -440,11 +440,15 @@ export function wipedByLedger(copies: readonly ScopeScriptCopy[], ref: string): 
 }
 
 /**
- * Whether a move brought the scope where it is from a script it did not name: one with none on record then. A fork's first
- * entry names none either, but that is the copy it was made by, which landed there.
+ * Whether a scope may be from before its app was served in place, when it ran wherever the app's name led. One made since
+ * is pinned to the serving script when it is made, and no move ever brought it from anywhere else. A fork holds what it
+ * was copied from, in the script its first entry names.
  */
-export const cameFromUnnamedScript = (scope: Pick<Scope, 'forkedFrom'>, copies: readonly ScopeScriptCopy[]): boolean =>
-  !scope.forkedFrom && copies.some((to) => to.role === 'destination' && !copies.some((from) => from.moveId === to.moveId && from.role === 'source'));
+export const mayPredateServing = (
+  scope: Pick<Scope, 'forkedFrom' | 'servingRef'>, copies: readonly ScopeScriptCopy[], serving: string | null | undefined,
+): boolean =>
+  !scope.forkedFrom && (!scope.servingRef || copies.some((c) => c.scriptRef !== serving
+    || (c.role === 'destination' && !copies.some((from) => from.moveId === c.moveId && from.role === 'source'))));
 
 /**
  * Whether script `ref`, which failed with `e`, is gone from the dispatch namespace. The runtime's words for one it does

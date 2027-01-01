@@ -117,9 +117,10 @@ describe('an install with no script on record, of an app with more scripts than 
    * An app served from a script of its own for each of `versions`' majors, and an install recorded before the
    * first. `scripts` are those, oldest first, and `own` is the prod version's own. With `unserved` the first promote
    * serves nothing when the install is recorded, and is made again after. With `adopted` the install is put on record
-   * as running in the newest script, where nothing of it is.
+   * as running in the newest script, where nothing of it is. `owns` is each version's own script. `unserved: 'always'`:
+   * no promote ever serves anything.
    */
-  const world = async (versions = ['1.0.0', '2.0.0'], { bare = false, unserved = false, adopted = false } = {}) => {
+  const world = async (versions = ['1.0.0', '2.0.0'], { bare = false, unserved = false, adopted = false }: { bare?: boolean; unserved?: boolean | 'always'; adopted?: boolean } = {}) => {
     const name = `desk-${++n}`;
     const pushed: string[] = [];
     let slug = '';
@@ -150,20 +151,25 @@ describe('an install with no script on record, of an app with more scripts than 
     if (bare) await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: name });
     else await ok(await post('/scopes', { tenantId: t, scopeId: sid, vertical: slug }), 201);
     const scripts: string[] = [];
+    uploadsFail = unserved === 'always';
     for (const versionId of pushed) {
-      await ok(await promote(versionId));
+      await ok(await promote(versionId), uploadsFail ? 502 : 200);
+      if (uploadsFail) continue;
       if (scripts.length === 0) await ok(await post(`/verticals/${encodeURIComponent(slug)}/listing`, { listed: true }));
       scripts.push(await servingRef(slug));
     }
+    uploadsFail = false;
     await ok(await post(`/tenants/${t}/scopes/${sid}/activate`));
-    expect(new Set(scripts).size).toBe(versions.length);
+    expect(new Set(scripts).size).toBe(unserved === 'always' ? 0 : new Set(versions.map((v) => v.split('.')[0])).size);
     if (adopted) await ok(await post(`/tenants/${t}/scopes/${sid}/adopt-serving`));
     const record = (await host.admin.getScopeRecord(staff, t, sid))!;
     expect([record.servingRef ?? null, record.verticalVersionId ?? null]).toEqual(adopted ? [scripts.at(-1), pushed.at(-1)] : [null, null]);
-    const own = (await host.admin.getVersion(staff, pushed.at(-1)!, slug))!.deploymentRef!;
+    const owns: string[] = [];
+    for (const id of pushed) owns.push((await host.admin.getVersion(staff, id, slug))!.deploymentRef!);
+    const own = owns.at(-1)!;
     expect(scripts).not.toContain(own);
     calls.length = 0;
-    return { slug, sid, scripts, own };
+    return { slug, sid, scripts, own, owns, pushed };
   };
   /** A person with a row and a login in `ref`, beside another who stays. */
   const personIn = (ref: string, sid: ScopeId) => {
@@ -264,6 +270,38 @@ describe('an install with no script on record, of an app with more scripts than 
       expect(await leftIn(own, sid)).toEqual([['another'], ['member', 'owner']]);
     });
 
+    it.each<[string, { unserved: true | 'always' }, number]>([
+      ['was first served in place', { unserved: true }, 1],
+      ['is served in place at all', { unserved: 'always' }, 0],
+    ])("reaches the own script of a version that was prod before the app %s, once a later one is", async (_, opts, at) => {
+      const { slug, sid, owns } = await world(at ? ['1.0.0', '1.1.0', '1.2.0'] : ['1.0.0', '1.1.0'], opts);
+      const who = personIn(owns[0]!, sid);
+      await ok(await shred(sid, who));
+      expect(await leftIn(owns[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
+      // Every version that was prod since the install was made is asked, and none from before.
+      expect(new Set(calls.map((c) => c.split(' ')[0]))).toEqual(new Set([...owns, ...(at ? [await servingRef(slug)] : [])]));
+      await archive(sid);
+      await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), 409);
+      expect(rowsOf(owns[0]!, sid)).toEqual(['another']);
+      await ok(await reap(sid));
+      expect(await leftIn(owns[0]!, sid)).toEqual([[], []]);
+    });
+
+    it('asks no own script of a version that was prod only before the install was made, nor one the retention removed', async () => {
+      const { slug, sid, scripts, owns, pushed } = await world(['1.0.0', '1.1.0', '1.2.0'], { unserved: true });
+      const { directory } = host as unknown as { directory: { prepare(sql: string): { run(...p: unknown[]): unknown } } };
+      directory.prepare('UPDATE vertical_channel_history SET at = ? WHERE version_id = ?').run('2020-01-01T00:00:00.000Z', pushed[0]);
+      directory.prepare('UPDATE vertical_channel_history SET at = ? WHERE version_id = ?').run('2020-01-02T00:00:00.000Z', pushed[1]);
+      const who = personIn(scripts[0]!, sid);
+      await ok(await shred(sid, who));
+      const askedOf = () => new Set(calls.map((c) => c.split(' ')[0]));
+      expect(askedOf()).toEqual(new Set([owns[1], owns[2], scripts[0]]));
+      calls.length = 0;
+      await host.admin.markVersionBundlePruned(staff, slug, pushed[1]!);
+      await ok(await shred(sid, who));
+      expect(askedOf()).toEqual(new Set([owns[2], scripts[0]]));
+    });
+
     it.each(['_substrat_platform_requests', '_substrat_job_runs', '_substrat_job_steps', '_substrat_idempotency', '_substrat_attachments', '_substrat_source_uploads'])(
       'is sent to an earlier script where the only rows of the install are in %s', async (table) => {
         const { sid, scripts } = await world();
@@ -325,7 +363,9 @@ describe('an install with no script on record, of an app with more scripts than 
       const who = personIn(scripts[1]!, sid);
       carriedTo.set(scripts[0]!, 'another-script');
       const { owed } = await expectOwed(await shred(sid, who), 409);
-      expect(owed.reason).not.toContain(who);
+      expect(owed.reason).toBe(`409: script '${scripts[0]}' says its data was carried to another script ('another-script'), which this erasure does not reach`);
+      // That does not pass by itself, so staff are told at the first try.
+      expect((await host.admin.listOpsFailures(staff, { limit: 100 })).filter((f) => f.scopeId === sid).map((f) => f.stage)).toEqual(['refused']);
       carriedTo.set(scripts[0]!, scripts[1]!);
       expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
       expect(await leftIn(scripts[1]!, sid)).toEqual([['another'], ['member', 'owner']]);
@@ -365,10 +405,11 @@ describe('an install with no script on record, of an app with more scripts than 
       const { sid, scripts } = await world();
       const who = personIn(scripts[0]!, sid);
       tooOld.set(scripts[0]!, status);
-      await expectOwed(await shred(sid, who), status === 501 ? 405 : 404);
+      const { owed } = await expectOwed(await shred(sid, who), status);
+      expect(owed.reason).toBe(`${status}: script '${scripts[0]}' could not say what it holds, or did not take the erasure`);
       expect(await pass(who)).toEqual({ erased: 0, settled: 0, owed: 1 });
       const told = (await host.admin.listOpsFailures(staff, { limit: 100 })).filter((f) => f.scopeId === sid && f.operation === 'subject-erasure');
-      expect(told.map((f) => f.stage)).toEqual(['refused']);
+      expect(told.map((f) => [f.stage, f.message.includes(`'${scripts[0]}'`)])).toEqual([['refused', true]]);
       tooOld.clear();
       expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
     });
@@ -513,6 +554,47 @@ describe('an install with no script on record, of an app with more scripts than 
       await archive(sid);
       await ok(await reap(sid));
       expect(calls.filter((c) => c.startsWith(`${scripts[0]} `))).toEqual([]);
+    });
+
+    it("an erasure and a reap still reach the own script of the version before the one it was bound to by hand", async () => {
+      const { sid, owns, pushed, slug } = await world(['1.0.0', '1.1.0'], { unserved: true });
+      const who = personIn(owns[0]!, sid);
+      await ok(await post(`/tenants/${t}/scopes/${sid}/version`, { versionId: pushed[1] }));
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ vertical: slug, verticalVersionId: pushed[1] });
+      await ok(await shred(sid, who));
+      expect(await leftIn(owns[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
+      await archive(sid);
+      await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), 409);
+      await ok(await reap(sid));
+      expect(await leftIn(owns[0]!, sid)).toEqual([[], []]);
+    });
+
+    it("a team's reap with copies stops before anything of any scope goes", async () => {
+      const { sid, scripts, slug } = await world(undefined, { adopted: true });
+      const team = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: team, slug: `team-${n}`, name: 'team' });
+      const [first, second] = [ulid(), ulid()].map((id) => scopeId.parse(id));
+      for (const id of [first!, second!]) {
+        await ok(await post('/scopes', { tenantId: team, scopeId: id, vertical: slug }), 201);
+        await ok(await post(`/tenants/${team}/scopes/${id}/activate`));
+        stores.set(`${scripts[1]} ${id}`, ['another']);
+      }
+      stores.set(`${scripts[0]} ${second}`, ['another']);
+      await host.admin.setTenantStatus(staff, team, 'deleting');
+      await ok(await post(`/tenants/${team}/reap`, { backup: true }), 409);
+      expect([first, second].map((id) => rowsOf(scripts[1]!, id!).length).concat(rowsOf(scripts[0]!, second!).length)).toEqual([1, 1, 1]);
+      await ok(await post(`/tenants/${team}/reap`, {}));
+      expect([first, second].map((id) => rowsOf(scripts[1]!, id!).length).concat(rowsOf(scripts[0]!, second!).length)).toEqual([0, 0, 0]);
+      expect(sid).toBeTruthy();
+    });
+
+    it('an erasure judges a script the ledger names as the copy it is, and not as one it has to ask first', async () => {
+      const { sid, scripts } = await world(undefined, { adopted: true });
+      const who = personIn(scripts[0]!, sid);
+      await leftByAMove(sid, scripts[0]!, 'retained');
+      await ok(await shred(sid, who));
+      expect(await leftIn(scripts[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
+      expect(calls).not.toContain(`${scripts[0]} tables`);
     });
 
     it('a reap takes its copy past one a move left on purpose, and wipes that too', async () => {
