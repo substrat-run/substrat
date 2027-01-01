@@ -3,7 +3,7 @@ import { ulid } from '@substrat-run/kernel';
 import { retryGroundOf } from '../src/retry-ground.js';
 
 describe('what Retry may do with a failed app', () => {
-  // A version on a scope's record says its app was seated there: a control plane binds it after the seat, before the activation.
+  // A version on a scope's record says its app was seated there: a control plane records none before the seat.
   it.each([
     ['provisioning', null, 'replace'],
     ['provisioning', 'v1', 'in-place'],

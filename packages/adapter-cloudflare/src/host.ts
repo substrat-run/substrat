@@ -755,6 +755,8 @@ import {
   servedFromRow,
   type ServedFrom,
   rebindRaceRefusal,
+  activationAppRefusal,
+  activationRaceRefusal,
   type ExpectedServing,
   type ReviewedVersion,
   bindExportBreaksOf,
@@ -1265,6 +1267,11 @@ export interface ControlPlaneStub {
     | { ok: true; status: string; vertical: string | null }
     | { ok: false; code: ErrorCode | null; message: string }
   >;
+  /** An activation that records the scope's version in the same unit; null when the scope or what its app serves moved. */
+  activateScopeOn(
+    tenantId: string, scopeId: string, versionId: string, vertical: string,
+    expected: { versionId: string | null; servingRef: string | null; serving?: ExpectedServing }, audit: AdminEntry,
+  ): Promise<{ ok: true; status: string; vertical: string | null } | { ok: false; code: ErrorCode | null; message: string } | null>;
   /** #2995: archive a scope and its children in one unit; a refused parent archives none. */
   archiveScopeFamilyOrRefusal(
     tenantId: string,
@@ -10673,11 +10680,12 @@ export class CloudflareScopeHost implements ScopeHost {
       // reap's `backupRef` (#493) is the first. Kept out of `before` deliberately: it
       // describes what the transition DID, not the state it left.
       afterExtra?: Record<string, unknown>,
+      unit = () => this.cp.transitionScopeOrRefusal(tenantId, scopeId, from, to, action),
     ) => {
       // The DO answers a refusal as data (#1718): a throw from there would arrive here
       // flattened, its code gone. The pair check stays in the DO, in the same read as the
       // write, so a row deleted concurrently is still refused `not_found`.
-      const before = await this.cp.transitionScopeOrRefusal(tenantId, scopeId, from, to, action);
+      const before = await unit();
       if (!before.ok) {
         throw before.code ? substratError(before.code, before.message) : new Error(before.message);
       }
@@ -13915,7 +13923,7 @@ export class CloudflareScopeHost implements ScopeHost {
           this.adminEntry(actor, 'restoreDirectory', { tenantId: null },
             { tenants: before }, { capturedAt: dump.capturedAt, tables: dump.tables.length }));
       },
-      activateScope: async (actor, tenantId, scopeId) => {
+      activateScope: async (actor, tenantId, scopeId, opts) => {
         // Idempotent on `active`, unaudited because nothing changed. Provisioning is
         // a two-phase creation that the reconciliation sweep re-runs (K-31), so a
         // retry of an already-finished instance must converge rather than throw.
@@ -13923,7 +13931,21 @@ export class CloudflareScopeHost implements ScopeHost {
         // would route around unsuspend and its audit entry.
         const current = await this.cp.getScopeRecord(tenantId, scopeId);
         if (current?.status === 'active') return;
-        await transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active');
+        const on = opts?.version;
+        if (!on) return transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active');
+        const { v, scope } = await bindTarget(tenantId, scopeId, on.versionId);
+        const vertical = v.vertical_slug;
+        if (scope.vertical !== vertical) throw substratError('conflict', activationAppRefusal(scopeId, on.versionId));
+        const serving = on.expectedServing && { vertical, ...on.expectedServing };
+        const audit = this.adminEntry(actor, 'bindScopeVersion', { tenantId, scopeId }, null, {
+          versionId: on.versionId, vertical, version: v.version, expectedVersionId: on.expectedVersionId, ...(serving ? { expectedServing: serving } : {}),
+        });
+        await transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active', undefined, async () => {
+          const outcome = await this.directory('activateScopeOn', tenantId, scopeId, on.versionId, vertical,
+            { versionId: on.expectedVersionId, servingRef: on.servingRef, ...(serving ? { serving } : {}) }, audit);
+          if (!outcome) throw activationRaceRefusal(scopeId);
+          return outcome;
+        });
       },
       suspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),

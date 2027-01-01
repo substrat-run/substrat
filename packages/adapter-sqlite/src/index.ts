@@ -1237,6 +1237,8 @@ import {
   autoAdmittedProdRefusal,
   listedPromoteRefusal,
   rebindRaceRefusal,
+  activationAppRefusal,
+  activationRaceRefusal,
   SERVES_NOW_CONDITION,
   SERVES_NOW_PREDICATE,
   servesNowParams,
@@ -16826,7 +16828,7 @@ export class SqliteScopeHost implements ScopeHost {
         this.restoreDirectoryFrom(actor, { capturedAt: copy.capturedAt, tables: mergeDumpPages(pages) },
           { paged: true, stagedPages: pages.length }, { requireEmpty: copy.overwrite !== true });
       },
-      activateScope: async (actor, tenantId, scopeId) => {
+      activateScope: async (actor, tenantId, scopeId, opts) => {
         // Idempotent on `active`, unaudited because nothing changed. Provisioning is
         // a two-phase creation that the reconciliation sweep re-runs (K-31), so a
         // retry of an already-finished instance must converge rather than throw.
@@ -16836,7 +16838,24 @@ export class SqliteScopeHost implements ScopeHost {
           .prepare('SELECT status FROM scopes WHERE scope_id = ? AND tenant_id = ?')
           .get(scopeId, tenantId) as { status: string } | undefined;
         if (current?.status === 'active') return;
-        await transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active');
+        const on = opts?.version;
+        if (!on) return transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active');
+        const { v, scope } = await bindTarget(tenantId, scopeId, on.versionId);
+        if (scope.vertical !== v.verticalSlug) throw substratError('conflict', activationAppRefusal(scopeId, on.versionId));
+        const { expectedVersionId, servingRef } = on;
+        const expectedServing = on.expectedServing && { vertical: v.verticalSlug, ...on.expectedServing };
+        // One directory transaction: the version, the status and their two admin rows.
+        this.directory.transaction(() => {
+          const moved = this.moveScopeRow('vertical_version_id = ?', [on.versionId], tenantId, scopeId,
+            { expectedVersionId, onScript: servingRef, onApp: v.verticalSlug, ...(expectedServing ? { expectedServing } : {}) },
+            () => this.recordAdmin(actor, 'bindScopeVersion', { tenantId, scopeId }, null, {
+              versionId: on.versionId, vertical: v.verticalSlug, version: v.version, expectedVersionId, ...(expectedServing ? { expectedServing } : {}),
+            }),
+            () => this.assertNotBundlePruned(on.versionId));
+          if (!moved) throw activationRaceRefusal(scopeId);
+          transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active');
+        })();
+        await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
       },
       suspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
@@ -19325,6 +19344,8 @@ export class SqliteScopeHost implements ScopeHost {
     cond?: {
       expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation;
       expectedServing?: ExpectedServing;
+      /** An activation's: the script and the app the scope has to be on still. */
+      onScript?: string | null; onApp?: string;
     }, audit?: () => void,
     /** Judged first, in the write's own transaction: a throw refuses the move with nothing written. */
     judge?: () => void,
@@ -19337,11 +19358,15 @@ export class SqliteScopeHost implements ScopeHost {
       const moved = this.directory.prepare(
         `UPDATE scopes SET ${set} WHERE scope_id = ?
          ${cond?.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
+         ${cond?.onScript === undefined ? '' : 'AND serving_ref IS ?'}
+         ${cond?.onApp === undefined ? '' : 'AND vertical IS ?'}
          ${cond?.expectedErasureEpoch === undefined ? '' : 'AND COALESCE(erasure_epoch, 0) = ? AND reap_claimed_at IS NULL'}
          ${cond?.confirmMove === undefined ? '' : COPY_MOVE_LIVE_PREDICATE}
          ${cond?.expectedServing === undefined ? '' : SERVES_NOW_PREDICATE}`,
       ).run(...setArgs, scopeId,
         ...(cond?.expectedVersionId === undefined ? [] : [cond.expectedVersionId]),
+        ...(cond?.onScript === undefined ? [] : [cond.onScript]),
+        ...(cond?.onApp === undefined ? [] : [cond.onApp]),
         ...(cond?.expectedErasureEpoch === undefined ? [] : [cond.expectedErasureEpoch]),
         ...(cond?.confirmMove === undefined ? [] : copyMoveLiveParams(cond.confirmMove, now)),
         ...(cond?.expectedServing === undefined ? [] : servesNowParams(cond.expectedServing)));

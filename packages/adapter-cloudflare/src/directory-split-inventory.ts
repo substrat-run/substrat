@@ -80,6 +80,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('advanceStoreDriverRebuild', DRIVERS, 'registry'),
 
   row('transitionScopeOrRefusal', TENANT, 'tenant', 'none', 'Read-decide-write on the scope and its tenant’s status: both in D.'),
+  row('activateScopeOn', TENANT, 'tenant', 'none', 'The same, with the scope’s version: what the app serves is the registry’s, judged in the same step.'),
   row('archiveScopeFamilyOrRefusal', TENANT, 'tenant', 'none', 'A scope and its children (#2995): one tenant’s rows, so one object.'),
   row('defineRoleOrRefusal', TENANT, 'tenant'),
   row('assignTenantRole', TENANT, 'tenant'),

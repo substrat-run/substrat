@@ -822,7 +822,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * refuses one that is not recorded for this app. The row stays `provisioning`
    * until `activateScope`, so a failure here leaves nothing serving.
    *
-   * The answer names the version the scope is bound to, or why it has none (`notBound`).
+   * The answer names the version on the scope's record, or why it has none (`notBound`): a first install gets it
+   * with `activateScope`.
    */
   provisionInstance = (
     verticalSlug: string,

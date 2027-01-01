@@ -488,8 +488,9 @@ scope runs binds a D1 database by id in its `wrangler` config and the other app'
 that same id. That is asked of a rebind that takes the scope's data along; one that leaves it behind
 (`--abandon-data`, for a scope that never came up) is not asked. Within the same app nothing changes.
 
-A new install has a version on record before it is active. If binding it fails, the install stays `provisioning`
-and the next attempt finishes it. An older install can be on its app's script with no version on record. Nothing
+A new install gets its version on record as it becomes active. If that fails, or the app released a version while
+the install was being set up, it stays `provisioning` and the next attempt finishes it. An install that was archived
+before it ever became active cannot be restored: install the app again. An older install can be on its app's script with no version on record. Nothing
 rebinds it by itself unless its team promotes its own private app again. Bind it to the version the app serves now with
 `substrat scope bind <scopeId> --version <versionId>`. That changes the record, not the code it runs.
 `adopt-serving` does nothing for it, since it is on the script already.

@@ -704,6 +704,8 @@ import {
   setScopeSignInIn,
   signInOfRow,
   transitionScopeIn,
+  activateScopeOnIn,
+  type ActivationOutcome,
   ownedOnWire,
   type FamilyArchiveOutcome,
   type ReapClaim,
@@ -2586,6 +2588,8 @@ export const REPLIED_METHODS = [
   // #3638: a bind judged by a named environment's checkpoints in its write. New, so a DO from before
   // refuses it rather than commit the bind unjudged with the acknowledgement dropped.
   'bindScopeVersionJudged',
+  // New, so a DO from before refuses it rather than activate a scope without the version it was sent.
+  'activateScopeOn',
   'recordStoreDriverReleaseAndAudit',
   'beginStoreDriverRolloutAndAudit',
   'finishStoreDriverRolloutAndAudit',
@@ -6683,6 +6687,52 @@ export class ControlPlaneDO extends DurableObject {
     return became(this.ctx.storage.transactionSync(() => transitionScopeIn(this.scopeStore(), tenantId, scopeId, from, to, action, at)));
   }
 
+  /** By app: the activations judged on what it serves whose write has not come back from the tenant's object yet. */
+  private readonly activating = new Map<string, Set<Promise<unknown>>>();
+
+  /**
+   * `HostAdmin.activateScope` with a version: the version and the status in one unit, where the scope and what its
+   * app serves are what the caller read. `null` where one of them moved: nothing was written.
+   */
+  activateScopeOn(
+    tenantId: string, scopeId: string, versionId: string, vertical: string,
+    expected: { versionId: string | null; servingRef: string | null; serving?: ExpectedServing },
+    audit: AdminEntryInput,
+  ): Promise<ActivationOutcome> {
+    const at = new Date().toISOString();
+    const on = {
+      set: { versionId, vertical },
+      cond: { expectedVersionId: expected.versionId, onScript: expected.servingRef, onApp: vertical },
+      audit: audit as unknown as ScopeAdminEntry,
+      // #4134: as a move does, since the version now served may still take a detached delivery's late write.
+      clearSignIn: { audit: detachedClearEntry(audit) as unknown as ScopeAdminEntry, ifDetached: { flipUntil: this.signInFlipUntil(tenantId) } },
+    };
+    // This directory's own, in the unit that writes: a release serves before it lists the installs to move, so it
+    // either makes this fail or finds the install active. A cut-over tenant's write is a call away, so a serve that
+    // lands meanwhile answers once the write is in (`activating`).
+    const judged = () => {
+      this.assertNotBundlePruned(versionId);
+      return expected.serving === undefined || this.servesNow(expected.serving);
+    };
+    const write = this.scopesCutOver(tenantId)
+      ? this.scopeStep(tenantId, async () => {
+          if (!judged()) return null;
+          const writing = this.scopeFirst<ActivationOutcome>(tenantId, { kind: 'activateOn', scopeId, on, at, ...ownedOnWire(this.besideScope(tenantId)) });
+          const held = this.activating.get(vertical) ?? new Set();
+          this.activating.set(vertical, held.add(writing));
+          try {
+            return await writing;
+          } finally {
+            held.delete(writing);
+            if (held.size === 0) this.activating.delete(vertical);
+          }
+        })
+      : this.ctx.storage.transactionSync(() => judged() ? activateScopeOnIn(this.scopeStore(), tenantId, scopeId, on, at) : null);
+    return Promise.resolve(this.armingReconciles(write, [
+      scopeId, ...this.contractTargetsOf(tenantId, [scopeId]), ...this.environmentsBoundFrom(tenantId, [scopeId]),
+    ], { wrote: (o) => o?.ok === true }));
+  }
+
   /**
    * #2995 (K-64): archive a scope AND its children, in one unit, so a child never outlives its parent
    * by a crash between two writes. The parent is judged as `transitionScopeOrRefusal` judges it; each
@@ -8477,7 +8527,10 @@ export class ControlPlaneDO extends DurableObject {
     ).toArray();
     const environments = [...new Set(rows.map((r) => r.tenant_id))]
       .flatMap((t) => this.environmentsBoundFrom(t, rows.filter((r) => r.tenant_id === t).map((r) => r.scope_id)));
-    return this.armingReconciles(true, environments);
+    const armed = this.armingReconciles(true, environments);
+    // The installs to move are listed once this has answered: one judged on what was served before is in by then.
+    const activating = this.activating.get(slug);
+    return activating ? Promise.allSettled([...activating]).then(() => armed) : armed;
   }
 
   /**

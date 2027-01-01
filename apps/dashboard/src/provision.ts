@@ -1309,12 +1309,12 @@ export async function settleIdentityStep(
 }
 
 /**
- * An app whose scope is running, finished in place and still not whole: the steps named here are not done,
+ * An app finished in place, on the scope it has, and still not whole: the steps named here are not done,
  * and this attempt could not do them. Nothing was replaced.
  */
 export class InstallStepsLeft extends Error {
   constructor(readonly steps: readonly string[]) {
-    super(`the app is running, but ${steps.length === 1 ? 'one step is' : 'steps are'} not finished: ${steps.join(', ')}`);
+    super(`the app is set up, but ${steps.length === 1 ? 'one step is' : 'steps are'} not finished: ${steps.join(', ')}`);
     this.name = 'InstallStepsLeft';
   }
 }
@@ -1323,7 +1323,7 @@ export class InstallStepsLeft extends Error {
 const RERUNNABLE_STEPS: readonly string[] = ['directory', 'provision', 'activate', 'hostname', 'people', 'contracts'];
 
 /**
- * Finish a FAILED app whose scope is really running (active, or ever activated), on the SAME scope. The
+ * Finish a FAILED app whose scope is active, was, or has its version on record, on the SAME scope. The
  * platform tail is run again only where one of its steps is not done (each is idempotent, as in
  * {@link resumeApp}), and the people and contract bindings are re-derived. A step that cannot be run again
  * from what is recorded, such as the identity the person chose, is not guessed: it is named in

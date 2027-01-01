@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { UNSAFE_allowAllChecker, webCryptoSecretBox } from '@substrat-run/kernel';
-import { appEnvironmentsContractSuite, egressPolicyContractSuite, homeScopeContractSuite } from '@substrat-run/contract-tests';
+import { appEnvironmentsContractSuite, egressPolicyContractSuite, homeScopeContractSuite, scopeActivationContractSuite } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 
 const fixture = async () => {
@@ -26,3 +26,4 @@ appEnvironmentsContractSuite('adapter-sqlite', fixture);
 egressPolicyContractSuite('adapter-sqlite', fixture);
 // #3625 (K-64): the home scope, over the same directory.
 homeScopeContractSuite('adapter-sqlite', fixture);
+scopeActivationContractSuite('adapter-sqlite', fixture);

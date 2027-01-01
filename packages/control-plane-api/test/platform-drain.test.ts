@@ -1445,6 +1445,40 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     expect((await host.admin.getScopeRecord(staff, t, scopeId.parse((beside.result as { scopeId: string }).scopeId)))?.verticalVersionId).toBe(next);
   });
 
+  it('seats a child in the version its parent is served per, and records it only once the child was seated', async () => {
+    const vertical = `per-version-${ulid().toLowerCase()}`;
+    const version = ulid();
+    await host.admin.registerVertical(staff, { slug: vertical, name: 'Per version', source: 'cli' });
+    await host.admin.publishVersion(staff, { id: version, verticalSlug: vertical, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${vertical}-v1` });
+    await host.admin.admitVersion(staff, version);
+    const above = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: above, vertical });
+    await host.admin.activateScope(staff, t, above);
+    await host.admin.bindScopeVersion(staff, t, above, version);
+    const reached: unknown[] = [];
+    let down = true;
+    const handler = provisionChildHandler({
+      host, actor: staff,
+      resolveVerticalForScope: async (at) => {
+        reached.push([at.verticalVersionId, at.servingRef ?? null]);
+        return { ...fakeVertical, provisionInstance: async (...args: Parameters<VerticalClient['provisionInstance']>) => {
+          if (down) throw new ControlPlaneError(503, 'not now');
+          return fakeVertical.provisionInstance(...args);
+        } } as VerticalClient;
+      },
+    });
+    const req = intent('provision-child', { payload: { scopeType: 'record', slug: 'p-per-version', name: 'Patient', owner } });
+    const pass = async () => {
+      const outcome = await handler({ ...drainCtx(), scopeId: above, vertical }, req);
+      req.result = outcome.result ?? null;
+      return host.admin.getScopeRecord(staff, t, scopeId.parse((outcome.result as { scopeId: string }).scopeId));
+    };
+    expect(await pass()).toMatchObject({ status: 'provisioning', verticalVersionId: null });
+    down = false;
+    expect(await pass()).toMatchObject({ status: 'active', verticalVersionId: version });
+    expect(reached).toEqual([[version, null], [version, null]]);
+  });
+
   it('provisions and activates the child under the drained scope, and tells the vertical its parent and type', async () => {
     const req = intent('provision-child', { payload: { scopeType: 'record', slug: 'p-1', name: 'Patient 1', owner } });
     const { client, settled } = fakeTransport([req]);

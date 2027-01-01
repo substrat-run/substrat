@@ -265,6 +265,15 @@ describe('Retry judges the app by what its scope really is', () => {
     expect((await liveScopes()).map((s) => s.id)).toEqual([id]);
   });
 
+  it('an install whose activation failed once its version was on record is activated by Retry, on the same scope', async () => {
+    const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'failed' }], { activate: false });
+    seatlessPlane();
+    const res = await request(`/api/teams/${tenant}/apps/${id}/retry`, 'POST');
+    expect(res.status, await res.clone().text()).toBe(201);
+    expect(await host.admin.getScopeRecord(staff, tenant, id)).toMatchObject({ status: 'active' });
+    expect((await liveScopes()).map((s) => s.id)).toEqual([id]);
+  });
+
   it('the scope is read again right before the teardown: one that began running, or cannot be read, is not replaced', async () => {
     const id = scopeId.parse(ulid());
     const input = (scopeRecord: () => Promise<unknown>) => ({

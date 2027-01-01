@@ -9,6 +9,7 @@ export { egressPolicyContractSuite, type EgressPolicyFixture } from './egress-po
 export { appEnvironmentsContractSuite, type AppEnvironmentsFixture } from './app-environments-suite.js';
 export { heldHostnamesContractSuite, type HeldHostnamesFixture } from './held-hostnames-suite.js';
 export { homeScopeContractSuite } from './home-scope-suite.js';
+export { scopeActivationContractSuite } from './scope-activation-suite.js';
 export { derivedDigestOf, heldMigrations, heldVersion } from './held-migrations.js';
 export type { ScopeHostFixture, ScopeHostSuiteOptions } from './scope-host-suite.js';
 export { permissionContractSuite } from './permission-suite.js';

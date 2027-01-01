@@ -2,4 +2,4 @@
 '@substrat-run/control-plane-api': patch
 ---
 
-A new install is bound to the version its script serves before it is activated, on every path that provisions one, and stays `provisioning` until it is. `POST /verticals/:slug/instances` answers `boundVersionId`, and `notBound` with the reason where no version is on record.
+A new install gets the version its script serves on its record in the same write that activates it, from the platform drain and the activate route (app installs and the console go through it), and stays `provisioning` where that fails. `POST /verticals/:slug/instances` answers `boundVersionId`, and `notBound` with the reason where no version is on record. An install archived before it was ever activated, with no version on record, is not restored: the unarchive route answers 409.
