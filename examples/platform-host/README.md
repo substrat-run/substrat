@@ -37,7 +37,8 @@ them. Never push to production.
 3. `GET /api/fixture/mail-in`: the app's own route reads the scope's mail-in address through the door handle
    (`door.platform.mailInAddress`). The platform's relay answers that read only for a proven caller, so a 200
    (`{"address":null}` for a scope with no mail-in) shows a call from the door handle reached it as one on the
-   deployed dispatch; a 403 saying a mail-in address needs a proven caller shows it did not. It writes nothing.
+   deployed dispatch; a 403 whose detail starts `the platform refused to read the mail-in address (403)` shows it
+   did not. It writes nothing.
 4. Provision a second install and list its notes: it has none of the first one's.
 
 Its startup is measured when the push builds it (the host beside the app's data), and the push prints the
