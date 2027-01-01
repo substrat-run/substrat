@@ -2170,7 +2170,10 @@ class OtherScriptsLeft extends ControlPlaneError {
     super(503, `${left} more scripts, which may hold some of the app's data, are still to be asked`);
   }
 }
+/** A person's logins could not be read, where sign-ins the request names do not stand in for them: said on the owed row, since only a push may end it. */
+class LoginsNotRead extends ControlPlaneError {}
 const owedReasonOf = (err: unknown, status: number): string =>
+  err instanceof LoginsNotRead ? `${status}: the person's logins, which a child app's store needs, could not be read here; if the app cannot answer, push it again: naming them does not skip this` :
   err instanceof OtherScriptsLeft ? `${status}: ${err.left} more scripts of the app are still to be asked` :
   err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` :
   err instanceof OtherScriptSilent ? `${status}: script '${err.ref}' ${err.why}` : `${status}: ${err instanceof z.ZodError
@@ -8328,7 +8331,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const scopeSignIn = c.var.admin.scopeSignIn?.bind(c.var.admin);
     if (!keys || keys.length === 0 || !scopeSignIn) return undefined;
     const unfound = (why: string) =>
-      new ControlPlaneError(503, `the person's sign-ins in scope ${scope.id} could not be found (${why}); ${namingSkips ? 'nothing was erased. Name them in the body ({ signIns }) to erase without the lookup' : 'if it cannot answer, push the app again: naming them does not skip this'}`);
+      new (namingSkips ? ControlPlaneError : LoginsNotRead)(503, `the person's sign-ins in scope ${scope.id} could not be found (${why}); ${namingSkips ? 'nothing was erased. Name them in the body ({ signIns }) to erase without the lookup' : 'if it cannot answer, push the app again: naming them does not skip this'}`);
     const actorsOf = async (issuer: string, subs: readonly string[]) => (await Promise.all(subs.map((sub) => storePersonActors(keys, issuer, sub)))).flat();
     const own = await scopeSignIn(c.get('actor'), scope.tenantId, scope.id);
     /** The person's actors as the router signs them for a call dispatched to `at`. */

@@ -1622,12 +1622,27 @@ describe('an install with no script on record, of an app with more scripts than 
         expect(erased()).toEqual([await actorsOf('own')]);
       });
 
+      it('and owes a child that takes no people from there nothing, nor asks it', async () => {
+        const { master, dep, who } = await family();
+        const child = await withStore(['1.0.0']);
+        childOf(dep.sid, child.sid);
+        login(child.scripts[0]!, child.sid, who, 'at-child');
+        const holds = vi.spyOn(host.admin, 'holdOwedErasure');
+        await ok(await shred(master.sid, who));
+        expect(holds.mock.calls.map((args) => args[2])).not.toContain(child.sid);
+        expect((await host.admin.owedErasures!(staff, t)).erasures.filter((o) => o.subjectId === who)).toEqual([]);
+        expect(calls.filter((c) => c.startsWith(child.scripts[0]!))).toEqual([]);
+        expect(loginsIn(child.scripts[0]!, child.sid, who)).toEqual(['at-child']);
+        expect(erased()).toEqual([await actorsOf('own')]);
+      });
+
       it('and refuses with nothing erased, asked or owed elsewhere while the logins a child needs cannot be read', async () => {
         const { master, dep, who } = await family();
         childOf(master.sid, dep.sid);
         login(master.scripts[0]!, master.sid, who, 'at-parent');
         silent.add(`${master.scripts[0]} logins`);
-        await expectOwed(await shred(master.sid, who), 503);
+        const { owed } = await expectOwed(await shred(master.sid, who), 503);
+        expect(owed.reason).toMatch(/push it again: naming them does not skip this$/);
         expect(calls.filter((c) => /append|redact|door/.test(c))).toEqual([]);
         expect((await host.admin.owedErasures!(staff, t)).dependents.filter((d) => d.subjectId === who)).toEqual([]);
         silent.clear();
