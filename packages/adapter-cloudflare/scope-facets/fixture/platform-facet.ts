@@ -208,6 +208,20 @@ export class ScopeFacet extends Base {
     return true;
   }
 
+  /** Both looks due now, with the work of one kind already taken by a drain from elsewhere: the wake asks for the other alone. */
+  async wakeWithout(gone: 'intents' | 'events'): Promise<void> {
+    const wake = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY))!;
+    const past = Date.now() - 1;
+    if (gone === 'intents') this.ctx.storage.sql.exec(`UPDATE _substrat_platform_requests SET status = 'done'`);
+    else this.ctx.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
+    await this.ctx.storage.put(SCOPE_WAKE_KEY, { ...wake, due: { intents: past, events: past } });
+  }
+
+  /** When each of the scope's looks is due, as stored. */
+  async wakeDue(): Promise<ScopeWakeState['due']> {
+    return (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY))?.due ?? {};
+  }
+
   /**
    * The delivery handoff's retry as stored (`DELIVERY_HANDOFF_KEY`), and the events the scope has
    * committed; a retry waiting is brought due now, as its back-off would, for the supervisor's next

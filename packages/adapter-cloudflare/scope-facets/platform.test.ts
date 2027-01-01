@@ -66,6 +66,8 @@ interface PlatformStub {
   walk(): Promise<{ walked: Walked; handleNames: string[]; handleCalls: Record<string, string> }>;
   misuse(tenantId: string, scopeId: string, other: string): Promise<{ what: string; error: string | null }[]>;
   wakeNow(): Promise<boolean>;
+  wakeWithout(gone: 'intents' | 'events'): Promise<void>;
+  wakeDue(): Promise<{ intents?: number; events?: number }>;
   backdate(binId: string, days: number): Promise<boolean>;
   purgeAlarm(): Promise<{ notBefore?: number } | null>;
   brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null>;
@@ -128,6 +130,8 @@ const kicks: { secret: string | null; body: WakeKick }[] = [];
 /** What the control plane adds to its wake answer for a scope: a delivery mode, its environment, who drains. */
 type KickAnswer = { broker: 'off' | 'live'; brokerEnvironment?: string; events?: 'scope' | 'pass' };
 const kickAnswers = new Map<string, KickAnswer>();
+/** What a scope's calls do while its kick is out, once. */
+const duringKick = new Map<string, () => Promise<unknown>>();
 
 /** Reset the whole object, facet included, as a crash or an eviction would. */
 const reset = (s: ScopeId, ns: DurableObjectNamespace = e.PLATFORM_SCOPE) =>
@@ -195,6 +199,9 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       if (url.origin !== PLATFORM_CONTROL_PLANE_URL) return realFetch(input, init);
       const body = JSON.parse(String(init?.body)) as WakeKick;
       kicks.push({ secret: new Headers(init?.headers).get(PLATFORM_SECRET_HEADER), body });
+      const meanwhile = duringKick.get(body.scopeId);
+      duringKick.delete(body.scopeId);
+      await meanwhile?.();
       const wake = { platformRequests: 'pass', events: 'pass', ...kickAnswers.get(body.scopeId) };
       return Response.json({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake });
     });
@@ -258,6 +265,21 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       secret: PLATFORM_FIXTURE_SECRET,
       body: expect.objectContaining({ tenantId: t, scopeId: s, source: 'scope' }),
     });
+  });
+
+  it.each(['intents', 'events'] as const)("%s committed while the kick for the other kind is out get a look of their own", async (made) => {
+    const { t, s } = await pinnedScope();
+    const leave = (kind: 'intents' | 'events') =>
+      kind === 'intents' ? invoke(t, s, 'facets/request', { slug: 'cafe' }) : invoke(t, s, 'facets/touch', { noteId: ulid() });
+    await leave('intents');
+    duringKick.set(s, () => leave(made));
+    await stub(s).wakeWithout(made);
+    const before = Date.now();
+    await runDurableObjectAlarm(stub(s) as DurableObjectStub);
+    const sent = await until(async () => kicks.filter((k) => k.body.scopeId === s), (k) => k.length > 0, 5_000);
+    expect(sent[0]!.body).toMatchObject({ platformRequests: made === 'events', events: made === 'intents' });
+    const looks = await until(() => stub(s).wakeDue(), (due) => (due[made] ?? 0) > before);
+    expect(looks[made]).toBeGreaterThan(before);
   });
 
   it('a look stored in the past with the alarm gone is run by the scope\'s next call: the supervisor pre-arms it', async () => {

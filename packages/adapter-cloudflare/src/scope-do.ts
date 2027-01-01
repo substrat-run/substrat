@@ -3421,6 +3421,8 @@ function scopeClass(
     /** K-69: the scope's own alarm is running, whose arms for what it leaves due are no lost alarm (`armAlarmBy`). */
     /** K-69: the alarm runs now in progress; while one runs, an unset alarm is not a lost one (`armAlarmBy`). */
     #alarmRuns = 0;
+    /** Commits noted for the scope's wake since this object started (`noteScopeWake`): whether one landed while a kick was out. */
+    #commitsNoted = 0;
     /**
      * Who is running which of this scope's schedules right now (`claimScheduleRun`). In memory only:
      * every caller of the scope meets here, and an evicted object simply forgets its claims.
@@ -9056,6 +9058,7 @@ function scopeClass(
      * follows: a wake not armed costs latency, and the pass (or its check) is the backstop.
      */
     private async noteScopeWake(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+      this.#commitsNoted++;
       if (!this.wakeKick()) return;
       try {
         const prior = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
@@ -9101,6 +9104,7 @@ function scopeClass(
         let answeredLake = false;
         let answeredRelay = false;
         let answeredPeer = false;
+        const commitsNoted = this.#commitsNoted;
         step = 'kick';
         // K-74: whether the broker owns this scope's lake, as the control plane last told it. Read only when it
         // can change what the wake does: its events are due and either one waits undrained (`work.lake`) or a
@@ -9126,7 +9130,12 @@ function scopeClass(
         // with no alarm, which no commit would ever replace. The object took other calls while the kick
         // was out: keep what a commit stored meanwhile.
         step = 'store';
-        const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
+        const stored = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
+        const kept = keepRegisteredMeanwhile(state, ran, stored);
+        // A commit noted while the kick was out stored no look where it found the one this run was for: judged once more,
+        // as after a commit, against what is stored now. Two reads by index, and only where one was noted. One noted
+        // later reads what is stored below: nothing is awaited between here and there.
+        const next = (this.#commitsNoted !== commitsNoted ? wakeAfterCommit(kept, state, this.commitWork(), Date.now()) : null) ?? kept;
         if (next) {
           await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
           const at = wakeDueAt(next);

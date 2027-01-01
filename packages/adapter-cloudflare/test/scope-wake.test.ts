@@ -433,6 +433,38 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(kicksOf(s)).toHaveLength(1);
   });
 
+  it.each(['intents', 'events'] as const)("K-69: %s committed while the alarm's kick for the other kind is out get a look of their own", async (made) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    // A stub of its own each time: one opened here cannot be called from the alarm's own fetch.
+    const leave = async (kind: 'intents' | 'events') => {
+      const stub = await host.getScope(owner, t, s);
+      return kind === 'intents' ? stub.invoke('platform/request', { kind: 'test.wake', payload: {} }) : stub.invoke('test/emit-event', { subject: ulid() });
+    };
+    await leave('intents');
+    await leave('events');
+    // Both looks are due, and a drain from elsewhere took one kind already: the kick asks for the other alone.
+    await runInDurableObject(stubOf(s), (_i, state) => {
+      if (made === 'intents') state.storage.sql.exec(`UPDATE _substrat_platform_requests SET status = 'done'`);
+      else state.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
+    });
+    let committed = false;
+    duringKick = async () => {
+      duringKick = null;
+      await leave(made);
+      committed = true;
+    };
+    const before = Date.now();
+    await fireWake(s);
+    expect(committed).toBe(true);
+    expect(kicksOf(s)).toEqual([expect.objectContaining({ platformRequests: made === 'events', events: made === 'intents' })]);
+    const { wake, alarm } = await wakeOf(s);
+    const delay = made === 'intents' ? SCOPE_WAKE_INTENTS_DELAY_MS : SCOPE_WAKE_EVENTS_DELAY_MS;
+    expect(wake!.due[made]).toBeGreaterThanOrEqual(before + delay);
+    expect(wake!.due[made]).toBeLessThanOrEqual(Date.now() + delay);
+    expect(alarm).toBe(wakeDueAt(wake));
+  });
+
   it.each(['wakeWork'] as const)('K-69: a wake that throws before it stores its next look (%s) arms a recovery for the look it held', async (method) => {
     const s = scopeId.parse(ulid());
     await provision(s);
