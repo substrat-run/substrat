@@ -132,7 +132,10 @@ export async function deployment(first: Release, at: { tenant: string; scope: st
     r2Persist: join(storage, 'r2'),
     r2Buckets: [`ATTACHMENTS__${at.tenant}`],
     // The script's requests out: the issuer, and nothing else.
-    outboundService: (request: Request) => (new URL(request.url).origin === ISSUER ? issuer.fetch(request) : new Response('no network but the issuer', { status: 502 })),
+    outboundService: (request: Request) => {
+      if (new URL(request.url).origin !== ISSUER) throw new Error(`no network but the issuer: ${request.url}`);
+      return issuer.fetch(request);
+    },
   });
   const mf = new Miniflare(options(first));
   const routed = { 'x-substrat-router': ROUTER_SECRET, 'x-substrat-tenant': at.tenant, 'x-substrat-scope': at.scope, 'x-substrat-vertical': 'facet-move', 'x-substrat-surface': 'app' };
