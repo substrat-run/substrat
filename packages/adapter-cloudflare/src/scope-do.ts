@@ -9122,7 +9122,8 @@ function scopeClass(
           eventsDue && (state.lakeAsked !== undefined || this.commitWork().undrainedEvents)
             ? ((await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null)?.lake === true
             : false;
-        const ran = await runWake(state, now, () => this.wakeWork(lakeOwned), async (body) => {
+        let found: CommitWork | null = null;
+        const ran = await runWake(state, now, () => (found = this.wakeWork(lakeOwned)), async (body) => {
           const answer = await kick(body);
           // K-74: `shadow`, from a control plane from before, is off, however the answer reached here.
           answered = deliveryModeOf(answer?.broker);
@@ -9143,7 +9144,10 @@ function scopeClass(
         if (kept && this.#loadsSettled !== loadsSettled) delete kept.intentsMark;
         // A commit noted since the record was read stored no look where it found the one this run is for: judged once
         // more, as after a commit, against what is stored now. Two reads by index, and only where one was noted.
-        const next = (this.#commitsNoted !== commitsNoted ? wakeAfterCommit(kept, state, this.commitWork(), Date.now()) : null) ?? kept;
+        // Where none was, what this run found before it asked is judged, which reads nothing more: a commit can outlive
+        // its look where the object restarts between the two, and work of the kind this run was not for would wait on.
+        const work = this.#commitsNoted !== commitsNoted ? this.commitWork() : found;
+        const next = (work ? wakeAfterCommit(kept, state, work, Date.now()) : null) ?? kept;
         if (next) {
           this.ctx.storage.kv.put(SCOPE_WAKE_KEY, next);
           const at = wakeDueAt(next);
