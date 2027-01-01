@@ -38,7 +38,7 @@ import {
 import { ControlPlaneError, type ConnectionScopeBinding } from '@substrat-run/control-plane-client';
 import type { ConnectionBinder, ConnectorSweeper, ScopeHost } from '@substrat-run/kernel';
 import { admitOutsideConnectorRelease, callOutsideConnector, type OutsideConnectorReleaseBytes, type OutsideConnectorTransport } from './outside-connectors.js';
-import { SWEEP_LEASE_PREFIX, claimStateLease, releaseStateLease, scopeBindingOf, stateCapAfter, stateOf, recordStateFull, storedBindings } from './vertical-connectors.js';
+import { SWEEP_LEASE_PREFIX, claimStateLease, releaseStateLease, scopeBindingOf, stateAfter, stateOf, recordStateFull, noteStateUsage, storedBindings } from './vertical-connectors.js';
 
 export interface OutsideConnectorRunDeps {
   host: ScopeHost;
@@ -133,8 +133,9 @@ async function callUnderLease(
     // The whole answer is judged before anything lands: the cap depends only on the stored state and
     // the answer, so one refused for its writes has landed nothing, and the next pass does not land
     // the same entries again before the same refusal.
-    if (answer.state.length > 0) {
-      const over = await stateCapAfter(deps.host, connection, scopeId, answer.state);
+    const after = answer.state.length > 0 ? await stateAfter(deps.host, connection, scopeId, answer.state) : null;
+    if (after) {
+      const over = after.over;
       if (over) {
         const outcome = await failed(over);
         await recordStateFull(deps.host, connection, over);
@@ -153,6 +154,7 @@ async function callUnderLease(
         return failed("the scope's state lease was lost before the answer's state was written; nothing was written");
       }
     }
+    if (after) await noteStateUsage(deps.host, connection, scopeId, after.usage);
     await recordUses();
     return { ok: true, result: answer.result };
   } finally {

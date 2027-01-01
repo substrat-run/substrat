@@ -276,7 +276,14 @@ keys holding most of it — the name before a key's first `:` — never a key it
 file path (`connectorStateFullLine` in contracts). Every path judges the writes before it lands
 anything, so a refused state never leaves landings behind a cursor that did not move. A
 whole-connection sweep judges all its writes as if every scope landed, and judges again after the
-landings, since a scope whose landing failed leaves its writes (and their deletes) out. A provider whose index
+landings, since a scope whose landing failed leaves its writes (and their deletes) out. Before a
+cap is reached, the platform keeps one row per connection, `vc:usage` (outside `vc:state:`, so no
+connector is sent it), with an entry for each state at or over 80 percent of the key count or the size:
+written only when an entry is new, moved or gone, so a healthy connection's state write costs one read
+and no write. The tenant's connection list reads it by key, one read per app connector connection, and
+carries the fullest entry as `stateUsage`. One read for the whole list would need a new host read across
+connections, in both adapters and in the tenant objects K-68 moves connections to; not worth it for a
+list that is one tenant's connections. A provider whose index
 outgrows that (a Microsoft 365 drive) is a platform connector's job; a document box of a few
 hundred items fits.
 

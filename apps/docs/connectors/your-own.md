@@ -272,6 +272,10 @@ length, the number of keys or the size, the connection's state or one app's, and
 start with before their first `:` (`seen` in `seen:<id>`). It never shows a key, so start keys with
 a short name of letters, digits, `_`, `.` or `-` and a colon, and the team can tell which of yours grew.
 
+Before that, from 80 percent of either cap, the connection shows **Connector state nearly full** on the
+Integrations page, with how full it is and of which cap, and whether it is the connection's state or one
+app's. It goes away once a call leaves the state under 80 percent.
+
 Two limits to design around. The writes of a successful call are applied one key at a time, so a
 platform fault partway through can leave some applied while the call is reported failed and run
 again — never rely on two keys changing together. And a sweep and a dispatch on the same scope each

@@ -29,6 +29,7 @@ import {
   connectorWebhookDelivery,
   connectorWebhookScheme,
 } from '@substrat-run/contracts';
+import { connectorStateNoticeOf, CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
   DEV_ACTOR_HEADER,
@@ -851,6 +852,27 @@ describe('vertical-defined connectors — the platform side', () => {
       });
     expect((await sweep()).failed).toEqual([]);
     expect((await host.admin.listConnectorState(row.id, verticalConnectorStateKey(a, ''))).filter((r) => r.value !== null)).toHaveLength(1400);
+  });
+
+  it('keeps a notice row for a state from 80 percent of a limit, and none for a state under it', async () => {
+    await bind(a);
+    const usage = () => host.admin.getConnectorState(row.id, CONNECTOR_STATE_USAGE_KEY);
+    const keep = (n: number) => async () => ok({ result: { landed: 0, more: false }, state: Array.from({ length: n }, (_, i) => ({ key: `seen:${i}`, value: i })) });
+    const sweep = () => verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
+
+    answer = keep(1500);
+    await sweep();
+    // A healthy connection's state costs no write: no row, not even an empty one.
+    expect(await usage()).toBeUndefined();
+
+    answer = keep(1700);
+    await sweep();
+    expect(await usage()).toEqual({ [a]: { limit: 'keys', percent: 85 } });
+    expect(connectorStateNoticeOf(await usage())).toEqual({ limit: 'keys', percent: 85, owner: 'app' });
+
+    answer = async () => ok({ result: { landed: 0, more: false }, state: Array.from({ length: 300 }, (_, i) => ({ key: `seen:${i}`, value: null })) });
+    await sweep();
+    expect(connectorStateNoticeOf(await usage())).toBeNull();
   });
 
   it('answers a probe that cannot run as a probe, without calling, when the stored state is over the cap', async () => {

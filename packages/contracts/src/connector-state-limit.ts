@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { CONNECTOR_CALL_STATE_MAX_BYTES, CONNECTOR_CALL_STATE_MAX_KEYS, CONNECTOR_STATE_KEY_MAX } from './vertical-connector.js';
 
 /**
@@ -57,4 +58,45 @@ export function connectorStateFullLine(over: { limit: ConnectorStateLimit; keyCl
     `the app's connector stopped: it would keep ${LIMIT[over.limit]} ${OWNER[owner]}, most of it under ${under}. ` +
     `What it keeps was not changed; the app's maker has to make the connector keep less.`
   );
+}
+
+/**
+ * The notice a connection shows before a limit stops it: from this share of the keys or the bytes a
+ * state may hold, the platform keeps a row saying so.
+ */
+export const CONNECTOR_STATE_NOTICE_PERCENT = 80;
+
+/**
+ * The platform's row of state close to a limit, one per connection, outside the `vc:state:` keys no
+ * connector is sent. It holds an entry only for a state at or over {@link CONNECTOR_STATE_NOTICE_PERCENT}:
+ * `-` for the connection's own, a scope's id for the state kept for that app. A healthy connection has
+ * no row, so it costs no write.
+ */
+export const CONNECTOR_STATE_USAGE_KEY = 'vc:usage';
+
+const usageLimit = z.enum(['keys', 'bytes']);
+const usageEntry = z.object({ limit: usageLimit, percent: z.number().int().min(0) }).strict();
+export const connectorStateUsageRow = z.record(z.string().min(1), usageEntry);
+export type ConnectorStateUsageRow = z.infer<typeof connectorStateUsageRow>;
+
+/** What a connection's list answer and the Integrations page carry: the state nearest a limit. */
+export const connectorStateNotice = z.object({ limit: usageLimit, percent: z.number().int().min(0), owner: z.enum(['connection', 'app']) }).strict();
+export type ConnectorStateNotice = z.infer<typeof connectorStateNotice>;
+
+/** How full `entries` is, by whichever of the key count and the size is fuller, in whole percent rounded down. */
+export function connectorStateUsageOf(entries: readonly { key: string; value: unknown }[]): { limit: 'keys' | 'bytes'; percent: number } {
+  const keys = Math.floor((entries.length * 100) / CONNECTOR_CALL_STATE_MAX_KEYS);
+  const bytes = Math.floor((bytesOf(entries) * 100) / CONNECTOR_CALL_STATE_MAX_BYTES);
+  return bytes > keys ? { limit: 'bytes', percent: bytes } : { limit: 'keys', percent: keys };
+}
+
+/** The fullest entry of a stored usage row, as the notice a connection shows; null for none, or a row that does not read as one. */
+export function connectorStateNoticeOf(row: unknown): ConnectorStateNotice | null {
+  const parsed = connectorStateUsageRow.safeParse(row);
+  if (!parsed.success) return null;
+  let notice: ConnectorStateNotice | null = null;
+  for (const [owner, e] of Object.entries(parsed.data)) {
+    if (notice === null || e.percent > notice.percent) notice = { limit: e.limit, percent: e.percent, owner: owner === '-' ? 'connection' : 'app' };
+  }
+  return notice;
 }
