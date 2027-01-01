@@ -55,7 +55,6 @@ import {
   SUPERVISOR_VERIFIES_SIGNED_KEY,
   supervisorSignedRelayOn,
   toWireFailure,
-  type FacetMoveStateWire,
   type RelayAnswer,
   type SignedRelayProof,
 } from '@substrat-run/contracts';
@@ -1299,18 +1298,6 @@ export function defineScopeSupervisorDO(
      */
     async holdCalls(holdId: string, ms: number): Promise<{ held: boolean }> {
       return this.#door.hold(holdId, ms);
-    }
-
-    /**
-     * Where this scope's move stands, asked of this class as the scope class (`SCOPE` binds it): a facet
-     * serves the scope and no move is registered. The record of which class serves, and a move's own
-     * registration, are the object form's (`ScopeDO.facetMoveState`), which the host asks where both are
-     * bound. Answered here and never in the facet, whose own method refuses. An object the forward fence
-     * refuses is no facet's, so it is refused here as on every call.
-     */
-    async facetMoveState(_opts?: { wakeRoute?: boolean }): Promise<FacetMoveStateWire> {
-      this.#refuseIfFenced();
-      return { class: 'supervised', registration: null };
     }
 
     /** End the hold `holdId` began (`holdCalls`), letting the calls it held run. */
