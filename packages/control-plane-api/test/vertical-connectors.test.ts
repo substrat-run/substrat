@@ -52,6 +52,8 @@ import {
   type VerticalConnectorReads,
   type VerticalConnectorTarget,
 } from '../src/index.js';
+import { sessionKeyFor } from '../src/connector-session-key.js';
+import { VERTICAL_CONNECTOR_SESSION_KEY } from '@substrat-run/contracts';
 import { heldVersion } from './held-manifest.js';
 
 /**
@@ -239,6 +241,90 @@ describe('vertical-defined connectors — the platform side', () => {
     await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH, inactiveScopes: new Set([b]) });
     expect(calls).toHaveLength(1);
     expect(JSON.stringify(calls[0]!.request)).not.toContain(b);
+  });
+
+  describe('the session key of a connection (D-91)', () => {
+    const box = webCryptoSecretBox('sessions', new Uint8Array(32).fill(9));
+    const withKey = (sessionKeyBox?: VerticalConnectorDeps['sessionKeyBox']) => ({ ...deps(), ...(sessionKeyBox ? { sessionKeyBox } : {}) });
+    const sweep = (sessionKeyBox: VerticalConnectorDeps['sessionKeyBox'] = box) => verticalConnectorSweeper(withKey(sessionKeyBox), row)(host, row.id, { fetch: FETCH });
+    const probe = () => verticalConnectorInspector(withKey(box), PROVIDER, { tenantId: t, vertical: SLUG, scopeId: null }).probe(host, row);
+    const keysCarried = () => calls.map((c) => (c.request as { connection: { sessionKey?: string } }).connection.sessionKey);
+    const stored = () => host.admin.getConnectorState(row.id, VERTICAL_CONNECTOR_SESSION_KEY);
+    const replace = (token: string) => host.admin.updateConnectionSecret(staff, row.id, { token }, undefined, { tenantId: t });
+
+    beforeEach(async () => {
+      declaration = declare({ sessionKey: true });
+      await bind(a);
+    });
+
+    it('is one key for every scope and the connection itself, stored sealed, never in the state a call carries, and gone with the connection', async () => {
+      await bind(b);
+      await Promise.all([probe(), probe()]); // two first calls at once make one key
+      await sweep();
+      const [key, ...others] = keysCarried();
+      expect(key).toMatch(/^[\w-]{43}$/);
+      expect(others).toEqual([key, key, key]);
+      expect(await stored()).toEqual({ keyId: 'sessions', ciphertext: expect.any(String) });
+      expect(JSON.stringify(await host.admin.listConnectorState(row.id))).not.toContain(key);
+      expect(JSON.stringify(calls.map((c) => (c.request as { state: unknown }).state))).not.toContain('session-key');
+      await host.admin.revokeConnection(staff, row.id);
+      expect(await stored()).toBeUndefined();
+    });
+
+    it('is another key once the credential is another, and the same key when the same credential is saved again', async () => {
+      await sweep();
+      await replace('t0k');
+      await sweep();
+      await replace('another-login');
+      await sweep();
+      await replace('t0k');
+      await sweep();
+      const [first, again, second, back] = keysCarried();
+      expect(again).toBe(first);
+      expect(second).not.toBe(first);
+      expect([first, second]).not.toContain(back); // what the first key sealed stays shut
+    });
+
+    it('makes no call for a credential that was replaced after it was opened, and keeps the new one its key', async () => {
+      const opened = (await host.admin.openConnection(t, SLUG, PROVIDER))!;
+      await replace('another-login');
+      await sweep();
+      const mine = await stored();
+      vi.spyOn(host.admin, 'openConnection').mockResolvedValueOnce(opened);
+      expect(await sweep()).toMatchObject({ failed: [{ scopeId: a, error: expect.stringMatching(/was replaced while this call was being made/) }] });
+      expect(calls).toHaveLength(1);
+      expect(await stored()).toEqual(mine);
+    });
+
+    it.each([
+      ['has nothing to keep it with', undefined, /no key to keep one with/],
+      ['holds another key than the one it was sealed with', webCryptoSecretBox('sessions', new Uint8Array(32).fill(1)), /cannot be opened; disconnect/],
+    ])('makes no call when the control plane %s, and leaves the stored key as it was', async (_name, other, why) => {
+      await sweep();
+      const before = await stored();
+      calls = [];
+      const out = await verticalConnectorSweeper(withKey(other), row)(host, row.id, { fetch: FETCH });
+      expect(out).toMatchObject({ failed: [{ scopeId: a, error: expect.stringMatching(why) }] });
+      expect(calls).toEqual([]);
+      expect(await stored()).toEqual(before);
+      expect(JSON.stringify(out)).not.toContain((before as { ciphertext: string }).ciphertext);
+    });
+
+    it("does not open another connection's key copied to this one", async () => {
+      const other = connectionId.parse(ulid());
+      await sweep();
+      const copied = await stored();
+      await host.admin.createConnection(staff, { id: other, tenantId: t, vertical: SLUG, provider: PROVIDER, label: 'Other', externalAccountRef: 'other', scopes: [], secret: { token: 't0k' } });
+      await host.admin.putConnectorState(other, VERTICAL_CONNECTOR_SESSION_KEY, copied);
+      await expect(sessionKeyFor({ host, sessionKeyBox: box }, (await host.admin.openConnection(t, SLUG, PROVIDER, 'other')) as never, () => Promise.reject(new Error('not asked')))).rejects.toThrow(/cannot be opened/);
+    });
+
+    it('is neither made nor carried for a connector that does not ask for one', async () => {
+      declaration = declare();
+      await sweep();
+      expect(keysCarried()).toEqual([undefined]);
+      expect(await stored()).toBeUndefined();
+    });
   });
 
   describe('a whole connection in one call (#3376)', () => {

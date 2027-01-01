@@ -469,6 +469,20 @@ describe('runConnectorCall', () => {
     expect(calls).toEqual([]);
   });
 
+  it('hands a connector that asks for it the session key, and never runs one without it (D-91)', async () => {
+    let seen: { sessionKey?: string; connection: object } | undefined;
+    const sweep = async (ctx: NonNullable<typeof seen>) => void (seen = ctx);
+    const keyed = { ...sweepReq(), connection: { ...connection, sessionKey: 'k'.repeat(43) } };
+    expect(await harness(def({ sessionKey: true, sweep })).run(keyed)).toMatchObject({ ok: true });
+    expect(seen!.sessionKey).toBe('k'.repeat(43));
+    expect(seen!.connection).not.toHaveProperty('sessionKey');
+    seen = undefined;
+    expect(await harness(def({ sessionKey: true, sweep })).run(sweepReq())).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/asks for a session key, and the call carried none/) });
+    expect(seen).toBeUndefined();
+    await harness(def({ sweep })).run(keyed);
+    expect(seen).not.toHaveProperty('sessionKey');
+  });
+
   it('binds through the hook, or refuses options a connector without one cannot take', async () => {
     const bindReq = (options: Record<string, unknown>) => ({ role: 'bind', provider: P, connection, scopeId: SCOPE, options });
     const hooked = harness(def({ bind: async (ctx, o) => ({ ...o, scope: ctx.scope.scopeId }) }));

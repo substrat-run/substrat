@@ -161,6 +161,10 @@ export const verticalConnectorDeclaration = z
     // scope, so the dashboard lists them and offers no Connect of its own. Display only: it changes no
     // permission and no routing. Optional, so a manifest without it reads as before.
     connect: z.literal('app-scope').optional(),
+    // D-91 (#3476): every call for a stored connection carries a key of that connection, for the code to
+    // seal its own session with (`ConnectionContext.sessionKey`). Optional, so a manifest without it reads
+    // as before; a control plane older than the field refuses the push instead of making calls without a key.
+    sessionKey: z.literal(true).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
@@ -193,6 +197,11 @@ export const verticalConnectorDeclaration = z
         if (field.injectAs) refuse(`'${key}' holds the webhook's signing secret, which is never injected`);
         if (field.reaches) refuse(`'${key}' holds the webhook's signing secret, not an address`);
       }
+    }
+    // The platform signs in and renews there, so the code keeps no session; and a consent round can move the
+    // connection to another account without changing anything a person typed, which is what the key follows.
+    if (d.sessionKey && d.oauth) {
+      ctx.addIssue({ code: 'custom', path: ['sessionKey'], message: 'a connector the platform connects by OAuth keeps no session of its own, so it is given no session key' });
     }
     if (d.upload && !d.presign) {
       ctx.addIssue({ code: 'custom', path: ['upload'], message: 'an upload is signed by the presign scheme: declare presign beside it' });
@@ -344,6 +353,13 @@ export const VERTICAL_CONNECTOR_STATE_PREFIX = 'vc:state:';
 export const VERTICAL_CONNECTOR_HOST_KEY = 'vc:host';
 export const verticalConnectorHost = z.object({ host: z.string().min(1), typedAt: z.string().min(1) }).strict();
 export type VerticalConnectorHost = z.infer<typeof verticalConnectorHost>;
+
+/**
+ * The connector-state key holding the connection's session key, sealed (control-plane-api's
+ * `connector-session-key.ts`). The platform's alone, as the host above is: no call carries the row and no
+ * answer writes it.
+ */
+export const VERTICAL_CONNECTOR_SESSION_KEY = 'vc:session-key';
 
 export function verticalConnectorBindingKey(scopeId: string): string {
   return `${VERTICAL_CONNECTOR_BINDING_PREFIX}${scopeId}`;
@@ -511,7 +527,11 @@ const connectorCallConnectionOf = <P extends z.ZodType<string, string>, E extend
  * it refuses the call before the connector runs. A first-party call carries none: the platform serves
  * those itself.
  */
-const recordedConnectionExtra = { recorded: recordedConnector.optional() };
+const recordedConnectionExtra = {
+  recorded: recordedConnector.optional(),
+  /** The connection's session key, only when the version declares `sessionKey`. */
+  sessionKey: z.string().min(1).max(200).optional(),
+};
 
 /** The connection a call is made for, with its opened credential. Never anything else's. */
 export const connectorCallConnection = connectorCallConnectionOf(verticalConnectorProvider, recordedConnectionExtra);

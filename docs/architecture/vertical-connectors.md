@@ -291,6 +291,16 @@ list that is one tenant's connections. A provider whose index
 outgrows that (a Microsoft 365 drive) is a platform connector's job; a document box of a few
 hundred items fits.
 
+State is stored as the connector wrote it. A connector that keeps a session there seals it itself, and
+one whose password is injected (D-91) has no key of its own to do that with. So a connector may declare
+`sessionKey`: each call for a stored connection then carries a random key the platform made for that
+connection, as `ctx.sessionKey`. The platform keeps it under the reserved key `vc:session-key`, in the
+same connector-state table, sealed by the control plane's `SecretBox` as a credential is; that needs no
+migration. The row goes in no call, and is deleted with the connection. The sealed value names the
+credential it was made for, by fingerprint, and a call gets the key only for the credential that same call
+opened: a replaced credential gets a new key, whichever door replaced it. A control plane that cannot open
+the stored key makes no call and replaces nothing.
+
 Two limits, stated: writes are applied key by key, so a platform fault partway through applying
 them can leave some applied (the call is then reported failed and re-run); and a sweep and a
 dispatch on the same scope each work from their own snapshot, so a key both write is

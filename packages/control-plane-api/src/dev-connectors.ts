@@ -45,7 +45,7 @@ import {
   type TenantId,
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
-import { globalFetch, isPrimaryScope, ulid, type ConnectorContext, type ScopeHost } from '@substrat-run/kernel';
+import { globalFetch, isPrimaryScope, ulid, webCryptoSecretBox, type ConnectorContext, type ScopeHost } from '@substrat-run/kernel';
 import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client';
 import { raiseCredentialGeneration } from './credential-generation.js';
 import { devPlatformDriver, dispatchDevPlatformEvent, type DevConnectorDriver, type DevPlatformConnector, type DevPlatformConnectors } from './dev-platform-connectors.js';
@@ -132,6 +132,9 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
 
   const deps: VerticalConnectorDeps = {
     host,
+    // A local run keeps the session key as the platform does, under a key that protects nothing:
+    // whoever reads the dev server's files is the developer.
+    sessionKeyBox: webCryptoSecretBox('local-run', new Uint8Array(32)),
     actor,
     now,
     // D-98 (#4846): a call carries the address typed at `connect()`, judged by the rule a hosted one meets.

@@ -175,6 +175,11 @@ export interface ConnectorDefinition {
    */
   connect?: 'app-scope';
   /**
+   * D-91: hand every hook but `probeCandidate` a `ctx.sessionKey`, to seal a session of the connector's own
+   * with. For a connector whose password is injected, which holds nothing else to seal it with.
+   */
+  sessionKey?: true;
+  /**
    * #4806: the provider calls back, and the platform verifies it. `scheme` is how the provider signs,
    * `secretField` the credential field the signing secret is typed into: secret, required and sent
    * nowhere (`sentTo: { hosts: [] }`). The platform reads that field, verifies the call, refuses a stale
@@ -399,6 +404,7 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           ...(d.webhook ? { webhook: { scheme: d.webhook.scheme, secretField: d.webhook.secretField } } : {}),
           // #4315: present only when the app connects the provider from inside, per scope.
           ...(d.connect === 'app-scope' ? { connect: 'app-scope' as const } : {}),
+          ...(d.sessionKey ? { sessionKey: true as const } : {}),
         })),
       );
     },
@@ -598,11 +604,14 @@ async function runRole(
   // Cut here too, whatever the call carried: a field this version has injected reaches no hook.
   if (req.role === 'probe-candidate') return probeAnswer(await def.probeCandidate(credentialForCode(def, req.secret), { fetch }));
 
-  const { secret: carried, recorded: _, ...connection } = req.connection;
+  const { secret: carried, recorded: _, sessionKey, ...connection } = req.connection;
+  // Never run without it: the code would have to keep its session in the clear, or not at all.
+  if (def.sessionKey && !sessionKey) throw new ConnectorRefusal(`${req.provider}: this connector asks for a session key, and the call carried none`);
   const secret = credentialForCode(def, carried);
   const base: ConnectionContext = {
     connection,
     secret,
+    ...(def.sessionKey ? { sessionKey } : {}),
     fetch,
     state: {
       get: async (key) => store.get(key),
