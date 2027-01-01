@@ -466,7 +466,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, wipedByLedger } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -497,8 +497,8 @@ import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
-import { askedOnce, askedSoFar, inParts, OTHER_SCRIPTS_PER_REAP, OTHER_SCRIPTS_PER_RUN, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS, ScriptsInParts, scriptsForTry, sixAtOnce, unplaced, andMore } from './other-scripts.js';
-import { askedOnceFor, asking, CLASS_MOVE_MARK_PREFIX, carriedAwayTo, earlierMajorScriptsOf as namesOfOtherScripts, goneFrom, otherScriptHoldingRows, OtherScriptSilent, scriptOf, storeIn, type KnownCopies } from './scope-scripts.js';
+import { askedOnce, askedSoFar, inParts, OTHER_SCRIPTS_PER_RUN, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS, ScriptsInParts, scriptsForTry, sixAtOnce, unplaced, andMore } from './other-scripts.js';
+import { askedOnceFor, asking, CLASS_MOVE_MARK_PREFIX, carriedAwayTo, earlierMajorScriptsOf as namesOfOtherScripts, goneFrom, otherScriptHoldingRows, OtherScriptSilent, ReapRun, scriptOf, storeIn, TooManyScripts, type KnownCopies } from './scope-scripts.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, SPINE_PAYLOAD_TABLES, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
@@ -1239,8 +1239,8 @@ export interface ControlPlaneApiOptions {
   /** How many scripts of earlier versions one request, or one scheduled pass, asks for its erasures. `OTHER_SCRIPTS_PER_RUN` unless a test needs fewer. */
   otherScriptsPerRun?: number;
   /** How many of an app's other scripts one reap asks, how long each has for a call, and how long one try of an erasure, and
-   *  one request or scheduled pass, asks them. `OTHER_SCRIPTS_PER_REAP` and the times beside it unless a test needs less. */
-  otherScriptsPerReap?: number;
+   *  one request or scheduled pass, asks them. `REAP_SCRIPTS_PER_RUN`, and the times in `other-scripts.ts`, unless a test needs less. */
+  reapScriptsPerRun?: number;
   otherScriptDeadlineMs?: number;
   otherScriptsTryMs?: number;
   otherScriptsRunMs?: number;
@@ -2960,16 +2960,6 @@ class ReapBackupRefused extends ControlPlaneError {
     message: string,
   ) {
     super(409, message);
-  }
-}
-
-/** A reap that has more of its apps' other scripts to ask than one request can. Refused before anything is taken. */
-class ReapTooLarge extends ControlPlaneError {
-  constructor(readonly scripts: number, readonly most: number, installs: number) {
-    super(409, `${installs === 1 ? 'This install has' : `These ${installs} installs have`} ${scripts} other scripts of ${installs === 1 ? 'its app' : 'their apps'} to ask, ` +
-      `and one request asks at most ${most}. Nothing was copied or deleted. ` +
-      (installs === 1 ? '' : 'Archive and reap the installs one at a time first. ') +
-      'For one install with more than that, ask staff to remove scripts of old versions of the app first');
   }
 }
 
@@ -5087,7 +5077,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /** A caught `ControlPlaneError` answered as itself — its status and sentence, `about:blank` — and marked for the backstop. */
   const relayRefusal = (c: Context<{ Variables: Vars }>, e: ControlPlaneError, carried?: Readonly<Record<string, unknown>>): Response =>
-    refuseStatus(c, failedWith(c, e), e.message, e instanceof ReapTooLarge ? { ...carried, reason: 'too_many_scripts', scripts: e.scripts, most: e.most } : carried);
+    refuseStatus(c, failedWith(c, e), e.message, e instanceof TooManyScripts ? { ...carried, reason: 'too_many_scripts', scripts: e.together, most: e.most } : carried);
 
   // Rides out a transient downstream window: the install path's binding-attach →
   // script-settings propagation race (#424 case 2), and a one-shot DO storage blip
@@ -14104,15 +14094,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /** Refuses a reap of `scopes` with more other scripts to ask than one request can, before anything of it is claimed, copied or wiped. */
   const refuseTooManyScripts = async (c: ReqCtx, scopes: readonly Scope[]): Promise<void> => {
     if (!options.resolveVerticalRef) return;
-    const most = options.otherScriptsPerReap ?? OTHER_SCRIPTS_PER_REAP;
+    const run = new ReapRun(options.reapScriptsPerRun);
     const admin = askedOnce(c.var.admin);
-    const left = scopes.filter((scope) => scope.status !== 'reaped');
-    let scripts = 0;
-    for (const scope of left) {
+    for (const scope of scopes) {
+      if (scope.status === 'reaped') continue;
       const copies = await listAllScopeScriptCopies(admin, c.get('actor'), scope.tenantId, scope.id);
-      scripts += (await namesOfOtherScripts({ ...scriptDeps(c), admin }, scope, { route: await routeOf(c, scope), copies })).size;
+      run.take(scope.id, (await namesOfOtherScripts({ ...scriptDeps(c), admin }, scope, { route: await routeOf(c, scope), copies })).size);
     }
-    if (scripts > most) throw new ReapTooLarge(scripts, most, left.length);
   };
 
   /** `earlierMajorScriptsOf` (`scope-scripts.ts`), as this request reaches the scripts. */

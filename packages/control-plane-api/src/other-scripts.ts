@@ -13,12 +13,6 @@ const OTHER_SCRIPTS_AT_LEAST = 10;
 /** How many a try may ask in a run of `perRun` that has asked `asked`. */
 export const scriptsForTry = (perRun: number, asked: number): number => Math.max(perRun - asked, Math.min(perRun, OTHER_SCRIPTS_AT_LEAST));
 
-/**
- * How many other scripts one reap asks, of all it takes away together. Each is up to four calls, and a reap keeps no
- * place for a next one to go on from: one with more is refused before it takes anything away.
- */
-export const OTHER_SCRIPTS_PER_REAP = 2_000;
-
 /** How long another script has to answer one call. One that does not is silent, and is asked nothing more in that run. */
 export const OTHER_SCRIPT_DEADLINE_MS = 30_000;
 

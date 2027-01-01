@@ -9,7 +9,8 @@ import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeDumpTable,
 import { ControlPlaneError, createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { SCOPE_STORE_BINDING, heldManifest } from './held-manifest.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
-import { OTHER_SCRIPT_DEADLINE_MS, OTHER_SCRIPTS_PER_REAP, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS } from '../src/other-scripts.js';
+import { OTHER_SCRIPT_DEADLINE_MS, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS } from '../src/other-scripts.js';
+import { REAP_SCRIPTS_PER_RUN } from '../src/scope-scripts.js';
 import { expectOwed } from './helpers/owed.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -452,7 +453,8 @@ describe('an install with no script on record, of an app with more scripts than 
       const isOwed = async () => (await due()).some((o) => o.subjectId === other);
       const tries = new Map((await due()).map((o) => [o.subjectId, o.attempts]));
       // A page of two, as where such rows fill it: those it has no room for go behind the ones not read.
-      const page = async () => few.retryOwedErasures({ actor: staff, due: (await due()).slice(0, 2), limit: 2 });
+      // A minute on, so that what it puts behind is not due in the very millisecond another row is.
+      const page = async () => few.retryOwedErasures({ actor: staff, now: new Date(Date.now() + 60_000).toISOString(), due: (await due()).slice(0, 2), limit: 2 });
       await page();
       expect((await due()).find((o) => o.subjectId === people[1])!.attempts).toBe(tries.get(people[1]!));
       await page();
@@ -572,7 +574,7 @@ describe('an install with no script on record, of an app with more scripts than 
     });
 
     it('gives a script 30 s, a try two minutes and a pass six', () => {
-      expect([OTHER_SCRIPT_DEADLINE_MS, OTHER_SCRIPTS_TRY_MS, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_PER_REAP]).toEqual([30_000, 120_000, 360_000, 2_000]);
+      expect([OTHER_SCRIPT_DEADLINE_MS, OTHER_SCRIPTS_TRY_MS, OTHER_SCRIPTS_RUN_MS, REAP_SCRIPTS_PER_RUN]).toEqual([30_000, 120_000, 360_000, 2_000]);
     });
 
     it('a mark still owed of an app with more scripts than one try asks is taken in parts', async () => {
@@ -822,17 +824,17 @@ describe('an install with no script on record, of an app with more scripts than 
       const refs = plant(slug, pushed[0]!, 5);
       personIn(own, sid);
       await archive(sid);
-      const few = api({ otherScriptsPerReap: 4 });
+      const few = api({ reapScriptsPerRun: 4 });
       for (const body of [{ backup: false }, {}, { copyAs: 'job' }]) {
         calls.length = 0;
         const res = await few.request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers, body: JSON.stringify(body) });
-        expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ reason: 'too_many_scripts', scripts: 5, most: 4, detail: expect.stringContaining('Nothing was copied or deleted') })]);
+        expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ reason: 'too_many_scripts', scripts: 5, most: 4, detail: expect.stringContaining('nothing of it was removed') })]);
         expect(calls).toEqual([]);
       }
       // Not claimed for a reap either: it may still be taken back.
       await ok(await post(`/tenants/${t}/scopes/${sid}/unarchive`, { acknowledge: { unverified: true } }));
       await archive(sid);
-      const exact = await api({ otherScriptsPerReap: 5 }).request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers, body: JSON.stringify({ backup: false }) });
+      const exact = await api({ reapScriptsPerRun: 5 }).request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers, body: JSON.stringify({ backup: false }) });
       await ok(exact);
       expect(refs.every((ref) => calls.includes(`${ref} tables`))).toBe(true);
     });
@@ -842,7 +844,7 @@ describe('an install with no script on record, of an app with more scripts than 
       plant(slug, pushed[0]!, 5);
       personIn(own, sid);
       sql('UPDATE scopes SET forked_from = ? WHERE scope_id = ?', scopeId.parse(ulid()), sid);
-      const res = await api({ otherScriptsPerReap: 4 }).request(`/tenants/${t}/scopes/${sid}`, { method: 'DELETE', headers });
+      const res = await api({ reapScriptsPerRun: 4 }).request(`/tenants/${t}/scopes/${sid}`, { method: 'DELETE', headers });
       expect([res.status, await res.json(), calls]).toEqual([409, expect.objectContaining({ reason: 'too_many_scripts' }), []]);
     });
 
@@ -857,7 +859,7 @@ describe('an install with no script on record, of an app with more scripts than 
         stores.set(`${scripts[1]} ${id}`, ['another']);
       }
       await host.admin.setTenantStatus(staff, team, 'deleting');
-      const all = () => api({ otherScriptsPerReap: 1 }).request(`/tenants/${team}/reap`, { method: 'POST', headers, body: '{}' });
+      const all = () => api({ reapScriptsPerRun: 1 }).request(`/tenants/${team}/reap`, { method: 'POST', headers, body: '{}' });
       const res = await all();
       expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ reason: 'too_many_scripts', scripts: 2, detail: expect.stringContaining('one at a time') })]);
       expect(ids.map((id) => rowsOf(scripts[1]!, id).length)).toEqual([1, 1]);
@@ -869,12 +871,13 @@ describe('an install with no script on record, of an app with more scripts than 
 
     it('with a copy is refused, by name and with the way on, where an earlier script is too old to say what it holds', async () => {
       const { sid, scripts } = await world();
+      personIn(scripts[0]!, sid);
       await archive(sid);
       for (const status of [501, 404]) {
         tooOld.set(scripts[0]!, status);
         const res = await post(`/tenants/${t}/scopes/${sid}/reap`);
         expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ reason: 'kept_copy', detail: expect.stringMatching(new RegExp(`'${scripts[0]}'.*does not say what it holds.*backup=false`)) })]);
-        expect(await statusOf(sid)).toBe('archived');
+        expect([await statusOf(sid), rowsOf(scripts[0]!, sid).length]).toEqual(['archived', 2]);
       }
       expect(calls.filter((call) => call.endsWith(' delete'))).toEqual([]);
     });
@@ -975,6 +978,73 @@ describe('an install with no script on record, of an app with more scripts than 
       await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), 409);
       await ok(await reap(sid));
       expect(await leftIn(owns[0]!, sid)).toEqual([[], []]);
+    });
+
+    describe('made before moves were recorded', () => {
+      const MADE = '2026-09-01T00:00:00.000Z';
+      /** An install of that age that was bound by hand to the script of `which` version, and then runs in the serving script again. */
+      const bound = async (which: 0 | 1, { fork = false } = {}) => {
+        const w = await world(['1.0.0', '1.1.0']);
+        sql('UPDATE scopes SET created_at = ?, forked_from = ? WHERE scope_id = ?', MADE, fork ? scopeId.parse(ulid()) : null, w.sid);
+        await host.admin.bindScopeVersion(staff, t, w.sid, w.pushed[which]!);
+        await host.admin.setScopeServingRef(staff, t, w.sid, w.scripts[0]!);
+        const who = personIn(w.owns[which]!, w.sid);
+        stores.set(`${w.scripts[0]} ${w.sid}`, ['another']);
+        return { ...w, who, ref: w.owns[which]! };
+      };
+
+      it.each([['an install bound to a version promoted after the app was first served in place', 1, false], ['a fork', 0, true]] as const)('an erasure and a reap ask the own script of each version it was bound to: %s', async (_, which, fork) => {
+        const { sid, who, ref } = await bound(which, { fork });
+        await ok(await shred(sid, who));
+        expect(await leftIn(ref, sid)).toEqual([['another'], ['member', 'owner']]);
+        await archive(sid);
+        await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), 409);
+        await ok(await reap(sid));
+        expect(await leftIn(ref, sid)).toEqual([[], []]);
+      });
+
+      it('asks no own script of a version it was only advanced to where it was served from, unless it was then taken off that script or the log does not add up', async () => {
+        const { slug, scripts, owns, pushed } = await world(['1.0.0', '1.1.0', '1.2.0']);
+        const sid = scopeId.parse(ulid());
+        await ok(await post('/scopes', { tenantId: t, scopeId: sid, vertical: slug }), 201);
+        await ok(await post(`/tenants/${t}/scopes/${sid}/activate`));
+        sql('UPDATE scopes SET created_at = ? WHERE scope_id = ?', MADE, sid);
+        for (const versionId of pushed) await host.admin.bindScopeVersion(staff, t, sid, versionId);
+        const asked = async () => {
+          calls.length = 0;
+          await ok(await shred(sid, dataSubjectId.parse(ulid())));
+          return [...askedOf()].sort();
+        };
+        // The first is what the app's name led to before it was served in place.
+        expect(await asked()).toEqual([scripts[0], owns[0]].sort());
+        await host.admin.setScopeServingRef(staff, t, sid, null);
+        await host.admin.setScopeServingRef(staff, t, sid, scripts[0]!);
+        expect(await asked()).toEqual([scripts[0], owns[0], owns[2]].sort());
+        sql("DELETE FROM _substrat_admin_log WHERE id = (SELECT max(id) FROM _substrat_admin_log WHERE scope_id = ? AND action = 'setScopeServingRef')", sid);
+        expect(await asked()).toEqual([scripts[0], ...owns].sort());
+        // A gap in the middle, with the script on record at the end of it.
+        await host.admin.setScopeServingRef(staff, t, sid, scripts[0]!);
+        expect(await asked()).toEqual([scripts[0], ...owns].sort());
+      });
+
+      it('asks the own script of every version since where the log no longer shows that it was made', async () => {
+        const { sid, who, ref } = await bound(1, { fork: true });
+        sql('DELETE FROM _substrat_admin_log WHERE scope_id = ?', sid);
+        await ok(await shred(sid, who));
+        expect(rowsOf(ref, sid)).toEqual(['another']);
+      });
+
+      it('leaves out a version whose script the retention removed, and reads nothing for an install made since', async () => {
+        const { sid, who, pushed } = await bound(1);
+        sql('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ?', MADE, pushed[1]);
+        calls.length = 0;
+        await ok(await shred(sid, who));
+        expect([...askedOf()].some((ref) => ref.endsWith(pushed[1]!.toLowerCase()))).toBe(false);
+        sql('UPDATE scopes SET created_at = ? WHERE scope_id = ?', new Date().toISOString(), sid);
+        const log = vi.spyOn(host.admin, 'auditLog');
+        await ok(await shred(sid, dataSubjectId.parse(ulid())));
+        expect(log.mock.calls.filter(([, filter]) => filter?.scopeId === sid && [filter.action].flat().includes('bindScopeVersion'))).toEqual([]);
+      });
     });
 
     it("a team's reap with copies stops before anything of any scope goes", async () => {

@@ -1,7 +1,8 @@
-import type { PlatformActorId, Scope, ScopeId, Vertical } from '@substrat-run/contracts';
+import type { AdminAction, AdminLogEntry, PlatformActorId, Scope, ScopeId, Vertical } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, isLiveCopyState, metaValueIn, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import { holdsToHandOut, NoAnswerInTime, withinMs } from './left-copy.js';
+import { unrecordedMovesRefusal } from './moved-from-scripts.js';
 import { firstServedAt, OTHER_SCRIPT_DEADLINE_MS, sixAtOnce, type OwnScript, type ScriptsInParts } from './other-scripts.js';
 import { landedByLedger, listingOnce, mayPredateServing, noLongerThere, wipedByLedger, type ScopeCopyCleanup } from './scope-copy-cleanup.js';
 import { isRouteMiss, isScopeNotHeld, type VerticalClient } from './vertical-client.js';
@@ -113,6 +114,8 @@ export async function asking<T>(ref: string, ask: () => Promise<T>): Promise<T> 
  * `known` is the script on record, the scope's copy ledger, and the script the app was resolved to where one was. A
  * script the ledger names is not answered: a live entry is asked as a copy is, and one whose copy was wiped
  * (`wipedByLedger`) holds nothing.
+ * One from before moves were recorded is asked for in the own script of each version it may have run in by a bind, a fork too
+ * (`scriptsBoundTo`).
  * `part` takes of the versions' own scripts what one try asks.
  * One read of the registry, and up to three more for the versions' own scripts. Those are not asked about for a scope
  * of an app with one major that was pinned to its serving script when it was made (`mayPredateServing`).
@@ -134,11 +137,13 @@ export async function earlierMajorScriptsOf(
   if (app.earlierMajors?.length === 0) throw new ControlPlaneError(503, `the earlier majors '${app.slug}' serves could not be read`);
   const refs = new Set((app.earlierMajors ?? []).map((major) => major.ref));
   let resolved = own ?? app.servingRef;
-  if (route === null || refs.size > 0 || mayPredateServing(scope, copies, app.servingRef)) {
-    const versions = await ownScriptsSince(admin, actor, app, scope.createdAt);
-    resolved ??= versions.prod;
-    for (const ref of part?.take(versions.scripts) ?? versions.scripts.map((own) => own.ref)) refs.add(ref);
-  }
+  const bound = unrecordedMovesRefusal(scope.createdAt) === null ? { scripts: [], whole: true } : await scriptsBoundTo(admin, actor, scope);
+  const versions = route === null || refs.size > 0 || !bound.whole || mayPredateServing(scope, copies, app.servingRef)
+    ? await ownScriptsSince(admin, actor, app, scope.createdAt, !bound.whole) : { scripts: [], prod: null };
+  resolved ??= versions.prod;
+  const asked = new Set(versions.scripts.map((own) => own.ref));
+  const owns = [...versions.scripts, ...bound.scripts.filter((own) => !asked.has(own.ref))];
+  for (const ref of part?.take(owns) ?? owns.map((own) => own.ref)) refs.add(ref);
   // With no script on record the one the app resolves to is asked as its own, and with another on record nothing else
   // names it. A fork never ran where its app is served unless its ledger says so.
   if (route !== null && !scope.forkedFrom && app.servingRef) refs.add(app.servingRef);
@@ -156,11 +161,11 @@ export async function earlierMajorScriptsOf(
 /**
  * The own script of each version of `app` that was prod at `since` or after, and before the app was first served in
  * place: until then its name resolved to that script. None where it was served in place by `since`. Where no record shows
- * when that was (`firstServedAt`), every version since is answered. One whose script the retention removed is not.
+ * when that was (`firstServedAt`), or with `all`, every version since is answered. One whose script the retention removed is not.
  * `prod` is the script of the one that is prod now, for an app that is not served in place.
  */
-export async function ownScriptsSince(admin: HostAdmin, actor: PlatformActorId, app: Vertical, since: string): Promise<{ scripts: OwnScript[]; prod: string | null }> {
-  const served = await firstServedAt(admin, actor, app);
+export async function ownScriptsSince(admin: HostAdmin, actor: PlatformActorId, app: Vertical, since: string, all = false): Promise<{ scripts: OwnScript[]; prod: string | null }> {
+  const served = all ? null : await firstServedAt(admin, actor, app);
   if (served !== null && served < since) return { scripts: [], prod: null };
   const moves = (await admin.listStoredChannelHistory(actor, app.slug)).filter((move) => move.channel === 'prod')
     .sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -179,6 +184,60 @@ export async function ownScriptsSince(admin: HostAdmin, actor: PlatformActorId, 
   };
 }
 
+/** Admin log rows read at a time. */
+const ROUTES_PAGE = 200;
+/** The rows that say a scope was made, and that the version or the script it ran on changed. */
+const ROUTE_ACTIONS: AdminAction[] = ['provisionScope', 'importScope', 'bindScopeVersion', 'setScopeServingRef'];
+
+/**
+ * The own script of each version `scope` may have run in by a bind, as the admin log says: of each it was bound to while
+ * no other script was on record for it. A promote binds a scope to the next version too, and leaves it in the script it
+ * serves it from. Each row that changes the script says what it was before, so the rows are followed from the first, and
+ * where they do not fit together, or do not end at the script on record, every version in them is answered. One whose
+ * script the retention removed is not. Not `whole` where the log no longer shows that the scope was made.
+ */
+async function scriptsBoundTo(admin: HostAdmin, actor: PlatformActorId, scope: Scope): Promise<{ scripts: OwnScript[]; whole: boolean }> {
+  const rows: AdminLogEntry[] = [];
+  for (let read = ROUTES_PAGE; read === ROUTES_PAGE;) {
+    const cursor = rows.at(-1)?.id;
+    const page = await admin.auditLog(actor, { tenantId: scope.tenantId, scopeId: scope.id, action: ROUTE_ACTIONS, limit: ROUTES_PAGE, ...(cursor ? { cursor } : {}) });
+    rows.push(...page);
+    read = page.length;
+  }
+  type Said = { versionId?: string; vertical?: string; servingRef?: string | null };
+  const whole = rows.some((row) => row.action === 'provisionScope' || row.action === 'importScope');
+  const changes = (row: AdminLogEntry) => 'servingRef' in ((row.after ?? {}) as Said);
+  const onRecord = (said: unknown) => (said as Said | null)?.servingRef ?? null;
+  const firstChange = rows.find(changes);
+  let on = firstChange ? onRecord(firstChange.before) : scope.servingRef ?? null;
+  let fits = whole;
+  let bound: [string, string] | undefined;
+  const all: [string, string, string][] = [];
+  const ran: [string, string, string][] = [];
+  for (const row of rows) {
+    if (changes(row)) {
+      fits &&= onRecord(row.before) === on;
+      on = onRecord(row.after);
+    }
+    const { versionId, vertical } = (row.after ?? {}) as Said;
+    if (row.action === 'bindScopeVersion' && versionId && vertical) {
+      bound = [vertical, versionId];
+      all.push([...bound, row.id]);
+    }
+    if (on === null && bound) ran.push([...bound, row.id]);
+  }
+  fits &&= on === (scope.servingRef ?? null);
+  const last = new Map<string, Map<string, string>>();
+  for (const [vertical, versionId, at] of fits ? ran : all) last.set(vertical, (last.get(vertical) ?? new Map<string, string>()).set(versionId, at));
+  const scripts: OwnScript[] = [];
+  for (const [vertical, versions] of last) {
+    for (const v of await admin.listVersions(actor, vertical)) {
+      if (v.deploymentRef && !v.bundlePrunedAt && versions.has(v.id)) scripts.push({ ref: v.deploymentRef, move: versions.get(v.id)! });
+    }
+  }
+  return { scripts, whole };
+}
+
 /**
  * Whether a script of `scripts` that failed is gone from the namespace, and took what it held with it, as the copy
  * sweep judges a script the ledger names (`noLongerThere`). Nothing takes a script off the app's record for it.
@@ -191,6 +250,34 @@ export function goneFrom({ listScripts }: Pick<ScopeScriptDeps, 'listScripts'>, 
     found?.add(ref);
     return true;
   };
+}
+
+/**
+ * How many of an app's other scripts one run asks for its reaps: each is up to four calls, and a Worker invocation may
+ * make 10,000 for everything it does. A reap keeps no place for a next one to go on from.
+ */
+export const REAP_SCRIPTS_PER_RUN = 2_000;
+
+/** A scope has more scripts to ask than are left of a run. */
+export class TooManyScripts extends ControlPlaneError {
+  constructor(readonly scopeId: ScopeId, readonly count: number, readonly most: number, /** With those of the scopes that go with it. */ readonly together = count) {
+    super(409, `scope ${scopeId} may have data in ${count} scripts of its app${together > count ? `, and with those of the installs to be reaped with it that is ${together}` : ''}, more than ` +
+      `the ${most} asked in one go: nothing of it was removed. ` +
+      (together > count ? 'Archive and reap the installs one at a time first' : "Ask staff to remove scripts of the app's old versions first"));
+  }
+}
+
+/** What the reaps of one request ask of the scripts nothing on record names. */
+export class ReapRun {
+  private asked = 0;
+
+  constructor(private readonly most = REAP_SCRIPTS_PER_RUN) {}
+
+  /** Counts the scripts of a scope before the first is asked. */
+  take(scopeId: ScopeId, scripts: number): void {
+    this.asked += scripts;
+    if (this.asked > this.most) throw new TooManyScripts(scopeId, scripts, this.most, this.asked);
+  }
 }
 
 type Asked = Pick<VerticalClient, 'listScopeTables' | 'readScopeTable' | 'readTombstoneTable'>;
