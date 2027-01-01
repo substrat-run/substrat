@@ -946,6 +946,26 @@ serves and tries again from the start after its backoff. Shown in local workerd 
 
   No other key is taken. A broker's facet, a routes facet and the platform's host read the generated
   entry's declaration, so this is a bridge: an app generates its entry before its routes move.
+- **Once every scope of an app is in a facet.** The object form can then go, by binding the supervisor
+  class as `SCOPE` in the same script. That change is not built, and until it is, no push, no promote and no
+  upload, a re-serve of what runs included, may bind `SCOPE` to `SupervisedScopeDO` (`supervisorBoundAsScope`): a scope the object form still serves would
+  be looked for in the other class, found nowhere and provisioned again, empty. What is built is what a
+  release carries for it, so that the change itself asks for no push of the app. None of it has run outside
+  local workerd:
+  - its host starts with `SCOPE` alone. `supervisedScopesFrom(env)` adds nothing where the second class is
+    not bound, in a generated entry as in one written by hand;
+  - the supervisor, asked where a scope's move stands, says `supervised` for a scope its facet holds and
+    `none` for any other: one never provisioned there, one handed back to the object form, one whose load is
+    not finished. An object that only answers to a scope's name is never taken for its facet;
+  - the object a scope moved out of stays asleep. Its alarm reads its own tombstone and runs none of the work
+    still on record there, which the facet has;
+  - a provision or a reconcile may say that the scope exists (`existing`), and is refused (409) with nothing
+    written where the deployment holds nothing of it. The platform does not send it yet;
+  - the platform can read the rewind holds (`GET /internal/switch-holds`), which live in an object of the
+    class behind `SCOPE` and would not follow the change. The answer names the class it read, so an empty one
+    from the other class is never taken for none, and a deployment that cannot answer says so;
+  - a push that carries `SupervisedScopeDO` with no `SCOPE_SUPERVISED` binding for it is refused, naming the
+    binding. Its host would start, and run every new scope in the object form without a word.
 - **Packaging.** What the upload would carry as `SCOPE_FACET` is built by the CLI's
   `bundleScopeFacet` (`packages/cli/src/scope-facet.ts`): `renderScopeFacet` from the model-emit
   the app pins, bundled with esbuild from the app's own directory, so the adapter, the

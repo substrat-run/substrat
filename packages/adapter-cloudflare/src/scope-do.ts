@@ -1,5 +1,5 @@
 import { scopeMovedRefusal } from './scope-moved.js';
-import type { EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRollbackStateWire, FacetRouteByWake, RoleDefinition } from '@substrat-run/contracts';
+import type { EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRollbackStateWire, FacetRouteByWake, RoleDefinition, ScopeStandingClass, SwitchHolds } from '@substrat-run/contracts';
 import { REWIND_REFUSED } from './rewind-refusal.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
@@ -7793,6 +7793,9 @@ function scopeClass(
       // Nor does a source a move to another script holds start one here: the seal is this store's, and no facet has it.
       const heldStill = moveSealInForce(this.moveSeal, Date.now())?.side === 'source';
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && !heldStill && (await this.facetMoveOnWake())) return;
+      // And where the supervisor class is bound as `SCOPE`, with nothing beside it, this object's own tombstone says
+      // the same: what a move left on record here is the facet's to do. Nothing is read of a store never handed on.
+      if (runtime === 'object' && !this.env.SCOPE_SUPERVISED && this.carriedAwayCopy && this.sealedForFacetHere()) return;
       this.#alarmRuns++;
       try {
         // Track B, decision (a): while a move holds this scope's calls (`holdCalls`), its alarm runs nothing and
@@ -10130,9 +10133,10 @@ function scopeClass(
      * #2314: what the orphan sweep's fence needs from this storage, read without migrating: the
      * tenant its provision receipt names (or null), and whether it holds any attachment row.
      */
-    async sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean }> {
+    async sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean; held: boolean }> {
       return {
         tenant: this.provisionedFor(),
+        held: !this.loadInPieces && (await this.holdsScope()),
         holdsAttachments:
           this.hasTable('_substrat_attachments') &&
           this.sql.exec('SELECT 1 FROM _substrat_attachments LIMIT 1').toArray().length > 0,
@@ -11802,6 +11806,11 @@ function scopeClass(
         .exec('SELECT DISTINCT scope_id, module_id FROM _substrat_switch_holds')
         .toArray()
         .map((r) => ({ scopeId: r.scope_id as string, moduleId: r.module_id as string }));
+    }
+
+    /** The whole hold for the platform, with the class this object is of: an empty one in the other class says nothing of this one's. */
+    switchHoldsRead(): SwitchHolds {
+      return { class: runtime === 'facet' ? 'supervised' : 'object', holds: this.switchHoldsAll() };
     }
 
     /**
@@ -19421,8 +19430,14 @@ function scopeClass(
       /** `wakeRoute`, the staff read: also the route's last move by the scope's own wake (`lastWakeRoute`), and the
        *  rollback by wakes (`rollback`, null where none is registered). */
       opts: { wakeRoute?: boolean } = {},
-    ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }> {
-      this.assertObjectForm('facetMoveState');
+    ): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }> {
+      // Asked of a facet, its supervisor's class is the scope class (`SCOPE` binds it) and no record of a move
+      // exists beside it: it says only whether the scope is here. Nothing held, a store handed on (to the object
+      // form or to another script) and a load not finished are all `none`, so an object that merely answers to a
+      // scope's name is never taken for its facet.
+      if (runtime === 'facet') {
+        return { class: !this.loadInPieces && (await this.holdsScope()) ? 'supervised' : 'none', registration: null, ...(opts.wakeRoute ? { rollback: null } : {}) };
+      }
       const registration = (await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY)) ?? null;
       const progress = registration ? facetMoveProgressOf(registration, this.facetMoveProgressFacts(registration)) : null;
       const cls = await this.scopeClassHere();

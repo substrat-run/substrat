@@ -20,6 +20,14 @@ export const SCOPE_SUPERVISED_BINDING = 'SCOPE_SUPERVISED';
 export const scopeClass = z.enum(['object', 'supervised']);
 export type ScopeClassName = z.infer<typeof scopeClass>;
 
+/**
+ * What a scope's standing names: the class that serves it, or `none` where the class asked holds nothing of it
+ * (the supervisor class, asked as the scope class). A name and never a yes or no, so a later one can be added: a
+ * reader that does not know it refuses the answer rather than reading it as one it knows.
+ */
+export const scopeStandingClass = z.enum([...scopeClass.options, 'none']);
+export type ScopeStandingClass = z.infer<typeof scopeStandingClass>;
+
 /** A move registered on a scope and not yet done: run by the scope's own wake (K-69). */
 export const facetMoveRegistration = z.object({
   scopeId: z.string().min(1),
@@ -125,7 +133,7 @@ export type FacetRollbackStateWire = z.infer<typeof facetRollbackState>;
 
 /** Where one scope's move stands, and how far a move under way has come (absent from an older adapter). */
 export const facetMoveState = z.object({
-  class: scopeClass,
+  class: scopeStandingClass,
   registration: facetMoveRegistration.nullable(),
   progress: facetMoveRunProgress.optional().catch(undefined),
   /** A rollback's route that the object form refuses after the facet's seal. Absent means no refusal is known
@@ -178,6 +186,16 @@ export const facetRolledBack = z.object({
 export type FacetRolledBack = z.infer<typeof facetRolledBack>;
 
 /**
+ * Every rewind hold a deployment keeps (#1819): a scope's module, or its peer (`vertical:<slug>`), switched
+ * off and held so across a rewind. They live in one object of the class behind `SCOPE`, so the platform
+ * reads them before it binds another class there. Not one scope's: the whole deployment's, read live.
+ * `class` is the class of the object that answered. It knows nothing of the other class's holds, so once
+ * `SCOPE` binds another class an empty list from that one never says that none stand.
+ */
+export const switchHolds = z.object({ class: scopeClass, holds: z.array(z.object({ scopeId: z.string().min(1), moduleId: z.string().min(1) })) });
+export type SwitchHolds = z.infer<typeof switchHolds>;
+
+/**
  * What a request for a rollback by the scope's own wakes answers. Registered already, it is answered as it
  * stands; one that stopped by itself is registered afresh. Refused, nothing is written: `not-moved` (no facet
  * serves the scope, or its move has not finished), `no-class` (the script binds no supervisor class, so it
@@ -227,7 +245,7 @@ export const facetMoveWaveScope = z.object({
   tenantId: z.string(),
   scopeId: z.string(),
   outcome: z.string(),
-  class: scopeClass.optional(),
+  class: scopeStandingClass.optional(),
 });
 export type FacetMoveWaveScope = z.infer<typeof facetMoveWaveScope>;
 
@@ -257,7 +275,7 @@ export type FacetMoveProgressQuery = z.infer<typeof facetMoveProgressQuery>;
  * Where a scope stands: `object` (nothing registered), `registered` (a move waits for the scope's wake),
  * `retrying` (a wake tried and did not finish; it tries again after a backoff), `stopped` (the move
  * stopped by itself and waits for a person: asked again or withdrawn), `supervised` (a facet serves it),
- * `unreachable` (its deployment did not answer, or answered that it cannot move scopes).
+ * `unreachable` (its deployment did not answer, answered that it cannot move scopes, or holds nothing of it).
  */
 export const facetMoveStanding = z.enum(['object', 'registered', 'retrying', 'stopped', 'supervised', 'unreachable']);
 export type FacetMoveStanding = z.infer<typeof facetMoveStanding>;
