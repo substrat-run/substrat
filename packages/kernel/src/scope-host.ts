@@ -6565,7 +6565,7 @@ export interface HostAdmin {
   recordBuilderSenderErasure(actor: PlatformActorId, entry: BuilderSenderErasureAudit): Promise<void>;
   /**
    * Track B (scope-facets.md §6): one staff move on a scope's place (a move registered, withdrawn, or a
-   * rollback), written after the scope's own answer, whatever it was. `recordCopyMark`'s shape. Throws
+   * rollback, asked for now or of the scope's own wakes), written after the scope's own answer, whatever it was. `recordCopyMark`'s shape. Throws
    * when the row cannot be written.
    */
   recordFacetMove(actor: PlatformActorId, entry: FacetMoveAudit): Promise<void>;

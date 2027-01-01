@@ -1,7 +1,7 @@
 import { knowingMoves } from './scope-moved.js';
 import type {
   EgressTenantPolicy,
-  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRollbackStateWire, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -201,6 +201,7 @@ import {
   studioRemovalKeptAudit,
   deliveryRedriveAudit,
   builderSenderErasureAudit,
+  FACET_MOVE_ADMIN_ACTIONS,
   facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
@@ -2752,7 +2753,7 @@ interface ScopeStubRpc {
   /** Track B: the rollback by wakes registered on the scope, or null. */
   facetRollbackRequested(): Promise<FacetRollbackRequest | null>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }>;
+  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -15000,7 +15001,7 @@ export class CloudflareScopeHost implements ScopeHost {
       /** Track B: one staff move on a scope's place, written after the scope's own answer. */
       recordFacetMove: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = facetMoveAudit.parse(entry);
-        await this.recordAdmin(actor, action === 'request' ? 'requestScopeFacetMove' : action === 'withdraw' ? 'withdrawScopeFacetMove' : 'rollBackScopeFacet', { tenantId, scopeId }, null, after);
+        await this.recordAdmin(actor, FACET_MOVE_ADMIN_ACTIONS[action], { tenantId, scopeId }, null, after);
       },
       /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
       recordBrokerDeadLetter: async (actor, entry) => {
@@ -16592,9 +16593,9 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Where one scope's move stands: the class serving it, and a move still owed. */
   async facetMoveStateLocal(
     scopeId: ScopeId,
-    /** `wakeRoute`: also the route's last move by the scope's own wake, which the staff read shows. */
+    /** `wakeRoute`, the staff read: also the route's last move by the scope's own wake, and the rollback by wakes. */
     opts: { wakeRoute?: boolean } = {},
-  ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }> {
+  ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }> {
     return this.objectFormStub(scopeId).facetMoveState(opts);
   }
 
