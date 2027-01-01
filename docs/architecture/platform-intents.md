@@ -733,7 +733,14 @@ read says nothing about the scope, so the ask is kept at those steps.
 An archived or suspended scope can come back with its intents. Its drain object keeps the ask, does not
 call the app for it and reads the record again a day later. Unarchiving or unsuspending the scope kicks the
 object as its last step (`afterScopeReturns`, a host option both adapters run), so the kept ask runs then
-and not at that day's end. Events asked for the lake are still shipped while a scope is held.
+and not at that day's end. A suspended tenant holds its scopes the same way, and making it active again
+kicks each of its active scopes. Events asked for the lake are still shipped while a scope is held.
+
+The scope's own wake is answered `pass` for its intents while it is held, so it stops asking instead of
+asking every fifteen minutes. An ask reads only the scope's record, which says `active` under a suspended
+tenant, so there the first ask is answered `scope` and the second `pass`, once the drain between them has
+read the tenant. What waits is then the drain object's: the run after the return comes back by itself for
+an intent it left pending, at the steps below and for as long as one is pending.
 
 **What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
 `Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object

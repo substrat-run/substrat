@@ -28,7 +28,7 @@ export const BROKER_INTENT_RETURNS_MS: readonly number[] = [15_000, 60_000, 4 * 
 
 /**
  * How long a scope's drain object leaves an archived or suspended scope alone before it reads the scope's
- * record again. Only a check: bringing the scope back kicks the object (`afterScopeReturns`).
+ * record again. Only a check: bringing the scope or its tenant back kicks the object (`afterScopeReturns`).
  */
 export const HELD_SCOPE_REST_MS = 24 * 60 * 60_000;
 
