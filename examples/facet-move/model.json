@@ -1,0 +1,52 @@
+{
+  "entities": {
+    "beat": {
+      "table": "moves_beats",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "last_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "count",
+          "last_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "note": {
+      "table": "moves_notes",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "created_at"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

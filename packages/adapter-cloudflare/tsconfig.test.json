@@ -8,5 +8,5 @@
     "resolveJsonModule": true,
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src", "test", "celld", "supplied-sweeper", "scope-facets", "broker-facets", "egress-gate", "rejection-fixtures", "store-entry", "vitest.config.ts", "vitest.supplied-sweeper.config.ts", "vitest.scope-facets.config.ts", "vitest.broker-facets.config.ts", "vitest.egress-gate.config.ts", "vitest.rejection-fixtures.config.ts", "vitest.store-entry.config.ts"]
+  "include": ["src", "test", "celld", "supplied-sweeper", "scope-facets", "broker-facets", "egress-gate", "rejection-fixtures", "store-entry", "facet-move-fixture", "vitest.config.ts", "vitest.supplied-sweeper.config.ts", "vitest.scope-facets.config.ts", "vitest.broker-facets.config.ts", "vitest.egress-gate.config.ts", "vitest.rejection-fixtures.config.ts", "vitest.store-entry.config.ts", "vitest.facet-move-fixture.config.ts"]
 }

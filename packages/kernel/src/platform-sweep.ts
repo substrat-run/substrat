@@ -168,6 +168,12 @@ export interface ConnectorSweepAnswer {
   failed: readonly { scopeId: string; error: string; said?: string; whole?: true; waitsForPerson?: ConnectorPersonWait }[];
   unsupported?: readonly { scopeId: string; reason: string }[];
   /**
+   * What a reader of an `ok` row should know although everything worked, in the connector's own words,
+   * since the connection's tenant reads it: a standing condition at the provider, say. Written as that
+   * row's detail; a sweep that did not end `ok` leaves it out.
+   */
+  notes?: readonly { scopeId: string; said: string }[];
+  /**
    * How often the connection asks to be swept, as the app's own connector declares it: the shortest over
    * its bindings. Absent where one of them declares none, or has more to read now.
    */
@@ -208,7 +214,7 @@ const waitsForPersonOf = (value: unknown): { waitsForPerson?: ConnectorPersonWai
 /** {@link ConnectorSweepAnswer} out of whatever a sweeper resolved with, or null when it says neither. */
 export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | null {
   if (typeof result !== 'object' || result === null) return null;
-  const { found, failed, unsupported, sweepEveryMinutes } = result as { found?: unknown; failed?: unknown; unsupported?: unknown; sweepEveryMinutes?: unknown };
+  const { found, failed, unsupported, notes, sweepEveryMinutes } = result as { found?: unknown; failed?: unknown; unsupported?: unknown; notes?: unknown; sweepEveryMinutes?: unknown };
   if (typeof found !== 'number' || !Array.isArray(failed)) return null;
   return {
     found,
@@ -225,6 +231,13 @@ export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | 
         ...(f.whole === true ? { whole: true as const } : {}),
         ...waitsForPersonOf(f.waitsForPerson),
       })),
+    ...(Array.isArray(notes)
+      ? {
+          notes: notes
+            .filter((n): n is { scopeId: unknown; said: string } => typeof n === 'object' && n !== null && typeof n.said === 'string' && n.said !== '')
+            .map((n) => ({ scopeId: String(n.scopeId), said: n.said.slice(0, SAID_LIMIT) })),
+        }
+      : {}),
     ...(typeof sweepEveryMinutes === 'number' ? { sweepEveryMinutes } : {}),
   };
 }
@@ -5724,7 +5737,9 @@ async function sweepConnections(
       // nothing granted or bound, and not the first sweep after one that died, whose row is what ends
       // that run of crashes for the readers of attempt rows. The adapter judges the rest.
       const mayRepeat = !openAttempt && landedCount === 0 && (landed === null || landed.granted.length + landed.bound.length === 0);
-      const row = { ...(unsupportedDetail ? { error: unsupportedDetail } : {}), elapsedMs: Date.now() - started, ...(mayRepeat ? { mayRepeat } : {}) };
+      // One sentence once, however many scopes say it: the scopes of a connection share its account.
+      const detail = [...(unsupportedDetail ? [unsupportedDetail] : []), ...new Set((answer?.notes ?? []).map((n) => n.said))].join('; ');
+      const row = { ...(detail ? { error: detail } : {}), elapsedMs: Date.now() - started, ...(mayRepeat ? { mayRepeat } : {}) };
       await record('ok', row);
       // It works again, whether or not this sweep had to call the provider to know.
       if (personWait) await host.admin.recordConnectionUse(c.id, { ok: true }, { tenantId: c.tenantId }).catch(() => undefined);

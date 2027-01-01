@@ -1,0 +1,64 @@
+{
+  "name": "facet-move-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.10.0",
+  "description": "A test fixture, pushed to TEST by hand: one small app in the versions a move of a scope's data into a facet and back is tried with (Track B, #3466). Not a workspace member, and not an example to copy",
+  "substrat": {
+    "slug": "facet-move",
+    "permissions": "src/provision.ts",
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "spec/model.ts",
+      "operations": [
+        "moveOperations"
+      ],
+      "ownerRole": "operator",
+      "attachments": true,
+      "routes": "src/routes.ts"
+    },
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        }
+      ],
+      "assets": {
+        "directory": "public"
+      }
+    }
+  },
+  "scripts": {
+    "pick": "node pick-version.mjs",
+    "entry": "substrat entry",
+    "typecheck": "substrat entry --check && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "push": "substrat entry --check && substrat push"
+  },
+  "dependencies": {
+    "@substrat-run/adapter-cloudflare": "^0.310.0",
+    "@substrat-run/attachment-extractors": "^0.2.171",
+    "@substrat-run/contracts": "^0.298.0",
+    "@substrat-run/kernel": "^0.310.0",
+    "@substrat-run/vertical-host": "^0.310.0",
+    "hono": "^4.12.30"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261023.1",
+    "@substrat-run/cli": "^0.114.1",
+    "@substrat-run/model-emit": "^0.42.1",
+    "@types/node": "^22.0.0",
+    "typescript": "^7.0.0",
+    "wrangler": "^4.151.0"
+  }
+}
