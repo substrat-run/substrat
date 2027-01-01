@@ -74,6 +74,8 @@ describe('an install with no script on record, of an app with more scripts than 
   const tooOld = new Map<string, number>();
   /** What the stored requests of a script ask for. */
   let requestKind = 'send-mail';
+  /** Scripts from before a person's logins could be read. */
+  const noLogins = new Set<string>();
   const calls: string[] = [];
   /** What a script's people door does. */
   const people: { door?: (ref: string, sid: string, who: string) => { logins: number; seats: number } } = {};
@@ -103,6 +105,8 @@ describe('an install with no script on record, of an app with more scripts than 
       }) as VerticalClient['signInRecords'],
       personLogins: async ({ scopeId: sid, principal }: { scopeId: string; principal: string }) => {
         await asked('logins');
+        // As the client says it of a deployment pushed before the route.
+        if (noLogins.has(ref)) throw new ControlPlaneError(501, `scope ${sid}'s deployment predates reading a person's logins — push the app again and retry`);
         return signIn.run(ref, t, 'SELECT sub FROM identity WHERE scope_id = ? AND principal = ? ORDER BY sub', sid, principal).map((r) => String(r['sub']));
       },
       erasePerson: async ({ scopeId: sid, principal }: { scopeId: string; principal: string }) => {
@@ -313,6 +317,7 @@ describe('an install with no script on record, of an app with more scripts than 
     onlyIn.clear();
     catalogIn.clear();
     silent.clear();
+    noLogins.clear();
     carriedTo.clear();
     tooOld.clear();
     listed = undefined;
@@ -1545,7 +1550,8 @@ describe('an install with no script on record, of an app with more scripts than 
 
       it.each(['the lookup', 'keeping them'])('and its door is not asked while %s fails', async (what) => {
         const { master, dep, who, script } = await family();
-        if (what === 'the lookup') silent.add(`${script} logins`);
+        const why = what === 'the lookup' ? /its people door was not asked: .*predates .* push the app again: naming them does not skip this$/ : /its people door was not asked: directory away/;
+        if (what === 'the lookup') noLogins.add(script);
         else {
           const hold = host.admin.holdOwedErasure!.bind(host.admin);
           vi.spyOn(host.admin, 'holdOwedErasure').mockImplementation(async (...args) => {
@@ -1555,10 +1561,10 @@ describe('an install with no script on record, of an app with more scripts than 
         }
         const res = await shred(master.sid, who);
         await ok(res);
-        expect(await dependentsOf(res)).toMatchObject([{ outcome: 'outstanding', error: expect.stringContaining('its people door was not asked'), ownData: { outcome: 'owed', kind: 'door-down' } }]);
+        expect(await dependentsOf(res)).toMatchObject([{ outcome: 'outstanding', error: expect.stringMatching(why), ownData: { outcome: 'owed', kind: 'door-down' } }]);
         expect(calls).not.toContain(`${script} door`);
         expect(loginsIn(script, dep.sid, who)).toEqual(['own']);
-        silent.clear();
+        noLogins.clear();
         vi.mocked(host.admin.holdOwedErasure!).mockRestore?.();
         await expect(run(who)).resolves.toEqual({ erased: 1, settled: 0, owed: 0 });
         expect(erased()).toEqual([await actorsOf('own')]);
@@ -1588,6 +1594,45 @@ describe('an install with no script on record, of an app with more scripts than 
         await ok(await naming());
         expect(erased().at(-1)).toEqual(named);
         expect(foundOn(dep.sid)).toEqual([]);
+      });
+
+      /** `child` is a child of `parent` (K-64): its store's calls are signed by the parent's sign-in, and it has none of its own. */
+      const childOf = (parent: ScopeId, child: ScopeId) => {
+        sql('UPDATE scopes SET parent_scope_id = ? WHERE scope_id = ?', parent, child);
+        Object.assign(host.admin, { scopeSignIn: async (_a: unknown, _t: unknown, s: string) => (s === child ? null : { issuer: ISSUER, clientId: 'app' }) });
+      };
+
+      it.each(['itself: the control', 'through the app it is a child of'])('of a child of the app its people come from, erased %s', async (how) => {
+        const { master, dep, who } = await family();
+        childOf(master.sid, dep.sid);
+        login(master.scripts[0]!, master.sid, who, 'at-parent');
+        await ok(await shred(how.startsWith('itself') ? dep.sid : master.sid, who));
+        expect(erased()).toEqual([await actorsOf('at-parent')]);
+      });
+
+      it('of a child of another app that takes its people from there, whose own door is asked first', async () => {
+        const { master, dep: parent, who } = await family();
+        const child = await withStore(['1.0.0']);
+        sql(`UPDATE vertical_versions SET manifest_json = json_set(manifest_json, '$.people', json(?)) WHERE vertical_slug = ?`, JSON.stringify({ master: parent.slug }), child.slug);
+        // The parent keeps no store of its own.
+        sql('DELETE FROM vertical_scope_stores WHERE vertical_slug = ?', parent.slug);
+        childOf(parent.sid, child.sid);
+        await ok(await shred(master.sid, who));
+        expect(calls.filter((c) => c.endsWith(' door'))).toEqual([`${parent.scripts[0]} door`, `${child.scripts[0]} door`]);
+        expect(erased()).toEqual([await actorsOf('own')]);
+      });
+
+      it('and refuses with nothing erased, asked or owed elsewhere while the logins a child needs cannot be read', async () => {
+        const { master, dep, who } = await family();
+        childOf(master.sid, dep.sid);
+        login(master.scripts[0]!, master.sid, who, 'at-parent');
+        silent.add(`${master.scripts[0]} logins`);
+        await expectOwed(await shred(master.sid, who), 503);
+        expect(calls.filter((c) => /append|redact|door/.test(c))).toEqual([]);
+        expect((await host.admin.owedErasures!(staff, t)).dependents.filter((d) => d.subjectId === who)).toEqual([]);
+        silent.clear();
+        await run(who);
+        expect(erased()).toEqual([await actorsOf('at-parent')]);
       });
 
       it('and asks an app with no scope store for no logins', async () => {
