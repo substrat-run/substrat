@@ -40,9 +40,10 @@ export interface EarlierMajorsDeps {
   retry?: <T>(fn: () => Promise<T>, waits?: MoveWaits) => Promise<T>;
 }
 
+/** Throws the refusal (`DataNotWhereServed`), or answers the scripts that hold rows of the scope: none, `to`, the one the app is served from, or both. */
 export type AskEarlierMajors = (
-  scope: Scope, slug: string, serving: { ref: string; earlier?: readonly { ref: string }[] }, to: string, waits?: MoveWaits,
-) => Promise<void>;
+  scope: Scope, slug: string, serving: { ref: string; earlier?: readonly { ref: string; versionId: string }[] }, to: string, waits?: MoveWaits,
+) => Promise<readonly string[]>;
 
 /**
  * Asked by an adopt, a bind, a rebind and a provisioning sent again before anything is written. A scope with no script on record resolves to the script
@@ -55,13 +56,25 @@ export function earlierMajorsQuestion(deps: EarlierMajorsDeps): AskEarlierMajors
   const { admin, actor, resolveRef, retry = (fn) => fn() } = deps;
   const listed = listingOnce({ listScripts: deps.listScripts });
   return async (scope, slug, serving, to, waits) => {
-    if (!serving.earlier?.length || !resolveRef || scope.servingRef) return;
-    if (scope.vertical && scope.verticalVersionId && (await admin.getVersion(actor, scope.verticalVersionId, scope.vertical))?.deploymentRef) return;
+    if (!serving.earlier?.length || !resolveRef || scope.servingRef) return [];
+    if (scope.vertical && scope.verticalVersionId && (await admin.getVersion(actor, scope.verticalVersionId, scope.vertical))?.deploymentRef) return [];
     const unrecorded = `the platform has no record of the script scope ${scope.id} runs on`;
-    const refused = (status: 409 | 503, says: string, why: string) => new DataNotWhereServed(
-      status, scope.id, `${unrecorded}, and ${says}. Nothing was changed${status === 503 ? '. Send this again' : ''}`,
-      `the platform has no record of the script it runs on, and ${why}, so it is as it was; ${status === 503 ? 'try again' : 'platform staff have to look at it first'}`,
+    const STAFF = 'platform staff have to look at it first';
+    const refused = (status: 409 | 503, says: string, why: string, next = `P${STAFF.slice(1)}`, short = STAFF) => new DataNotWhereServed(
+      status, scope.id, `${unrecorded}, and ${says}. Nothing was changed. ${status === 503 ? 'Send this again' : next}`,
+      `the platform has no record of the script it runs on, and ${why}, so it is as it was; ${status === 503 ? 'try again' : short}`,
     );
+    // Where one earlier script has all its rows, the install can be put on record there: a bind to the version it serves does that.
+    const wayOut = (holders: readonly string[]): [next: string, short: string] | [] => {
+      const at = holders.length === 1 ? serving.earlier?.find((m) => m.ref === holders[0]) : undefined;
+      if (!at) return [];
+      const coming = scope.status === 'provisioning';
+      return [
+        `To run it in '${at.ref}', with its rows, bind it to the version that script serves: \`substrat scope bind ${scope.id} --version ${at.versionId}\` ` +
+          `(POST /tenants/${scope.tenantId}/scopes/${scope.id}/version)${coming ? ', then activate it. Only if none of those rows are needed, archive and delete the install, and install the app again' : ''}`,
+        `bind it to version ${at.versionId}, which that script serves, to run it there`,
+      ];
+    };
     const holding: string[] = [];
     const left: { ref: string; mark: string }[] = [];
     // Thrown once every script was asked: rows that another one has say more. One that never can say comes before one that cannot now.
@@ -96,12 +109,12 @@ export function earlierMajorsQuestion(deps: EarlierMajorsDeps): AskEarlierMajors
     }
     if (holding.some((ref) => ref !== to && ref !== serving.ref)) {
       throw refused(409, `its rows are in ${holding.map((ref) => `'${ref}'`).join(' and ')}. App '${slug}' is served from '${serving.ref}' now, and moved to '${to}' the ` +
-        "scope would be served without the rows an earlier major's script holds", "an earlier major's script holds its data");
+        "scope would be served without the rows an earlier major's script holds", "an earlier major's script holds its data", ...wayOut(holding));
     }
     if (unsaid) throw unsaid;
-    // A copy whose data went to the serving script, and is there, is what a move leaves.
-    const astray = left.filter(({ mark }) => !(holding.length > 0 && carriedAwayTo(mark) === serving.ref));
-    if (astray.length === 0) return;
+    // A copy whose data went to a script that has it is what a move leaves. Any that has rows here is `to` or the serving one.
+    const astray = left.filter(({ mark }) => !holding.includes(carriedAwayTo(mark) ?? ''));
+    if (astray.length === 0) return holding;
     const went = ({ ref, mark }: { ref: string; mark: string }): string => {
       const to = carriedAwayTo(mark);
       return `the copy in '${ref}' was ${to === null || to.startsWith(CLASS_MOVE_MARK_PREFIX) ? carriedAwayPhrase(mark) : `carried to '${to}'`} and wiped`;

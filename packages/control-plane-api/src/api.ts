@@ -8787,14 +8787,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * One still provisioning, a preview and a fork go on as their app resolves by slug: refused while that store holds
    * data (`holdsData`), and while it cannot be asked, since nothing names it once the scope runs on `to`. Any
    * install's rows may be in an earlier major's script, which is asked first (`earlierMajorsQuestion`).
+   *
+   * Answers the script to record with the bind, if any: bound to `versionId`, the one an earlier major serves, an
+   * install whose rows are all in that major's script runs there, and not in the version's own.
    */
-  const refuseLeavingUnrecordedStore = async (c: ReqCtx, scope: Scope, to: string, withinApp = false): Promise<void> => {
-    if ((await routeOf(c, scope)) !== null) return;
+  const refuseLeavingUnrecordedStore = async (
+    c: ReqCtx, scope: Scope, to: string, { withinApp = false, versionId }: { withinApp?: boolean; versionId?: string } = {},
+  ): Promise<string | undefined> => {
+    if ((await routeOf(c, scope)) !== null) return undefined;
     // First, so that the answer says where the rows are: an adopt, which the next refusal names, is refused for them too.
     if (scope.vertical && isPrimaryScope(scope)) {
       const slug = await registeredSlugOf(deploymentLadder(c), c.get('actor'), scope.tenantId, scope.vertical);
       const serving = await servingIfAny(c.var.admin, c.get('actor'), slug);
-      if (serving) await earlierMajorsOf(c)(scope, slug, serving, to);
+      const major = versionId === undefined ? undefined : serving?.earlier?.find((m) => m.versionId === versionId);
+      const holding = serving ? await earlierMajorsOf(c)(scope, slug, serving, major?.ref ?? to) : [];
+      if (major && holding.length === 1 && holding[0] === major.ref) return major.ref;
     }
     if (scope.vertical && scope.status !== 'provisioning' && isPrimaryScope(scope) && !withinApp) {
       throw new ControlPlaneError(
@@ -8810,7 +8817,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     let held: boolean;
     try {
       const holder = await verticalForScope(c, scope);
-      if (!holder || holder.scriptRef === to) return;
+      if (!holder || holder.scriptRef === to) return undefined;
       held = await storeHoldsData(holder, scope.id, retryTransient);
     } catch (e) {
       throw new ControlPlaneError(
@@ -8819,7 +8826,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `could not say whether it holds the scope's data (${e instanceof Error ? e.message : String(e)}). Nothing was changed. Send this again`,
       );
     }
-    if (!held) return;
+    if (!held) return undefined;
     throw new ControlPlaneError(
       409,
       `scope ${scope.id} has data in the script app '${scope.vertical}' is served from, and the platform has no record that it runs there, ` +
@@ -9782,7 +9789,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ControlPlaneError(400, '`leaveClasses` is for a move onto another app: one within the app names what it left in its answer. Nothing was moved');
     }
     // One in use never moves without its data, served first or not: `refuseInUse` below says so.
-    if (!opts.abandonData || scope.status === 'provisioning') await refuseLeavingUnrecordedStore(c, scope, serving.ref, scope.vertical === target);
+    if (!opts.abandonData || scope.status === 'provisioning') await refuseLeavingUnrecordedStore(c, scope, serving.ref, { withinApp: scope.vertical === target });
     // Judged before anything is copied, and again right before the route flips.
     let approval = await opts.approve(scope, serving.versionId);
     // #2347: the review binding is the rebind's own; what the host's bind takes is the rest.
@@ -11080,6 +11087,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       environmentAcknowledge?: EnvironmentServeAcknowledgement;
       snapshot?: boolean;
       clearServingRef?: boolean;
+      /** The script an install with none on record runs on, recorded by the bind itself. Nothing is carried to it. */
+      servingRef?: string;
       /** The same carry again, from a fresh export (#1722 r12): what step 0 runs when the source
        *  changed after this one's export, told which move it replaces. Without it, a changed source refuses the bind. */
       recarry?: (replaces?: string) => Promise<Carried | null>;
@@ -11168,6 +11177,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ...(opts.environmentAcknowledge ? { environmentAcknowledge: opts.environmentAcknowledge } : {}),
           ...(opts.approval ? { approval: opts.approval } : {}),
           ...(opts.snapshot ? { snapshot: true } : {}),
+          ...(opts.servingRef ? { servingRef: opts.servingRef } : {}),
           expectedVersionId: scope.verticalVersionId ?? null,
           ...(carried ? { expectedErasureEpoch: carried.erasureEpoch } : {}),
           ...(unpins ? {} : confirmMove),
@@ -19447,6 +19457,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // A version whose archive script the retention deleted routes nowhere: refused after the
     // admission read above and before any carry, snapshot or bind, which would otherwise move data onto a script that no longer exists.
     let unrecordedTo: string | undefined;
+    let recordedAt: string | undefined;
     {
       // By the registered name: an install may name its app without the team's prefix (#417).
       const target = await c.var.admin.getVersion(actor, versionId,
@@ -19454,8 +19465,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
       if (pruned) throw pruned;
       if (scope && target?.deploymentRef && options.resolveVerticalVersion) {
-        await refuseLeavingUnrecordedStore(c, scope, target.deploymentRef);
-        if (scope.status === 'provisioning') unrecordedTo = target.deploymentRef;
+        recordedAt = await refuseLeavingUnrecordedStore(c, scope, target.deploymentRef, { versionId });
+        if (scope.status === 'provisioning' || recordedAt) unrecordedTo = target.deploymentRef;
       }
     }
     // Judged before anything moves, and again right before the bind when something was copied in between.
@@ -19491,12 +19502,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // Asked again as the scope is now: one that came up since is judged as an install that is up.
       if (unrecordedTo && !carried) {
         const now = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
-        if (now) await refuseLeavingUnrecordedStore(c, now, unrecordedTo);
+        if (now) recordedAt = await refuseLeavingUnrecordedStore(c, now, unrecordedTo, { versionId });
       }
       moved = await bindAfterCarry(c, scope, versionId, carried, {
         ...opts,
         ...(approval ? { approval } : {}),
         clearServingRef: repairPreviewPin,
+        ...(recordedAt ? { servingRef: recordedAt } : {}),
         recarry: (replaces) => carryOntoVersion(c, scope, versionId, { dropServingRef: repairPreviewPin, replaces }),
       });
     };

@@ -315,6 +315,7 @@ export {
   type PlatformRequestOutcome,
   type PlatformDrainReport,
   type PeerInvokeDeps,
+  type ProvisionChildDeps,
   type ProvisionSiblingDeps,
   type ProvisionSiblingInput,
   type ProvisionChildInput,

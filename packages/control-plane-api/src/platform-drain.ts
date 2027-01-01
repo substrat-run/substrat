@@ -1280,7 +1280,7 @@ export async function adoptServingForProvisioning<S extends Scope | undefined>(
   host: Pick<ScopeHost, 'admin'>,
   actor: PlatformActorId,
   scope: S,
-  { ask, ranIn }: { ask?: AskEarlierMajors | undefined; ranIn?: { ref: string | undefined } } = {},
+  { ask, ranIn }: { ask?: AskEarlierMajors | null; ranIn?: { ref: string | undefined } } = {},
 ): Promise<S | string> {
   if (!scope?.vertical || scope.servingRef || scope.status !== 'provisioning') return scope;
   const serving = await servingIfAny(host.admin, actor, scope.vertical);
@@ -1343,9 +1343,12 @@ export interface ProvisionSiblingDeps {
   patchScriptBindings?: PatchScriptBindingsFn;
   /** The held scope copies, read so that a scope id is used once. */
   scopeBackups?: Pick<ScopeBackupStore, 'holds'>;
-  /** Whether an earlier major's script may have the rows of a scope with no script on record (`earlierMajorsQuestion`). */
-  askEarlierMajors?: AskEarlierMajors;
+  /** Whether an earlier major's script may have the rows of a scope with no script on record (`earlierMajorsQuestion`). Null asks nothing, and a caller says so. */
+  askEarlierMajors: AskEarlierMajors | null;
 }
+
+/** A child runs in its parent's script, so no other is asked for its rows. */
+export type ProvisionChildDeps = Omit<ProvisionSiblingDeps, 'askEarlierMajors'>;
 
 export interface ProvisionSiblingInput {
   tenantId: TenantId;
@@ -1401,8 +1404,8 @@ export async function provisionSiblingScope(
  * anything. That refusal is returned as `refusal`, so the drain settles it at once. The vertical's
  * provision callback carries the parent and the child's type.
  */
-export async function provisionChildScope(deps: ProvisionSiblingDeps, input: ProvisionChildInput): Promise<ProvisionSiblingResult> {
-  return provisionScopeBeside(deps, input, { scopeType: input.scopeType });
+export async function provisionChildScope(deps: ProvisionChildDeps, input: ProvisionChildInput): Promise<ProvisionSiblingResult> {
+  return provisionScopeBeside({ ...deps, askEarlierMajors: null }, input, { scopeType: input.scopeType });
 }
 
 async function provisionScopeBeside(
@@ -1613,7 +1616,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
  * own scope only. Idempotent as `provision-sibling` is: the child's id follows from the request. The host's refusal of the link settles `failed` at once; a vertical's
  * refusal stays `pending`, as a sibling's does.
  */
-export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformRequestHandler {
+export function provisionChildHandler(deps: ProvisionChildDeps): PlatformRequestHandler {
   return async (ctx, request) => {
     const parsed = provisionChildPayload.safeParse(request.payload);
     if (!parsed.success) return malformedPayload('provision-child', parsed.error);
@@ -2193,8 +2196,8 @@ export interface ManagedTenantDeps {
   hostnameDomain?: string;
   /** The held scope copies, which `provision-tenant` reads so that a scope id is used once. */
   scopeBackups?: Pick<ScopeBackupStore, 'holds'>;
-  /** Whether an earlier major's script may have the rows of a scope with no script on record (`earlierMajorsQuestion`). */
-  askEarlierMajors?: AskEarlierMajors;
+  /** Whether an earlier major's script may have the rows of a scope with no script on record (`earlierMajorsQuestion`). Null asks nothing, and a caller says so. */
+  askEarlierMajors: AskEarlierMajors | null;
 }
 
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */

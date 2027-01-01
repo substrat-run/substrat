@@ -528,6 +528,12 @@ be asked. A script that cannot say just now is a **503**, and the call may be se
 of these cases. With `--vertical`, and in a promote, the other installs still move. A bind and a
 `scope rebind` of such an install are refused in the same way, and so is provisioning it again while it has not come up.
 
+Where one earlier major's script has all the rows, the refusal names the way on: bind the install to the version that
+major serves (`substrat scope bind <scopeId> --version <versionId>`). The install is then on record in that
+script and runs there with its rows, and one that was still provisioning is activated next. It moves to the newest major
+later as any install on an earlier major does. With rows in more than one script, or a script that never can say,
+platform staff look first.
+
 ### A rebind answers one review {#a-rebind-answers-one-review}
 
 `substrat scope rebind <scopeId> --to <vertical>` moves a scope onto another app's serving

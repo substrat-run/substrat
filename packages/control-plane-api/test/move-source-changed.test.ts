@@ -1977,6 +1977,8 @@ describe('a move whose source changes after its copy was read', () => {
       expect(text).toContain(both ? `its rows are in '${w.earlier}' and '${w.current}'` : `its rows are in '${w.earlier}'. `);
       expect(text).toContain('Nothing was changed');
       expect(text).not.toContain('kept-copy');
+      // The bind it names is open only where one script has all of them.
+      expect([text.includes('scope bind'), text.includes('Platform staff have to look')]).toEqual([!both, both]);
       expect([storeOf(w.earlier, w.sid).ids, storeOf(w.current, w.sid).ids]).toEqual([OWN, both ? OWN : []]);
       await asItWas(w);
     });
@@ -2065,7 +2067,7 @@ describe('a move whose source changes after its copy was read', () => {
       const res = await plane.request(`/tenants/${t}/scopes/${w.sid}/adopt-serving`, { method: 'POST', headers, body: '{}' });
       const text = await res.text();
       expect([res.status, text]).toEqual([409, expect.stringMatching(says)]);
-      expect(text).toMatch(/sending this again does not change that.*Nothing was changed"/);
+      expect(text).toMatch(/sending this again does not change that.*Nothing was changed\. Platform staff have to look at it first"/);
       await asItWas(w);
     });
 
@@ -2148,7 +2150,7 @@ describe('a move whose source changes after its copy was read', () => {
     ])('no other door leaves those rows behind: %s', async (_, status, go) => {
       const w = await world({ status });
       w.fill(w.earlier);
-      for (const v of [w.v2, w.next]) {
+      for (const v of [w.v1, w.next]) {
         const res = await go(w, v);
         expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`its rows are in '${w.earlier}'. `)]);
         await asItWas(w);
@@ -2264,6 +2266,67 @@ describe('a move whose source changes after its copy was read', () => {
             expect(settled.get(first.id)?.status).toBe('done');
           }
         });
+    });
+
+    describe('the door its refusal names: a bind to the version the earlier script serves', () => {
+      const bind = (sid: ScopeId, versionId: string) => post(`/tenants/${t}/scopes/${sid}/version`, { versionId });
+
+      it.each(['provisioning', 'active'])('puts an install that is %s on record there, and it is up with its rows', async (status) => {
+        const w = await world({ status });
+        w.fill(w.earlier);
+        // Every door to the newest script is closed, and says which one is open.
+        for (const res of [await w.adopt(), await bind(w.sid, w.next)]) {
+          const text = await res.text();
+          expect(res.status, text).toBe(409);
+          expect(text).toContain(`substrat scope bind ${w.sid} --version ${w.v2}`);
+          expect(text.includes('delete the install')).toBe(status === 'provisioning');
+        }
+        await asItWas(w);
+
+        const res = await bind(w.sid, w.v2);
+        expect(res.status, await res.clone().text()).toBe(200);
+        if (status === 'provisioning') {
+          const up = await post(`/tenants/${t}/scopes/${w.sid}/activate`);
+          expect(up.status, await up.clone().text()).toBeLessThan(300);
+        }
+        expect(await host.admin.getScopeRecord(staff, t, w.sid)).toMatchObject({ status: 'active', servingRef: w.earlier, verticalVersionId: w.v2 });
+        expect([await routed(w.sid), storeOf(w.earlier, w.sid).ids, storeOf(w.current, w.sid).ids]).toEqual([w.earlier, OWN, []]);
+      });
+
+      it.each([
+        ['each of the two scripts has rows', (w: World) => { w.fill(w.earlier); w.fill(w.current); }, 409],
+        ['the serving script alone has them', (w: World) => w.fill(w.current), 409],
+        ['the serving script cannot say', (w: World) => { w.fill(w.earlier); hooks.listing = silent(w.current); }, 503],
+      ] as const)('is closed while %s', async (_, arrange, status) => {
+        const w = await world({ status: 'provisioning' });
+        arrange(w);
+        expect((await bind(w.sid, w.v2)).status).toBe(status);
+        await asItWas(w);
+      });
+
+      it('is open while the serving script holds only the mark of a copy whose data went there', async () => {
+        const w = await world({ status: 'provisioning' });
+        w.fill(w.earlier);
+        hooks.marks = { [w.current]: w.earlier };
+        expect((await bind(w.sid, w.v2)).status).toBe(200);
+        expect(await routed(w.sid)).toBe(w.earlier);
+      });
+
+      it('records the version alone where no script has rows, as before', async () => {
+        const w = await world({ status: 'provisioning' });
+        expect((await bind(w.sid, w.v2)).status).toBe(200);
+        expect(await record(w.sid)).toEqual({ vertical: w.slug, servingRef: null, versionId: w.v2 });
+      });
+
+      it('records nothing when rows came into the serving script before its write', async () => {
+        const w = await world({ status: 'active' });
+        w.fill(w.earlier);
+        let looks = 0;
+        hooks.listing = (ref) => { if (ref === w.current && ++looks === 2) w.fill(w.current); };
+        expect((await bind(w.sid, w.v2)).status).toBe(409);
+        expect(looks).toBe(2);
+        await asItWas(w);
+      });
     });
 
     it.each([['has its rows in the earlier script', 409], ['has a script that cannot say', 503]] as const)('for the whole app, one that %s is named and the others are adopted', async (_, status) => {

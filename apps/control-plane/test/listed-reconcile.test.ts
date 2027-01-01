@@ -383,7 +383,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
         },
       },
     });
-  const deps = (host: CloudflareScopeHost) => ({ host, actor: staff, resolveVerticalForScope: async () => deployment });
+  const deps = (host: CloudflareScopeHost) => ({ host, askEarlierMajors: null, actor: staff, resolveVerticalForScope: async () => deployment });
 
   let host: CloudflareScopeHost;
   const t = tenantId.parse(ulid());
