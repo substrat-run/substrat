@@ -12,6 +12,7 @@ import { MIGRATION_PROOF_KEY } from '../src/migration-proof.js';
 import { PURGE_ALARM_KEY } from '../src/scope-do.js';
 import type { ScopePlatformCall, SupervisedReply } from '../src/scope-facets.js';
 import { SUPERVISED_ARMING } from '../src/scope-supervisor-do.js';
+import { FIRST_DUE_MODULES, FIRST_DUE_TICK } from './fixture/first-due-module.js';
 import { firstDueFacetHost, firstDueFacetScript, HELD_PREARM_MS, type FirstDueFacetEnv } from './fixture/worker.js';
 
 const e = env as unknown as FirstDueFacetEnv;
@@ -45,7 +46,7 @@ const CASES: Case[] = [
     name: 'dueScheduleGate',
     // The pair as a commit leaves it, before a pass has said its sweeper takes the scope's schedules.
     stage: (s) => stubOf(s).fixturePut!(PURGE_ALARM_KEY, { tenantId: tenant, scopeId: s }),
-    call: (s) => stubOf(s).dueScheduleGate!('sched/tick', tenant, s, 'deferrable'),
+    call: (s) => stubOf(s).dueScheduleGate!(FIRST_DUE_TICK, tenant, s, 'deferrable'),
     wrote: async (s) => ((await stubOf(s).fixtureGet!(PURGE_ALARM_KEY)) as { schedules?: true } | null)?.schedules === true,
   },
   {
@@ -103,8 +104,8 @@ describe('a call sent before the alarm is armed', () => {
     // The first start after the provision asks for its reconcile and stamps its pass: written once.
     await restart(s);
     await stubOf(s).migrate!();
-    // Both hourly schedules have just run, or the scope wants a wake at once for them.
-    for (const op of ['sched/tick', 'freshness:sched.ticked']) await stubOf(s).recordScheduleRun!(op, new Date().toISOString(), 'ok', 'schedule');
+    // Every schedule has just run, or the scope wants a wake at once for it.
+    for (const op of FIRST_DUE_MODULES.flatMap((m) => (m.manifest.schedules ?? []).map((d) => d.operation))) await stubOf(s).recordScheduleRun!(op, new Date().toISOString(), 'ok', 'schedule');
   });
   afterAll(() => void Object.assign(firstDueFacetScript(), { version: undefined }));
 

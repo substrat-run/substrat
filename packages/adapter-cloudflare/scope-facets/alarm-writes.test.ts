@@ -229,7 +229,7 @@ describe('the supervisor\'s alarm writes', () => {
     expect(Object.keys(calls).sort()).toEqual([...SUPERVISED_READS].sort());
     for (const [method, args] of Object.entries(calls)) {
       const before = await stub.storageDigest();
-      await promote(stub);
+      await promote(stubIn(e.HELD_SCOPE, s));
       // A read that refuses still must not write.
       await stub[method]!(...args).catch(() => undefined);
       expect({ method, digest: await stub.storageDigest() }).toEqual({ method, digest: before });
