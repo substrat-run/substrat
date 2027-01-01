@@ -123,6 +123,7 @@ describe('a plugin inside its host app (#3535)', () => {
     expect(() => app.forPlugin('bins')).toThrow(/not a plugin and its major/);
     expect(await app.forPlugin(PLUGIN).pluginStateLocal(s)).toEqual({ plugin: PLUGIN, tenantId: t, carried: 'yes', deleted: false });
     expect(await app.forPlugin(PLUGIN).facetMoveStateLocal(s)).toEqual({ class: 'plugin', registration: null });
+    expect(app.forPlugin(PLUGIN).scopeObjectIdLocal(s)).toBe(e.PLUGIN_SCOPE.idFromName(s).toString());
     expect(await app.forPlugin('bins@2').facetMoveStateLocal(s)).toEqual({ class: 'none', registration: null });
   });
 

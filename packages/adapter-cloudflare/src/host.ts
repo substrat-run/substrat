@@ -6769,7 +6769,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * is held here, because the platform asks the script its directory says holds the scope's data.
    */
   scopeObjectIdLocal(scopeId: ScopeId): string {
-    return this.scopeNs.idFromName(scopeId).toString();
+    // #3535: a plugin's scope has one object, in the plugin's class.
+    return (this.plugin === undefined ? this.scopeNs : this.pluginNs!).idFromName(scopeId).toString();
   }
 
   /**
@@ -6777,7 +6778,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * where it runs one. Cloudflare bills the two objects apart, and a scope in a facet uses both.
    */
   supervisedScopeObjectIdLocal(scopeId: ScopeId): string | null {
-    return this.supervisedNs?.idFromName(scopeId).toString() ?? null;
+    return this.plugin === undefined ? (this.supervisedNs?.idFromName(scopeId).toString() ?? null) : null;
   }
 
   /** This host's own scope's attachment bytes (#2501), the vertical-host read; refused as the size is. */

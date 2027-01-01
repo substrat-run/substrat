@@ -1912,8 +1912,8 @@ and nothing installs one.
   (`<app>@<major>`) and the tenant in the object's own table, once. The same again changes nothing. Another plugin,
   another major or another tenant is refused. The facet's storage never holds the record.
 - **The caller names the plugin.** `forPlugin('<app>@<major>')` on the app's scope host is a view whose every call goes
-  to this class and names the plugin. The app's own scope class is never asked, and a name that is not the
-  scope's own is refused. An object no provision reached is refused too.
+  to this class and names the plugin. The scope is never opened as one of the app's, and a name that is not the
+  scope's own is refused. (A deployment's rewind holds are kept in one place for all its scopes, a plugin's too.) An object no provision reached is refused too.
 - **It loads the plugin's code and no other.** A script publishes the plugins it carries on `globalThis`
   (`PLATFORM_PLUGINS_KEY`): for each name a version, a digest, a protocol number and the facet's text. The isolate id
   names the plugin, its version, the digest, the tenant and the app, so an update restarts the facet over the same rows.
