@@ -79,6 +79,10 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('claimStoreDriverRebuild', DRIVERS, 'registry'),
   row('advanceStoreDriverRebuild', DRIVERS, 'registry'),
 
+  row('provisionScopeRow', TENANT, 'tenant', 'none',
+    'A new scope’s row and the admin row of its creation, judged against the tenant’s other scopes and written in one unit: all D. ' +
+    'The serving script it is born on is G’s (`verticals`), read here in the same unit. For a cut-over tenant the unit is its ' +
+    'object’s (`provisionScopeIn`), and that script is read before the object is asked.'),
   row('transitionScopeOrRefusal', TENANT, 'tenant', 'none', 'Read-decide-write on the scope and its tenant’s status: both in D.'),
   row('archiveScopeFamilyOrRefusal', TENANT, 'tenant', 'none', 'A scope and its children (#2995): one tenant’s rows, so one object.'),
   row('defineRoleOrRefusal', TENANT, 'tenant'),
