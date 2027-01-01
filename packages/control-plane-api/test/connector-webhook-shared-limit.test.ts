@@ -159,9 +159,10 @@ describe('the shared limit on refused webhook calls (#4806)', () => {
     // The other connection, and another caller at this one, each have a limit of their own.
     expect(await w.send(PER_MINUTE, { to: quiet })).toEqual({ 404: PER_MINUTE });
     expect(await w.send(PER_MINUTE, { from: 'ip:203.0.113.8' })).toEqual({ 404: PER_MINUTE });
-    // The same caller's verified calls to the other connection never ask the counter.
+    // The same caller's verified calls to the other connection never ask the counter. All in one copy, past
+    // its own limit: a call that verifies gives its place back.
     const asked = w.asked().length;
-    expect(await w.send(PER_MINUTE + 6, { to: quiet, good: true })).toEqual({ 200: PER_MINUTE + 6 });
+    expect(await w.send(PER_MINUTE + 6, { to: quiet, good: true, copy: 0 })).toEqual({ 200: PER_MINUTE + 6 });
     expect(w.asked()).toHaveLength(asked);
   });
 
@@ -213,8 +214,11 @@ describe('the shared limit on refused webhook calls (#4806)', () => {
       const refused = await one({ copy });
       expect([refused.status, refused.headers.get('retry-after')]).toEqual([429, '60']);
     }
-    // And the copy's own limit on what does not verify still holds for the caller it lets past.
+    // And the copy's own limit on what does not verify still holds for the caller it lets past,
+    // and what it refuses them while they are stopped is not asked of the counter.
+    const asked = w.asked().length;
     await w.send(PER_MINUTE, { copy: 1 });
+    expect(w.asked()).toHaveLength(asked);
     expect((await one({ copy: 1 })).status).toBe(429);
     // Ten minutes after the last one verified, the copy has no reason to let it past.
     w.at.now += 10 * 60_000 + 1;
