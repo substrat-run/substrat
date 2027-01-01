@@ -1595,7 +1595,7 @@ counts. **The report moves nothing.** It deletes no scope and changes no retenti
 **Which scopes the platform has not reached** is another staff read, `GET /scope-visits` (#3540): every
 active scope whose storage gauge holds no reading from the last 30 hours, with `not-tried`, `no-answer` or
 `failed`, and a code for what stood in the way (`no-deployment`, `script-gone`, `unreachable`, `timed-out`,
-`refused`, `too-old` or `threw`), never the app's own words. The gauge reads a scope on the visit it gets each day, so its newest reading is its last visit.
+`refused`, `unsupported` or `threw`), never the app's own words. The gauge reads a scope on the visit it gets each day, so its newest reading is its last visit.
 
 **Not tenant export** — that is the next section, and deliberately a separate act: deleting a
 tenant and handing a tenant its data are different requests, arriving from different people,

@@ -358,7 +358,7 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
     const r = reader((s) => (s === old ? new StorageReadUnsupported('cannot read a database size (501); redeploy it') : new Error('boom')));
     const report = await sweep(host, { drainPlatformRequestsFn: async () => drained, storageGauge: { read: r.read } });
     // Both are recorded as failing attempts, so /meters names them…
-    expect(recorded.find((x) => x.scopeId === old)).toMatchObject({ bytes: null, error: expect.stringMatching(/501/), code: 'too-old' });
+    expect(recorded.find((x) => x.scopeId === old)).toMatchObject({ bytes: null, error: expect.stringMatching(/501/), code: 'unsupported' });
     expect(recorded.find((x) => x.scopeId === broken)).toMatchObject({ bytes: null, error: 'boom', code: 'threw' });
     // …but only the ordinary failure reaches `errors`, which the failure digest mails.
     expect(report.errors).toEqual([{ kind: 'storage', id: broken, error: 'boom' }]);
@@ -395,7 +395,7 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
     ['timed-out', { status: 504, message: 'no answer' }],
     ['refused', { status: 404, message: 'the app does not hold it' }],
     ['refused', new ScopeNotHeld('not held')],
-    ['too-old', { status: 501, message: 'not served' }],
+    ['unsupported', { status: 501, message: 'not served' }],
     ['threw', { status: 500, message: 'broke' }],
     ['threw', 'a string'],
   ])('a visit that failed is %s by what its error carries', (code, err) => {

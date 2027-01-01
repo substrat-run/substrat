@@ -124,9 +124,10 @@ export const STORAGE_HISTORY_LIMIT_DEFAULT = 1_000;
 /**
  * Why a scope could not be visited (#3540), as a code: `no-deployment` (its app resolves to none), `script-gone` (the
  * deployment's script is not there), `unreachable` (the call got no answer), `timed-out`, `refused` (the app answered
- * no), `too-old` (the app was built before the platform could ask), and `threw` for any other fault.
+ * no), `unsupported` (the app does not answer this question: it was built before the platform could ask, or never will),
+ * and `threw` for any other fault.
  */
-export const SCOPE_VISIT_FAILURES = ['no-deployment', 'script-gone', 'unreachable', 'timed-out', 'refused', 'too-old', 'threw'] as const;
+export const SCOPE_VISIT_FAILURES = ['no-deployment', 'script-gone', 'unreachable', 'timed-out', 'refused', 'unsupported', 'threw'] as const;
 export type ScopeVisitFailure = (typeof SCOPE_VISIT_FAILURES)[number];
 
 /** A visit that failed for a reason its caller knows and the error's status does not say. */
@@ -141,7 +142,7 @@ export function scopeVisitFailureOf(err: unknown): ScopeVisitFailure {
   const e = (typeof err === 'object' && err !== null ? err : {}) as { visitFailure?: unknown; unsupported?: unknown; notHeld?: unknown; status?: unknown; message?: unknown };
   const named = SCOPE_VISIT_FAILURES.find((code) => code === e.visitFailure);
   if (named) return named;
-  if (e.unsupported === true || e.status === 501) return 'too-old';
+  if (e.unsupported === true || e.status === 501) return 'unsupported';
   if (e.notHeld === true) return 'refused';
   // The dispatch's own sentence for a script that is not in its namespace, behind the client's 502.
   if ((e.status === undefined || e.status === 502) && typeof e.message === 'string' && e.message.includes('Worker not found')) return 'script-gone';
