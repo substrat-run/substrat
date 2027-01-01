@@ -420,10 +420,10 @@ export const facetMoveTriesDetail = (tries: number, lastError: string, stalledTw
   'quiet hour, which starts the count afresh, or withdraw the move. Withdraw it before promoting a version built on an older ' +
   'adapter, which tries a stopped move again without this bound';
 
-/** `facetMoveTriesDetail` for a rollback by wakes: the facet serves, and the copy wiped is the object form's. */
+/** `facetMoveTriesDetail` for a rollback by wakes: the facet serves, and the object form's copy is the one not kept: wiped now or, where the facet cannot be asked, later. */
 export const facetRollbackTriesDetail = (tries: number, lastError: string): string =>
   `the rollback failed ${tries} tries that copied and stopped by itself (last: ${lastError}). The facet serves the scope, whole, and the ` +
-  'copy in its own object is wiped. A scope that takes writes all through a copy may never seal: ask again in a quiet hour, which ' +
+  'copy in its own object is not kept. A scope that takes writes all through a copy may never seal: ask again in a quiet hour, which ' +
   'starts the count afresh, or withdraw the rollback';
 
 /**
