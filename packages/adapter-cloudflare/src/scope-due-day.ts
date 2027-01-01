@@ -5,11 +5,12 @@
  * Two counts per UTC day, kept in the evidence table under a source of their own ({@link SCOPE_DUE_DAY_SOURCE}), each
  * with its own limit:
  *
- * - `calls`: the scopes the pass asks for their intents on the net's account (the overdue rows, and the daily canary).
- *   Reserved before they are made, and corrected to what was made at the pass's end, so a pass that is killed leaves
- *   the count too high, never too low. A pass is let through while the day's count is under the limit, whatever it
- *   reserves, so a day ends at most ONE pass's reservation over it, overlapping passes included: the reservation is
- *   added in the turn that judged the limit, so the next pass already sees it.
+ * - `calls`: the scopes the pass asks for their intents on the net's account (the overdue rows, and the daily canary),
+ *   and the calls it makes to scopes' drain objects to bring the index's rows up to date, which only the net makes.
+ *   Reserved before they are made, and the asks corrected to what was made at the pass's end, so a pass that is killed
+ *   leaves the count too high, never too low. A reservation is let through while the day's count is under the limit,
+ *   whatever its size, so a day ends at most ONE pass's reservation over it, overlapping passes included: it is added
+ *   in the turn that judged the limit, so the next one already sees it.
  * - `indexWrites`: the notes and clears that changed a scope's row, counted in the transaction that changed it. Never
  *   over its limit.
  *
@@ -118,11 +119,16 @@ export function beginScopeDuePass(sql: SqlStorage, pass: { at: number; calls: nu
     mark(sql, claim);
     return { state: 'incomplete', claim };
   }
-  if (pass.calls === 0) return { state: 'trusted' };
+  return { state: pass.calls === 0 || reserveScopeDueCalls(sql, pass, limits) ? 'trusted' : 'calls-limit' };
+}
+
+/** Count `calls` on the day of `at` before they are made. False, and nothing counted: the day's are used. */
+export function reserveScopeDueCalls(sql: SqlStorage, pass: { at: number; calls: number }, limits: Required<ScopeDueDayLimits>): boolean {
+  if (!isCount(pass?.at) || !isCount(pass.calls)) throw new Error(`not a scope due pass: ${JSON.stringify(pass)}`);
   const day = dayOf(pass.at);
-  if (read(sql, day, CALLS) >= limits.scopeDueCallsPerDay) return { state: 'calls-limit' };
+  if (read(sql, day, CALLS) >= limits.scopeDueCallsPerDay) return false;
   add(sql, day, CALLS, pass.calls);
-  return { state: 'trusted' };
+  return true;
 }
 
 /** The pass's end: its reservation becomes what it made, on the day it was reserved on (`at`, the same as at its begin). */

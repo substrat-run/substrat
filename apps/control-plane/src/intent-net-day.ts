@@ -17,6 +17,12 @@ export interface IntentNetDay {
   claim?: number;
   /** The scopes of `on` apps the pass asks because the index lists them, added as the walk meets them. */
   asked: Set<string>;
+  /**
+   * Whether the pass may make `calls` calls to scopes' drain objects to bring the index's rows up to date, counted on its
+   * day first. Only the net makes these, in `compare` too. False, at the limit or where it cannot be counted: none is
+   * made, and the rows stand as they are, which at worst has a scope asked again.
+   */
+  mayCorrect(calls: number): Promise<boolean>;
   /** Corrects the reservation to what the pass made: `asked`, and the canary's scopes. Nothing where nothing was reserved. */
   end(canary: number | undefined): Promise<void>;
 }
@@ -27,25 +33,31 @@ export interface IntentNetDay {
  * `at` is the pass's start, and names the day for the reservation and its correction alike.
  */
 export async function beginIntentNetDay(
-  index: Pick<TenantDueIndexDo, 'beginScopeDuePass' | 'endScopeDuePass'>,
+  index: Pick<TenantDueIndexDo, 'beginScopeDuePass' | 'reserveScopeDueCalls' | 'endScopeDuePass'>,
   pass: { at: number; on: boolean; read: { rows: number; capped: boolean } | null },
 ): Promise<IntentNetDay> {
   const asked = new Set<string>();
   const idle = async () => {};
-  if (!pass.read) return { ...(pass.on ? { fellBack: 'unread' as const } : {}), asked, end: idle };
+  const mayCorrect = async (calls: number) =>
+    calls === 0 || index.reserveScopeDueCalls({ at: pass.at, calls }).catch((err: unknown) => {
+      console.error('intent drain net: the calls that correct its rows could not be counted; none is made', err);
+      return false;
+    });
+  if (!pass.read) return { ...(pass.on ? { fellBack: 'unread' as const } : {}), asked, mayCorrect, end: idle };
   const reserved = pass.on && !pass.read.capped ? pass.read.rows + STORAGE_GAUGE_BATCH : 0;
   let answer;
   try {
     answer = await index.beginScopeDuePass({ at: pass.at, calls: reserved });
   } catch (err) {
     console.error('intent drain net: the day could not be read or counted', err);
-    return { ...(pass.on ? { fellBack: 'uncounted' as const } : {}), asked, end: idle };
+    return { ...(pass.on ? { fellBack: 'uncounted' as const } : {}), asked, mayCorrect, end: idle };
   }
   const fellBack = !pass.on ? undefined : answer.state !== 'trusted' ? answer.state : pass.read.capped ? 'capped' as const : undefined;
   return {
     ...(fellBack ? { fellBack } : {}),
     ...(answer.claim !== undefined ? { claim: answer.claim } : {}),
     asked,
+    mayCorrect,
     end: answer.state !== 'trusted' || reserved === 0 ? idle : async (canary) => {
       // A canary that was not taken (`undefined`) is a pass that walked every scope: none of its calls is the net's.
       const made = canary === undefined ? 0 : asked.size + canary;
@@ -71,6 +83,7 @@ export async function renoteIncompleteIndex(input: {
   listActive: () => Promise<{ scopes: readonly Scope[]; unreadable: number }>;
   note: (ref: ScopeDueNoteRef, oldestAt: number) => Promise<string | undefined>;
   index: Pick<TenantDueIndexDo, 'completeScopeDue'>;
+  mayCorrect: IntentNetDay['mayCorrect'];
 }): Promise<{ complete: boolean; noted: number; unknown: number; unreadable: number }> {
   const { scopes, unreadable } = await input.listActive();
   const notes: { ref: ScopeDueNoteRef; oldestAt: number }[] = [];
@@ -87,6 +100,7 @@ export async function renoteIncompleteIndex(input: {
   }
   let noted = 0;
   if (unreadable > 0 || unknown > INTENT_DRAIN_NET_UNKNOWN) return { complete: false, noted, unknown, unreadable };
+  if (!(await input.mayCorrect(notes.length))) return { complete: false, noted, unknown, unreadable };
   for (const { ref, oldestAt } of notes) {
     if ((await input.note(ref, oldestAt)) !== 'noted') return { complete: false, noted, unknown, unreadable };
     noted += 1;

@@ -572,7 +572,7 @@ import {
   type IntentClaimState,
   type IntentClaims,
 } from './intent-claim.js';
-import { beginIntentNetDay, renoteIncompleteIndex, type IntentNetFellBack } from './intent-net-day.js';
+import { beginIntentNetDay, renoteIncompleteIndex, type IntentNetDay, type IntentNetFellBack } from './intent-net-day.js';
 import { handleInboundEmail, mailInAddressBook, mailInAddressDeps, mailInTenantDoor } from './mail-in.js';
 import {
   MailInError,
@@ -6125,6 +6125,8 @@ async function compareIntentDrainNet(
   read: ScopeDueOverduePage,
   walk: ReadonlyMap<string, ScopeDueWalked>,
   holdFromMs: number,
+  /** Whether this pass may still make the calls that correct and clear rows (`intent-net-day.ts`). */
+  mayCorrect: IntentNetDay['mayCorrect'],
   /** `on`: the scopes the intent phase left to the net this pass (`platformRequestNetLeft`). */
   leftToNet?: number,
   /**
@@ -6145,26 +6147,31 @@ async function compareIntentDrainNet(
   let gone = 0;
   let deselected = 0;
   let clearsHeld = 0;
-  for (const { ref, oldestAt } of cmp.forward) {
-    const answered = await intentDrainObjectFor(env, ref.tenantId, ref.scopeId)?.forwardScopeDue(ref, oldestAt).catch(() => undefined);
-    if (answered === 'noted' || answered === 'cleared') forwarded += 1;
-  }
+  const clears: { row: (typeof cmp.check)[number]; fate: 'gone' | 'deselected' }[] = [];
   for (const row of cmp.check) {
-    if (gone + deselected >= INTENT_DRAIN_NET_CLEARS) {
+    if (clears.length >= INTENT_DRAIN_NET_CLEARS) {
       clearsHeld += 1;
       continue;
     }
     const rec = await admin.getScopeRecord(SWEEP_ACTOR, row.tenantId as TenantId, row.scopeId as ScopeId).catch(() => 'unknown' as const);
     if (rec === 'unknown') continue;
     const fate = unreachedRowFate(rec, row, net);
-    if (fate === 'keep') continue;
+    if (fate !== 'keep') clears.push({ row, fate });
+  }
+  const corrections = cmp.forward.length + clears.length;
+  const held = !(await mayCorrect(corrections));
+  for (const { ref, oldestAt } of held ? [] : cmp.forward) {
+    const answered = await intentDrainObjectFor(env, ref.tenantId, ref.scopeId)?.forwardScopeDue(ref, oldestAt).catch(() => undefined);
+    if (answered === 'noted' || answered === 'cleared') forwarded += 1;
+  }
+  for (const { row, fate } of held ? [] : clears) {
     if (await clearIntentDueRow(env, row)) {
       if (fate === 'deselected') deselected += 1;
       else gone += 1;
     }
   }
   console.log(JSON.stringify({
-    substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld,
+    substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld, ...(held ? { correctionsHeld: corrections } : {}),
     ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, canary: canary ?? 0, ...(canaryUnreached ? { canaryUnreached } : {}), ...(canaryWindowLeft ? { canaryWindowLeft } : {}), ...(fellBack ? { fellBack } : {}) } : {}),
   }));
   // The evidence `on` waits on, kept 90 days where a week of logs cannot lose it: a scope the walk found
@@ -6185,9 +6192,9 @@ async function compareIntentDrainNet(
 }
 
 /** An incomplete index after this pass's whole walk: every scope noted again, and one line saying whether it is complete (`intent-net-day.ts`). */
-async function renoteIntentNet(env: Env, admin: HostAdmin, net: IntentDrainNet, walk: ReadonlyMap<string, ScopeDueWalked>, claim: number): Promise<void> {
+async function renoteIntentNet(env: Env, admin: HostAdmin, net: IntentDrainNet, walk: ReadonlyMap<string, ScopeDueWalked>, claim: number, mayCorrect: IntentNetDay['mayCorrect']): Promise<void> {
   const report = await renoteIncompleteIndex({
-    claim, net, walk, index: tenantDueIndexFor(env)!,
+    claim, net, walk, mayCorrect, index: tenantDueIndexFor(env)!,
     listActive: async () => {
       const { scopes, unreadable } = admin.listScopesReadable
         ? await admin.listScopesReadable(SWEEP_ACTOR, { status: 'active' })
@@ -9346,13 +9353,14 @@ export default {
         console.error(JSON.stringify({ substrat: 'intent-drain-net', mode: 'on', fellBack: report.platformRequestNetFellBack, walked: 'every scope' }));
       }
       await intentNetDay?.end(report.platformRequestNetCanary);
-      if (intentNetRead && intentNetWalk) {
-        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS, report.platformRequestNetLeft,
+      if (intentNetRead && intentNetWalk && intentNetDay) {
+        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS,
+          intentNetDay.mayCorrect, report.platformRequestNetLeft,
           intentNetFellBack ?? report.platformRequestNetFellBack, report.platformRequestNetCanary,
           report.platformRequestNetCanaryUnreached, report.platformRequestNetCanaryWindowLeft)
           .catch((err: unknown) => console.error('intent drain net: the comparison failed', err));
-        if (intentNetDay?.claim !== undefined) {
-          await renoteIntentNet(env, host.admin, intentNet, intentNetWalk, intentNetDay.claim)
+        if (intentNetDay.claim !== undefined) {
+          await renoteIntentNet(env, host.admin, intentNet, intentNetWalk, intentNetDay.claim, intentNetDay.mayCorrect)
             .catch((err: unknown) => console.error('intent drain net: the index is still incomplete; the next pass walks every scope', err));
         }
       } else if (intentNet.state === 'none') {

@@ -405,8 +405,12 @@ of 10 000:
   and corrects that to what it asked at its end, on the day it began. A pass that is killed therefore
   counts too much, never too little. It may begin while the day is under the limit, so a day ends at most
   one pass's reservation over it, overlapping passes included. At the limit, or when the day cannot be
-  read or recorded, the pass walks every scope. What one drain then does in its scope (running and
-  settling its intents) and a drain after the scope's schedules are not in the count.
+  read or recorded, the pass walks every scope. Counted too are the calls only the net makes: those the
+  pass makes to scopes' drain objects after its walk, in `compare` as well, to correct, clear or note a
+  row. They are reserved as a batch just before they are made, and at the limit none is made and the rows
+  stand (`correctionsHeld`). Not counted is what the walk without the net would have called for as well,
+  since that work costs the same either way: what a drain does once it has asked its scope (running and
+  settling its intents), and a drain after the scope's schedules.
 - `indexWrites`: one per note or clear that changed a scope's row, added in that row's own transaction,
   whichever object sent it. It is never over its limit: past it both are refused and no row changes.
 
@@ -416,7 +420,7 @@ incomplete`), also after the day has turned. The mark is a row of the same table
 object does not lift it. Only a whole walk does: it claims the mark before it starts, has every active
 scope of the named apps with work pending noted again, and ends the mark if no note was refused and no
 other walk began meanwhile. A scope whose intents that walk could not tell is noted as due since ever, so
-the next passes ask it until it answers; with more than 50 of those the passes go on walking. Each walk
+the next passes ask it, each ask a call in the count, until it answers; with more than 50 of those the passes go on walking. Each walk
 of an incomplete index logs what it did as `renoted`. With the setting unset nothing is counted, and the
 clears of what it left behind go on uncounted.
 

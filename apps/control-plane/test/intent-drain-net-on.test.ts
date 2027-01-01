@@ -349,46 +349,64 @@ describe('the net at its daily limits', () => {
     // Trusted: the pass asks the one scope the index now lists, and leaves the rest. None of the walks was counted as the net's.
     const trusted = await pass(on, pending);
     expect({ asked: trusted.asked(stuck.id), mine: trusted.mine, fellBack: fellBack(trusted) }).toEqual({ asked: 1, mine: 1, fellBack: [] });
-    expect(await counted(Date.now())).toEqual({ calls: 1, indexWrites: 1 });
+    // Two calls: the note sent after the walk, and this ask.
+    expect(await counted(Date.now())).toEqual({ calls: 2, indexWrites: 1 });
     await noteOf(stuck, null);
   }, 30_000);
 
-  it('a scope the walk gets no answer from is noted as due since ever, so the passes after it ask it until it answers', async () => {
+  it('a scope silent for a day after the walk is asked by every pass, each ask counted, and once back is drained and left again', async () => {
     await standAt(first + 2 * DAY + HOUR);
     const dead = scopes[3]!;
     await used({ indexWrites: SCOPE_DUE_WRITES_PER_DAY });
     expect(await noteOf(scopes[4]!, Date.now())).toBe('refused');
     await standAt(first + 3 * DAY + HOUR);
     expect(renoted(await pass(on, undefined, dead.id))).toEqual([{ complete: true, noted: 1, unknown: 1, unreadable: 0 }]);
-    for (const down of [dead.id, undefined]) {
-      const next = await pass(on, undefined, down);
-      expect({ asked: next.asked(dead.id), mine: next.mine }).toEqual({ asked: 1, mine: 1 });
+    const noted = (await counted(Date.now())).calls!;
+    const work = (s: string) => (s === dead.id ? [oldIntent()] : []);
+    // Silent for a day: passes early, late and on the next day, each asking it alone.
+    for (const [day, hour, calls] of [[3, 2, noted + 1], [3, 23, noted + 2], [4, 2, 1]] as const) {
+      await standAt(first + day * DAY + hour * HOUR);
+      const silent = await pass(on, work, dead.id);
+      expect({ asked: silent.asked(dead.id), mine: silent.mine, calls: (await counted(Date.now())).calls }).toEqual({ asked: 1, mine: 1, calls });
     }
-    // It answered with nothing pending: its row is cleared, and it is left like the rest.
-    expect((await pass(on)).mine).toBe(0);
+    // Back, with the work that waited: this pass drains it, and its row is cleared (the ask, and the call that clears it).
+    const back = await pass(on, work);
+    expect(back.mine).toBe(1);
+    expect(back.line).toEqual([expect.objectContaining({ staleRows: 1, forwarded: 1 })]);
+    expect((await counted(Date.now())).calls).toBe(3);
+    // Left like the rest, and no longer counted.
+    expect((await pass(on, work)).mine).toBe(0);
+    expect((await counted(Date.now())).calls).toBe(3);
   }, 30_000);
 
-  it('at the calls limit, and when the day cannot be counted, the pass walks every scope and says why', async () => {
-    await standAt(first + 4 * DAY + HOUR);
+  it('at the calls limit, and when the day cannot be counted, the pass walks every scope and says why; at the limit it corrects no row either', async () => {
+    await standAt(first + 5 * DAY + HOUR);
     await used({ calls: SCOPE_DUE_CALLS_PER_DAY - 1 });
     expect((await pass(on)).mine).toBe(0);
     await used({ calls: 1 });
+    // A row whose scope has nothing pending, which a pass's correction would clear.
+    const settled = scopes[8]!;
+    await noteOf(settled, Date.now() - 2 * HOUR);
     const limited = await pass(on);
     expect({ mine: limited.mine, fellBack: fellBack(limited) }).toEqual({ mine: MANY, fellBack: ['calls-limit'] });
-    expect(limited.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: 0, fellBack: 'calls-limit' })]);
+    expect(limited.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: 0, fellBack: 'calls-limit', forwarded: 0, correctionsHeld: 1 })]);
+    expect((await counted(Date.now())).calls).toBe(SCOPE_DUE_CALLS_PER_DAY);
+    // `compare` makes that call too, and counts it, the next day; its own walk is today's and is not counted.
+    await standAt(first + 6 * DAY + HOUR);
+    expect((await pass({ INTENT_DRAIN_NET: `compare:${app}` })).line).toEqual([expect.objectContaining({ mode: 'compare', forwarded: 1 })]);
+    expect(await counted(Date.now())).toEqual({ calls: 1, indexWrites: 1 });
     const uncountable = {
       idFromName: (n: string) => indexes.idFromName(n),
       get: (id: DurableObjectId) => new Proxy(indexes.get(id) as unknown as Record<string, unknown>, {
         get: (t, k) => (k === 'beginScopeDuePass' ? async () => { throw new Error('storage full'); } : Reflect.get(t, k)),
       }),
     };
-    await standAt(first + 5 * DAY + HOUR);
     const unread = await pass({ ...on, TENANT_DUE_INDEX: uncountable });
     expect({ mine: unread.mine, fellBack: fellBack(unread) }).toEqual({ mine: MANY, fellBack: ['uncounted'] });
   }, 30_000);
 
-  it("counts the overdue row and the canary's scope it asked, on the day the pass began though it ended on the next", async () => {
-    const began = first + 7 * DAY - 60_000;
+  it("counts the overdue row and the canary's scope it asked, and the call that clears the row, on the day the pass began though it ended on the next", async () => {
+    const began = first + 8 * DAY - 60_000;
     await standAt(began);
     await ageGaugeAttempt(scopes[5]!.id, new Date(began - 2 * DAY).toISOString());
     await noteOf(scopes[6]!, began - 2 * HOUR);
@@ -398,7 +416,8 @@ describe('the net at its daily limits', () => {
       return s === scopes[6]!.id ? [oldIntent()] : [];
     });
     expect(run.mine).toBe(2);
-    expect(await counted(began)).toEqual({ calls: 2, indexWrites: writes });
-    expect((await counted(began + 5 * 60_000)).calls).toBeUndefined();
+    expect(await counted(began)).toEqual({ calls: 3, indexWrites: writes });
+    // The clear itself was written after midnight, and a write is counted when it happens.
+    expect(await counted(began + 5 * 60_000)).toEqual({ indexWrites: 1 });
   });
 });

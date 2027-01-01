@@ -14,6 +14,7 @@ import {
   countScopeDueWrite,
   endScopeDuePass,
   markScopeDueIncomplete,
+  reserveScopeDueCalls,
   scopeDueDayLimits,
   scopeDueWritesUsed,
   type ScopeDueDayLimits,
@@ -224,6 +225,8 @@ export interface TenantDueIndexDo {
   noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null, readOldestAt?: number, uncounted?: boolean): Promise<'kept' | 'cleared' | 'stale' | 'refused'>;
   /** #3540: a pass asks whether it may leave scopes to the net, reserving the calls it may make (`scope-due-day.ts`). */
   beginScopeDuePass(pass: { at: number; calls: number }): Promise<ScopeDuePassAnswer>;
+  /** #3540: calls that pass makes after its walk to bring rows up to date, counted before they are made. False: the day's calls are used. */
+  reserveScopeDueCalls(pass: { at: number; calls: number }): Promise<boolean>;
   /** #3540: that pass's end: its reservation is corrected to the calls it made, on the same day (`at`). */
   endScopeDuePass(pass: { at: number; reserved: number; made: number }): Promise<void>;
   /** #3540: a whole walk that claimed an incomplete index had every scope noted. False: a note was refused since, or a later walk claimed it. */
@@ -306,6 +309,10 @@ export function defineTenantDueIndexDO<Env>(limits?: ScopeDueDayLimits): new (ct
 
     async beginScopeDuePass(pass: { at: number; calls: number }): Promise<ScopeDuePassAnswer> {
       return this.ctx.storage.transactionSync(() => beginScopeDuePass(this.ctx.storage.sql, pass, dayLimits));
+    }
+
+    async reserveScopeDueCalls(pass: { at: number; calls: number }): Promise<boolean> {
+      return this.ctx.storage.transactionSync(() => reserveScopeDueCalls(this.ctx.storage.sql, pass, dayLimits));
     }
 
     async endScopeDuePass(pass: { at: number; reserved: number; made: number }): Promise<void> {

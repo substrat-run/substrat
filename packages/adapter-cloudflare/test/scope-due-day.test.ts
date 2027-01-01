@@ -132,10 +132,13 @@ it('calls are reserved before they are made and corrected on the same day after;
     expect(await index.beginScopeDuePass({ at: lateAt, calls: 90 })).toEqual({ state: 'trusted' });
     expect(await index.beginScopeDuePass({ at: lateAt, calls: 90 })).toEqual({ state: 'calls-limit' });
     expect((await countsOf(index, lateAt)).calls).toBe(180);
+    // Nor are the calls that correct rows, which share the limit.
+    expect(await index.reserveScopeDueCalls({ at: lateAt, calls: 1 })).toBe(false);
     // The first ends after midnight and corrects the day it began on; the second is killed and never does.
     vi.setSystemTime(lateAt + 2 * 60_000);
     await index.endScopeDuePass({ at: lateAt, reserved: 90, made: 3 });
-    expect((await countsOf(index, lateAt)).calls).toBe(93);
+    expect(await index.reserveScopeDueCalls({ at: lateAt, calls: 2 })).toBe(true);
+    expect((await countsOf(index, lateAt)).calls).toBe(95);
     expect(await countsOf(index, lateAt + 2 * 60_000)).toEqual({});
     expect(await index.beginScopeDuePass({ at: lateAt + 2 * 60_000, calls: 90 })).toEqual({ state: 'trusted' });
   });
