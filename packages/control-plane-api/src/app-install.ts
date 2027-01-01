@@ -377,7 +377,13 @@ export async function provisionOnPlane(
     // no-op and the router serves via the static `VERTICAL_<slug>` binding. It is the
     // ONLY thing that differs between the static bring-up and dynamic dispatch, so the
     // dashboard needs NO change when WfP flips on — only the deploy mechanism does.
-    const prod = (await cp.listChannels(input.verticalSlug, input.expectedProdVersionId ? 'throw' : 'empty')).find((ch) => ch.channel === 'prod');
+    // A read that failed is no answer: taken for "no version", the install would come up without one. An app the
+    // platform does not hold (404) has none.
+    const channels = await cp.listChannels(input.verticalSlug, 'throw').catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return [];
+      throw e;
+    });
+    const prod = channels.find((ch) => ch.channel === 'prod');
     if (input.expectedProdVersionId && prod?.versionId !== input.expectedProdVersionId) {
       throw substratError('conflict', 'The prod version changed during installation. Rerun install to check its settings.');
     }

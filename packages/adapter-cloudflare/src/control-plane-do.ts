@@ -6687,9 +6687,6 @@ export class ControlPlaneDO extends DurableObject {
     return became(this.ctx.storage.transactionSync(() => transitionScopeIn(this.scopeStore(), tenantId, scopeId, from, to, action, at)));
   }
 
-  /** By app: the activations judged on what it serves whose write has not come back from the tenant's object yet. */
-  private readonly activating = new Map<string, Set<Promise<unknown>>>();
-
   /**
    * `HostAdmin.activateScope` with a version: the version and the status in one unit, where the scope and what its
    * app serves are what the caller read. `null` where one of them moved: nothing was written.
@@ -6708,25 +6705,16 @@ export class ControlPlaneDO extends DurableObject {
       clearSignIn: { audit: detachedClearEntry(audit) as unknown as ScopeAdminEntry, ifDetached: { flipUntil: this.signInFlipUntil(tenantId) } },
     };
     // This directory's own, in the unit that writes: a release serves before it lists the installs to move, so it
-    // either makes this fail or finds the install active. A cut-over tenant's write is a call away, so a serve that
-    // lands meanwhile answers once the write is in (`activating`).
+    // either makes this fail or finds the install active. A cut-over tenant's write is a call away, in one exclusive
+    // step with this (`scopeStep`), so no serve starts between the two.
     const judged = () => {
       this.assertNotBundlePruned(versionId);
       return expected.serving === undefined || this.servesNow(expected.serving);
     };
     const write = this.scopesCutOver(tenantId)
-      ? this.scopeStep(tenantId, async () => {
-          if (!judged()) return null;
-          const writing = this.scopeFirst<ActivationOutcome>(tenantId, { kind: 'activateOn', scopeId, on, at, ...ownedOnWire(this.besideScope(tenantId)) });
-          const held = this.activating.get(vertical) ?? new Set();
-          this.activating.set(vertical, held.add(writing));
-          try {
-            return await writing;
-          } finally {
-            held.delete(writing);
-            if (held.size === 0) this.activating.delete(vertical);
-          }
-        })
+      ? this.scopeStep(tenantId, async () => judged()
+          ? this.scopeFirst<ActivationOutcome>(tenantId, { kind: 'activateOn', scopeId, on, at, ...ownedOnWire(this.besideScope(tenantId)) })
+          : null)
       : this.ctx.storage.transactionSync(() => judged() ? activateScopeOnIn(this.scopeStore(), tenantId, scopeId, on, at) : null);
     return Promise.resolve(this.armingReconciles(write, [
       scopeId, ...this.contractTargetsOf(tenantId, [scopeId]), ...this.environmentsBoundFrom(tenantId, [scopeId]),
@@ -8527,10 +8515,7 @@ export class ControlPlaneDO extends DurableObject {
     ).toArray();
     const environments = [...new Set(rows.map((r) => r.tenant_id))]
       .flatMap((t) => this.environmentsBoundFrom(t, rows.filter((r) => r.tenant_id === t).map((r) => r.scope_id)));
-    const armed = this.armingReconciles(true, environments);
-    // The installs to move are listed once this has answered: one judged on what was served before is in by then.
-    const activating = this.activating.get(slug);
-    return activating ? Promise.allSettled([...activating]).then(() => armed) : armed;
+    return this.armingReconciles(true, environments);
   }
 
   /**

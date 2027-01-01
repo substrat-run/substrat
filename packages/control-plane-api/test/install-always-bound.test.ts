@@ -126,7 +126,9 @@ describe('a new install is activated on the version its script serves', () => {
         return outcome;
       };
       const second = async () => rowOf(scopeId.parse((req.result as { scopeId: string }).scopeId));
-      expect(await pass()).toMatchObject({ status: 'pending' });
+      // A lost race is asked for again, in words that say so.
+      const again = when.startsWith('between') ? 'not now' : 'could not be activated. Send this again';
+      expect(await pass()).toMatchObject({ status: 'pending', error: expect.stringContaining(again) });
       // No version says it started, and no old one says what it runs.
       expect(await second()).toMatchObject({ status: 'provisioning', verticalVersionId: null });
       const before = seated.length;
@@ -267,8 +269,8 @@ describe('a new install is activated on the version its script serves', () => {
       expect(await rowOf(s)).toMatchObject({ servingRef: ref, verticalVersionId: v1 });
     });
 
-    /** The app install, over the real routes, with the version's bind failing as often as told. */
-    const install = (slug: string, client: VerticalClient, s: ScopeId, failing: { binds: number }) => {
+    /** The app install, over the real routes, with the channel read or the version's bind failing once where told. */
+    const install = (slug: string, client: VerticalClient, s: ScopeId, failing?: '/channels' | '/version') => {
       const api = plane(client);
       const cp = new TenantPlane({
         baseUrl: 'http://plane',
@@ -276,21 +278,23 @@ describe('a new install is activated on the version its script serves', () => {
         tenantId: T,
         fetch: async (url, init) => {
           const path = new URL(String(url)).pathname;
-          if (path.endsWith('/version') && failing.binds-- > 0) return new Response('{}', { status: 503 });
+          if (failing && path.endsWith(failing)) return new Response('{}', { status: 503 });
           return api.request(String(url).slice('http://plane'.length), { ...init, headers });
         },
       });
       return provisionOnPlane(cp, { appScopeId: s, verticalSlug: slug, name: `I ${s.slice(-8)}`, owner });
     };
 
-    it.each(['in place', 'per version'] as const)('an app install served %s is not active until it is bound, and another attempt finishes it', async (served) => {
+    it.each([
+      ['in place', '/version'], ['per version', '/version'], ['per version', '/channels'],
+    ] as const)('an app install served %s is not active while %s fails, and another attempt finishes it', async (served, failing) => {
       const { slug, v1, ref } = await app(served === 'in place');
       await host.admin.promoteVersion(staff, slug, 'prod', v1);
       const s = scopeId.parse(ulid());
       const { client } = deployment(served === 'in place' ? ref : deploymentRefFor(slug, v1));
-      await expect(install(slug, client, s, { binds: 1 })).rejects.toThrow();
+      await expect(install(slug, client, s, failing)).rejects.toThrow();
       expect((await rowOf(s))?.status).toBe('provisioning');
-      await install(slug, client, s, { binds: 0 });
+      await install(slug, client, s);
       expect(await rowOf(s)).toMatchObject({ status: 'active', verticalVersionId: v1 });
     });
   });
