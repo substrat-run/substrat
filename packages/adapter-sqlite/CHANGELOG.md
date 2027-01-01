@@ -1,5 +1,29 @@
 # @substrat-run/adapter-sqlite
 
+## 0.312.0
+
+### Minor Changes
+
+- 181b19d: Staff can ask for a rollback of a scope out of its facet that the scope's own wakes run, for a scope too large for one call, see how far it has come, and withdraw it, each in the admin log. An app version built before this is refused and not asked.
+- c7faa4d: An archive releases the team's longest kept platform address when the team is at its limit, in the same transaction, and logs it.
+
+### Patch Changes
+
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [ac93a15]
+- Updated dependencies [181b19d]
+- Updated dependencies [61000f8]
+- Updated dependencies [340787a]
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [e775f4e]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [2763eda]
+- Updated dependencies [e8c3de6]
+- Updated dependencies [88ac57c]
+  - @substrat-run/kernel@0.312.0
+  - @substrat-run/contracts@0.300.0
+
 ## 0.311.0
 
 ### Minor Changes

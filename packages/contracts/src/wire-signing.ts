@@ -1173,7 +1173,7 @@ export const WIRE_PLATFORM_CALL_ONLY_PATHS: readonly string[] = Object.freeze(
     'service-accounts', 'owner-claim', 'broker/dead-letters', 'broker/dead-letters/resend', 'broker/dead-letters/discard',
     'broker/queue', 'broker/queue/resume', 'broker/queue/send-now', 'owner-transfer', 'platform-contract', 'connector-invoke',
     'snapshot', 'provision', 'environment-seat', 'reconcile', 'attachment-sweep', 'people/erase', 'facet-move', 'facet-move/withdraw',
-    'facet-rollback', 'facet-rollback/request', 'facet-rollback/withdraw', 'members/invite', 'import-events',
+    'facet-rollback', 'facet-rollback/request', 'facet-rollback/withdraw', 'switch-holds', 'members/invite', 'import-events',
     'connector-grants', 'prune-drained', 'prune-report-ack', 'platform-requests/route-due', 'service-accounts/carry',
   ].map((name) => `/internal/${name}`),
 );

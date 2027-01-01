@@ -509,6 +509,24 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('all', { both: true })).toEqual([]);
   });
 
+  it('uploads nothing that binds SCOPE to the supervisor class, first upload or in place (Track B)', async () => {
+    const scope = (class_name: string, name = 'SCOPE') => ({ type: 'durable_object_namespace', name, class_name }) as (typeof bundle.bindings)[number];
+    const sent = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('not reached', { status: 500 }));
+    try {
+      const upload = createWfpUploader({ accountId: 'acct', namespace: 'substrat', apiToken: 'token' });
+      for (const inPlace of [undefined, { retainedClasses: ['ScopeDO', 'SupervisedScopeDO'], priorMigrationTag: 'v1' }]) {
+        await expect(upload('todo-live', { ...bundle, bindings: [scope('SupervisedScopeDO')] }, inPlace as never)).rejects.toThrow(/SCOPE.*SupervisedScopeDO.*nothing was uploaded/);
+      }
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      sent.mockRestore();
+    }
+    // Both forms, and one form under the object's name, upload as they did.
+    const bound = async (bindings: (typeof bundle.bindings)[number][]) =>
+      ((await metadataOf({}, { bundle: { ...bundle, bindings } }))['bindings'] as { name: string; class_name?: string }[]).filter((b) => b.name.startsWith('SCOPE')).map((b) => b.class_name);
+    expect(await bound([scope('ScopeDO'), scope('SupervisedScopeDO', 'SCOPE_SUPERVISED')])).toEqual(['ScopeDO', 'SupervisedScopeDO']);
+  });
+
   it('D-91: points a named app\'s scope facets at the gate, and refuses an upload that would leave them cut off or undeclared', async () => {
     const gate = { service: 'substrat-egress-gate-test' };
     const facetEgress = async (
