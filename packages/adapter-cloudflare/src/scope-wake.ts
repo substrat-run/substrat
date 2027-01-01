@@ -21,6 +21,8 @@ import { SCOPE_PROMPT_BOUND_MS, boundedCall, type ScopePrompt } from './scope-pr
  * A phase the pass owns gets the commit's kick and no retries:
  * an intent's attempt ceiling is counted in drains and calibrated to the pass's cadence, and two
  * drivers would spend it twice as fast. A control plane that predates the answer is read as `pass`.
+ * A scope that is suspended or archived, or whose tenant is suspended, is answered `pass` too: nothing runs its
+ * intents until it is back, and its drain object at the control plane then does.
  *
  * This module is the decision, with no I/O of its own: the scope object hands it what it found
  * (`WakeWork`) and how to reach the control plane (`kick`), and stores what it returns.

@@ -1912,8 +1912,8 @@ export interface SqliteScopeHostOptions {
   /** How long a change waits for `beforeConnectionsEnd`. Default `BEFORE_CONNECTIONS_END_MS`; a test passes a short one. */
   beforeConnectionsEndMs?: number;
   /**
-   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`. Bounded
-   * (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
+   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`, and for each
+   * active scope of a tenant `setTenantStatus` makes active again. Bounded (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
    * with it, so what waited while the scope was held runs at once; absent, nothing runs.
    */
   afterScopeReturns?: AfterScopeReturns;
@@ -16198,6 +16198,13 @@ export class SqliteScopeHost implements ScopeHost {
           { status: before!.status },
           { status },
         ));
+        if (status === 'active' && before!.status !== 'active') {
+          await afterScopeReturns(
+            this.onScopeReturned,
+            () => scopeRows({ tenantId, status: 'active' }).map((s) => ({ tenantId, scopeId: s.scope_id as ScopeId })),
+            this,
+          );
+        }
       },
       setTenantName: async (actor: PlatformActorId, tenantId: TenantId, name: string) => {
         // A no-op rename is not audited — nothing changed. #2528: judged, and `before` read, in the
