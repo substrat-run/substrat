@@ -245,10 +245,14 @@ most a setting or a vertical, never a key, a key id or a tenant.
   a store attach (409) and skipped by the version script re-upload, and its next push gives it the shared
   credentials back.
 
+- **A page can hold fewer than `limit` scripts.** One that has run long ends early and answers `next`, so
+  walk by `next` until it is `null`, as for a full page.
+
 - **Whether signals for reads are bound (`bindings: true`).** Asked for, a page also reads each of its
-  scripts' settings, one call per script and so at most `limit`, and each script says `readSignalsBound`:
+  scripts' settings, one call per script and so at most `limit`, a few at a time, and each script says `readSignalsBound`:
   `true` when its settings hold the plain-text `SUBSTRAT_READ_SIGNALS` binding the uploader gives an app it
-  binds signals for (K-78), `false` when they do not, absent when they could not be read. Judged by the
+  binds signals for (K-78), `false` when they do not, absent when they could not be read or were not
+  answered in time (`readSignalsUnread` says which; ask for the page again). Judged by the
   binding's name and type, never its value. The page counts them (`readSignals.bound`, `unbound`, `unknown`,
   and `reads`, the settings calls it made). Not asked, it makes no such call. A control plane with no
   script-settings endpoint answers `501` rather than a page that reads as unbound:

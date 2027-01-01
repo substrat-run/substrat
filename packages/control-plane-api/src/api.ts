@@ -794,7 +794,7 @@ import {
 } from './wire-walk.js';
 import { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireFaults, WireFleetTooLarge, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
-import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage } from './wire-readiness.js';
+import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage, type WireReadinessBounds } from './wire-readiness.js';
 import {
   peerCallReport,
   readPeerCallsInParts,
@@ -1229,6 +1229,8 @@ export interface ControlPlaneApiOptions {
    * answers 501.
    */
   wireSettings?: WireSettingsApi;
+  /** Replaces parts of `WIRE_READINESS_BOUNDS`, how `POST /wire-auth/readiness` bounds a page's settings reads and time. */
+  wireReadinessBounds?: Partial<WireReadinessBounds>;
   /** #1722: how long a copy move owns its ledger entries, and so how long its restore may land
    *  (`CopyRestoreFence`). `SCOPE_COPY_LEASE_MS` unless a test needs a lease it can outlive. */
   copyLeaseMs?: number;
@@ -29940,6 +29942,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   });
 
   app.post('/wire-auth/readiness', async (c) => {
+    const startedAt = Date.now();
     const actor = await byAPerson(c, { write: 'a wire readiness report', person: 'the wire readiness report is read by a person' });
     if (!c.var.admin.listWireAuth) throw new ControlPlaneError(501, 'this control plane does not keep capability records');
     const body = z
@@ -29999,9 +30002,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           cachedWireCounts(options, ['upCalls', hours, refs], () =>
             readWireUpCallCounts(options.observability?.wireUpCallCounts?.bind(options.observability), refs, new Date(), hours),
           ),
-        ...(wireSettings ? { readBindings: (script: string) => wireSettings.read(script) } : {}),
+        ...(wireSettings ? { readBindings: (script: string, signal: AbortSignal) => wireSettings.read(script, signal) } : {}),
+        ...(options.wireReadinessBounds ? { bounds: options.wireReadinessBounds } : {}),
       },
-      { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}), ...(body.bindings ? { bindings: true } : {}) },
+      { cursor, from: body.cursor ?? null, startedAt, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}), ...(body.bindings ? { bindings: true } : {}) },
     );
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.

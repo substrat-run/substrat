@@ -22,6 +22,7 @@ import {
   WIRE_CONFIRM_ROWS_MAX,
   WIRE_READINESS_ADVISORY,
   WIRE_READINESS_AS_OF,
+  WIRE_READINESS_BOUNDS,
   WIRE_READINESS_REASONS as R,
   wireConfirmation,
   wireKeyDropSince,
@@ -1063,6 +1064,55 @@ describe('the readiness report', () => {
     expect(refused.status).toBe(501);
     expect(await refused.text()).toContain('reads no script settings');
     expect((await post(app, '/wire-auth/readiness', { faults: {}, bindings: true })).status).toBe(422);
+  });
+
+  it('reads a page’s settings several at once, never more than the bound, and answers in walk order', async () => {
+    expect(WIRE_READINESS_BOUNDS).toEqual({ reads: 5, readMs: 10_000, pageMs: 50_000 });
+    const app = appWith(fleet(), undefined, undefined, { wireReadinessBounds: { reads: 2 } });
+    const v = await vertical(app, 'ready-wide');
+    const order = (await report(app, { limit: 50 })).scripts.map((s) => s.deploymentRef);
+    expect(order).toHaveLength(v.scripts.length);
+    scripts.set(order[0]!, (scripts.get(order[0]!) ?? []).filter((b) => b.name !== 'SUBSTRAT_READ_SIGNALS'));
+    const read = settingsApi.read.bind(settingsApi);
+    let inFlight = 0;
+    let most = 0;
+    vi.spyOn(settingsApi, 'read').mockImplementation(async (script) => {
+      most = Math.max(most, ++inFlight);
+      // The first script's read answers after the others': the answer is still in walk order.
+      await new Promise((resolve) => setTimeout(resolve, script === order[0] ? 20 : 1));
+      inFlight--;
+      return read(script);
+    });
+    const r = await report(app, { limit: 50, bindings: true });
+    expect(most).toBe(2);
+    expect(r.scripts.map((s) => [s.deploymentRef, s.readSignalsBound])).toEqual(order.map((ref, i) => [ref, i > 0]));
+  });
+
+  it('lists a script whose settings do not answer in time as unknown, with why, and the page still answers', async () => {
+    const app = appWith(fleet(), undefined, undefined, { wireReadinessBounds: { readMs: 20 } });
+    const v = await vertical(app, 'ready-slow');
+    const slow = v.scripts[1]!;
+    const read = settingsApi.read.bind(settingsApi);
+    let aborted = false;
+    vi.spyOn(settingsApi, 'read').mockImplementation((script, signal) => {
+      if (script !== slow) return read(script);
+      signal!.addEventListener('abort', () => (aborted = true));
+      return new Promise<never>(() => {});
+    });
+    const r = await report(app, { limit: 50, bindings: true });
+    expect(r.scripts.find((s) => s.deploymentRef === slow)).toMatchObject({ readSignalsUnread: R.settingsSlow });
+    expect(r.scripts.find((s) => s.deploymentRef === slow)!.readSignalsBound).toBeUndefined();
+    expect(r.first.readSignals).toEqual({ bound: 2, unbound: 0, unknown: 1, reads: 3 });
+    expect(aborted).toBe(true);
+  });
+
+  it('ends a page past its time with a next page, and the pages still cover the fleet once, in order', async () => {
+    const app = appWith(fleet());
+    await vertical(app, 'ready-long');
+    const whole = await report(app, { limit: 50, bindings: true });
+    const short = await report(appWith(fleet(), undefined, undefined, { wireReadinessBounds: { reads: 1, pageMs: 0 } }), { limit: 50, bindings: true });
+    expect(short.pages.map((p) => p.scripts.length)).toEqual([1, 1, 1]);
+    expect(short.scripts).toEqual(whole.scripts);
   });
 
   it('answers 501 on a host that keeps no capability records', async () => {

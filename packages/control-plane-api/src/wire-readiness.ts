@@ -51,6 +51,19 @@ import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, ty
 export const WIRE_READINESS_LIMIT_DEFAULT = 25;
 /** A report page covers at most this many scripts. */
 export const WIRE_READINESS_LIMIT_MAX = 50;
+
+/**
+ * How a page's settings reads (`bindings: true`) are bounded. `reads`: how many are in flight at once,
+ * few because the provider's API allowance is shared with deploys. `readMs`: how long one may take
+ * before its script is listed as unknown. `pageMs`: how long after the request began a page still takes
+ * another script; past it the page ends and answers `next`, having taken at least `reads` scripts.
+ */
+export interface WireReadinessBounds {
+  readonly reads: number;
+  readonly readMs: number;
+  readonly pageMs: number;
+}
+export const WIRE_READINESS_BOUNDS: WireReadinessBounds = { reads: 5, readMs: 10_000, pageMs: 50_000 };
 /**
  * The most walk passes the report reads to find the last confirming walk; a walk longer than that is
  * unknown. Dry runs are not among them (K-70: the record keeps none).
@@ -118,6 +131,8 @@ export interface WireReadinessScript {
    * asked for the settings (`bindings: true`); absent there when they could not be read.
    */
   readonly readSignalsBound?: boolean;
+  /** Why `readSignalsBound` is absent on a page that asked for the settings. */
+  readonly readSignalsUnread?: string;
   /**
    * #3373: over the cutover window, the requests the router dispatched to it and the `wire` lines its
    * entry wrote. Present only for a script compared: one whose record says it verifies in `dual` or
@@ -419,6 +434,8 @@ export interface WireReadinessReport {
 
 /** The fixed sentences, in one place, so every copy reads the same. */
 export const WIRE_READINESS_REASONS = {
+  settingsSlow: 'its settings were not answered within the time a page gives one read',
+  settingsUnread: 'its settings could not be read',
   noNonceStore:
     'its record does not say its bundle carries the nonce store, so in signed-only it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces, or leave it in dual if it registers no host to keep them',
   notSignedOnly: 'the down-channel is not signed-only: WIRE_DOWN_CHANNEL does not ask for it, or no applied fleet walk has given it',
@@ -564,8 +581,11 @@ export async function wireReadinessReport(
     /**
      * K-78: a script's bindings, names and types only, from the namespace's script-settings endpoint
      * (`WireSettingsApi.read`). Called once per script of the page, and only when the input asks for it.
+     * `signal` aborts at `bounds.readMs`.
      */
-    readonly readBindings?: (script: string) => Promise<readonly { readonly type: string; readonly name: string }[]>;
+    readonly readBindings?: (script: string, signal: AbortSignal) => Promise<readonly { readonly type: string; readonly name: string }[]>;
+    /** Replaces the parts of `WIRE_READINESS_BOUNDS` it names. */
+    readonly bounds?: Partial<WireReadinessBounds>;
   },
   input: {
     readonly cursor: WireWalkCursor | null;
@@ -574,9 +594,13 @@ export async function wireReadinessReport(
     readonly keyDrop?: WireKeyDrop;
     /** K-78: read each script's settings to say whether signals for reads are bound on it. */
     readonly bindings?: boolean;
+    /** When the request began (epoch ms), which `bounds.pageMs` counts from; absent, now. */
+    readonly startedAt?: number;
   },
 ): Promise<WireReadinessReport> {
   const { admin, actor, settings } = deps;
+  const bounds = { ...WIRE_READINESS_BOUNDS, ...deps.bounds };
+  const deadline = (input.startedAt ?? Date.now()) + bounds.pageMs;
   const confirmation: WireConfirmation = admin.wireWalkPasses
     ? wireConfirmation(await admin.wireWalkPasses(actor, WIRE_CONFIRM_ROWS_MAX + 1))
     : { status: 'unknown', reason: 'this control plane keeps no record of the fleet walk' };
@@ -733,7 +757,53 @@ export async function wireReadinessReport(
   };
 
   const scripts: WireReadinessScript[] = [];
-  const next = await wireInventoryPass(wireInventory(admin, actor, input.cursor), input.limit, judge, scripts);
+  // K-78: each script's settings are read as the walk reaches it, `bounds.reads` at a time. A full pool
+  // holds the walk, so the page's time runs out on the walk and every script it lists had its read.
+  const readBindings = input.bindings ? deps.readBindings : undefined;
+  const settingsRead: { bound?: boolean; unread?: string }[] = [];
+  const inFlight = new Set<Promise<void>>();
+  const readSettings = async (deploymentRef: string): Promise<(typeof settingsRead)[number]> => {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const slow = new Promise<(typeof settingsRead)[number]>((resolve) => {
+      timer = setTimeout(() => {
+        // Resolved before the abort, so the reason is the time and not the read's own rejection.
+        resolve({ unread: R.settingsSlow });
+        abort.abort();
+      }, bounds.readMs);
+    });
+    try {
+      const read = readBindings!(deploymentRef, abort.signal).then((bindings) => ({
+        bound: bindings.some((b) => b.type === 'plain_text' && b.name === READ_SIGNALS_BINDING),
+      }));
+      return await Promise.race([read, slow]);
+    } catch {
+      return { unread: R.settingsUnread };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const judgeAndRead = async (script: InventoryScript): Promise<WireReadinessScript> => {
+    const judged = await judge(script);
+    if (readBindings) {
+      while (inFlight.size >= bounds.reads) await Promise.race(inFlight);
+      const at = scripts.length;
+      const read: Promise<void> = readSettings(script.deploymentRef).then((answer) => {
+        settingsRead[at] = answer;
+        inFlight.delete(read);
+      });
+      inFlight.add(read);
+    }
+    return judged;
+  };
+  const next = await wireInventoryPass(
+    wireInventory(admin, actor, input.cursor),
+    input.limit,
+    judgeAndRead,
+    scripts,
+    (handled) => handled >= bounds.reads && Date.now() >= deadline,
+  );
+  await Promise.all(inFlight);
   // #3373: the router's dispatches to each script that should be writing `wire` lines, beside the lines
   // its entry wrote. One the router reached whose entry wrote none is named: its entry gates nothing.
   const compared = scripts.flatMap((s, i) => (s.status === 'verifies' && (s.state === 'dual' || s.state === 'signed-only') ? [i] : []));
@@ -769,22 +839,19 @@ export async function wireReadinessReport(
       }
     }
   }
-  // K-78: whether each script's settings hold the read-signals binding, read only when asked, one
-  // settings read per script of the page. A read that fails leaves that script unknown.
+  // K-78: whether each script's settings hold the read-signals binding, read only when asked. A read
+  // that fails or does not answer in time leaves that script unknown, with why.
   let readSignals: WireReadinessReport['readSignals'];
-  if (input.bindings && deps.readBindings) {
-    let reads = 0;
+  if (readBindings) {
     for (let i = 0; i < scripts.length; i++) {
-      const script = scripts[i]!;
-      reads++;
-      const bindings = await deps.readBindings(script.deploymentRef).catch(() => undefined);
-      if (bindings) scripts[i] = { ...script, readSignalsBound: bindings.some((b) => b.type === 'plain_text' && b.name === READ_SIGNALS_BINDING) };
+      const { bound, unread } = settingsRead[i]!;
+      scripts[i] = { ...scripts[i]!, ...(unread === undefined ? { readSignalsBound: bound! } : { readSignalsUnread: unread }) };
     }
     readSignals = {
       bound: scripts.filter((s) => s.readSignalsBound === true).length,
       unbound: scripts.filter((s) => s.readSignalsBound === false).length,
       unknown: scripts.filter((s) => s.readSignalsBound === undefined).length,
-      reads,
+      reads: settingsRead.length,
     };
   }
   // K-58 step 7 (W3): what arrived on the shared credential, beside what each record says can. The
