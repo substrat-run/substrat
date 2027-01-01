@@ -216,6 +216,15 @@ export function wakeAfterCommit(
   return next;
 }
 
+/** Whether two records say the same, whatever order their keys were written in. */
+export function sameWakeState(a: ScopeWakeState, b: ScopeWakeState | null): boolean {
+  const ordered = (value: unknown): unknown =>
+    value !== null && typeof value === 'object'
+      ? Object.entries(value).filter(([, v]) => v !== undefined).sort(([x], [y]) => (x < y ? -1 : 1)).map(([k, v]) => [k, ordered(v)])
+      : value;
+  return JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
+}
+
 /** The instant the scope's alarm should fire for its wake, or null when nothing is due. */
 export function wakeDueAt(state: ScopeWakeState | null): number | null {
   if (!state) return null;

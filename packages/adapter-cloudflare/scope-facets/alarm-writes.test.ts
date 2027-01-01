@@ -1,9 +1,10 @@
 /**
  * The supervisor's alarm writes (`scope-supervisor-do.ts`, `#preArm`, `#settleAlarm`): a call that
- * commits nothing (`SUPERVISED_READS`) on a warm facet writes no alarm; a call that may commit arms
- * once, and the calls behind it in that window write nothing, until the wake it set has run and
- * settled; the first call after the facet loads is armed whatever it names; and the alarm's own run
- * arms only when the runtime retries it, which no run of resets in a row ever leaves without a wake.
+ * commits nothing (`SUPERVISED_READS`) writes no alarm, also on a facet that has just loaded; a call
+ * that may commit arms once, and the calls behind it in that window write nothing, until the wake it
+ * set has run and settled; and the alarm's own run arms only when the runtime retries it, which no run
+ * of resets in a row ever leaves without a wake. The calls that arm for themselves, once they have
+ * something to write, are `unarmed-calls.test.ts`.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,6 +53,10 @@ async function freshScope(host: CloudflareScopeHost): Promise<{ t: TenantId; s: 
   await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'first' });
   return { t, s };
 }
+
+/** New code (a promote) restarts the facet; the supervisor is not told. */
+const promote = (stub: DurableObjectStub) =>
+  runInDurableObject(stub, (_i, state) => state.facets.abort('scope', new Error('alarm-writes test: a promote')));
 
 const alarmOf = (stub: DurableObjectStub) => runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
 
@@ -133,9 +138,10 @@ describe('the supervisor\'s alarm writes', () => {
       const s = scopeId.parse(ulid());
       const stub = stubIn(e.HELD_SCOPE, s);
       await tally(stub, s);
-      // The first call after the facet loads is armed, even a read; it finds no scope, so it commits
-      // nothing a wake is owed for, and the pre-arm it set is taken back.
       await stub.lifecycle();
+      expect([writesOf(s), await alarmOf(stub)]).toEqual([0, null]);
+      // A call that may commit is armed; it finds no scope, so it commits nothing a wake is owed for.
+      await stub.hold(0);
       expect([writesOf(s), await alarmOf(stub)]).toEqual([2, null]);
     });
 
@@ -203,7 +209,7 @@ describe('the supervisor\'s alarm writes', () => {
     });
   });
 
-  it('holds every listed read to leaving the facet\'s storage as it found it', async () => {
+  it('holds every listed read to leaving the facet\'s storage as it found it, on a facet it starts', async () => {
     const { t, s } = await freshScope(held);
     const stub = stubIn(e.HELD_SCOPE, s) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>> & SupervisedStub;
     const calls: Record<string, unknown[]> = {
@@ -214,36 +220,37 @@ describe('the supervisor\'s alarm writes', () => {
       lifecycle: [],
       migrationFailure: [],
       peerDoorState: ['facets-fixture'],
+      pendingPlatformRequestPage: [null],
       scheduleLastRun: ['facets/touch'],
       scopeTypeHere: [],
       systemDoorState: [MODULES[0]!.manifest.id],
+      undrainedEventsReadIfHeld: [10],
     };
     expect(Object.keys(calls).sort()).toEqual([...SUPERVISED_READS].sort());
     for (const [method, args] of Object.entries(calls)) {
       const before = await stub.storageDigest();
+      await promote(stub);
       // A read that refuses still must not write.
       await stub[method]!(...args).catch(() => undefined);
       expect({ method, digest: await stub.storageDigest() }).toEqual({ method, digest: before });
     }
   });
 
-  it('arms the first call after the facet loads, even a read, and its wake reaches the facet', async () => {
+  it('arms the first committing call after the facet loads, never a read, and its wake reaches the facet', async () => {
     const { s } = await freshScope(held);
     const stub = stubIn(e.HELD_SCOPE, s);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    const alarms = (await stub.probe()).alarms;
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    while ((await alarmOf(stub)) !== null) await runDurableObjectAlarm(stub);
+
+    await promote(stub);
     await stub.lifecycle();
     expect(await alarmOf(stub)).toBeNull();
 
-    // New code (a promote) restarts the facet; the supervisor is not told.
-    await runInDurableObject(stub, (_i, state) => {
-      state.facets.abort('scope', new Error('alarm-writes test: a promote'));
-    });
-    await stub.lifecycle();
+    await promote(stub);
+    await stub.hold(0);
     expect(await alarmOf(stub)).toBeLessThanOrEqual(Date.now() + HELD_PREARM_MS);
+    const alarms = (await stub.probe()).alarms;
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect((await stub.probe()).alarms).toBe(alarms + 2);
+    expect((await stub.probe()).alarms).toBe(alarms + 1);
   });
 
   it('keeps a wake for a call in flight when the alarm covering it runs meanwhile, through a reset before the call settles', async () => {

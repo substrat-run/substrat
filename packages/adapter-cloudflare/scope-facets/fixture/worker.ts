@@ -657,6 +657,7 @@ export interface FirstDueFacetEnv extends FixtureEnv {
   FIRST_DUE_FACET_BUNDLE: string;
   FIRST_DUE_FACET_SCOPE: DurableObjectNamespace;
   FIRST_DUE_OBJECT_SCOPE: DurableObjectNamespace;
+  UNARMED_SCOPE: DurableObjectNamespace;
   FIRST_DUE_FACET_SWEEPER: DurableObjectNamespace;
 }
 
@@ -705,7 +706,7 @@ const withFirstDueSwitches = <T extends object>(env: FirstDueFacetEnv, extra: T 
   return out as FirstDueFacetEnv & T;
 };
 
-const FirstDueFacetBase = defineScopeSupervisorDO({
+const firstDueFacetScope = {
   code: (env) => ({
     mainModule: 'facet.js',
     modules: { 'facet.js': (env as FirstDueFacetEnv).FIRST_DUE_FACET_BUNDLE },
@@ -713,11 +714,17 @@ const FirstDueFacetBase = defineScopeSupervisorDO({
     compatibilityFlags: ['nodejs_compat'],
   }),
   app: FIRST_DUE_APP,
-  prearmMs: FIXTURE_PREARM_MS,
   forward: ['fixtureSql', 'fixtureGet', 'fixturePut', 'fixtureNoteFirstAttemptDue', 'fixtureInstance', 'fixtureTally', 'fixtureTallyOf'],
-});
+} satisfies Parameters<typeof defineScopeSupervisorDO>[0];
+const FirstDueFacetBase = defineScopeSupervisorDO({ ...firstDueFacetScope, prearmMs: FIXTURE_PREARM_MS });
 /** K-69: the first-due app supervised: purges and schedules due by event, cadences and first attempts on the alarm. */
 export class FirstDueFacetScopeDO extends FirstDueFacetBase {
+  constructor(ctx: DurableObjectState, env: FirstDueFacetEnv) {
+    super(ctx, withFirstDueSwitches(env));
+  }
+}
+/** `unarmed-calls.test.ts`: the same app, whose alarm fires only when the test runs it (`HELD_PREARM_MS`). */
+export class UnarmedScopeDO extends defineScopeSupervisorDO({ ...firstDueFacetScope, prearmMs: HELD_PREARM_MS }) {
   constructor(ctx: DurableObjectState, env: FirstDueFacetEnv) {
     super(ctx, withFirstDueSwitches(env));
   }

@@ -942,7 +942,7 @@ import {
   type OutboxPruneReport,
 } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
-import { SCOPE_WAKE_KEY, SCOPE_WAKE_LAKE_HOLD_MS, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
+import { SCOPE_WAKE_KEY, SCOPE_WAKE_LAKE_HOLD_MS, keepRegisteredMeanwhile, kickControlPlane, runWake, sameWakeState, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { EXPIRING_TUPLES_INDEX_DDL, SETTLED_MAIL_INDEX_DDL, clearSettledMail, type SettledMailAnswer, type StoredMailMode, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
@@ -3042,6 +3042,24 @@ export { splitSqlStatements };
  */
 class SystemDoorMovedError extends Error {}
 
+/** Track B: the supervisor could not arm its alarm for a call it had sent unarmed (`armFirst`), so the call wrote nothing. */
+class FacetNotArmed extends Error {
+  constructor(cause: unknown) {
+    super("scope: the supervisor could not arm its alarm for this call; nothing was written", { cause });
+  }
+}
+
+/** Track B: thrown in a transaction that met a write in a call not armed yet, so it rolls back with nothing written. */
+class WriteUnarmed extends Error {}
+
+/** Track B: `sql`, whose first write throws `WriteUnarmed`. */
+const writesRefused = (sql: SwitchSql): SwitchSql => ({
+  ...sql,
+  run: () => {
+    throw new WriteUnarmed();
+  },
+});
+
 /** #1834: the brand only `assertSystemDoor` sets, so nothing else can make a `SystemDoorPass`. */
 const SYSTEM_DOOR_PASSED: unique symbol = Symbol('system door passed');
 
@@ -3680,12 +3698,6 @@ function scopeClass(
     #facetWakeAt: number | null = null;
     /** Arms a call started and did not await (`armExecutorRetry`), awaited before its answer (`supervisedCall`). */
     #arming: Promise<void> = Promise.resolve();
-    /**
-     * Track B: whether this facet has run a call since it started. Until it has, a call the supervisor
-     * sent without its pre-arm (`unarmed`) is answered `cold` and runs nothing: a start writes before any
-     * method runs, so the first call after one is armed whatever it names (`SUPERVISED_READS`).
-     */
-    #facetServed = false;
     /** Track B: the tenant this facet's scope was provisioned for, once read (it never changes). */
     #facetTenant: string | null = null;
     /**
@@ -3743,6 +3755,27 @@ function scopeClass(
         held.call = null;
         if (live) this.#platformCalls.splice(this.#platformCalls.lastIndexOf(live), 1);
       }
+    }
+
+    /**
+     * Track B: whether the call this code runs for was sent without the supervisor's pre-arm and has not armed
+     * yet. Everything such a call may write (`SUPERVISED_ARMING`, and an owed erasure before any entry) asks this
+     * first and awaits `armFirst`. That await lets other calls in, so what was read before it is read again.
+     */
+    private get unarmedCall(): boolean {
+      return runtime === 'facet' && this.#currentPlatformCall()?.arm !== undefined;
+    }
+
+    /** Track B: have the supervisor arm its alarm for this call, before its first write. Throws, and nothing is written, where it could not. */
+    private async armFirst(): Promise<void> {
+      const call = this.#currentPlatformCall();
+      if (!call?.arm) return;
+      try {
+        await call.arm();
+      } catch (cause) {
+        throw new FacetNotArmed(cause);
+      }
+      delete call.arm;
     }
 
     /** What the call this code runs for carried, else (outside any call's context) the newest inside. */
@@ -5021,6 +5054,13 @@ function scopeClass(
     ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned; settledMail?: SettledMailAnswer }> {
       const handedOffThrough = await this.pruneHandedOffThrough();
       const held = (await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined;
+      const unarmed = this.unarmedCall;
+      const armedAgain = async () => {
+        await this.armFirst();
+        return this.pruneDrainedEventsReporting(drainedBefore, limit, executors, due, storedMail);
+      };
+      // A prune that is due writes its position, and the mail's after it. One that is not writes only within a lap.
+      if (unarmed && (held || due)) return armedAgain();
       const done = await this.queue.enqueue(() =>
         this.revision.transactionSync(() => {
           // (c): a pass that prunes here holds the prune itself: a hand-over, a lap's start and the report go in the same transaction.
@@ -5030,7 +5070,7 @@ function scopeClass(
             if (runtime !== 'facet') this.ctx.storage.kv.delete(OUTBOX_PRUNE_LAP_KEY);
             alarmPruned = this.peekOutboxPruneReport();
           }
-          const sql = this.switchSql();
+          const sql = unarmed ? writesRefused(this.switchSql()) : this.switchSql();
           const n = pruneDrainedOutbox(sql, {
             drainedBefore,
             limit,
@@ -5042,7 +5082,11 @@ function scopeClass(
           });
           return { n, alarmPruned };
         }),
-      );
+      ).catch((err: unknown) => {
+        if (err instanceof WriteUnarmed) return null;
+        throw err;
+      });
+      if (done === null) return armedAgain();
       // What its alarm deleted stays until the pass acknowledges it: the state is kept as a marker that a visit has it to answer.
       if (held) {
         if (done.alarmPruned === undefined) await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
@@ -7696,6 +7740,10 @@ function scopeClass(
      */
     private async takeOverdueSeen(): Promise<boolean> {
       if ((await this.ctx.storage.get(OVERDUE_SEEN_KEY)) === undefined) return false;
+      if (this.unarmedCall) {
+        await this.armFirst();
+        return this.takeOverdueSeen();
+      }
       await this.ctx.storage.delete(OVERDUE_SEEN_KEY);
       return true;
     }
@@ -7715,7 +7763,10 @@ function scopeClass(
           const missing = supervisorAlarm === null || supervisorAlarm < Date.now() - OVERDUE_SLACK_MS
             ? this.#alarmRuns === 0
             : supervisorAlarm > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
-          if (missing) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
+          if (missing) {
+            if (this.unarmedCall) await this.armFirst();
+            await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
+          }
         }
         // Track B: a facet has no alarm of its own. The supervisor reads this back with the call's
         // answer and arms its own, earliest wins, as below.
@@ -7911,9 +7962,9 @@ function scopeClass(
       // a seal toward the object form under a token that word already covered: the rollback that held this call
       // at the supervisor's door has sealed the facet meanwhile, and a call run here would meet its tombstone.
       if (upTo !== undefined && (this.admittedTransitionFence() > upTo || this.sealedForObjectFormHere())) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
-      // A read the supervisor did not arm for, reaching a facet that has just started: nothing runs, and
-      // the supervisor arms and asks again.
-      if (unarmed === true && !this.#facetServed) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), cold: true };
+      // A call the supervisor did not arm for arms before its first write (`armFirst`), which takes knowing which
+      // call a write belongs to. A facet that cannot tell runs nothing, and the supervisor arms and asks again.
+      if (unarmed === true && !this.#platformScope) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), cold: true };
       const callable =
         method === 'alarm' ||
         method === 'liveAdmit' ||
@@ -7923,24 +7974,19 @@ function scopeClass(
       if (typeof fn !== 'function') throw new Error(noForwardedMethod(String(method)));
       // #3466: the platform this call carries, live for exactly as long as the call is inside.
       const live = platform && typeof platform === 'object' ? platform : null;
-      let value: unknown;
-      try {
-        value = await this.#asPlatformCall(live, async () => {
-          const answer = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
-          // An arm the call left running is read inside the call, where its switches still are.
-          await this.#arming;
-          return answer;
-        });
-      } finally {
-        this.#facetServed = true;
-      }
+      const value: unknown = await this.#asPlatformCall(live, async () => {
+        const answer = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
+        // An arm the call left running is read inside the call, where its switches still are.
+        await this.#arming;
+        return answer;
+      });
       const wakeAt = this.#facetWakeAt;
       this.#facetWakeAt = null;
       return {
         value,
         wakeAt,
         tenant: this.facetTenant(),
-        warm: true,
+        ...(this.#platformScope ? { arms: true as const } : {}),
         ...(live?.switches.readSignals === true ? { writes: this.facetWriteMark() } : {}),
       };
     }
@@ -8567,6 +8613,10 @@ function scopeClass(
       const notBefore = lifted ? undefined : held?.notBefore;
       if (at === null && !(takesSchedules && !held?.schedules)) return false;
       const handover = !held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted;
+      if (handover && this.unarmedCall) {
+        await this.armFirst();
+        return this.armPurgeAlarm(tenantId, scopeId, takesSchedules, fromPass, cadenceAt, passAnswers);
+      }
       if (handover) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           tenantId,
@@ -9126,9 +9176,11 @@ function scopeClass(
         // with no alarm, which no commit would ever replace. The object took other calls while the kick
         // was out: keep what a commit stored meanwhile.
         step = 'store';
-        const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
+        const stored = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
+        const next = keepRegisteredMeanwhile(state, ran, stored);
         if (next) {
-          await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
+          // A run with nothing due keeps the record as it stands, so it writes no row.
+          if (!sameWakeState(next, stored)) await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
           const at = wakeDueAt(next);
           if (at !== null) await this.armAlarmBy(at);
         } else {
@@ -13130,7 +13182,8 @@ function scopeClass(
     private ensureMigrations(whenHeld: 'refuse' | 'skip' | 'migrate' = 'refuse'): Promise<boolean> {
       const migrated = whenHeld === 'migrate' ? this.migrateOnce() : this.migrateUnlessHeld(whenHeld);
       if (!this.owedErasures) return migrated;
-      return migrated.then((applied) => {
+      return migrated.then(async (applied) => {
+        if (this.unarmedCall) await this.armFirst();
         this.finishOwedErasures();
         return applied;
       });
@@ -13445,7 +13498,8 @@ function scopeClass(
         // rejection passes through untouched.
         const mine: Promise<boolean | 'held'> = pass.catch((err: unknown) => {
           // A move's seal refused it, and nothing of it ran: not remembered, so the next call, or an erasure's, runs the pass.
-          if ((isScopeMovingRefusal(err) || isScopeMovedRefusal(err)) && this.migrationPromise === mine) this.migrationPromise = undefined;
+          // Nor did anything of one whose supervisor could not arm for it.
+          if ((isScopeMovingRefusal(err) || isScopeMovedRefusal(err) || err instanceof FacetNotArmed) && this.migrationPromise === mine) this.migrationPromise = undefined;
           throw err;
         }).then(async (applied) => {
           if (applied === 'held') {
@@ -13455,7 +13509,7 @@ function scopeClass(
           }
           // B18: before the first intent this object writes, so a cap it lifts is lifted from the start.
           await this.loadDeliveryModeSeen();
-          if (this.askReconcileOnWake(upgrade)) await this.wakeForPlatformIntent('reconcile-on-wake');
+          if (await this.askReconcileOnWake(upgrade)) await this.wakeForPlatformIntent('reconcile-on-wake');
           return applied;
         });
         this.migrationPromise = mine;
@@ -13469,9 +13523,15 @@ function scopeClass(
      * ask is still reached by the batched pass, and failing the request over it protects nothing.
      * True when it wrote the intent.
      */
-    private askReconcileOnWake(upgrade: boolean): boolean {
+    private async askReconcileOnWake(upgrade: boolean): Promise<boolean> {
+      const ask = (mayWrite: boolean) =>
+        reconcileOnWake(this.sql, this.env.SUBSTRAT_VERSION_ID, upgrade, new Date().toISOString(), this.mintIntentId, this.intentCapsLifted(), mayWrite);
       try {
-        const asked = reconcileOnWake(this.sql, this.env.SUBSTRAT_VERSION_ID, upgrade, new Date().toISOString(), this.mintIntentId, this.intentCapsLifted());
+        let asked = ask(!this.unarmedCall);
+        if (asked === 'would-write') {
+          await this.armFirst();
+          asked = ask(true);
+        }
         if (asked !== 'requested') return false;
         this.reconcileAskUnsignalled = true;
         return true;
@@ -13750,6 +13810,8 @@ function scopeClass(
       // this journal: nothing to read, plan or repair (`migration-proof.ts`).
       const proof = await this.migrationProofState();
       if (proof.holds) return false;
+      // Everything below may write: the repair and its stamp, a migration.
+      if (this.unarmedCall) await this.armFirst();
       // #2993 part 3: a scope applies only its type's migrations, so it carries no other type's tables.
       const { pending, diverged } = await planMigrations(this.modulesRun(), this.applied);
       if (diverged) {

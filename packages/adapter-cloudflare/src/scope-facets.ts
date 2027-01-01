@@ -141,12 +141,14 @@ export interface SupervisedReply<T = unknown> {
    */
   readonly writes?: string;
   /**
-   * The facet ran this call, and answers a call sent without the supervisor's pre-arm (`unarmed`) with
-   * `cold` until it has run one since it started. Absent from older facet code, whose every call the
-   * supervisor arms.
+   * The facet arms before it writes (`ScopePlatformCall.arm`) in a call sent without the supervisor's pre-arm.
+   * Absent from older facet code, which is then sent unarmed only the calls that never write (`SUPERVISED_READS`).
    */
-  readonly warm?: true;
-  /** The call was sent without the pre-arm and the facet had just started: nothing ran. Arm, and ask again. */
+  readonly arms?: true;
+  /**
+   * The call was sent without the pre-arm, and this facet cannot arm before a write: nothing ran. Arm, and ask
+   * again. Older facet code answers it to the first such call after it starts.
+   */
   readonly cold?: true;
 }
 
@@ -310,6 +312,12 @@ export interface ScopePlatformCall {
    * arm in the facet can tell a lost or late alarm as the object form does. Absent: not judged.
    */
   readonly alarmAt?: number | null;
+  /**
+   * Given to a call the supervisor sent without arming its alarm first (`supervisedCall`'s `unarmed`): arms it
+   * and answers once the alarm is durable. The facet awaits it before the call's first write, so what commits
+   * is under an alarm as if the supervisor had armed first, and a call that writes nothing costs no alarm.
+   */
+  arm?: () => Promise<void>;
 }
 
 /** The two calls the facet makes back to the supervisor while it fans out. */

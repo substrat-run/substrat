@@ -129,17 +129,31 @@ finds nothing due, never a lost one. The suite resets the object with a call in 
 that the alarm is still armed and reaches the facet when it runs.
 
 A call that commits nothing skips steps 1, 2 and 4 (`SUPERVISED_READS`: the admission, the lifecycle,
-the door states and the other reads a sweeper's visit makes). Such a call is sent unarmed only to a
-warm facet, one that has answered a call since it started. A facet that has just started answers an
-unarmed call `cold` and runs nothing, and the supervisor arms and sends it again, so a new release's
-migrations run under a pre-arm. What the start itself writes before it can answer is unprotected and
-needs no wake: the spine's tables and columns, made if missing, and a capture no move holds, dropped.
-That is schema, never due work: a load's settle, a schedule made due and a cleared copy mark are all
-written inside a call. Older facet code, which never says it
-is warm, is armed for every call. `scope-facets/alarm-writes.test.ts` holds each listed read to
-leaving the facet's storage unchanged, and a committing visit plus the wake its pre-arm sets to
-writing, per table, no more rows in the facet than the same visit writes in the object form (the wake
-behind it writes none).
+the door states and the other reads a visit makes). It is sent unarmed also to a facet that has just
+started. What a start writes before it can answer needs no wake: the spine's tables and columns, made if
+missing, and a capture no move holds, dropped. That is schema, never due work.
+
+A call that seldom commits is sent unarmed too, and has the facet ask (`SUPERVISED_ARMING`: the migration
+pass, a schedule's gate and the outbox prune, which with reads are all an idle scope's visits make). The
+call carries `arm`. The facet awaits it before the call's first write, and the supervisor then does steps 1
+and 2, so the order is the same: alarm, `sync()`, commit. A call that finds nothing to write asks for
+nothing, writes no alarm and leaves no wake. Where the supervisor cannot arm, the call fails and nothing is
+written. The await lets other calls in, so what was read before it is read again.
+
+Three cases are armed by the supervisor as any other call is. Older facet code never says it can ask
+(`arms`), so it is sent these calls armed. So is a facet that has not answered since the supervisor started.
+And a facet that cannot run an unarmed call answers `cold` and runs nothing, and the call is armed and sent
+again.
+
+`scope-facets/alarm-writes.test.ts` holds each listed read to leaving the storage of a facet it starts
+unchanged, and a committing visit plus the wake its pre-arm sets to writing, per table, no more rows in the
+facet than the same visit writes in the object form (the wake behind it writes none).
+`scope-facets/unarmed-calls.test.ts` resets the object between the commit of each listed call and its
+settle, and checks that the alarm stands and reaches the facet; that nothing is written where the alarm
+cannot be armed; and that the call with nothing to write leaves no alarm.
+
+The wake the facet asked for is in the supervisor's memory while the alarm stands at exactly that time, since
+the alarm then says it. It is stored when the alarm stands at another time.
 
 The alarm handler's first run arms nothing: if the object resets inside it, the runtime runs it
 again. A retry (`isRetry`) arms before it forwards, as every run did before. The alarm set inside a
@@ -160,9 +174,9 @@ the wakes that pre-arm covers, and hands that to the facet as `alarmAt` while th
 that pre-arm. A reset forgets it, which can hide a lost alarm until the next visit and never
 reports one that is not lost.
 
-A sweeper's visit of 11 to 14 calls writes the alarm at most twice: its first call that may commit
-arms it, and the wake that follows settles it. A visit of reads alone writes it never. The price is
-that wake, up to `prearmMs` after the first call that may commit, which may find nothing due.
+A sweeper's visit of 11 to 14 calls writes the alarm at most twice: its first call that commits
+arms it, and the wake that follows settles it. A visit that finds nothing to write writes it never. The
+price is that wake, up to `prearmMs` after the first commit, which may find nothing due.
 
 The scope's other users share the one alarm by the same rule: the earliest due wins, and nobody
 moves it later but the alarm's own run, after it has done its work. Facet code never sets the alarm;
@@ -301,7 +315,7 @@ Two things had to hold before any scope moves into a facet in production, and bo
 
 - **The supervisor's alarm writes are bounded** (#5479). It used to set its alarm before every call it
   forwarded and settle it after, two alarm writes a call. Now a call arms only when no alarm is due within the
-  pre-arm, a read on a warm facet arms nothing, and only the alarm's own run moves it later (§3). A sweeper's
+  pre-arm, one that writes nothing arms nothing, and only the alarm's own run moves it later (§3). A sweeper's
   visit writes it at most twice, whatever the number of its calls, and calls that follow one another inside
   one pre-arm share the one write. Held by `scope-facets/alarm-writes.test.ts` and the budget in
   `scope-facets/first-due.test.ts`.

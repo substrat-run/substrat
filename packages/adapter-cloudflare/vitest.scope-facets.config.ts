@@ -91,6 +91,8 @@ writeFileSync(
         // out of and back into, and the sweeper both ask, whose passes run the net.
         { name: 'FIRST_DUE_FACET_SCOPE', class_name: 'FirstDueFacetScopeDO' },
         { name: 'FIRST_DUE_OBJECT_SCOPE', class_name: 'FirstDueObjectScopeDO' },
+        // `unarmed-calls.test.ts`: the first-due app, whose alarm fires only when the test runs it.
+        { name: 'UNARMED_SCOPE', class_name: 'UnarmedScopeDO' },
         { name: 'FIRST_DUE_FACET_SWEEPER', class_name: 'FirstDueFacetSweeperDO' },
         // `alarm-writes.test.ts`: a supervised scope whose alarm runs are noted, under a short pre-arm.
         { name: 'ALARM_LOG_SCOPE', class_name: 'AlarmLogScopeDO' },
@@ -128,6 +130,7 @@ writeFileSync(
       { tag: 'v23', new_sqlite_classes: ['ObjectScopeShortHoldDO'] },
       { tag: 'v24', new_sqlite_classes: ['ObjectScopeKeptCopyDO'] },
       { tag: 'v25', new_sqlite_classes: ['ObjectSignalsScopeDO'] },
+      { tag: 'v26', new_sqlite_classes: ['UnarmedScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

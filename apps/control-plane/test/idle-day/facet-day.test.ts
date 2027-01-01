@@ -6,8 +6,9 @@
  *
  * The app runs both classes, as an entry declaring `scopes: "new-supervised"` does, so four objects are its own:
  *
- * - `app supervisor`: takes every call, and holds the one alarm. It arms it before a call that may commit, so
- *   nearly every visit of the sweeper costs an alarm written and, 30 s later, a wake that finds nothing.
+ * - `app supervisor`: takes every call, and holds the one alarm. It is armed before anything commits, so a visit
+ *   that commits costs an alarm written and, 30 s later, a wake. A visit that finds nothing to write costs neither:
+ *   its calls are reads, or have the facet ask for the alarm before their first write (`SUPERVISED_ARMING`).
  * - `app facet`: the kernel, the app and the data. It never sets an alarm. Its `requests` are the supervisor's calls.
  * - `app scope`: the object form's object, which holds no data here, only which class serves the scope. A script
  *   isolate that just started asks it once, and here the isolate starts again whenever its objects are idle. Where
@@ -25,9 +26,9 @@ import { behind, COUNTED, endDays, HOUR, install, INSTALLED, judge, measured, me
 /** As `idle-day.test.ts`'s: the two counted hours, per Durable Object class and per call that leaves the platform's own code. */
 const BUDGET: Budget = {
   objects: {
-    'app facet':        { read:   5547, written:  173, alarms:  0, wakes: 131 },
+    'app facet':        { read:   4111, written:  120, alarms:  0, wakes:  83 },
     'app scope':        { read:   1152, written:    0, alarms:  0, wakes:  64 },
-    'app supervisor':   { read:   1138, written:  213, alarms: 67, wakes: 131 },
+    'app supervisor':   { read:    385, written:   54, alarms: 19, wakes:  83 },
     'app sweeper':      { read:    146, written:   84, alarms: 60, wakes:  60 },
     'app switch holds': { read:    900, written:   60, alarms:  0, wakes:  60 },
     'directory':        { read: 53_832, written: 1042, alarms:  0, wakes:  18 },
@@ -55,13 +56,13 @@ const BUDGET: Budget = {
     'PLATFORM_OBJECT_WORK.writeDataPoint': 252,
     'REVIEW_SOURCES.list': 8,
     'SCOPE_BACKUPS.list': 8,
-    'SCOPE_LOADER.get': 117,
+    'SCOPE_LOADER.get': 69,
   },
   /** Calls made to each of the app's objects, its alarms among them. */
   requests: {
-    'app facet': 700,
+    'app facet': 652,
     'app scope': 64,
-    'app supervisor': 700,
+    'app supervisor': 652,
     'app sweeper': 61,
     'app switch holds': 60,
   },
