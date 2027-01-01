@@ -484,6 +484,61 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(alarm).toBe(wake!.due.events);
   });
 
+  /** Every intent settled and every event shipped, as a drain from elsewhere leaves them. */
+  const drained = (s: ScopeId) =>
+    runInDurableObject(stubOf(s), (_i, state) => {
+      state.storage.sql.exec(`UPDATE _substrat_platform_requests SET status = 'done'`);
+      state.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
+    });
+  /** A scope that asked for its work, had it done and is idle, and a dump of it from while the work waited. */
+  const askedAndDone = async (kind: 'intents' | 'events') => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await drained(s);
+    const stub = await host.getScope(owner, t, s);
+    if (kind === 'intents') await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
+    else await stub.invoke('test/emit-event', { subject: ulid() });
+    const dump = await host.exportScopeLocal(s);
+    await fireWake(s);
+    expect(kicksOf(s)).toHaveLength(1);
+    await drained(s);
+    await fireWake(s);
+    expect(wakeDueAt((await wakeOf(s)).wake)).toBeNull();
+    return { s, dump };
+  };
+
+  it.each(['intents', 'events'] as const)('K-69: %s a restore in place brings back get a look, though the scope asked for them before', async (kind) => {
+    const { s, dump } = await askedAndDone(kind);
+    const before = Date.now();
+    await host.restoreScopeLocal(s, dump, { tenantId: t, sourceScopeId: s });
+    const { wake, alarm } = await wakeOf(s);
+    expect(wake?.due[kind]).toBeGreaterThanOrEqual(before + (kind === 'intents' ? SCOPE_WAKE_INTENTS_DELAY_MS : SCOPE_WAKE_EVENTS_DELAY_MS));
+    expect(alarm).toBe(wakeDueAt(wake));
+  });
+
+  it("K-69: an intent brought back by a restore that lands while the scope's drain call is out gets a look soon, not the call's back-off", async () => {
+    const { s, dump } = await askedAndDone('intents');
+    await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
+    let restored = false;
+    duringKick = async () => {
+      duringKick = null;
+      await host.restoreScopeLocal(s, dump, { tenantId: t, sourceScopeId: s });
+      restored = true;
+    };
+    answer = { platformRequests: 'pass', events: 'pass' };
+    await fireWake(s, ['intents']);
+    expect(restored).toBe(true);
+    expect((await wakeOf(s)).wake?.due.intents).toBeLessThanOrEqual(Date.now() + SCOPE_WAKE_INTENTS_DELAY_MS);
+  });
+
+  it('K-69: a carry onto this script sets no look before the platform serves the scope here, and then sets it', async () => {
+    const { s, dump } = await askedAndDone('intents');
+    await host.restoreScopeLocal(s, dump, { tenantId: t, sourceScopeId: s, loadStamp: ulid() });
+    expect(wakeDueAt((await wakeOf(s)).wake)).toBeNull();
+    expect(await host.noteServedLocal(t, s)).toMatchObject({ noted: true });
+    expect((await wakeOf(s)).wake?.due.intents).toEqual(expect.any(Number));
+  });
+
   it.each(['the alarm', 'the commit'] as const)('K-69: a commit noted beside an alarm with nothing to ask keeps its look, %s first', async (first) => {
     const s = scopeId.parse(ulid());
     await provision(s);

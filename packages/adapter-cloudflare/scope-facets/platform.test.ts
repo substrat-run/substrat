@@ -282,6 +282,22 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     expect(looks[made]).toBeGreaterThan(before);
   });
 
+  it('an intent a restore in place brings back gets a look, though the scope asked for it before', async () => {
+    const { t, s } = await pinnedScope();
+    await invoke(t, s, 'facets/request', { slug: 'cafe' });
+    const dump = await host.exportScopeLocal(s);
+    expect(await stub(s).wakeNow()).toBe(true);
+    await runDurableObjectAlarm(stub(s) as DurableObjectStub);
+    // Asked for, and the control plane said its pass takes it: no look is left.
+    expect(await until(() => stub(s).wakeDue(), (due) => due.intents === undefined)).toEqual({});
+    const before = Date.now();
+    await host.restoreScopeLocal(s, dump, { tenantId: t, sourceScopeId: s });
+    expect((await stub(s).wakeDue()).intents).toBeGreaterThan(before);
+    // The supervisor holds the one alarm, and the facet's look is in it.
+    const alarm = await runInDurableObject(stub(s) as DurableObjectStub, (_i, state) => state.storage.getAlarm());
+    expect(alarm).toBeLessThanOrEqual(Date.now() + 2_000);
+  });
+
   it('a look stored in the past with the alarm gone is run by the scope\'s next call: the supervisor pre-arms it', async () => {
     const { t, s } = await pinnedScope();
     await invoke(t, s, 'facets/touch', { noteId: 'second' });

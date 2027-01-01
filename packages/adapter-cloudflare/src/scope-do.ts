@@ -3423,6 +3423,8 @@ function scopeClass(
     #alarmRuns = 0;
     /** Commits noted for the scope's wake since this object started (`noteScopeWake`): whether one landed while its alarm ran. */
     #commitsNoted = 0;
+    /** Loads into this store since this object started (`forgetIntentsAsked`): whether one landed while its alarm ran. */
+    #loadsSettled = 0;
     /**
      * Who is running which of this scope's schedules right now (`claimScheduleRun`). In memory only:
      * every caller of the scope meets here, and an evicted object simply forgets its claims.
@@ -8684,7 +8686,7 @@ function scopeClass(
      * K-69: a scope moved here from another script brought its rows and none of its storage keys, so a request
      * or an event that waits in it has no wake, and the scope has heard no delivery mode. Arm the wake as the
      * commit that wrote them did: its ask sends for the work, and the answer brings the mode. Two indexed
-     * reads, and no more where nothing waits.
+     * reads, and no more where nothing waits. A restore in place calls it too (`wakeForLoadedWork`).
      */
     private async wakeForWaitingWork(tenantId: TenantId): Promise<void> {
       try {
@@ -8692,7 +8694,7 @@ function scopeClass(
         const work = this.wakeWork();
         if (scope.success && (work.pendingIntents || work.undrainedEvents)) await this.noteScopeWake(tenantId, scope.data);
       } catch (err) {
-        console.error('substrat: scope wake not armed where the scope is served; the pass is the backstop', err);
+        console.error('substrat: scope wake not armed for work that waits; the pass is the backstop', err);
       }
     }
 
@@ -9096,6 +9098,7 @@ function scopeClass(
       try {
         const state = this.ctx.storage.kv.get<ScopeWakeState>(SCOPE_WAKE_KEY) ?? null;
         const commitsNoted = this.#commitsNoted;
+        const loadsSettled = this.#loadsSettled;
         read = true;
         held = state;
         if (!state) return;
@@ -9136,6 +9139,8 @@ function scopeClass(
         step = 'store';
         const stored = this.ctx.storage.kv.get<ScopeWakeState>(SCOPE_WAKE_KEY) ?? null;
         const kept = keepRegisteredMeanwhile(state, ran, stored);
+        // The mark this run sets is for the intents it read, and a load replaced those meanwhile.
+        if (kept && this.#loadsSettled !== loadsSettled) delete kept.intentsMark;
         // A commit noted since the record was read stored no look where it found the one this run is for: judged once
         // more, as after a commit, against what is stored now. Two reads by index, and only where one was noted.
         const next = (this.#commitsNoted !== commitsNoted ? wakeAfterCommit(kept, state, this.commitWork(), Date.now()) : null) ?? kept;
@@ -16065,7 +16070,7 @@ function scopeClass(
           // A whole load replaces a load begun in pieces and never finished (`loadStagedStep`).
           this.dropUnfinishedLoad(stageId);
           this.loadRows(replayable);
-          return this.loadClose(
+          const closed = this.loadClose(
             objects,
             destScopeId,
             opened,
@@ -16074,6 +16079,8 @@ function scopeClass(
             directory,
             stageId,
           );
+          this.forgetIntentsAsked();
+          return closed;
         } finally {
           this.revisionSuspended = false;
         }
@@ -16095,7 +16102,32 @@ function scopeClass(
         reapplied = out.r;
       }
       if (reapplied) onErasures?.(reapplied);
+      // A carry's stamped copy is not served here yet: `noteServed` sets its look once it is.
+      if (!loadStamp && !isCopyLoad(destScopeId, sourceScopeId)) await this.wakeForLoadedWork();
       return switched;
+    }
+
+    /**
+     * K-69: the mark says which intent the scope asked for last, and a load replaces the intents it spoke of: one that
+     * was done may wait again under the same id. So the mark goes, in the load's own transaction.
+     */
+    private forgetIntentsAsked(): void {
+      this.#loadsSettled++;
+      const wake = this.ctx.storage.kv.get<ScopeWakeState>(SCOPE_WAKE_KEY);
+      if (wake?.intentsMark === undefined) return;
+      const { intentsMark: _asked, ...rest } = wake;
+      this.ctx.storage.kv.put(SCOPE_WAKE_KEY, rest);
+    }
+
+    /** K-69: a restore in place may bring back work that waits for the platform, and no commit follows it. Never throws. */
+    private async wakeForLoadedWork(): Promise<void> {
+      try {
+        const tenant = tenantIdOf.safeParse(this.provisionedFor() ?? this.soleRoleTenant());
+        if (!tenant.success || (await this.isReaped()) || this.isKeptCopy()) return;
+        await this.wakeForWaitingWork(tenant.data);
+      } catch (err) {
+        console.error('substrat: scope wake not armed after a load; the pass is the backstop', err);
+      }
     }
 
     /** What a load of `replayable` would leave this scope without (`loadSchemaLoss`), judged from the dump alone. */

@@ -446,6 +446,10 @@ environment-wide runbook — one tenant's rewind is a clean, self-contained blas
 - **Backup / restore — the considered path.** `substrat scope restore` loads a backup into an
   existing hosted scope, replacing its data — a pulled `.sqlite`, a local adapter-sqlite scope
   file, or a dump. This is the deliberate recovery when a time-boxed rewind is not the right tool.
+  **What was waiting when the backup was taken is done again:** a mail that has gone out since is
+  not sent twice for 7 days after it was sent, and with an older backup it can be. A queued call to
+  another app is recognized for 24 hours, and a call to a connector only where that connector
+  recognizes it.
 - **Legacy adoption.** A scope that predates the stable serving script hops onto it once with
   `adopt-serving` (export → restore → flip, data-first), so future promotes stop stranding its
   data. A cross-lineage `scope rebind` moves the data the same way. In both, the copy left in
