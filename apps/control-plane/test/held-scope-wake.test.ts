@@ -3,13 +3,16 @@
  * what waits in it: it runs when the scope, or its tenant, is brought back, and comes back for what fails then.
  * Each case runs both sides on one clock: the scope's look (`runWake`) and its drain object's alarm.
  */
-import { env, runInDurableObject } from 'cloudflare:test';
+import { createExecutionContext, env, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type ScopeWakeState } from '../../../packages/adapter-cloudflare/dist/scope-wake.js';
 import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
-import { PlatformDrainKickDO, drainScopeAnswer, hostFor } from '../src/worker.js';
+import { DRAIN_KICK_LATER_TRY_MS, KICK_LATER_TRY } from '../src/constants.js';
+import { BROKER_KICK } from '../src/delivery-broker-switch.js';
+import worker, { PlatformDrainKickDO, drainScopeAnswer, hostFor, kickPlatformDrain } from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
 const MINUTE = 60_000;
@@ -24,6 +27,11 @@ let request: Record<string, unknown> | undefined;
 let wake: ScopeWakeState | null = null;
 let failures = 0;
 let began = 0;
+/** What the next kicks meet in place of their drain object, each once. */
+const lostTo: Error[] = [];
+let stubs = 0;
+let taken = 0;
+const warned: unknown[][] = [];
 const asks: number[] = [];
 const tries: number[] = [];
 /** When each drain object's alarm is set for, held here so that the case's clock fires it. */
@@ -59,8 +67,18 @@ const bindings = (): Record<string, unknown> => ({
   PLATFORM_SECRET: 'test-secret',
   PLATFORM_DRAIN_KICK: {
     idFromName: (name: string) => name,
-    get: (name: string) => ({ kick: (...args: Parameters<PlatformDrainKickDO['kick']>) => inObject(name, (o) => o.kick(...args)) }),
+    get: (name: string) => {
+      stubs += 1;
+      return { kick: async (...args: Parameters<PlatformDrainKickDO['kick']>) => {
+        const lost = lostTo.shift();
+        if (lost) throw lost;
+        const answer = await inObject(name, (o) => o.kick(...args));
+        taken += 1;
+        return answer;
+      } };
+    },
   },
+  [KICK_LATER_TRY]: 50,
   DISPATCH: { get: () => ({ fetch: async (input: string | Request, init?: RequestInit) => {
     const asked = new Request(input as string, init);
     const { pathname } = new URL(asked.url);
@@ -73,6 +91,7 @@ const bindings = (): Record<string, unknown> => ({
       request = outcome.status === 'pending' ? { ...request, attempts: (request!.attempts as number) + 1, lastError: outcome.error } : undefined;
       return Response.json({ ok: true });
     }
+    if (pathname === '/internal/platform-requests/retry') return Response.json({ moved: true });
     return new Response('not here', { status: 404 });
   } }) },
 });
@@ -86,12 +105,17 @@ beforeAll(async () => {
   await host().admin.setVerticalServing(staff, slug, { versionId, ref: `${slug}-serving`, doClasses: [], migrationTag: 'v1' });
 });
 beforeEach(() => {
-  for (const say of ['error', 'warn', 'log'] as const) vi.spyOn(console, say).mockImplementation(() => {});
+  for (const say of ['error', 'log'] as const) vi.spyOn(console, say).mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation((...line: unknown[]) => void warned.push(line));
+  warned.length = 0;
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
   began = Date.now();
   request = undefined;
   wake = null;
   failures = 0;
+  lostTo.length = 0;
+  stubs = 0;
+  taken = 0;
   asks.length = 0;
   tries.length = 0;
   alarms.clear();
@@ -199,4 +223,60 @@ it('a scope still being provisioned keeps asking, since its activation kicks not
   await admin().activateScope(staff, t, s);
   await passes(t, s, 5 * MINUTE);
   expect({ asks: asks.length, tries: tries.length, left: request }).toEqual({ asks: 4, tries: 1, left: undefined });
+});
+
+/** What the runtime throws for a drain object it reset under load. */
+const overloaded = () => Object.assign(new Error('storage operation exceeded timeout'), { overloaded: true, durableObjectReset: true });
+
+it('a lost kick is not tried again at once, and the line says what was asked and what runs it next', async () => {
+  const { t, s } = await installed();
+  lostTo.push(overloaded());
+  expect(await kickPlatformDrain(bindings() as never, { tenantId: t, scopeId: s }, ['intents', BROKER_KICK])).toBe('lost');
+  expect(stubs).toBe(1);
+  expect(warned).toEqual([[
+    expect.stringMatching(/^platform drain kick lost; what waits runs at the scope's own next ask/),
+    expect.objectContaining({ scopeId: s, wants: ['intents', BROKER_KICK], reason: 'storage operation exceeded timeout' }),
+  ]]);
+});
+
+it('a held scope whose kick is lost is not told to stop: it asks again, and stops once the kick is taken', async () => {
+  const { t, s } = await installed();
+  await admin().archiveScope(staff, t, s);
+  leavesARequest(t, s);
+  lostTo.push(overloaded());
+  await passes(t, s, HOUR);
+  expect(asks.length).toBe(2);
+  await admin().unarchiveScope(staff, t, s);
+  await passes(t, s, MINUTE);
+  expect({ asks: asks.length, tries: tries.length, left: request }).toEqual({ asks: 2, tries: 1, left: undefined });
+});
+
+it('a return whose kick is lost is answered without waiting, and its request runs from the one later try', async () => {
+  expect(DRAIN_KICK_LATER_TRY_MS).toBe(15_000);
+  const { t, s } = await installed();
+  await admin().archiveScope(staff, t, s);
+  leavesARequest(t, s);
+  await passes(t, s, HOUR);
+  stubs = 0;
+  taken = 0;
+  lostTo.push(overloaded());
+  await admin().unarchiveScope(staff, t, s);
+  expect({ stubs, taken }).toEqual({ stubs: 1, taken: 0 });
+  await vi.waitFor(() => expect({ stubs, taken }).toEqual({ stubs: 2, taken: 1 }));
+  await passes(t, s, MINUTE);
+  expect({ asks: asks.length, tries: tries.length, left: request, lost: warned.length }).toEqual({ asks: 1, tries: 1, left: undefined, lost: 1 });
+});
+
+it('a failed request staff make pending again is kicked once more later when its kick is lost', async () => {
+  const { t, s } = await installed();
+  lostTo.push(overloaded());
+  const ctx = createExecutionContext();
+  const answer = await worker.fetch(new Request(`https://cp.test/api/tenants/${t}/scopes/${s}/redrive`, {
+    method: 'POST',
+    headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' },
+    body: JSON.stringify({ intentId: ulid() }),
+  }), bindings() as never, ctx);
+  expect(await answer.json()).toEqual({ moved: true });
+  await waitOnExecutionContext(ctx);
+  await vi.waitFor(() => expect({ stubs, taken }).toEqual({ stubs: 2, taken: 1 }));
 });

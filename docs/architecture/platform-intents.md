@@ -743,6 +743,12 @@ read the tenant. What waits is then the drain object's: the run after the return
 an intent it left pending, at the steps below and for as long as one is pending. A scope still being
 provisioned is held too, but its activation kicks nothing, so it goes on asking.
 
+A kick that does not reach the drain object is not tried again at once: the object may be overloaded, which
+another call makes worse. The scope goes on asking instead, and a held scope is answered `pass` only when its
+drain object took the kick. Two kicks have no ask of the scope's behind them, a return from a hold and a failed
+request staff made pending again: one of those that is lost is tried once more 15 seconds later
+(`DRAIN_KICK_LATER_TRY_MS`), after the caller has its answer.
+
 **What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
 `Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object
 that ran the broker's kick comes back for it by itself after 15 seconds, one minute, four minutes and

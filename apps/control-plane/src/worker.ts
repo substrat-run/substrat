@@ -26,7 +26,7 @@ import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type 
  * Deploy: `pnpm --filter @substrat-run/control-plane deploy` (builds the console,
  * then `wrangler deploy`; needs Workers Paid for DO SQLite + a D1 for the roster).
  */
-import { WorkerEntrypoint } from 'cloudflare:workers';
+import { WorkerEntrypoint, waitUntil } from 'cloudflare:workers';
 import { Hono, type Context } from 'hono';
 import { readGithubChanges } from './github-changes.js';
 import { writeGithubCheckRuns } from './github-check-runs.js';
@@ -711,7 +711,9 @@ import {
   RECONCILE_WARMUP_CHECK_MS,
   GATEWAY_PROVIDERS,
   BROKER_INTENT_RETURNS_MS,
+  DRAIN_KICK_LATER_TRY_MS,
   HELD_SCOPE_REST_MS,
+  KICK_LATER_TRY,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
@@ -1479,9 +1481,10 @@ async function passLakeKickSkipped(env: Env, rec: Scope, due: boolean | undefine
 
 /**
  * #3365: ask a scope's drain object for a drain. `unwired` where the namespace is not bound (the
- * caller drains inline, as before), `lost` where the object could not be reached: the intents are
- * durable, so a lost kick costs latency and the sweep is the backstop. K-69: `wants` names what the
- * drain is for, the scope's intents unless said otherwise.
+ * caller drains inline, as before), `lost` where the object could not be reached. Not tried again here: an
+ * overloaded object is not to be asked again at once, and a scope told that its work is still its own asks again
+ * by itself. A caller with no such ask behind it kicks through {@link kickPlatformDrainUnasked}. K-69:
+ * `wants` names what the drain is for, the scope's intents unless said otherwise.
  */
 /** What a kick may ask the scope's drain object for. */
 type PlatformDrainWant =
@@ -1510,9 +1513,28 @@ export async function kickPlatformDrain(
     const stub = ns.get(ns.idFromName(kickCoalescerName(scope.tenantId, scope.scopeId))) as unknown as Pick<PlatformDrainKickDO, 'kick'>;
     return await stub.kick(scope.tenantId, scope.scopeId, wants, known, verdict);
   } catch (err) {
-    console.warn('platform drain kick lost; the sweep is the backstop', { scopeId: scope.scopeId, err });
+    console.warn(
+      "platform drain kick lost; what waits runs at the scope's own next ask, or at the platform's next look at the scope where the scope does not ask",
+      // The text on its own: a logged error keeps its marks and loses its message.
+      { scopeId: scope.scopeId, wants, reason: err instanceof Error ? err.message : String(err), err },
+    );
     return 'lost';
   }
+}
+
+/**
+ * A kick for what the scope does not ask for by itself: a return from a hold, and a failed request staff made
+ * pending again. One that is lost is tried once more after {@link DRAIN_KICK_LATER_TRY_MS}, behind the answer, so
+ * nobody waits for it. Safe to repeat, since a kick only stores what it asks for.
+ */
+export async function kickPlatformDrainUnasked(
+  env: Pick<Env, 'PLATFORM_DRAIN_KICK' | typeof KICK_LATER_TRY>,
+  scope: { tenantId: TenantId; scopeId: ScopeId },
+  wants?: readonly PlatformDrainWant[],
+): Promise<void> {
+  if ((await kickPlatformDrain(env, scope, wants)) !== 'lost') return;
+  const wait = env[KICK_LATER_TRY] ?? DRAIN_KICK_LATER_TRY_MS;
+  waitUntil(new Promise((resolve) => setTimeout(resolve, wait)).then(() => kickPlatformDrain(env, scope, wants)));
 }
 
 /**
@@ -1678,6 +1700,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   [PASS_LAKE_NET]?: PassLakeNet;
   [PASS_SETTLED_MAIL]?: SettledMailTally;
   [KICK_CARRIED]?: CarriedScope;
+  [KICK_LATER_TRY]?: number;
   SOURCE_BUILDER?: Fetcher;
   STUDIO_ACCESS?: {
     allowed(team: string, subject: string): Promise<boolean>;
@@ -5605,7 +5628,7 @@ export function hostFor(env: Env): CloudflareScopeHost {
     // the scope's own timers, retries and background work by it.
     lifecycleDelegation: lifecycleDelegationFor(env),
     // A scope back from a suspension or an archive: its drain object, which leaves a held scope alone, is kicked.
-    afterScopeReturns: async (scope) => void (await kickPlatformDrain(env, scope, ['intents', RETURNED_KICK])),
+    afterScopeReturns: async (scope) => kickPlatformDrainUnasked(env, scope, ['intents', RETURNED_KICK]),
     // K-69 (#3540): with the tenants' alarms owning it, a failed delivery's retry, and a first
     // delivery after a restore, are made due there.
     ...(tenantOwnsDueWork(env, 'lifecycle') ? { lifecycleRetryOwner: lifecycleRetryOwnerFor(env) } : {}),
@@ -7380,12 +7403,12 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   const lakeBackstopAsk = lakeBackstopBase;
   const refusedOnly = lakeBackstopBase && (await lakeRefusedOnlyOf(env, ids.data, sids.data));
   // A held scope's intents are not its to ask for now: nothing runs them until it is back, and then its drain
-  // object does (`RETURNED_KICK`). Answered `scope` it would ask on its back-off for as long as it is held.
+  // object does (`RETURNED_KICK`). Answered `scope` it would ask on its back-off for as long as it is held, so it is
+  // answered `pass` below, where the kick was taken.
   const heldNow = Boolean(env.PLATFORM_DRAIN_KICK) && modeRec !== undefined && HELD_SCOPE_STATUSES.has(modeRec.status);
   const wake = {
     ...owners,
     ...(broker === 'live' ? { platformRequests: 'scope' as const } : {}),
-    ...(heldNow ? { platformRequests: 'pass' as const } : {}),
     // Its events stay the scope's own to ask for, on its back-off, while any are left: the kick leaves a young
     // event to the broker, so the ask that finds it older than the hold is the one that ships it. Answered `pass`
     // the scope would not ask again for an hour, and the pass visits it only in its own hour.
@@ -7468,6 +7491,8 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
           ...(heldNow ? ([RETURNED_KICK] as const) : []),
         ]),
       };
+      // Told to stop only once its drain object has the ask: a lost kick left nothing behind to run it from.
+      if (heldNow && answer.drain !== 'lost') wake.platformRequests = 'pass';
       // The last drain found the scope held where its own record says active: its tenant is. The same answer, heard
       // on the scope's second ask, since no ask reads the tenant. This kick ends the rest, so it is looked at again now.
       // A scope still being provisioned rests too, and is told nothing: its activation kicks nothing, so its own asks
@@ -8826,9 +8851,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
       ]);
     },
     // #3365: a re-driven delivery is the scope's drain's to run now.
-    onDeliveryRedriven: async (scope) => {
-      await kickPlatformDrain(env, scope);
-    },
+    onDeliveryRedriven: (scope) => kickPlatformDrainUnasked(env, scope),
     // Where the refs the console shows actually resolve, so staff get a link into the
     // Cloudflare dashboard instead of an id to hunt for. Account id + namespace only —
     // no credential — and absent when the account is not configured, which is the
