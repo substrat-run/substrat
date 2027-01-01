@@ -18636,8 +18636,8 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /**
    * Invoke ONE operation in this deployment as a PEER vertical (#1706). `signedPeer` (#3466): the
-   * router's envelope of the call, which the peer door hands on while `SUBSTRAT_SUPERVISOR_SIGNED_PEER`
-   * is on, for a supervised scope's supervisor to verify. A scope served as an object ignores it.
+   * sender's envelope of the call (the router's, or the control plane's on a queued one), which the peer
+   * door hands on while `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is on, for a supervised scope's supervisor to verify. A scope served as an object ignores it.
    */
   async verticalInvokeLocal(
     caller: VerticalCaller,
