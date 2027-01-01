@@ -749,11 +749,12 @@ describe('a move whose source changes after its copy was read', () => {
 
       it('is not refused for the copy a move left there', async () => {
         const { sid, to, rebind } = await settingUp();
+        const keep = app;
         app = createControlPlaneApi({ ...options, movesOneWay: false }); // the other refusal, which is for that copy
         const moveId = ulid();
         await host.admin.recordScopeScriptCopy(staff, t, sid, to, moveId, { role: 'source' });
         await host.admin.settleScopeScriptCopy(staff, t, sid, to, moveId, 'eligible', { loadStamp: ulid(), revision: '1' });
-        await ok(rebind(true));
+        await ok(rebind(true).finally(() => (app = keep)));
         expect(await routed(sid)).toBe(to);
       });
 
