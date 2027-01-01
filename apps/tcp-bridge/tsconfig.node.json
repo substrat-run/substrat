@@ -8,5 +8,7 @@
     "lib": ["ES2023", "DOM"],
     "types": ["node"]
   },
-  "include": ["scripts", "test", "load"]
+  "include": ["scripts", "test", "load"],
+  // The host's own tests import Workers-typed code: tsconfig.json checks them.
+  "exclude": ["test/host-*.test.ts"]
 }
