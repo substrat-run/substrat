@@ -7,12 +7,13 @@
  * cannot take the switch (an older one served again, say) works without it. Off by default.
  *
  * What an upload cannot see is whether the router signs: with its `WIRE_SIGN` off a switched supervisor
- * refuses every relay, so whoever sets the relay's setting answers for that. Nor does it see what changes
+ * refuses every relay and every peer call it places, so whoever sets either setting answers for that. Nor does it see what changes
  * after it: scope-facets.md §7 lists what an app is taken out and uploaded again before.
  */
 import {
   DOOR_HANDS_SIGNED_KEY,
   SCOPE_SUPERVISED_BINDING,
+  SUPERVISOR_ADMITS_QUEUED_PEER_KEY,
   SUPERVISOR_SIGNED_PEER_VAR,
   SUPERVISOR_SIGNED_PLATFORM_VAR,
   SUPERVISOR_SIGNED_RELAY_VAR,
@@ -55,24 +56,14 @@ export function supervisorSignedApps(setting: unknown): AppSelection {
   return appsNamed(setting);
 }
 
-/**
- * Why no app's peer calls are switched yet, whatever its release carries. The supervisor admits a peer
- * call on the router's key alone (`admitSignedPeer`), and the control plane signs one kind itself, the
- * queued leg, which a switched supervisor would refuse. When the supervisor admits that call, this
- * becomes a key of its own read from the bundle, as the other two paths' is, never the key they read:
- * the adapters that already publish that one do not admit it.
- */
-export const SUPERVISOR_SIGNED_PEER_HELD =
-  'the scope supervisor does not admit the peer call the control plane makes itself (the queued leg) yet, so switching it on would refuse those calls';
-
 /** Why `path` is on for no app of this environment, in words, or null when its own settings hold nothing. */
 export function supervisorSignedHeld(path: SupervisorSignedPath, environment: SupervisorSignedEnvironment): string | null {
   switch (path) {
-    case 'peer':
-      return SUPERVISOR_SIGNED_PEER_HELD;
     case 'relay':
       // It refuses one for good (`admitSignedRelay`), so the event would never be delivered.
       return environment.environmentRelays ? 'ENVIRONMENT_BROKER_RELAY is on, and a scope supervisor takes no relay that names an environment' : null;
+    // The peer path takes the control plane's own calls too: the ones it delivers from a queue.
+    case 'peer':
     case 'platform':
       return environment.platformSigns ? null : 'WIRE_SIGN is not on, and a scope supervisor would refuse every call the control plane does not sign';
   }
@@ -90,6 +81,9 @@ export function supervisorSignedRefusal(
   const texts = [...ownScripts(bundle)];
   const carries = (key: string) => texts.some((text) => text.includes(key));
   if (!carries(SUPERVISOR_VERIFIES_SIGNED_KEY)) return 'its @substrat-run/adapter-cloudflare predates the switch: update it and push again';
+  if (path === 'peer' && !carries(SUPERVISOR_ADMITS_QUEUED_PEER_KEY)) {
+    return "its @substrat-run/adapter-cloudflare predates the supervisor admitting the control plane's queued peer call: update it and push again";
+  }
   if (!carries(DOOR_HANDS_SIGNED_KEY)) return 'its @substrat-run/vertical-host predates the switch: update it and push again';
   const given = (name: string) => bundle.bindings.some((b) => b.name === name && 'text' in b && typeof b.text === 'string' && b.text.trim() !== '');
   if (![WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR].every(given)) {

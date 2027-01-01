@@ -1,6 +1,7 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
+import { connectorStateNoticeOf, CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
 import { facetUsageQuery } from '@substrat-run/contracts';
 import { egressTenantPolicySchema, platformHostBuildState, type PlatformHostBuild, type EgressPolicyAnswer, type EgressPolicyView } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
@@ -6764,7 +6765,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       provider: c.req.query('provider'),
       includeRevoked: c.req.query('includeRevoked') === '1' ? true : undefined,
     });
-    return c.json(await c.var.admin.listConnections(c.get('actor'), filter));
+    const rows = await c.var.admin.listConnections(c.get('actor'), filter);
+    // An app connector's state close to a limit (§6.2): the platform's one row per connection, read by key,
+    // only for a connection an app's or an outside connector keeps state for. Absent for every other, and
+    // for one whose state is under the notice share, so the answer is the rows it was.
+    const notices = await Promise.all(
+      rows.map(async (r) =>
+        r.revokedAt === null && (isVerticalConnectorProvider(r.provider) || r.releaseDigest !== null)
+          ? connectorStateNoticeOf(await c.var.admin.getConnectorState(r.id, CONNECTOR_STATE_USAGE_KEY, { tenantId: r.tenantId }))
+          : null,
+      ),
+    );
+    return c.json(rows.map((r, i) => (notices[i] ? { ...r, stateUsage: notices[i] } : r)));
   });
 
   // -- connection health, fleet-wide (#1690) -----------------------------------

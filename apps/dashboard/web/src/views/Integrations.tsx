@@ -55,6 +55,17 @@ const STATUS: Record<ConnectionView['status'], { kind: PillKind; label: string }
   revoked: { kind: 'neutral', label: 'Disconnected' },
 };
 
+/**
+ * An app connector whose state is at 80 percent or more of a limit: said before the limit stops it, with how full
+ * and which limit, so the app's maker can be told while the connector still runs.
+ */
+export function StateUsagePill({ usage }: { usage: ConnectionView['stateUsage'] }) {
+  if (!usage) return null;
+  const limit = usage.limit === 'keys' ? 'of its 2,000 state entries' : 'of its 512 KiB of state';
+  const whose = usage.owner === 'app' ? ', for one app' : '';
+  return <Pill kind="warning">Connector state nearly full: {usage.percent}% {limit}{whose}</Pill>;
+}
+
 /** A connection's pill: one that waits for a person is not in error, its next step is someone's. */
 const statusPill = (c: ConnectionView) => (c.waitsFor ? { kind: 'warning' as PillKind, label: 'Waits for a person' } : STATUS[c.status]);
 
@@ -1600,6 +1611,7 @@ function FleetRows({
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, flexWrap: 'wrap' }}>
               <Pill kind={statusPill(c).kind}>{statusPill(c).label}</Pill>
               {c.failing && !c.waitsFor && <Pill kind="danger">Sync failing</Pill>}
+              <StateUsagePill usage={c.stateUsage} />
               <span style={{ color: 'var(--text-primary)' }}>{c.label}</span>
               {c.externalAccountRef && <MonoTag>{c.externalAccountRef}</MonoTag>}
               {c.ownerScopeId && <Pill kind="info">This app's own</Pill>}
@@ -1846,6 +1858,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>{p.name}</span>
                   <Pill kind={s.kind}>{s.label}</Pill>
+                  {p.connection && <StateUsagePill usage={p.connection.stateUsage} />}
                 </div>
                 <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{p.description}</div>
                 {p.connection ? (
@@ -2070,6 +2083,7 @@ export function Integrations({ teamId }: { teamId: string }) {
                       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12 }}>
                         <Pill kind={statusPill(c).kind}>{statusPill(c).label}</Pill>
                         {c.failing && !c.waitsFor && <Pill kind="danger">Sync failing</Pill>}
+                        <StateUsagePill usage={c.stateUsage} />
                         <span style={{ color: 'var(--text-primary)' }}>{c.label}</span>
                         <span style={{ color: 'var(--text-tertiary)' }}>
                           used by {c.apps.length > 0 ? c.apps.map((a) => a.name).join(', ') : c.vertical}

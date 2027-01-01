@@ -39,7 +39,7 @@ export const CONNECTOR_ATTACHMENT_META_HEADER = 'x-substrat-attachment-meta';
  * this bound, half of that, a realistic name fits with room to spare: a 400-character path is
  * under 4 KiB. The platform refuses metadata over it before sending a byte.
  */
-export const CONNECTOR_ATTACHMENT_META_MAX_BYTES = 8 * 1024;
+export const CONNECTOR_ATTACHMENT_META_MAX_BYTES = 8_192; // 8 KiB, a literal so the platform entry's bundler drops it
 
 /**
  * The RESPONSE header a vertical sets when the operation it just ran enqueued
