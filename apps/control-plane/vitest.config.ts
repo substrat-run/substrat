@@ -3,6 +3,7 @@ import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import { ownSourceMaps } from '../../tools/vitest/own-source-maps.mjs';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
 
 /**
@@ -92,6 +93,7 @@ export default defineConfig(async () => ({
   // by one request must be readable by the next, which is the durability
   // this slice exists to prove. Do NOT roll storage back per test.
   plugins: [
+    ownSourceMaps(),
     cloudflareTest({
       miniflare: {
         // Enables the UNSAFE dev-actor stub for the test only (never in

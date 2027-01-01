@@ -575,6 +575,7 @@ import {
   type IntentClaimState,
   type IntentClaims,
 } from './intent-claim.js';
+import { beginIntentNetDay, renoteIncompleteIndex, type IntentNetDay, type IntentNetFellBack } from './intent-net-day.js';
 import { handleInboundEmail, mailInAddressBook, mailInAddressDeps, mailInTenantDoor } from './mail-in.js';
 import {
   MailInError,
@@ -720,6 +721,7 @@ import {
   DRAIN_ROW_ERROR_CHARS,
   LAKE_PRUNE_HANDOFF_LEASE_MS,
   INTENT_DRAIN_NET_CLEARS,
+  STORAGE_GAUGE_BATCH,
 } from './constants.js';
 
 /**
@@ -824,10 +826,10 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // K-73: the carried record, unless the run drained intents first: that can take minutes, and the scope may
       // have moved meanwhile, so the lake then reads its own.
       const known = asked('intents') ? undefined : carried;
-      const full = await drainScopeLake(env, t, s, { byBroker, backlog, ...(known ? { known } : {}) }, storage).catch((err) => {
+      const left = await drainScopeLake(env, t, s, { byBroker, backlog, ...(known ? { known } : {}) }, storage).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         failed = true;
-        return false;
+        return 'done' as const;
       });
       // A scope that is reaped asks no more, and its drain object ends. The intents' drain above has read the
       // record where it ran; a record that cannot be read here says nothing.
@@ -837,7 +839,8 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       }
       // A full batch continues the lake alone: the next pass ships events and runs no intent. The rest of
       // a broker's ask is still the broker's, as for its intents above: a retired scope would hold it otherwise.
-      if (full) more.push('events', ...(byBroker ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
+      // G (#3473): and what a retired scope's broker left behind is asked for once as the broker's (`as-broker`).
+      if (left !== 'done') more.push('events', ...(byBroker || left === 'as-broker' ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
     if (held) {
       // The intents of a held scope wait, with every name they were asked under; the lake's part was served above.
@@ -1028,17 +1031,17 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   /**
    * #3540: a due note for this scope, handed over by the pass that read it from the index and drained the
    * scope itself (what an index-driven net's own drain would have noted), or a clear for a row no drain
-   * object would clear (its scope gone, archived or moved, its app no longer selected, the setting off).
+   * object would clear (its scope gone or archived, its app no longer selected, the setting off).
    * Sent from this object's storage, as its own drains' notes are, so the two never disagree about what
-   * the index holds.
+   * the index holds. `uncounted`: a clear made with the setting off, outside the day's count of index writes.
    */
-  async forwardScopeDue(ref: ScopeDueRef, oldestAt: number | null, decidedAt?: number, decidedOldestAt?: number): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'unbound'> {
+  async forwardScopeDue(ref: ScopeDueRef, oldestAt: number | null, decidedAt?: number, decidedOldestAt?: number, uncounted?: boolean): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'refused' | 'unbound'> {
     const index = tenantDueIndexFor(this.env);
     if (!index) return 'unbound';
     // `decidedAt` and `decidedOldestAt` (a clear only): the stamp and the oldest of the row the pass read,
     // so a note written since that read stays, one in the same millisecond included.
     const decided = oldestAt === null && decidedAt !== undefined ? { decidedAt, ...(decidedOldestAt !== undefined ? { decidedOldestAt } : {}) } : {};
-    return noteScopeDue(this.ctx.storage, index, ref, oldestAt, { force: true, ...decided });
+    return noteScopeDue(this.ctx.storage, index, ref, oldestAt, { force: true, ...decided, ...(uncounted ? { uncounted } : {}) });
   }
 
   /** When the scope's own wake last asked for its intents, or null when it never has. */
@@ -1322,9 +1325,12 @@ function scopeWakeAnswerFor(env: Env) {
  * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
  * #4364: a `backlog` the pass handed over is shipped here whoever owns the phase too: the pass asks
  * this object before it ships a scope again (`resumeLakeBacklog`), so there is still one shipper.
- * G (#3473): where `DELIVERY_DRAIN_RETIRED` retires the scope's drain, that backstop is retired too:
- * such a kick leaves every event to the broker, and writes `delivery-drain-retired-lake` with the
- * events it left and those the backstop would have shipped (`overdueEvents`).
+ * G (#3473): where `DELIVERY_DRAIN_RETIRED` retires the scope's drain, such a kick leaves every event to
+ * the broker, and where one is older than the hold this object asks itself once as the broker, as
+ * `keepIntents` does for an overdue intent. Nothing else would ask for such an event until the scope's
+ * next: one committed before its scope heard that the lake is its broker's, one a redrain reopened, one
+ * whose delivery is a dead letter. Each such run writes `delivery-drain-retired-lake`, zeros included,
+ * naming the pair: runs of zero `overdueEvents` are the evidence that its broker ships its lake by itself.
  */
 /**
  * Target architecture §11: the columns the bound events stream was provisioned with. Every stream a
@@ -1336,32 +1342,32 @@ const EVENT_ROW_SHAPE: EventRowShape = { traceId: true };
 
 /**
  * What a kick ships a scope's lake with where its broker owns it, else undefined (the drain's own
- * lake, unheld). G (#3473): a scope whose drain the switch retires leaves every event to its broker.
+ * lake, unheld). G (#3473): a scope whose drain the switch retires first leaves every event to its broker.
  */
 export async function lakeDrainOf(
   env: Env,
   rec: Scope,
   byBroker: boolean,
   now: number,
-): Promise<{ retired: boolean; hold: ReturnType<typeof lakeHoldOf> } | undefined> {
+): Promise<{ app: string | null; retired: boolean; hold: ReturnType<typeof lakeHoldOf> } | undefined> {
   const owner = await brokerLakeOwnerOf(env, rec);
   if (!owner) return undefined;
   const retired = owner.drainRetired === true;
-  return { retired, hold: lakeHoldOf(retired, byBroker, now) };
+  return { app: rec.vertical, retired, hold: lakeHoldOf(retired, byBroker, now) };
 }
 
 /**
  * Ships one scope's lake from its drain object. `known` (K-73) serves the owner check and the read of the events
  * while it is young; the stamp reads the record itself, since it has to land where the rows are then.
  */
-async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean; known?: CarriedScope }, storage?: DurableObjectStorage): Promise<boolean> {
+async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean; known?: CarriedScope }, storage?: DurableObjectStorage): Promise<'done' | 'more' | 'as-broker'> {
   const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker, opts.known);
   const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
-  if (!owner && !handedOver) return false;
+  if (!owner && !handedOver) return 'done';
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
   const host = hostFor(opts.known ? { ...env, [KICK_CARRIED]: opts.known } : env);
-  const { shipped, stamped, held, overdue, left, skipped } = await drainScopeEvents(host, { actor: SWEEP_ACTOR }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
+  const { shipped, stamped, held, overdue = 0, left, skipped } = await drainScopeEvents(host, { actor: SWEEP_ACTOR }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -1370,11 +1376,14 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
     if (storage) await noteLakeRefusedOnly(storage, s, 'threw').catch(() => undefined);
     throw err;
   });
-  // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
-  if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
+  if (retired && !opts.byBroker) {
+    console.log('delivery-drain-retired-lake', { tenantId: t, app: owner?.app, scopeId: s, heldEvents: held ?? 0, overdueEvents: overdue });
+    // The run this asks for says whether only refused rows are left, so this one, which shipped nothing, does not.
+    if (overdue > 0) return 'as-broker';
+  }
   if (storage) await noteLakeRefusedOnly(storage, s, { shipped, held, skipped });
   // A batch the scope stamped nothing of would come back full for ever, two seconds apart.
-  return left !== undefined && stamped !== 0;
+  return left !== undefined && stamped !== 0 ? 'more' : 'done';
 }
 
 /**
@@ -2357,7 +2366,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * reads nor calls the rest for their intents (`leftToNet` on the line). Exact app IDs only: `on:all` is
    * refused. A left scope due for the storage gauge is drained that pass (`canary`), once a day per scope. The
    * issuer's scopes are never left. A read that failed or stopped at its cap, or a canary the pass could not time,
-   * walks every scope that pass and logs `fellBack`. Undo: `compare:`
+   * walks every scope that pass and logs `fellBack`, and so does a day at its limit (`intent-net-day.ts`). Undo: `compare:`
    * or unset, and the next pass walks every scope again.
    */
   INTENT_DRAIN_NET?: string;
@@ -4244,6 +4253,8 @@ const PERSONA_ISSUER_ACTOR = platformActorId.parse('01JZ00000000000000000000PN')
 // reads land in the access log and its reaps in the admin log under this id. Shared with the
 // parity reading, which files the batched pass's receipts by it (K-69).
 const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
+/** Verticals whose scopes' objects live in a namespace of their own, which the pass does not reach. */
+const SWEPT_ELSEWHERE: readonly string[] = ['dashboard'];
 /**
  * #4806: one per isolate, at module scope because the app is built per request. Each source is held to a
  * per-minute limit at each connection, and an id the directory did not know is answered from memory,
@@ -6119,10 +6130,10 @@ function intentDrainObjectFor(env: Env, t: string, s: string): Pick<PlatformDrai
 }
 
 /** Clear one row through its scope's drain object, which forgets the note too, so a later selection notes it afresh. */
-async function clearIntentDueRow(env: Env, row: { tenantId: string; scopeId: string; script: string; oldestAt?: number; stamp?: number }): Promise<boolean> {
+async function clearIntentDueRow(env: Env, row: { tenantId: string; scopeId: string; script: string; oldestAt?: number; stamp?: number }, uncounted?: boolean): Promise<boolean> {
   const ref = { tenantId: row.tenantId, scopeId: row.scopeId, script: row.script };
   // The stamp and oldest of the row this clear was decided from: a note written since stays, one with the same stamp included.
-  const answered = await intentDrainObjectFor(env, row.tenantId, row.scopeId)?.forwardScopeDue(ref, null, row.stamp, row.stamp === undefined ? undefined : row.oldestAt).catch(() => undefined);
+  const answered = await intentDrainObjectFor(env, row.tenantId, row.scopeId)?.forwardScopeDue(ref, null, row.stamp, row.stamp === undefined ? undefined : row.oldestAt, uncounted).catch(() => undefined);
   return answered === 'cleared';
 }
 
@@ -6130,9 +6141,9 @@ async function clearIntentDueRow(env: Env, row: { tenantId: string; scopeId: str
  * #3540: one pass's comparison of its walk with the index's overdue rows, read before the walk, and the
  * `intent-drain-net` line. A row whose scope the walk drained is brought up to what that drain found, by
  * the scope's drain object, as the drain an index-driven net asks for would bring it. A row whose scope the
- * walk did not reach is cleared when the directory no longer holds the scope as active, holds it on
- * another script than the row says, or holds it for an app the setting no longer selects: no drain object
- * would clear any of those. At most `INTENT_DRAIN_NET_CLEARS` a pass. Nothing here drains or wakes a scope.
+ * walk did not reach is cleared when the directory no longer holds the scope as active, or holds it for an
+ * app the setting no longer selects: no drain object would clear either. Any other such scope gave no answer,
+ * and its row stays, whatever version it is on by now. At most `INTENT_DRAIN_NET_CLEARS` a pass. Nothing here drains or wakes a scope.
  */
 async function compareIntentDrainNet(
   env: Env,
@@ -6141,13 +6152,15 @@ async function compareIntentDrainNet(
   read: ScopeDueOverduePage,
   walk: ReadonlyMap<string, ScopeDueWalked>,
   holdFromMs: number,
+  /** Whether this pass may still make the calls that correct and clear rows (`intent-net-day.ts`). */
+  mayCorrect: IntentNetDay['mayCorrect'],
   /** `on`: the scopes the intent phase left to the net this pass (`platformRequestNetLeft`). */
   leftToNet?: number,
   /**
-   * `on` that walked every scope this pass: the read stopped at its cap, or the pass could not time the daily
-   * canary (`platformRequestNetFellBack`: no gauge, or its attempts read failed).
+   * `on` that walked every scope this pass: the read stopped at its cap, a daily limit (`intent-net-day.ts`), or the
+   * pass could not time the daily canary (`platformRequestNetFellBack`: no gauge, or its attempts read failed).
    */
-  fellBack?: 'capped' | 'no-canary' | 'attempts-unread',
+  fellBack?: IntentNetFellBack | 'no-canary' | 'attempts-unread',
   /** `on`: scopes it would have left, drained this pass as the daily canary (`platformRequestNetCanary`). */
   canary?: number,
   /** `on`: of those, the ones whose drain reached no deployment or threw (`platformRequestNetCanaryUnreached`). */
@@ -6161,26 +6174,31 @@ async function compareIntentDrainNet(
   let gone = 0;
   let deselected = 0;
   let clearsHeld = 0;
-  for (const { ref, oldestAt } of cmp.forward) {
-    const answered = await intentDrainObjectFor(env, ref.tenantId, ref.scopeId)?.forwardScopeDue(ref, oldestAt).catch(() => undefined);
-    if (answered === 'noted' || answered === 'cleared') forwarded += 1;
-  }
+  const clears: { row: (typeof cmp.check)[number]; fate: 'gone' | 'deselected' }[] = [];
   for (const row of cmp.check) {
-    if (gone + deselected >= INTENT_DRAIN_NET_CLEARS) {
+    if (clears.length >= INTENT_DRAIN_NET_CLEARS) {
       clearsHeld += 1;
       continue;
     }
     const rec = await admin.getScopeRecord(SWEEP_ACTOR, row.tenantId as TenantId, row.scopeId as ScopeId).catch(() => 'unknown' as const);
     if (rec === 'unknown') continue;
-    const fate = unreachedRowFate(rec, row, net);
-    if (fate === 'keep') continue;
+    const fate = unreachedRowFate(rec, net);
+    if (fate !== 'keep') clears.push({ row, fate });
+  }
+  const corrections = cmp.forward.length + clears.length;
+  const held = !(await mayCorrect(corrections));
+  for (const { ref, oldestAt } of held ? [] : cmp.forward) {
+    const answered = await intentDrainObjectFor(env, ref.tenantId, ref.scopeId)?.forwardScopeDue(ref, oldestAt).catch(() => undefined);
+    if (answered === 'noted' || answered === 'cleared') forwarded += 1;
+  }
+  for (const { row, fate } of held ? [] : clears) {
     if (await clearIntentDueRow(env, row)) {
       if (fate === 'deselected') deselected += 1;
       else gone += 1;
     }
   }
   console.log(JSON.stringify({
-    substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld,
+    substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld, ...(held ? { correctionsHeld: corrections } : {}),
     ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, canary: canary ?? 0, ...(canaryUnreached ? { canaryUnreached } : {}), ...(canaryWindowLeft ? { canaryWindowLeft } : {}), ...(fellBack ? { fellBack } : {}) } : {}),
   }));
   // The evidence `on` waits on, kept 90 days where a week of logs cannot lose it: a scope the walk found
@@ -6200,6 +6218,21 @@ async function compareIntentDrainNet(
   }
 }
 
+/** An incomplete index after this pass's whole walk: every scope noted again, and one line saying whether it is complete (`intent-net-day.ts`). */
+async function renoteIntentNet(env: Env, admin: HostAdmin, net: IntentDrainNet, walk: ReadonlyMap<string, ScopeDueWalked>, claim: number, mayCorrect: IntentNetDay['mayCorrect']): Promise<void> {
+  const report = await renoteIncompleteIndex({
+    claim, net, walk, mayCorrect, index: tenantDueIndexFor(env)!,
+    listActive: async () => {
+      const { scopes, unreadable } = admin.listScopesReadable
+        ? await admin.listScopesReadable(SWEEP_ACTOR, { status: 'active' })
+        : { scopes: await admin.listScopes(SWEEP_ACTOR, { status: 'active' }), unreadable: [] };
+      return { scopes: scopes.filter((s) => !s.vertical || !SWEPT_ELSEWHERE.includes(s.vertical)), unreadable: unreadable.length };
+    },
+    note: async (ref, oldestAt) => intentDrainObjectFor(env, ref.tenantId, ref.scopeId)?.forwardScopeDue(ref, oldestAt).catch(() => undefined),
+  });
+  console.log(JSON.stringify({ substrat: 'intent-drain-net', renoted: report }));
+}
+
 /** The tenant due evidence source the intent drain net's comparison records its misses under. */
 const INTENT_DRAIN_NET_EVIDENCE = 'intent-drain-net';
 
@@ -6214,7 +6247,7 @@ async function clearIntentDrainNetRows(env: Env, nowMs: number): Promise<void> {
   const page = await index.overdueScopes({ now: nowMs, overdueAfterMs: 0, limit: INTENT_DRAIN_NET_CLEARS });
   if (page.scopes.length === 0) return;
   let cleared = 0;
-  for (const row of page.scopes) if (await clearIntentDueRow(env, row)) cleared += 1;
+  for (const row of page.scopes) if (await clearIntentDueRow(env, row, true)) cleared += 1;
   console.log(JSON.stringify({ substrat: 'intent-drain-net', mode: 'off', rows: page.scopes.length, capped: page.capped, cleared }));
 }
 
@@ -7322,11 +7355,11 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   const broker = delivery.mode;
   // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
   // what its broker has not asked for within the hold, which is the backstop.
-  // #3540 (c): whether this ask is the backstop of a lake the pass leaves outside its own hour. Never where the
-  // scope's drain is retired (such a kick holds every event, so asking again ships nothing), and answered `pass`
-  // again once the last run found only rows the lake refuses.
+  // #3540 (c): whether this ask is the backstop of a lake the pass leaves outside its own hour, a retired scope's
+  // included (its kick has what its broker left behind shipped), and answered `pass` again once the last run found only
+  // rows the lake refuses.
   const lakeBackstopBase =
-    kick.events && body.source === 'scope' && delivery.lake === true && delivery.drainRetired !== true && Boolean(modeRec?.vertical) && modeRec?.status === 'active' && lakeBackstopSelects(env, modeRec!.vertical!);
+    kick.events && body.source === 'scope' && delivery.lake === true && Boolean(modeRec?.vertical) && modeRec?.status === 'active' && lakeBackstopSelects(env, modeRec!.vertical!);
   const lakeBackstopAsk = lakeBackstopBase;
   const refusedOnly = lakeBackstopBase && (await lakeRefusedOnlyOf(env, ids.data, sids.data));
   const wake = {
@@ -9115,15 +9148,25 @@ export default {
       // The issuer is never left: the pending read is how it is told its delivery mode, and its mail reserve is
       // kicked from it (`issuerMailReserve`); it has no scope wake that would note its intents.
       const intentNetOn = intentNet.state === 'selected' && intentNet.mode === 'on';
-      const intentNetFellBack = !intentNetOn ? undefined : intentNetRead === null ? 'unread' as const : intentNetRead.capped ? 'capped' as const : undefined;
+      // A day whose calls are used, a day that cannot be counted, and an index a note was refused by walk every scope too
+      // (`intent-net-day.ts`): asked after the read above, so a note refused since is seen.
+      const intentNetDay = intentNet.state === 'selected'
+        ? await beginIntentNetDay(tenantDueIndexFor(env)!, {
+            at: passStartedAt.getTime(), on: intentNetOn, read: intentNetRead && { rows: intentNetRead.scopes.length, capped: intentNetRead.capped },
+          })
+        : undefined;
+      const intentNetFellBack = intentNetDay?.fellBack;
       if (intentNetFellBack) {
         console.error(JSON.stringify({ substrat: 'intent-drain-net', mode: 'on', fellBack: intentNetFellBack, walked: 'every scope' }));
       }
       const intentNetDue = intentNetRead && !intentNetFellBack ? new Set(intentNetRead.scopes.map((r) => `${r.tenantId}/${r.scopeId}`)) : null;
       const leftToNet = intentNetDue && intentNetOn
-        ? (scope: Scope) =>
-            intentDrainNetOn(intentNet, scope.vertical) && !isIssuerMailBrokerApp(env, scope.vertical) &&
-            !intentNetDue.has(`${scope.tenantId}/${scope.id}`)
+        ? (scope: Scope) => {
+            if (!intentDrainNetOn(intentNet, scope.vertical) || isIssuerMailBrokerApp(env, scope.vertical)) return false;
+            if (!intentNetDue.has(`${scope.tenantId}/${scope.id}`)) return true;
+            intentNetDay!.asked.add(scope.id);
+            return false;
+          }
         : undefined;
       const platformDrain = timedDrain(async (t: TenantId, s: ScopeId, o?: { skip?: readonly string[] }) => {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
@@ -9179,7 +9222,7 @@ export default {
         actor: SWEEP_ACTOR,
         // #1343 phase 2: a dashboard scope's object lives in the dashboard's own namespace, which
         // no script this pass reaches serves. A backstop: the directory is to hold no such row.
-        servedElsewhere: ['dashboard'],
+        servedElsewhere: SWEPT_ELSEWHERE,
         fetch: globalFetch,
         sweepers: {},
         // #3324: run at the end of `scheduled`, by `runConnectorSweep`.
@@ -9237,6 +9280,7 @@ export default {
         // K-69 (#3540): where the tenants' due-work objects can run it, it hands them to their tenant's alarm.
         storageGauge: {
           ...gaugeReaders,
+          batch: STORAGE_GAUGE_BATCH,
           ...(tenantOwnsDueWork(env, 'gauge') ? { owner: storageGaugeOwnerFor(env) } : {}),
         },
         // #1172 — a push repairs its own installs. `onProvision` runs once per scope, at
@@ -9339,11 +9383,17 @@ export default {
       if (report.platformRequestNetFellBack) {
         console.error(JSON.stringify({ substrat: 'intent-drain-net', mode: 'on', fellBack: report.platformRequestNetFellBack, walked: 'every scope' }));
       }
-      if (intentNetRead && intentNetWalk) {
-        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS, report.platformRequestNetLeft,
-          intentNetFellBack === 'capped' ? 'capped' : report.platformRequestNetFellBack, report.platformRequestNetCanary,
+      await intentNetDay?.end(report.platformRequestNetCanary);
+      if (intentNetRead && intentNetWalk && intentNetDay) {
+        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS,
+          intentNetDay.mayCorrect, report.platformRequestNetLeft,
+          intentNetFellBack ?? report.platformRequestNetFellBack, report.platformRequestNetCanary,
           report.platformRequestNetCanaryUnreached, report.platformRequestNetCanaryWindowLeft)
           .catch((err: unknown) => console.error('intent drain net: the comparison failed', err));
+        if (intentNetDay.claim !== undefined) {
+          await renoteIntentNet(env, host.admin, intentNet, intentNetWalk, intentNetDay.claim, intentNetDay.mayCorrect)
+            .catch((err: unknown) => console.error('intent drain net: the index is still incomplete; the next pass walks every scope', err));
+        }
       } else if (intentNet.state === 'none') {
         await clearIntentDrainNetRows(env, passStartedAt.getTime())
           .catch((err: unknown) => console.error('intent drain net: clearing the rows of a setting now off failed', err));

@@ -442,7 +442,8 @@ it('under `on`, a behind scope whose visit pruned and left no backlog leaves the
 });
 
 it('under `on`, a behind or missed-hour visit that leaves a prune lap open, does not say, or whose kick was lost keeps the scope called until one settles it', { timeout: 15_000 }, async () => {
-  // 32 passes: each start with each answer, twice kept and twice after it is settled.
+  // Two passes an answer: the first visits for the missed hour and records it covered, so the second visits because it is
+  // behind. What settles a scope does not depend on the answer that kept it, so that is asked once, after the last one.
   // A prune stops at the rows it examines with fewer than its limit deleted, and the visit took back any hand-over.
   const kind = outboxPruneHour(scopes.handOut) < 23 ? 'handOut' : 'handIn';
   const hour = outboxPruneHour(scopes[kind]);
@@ -451,22 +452,24 @@ it('under `on`, a behind or missed-hour visit that leaves a prune lap open, does
   vi.spyOn(Date, 'now').mockReturnValue(at.getTime());
   const visited = async () => (await pass(onSettings())).prunes.get(scopes[kind])?.length ?? 0;
   try {
-    for (const start of [{ scopes: [scopes[kind]], hours: EVERY_HOUR }, { hours: BUT(hour) }]) {
-      for (const [label, answer, lost] of [
-        ['lap open', { pruned: 3, alarm: { state: 'ran', lapDays: 0 } }, false],
-        ['no alarm answer', { pruned: 3 }, false],
-        ['an unreadable one', { pruned: 3, alarm: 'garbled' }, false],
-        ['kick lost', undefined, true],
-      ] as const) {
-        await keepBehind(start);
-        compareAnswer = answer;
-        kickLostFor = lost ? scopes[kind] : undefined;
-        expect([await visited(), await visited()], label).toEqual([1, 1]);
-        compareAnswer = undefined;
-        kickLostFor = undefined;
-        expect([await visited(), await visited()], label).toEqual([1, 0]);
+    for (const [label, answer, lost] of [
+      ['lap open', { pruned: 3, alarm: { state: 'ran', lapDays: 0 } }, false],
+      ['no alarm answer', { pruned: 3 }, false],
+      ['an unreadable one', { pruned: 3, alarm: 'garbled' }, false],
+      ['kick lost', undefined, true],
+    ] as const) {
+      await keepBehind({ hours: BUT(hour) });
+      compareAnswer = answer;
+      kickLostFor = lost ? scopes[kind] : undefined;
+      for (const why of ['missed hour', 'behind']) {
+        const calls = await visited();
+        const kept = await keptBehind();
+        expect({ calls, kept: kept?.scopes, covered: kept?.hours.includes(hour) }, `${label}, ${why}`).toEqual({ calls: 1, kept: [scopes[kind]], covered: true });
       }
     }
+    compareAnswer = undefined;
+    kickLostFor = undefined;
+    expect([await visited(), await visited()]).toEqual([1, 0]);
   } finally {
     compareAnswer = undefined;
     kickLostFor = undefined;
@@ -502,7 +505,7 @@ it("under `on`, a scope's own ask for its lake kicks its drain object, and under
   }
 });
 
-it("under `on`, a scope whose drain is retired, or whose last lake run found only rows the lake refuses, is answered `pass`, so it does not ask for ever", async () => {
+it("under `on`, a scope whose last lake run found only rows the lake refuses is answered `pass`, so it does not ask for ever; a retired one goes on asking", async () => {
   const kicks: unknown[] = [];
   const drainObject = (refusedOnly: boolean) => ({
     idFromName: (name: string) => name,
@@ -512,7 +515,7 @@ it("under `on`, a scope whose drain is retired, or whose last lake run found onl
     ((await (await drainScopeAnswer(baseEnv({ ...onSettings(), ...extra }) as never, ownAsk(scopes.handOut))).json()) as { wake: { events: string } }).wake.events;
   expect(await ask({ PLATFORM_DRAIN_KICK: drainObject(false) })).toBe('scope');
   expect(await ask({ PLATFORM_DRAIN_KICK: drainObject(true) })).toBe('pass');
-  expect(await ask({ PLATFORM_DRAIN_KICK: drainObject(false), DELIVERY_DRAIN_RETIRED: `${tenant}:${apps.handOut}` })).toBe('pass');
+  expect(await ask({ PLATFORM_DRAIN_KICK: drainObject(false), DELIVERY_DRAIN_RETIRED: `${tenant}:${apps.handOut}` })).toBe('scope');
 });
 
 it("under `on`, a scope's ask whose kick cannot land puts it in today's behind set, so the pass kicks it as before", async () => {

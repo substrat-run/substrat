@@ -420,10 +420,10 @@ export const facetMoveTriesDetail = (tries: number, lastError: string, stalledTw
   'quiet hour, which starts the count afresh, or withdraw the move. Withdraw it before promoting a version built on an older ' +
   'adapter, which tries a stopped move again without this bound';
 
-/** `facetMoveTriesDetail` for a rollback by wakes: the facet serves, and the copy wiped is the object form's. */
+/** `facetMoveTriesDetail` for a rollback by wakes: the facet serves, and the object form's copy is the one not kept: wiped now or, where the facet cannot be asked, later. */
 export const facetRollbackTriesDetail = (tries: number, lastError: string): string =>
   `the rollback failed ${tries} tries that copied and stopped by itself (last: ${lastError}). The facet serves the scope, whole, and the ` +
-  'copy in its own object is wiped. A scope that takes writes all through a copy may never seal: ask again in a quiet hour, which ' +
+  'copy in its own object is not kept. A scope that takes writes all through a copy may never seal: ask again in a quiet hour, which ' +
   'starts the count afresh, or withdraw the rollback';
 
 /**
@@ -661,7 +661,9 @@ export function servingScopeStub<T extends object>(
       if (!again && !signed(method) && !REACHES_OBJECT_COPY.has(method)) return call(method, args, true);
     }
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
-    if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
+    // A held call goes under the record's word as the calls below do (`upTo`), but is never asked again here:
+    // the supervisor has spent its proof by the time the facet answers moved, so its caller makes it again.
+    if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof, answer.upTo)) as ServedCall, method);
     // Under the record's word: a facet loaded since under a later token (a rollback came back and another
     // move began, or a rollback was taken over) answers that it moved, and nothing ran. An erasure and a
     // deletion too: the object form has reached its own copy by now. Asked once more from the object form,
