@@ -260,7 +260,10 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     const [home] = await host.admin.listScopes(staff, { tenantId: tenant, vertical: TODO });
     expect(home).toMatchObject({ status: 'provisioning', verticalVersionId: first });
     await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
-    await install(request);
+    // It finishes on the version it was seated in, which holds its data: moving it to prod is an update of its own.
+    const retry = await install(request);
+    expect(retry.status, await retry.clone().text()).toBe(201);
+    expect(await installOf(TODO)).toMatchObject([{ id: home!.id, status: 'active', verticalVersionId: first }]);
     const ref = (await host.admin.getVersion(staff, first))!.deploymentRef;
     expect(provisionedIn).toEqual([ref, ref]);
   });

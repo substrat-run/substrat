@@ -11,6 +11,7 @@ import { createControlPlaneApi, DEV_ACTOR_HEADER, provisionSiblingHandler, provi
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { deploymentRefFor } from '../src/deploy.js';
 import { TenantPlane } from '../src/tenant-plane.js';
+import { heldVersion } from './held-manifest.js';
 
 /** A new install gets its version with its activation, whichever path made it: no version while it never started, none active without. */
 describe('a new install is activated on the version its script serves', () => {
@@ -40,7 +41,9 @@ describe('a new install is activated on the version its script serves', () => {
     await host.admin.registerVertical(staff, { slug, name: 'App', source: 'cli' });
     const version = async (label: string) => {
       const id = ulid();
-      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: label, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+      await host.admin.publishVersion(staff, await heldVersion({ id, verticalSlug: slug, version: label, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: JSON.stringify({
+        version: label, entry: 'worker.js', compatibilityDate: '2026-06-01', doClasses: ['ScopeDO'], migrations: [], calls: [], digests: { manifest: 'm', permission: 'p', migration: 'g' },
+      }) }));
       await host.admin.admitVersion(staff, id);
       return id;
     };
@@ -269,8 +272,8 @@ describe('a new install is activated on the version its script serves', () => {
       expect(await rowOf(s)).toMatchObject({ servingRef: ref, verticalVersionId: v1 });
     });
 
-    /** The app install, over the real routes, with the channel read or the version's bind failing once where told. */
-    const install = (slug: string, client: VerticalClient, s: ScopeId, failing?: '/channels' | '/version') => {
+    /** The app install, over the real routes, with the channel read, the version's bind or the activation failing where told. */
+    const install = (slug: string, client: VerticalClient, s: ScopeId, failing?: '/channels' | '/version' | '/activate', more: object = {}) => {
       const api = plane(client);
       const cp = new TenantPlane({
         baseUrl: 'http://plane',
@@ -282,7 +285,7 @@ describe('a new install is activated on the version its script serves', () => {
           return api.request(String(url).slice('http://plane'.length), { ...init, headers });
         },
       });
-      return provisionOnPlane(cp, { appScopeId: s, verticalSlug: slug, name: `I ${s.slice(-8)}`, owner });
+      return provisionOnPlane(cp, { appScopeId: s, verticalSlug: slug, name: `I ${s.slice(-8)}`, owner, ...more });
     };
 
     it.each([
@@ -295,6 +298,37 @@ describe('a new install is activated on the version its script serves', () => {
       await expect(install(slug, client, s, failing)).rejects.toThrow();
       expect((await rowOf(s))?.status).toBe('provisioning');
       await install(slug, client, s);
+      expect(await rowOf(s)).toMatchObject({ status: 'active', verticalVersionId: v1 });
+    });
+
+    it('an app install bound and not activated comes up on what its script serves by the next attempt', async () => {
+      const { slug, v1, v2, ref } = await app();
+      await host.admin.promoteVersion(staff, slug, 'prod', v1);
+      const s = scopeId.parse(ulid());
+      const { client } = deployment(ref);
+      await expect(install(slug, client, s, '/activate')).rejects.toThrow();
+      expect(await rowOf(s)).toMatchObject({ status: 'provisioning', verticalVersionId: v1 });
+      await serve(slug, v2);
+      await host.admin.promoteVersion(staff, slug, 'prod', v2);
+      await install(slug, client, s);
+      expect(await rowOf(s)).toMatchObject({ status: 'active', servingRef: ref, verticalVersionId: v2 });
+    });
+
+    it('an install in use whose later steps are sent again keeps its version, whatever prod names by now', async () => {
+      const { slug, v1, v2 } = await app(false);
+      await host.admin.promoteVersion(staff, slug, 'prod', v1);
+      const s = scopeId.parse(ulid());
+      const { client, seated } = deployment(deploymentRefFor(slug, v1));
+      await install(slug, client, s);
+      await host.admin.promoteVersion(staff, slug, 'prod', v2);
+      const binds = vi.spyOn(host.admin, 'bindScopeVersion');
+      try {
+        await install(slug, client, s, undefined, { alreadyProvisioned: true });
+        expect(binds).not.toHaveBeenCalled();
+      } finally {
+        binds.mockRestore();
+      }
+      expect(seated).toEqual([s]);
       expect(await rowOf(s)).toMatchObject({ status: 'active', verticalVersionId: v1 });
     });
   });

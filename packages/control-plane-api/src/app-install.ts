@@ -388,8 +388,10 @@ export async function provisionOnPlane(
       throw substratError('conflict', 'The prod version changed during installation. Rerun install to check its settings.');
     }
     // Bound before it comes up: an install that is up is bound only once its script is on record. One that could not be
-    // bound stays `provisioning`, so sending the install again finishes it.
-    if (prod) await cp.bindScopeVersion(input.appScopeId, prod.versionId);
+    // bound stays `provisioning`, so sending the install again finishes it. One bound already finishes on that version,
+    // whose script holds its data: moving it to what prod names by now is an update of its own.
+    const bound = input.alreadyProvisioned ? await cp.boundVersionId(input.appScopeId, { strict: true }) : instance?.boundVersionId;
+    if (prod && !bound) await cp.bindScopeVersion(input.appScopeId, prod.versionId);
     if (!input.resumeBinding) await cp.activateScope(input.appScopeId);
   });
 
