@@ -3031,15 +3031,19 @@ const OVERTAKEN_REASON =
  */
 const CLASS_MOVE_MARK_PREFIX = 'scope-class:';
 
+/** The `to` of a `carried_away` mark's stored value, or null where it names none. */
+function carriedAwayTo(mark: string | null): string | null {
+  try {
+    const to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
+    return typeof to === 'string' ? to : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Where a copy's data went, by its `carried_away` mark's stored value: into the scope's facet, or another script. */
 function carriedAwayPhrase(mark: string | null): string {
-  let to: unknown;
-  try {
-    to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
-  } catch {
-    to = null;
-  }
-  return typeof to === 'string' && to.startsWith(CLASS_MOVE_MARK_PREFIX) ? "moved into the scope's facet" : 'carried to another script';
+  return carriedAwayTo(mark)?.startsWith(CLASS_MOVE_MARK_PREFIX) ? "moved into the scope's facet" : 'carried to another script';
 }
 
 const reapScopeBody = z
@@ -14106,6 +14110,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * Whether an erasure has rows of the scope to redact in an earlier major's script, asked before it is sent one: a
+   * redaction migrates the store it meets, so one sent where the scope never was would make a store of it. `asked` is
+   * every script this erasure asks. A store wiped once its data had gone elsewhere holds nothing, and is passed over
+   * only where the script the data went to is one of them. No answer is thrown, never read as nothing.
+   */
+  const earlierHoldsRows = async (script: VerticalClient, ref: string, scope: Scope, asked: ReadonlySet<string>): Promise<boolean> => {
+    if (await storeHoldsData(script, scope.id, retryTransient)) return true;
+    const mark = await sealedMarkOf(script, scope);
+    if (mark === null || asked.has(carriedAwayTo(mark) ?? '')) return false;
+    throw new ControlPlaneError(409, `scope ${scope.id}'s data in '${ref}' was ${carriedAwayPhrase(mark)}, which this erasure does not reach`);
+  };
+
+  /**
    * Delete a scope's storage in every script that may hold it, before the directory forgets it.
    * Answers whether some of it is stranded (a script that predates `/internal/delete-scope`).
    *
@@ -15015,6 +15032,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // One the ledger names as well is judged as a copy is.
     for (const ref of refs) earlier.delete(ref);
     for (const ref of earlier.keys()) refs.add(ref);
+    const asked = new Set(refs);
+    if (bySlug?.scriptRef) asked.add(bySlug.scriptRef);
     const gone = earlierScriptGone(earlier);
     const redactions: Awaited<ReturnType<VerticalClient['redactSubject']>>[] = [];
     /**
@@ -15029,18 +15048,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const script = earlier.get(ref) ?? await options.resolveVerticalRef(ref, { tenantId, id: scopeId });
       if (!script) throw new ControlPlaneError(502, `scope ${scopeId}'s copy in '${ref}' cannot be reached for erasure`);
       await markedIn(ref, script);
+      if (earlier.has(ref)) {
+        try {
+          if (await earlierHoldsRows(script, ref, scope, asked)) redactions.push(await script.redactSubject(scopeId, subjectId));
+        } catch (e) {
+          if (!(await gone(ref, e))) throw e;
+        }
+        continue;
+      }
       // A wiped store that is still named holds none of the scope's data and refuses the redaction, so it is not asked:
       // unless the scope is routed to it, a move is open to it, or its mark cannot be read. A move that begins after the
       // ledger was read adds an entry, which the fence refuses. This skips the scope's data alone; the sign-in rows have their own step.
       const open = copies.some((copy) => copy.scriptRef === ref && copy.state === 'pending');
       if (ref !== currentRef && !open && (await isCarriedAway(script, scope).catch(() => false))) continue;
       const redact = () => script.redactSubject(scopeId, subjectId);
-      try {
-        redactions.push(ref === currentRef ? await redact()
-          : await redactingLeftCopy({ admin: c.var.admin, actor: c.get('actor') }, copies, ref, script, redact));
-      } catch (e) {
-        if (!(await gone(ref, e))) throw e;
-      }
+      redactions.push(ref === currentRef ? await redact()
+        : await redactingLeftCopy({ admin: c.var.admin, actor: c.get('actor') }, copies, ref, script, redact));
     }
     if (bySlug) {
       await markedIn(bySlug.scriptRef ?? scope.vertical!, bySlug);

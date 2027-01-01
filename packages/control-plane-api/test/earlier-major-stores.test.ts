@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { scopeNotHeldRefusal, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { ControlPlaneError, createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { SCOPE_STORE_BINDING, heldManifest } from './held-manifest.js';
@@ -31,6 +31,10 @@ describe('an install with no script on record, of an app that serves earlier maj
   /** What a script answers instead of doing what it is asked. */
   const failing = new Map<string, ControlPlaneError>();
   const unresolved = new Set<string>();
+  /** What a script cannot say, as `<script> <what>`. */
+  const silent = new Set<string>();
+  /** The store of a script that was wiped once its data had gone to another, and which. */
+  const carriedTo = new Map<string, string>();
   const calls: string[] = [];
   /** The dispatch namespace's own list of scripts, where the control plane has one. */
   let listed: (() => Promise<string[]>) | undefined;
@@ -40,6 +44,7 @@ describe('an install with no script on record, of an app that serves earlier maj
       calls.push(`${ref} ${what}`);
       const error = failing.get(ref);
       if (error) throw error;
+      if (silent.has(`${ref} ${what}`)) throw new ControlPlaneError(503, 'app unreachable');
     };
     return {
       ...NO_SERVICE_ACCOUNTS,
@@ -51,7 +56,13 @@ describe('an install with no script on record, of an app that serves earlier maj
       keptCopy: async () => null,
       listScopeTables: async (sid: string) => {
         asked('tables');
+        if (carriedTo.has(ref) || !stores.has(`${ref} ${sid}`)) throw new ControlPlaneError(409, scopeNotHeldRefusal(scopeId.parse(sid)));
         return [{ name: '_substrat_migrations', rowCount: 1, system: true }, { name: 'books', rowCount: rowsOf(ref, sid).length, system: false }];
+      },
+      readTombstoneTable: async () => {
+        asked('mark');
+        const to = carriedTo.get(ref);
+        return { table: '_substrat_meta', columns: ['key', 'value'], rows: to ? [['carried_away', JSON.stringify({ to, at: '2026-10-03T00:00:00.000Z' })]] : [] };
       },
       loadMarker: async () => ({ loadStamp: null, revision: '1' }),
       exportScope: async (sid: string): Promise<ScopeDumpTable[]> => [
@@ -171,6 +182,8 @@ describe('an install with no script on record, of an app that serves earlier maj
   afterEach(() => {
     failing.clear();
     unresolved.clear();
+    silent.clear();
+    carriedTo.clear();
     listed = undefined;
     vi.restoreAllMocks();
   });
@@ -188,7 +201,7 @@ describe('an install with no script on record, of an app that serves earlier maj
       await ok(await shred(sid, who));
       expect(await leftIn(scripts[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
       expect(rowsOf(scripts[1]!, sid)).toEqual([]);
-      expect(calls.filter((c) => c.startsWith(`${scripts[0]} `))).toEqual(['read', 'append'].map((op) => `${scripts[0]} sign-in ${op}`).concat(`${scripts[0]} redact`));
+      expect(calls.filter((c) => c.startsWith(`${scripts[0]} `))).toEqual(['read', 'append'].map((op) => `${scripts[0]} sign-in ${op}`).concat(`${scripts[0]} tables`, `${scripts[0]} redact`));
       expect(calls).toContain(`${scripts[2]} redact`);
     });
 
@@ -217,6 +230,45 @@ describe('an install with no script on record, of an app that serves earlier maj
       unresolved.clear();
       expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
       expect(await leftIn(scripts[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
+    });
+
+    it('is sent to no earlier script that says it holds nothing of the install', async () => {
+      const { sid, scripts } = await world();
+      const who = personIn(scripts[1]!, sid);
+      await ok(await shred(sid, who));
+      expect(calls.filter((c) => c.startsWith(`${scripts[0]} `))).toEqual(['sign-in read', 'tables', 'mark'].map((op) => `${scripts[0]} ${op}`));
+      expect(await leftIn(scripts[1]!, sid)).toEqual([['another'], ['member', 'owner']]);
+    });
+
+    it('takes the sign-in records of an earlier script that holds no rows, and sends it nothing that would make a store there', async () => {
+      const { sid, scripts } = await world();
+      const who = personIn(scripts[0]!, sid);
+      stores.delete(`${scripts[0]} ${sid}`);
+      await ok(await shred(sid, who));
+      expect(await leftIn(scripts[0]!, sid)).toEqual([[], ['member', 'owner']]);
+      expect(calls).not.toContain(`${scripts[0]} redact`);
+    });
+
+    it.each(['tables', 'mark', 'sign-in read'])('stays owed while an earlier script with nothing of it gives no answer to: %s', async (question) => {
+      const { sid, scripts } = await world();
+      const who = personIn(scripts[1]!, sid);
+      silent.add(`${scripts[0]} ${question}`);
+      await ok(await shred(sid, who), 202);
+      expect(calls).not.toContain(`${scripts[0]} redact`);
+      silent.clear();
+      expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
+    });
+
+    it('goes by where the data of an earlier script went, and stays owed while it asks no such script', async () => {
+      const { sid, scripts } = await world();
+      const who = personIn(scripts[1]!, sid);
+      carriedTo.set(scripts[0]!, 'another-script');
+      const { owed } = await expectOwed(await shred(sid, who), 409);
+      expect(owed.reason).not.toContain(who);
+      carriedTo.set(scripts[0]!, scripts[1]!);
+      expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(await leftIn(scripts[1]!, sid)).toEqual([['another'], ['member', 'owner']]);
+      expect(calls).not.toContain(`${scripts[0]} redact`);
     });
 
     it('stays owed while an earlier script has not taken the mark alone, and is finished once it has', async () => {
