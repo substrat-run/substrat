@@ -516,11 +516,11 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
  * signed target carries is handed on as the header its reader reads (contracts'
  * `wireSignedTargetHeadersOf`): the queued mark of K-81, which a header alone never proves (#4732).
  *
- * The control plane's call keeps its envelope and signature, exactly as verified (#3466, Track B row
- * 25): they assert nothing a reader does not verify for itself, and a scope's supervisor verifies them
- * again, since the app's own code runs in this isolate. Without them a supervisor that holds the control
- * plane's calls to their signature would refuse every one the envelope alone admitted. Only the
- * platform's: a router's call (a peer invocation) is held to nothing further down, so it carries none.
+ * A call keeps its envelope and signature, exactly as verified (#3466), whichever signed it: they
+ * assert nothing a reader does not verify for itself, and a scope's supervisor verifies them again,
+ * since the app's own code runs in this isolate. Without them a supervisor that holds a path to its
+ * signature (the control plane's calls, a relay, a peer call) would refuse every one the envelope alone
+ * admitted. A route keeps neither: nothing further down verifies one.
  */
 function provenAs<Env>(
   request: Request,
@@ -534,7 +534,7 @@ function provenAs<Env>(
   for (const [name, value] of wireUnsignedHeadersOf(claims.kind, request.headers)) headers.set(name, value);
   for (const [name, value] of bound) headers.set(name, value);
   for (const [name, value] of wireSignedTargetHeadersOf(claims, request.url)) headers.set(name, value);
-  if (claims.kind === 'call' && claims.iss === 'platform') {
+  if (claims.kind === 'call') {
     for (const name of [WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER]) {
       const value = request.headers.get(name);
       if (value !== null) headers.set(name, value);

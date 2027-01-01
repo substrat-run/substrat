@@ -862,8 +862,9 @@ describe('the router’s prefix, as the vertical sees it', () => {
       const headers = new Headers({ ...envelope, 'X-Substrat-Parent-Request-Id': PARENT, 'x-substrat-field-coverage': COVERAGE });
       expect((await g.fetch(new Request(INVOKE, { method: 'POST', headers, body }), envOf('signed-only'))).status).toBe(200);
       expect(g.seen[0]!.headers.get('x-substrat-parent-request-id')).toBe(PARENT);
-      // A router's call carries no envelope on: only the control plane's is verified again (#3466).
-      expect(prefixed(g.seen[0]!)).toEqual(['x-substrat-parent-request-id', PLATFORM_SECRET_HEADER, 'x-substrat-vertical'].sort());
+      // The router's envelope goes on as sent, for the scope's supervisor to verify again (#3466).
+      expect(prefixed(g.seen[0]!)).toEqual(['x-substrat-parent-request-id', 'x-substrat-wire-envelope', 'x-substrat-wire-signature', PLATFORM_SECRET_HEADER, 'x-substrat-vertical'].sort());
+      for (const [name, value] of new Headers(envelope)) expect(g.seen[0]!.headers.get(name)).toBe(value);
 
       const twin = gated(stored);
       const bad = new Headers({ ...envelope, 'x-substrat-parent-request-id': `${PARENT},${PARENT}` });
