@@ -1633,7 +1633,7 @@ export const ACCESS_LOG_METHODS = [
   'dueDependentErasures', 'dueOwedErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'fleetEntitlements',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
-  'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
+  'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'keptAddresses', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
   'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings', 'listFleetScopes', 'listSupportGrants',

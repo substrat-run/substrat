@@ -602,6 +602,7 @@ import {
   type FetchLike,
   type SecretBox,
   type HostAdmin,
+  type KeptAddresses,
   type ScopeSeatResult,
   type ConnectionNamedBy,
   type ConnectionOfTenant,
@@ -1266,8 +1267,9 @@ export interface ControlPlaneStub {
     from: string[],
     action: string,
     judged: JudgedBinding[] | null,
+    release: AdminEntry,
   ): Promise<
-    | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[] }
+    | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[]; released?: string[] }
     | { ok: false; code: ErrorCode | null; message: string }
   >;
   /** #2995: a scope's children in the given statuses, oldest first. */
@@ -1407,6 +1409,7 @@ export interface ControlPlaneStub {
     audit?: AdminEntry,
   ): Promise<boolean>;
   deleteHostname(hostname: string, owner?: { tenantId: string; scopeId: string }, audit?: AdminEntry, free?: boolean): Promise<{ tenant_id: string; scope_id: string; status: string } | { kept: true } | null>;
+  keptAddresses(tenantId: string, archiving: string | null): Promise<KeptAddresses>;
   listHostnames(
     filter: { tenantId?: string; scopeId?: string; status?: string; verticalSlug?: string; held?: 'include' | 'only' } & ListPage,
   ): Promise<HostnameRow[]>;
@@ -11913,6 +11916,11 @@ export class CloudflareScopeHost implements ScopeHost {
           free)) as { kept?: true } | null;
         return answer === null ? 'absent' : answer.kept ? 'kept' : 'removed';
       },
+      keptAddresses: async (actor, tenantId, opts) => {
+        const answer = await this.cp.keptAddresses(tenantId, opts?.archiving ?? null);
+        await this.recordAccess(actor, 'keptAddresses', { tenantId, scopeId: opts?.archiving ?? null }, null, answer.kept);
+        return answer;
+      },
       listHostnames: async (actor, filter) => {
         const rows = await this.cp.listHostnames({
           tenantId: filter?.tenantId,
@@ -13945,6 +13953,7 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         const before = await this.cp.archiveScopeFamilyOrRefusal(
           tenantId, scopeId, from, 'archiveScope', opts?.judgedBindings ? [...opts.judgedBindings] : null,
+          this.adminEntry(actor, 'unbindHostname', { tenantId }, null, null),
         );
         if (!before.ok) throw before.code ? substratError(before.code, before.message) : new Error(before.message);
         for (const child of before.children) {
@@ -13959,6 +13968,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAdmin(actor, 'archiveScope', { tenantId, scopeId, vertical: before.vertical }, { status: before.status }, { status: 'archived' });
         for (const child of before.children) await this.deliverLifecycles(actor, { scopeId: child.scopeId as ScopeId });
         await this.deliverLifecycles(actor, { scopeId });
+        return { released: before.released ?? [] };
       },
       unarchiveScope: async (actor, tenantId, scopeId, opts) => {
         // An archived scope is outside `fanOut`'s status filter (#1386), so every

@@ -324,7 +324,7 @@ import type { PruneDrainedEventsInput } from './outbox-prune.js';
 import type { AccessSummaryResult } from './access-summary.js';
 import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
-import type { HostnameUnbindOutcome } from './held-hostnames.js';
+import type { ArchiveScopeOutcome, HostnameUnbindOutcome, KeptAddresses } from './held-hostnames.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
@@ -4044,6 +4044,11 @@ export interface HostAdmin {
     opts?: { free?: boolean },
   ): Promise<HostnameUnbindOutcome>;
   /**
+   * How many platform addresses the tenant's archived apps keep, and its limit (#5796). With `archiving`,
+   * also which kept addresses archiving that scope now would release. A forecast: the archive judges again.
+   */
+  keptAddresses(actor: PlatformActorId, tenantId: TenantId, opts?: { archiving?: ScopeId }): Promise<KeptAddresses>;
+  /**
    * Ordered by hostname; the cursor is a hostname.
    *
    * `verticalSlug` narrows to the bindings of one vertical. It exists because the
@@ -5282,8 +5287,12 @@ export interface HostAdmin {
    * change only: the storage stays until `reapScope`. Records the status it left as
    * `archivedFromStatus` (#1524), so a scope abandoned while still provisioning, which never
    * held data, is not metered for storage.
+   *
+   * Its platform addresses stay kept for the team (`hostnameIsHeld`). One that takes the team past its
+   * limit (`KEPT_ADDRESS_LIMIT`, #5796) releases the team's oldest in the same unit, each with its own
+   * admin row, and answers them. The archive is never refused for it.
    */
-  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: ArchiveScopeOptions): Promise<void>;
+  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: ArchiveScopeOptions): Promise<ArchiveScopeOutcome>;
   /**
    * archived → active. A RESTORE, never a flag flip (control-plane.md §4.2):
    * §9's meter can only charge on "active scope" if un-archiving is a deliberate,

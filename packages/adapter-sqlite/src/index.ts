@@ -1401,6 +1401,9 @@ import {
   declaredRolesRefusal,
   releaseScopeHostnames,
   heldHostnameSql,
+  heldHostnamesToRelease,
+  keptAddressesIn,
+  keptLimitRelease,
   hostnameHoldLapsed,
   hostnameIsHeld,
   type HostnameUnbindOutcome,
@@ -13878,6 +13881,11 @@ export class SqliteScopeHost implements ScopeHost {
         ));
         return outcome;
       },
+      keptAddresses: async (actor, tenantId, opts) => {
+        const answer = keptAddressesIn(switchSqlOf(this.directory), tenantId, opts?.archiving ?? null, this.clock());
+        this.recordAccess(actor, 'keptAddresses', { tenantId, scopeId: opts?.archiving ?? null }, null, answer.kept);
+        return answer;
+      },
       listHostnames: async (actor, filter) => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -16833,7 +16841,7 @@ export class SqliteScopeHost implements ScopeHost {
         // #2995: lifecycle follows the link. The scope's children are archived with it, in the same
         // directory transaction, each with its own audit row naming the parent; a refused parent
         // archives none of them. A child already archived stays as it is.
-        this.directory.transaction(() => {
+        const released = this.directory.transaction(() => {
           const children = this.childScopesOf(tenantId, scopeId, archivable);
           // #4401: in this transaction, so no bind lands between the judgement and the write.
           const unjudged = opts?.judgedBindings
@@ -16844,9 +16852,22 @@ export class SqliteScopeHost implements ScopeHost {
             transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId });
           }
           transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived');
+          // #5796: in this transaction, so two archives cannot pass the team's limit together.
+          const over = heldHostnamesToRelease(switchSqlOf(this.directory), tenantId, [scopeId, ...children], this.clock());
+          for (const row of over.rows) {
+            this.directory.prepare('DELETE FROM hostnames WHERE hostname = ?').run(row.hostname);
+            this.recordAdmin(
+              actor, 'unbindHostname',
+              { tenantId, scopeId: row.scope_id as ScopeId, vertical: row.vertical_slug },
+              { hostname: row.hostname, status: row.status },
+              keptLimitRelease(over.limit, scopeId),
+            );
+          }
+          return over.rows.map((row) => row.hostname);
         })();
         // D-83 with D-89: an archived install is bound no more, nor are the environments bound from it.
         await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
+        return { released };
       },
       unarchiveScope: async (actor, tenantId, scopeId, opts) => {
         await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active', { copy: opts?.copy, unverified: opts?.unverified });

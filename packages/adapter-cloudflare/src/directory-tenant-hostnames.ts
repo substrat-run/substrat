@@ -17,7 +17,7 @@
  * its code survives the hop.
  */
 import { fromWireFailure, isSubstratError, substratError, toWireFailure, type ListPage, type WireFailure } from '@substrat-run/contracts';
-import { heldHostnameSql } from '@substrat-run/kernel';
+import { heldHostnameSql, heldHostnamesToRelease, keptAddressesIn, keptLimitRelease, ulid, type KeptAddresses, type SwitchSql } from '@substrat-run/kernel';
 import type { HostnameRow } from './control-plane-do.js';
 import { keysetTail, readScopeRecordIn } from './directory-tenant-scopes.js';
 
@@ -218,6 +218,33 @@ export function deleteHostnameIn(
   return { tenant_id: row.tenant_id, scope_id: row.scope_id, status: row.status };
 }
 
+const kernelSqlOf = (sql: SqlStorage): SwitchSql => ({
+  all: (q, ...params) => sql.exec(q, ...params).toArray() as Record<string, unknown>[],
+  run: (q, ...params) => void sql.exec(q, ...params),
+});
+
+/**
+ * #5796: the addresses an archive releases to keep the team within its limit, in the archive's own
+ * transaction, after `archived` (every scope it archived, the one asked for first) moved. `audit` carries who
+ * and when; each release is its own admin row, under its own id. Answers the names.
+ */
+export function releaseKeptOverLimitIn(store: HostnameStore, tenantId: string, archived: readonly string[], audit: HostnameAdminEntry): string[] {
+  const { rows, limit } = heldHostnamesToRelease(kernelSqlOf(store.sql), tenantId, archived, new Date().toISOString());
+  for (const row of rows) {
+    touchedHostname(store, row.hostname);
+    store.sql.exec('DELETE FROM hostnames WHERE hostname = ?', row.hostname);
+    store.admin({
+      ...audit, id: ulid(), tenantId, scopeId: row.scope_id, vertical: row.vertical_slug,
+      before: { hostname: row.hostname, status: row.status }, after: keptLimitRelease(limit, archived[0]!),
+    });
+  }
+  return rows.map((row) => row.hostname);
+}
+
+/** What the tenant keeps, its limit, and what archiving `archiving` now would release. */
+export const readKeptAddressesIn = (sql: SqlStorage, tenantId: string, archiving: string | null): KeptAddresses =>
+  keptAddressesIn(kernelSqlOf(sql), tenantId, archiving, new Date().toISOString());
+
 /** A removed scope's bindings, each released (`deleteScopeIn`, for a tenant whose hostnames are its object's). */
 export function deleteScopeHostnamesIn(store: HostnameStore, scopeId: string): void {
   const held = store.sql.exec('SELECT hostname FROM hostnames WHERE scope_id = ?', scopeId).toArray() as { hostname: string }[];
@@ -274,14 +301,18 @@ function hostnameOpValue(store: HostnameStore, tenantId: string, op: HostnameOp)
 export type HostnameRead =
   | { kind: 'hostnames'; filter: HostnameListFilter }
   /** K-68 step 3f: the tenant's row of one name, or null: whether it holds the name, and with which scope. */
-  | { kind: 'hostname'; hostname: string };
+  | { kind: 'hostname'; hostname: string }
+  /** #5796: what the tenant keeps and its limit. */
+  | { kind: 'kept'; archiving: string | null };
 
-export function runHostnameRead(sql: SqlStorage, tenantId: string, q: HostnameRead): HostnameRow[] | HostnameRow | null {
+export function runHostnameRead(sql: SqlStorage, tenantId: string, q: HostnameRead): HostnameRow[] | HostnameRow | KeptAddresses | null {
   switch (q.kind) {
     case 'hostnames':
       return listHostnamesIn(sql, { ...q.filter, tenantId });
     case 'hostname':
       return (sql.exec('SELECT * FROM hostnames WHERE tenant_id = ? AND hostname = ?', tenantId, q.hostname).toArray()[0] as unknown as HostnameRow | undefined) ?? null;
+    case 'kept':
+      return readKeptAddressesIn(sql, tenantId, q.archiving);
     default:
       throw new Error(`unknown hostname read ${(q as { kind: string }).kind}`);
   }

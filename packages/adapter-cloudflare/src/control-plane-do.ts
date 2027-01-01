@@ -369,6 +369,7 @@ import {
   heldHostnameSql,
   hostnameHoldLapsed,
   hostnameIsHeld,
+  type KeptAddresses,
 } from '@substrat-run/kernel';
 import { connectorSweepAttemptsStatement, type ConnectorSweepAttemptRow, type ConnectorSweepStreakQuery, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import {
@@ -503,6 +504,8 @@ import {
   readHostnameIn,
   setHostnameIssuanceIn,
   setHostnameStatusIn,
+  readKeptAddressesIn,
+  releaseKeptOverLimitIn,
   type HostnameAdminEntry,
   type HostnameBind,
   type HostnameIssuance,
@@ -6650,6 +6653,8 @@ export class ControlPlaneDO extends DurableObject {
     action: string,
     /** #4401: `ArchiveScopeOptions.judgedBindings`, or null to judge none. */
     judged: JudgedBinding[] | null = null,
+    /** #5796: the admin row a release over the team's limit of kept addresses is written from. Without it nothing is released. */
+    release: AdminEntryInput | null = null,
   ): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> {
     const at = new Date().toISOString();
     const armArchived = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> => {
@@ -6667,12 +6672,44 @@ export class ControlPlaneDO extends DurableObject {
         // and in this exclusive step, which `setPeerBinding` takes too.
         const unjudged = judged && !beside.peers ? unjudgedArchiveIn(this.sql, tenantId, scopeId, from, judged) : null;
         if (unjudged) return unjudged;
-        return this.scopeFirst<FamilyArchiveOutcome>(tenantId, {
+        const entry = release as unknown as (ScopeAdminEntry & CutoverAdminEntry) | null;
+        const op: ScopeOp = {
           kind: 'archiveFamily', scopeId, from, action, at, ...ownedOnWire(beside), ...(judged && beside.peers ? { judged } : {}),
-        });
+          ...(entry && this.hostnamesCutOver(tenantId) ? { release: entry } : {}),
+        };
+        if (!entry || op.release) return this.scopeFirst<FamilyArchiveOutcome>(tenantId, op);
+        // The hostnames are still this directory's: it releases in the fallback's transaction, with the scopes' rows.
+        this.keptReleases.set(entry.id, []);
+        try {
+          const outcome = await this.scopeFirst<FamilyArchiveOutcome>(tenantId, op, [{ kind: 'keptOverLimit', tenantId, scopeId, archivedAt: at, audit: entry }]);
+          const released = this.keptReleases.get(entry.id)!;
+          return outcome.ok && released.length > 0 ? { ...outcome, released } : outcome;
+        } finally {
+          this.keptReleases.delete(entry.id);
+        }
       }).then(armArchived);
     }
-    return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at, judged ?? undefined)));
+    return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at, judged ?? undefined, release as unknown as ScopeAdminEntry | null)));
+  }
+
+  /** What a carried `keptOverLimit` released, for the archive waiting on it; one the alarm applies has nobody waiting. */
+  private readonly keptReleases = new Map<string, string[]>();
+
+  /** #5796: the carried release of a tenant whose scopes are its object's and whose hostnames are still here. */
+  private releaseKeptCarried(write: Extract<CarriedWrite, { kind: 'keptOverLimit' }>): void {
+    const family = this.sql.exec<{ scope_id: string }>(
+      'SELECT scope_id FROM scopes WHERE tenant_id = ? AND (scope_id = ? OR parent_scope_id = ?) AND archived_at = ?',
+      write.tenantId, write.scopeId, write.scopeId, write.archivedAt,
+    ).toArray().map((r) => r.scope_id);
+    const archived = [write.scopeId, ...family.filter((id) => id !== write.scopeId)];
+    const released = releaseKeptOverLimitIn(this.hostnameStore(), write.tenantId, archived, write.audit);
+    if (this.keptReleases.has(write.audit.id)) this.keptReleases.set(write.audit.id, released);
+  }
+
+  /** #5796: what the tenant's archived apps keep, its limit, and what archiving `archiving` now would release. */
+  keptAddresses(tenantId: string, archiving: string | null): KeptAddresses | Promise<KeptAddresses> {
+    if (this.hostnamesCutOver(tenantId)) return this.directoryCutover!.tupleRead<KeptAddresses>(tenantId, { kind: 'hostnameRead', q: { kind: 'kept', archiving } });
+    return readKeptAddressesIn(this.sql, tenantId, archiving);
   }
 
   /**
@@ -6788,8 +6825,8 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** A cut-over scope unit's answer (inside `scopeStep`); its refusal rethrown with its code. */
-  private scopeFirst<T>(tenantId: string, op: ScopeOp): Promise<T> {
-    return this.directoryCutover!.scopeWrite<TupleOpResult>(tenantId, { kind: 'scope', op }).then((r) => {
+  private scopeFirst<T>(tenantId: string, op: ScopeOp, carried?: CarriedWrite[]): Promise<T> {
+    return this.directoryCutover!.scopeWrite<TupleOpResult>(tenantId, { kind: 'scope', op }, carried).then((r) => {
       if (!r || !('scope' in r)) throw new Error(`tenant object did not run ${op.kind} for ${tenantId}: it predates the scope cut-over`);
       const answer = (r as ScopeOpResult).scope;
       if ('refused' in answer) throw scopeRefusalError(answer.refused);
@@ -11222,6 +11259,7 @@ export class ControlPlaneDO extends DurableObject {
   private applyCarried(write: CarriedWrite): void {
     // The ninth family: what this directory writes beside a scope's row.
     if (write.kind === 'scopeTransitioned') return this.scopeTransitionSides(write.tenantId, write.scopeId, write.to, write);
+    if (write.kind === 'keptOverLimit') return this.releaseKeptCarried(write);
     if (write.kind === 'copyMoveConfirmed') return confirmCopyMoveIn(this.copyStore(), write.tenantId, write.scopeId, write.confirm, write.at);
     if (write.kind === 'scopeDeleted') return this.scopeDeletionSides(write.scopeId, write);
     if (write.kind === 'opsFailureRecorded') {

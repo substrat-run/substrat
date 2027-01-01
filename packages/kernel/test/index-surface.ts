@@ -1262,6 +1262,8 @@ export const INDEX_VALUE_EXPORTS = [
   'handoffQueries',
   // An archived app's kept platform address: one rule both adapters' directories judge by.
   'heldHostnameSql',
+  // #5796: a team's limit on those addresses, judged by both adapters inside the archive.
+  'heldHostnamesToRelease',
   // #3360: the keys a person could pass a check for, one helper so both adapters answer `heldPermissions` alike.
   'heldKeysOf',
   'heldPurgePass',
