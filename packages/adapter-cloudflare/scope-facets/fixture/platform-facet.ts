@@ -138,6 +138,20 @@ export class ScopeFacet extends Base {
   }
 
   /**
+   * K-63: one profile read through the supervisor, as a hostile bundle could ask it: every argument is
+   * the bundle's own choice, past the one the door takes. What it answered, or what it refused.
+   */
+  async profileAsk(args: unknown[]): Promise<{ value: unknown; error: string | null }> {
+    const handle = this.#platform?.handle as unknown as { personProfile(...a: unknown[]): Promise<unknown> } | undefined;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    try {
+      return { value: await handle.personProfile(...args), error: null };
+    } catch (err) {
+      return { value: null, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
    * #3316: hand the supervisor a count of the bundle's own making, as a hostile bundle could: what it
    * refused, or null when it took it.
    */

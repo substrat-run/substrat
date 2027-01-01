@@ -37,7 +37,7 @@ arguments, built for a facet. Three things differ from the object form:
 - It answers `liveAdmit` and `liveCatchUp`, the two halves of a live read that need the scope's data
   (§3).
 
-**`defineScopeSupervisorDO({ code, app, prearmMs?, limits?, forward? })`** is the class a script
+**`defineScopeSupervisorDO({ code, app, prearmMs?, limits?, forward?, personProfiles? })`** is the class a script
 exports in place of the scope class. `code` is the facet bundle as Worker Loader modules (inert
 text in the upload, never imported by the script). Every method the scope class exposes over RPC
 is forwarded to the facet, so `CloudflareScopeHost` addresses a supervised scope exactly as it
@@ -956,7 +956,21 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   call is inside (the facet's constructor, work a call left running) wait, at most 64, for the next
   call, which hands them on or, without the switch, drops them; a reset loses them, as a refused
   point is lost. The supervisor's own rows (its marker table) are not counted, as they were not
-  before. These are calls out of the scope; the control plane's calls into it are the next item.
+  before.
+
+  The platform's profile copy of a person (K-63) is read the same way. `ctx.personProfile` reads the
+  tenant's identity directory, which a facet cannot reach, so an app that takes its people from another
+  hands its supervisor the reader it hands the scope class (`personProfiles`), each call carries a
+  `personProfiles` switch, and the facet asks for the read through `ScopePlatformHandle.personProfile`.
+  It names the person and nothing else: the tenant is the pinned one, or until one is the tenant the
+  call in flight names, as for a directory read, and the scope is the one the object is named for. Only
+  the contract's fields (a name, an address) come back. The supervisor refuses a call that names no
+  person and every call in an app that gave it no reader; what the store answers off the contract is
+  refused in the facet, by the parse the object form runs, so a caller is told the same in both forms.
+  The copy is not the scope's data: a move carries none of it, and the scope reads it at the same key on
+  either side (`scope-facets/person-profile.test.ts`; `people-entry/`, both forms of one generated entry).
+
+  These are calls out of the scope; the control plane's calls into it are the next item.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
   through `CloudflareScopeHost`. `scope-facets/platform.test.ts` runs a supervised scope against a

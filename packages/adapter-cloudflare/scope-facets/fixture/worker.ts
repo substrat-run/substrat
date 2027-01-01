@@ -45,6 +45,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   FACET_DIRECTORY: DurableObjectNamespace;
   /** A supervised scope whose supervisor has a scope-work dataset bound (`scopeWorkPoints`). */
   SCOPE_WORK_SCOPE: DurableObjectNamespace;
+  /** K-63: a supervised scope whose supervisor reads the profile copy for its facet (`PeopleScopeDO`). */
+  PEOPLE_SCOPE: DurableObjectNamespace;
   /** A supervised scope whose facet's network is the egress gate (`FixtureGate`). */
   EGRESS_SCOPE: DurableObjectNamespace;
   /** Track B (`scope-facet-move.ts`): the fixture app as the object form, beside the supervisor `SCOPE`. */
@@ -429,7 +431,7 @@ const ScopeWorkBase = defineScopeSupervisorDO({
   }),
   app: SCOPE_WORK_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['reach', 'scopeWorkAsk'],
+  forward: ['reach', 'scopeWorkAsk', 'profileAsk'],
 });
 export class ScopeWorkScopeDO extends ScopeWorkBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
@@ -448,6 +450,36 @@ export class ScopeWorkScopeDO extends ScopeWorkBase {
       SUBSTRAT_SCRIPT_KIND: SCOPE_WORK_SCRIPT_KIND,
       SUBSTRAT_SCOPE_WORK: { writeDataPoint: (point) => void scopeWorkPoints.push(point ?? {}) },
     } as FixtureEnv);
+  }
+}
+
+/**
+ * K-63: a supervised scope of an app that takes its people from another, whose supervisor is given the
+ * read of the profile copy as the generated entry gives it. The copy here is a function that records
+ * what it was asked (`profileReads`; the suite and the object share this isolate) and answers by the
+ * person asked about, so a suite sees exactly which tenant, scope and person a read reached.
+ */
+export const PEOPLE_APP = 'facets-people';
+export const profileReads: { tenantId: string; scopeId: string; principal: string }[] = [];
+const PeopleBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).PLATFORM_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: PEOPLE_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['reach', 'profileAsk'],
+  personProfiles: async (_env: FixtureEnv, at) => {
+    profileReads.push({ ...at });
+    // More than the contract's fields, as a store on another version might hold.
+    return { name: `person ${at.principal}`, email: 'anna@people.example', phone: '+46 1', roles: ['owner'] };
+  },
+});
+export class PeopleScopeDO extends PeopleBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_VERTICAL: PEOPLE_APP } as FixtureEnv);
   }
 }
 

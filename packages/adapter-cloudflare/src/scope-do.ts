@@ -834,7 +834,7 @@ import {
 } from '@substrat-run/kernel';
 import { assertSameAttachmentGate, attachmentGateOf, decideAttachmentRemove, type AttachmentGate } from '@substrat-run/kernel';
 import { rewindCrossesErasure, rewindErasureRefusalText } from '@substrat-run/kernel';
-import { readPersonProfile, type PersonProfileAt } from '@substrat-run/kernel';
+import { readPersonProfile, type PersonProfileAt, type PersonProfileReader } from '@substrat-run/kernel';
 import {
   EVERY_TABLE, OutsideStopped, WriteNotes, changesSchema, emptyRecord, recordStatement, schemaOf, tablesNamed,
   tablesWritten, textMarks, type CheckedAt, type ReadRecord, type SchemaRow, type ScopeSchema,
@@ -3281,7 +3281,7 @@ type ScopeRuntime = 'object' | 'facet';
 function scopeClass(
   modules: ModuleRegistration[],
   bareOps: Record<string, OperationHandler<never, unknown>>,
-  // A facet is given no `personProfiles`: its env is empty, so nothing it holds reaches the copy.
+  // A facet is given no `personProfiles`: its env is empty, so its supervisor makes the read (`profileReader`).
   options: {
     permissions?: DeclaredPermissions;
     personProfiles?: ScopePersonProfiles;
@@ -8130,6 +8130,20 @@ function scopeClass(
     /** #3466: the supervisor's handle for the call inside, when its switches reach out. A facet's only reach. */
     private platformHandle() {
       return runtime === 'facet' ? (this.#currentPlatformCall()?.handle ?? null) : null;
+    }
+
+    /**
+     * K-63: where `ctx.personProfile` reads the profile copy, or undefined when this app has none. As an
+     * object, the reader it was defined with, over its own env. As a facet, its supervisor, which holds
+     * the same reader and takes only the person: the tenant and scope it reads for are its own.
+     */
+    private profileReader(): PersonProfileReader | undefined {
+      if (runtime === 'facet') {
+        const handle = this.platformSwitches().personProfiles === true ? this.platformHandle() : null;
+        return handle ? (at) => handle.personProfile(at.principal) : undefined;
+      }
+      const read = options.personProfiles;
+      return read === undefined ? undefined : (at) => read(this.env, at);
     }
 
     /**
@@ -20510,11 +20524,9 @@ function scopeClass(
         verifiedEmail: verifiedEmail ?? null,
         // K-63: the platform's profile copy, read for this scope only, through the one kernel function.
         personProfile: (person: PrincipalId) => {
-          if (options.personProfiles !== undefined) outside?.('a person profile');
-          return readPersonProfile(
-            options.personProfiles === undefined ? undefined : (at) => options.personProfiles!(this.env, at),
-            { tenantId, scopeId, principal: person },
-          );
+          const reader = this.profileReader();
+          if (reader !== undefined) outside?.('a person profile');
+          return readPersonProfile(reader, { tenantId, scopeId, principal: person });
         },
         pageContinuation: (list, query) => visibleContinuation(
           this.continuationStore(impersonation?.mode !== 'read-only' && !this.isCopy(), answers),
