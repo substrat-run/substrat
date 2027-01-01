@@ -137,6 +137,12 @@ export function bundlePrunedRefusal(
   );
 }
 
+/** The refusal of a version whose own script the namespace no longer has, whatever took it. `nothing`: what was not done. */
+export const scriptGoneRefusal = (slug: string, version: Pick<VerticalVersion, 'id' | 'version'>, nothing: string, cause?: unknown): ControlPlaneError =>
+  new ControlPlaneError(
+    409, `version ${version.version} (${version.id}) of '${slug}' cannot run: its script is gone; ${nothing}. Push the app again as a new version and use that one`, undefined, { cause },
+  );
+
 /**
  * The version ids the channel history holds: those of the last `keep` promotions of each channel, and
  * both ids of every row that fails today's schema. Such a row cannot be ranked, so it keeps what it

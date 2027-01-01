@@ -17,6 +17,7 @@ import {
   type VerticalClient,
 } from '../src/index.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+import { ScriptMissingError } from '../src/wfp.js';
 
 /**
  * D-83, #3530 step 4: a named environment serves from a script of its own, in place. Driven through
@@ -57,7 +58,15 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
   const loads = new Map<string, number>();
   /** The stamp the last load left in each script's copy. */
   const stamps = new Map<string, string | null>();
-  const deployment = (ref: string): VerticalClient =>
+  /** The scripts the runtime does not find, what the namespace lists, whether scripts can be read, and how often a marker was. */
+  const notFound = new Set<string>();
+  let markersRead = 0;
+  let listed: () => Promise<string[]> = async () => ['another'];
+  let unreadable = false;
+  const unfound = new Proxy({}, {
+    get: (_none, name) => name === 'then' ? undefined : async () => { throw new ControlPlaneError(502, 'app is not reachable: Worker not found.'); },
+  }) as VerticalClient;
+  const deployment = (ref: string): VerticalClient => notFound.has(ref) ? unfound :
     ({
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
       exportScopeStamped: async (sid: string) => {
@@ -76,7 +85,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
       },
       configureInstance: async () => undefined,
       listScopeTables: async () => [],
-      loadMarker: async (sid: string) => ({ loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: String(loads.get(sid) ?? 0) }),
+      loadMarker: async (sid: string) => (markersRead += 1, { loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: String(loads.get(sid) ?? 0) }),
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
@@ -121,9 +130,13 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
       },
       deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
       deleteVerticalScript: createWfpScriptDeleter({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
-      fetchVerticalModules: async () => [
-        { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
-      ],
+      fetchVerticalModules: async (ref: string) => {
+        if (unreadable) throw new Error('the namespace does not answer');
+        if (notFound.has(ref)) throw new ScriptMissingError('gone');
+        return [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }];
+      },
+      listNamespaceScripts: () => listed(),
+      provisionRetryDelaysMs: [0, 0],
       resolveVerticalRef: async (ref: string) => deployment(ref),
       resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await archiveOf(slug, versionId)),
       platformBaseDomains: ['global.substrat.run'],
@@ -493,6 +506,86 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(next).toMatchObject({ classesLeft: { vertical: slug, script, classes: ['NotesDO'] } });
     expect(next.notes).toContain(`Left behind: what NotesDO holds, which an earlier version declared, stays on the script it left (${script}).`);
     expect(await host.admin.getScopeRecord(staff, t, env)).toMatchObject({ verticalVersionId: v2.id });
+  });
+
+  describe('a version whose script the namespace no longer has', () => {
+    const PUSH_AGAIN = /its script is gone; .*Push the app again as a new version/;
+    let slug: string;
+    let base: string;
+    let v1: string;
+    let v2: string;
+    /** An install or a preview, bound to 1.0.0 unless it has no script yet. */
+    const install = async (opts: { tag?: string; bound?: boolean } = {}): Promise<ScopeId> => {
+      const id = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical: slug, ...(opts.tag ? { kind: 'preview' as const, slug: previewScopeSlug(slug, opts.tag) } : {}) });
+      await host.admin.activateScope(staff, t, id);
+      if (opts.bound !== false) {
+        await host.admin.bindScopeVersion(staff, t, id, v1);
+        storeOf(await archiveOf(slug, v1)).set(id, rows('a'));
+      }
+      return id;
+    };
+    const bind = (id: ScopeId) => call(`/tenants/${t}/scopes/${id}/version`, { method: 'POST', body: JSON.stringify({ versionId: v2 }) });
+    const boundTo = async (id: ScopeId) => (await host.admin.getScopeRecord(staff, t, id))!.verticalVersionId;
+
+    beforeAll(async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+      const first = await push('1.0.0', 'g1', 'shelf');
+      slug = first.verticalSlug;
+      base = `/verticals/${encodeURIComponent(slug)}`;
+      v1 = first.id;
+      v2 = (await push('1.1.0', 'g1', 'shelf')).id;
+      notFound.add(await archiveOf(slug, v2));
+      vi.unstubAllGlobals();
+    });
+    afterEach(() => { listed = async () => ['another']; unreadable = false; });
+
+    it.each([['no script yet', false], ['data on another script', true]])('a bind of an install with %s is refused, and says to push again', async (_, bound) => {
+      const id = await install({ bound });
+      const res = await bind(id);
+      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(PUSH_AGAIN)]);
+      expect(await boundTo(id)).toBe(bound ? v1 : null);
+      expect(await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: id })).toEqual([]);
+    });
+
+    it.each([
+      ['still lists it, as it does one just pushed', async () => ['another', await archiveOf(slug, v2)]],
+      ['cannot be read', async () => { throw new Error('the list cannot be read'); }],
+    ])('a bind that moves no data goes on where the namespace %s', async (_, list) => {
+      listed = list;
+      const id = await install({ bound: false });
+      expect((await bind(id)).status).toBe(200);
+      expect(await boundTo(id)).toBe(v2);
+    });
+
+    it('a bind onto a script that is there asks it once, and never reads the list', async () => {
+      const id = await install({ bound: false });
+      const list = vi.fn(async () => ['another']);
+      listed = list;
+      const was = markersRead;
+      const res = await call(`/tenants/${t}/scopes/${id}/version`, { method: 'POST', body: JSON.stringify({ versionId: v1 }) });
+      expect([res.status, list.mock.calls.length, markersRead - was]).toEqual([200, 0, 1]);
+    });
+
+    it('an environment is not served from it, nor from one that cannot be read, and nothing is uploaded', async () => {
+      const stage = await install({ tag: 'shelf-stage' });
+      expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'shelf-stage' }) })).status).toBe(201);
+      const put = vi.fn(async () => new Response('{}', { status: 200 }));
+      vi.stubGlobal('fetch', put);
+      const serve = () => app.request(`${base}/environments/shelf-stage/serve`, { method: 'POST', headers: asBuilder(t), body: JSON.stringify({ versionId: v2 }) });
+      const gone = await serve();
+      expect([gone.status, await gone.text()]).toEqual([409, expect.stringMatching(PUSH_AGAIN)]);
+      unreadable = true;
+      const silent = await serve();
+      expect([silent.status, await silent.text()]).toEqual([503, expect.stringContaining('Try again')]);
+      expect(put).not.toHaveBeenCalled();
+      expect(await boundTo(stage)).toBe(v1);
+    });
+
+    it('a preview is not made on it, and says to push again', async () => {
+      const res = await call(`${base}/previews`, { method: 'POST', body: JSON.stringify({ tag: 'pr-1', versionId: v2, empty: true }) });
+      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(PUSH_AGAIN)]);
+    });
   });
 
   it('refuses a serve for a name that is no environment, before anything is uploaded', async () => {
