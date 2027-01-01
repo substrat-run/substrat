@@ -19,6 +19,13 @@ import type { VerticalClient } from './vertical-client.js';
 /** A page of versions read while judging a scope whose serving script names no version. */
 const VERSION_PAGE = 100;
 
+/** A live install whose running version is not on record: the erasure is refused whole, in words staff can act on. */
+export class RunningVersionNotOnRecord extends ControlPlaneError {
+  constructor(scope: Pick<Scope, 'id' | 'vertical'>) {
+    super(404, `the running version of the install ${scope.id} of ${scope.vertical} is not on record, so whether it holds the person is not known`);
+  }
+}
+
 /**
  * The dependent scopes of `master`'s tenant: each one whose running version declares `people.master` as `master`'s app,
  * then each one whose version declares one of THOSE apps, and so on to the end of the chain (an add-on of an add-on holds
@@ -110,7 +117,9 @@ export async function dependentsOf(
     }
     const { versionId } = await runningVersionOf(admin, actor, scope);
     if (versionId) {
-      const now = await masterOf(scope.vertical, versionId);
+      const now = await masterOf(scope.vertical, versionId).catch((err: unknown) => {
+        throw errorCodeOf(err) === 'not_found' ? new RunningVersionNotOnRecord(scope) : err;
+      });
       if (now === undefined) continue;
       liveMasters.set(scope.vertical, [...(liveMasters.get(scope.vertical) ?? []), now]);
       candidates.push({ scope, masters: [now], link: false, past: false });

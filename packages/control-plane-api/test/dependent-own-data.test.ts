@@ -15,6 +15,7 @@ import {
   scopeId,
   SHRED_UNCONFIRMED_NEXT,
   shredStatusNoteOf,
+  substratError,
   tenantId,
   type ErasureRemainder,
   type OwedErasureList,
@@ -536,6 +537,18 @@ describe("an erasure at the master erases each dependent's own data, after its d
       host.admin.versionManifest = versionManifest;
     }
     expect(await owed(waiting)).toEqual([m]);
+    // A live install's running version not on record still refuses whole, and the owed row says which install it is.
+    host.admin.versionManifest = async (actor, vertical, id) => {
+      if (vertical === 'tock') throw substratError('not_found', `unknown version ${id}`);
+      return versionManifest(actor, vertical, id);
+    };
+    try {
+      await pass(waiting);
+      expect((await host.admin.owedErasures!(staff, tn)).erasures.find((o) => o.subjectId === waiting)?.reason)
+        .toBe(`404: the running version of the install ${reached} of tock is not on record, so whether it holds the person is not known`);
+    } finally {
+      host.admin.versionManifest = versionManifest;
+    }
     await pass(waiting);
     expect(await owed(waiting)).toEqual([]);
     expect(await read(m, waiting)).toMatchObject({ state: 'done-here', stillOwed: { dependents: [], notReached: named } });

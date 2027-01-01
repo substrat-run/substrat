@@ -389,15 +389,15 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
   });
 
   it.each([
-    ["an uninstalled install's version that could not be read for another reason", 'reaped', 'unavailable'],
-    ["a live install's version that is gone: the install may hold the person", 'active', 'not_found'],
-  ] as const)('still refuses whole on %s', async (_name, status, code) => {
+    ["an uninstalled install's version that could not be read for another reason", 'reaped', 'unavailable', { code: 'unavailable' }],
+    ["a live install's version that is gone: the install may hold the person", 'active', 'not_found', { status: 404, message: expect.stringContaining('is not on record') }],
+  ] as const)('still refuses whole on %s', async (_name, status, code, refusal) => {
     const directory = {
       listScopes: async () => [scope({ status, servingRef: null, verticalVersionId: 'v' })],
       getTenant: async () => undefined,
       versionManifest: async () => { throw substratError(code, 'the read failed'); },
     } as never;
-    await expect(dependentsOf(directory, staff, master, [])).rejects.toMatchObject({ code });
+    await expect(dependentsOf(directory, staff, master, [])).rejects.toMatchObject(refusal);
   });
 
   it('names, in each reason, the install whose past link the chain reaches it only through', async () => {
