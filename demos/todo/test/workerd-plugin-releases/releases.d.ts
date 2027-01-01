@@ -2,7 +2,7 @@
  * declares (read through here, since Notes is outside this package's root and depends on it). */
 declare module 'plugin-releases' {
   type Release = 'now' | 'floor';
-  export const sides: Record<Release, Pick<typeof import('@substrat-run/adapter-cloudflare'), 'CloudflareScopeHost'>>;
+  export const sides: Record<Release, Pick<typeof import('@substrat-run/adapter-cloudflare'), 'CloudflareScopeHost'> & { RELEASE: string }>;
   export const MODULES: readonly import('@substrat-run/kernel').ModuleRegistration[];
   export const ROLES: import('@substrat-run/contracts').RoleDefinition[];
   export const permissions: ReturnType<typeof import('@substrat-run/contracts').definePermissions>;

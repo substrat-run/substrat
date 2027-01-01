@@ -47,7 +47,12 @@ async function pluginScope(at: { host: Release; supervisor: Release; facet: Rele
     return (await host.getScope(person, t, s, { delegation })).invoke(operation, input);
   };
   const texts = async () => ((await invoke('notes/list-notes', {})) as { entries: { text: string }[] }).entries.map((n) => n.text).sort();
-  return { host, t, s, person, provision, invoke, texts };
+  /** The supervisor's release and the facet's, as each written event carries them. */
+  const ranUnder = async () => {
+    const out = (await host.exportScopeLocal(s)).find((table) => table.name === '_substrat_outbox')!;
+    return out.rows.map((row) => row[out.columns.indexOf('version')]);
+  };
+  return { host, t, s, person, provision, invoke, texts, ranUnder };
 }
 
 const PAIRS: { host: Release; supervisor: Release; facet: Release }[] = [
@@ -63,9 +68,11 @@ const PAIRS: { host: Release; supervisor: Release; facet: Release }[] = [
 
 describe.each(PAIRS)('host $host, supervisor $supervisor, facet $facet', (at) => {
   it('admits the person the bound host speaks for, and nobody else', async () => {
-    const { person, invoke, texts } = await pluginScope(at);
+    const { person, invoke, texts, ranUnder } = await pluginScope(at);
     await expect(invoke('notes/add-note', { text: 'hello' })).resolves.toMatchObject({ author_id: person });
     expect(await texts()).toEqual(['hello']);
+    expect(sides.floor.RELEASE).not.toBe(sides.now.RELEASE);
+    expect((await ranUnder()).at(-1)).toBe(`${sides[at.supervisor].RELEASE} ${sides[at.facet].RELEASE}`);
     await expect(invoke('notes/list-notes', {}, { roles: [] })).rejects.toThrow(/permission denied: note:read/);
     await expect(invoke('notes/add-item-note', { itemId: ulid(), listId: ulid(), text: 'x' })).rejects.toThrow(/permission denied: item-note:write/);
     const stranger = { via: { vertical: 'todo', scope: scopeId.parse(ulid()) } };
@@ -95,12 +102,14 @@ describe.each(PAIRS)('host $host, supervisor $supervisor, facet $facet', (at) =>
 
 describe.each(['now', 'floor'] as const)('a scope that holds rows, its host from %s', (release) => {
   it('keeps them when its facet moves to the other release and back', async () => {
-    const { s, invoke, texts } = await pluginScope({ host: release, supervisor: 'now', facet: 'floor' });
+    const { s, invoke, texts, ranUnder } = await pluginScope({ host: release, supervisor: 'now', facet: 'floor' });
     await invoke('notes/add-note', { text: '1 floor' });
     facetOf.set(s, 'now');
     await invoke('notes/add-note', { text: '2 now' });
     facetOf.set(s, 'floor');
     await invoke('notes/add-note', { text: '3 floor again' });
     expect(await texts()).toEqual(['1 floor', '2 now', '3 floor again']);
+    const [n, f] = [sides.now.RELEASE, sides.floor.RELEASE];
+    expect((await ranUnder()).slice(-3)).toEqual([`${n} ${f}`, `${n} ${n}`, `${n} ${f}`]);
   });
 });

@@ -13,13 +13,16 @@
  * before the new floor has to be packaged, and admitted, again.
  *
  * The older release is installed FROM NPM into `node_modules/.cache/plugin-releases/` once, as
- * `tools/peer-floor.mjs` installs its floors, so no lockfile carries it. Its facet is Notes' source of today
- * over the older packages. Built output of this checkout (model-emit, adapter-cloudflare, kernel): build first.
+ * `tools/peer-floor.mjs` installs its floors, so no lockfile carries it. Only the adapter and the kernel are pinned
+ * to it: contracts and the rest come by those packages' own ranges, as npm resolves them today. Its facet is Notes' source of today
+ * over the older packages. Each side names the release it was built from, every event carries the two that wrote
+ * it, and the tests read them there, so a suite that ran one release twice is red. Built output of this checkout (model-emit, adapter-cloudflare, kernel): build first.
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { renderScopeFacet } from '@substrat-run/model-emit';
 import { defineConfig } from 'vitest/config';
@@ -43,27 +46,43 @@ if (!existsSync(installed)) {
     join(fresh, 'package.json'),
     JSON.stringify({ private: true, type: 'module', dependencies: { '@substrat-run/adapter-cloudflare': FLOOR, '@substrat-run/kernel': FLOOR } }),
   );
-  execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: fresh, stdio: 'inherit' });
+  const install = () =>
+    execFileSync('npm', ['install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: fresh, stdio: 'inherit' });
+  try {
+    try {
+      install();
+    } catch {
+      install();
+    }
+  } catch (cause) {
+    rmSync(fresh, { recursive: true, force: true });
+    throw new Error(`NPM FAULT, not a test failure: npm could not install ${FLOOR} of the platform's packages, tried twice, so no test ran. Run it again when the registry answers.`, { cause });
+  }
   renameSync(fresh, installed);
 }
 
 const SIDE = "export { CloudflareScopeHost, defineScopeSupervisorDO } from '@substrat-run/adapter-cloudflare';\n";
 const FACET = renderScopeFacet({ name: 'Notes', provision: './src/provision.js' });
+/** The release each side was built from: read from the package it resolved, never from what it was asked for. */
+const built: Record<string, string> = {};
 /** One release's facet over Notes, and its scope host and supervisor, bundled from the packages `dir` resolves. */
 async function release(name: 'now' | 'floor', dir: string): Promise<string> {
+  const of = JSON.parse(readFileSync(findPackageJSON('@substrat-run/adapter-cloudflare', pathToFileURL(join(dir, 'side.ts')))!, 'utf8')).version as string;
+  built[name] = of;
   for (const part of ['src', 'spec']) {
     rmSync(join(dir, part), { recursive: true, force: true });
     cpSync(join(notes, part), join(dir, part), { recursive: true });
   }
   writeFileSync(join(dir, 'facet.ts'), FACET);
-  writeFileSync(join(dir, 'side.ts'), SIDE);
+  writeFileSync(join(dir, 'side.ts'), `${SIDE}export const RELEASE = ${JSON.stringify(of)};\n`);
   writeFileSync(join(out, `side-${name}.js`), await bundledEntry(join(dir, 'side.ts'), { nodeCompat: true }));
-  return new TextDecoder().decode(await bundledEntry(join(dir, 'facet.ts'), { nodeCompat: true }));
+  // The first line says which release the text is; the supervisor below reads it there.
+  return `//${of}\n` + new TextDecoder().decode(await bundledEntry(join(dir, 'facet.ts'), { nodeCompat: true }));
 }
 const today = join(out, 'now');
 mkdirSync(today, { recursive: true });
 const facets = { now: await release('now', today), floor: await release('floor', installed) };
-if (facets.now === facets.floor) throw new Error(`vitest.plugin-releases.config.ts: the facet of ${FLOOR} is this checkout's; nothing would be tested`);
+if (built.floor !== FLOOR || built.now === FLOOR) throw new Error(`vitest.plugin-releases.config.ts: the two sides are ${built.floor} and ${built.now}, not ${FLOOR} and another; nothing would be tested`);
 
 const releases = join(out, 'releases.ts');
 writeFileSync(
@@ -82,9 +101,9 @@ function supervisorOf(side) {
     code: (env) => ({ compatibilityDate: '2026-07-01', compatibilityFlags: ['nodejs_compat'], mainModule: 'plugin.js', modules: { 'plugin.js': env.FACET_TEXT } }),
   }) {
     constructor(ctx, env) {
-      const facet = () => facetOf.get(ctx.id.name) ?? 'now';
+      const text = (t) => t['FACET_' + (facetOf.get(ctx.id.name) ?? 'now')];
       // Read at each call, as the isolate id is: another release restarts the facet over the same rows.
-      super(ctx, new Proxy(env, { get: (t, k) => (k === 'FACET_TEXT' ? t['FACET_' + facet()] : k === 'SUBSTRAT_VERSION_ID' ? 'release-' + facet() : t[k]) }));
+      super(ctx, new Proxy(env, { get: (t, k) => (k === 'FACET_TEXT' ? text(t) : k === 'SUBSTRAT_VERSION_ID' ? side.RELEASE + ' ' + text(t).split('\\n', 1)[0].slice(2) : t[k]) }));
     }
   };
 }
