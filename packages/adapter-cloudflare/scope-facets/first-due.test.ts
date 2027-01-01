@@ -191,6 +191,26 @@ describe('a facet no sweeper visits (K-69)', () => {
       await unarm(s);
       expect(await host.databaseSizeLocal(s)).toBeGreaterThan(0);
       await vi.waitFor(() => expect(deliveredTimes(later)).toBe(1), { timeout: 5_000, interval: 50 });
+      // Held, each ask costs its alarm one run and takes nothing over; the lift runs what came due.
+      await settled(s);
+      const lifecycle = (to: 'active' | 'suspended', n: number) =>
+        host.setLifecycleLocal(s, { scope: 'active', tenant: to, at: new Date().toISOString(), revision: { epoch: 0, scope: n, tenant: n } } as Parameters<typeof host.setLifecycleLocal>[1], tenant);
+      await lifecycle('suspended', 1);
+      await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - DAY).toISOString());
+      const before = (await ticks()).length;
+      let runs = 0;
+      await runInDurableObject(supervisor(s), (i) => {
+        const at = i as unknown as { alarm(info?: unknown): Promise<void> };
+        const alarm = at.alarm.bind(i);
+        at.alarm = (info) => (runs++, alarm(info));
+      });
+      await host.databaseSizeLocal(s);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(runs).toBeGreaterThan(0);
+      expect(runs).toBeLessThanOrEqual(3);
+      expect(await ticks()).toHaveLength(before);
+      await lifecycle('active', 2);
+      await vi.waitFor(async () => expect(await ticks()).toHaveLength(before + 1), { timeout: 5_000, interval: 50 });
     } finally {
       slot[key] = hostFor;
     }

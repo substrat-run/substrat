@@ -325,12 +325,18 @@ export function platformSelfVisitDecision(bundle: Pick<VerticalBundle, 'modules'
   return facet !== undefined && new TextDecoder().decode(facet.content).includes(PLATFORM_SELF_VISIT_MARK);
 }
 
-/** K-69: whether a sweeper passes the scopes of a stored version: the platform's, or one the app brought. */
+/**
+ * K-69: whether a sweeper passes the scopes of a stored version: the platform's, or one the app brought. `retired`: the
+ * setting retires this app's (`VERTICAL_SWEEP_NET=retired:`), which stands one down only in a build whose scopes can visit
+ * themselves. An older build's passes on, and its silence is a fault.
+ */
 export function hasSweeper(stored: {
+  platformSelfVisit?: boolean | undefined;
   platformSweeper?: boolean | undefined;
   sweeperClasses?: readonly string[] | undefined;
   bindings: readonly { readonly name: string }[];
-}): boolean {
+}, retired = false): boolean {
+  if (retired && stored.platformSelfVisit === true) return false;
   return stored.platformSweeper === true || (stored.sweeperClasses?.length ?? 0) > 0 || stored.bindings.some((b) => b.name === PLATFORM_SWEEPER_BINDING);
 }
 

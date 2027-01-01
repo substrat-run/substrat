@@ -1113,6 +1113,11 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
 /** K-69: how long a step of the alarm that threw waits before it asks again: the wake's own back-off cap. */
 const ALARM_RECOVERY_MS = 15 * 60_000;
+/** How many alarm runs in a row may arm the next for now with no work done before the next one waits (`slowIdleAlarm`). */
+const ALARM_IDLE_RUNS = 20;
+/** That wait's first length, doubled by each further such run up to the longest. */
+const ALARM_IDLE_WAIT_MS = 1_000;
+const ALARM_IDLE_WAIT_MAX_MS = 60_000;
 /** K-69: the alarm prune that could not judge is asked again after this, well inside its day. */
 const OUTBOX_PRUNE_RECOVERY_MS = 60 * 60_000;
 
@@ -3423,6 +3428,10 @@ function scopeClass(
     /** K-69: the scope's own alarm is running, whose arms for what it leaves due are no lost alarm (`armAlarmBy`). */
     /** K-69: the alarm runs now in progress; while one runs, an unset alarm is not a lost one (`armAlarmBy`). */
     #alarmRuns = 0;
+    /** What the alarm's run did, for `slowIdleAlarm`: armed the next run for now, and did work. And how many runs in a row only armed. */
+    #alarmAgain = false;
+    #alarmWorked = false;
+    #alarmIdleRuns = 0;
     /**
      * Who is running which of this scope's schedules right now (`claimScheduleRun`). In memory only:
      * every caller of the scope meets here, and an evicted object simply forgets its claims.
@@ -5470,6 +5479,7 @@ function scopeClass(
           next.last = outboxPruneSummaryOf(judged.ids, alarmIn.digest);
           if (judged.deleted !== undefined) {
             next.deleted = judged.deleted;
+            if (judged.deleted > 0) this.#alarmWorked = true;
             // A lap its cap stopped continues at the next wake that comes, the next whole hour at the earliest.
             if (judged.lapOpen) next.armedFor = outboxPruneNextHour(now);
           }
@@ -7714,6 +7724,7 @@ function scopeClass(
     }
 
     private async armAlarmBy(at: number, byPass = false): Promise<void> {
+      if (this.#alarmRuns > 0 && at <= Date.now() + ALARM_IDLE_WAIT_MS) this.#alarmAgain = true;
       if (runtime === 'facet') {
         // K-69: a pass's arm is judged against the supervisor's alarm as it stood before this call's
         // pre-arm, which the call carries; a call that carries none is not judged.
@@ -7801,6 +7812,8 @@ function scopeClass(
       const heldStill = moveSealInForce(this.moveSeal, Date.now())?.side === 'source';
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && !heldStill && (await this.facetMoveOnWake())) return;
       this.#alarmRuns++;
+      this.#alarmAgain = false;
+      this.#alarmWorked = false;
       try {
         // Track B, decision (a): while a move holds this scope's calls (`holdCalls`), its alarm runs nothing and
         // writes nothing (owed erasures above excepted), and comes back when the hold ends at the latest, which its bound caps
@@ -7846,6 +7859,26 @@ function scopeClass(
       } finally {
         this.#alarmRuns--;
       }
+      await this.slowIdleAlarm();
+    }
+
+    /**
+     * The guard against an alarm that runs without end. Each step sets its own next time, and two that undo each
+     * other's wait would arm the scope for now for ever. So runs in a row that armed the next for now and did no
+     * work wait, longer each time, up to a minute. Work is a purge, a schedule, a job, a delivery or a prune that
+     * ran: a lap that goes on does work on each run and never waits. In memory: an object that spins stays up.
+     */
+    private async slowIdleAlarm(): Promise<void> {
+      if (!this.#alarmAgain || this.#alarmWorked) {
+        this.#alarmIdleRuns = 0;
+        return;
+      }
+      const over = ++this.#alarmIdleRuns - ALARM_IDLE_RUNS;
+      if (over < 0) return;
+      const at = Date.now() + Math.min(ALARM_IDLE_WAIT_MS * 2 ** over, ALARM_IDLE_WAIT_MAX_MS);
+      if (over === 0) console.error('substrat: the scope\'s alarm armed itself for now again and again with no work done; it waits between runs from here', { scopeId: this.ctx.id.name });
+      if (runtime === 'facet') this.#facetWakeAt = at;
+      else await setAlarmAfterRunning(this.ctx.storage, at);
     }
 
     /**
@@ -8731,8 +8764,8 @@ function scopeClass(
      * alarm's record is gone, which only a fault or a hold since lifted leaves behind. Before
      * `runPurgeAlarm`, so what it takes over that is due runs on this same wake.
      *
-     * Held, it stays owed and arms nothing: the lifecycle that holds it arms the alarm when it is lifted
-     * (`setLifecycle`). Failed, it is asked again after the recovery wait. Never throws.
+     * Held, it takes nothing over and stays owed: a suspension or an archive arms nothing, since the delivery that
+     * lifts it asks for the visit (`setLifecycle`), and a pause, which ends with no delivery, arms its end. Failed, it is asked again after the recovery wait. Never throws.
      */
     private async runSelfVisit(): Promise<void> {
       try {
@@ -8740,6 +8773,13 @@ function scopeClass(
         const { kv } = this.ctx.storage;
         const asked = kv.get<number>(SELF_VISIT_KEY);
         const now = Date.now();
+        // Judged before anything is taken over: taking over ends a wait and arms for now, which a hold would answer
+        // with the wait again, without end. What was asked stays owed.
+        const heldUntil = this.recurringHeldUntil(now);
+        if (heldUntil !== null) {
+          if (Number.isFinite(heldUntil)) await this.armAlarmBy(heldUntil);
+          return;
+        }
         if (asked === undefined) {
           if ((await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))?.passDefers === true) return;
         } else if (asked > now) {
@@ -8762,8 +8802,10 @@ function scopeClass(
         // A wait open on the alarm refuses every handover, so the visit waits for its end too.
         if (notBefore > now) return await this.reaskSelfVisit(asked, notBefore);
         const held = runtime === 'facet' ? 'held' in (await this.sweepVia(tenant as TenantId, scope.data, true, { visit: true })) : await this.visitWithHost(tenant as TenantId, scope.data);
+        // Held by a lifecycle delivered meanwhile, and perhaps lifted again since: looked at again shortly.
+        if (held) return await this.reaskSelfVisit(asked, Date.now() + PURGE_ALARM_MIN_GAP_MS);
         // Asked again while it ran (a later version noted, a switch moved back on): that ask stands.
-        if (!held && kv.get<number>(SELF_VISIT_KEY) === asked && asked !== undefined) kv.delete(SELF_VISIT_KEY);
+        if ( kv.get<number>(SELF_VISIT_KEY) === asked && asked !== undefined) kv.delete(SELF_VISIT_KEY);
       } catch (err) {
         console.error('substrat: the scope could not visit itself; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
         await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
@@ -8783,6 +8825,18 @@ function scopeClass(
       } catch (err) {
         console.error('substrat: the scope could not ask to visit itself after a load', { scopeId: this.ctx.id.name, err });
       }
+    }
+
+    /**
+     * K-69: until when the scope's lifecycle holds the recurring work of a scope that visits itself, as the host's door
+     * judges it (`lifecycleHeld`): `Infinity` for a suspension or an archive, its own or its tenant's, which a
+     * delivery ends; the end of a pause or of a serving hold (D-88), the later of the two; null where nothing holds it.
+     */
+    private recurringHeldUntil(now: number): number | null {
+      const lifecycle = readLifecycle(this.switchSql());
+      if (lifecycleRefusal(lifecycle) !== null) return Number.POSITIVE_INFINITY;
+      const ends = [lifecycle?.pausedUntil, lifecycle?.heldUntil].map((until) => pausedUntilAt({ pausedUntil: until }, new Date(now)));
+      return ends.reduce<number | null>((last, end) => (end === null ? last : Math.max(last ?? 0, Date.parse(end))), null);
     }
 
     private async reaskSelfVisit(asked: number | undefined, at: number): Promise<void> {
@@ -8927,6 +8981,8 @@ function scopeClass(
           await this.ctx.storage.delete(PURGE_ALARM_KEY);
           return;
         }
+        // K-69: with no pass, a hold leaves the record as it is: no run is refused, so no wait is left behind it.
+        if (this.visitsItself() && this.recurringHeldUntil(Date.now()) !== null) return;
         if (await this.heldBehind()) return;
         const schedules = state.schedules === true;
         // K-69: dropped when this run has no host to drain the retries with, so the pass takes them back.
@@ -9097,6 +9153,7 @@ function scopeClass(
           return;
         }
         let floor: number;
+        if ('ran' in answer && (answer.ran > 0 || answer.progressed === true)) this.#alarmWorked = true;
         if ('error' in answer) {
           console.error('substrat: the due alarm could not ask its sweeper; asking again after the cadence', answer.error);
           floor = cadence;
@@ -9398,6 +9455,7 @@ function scopeClass(
           if (sameMarks(next, marks)) throw new Error('the broker acknowledged none of the handoff');
           // Stored by what follows, with no wait between: the next round, the drained state or the round limit.
           marks = next;
+          this.#alarmWorked = true;
         }
         if (drained) {
           await this.keepHandoff({ ...kept, marks });
@@ -14229,6 +14287,7 @@ function scopeClass(
       tenantId?: TenantId,
     ): Promise<LifecycleDelivery | { refused: 'tenant'; message: string }> {
       const wasHeld = this.heldRefusal() !== null;
+      const workWasHeld = this.visitsItself() && this.recurringHeldUntil(Date.now()) !== null;
       const { verdict, held } = tenantId === undefined ? { verdict: null, held: null } : this.tenantVerdict(tenantId);
       if (verdict === 'foreign') {
         return { refused: 'tenant', message: `lifecycle delivery ${foreignTenant(held, tenantId!)}` };
@@ -14247,6 +14306,12 @@ function scopeClass(
       });
       // Its alarm may have stood still while it was held (`alarm`): what that left due is looked at now.
       if (readLifecycle(this.switchSql())?.scope === 'active' && !this.carriedAwayCopy && (wasHeld || (await this.alarmUnset()))) await this.armAlarmBy(Date.now());
+      // K-69: with no pass to look, the end of the hold does, its tenant's and a pause's too.
+      if (workWasHeld && !this.carriedAwayCopy) {
+        const until = this.recurringHeldUntil(Date.now());
+        if (until === null) await this.askSelfVisit(Date.now());
+        else if (Number.isFinite(until)) await this.armAlarmBy(until);
+      }
       return out;
     }
 

@@ -20048,7 +20048,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // sibling route would cost a second full parse for a field sitting beside this one.
     // K-69: and whether a sweeper passes its scopes. With none, each scope runs its own work and writes no
     // pulse, so a quiet sweep record says nothing of it.
-    return c.json({ schedules: parsed?.schedules ?? null, freshness: parsed?.freshness ?? null, ...(parsed ? { sweeper: hasSweeper(parsed) && options.sweeperRetired?.(slug) !== true } : {}) });
+    return c.json({ schedules: parsed?.schedules ?? null, freshness: parsed?.freshness ?? null, ...(parsed ? { sweeper: hasSweeper(parsed, options.sweeperRetired?.(slug)) } : {}) });
   });
 
   /**

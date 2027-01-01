@@ -544,7 +544,9 @@ host, does all of its recurring work from its own alarm, and no due switch is re
 the work with. What only a pass did, the scope does for itself (`scope-self-visit.ts`): once the platform notes
 it (a provision, a seat, a reconcile, so after each promote), its alarm visits it once and takes over the
 executor retries, the first attempts and the freshness checks of the version noted. A module switched back on
-asks for the same visit, and work that was held or refused is asked for again within the hour. So does the
+asks for the same visit, and a run that was refused is asked for again within the hour. A scope held by a
+suspension, an archive, a pause or a serving hold, its own or its tenant's, takes nothing over and does not wake
+for it: the delivery that lifts the hold asks for the visit, and a pause arms its own end. A visit is also asked for by the
 platform's daily size reading of the scope (`databaseSizeIfHeld`): an idle scope commits nothing, so a lost alarm
 has no other way back. A scope the platform routes to and never noted runs nothing, and each reading then logs
 `scope-not-noted` with its ids. A facet's

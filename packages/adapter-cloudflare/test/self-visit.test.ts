@@ -69,6 +69,16 @@ const fire = async (s: ScopeId) => {
   await waited(s);
   return runDurableObjectAlarm(scopeDo(s));
 };
+/** Count the scope's alarm runs from now on. */
+const countAlarms = async (s: ScopeId) => {
+  const runs = { n: 0 };
+  await runInDurableObject(scopeDo(s), (i) => {
+    const at = i as unknown as { alarm(info?: unknown): Promise<void> };
+    const alarm = at.alarm.bind(i);
+    at.alarm = (info) => (runs.n++, alarm(info));
+  });
+  return runs;
+};
 /** A `sched.ticked` event whose own tail never ran, `agoMs` old. */
 const lose = async (s: ScopeId, agoMs: number) => {
   const copy: Record<string, unknown> = { ...(await sql(s, `SELECT * FROM _substrat_outbox WHERE type = 'sched.ticked' ORDER BY id LIMIT 1`))[0]!, id: ulid(), occurred_at: new Date(Date.now() - agoMs).toISOString() };
@@ -145,13 +155,24 @@ describe('a scope no sweeper visits (K-69)', () => {
     await soon(async () => expect(await ticks(s)).toBe(2));
   });
 
-  it('a run it could not make is asked again within the hour', async () => {
+  it.each([
+    ['its host could not be built', () => { throw new Error('a binding is missing'); }],
+    ['a hold landed as it began', () => Object.assign(cadenceDueHost(env.SELF_DUE_SCOPE), { lifecycleHeld: async () => true })],
+  ])('a run it could not make, since %s, is asked again within the hour', async (_why, hostNow) => {
     const s = await settled();
     await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - DAY).toISOString());
+    // Its own cadence is a day, which a pass would have cut short: with none, the hour does.
+    await runInDurableObject(scopeDo(s), (i) => {
+      const { cadenceSchedules } = i as unknown as { cadenceSchedules: Map<string, { everyMinutes: number }> };
+      for (const [key, schedule] of cadenceSchedules) cadenceSchedules.set(key, { ...schedule, everyMinutes: DAY / 60_000 });
+    });
     const hostFor = slot[KEY];
-    slot[KEY] = () => {
-      throw new Error('a binding is missing');
-    };
+    slot[KEY] = hostNow;
+    // Without the freshness checks, whose own hourly look would cover the wait.
+    await runInDurableObject(scopeDo(s), async (_i, state) => {
+      const { freshness: _f, ...rest } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+      await state.storage.put(PURGE_ALARM_KEY, rest satisfies PurgeAlarmState);
+    });
     try {
       await fire(s);
     } finally {
@@ -159,9 +180,56 @@ describe('a scope no sweeper visits (K-69)', () => {
     }
     // Nothing left the record: with no pass, nobody would take the retries back.
     expect(await held(s)).toMatchObject({ retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
+    expect(await alarmAt(s)).toBeGreaterThan(Date.now());
     expect(await alarmAt(s)).toBeLessThanOrEqual(Date.now() + SELF_VISIT_WAIT_MS);
     await fire(s);
     expect(await ticks(s)).toBe(2);
+  });
+
+  const DAYS_ON = new Date(Date.now() + 20 * DAY).toISOString();
+  it.each([
+    ['suspended', { scope: 'suspended' }, null],
+    ['its tenant suspended', { tenant: 'suspended' }, null],
+    ['paused', { pausedUntil: DAYS_ON }, Date.parse(DAYS_ON)],
+    ['at its serving limit', { heldUntil: DAYS_ON }, Date.parse(DAYS_ON)],
+  ] as const)('%s, runs its alarm once for each ask and waits for the lift, which runs what came due', async (_why, hold, standing) => {
+    const s = await settled();
+    let scope = 0;
+    const deliver = (to: object) =>
+      host.setLifecycleLocal(s, { scope: 'active', tenant: 'active', at: new Date().toISOString(), revision: { epoch: 0, scope: ++scope, tenant: scope }, ...to } as never, tenant);
+    await deliver(hold);
+    await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - DAY).toISOString());
+    await fire(s);
+    expect(await alarmAt(s)).toBe(standing);
+    const runs = await countAlarms(s);
+    for (const ask of [() => host.databaseSizeLocal(s), () => host.noteServedLocal(tenant, s), () => switchTo(s, 'on')]) {
+      await ask();
+      await soon(async () => expect(await alarmAt(s)).toBe(standing));
+    }
+    // Nothing more comes of them: a spin would run hundreds in this time.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect(runs.n).toBeGreaterThan(0);
+    expect(runs.n).toBeLessThanOrEqual(6);
+    expect(await ticks(s)).toBe(1);
+    await deliver({});
+    await soon(async () => expect(await ticks(s)).toBe(2));
+  });
+
+  it('an alarm that arms itself for now and does no work is slowed down, whatever arms it', async () => {
+    const s = await settled();
+    const runs = await countAlarms(s);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await runInDurableObject(scopeDo(s), async (i, state) => {
+      const at = i as unknown as { runSelfVisit(): Promise<void>; armAlarmBy(at: number): Promise<void> };
+      at.runSelfVisit = () => at.armAlarmBy(Date.now());
+      await state.storage.setAlarm(Date.now());
+    });
+    await soon(() => expect(runs.n).toBeGreaterThanOrEqual(20));
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(runs.n).toBeLessThanOrEqual(23);
+    expect(errors.mock.calls.filter(([m]) => String(m).includes('again and again'))).toHaveLength(1);
+    errors.mockRestore();
+    await runInDurableObject(scopeDo(s), (i) => void delete (i as unknown as { runSelfVisit?: unknown }).runSelfVisit);
   });
 
   it('a record lost to a fault is made again on the next wake', async () => {
