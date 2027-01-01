@@ -465,6 +465,22 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(alarm).toBe(wakeDueAt(wake));
   });
 
+  it.each(['the alarm', 'the commit'] as const)('K-69: a commit noted beside an alarm with nothing to ask keeps its look, %s first', async (first) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
+    await runInDurableObject(stubOf(s), async (instance, state) => {
+      const scope = instance as unknown as { noteScopeWake(t: string, s: string): Promise<void>; runScopeWake(): Promise<void> };
+      // The events look is due and its events are gone, and the intent is one no look was stored for.
+      state.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
+      await state.storage.put(SCOPE_WAKE_KEY, { tenantId: t, scopeId: s, due: { events: Date.now() - 1 }, retries: {} } satisfies ScopeWakeState);
+      const both = [() => scope.runScopeWake(), () => scope.noteScopeWake(t, s)];
+      await Promise.all((first === 'the alarm' ? both : both.reverse()).map((run) => run()));
+    });
+    expect(kicksOf(s)).toEqual([]);
+    expect((await wakeOf(s)).wake?.due).toEqual({ intents: expect.any(Number) });
+  });
+
   it.each(['wakeWork'] as const)('K-69: a wake that throws before it stores its next look (%s) arms a recovery for the look it held', async (method) => {
     const s = scopeId.parse(ulid());
     await provision(s);
@@ -495,18 +511,24 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     });
     const writes: string[] = [];
     await runInDurableObject(stubOf(s), async (instance, state) => {
-      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
-      for (const name of ['put', 'delete', 'setAlarm', 'deleteAlarm']) {
-        const real = storage[name]!.bind(storage);
-        storage[name] = (...a: unknown[]) => {
-          writes.push(name === 'put' || name === 'delete' ? `${name} ${typeof a[0] === 'string' ? a[0] : 'many'}` : name);
-          return real(...a);
-        };
+      type Methods = Record<string, (...a: unknown[]) => unknown>;
+      const counted = [
+        [state.storage as unknown as Methods, ['put', 'delete', 'setAlarm', 'deleteAlarm']],
+        [state.storage.kv as unknown as Methods, ['put', 'delete']],
+      ] as const;
+      for (const [on, names] of counted) {
+        for (const name of names) {
+          const real = on[name]!.bind(on);
+          on[name] = (...a: unknown[]) => {
+            writes.push(name === 'put' || name === 'delete' ? `${name} ${typeof a[0] === 'string' ? a[0] : 'many'}` : name);
+            return real(...a);
+          };
+        }
       }
       try {
         await (instance as unknown as { alarm(): Promise<void> }).alarm();
       } finally {
-        for (const name of ['put', 'delete', 'setAlarm', 'deleteAlarm']) delete storage[name];
+        for (const [on, names] of counted) for (const name of names) delete on[name];
       }
     });
     // MEASURED on origin/main before the change, and the same after: one put of the wake key; the alarm was

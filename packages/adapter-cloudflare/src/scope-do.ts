@@ -3421,7 +3421,7 @@ function scopeClass(
     /** K-69: the scope's own alarm is running, whose arms for what it leaves due are no lost alarm (`armAlarmBy`). */
     /** K-69: the alarm runs now in progress; while one runs, an unset alarm is not a lost one (`armAlarmBy`). */
     #alarmRuns = 0;
-    /** Commits noted for the scope's wake since this object started (`noteScopeWake`): whether one landed while a kick was out. */
+    /** Commits noted for the scope's wake since this object started (`noteScopeWake`): whether one landed while its alarm ran. */
     #commitsNoted = 0;
     /**
      * Who is running which of this scope's schedules right now (`claimScheduleRun`). In memory only:
@@ -9061,8 +9061,11 @@ function scopeClass(
       this.#commitsNoted++;
       if (!this.wakeKick()) return;
       try {
-        const prior = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
+        // Read, judged and stored with no await between, here and in `runScopeWake`, so neither writes over the other's look.
+        const prior = this.ctx.storage.kv.get<ScopeWakeState>(SCOPE_WAKE_KEY) ?? null;
         const now = Date.now();
+        const next = wakeAfterCommit(prior, { tenantId, scopeId }, this.commitWork(), now);
+        if (next) this.ctx.storage.kv.put(SCOPE_WAKE_KEY, next);
         // A look stored in the past with no alarm behind it that will fire (none, or one standing well past) was
         // asked for and never ran (a wake that threw before it armed the next). The commit arms the alarm for it and
         // writes nothing: the look is the wake's own, and while the alarm runs (it holds that very look) or is set, it
@@ -9071,9 +9074,7 @@ function scopeClass(
         if (runtime !== 'facet' && stored !== null && stored <= now && this.#alarmRuns === 0 && noAlarmStanding(await this.ctx.storage.getAlarm(), now)) {
           await this.armAlarmBy(now);
         }
-        const next = wakeAfterCommit(prior, { tenantId, scopeId }, this.commitWork(), now);
         if (!next) return;
-        await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
         const at = wakeDueAt(next);
         if (at !== null) await this.armAlarmBy(at);
       } catch (err) {
@@ -9090,7 +9091,8 @@ function scopeClass(
       // K-69: false until the record is read, so a read that throws is told from one that found nothing.
       let read = false;
       try {
-        const state = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
+        const state = this.ctx.storage.kv.get<ScopeWakeState>(SCOPE_WAKE_KEY) ?? null;
+        const commitsNoted = this.#commitsNoted;
         read = true;
         held = state;
         if (!state) return;
@@ -9104,7 +9106,6 @@ function scopeClass(
         let answeredLake = false;
         let answeredRelay = false;
         let answeredPeer = false;
-        const commitsNoted = this.#commitsNoted;
         step = 'kick';
         // K-74: whether the broker owns this scope's lake, as the control plane last told it. Read only when it
         // can change what the wake does: its events are due and either one waits undrained (`work.lake`) or a
@@ -9130,18 +9131,17 @@ function scopeClass(
         // with no alarm, which no commit would ever replace. The object took other calls while the kick
         // was out: keep what a commit stored meanwhile.
         step = 'store';
-        const stored = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
+        const stored = this.ctx.storage.kv.get<ScopeWakeState>(SCOPE_WAKE_KEY) ?? null;
         const kept = keepRegisteredMeanwhile(state, ran, stored);
-        // A commit noted while the kick was out stored no look where it found the one this run was for: judged once more,
-        // as after a commit, against what is stored now. Two reads by index, and only where one was noted. One noted
-        // later reads what is stored below: nothing is awaited between here and there.
+        // A commit noted since the record was read stored no look where it found the one this run is for: judged once
+        // more, as after a commit, against what is stored now. Two reads by index, and only where one was noted.
         const next = (this.#commitsNoted !== commitsNoted ? wakeAfterCommit(kept, state, this.commitWork(), Date.now()) : null) ?? kept;
         if (next) {
-          await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
+          this.ctx.storage.kv.put(SCOPE_WAKE_KEY, next);
           const at = wakeDueAt(next);
           if (at !== null) await this.armAlarmBy(at);
         } else {
-          await this.ctx.storage.delete(SCOPE_WAKE_KEY);
+          this.ctx.storage.kv.delete(SCOPE_WAKE_KEY);
         }
         // A5: the delivery mode the control plane holds for this tenant, on the same answer, and
         // (#3639) the named environment whose broker it hands off to, and (A6) whether the lake is
