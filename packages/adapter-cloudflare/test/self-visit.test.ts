@@ -10,7 +10,7 @@ import { ulid } from '@substrat-run/kernel';
 import { scheduleMod } from '@substrat-run/contract-tests';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SELF_VISIT_KEY, SELF_VISIT_WAIT_MS } from '../src/scope-self-visit.js';
-import { CADENCE_EXECUTOR_TEST, cadenceDueHost, FIRST_DUE_GRACE_MS, selfDuePlainHost, type CadenceExecutorTestState } from './worker.js';
+import { CADENCE_EXECUTOR_TEST, cadenceDueHost, FIRST_DUE_GRACE_MS, SELF_DUE_RETIRED, selfDuePlainHost, type CadenceExecutorTestState } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
 const SCHED = scheduleMod.manifest.id;
@@ -57,13 +57,16 @@ const settled = async () => {
   });
   return s;
 };
-/** Run the alarm now, with the short wait its last run left behind lapsed. */
-const fire = async (s: ScopeId) => {
-  await runInDurableObject(scopeDo(s), async (_i, state) => {
+/** The short wait its last run left behind, over; the alarm itself is set far away, for the test to run. */
+const waited = (s: ScopeId) =>
+  runInDurableObject(scopeDo(s), async (_i, state) => {
     const { notBefore: _n, untilPass: _u, ...rest } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
     await state.storage.put(PURGE_ALARM_KEY, rest satisfies PurgeAlarmState);
     await state.storage.setAlarm(Date.now() + 365 * DAY);
   });
+/** Run the alarm now. */
+const fire = async (s: ScopeId) => {
+  await waited(s);
   return runDurableObjectAlarm(scopeDo(s));
 };
 /** A `sched.ticked` event whose own tail never ran, `agoMs` old. */
@@ -94,6 +97,29 @@ describe('a scope no sweeper visits (K-69)', () => {
     expect(await fire(s)).toBe(true);
     expect(await ticks(s)).toBe(2);
     expect(await alarmAt(s)).toBeGreaterThan(Date.now() + HOUR / 2);
+  });
+
+  it('does all of it with its sweeper still bound, once that is retired', async () => {
+    slot[SELF_DUE_RETIRED] = true;
+    try {
+      const s = await settled();
+      expect(await held(s)).toMatchObject({ schedules: true, passDefers: true, retries: true, firstAttempts: { [`executor:ticked-out`]: 'sched.ticked' } });
+      const lost = await lose(s, 2 * FIRST_DUE_GRACE_MS);
+      await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - HOUR).toISOString());
+      // A pass still under way, or of a build that cannot stand down, finds all of it the alarm's, before and after.
+      const pass = async () => [
+        (await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted,
+        (await host.runDueSchedules(SCHED, tenant, s, { alarmRunsPurges: true, alarmRunsDue: true, alarmRunsCadence: true })).fired,
+      ];
+      await waited(s);
+      expect(await pass()).toEqual([0, 0]);
+      await fire(s);
+      await soon(async () => expect([delivered(lost), await ticks(s)]).toEqual([1, 2]));
+      expect(await pass()).toEqual([0, 0]);
+      expect([delivered(lost), await ticks(s)]).toEqual([1, 2]);
+    } finally {
+      delete slot[SELF_DUE_RETIRED];
+    }
   });
 
   it('makes a first attempt its tail missed, and its retry, once each', async () => {

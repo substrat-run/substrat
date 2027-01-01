@@ -653,6 +653,7 @@ export {
   withPlatformEntry,
   platformEntrySkipReason,
   hasSweeper,
+  platformSelfVisitDecision,
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,

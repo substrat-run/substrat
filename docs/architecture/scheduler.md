@@ -551,8 +551,20 @@ A sweeper's `startJobs` hook has no counterpart. An app built on a release befor
 sweeper, would run nothing: the sweeper leaves an app only once it is pushed on one that has it, which its
 bundle says (`PLATFORM_SELF_VISIT_MARK`).
 
+**With its sweeper retired** (K-69). A generated entry binds a sweeper of its own, so an app pushed once would
+still have to be pushed again to lose it. `VERTICAL_SWEEP_NET=retired:` with `all` or app IDs says it instead,
+at the app's next push or serve: `SUBSTRAT_SWEEP_NET=retired` on a script whose scope class can visit itself
+and whose host is registered is the case above, though `SWEEPER` is bound. The sweeper's alarm then visits
+nothing and sets no next one; its roster stays. Reconcile the app's scopes after it, so each is noted and makes
+its first visit. A build from before reads the value as unbound and its sweeper passes as before, so the
+setting may name an app too early: nothing stops. Nor is anything done twice while both run, since a pass
+asks the scope before it runs what the alarm holds. *Which apps can take it* is the `self-visit` row of the
+control plane's old-build list (`GET /api/old-build-paths`): it names the scopes whose served version was not
+pushed on a release that has this, read from the version's stored manifest (`platformSelfVisit`). *The way back*:
+unset the setting, or name another mode, serve the app, and reconcile its scopes, which starts the sweeper again.
+
 **Binding the net.** The uploader binds both switches per app from two control-plane settings:
-`VERTICAL_EXECUTOR_FIRST_DUE` (`all`, or app IDs) and `VERTICAL_SWEEP_NET` (`compare:` or `on:`, then `all` or
+`VERTICAL_EXECUTOR_FIRST_DUE` (`all`, or app IDs) and `VERTICAL_SWEEP_NET` (`compare:`, `on:` or `retired:`, then `all` or
 app IDs). A setting reaches an app's scripts at its next upload or in-place serve (a push, a promote, a
 rollback), never a script already deployed. Without the first-attempt switch the net proves no scope of a
 script that registers executors (connector events), since no drain then answers `alarmOwned`; a script that

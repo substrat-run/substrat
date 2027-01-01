@@ -155,8 +155,11 @@ afterEach(() => {
 });
 
 describe('a facet no sweeper visits (K-69)', () => {
-  it('visits itself through its supervisor once noted: its schedule, and the first attempt its tail missed, with no pass', async () => {
-    Object.assign(script(), { noSweeper: true, firstDue: null, failures: 0, drainFails: 0, delivered: [] });
+  it.each([
+    ['none is bound', { noSweeper: true }],
+    ['the one bound is retired', { net: 'retired' }],
+  ])('visits itself through its supervisor once noted, where %s: its schedule, and the first attempt its tail missed, with no pass', async (_why, off) => {
+    Object.assign(script(), { ...off, firstDue: null, failures: 0, drainFails: 0, delivered: [] });
     const key = Symbol.for(SCOPE_DUE_HOST_KEY);
     const slot = globalThis as Record<symbol, unknown>;
     const hostFor = slot[key];

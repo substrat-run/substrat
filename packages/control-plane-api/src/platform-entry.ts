@@ -53,6 +53,7 @@ import {
   PLATFORM_PASSES_BINDING,
   PLATFORM_PASSES_MODULE,
   PLATFORM_SCOPE_FACET_KEY,
+  PLATFORM_SELF_VISIT_MARK,
   PLATFORM_SCOPE_FACET_MODULE,
   PLATFORM_SCOPE_LOADER_BINDING,
   PLATFORM_ROUTES_DOOR_KEY,
@@ -310,6 +311,18 @@ export function platformSweeperDecision(
     );
   }
   return { supply: true };
+}
+
+/**
+ * K-69: whether a version's scopes can run all of their recurring work with no sweeper, decided once at push and
+ * recorded with the version (`platformSelfVisit`): the mark their adapter-cloudflare writes, and the host they run
+ * it with. Looked for in the scope's facet too: behind a supervisor, the class that visits itself is there.
+ */
+export function platformSelfVisitDecision(bundle: Pick<VerticalBundle, 'modules'>): boolean {
+  if (!registersScopeHost(bundle)) return false;
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_SELF_VISIT_MARK)) return true;
+  const facet = bundle.modules.find((m) => m.name === PLATFORM_SCOPE_FACET_MODULE);
+  return facet !== undefined && new TextDecoder().decode(facet.content).includes(PLATFORM_SELF_VISIT_MARK);
 }
 
 /** K-69: whether a sweeper passes the scopes of a stored version: the platform's, or one the app brought. */

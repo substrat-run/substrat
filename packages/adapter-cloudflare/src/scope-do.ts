@@ -919,7 +919,7 @@ import { SCOPE_PROMPTS_BINDING } from '@substrat-run/contracts/wire-headers';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { rewindCrossesMove, rewindMovedRefusalText } from './rewind-moved.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopeAlarmWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
-import { registeredDueHost, runScopeSelfVisit, SELF_VISIT_KEY, SELF_VISIT_WAIT_MS, selfDueOf } from './scope-self-visit.js';
+import { declareSelfVisits, registeredDueHost, runScopeSelfVisit, SELF_VISIT_KEY, SELF_VISIT_WAIT_MS, selfDueOf } from './scope-self-visit.js';
 import {
   OUTBOX_PRUNE_ALARM_KEY,
   OUTBOX_PRUNE_ASK_LEASE_MS,
@@ -3321,6 +3321,8 @@ function scopeClass(
   // app's modules, so a broker whose script binds the relay's transport relays through the app's doors.
   // A facet's registration names none: a facet's env is empty, and its broker never relays.
   registerPlatformDeliveryBroker(runtime === 'object' ? { modules, ...(options.permissions ? { permissions: options.permissions } : {}) } : undefined);
+  // K-69: and this script's sweeper reads here that its scopes can do without it.
+  declareSelfVisits();
   // What the declared surface reserves holds in every instance too, whatever registers under its ids.
   const declaredReserved = new Set<string>();
   const declaredListed = new Set<string>();

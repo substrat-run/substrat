@@ -104,7 +104,7 @@ import {
 } from './scope-facets.js';
 import type { ServedCall } from './scope-facet-move.js';
 import { kickPlatformDrain, runScopeDueWork, SCOPE_SWEEPER_NAME, type ScopeAlarmWork, type ScopePurgeAnswer } from './scope-sweeper-do.js';
-import { registeredDueHost, runScopeSelfVisit, selfDueOf } from './scope-self-visit.js';
+import { declareSelfVisits, registeredDueHost, runScopeSelfVisit, selfDueOf } from './scope-self-visit.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
 import { scopeWorkCountOf, scopeWorkDataPoint, scopeWorkRecordOf, type ScopeWorkCount } from './scope-work.js';
@@ -689,7 +689,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
   async sweep(tenantId: string, scopeId: string, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
     const tenant = this.#pinned('a sweeper call', tenantId, scopeId);
     const ns = this.#pins.env.SWEEPER;
-    if (!ns) return this.#sweepItself(tenant as TenantId, scopeId as ScopeId, schedules === true, work);
+    if (!ns || selfDueOf(this.#pins.env)) return this.#sweepItself(tenant as TenantId, scopeId as ScopeId, schedules === true, work);
     const stub = ns.get(ns.idFromName(SCOPE_SWEEPER_NAME)) as unknown as {
       runScopePurges(tenantId: string, scopeId: string, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
       runScopeDue(tenantId: string, scopeId: string, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
@@ -700,7 +700,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
   }
 
   /**
-   * K-69: no sweeper is bound, so the supervisor runs the scope's due work itself, with the app's own host
+   * K-69: no sweeper is bound, or it is retired, so the supervisor runs the scope's due work itself, with the app's own host
    * (`scope-self-visit.ts`), as an object scope's alarm does: the facet has no host, and this object does.
    */
   async #sweepItself(tenant: TenantId, scopeId: ScopeId, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
@@ -845,6 +845,8 @@ export function defineScopeSupervisorDO(
 ): new (ctx: DurableObjectState, env: ScopeSupervisorEnv) => DurableObject<ScopeSupervisorEnv> {
   const prearmMs = options.prearmMs ?? DEFAULT_PREARM_MS;
   if (!(prearmMs > 0)) throw new Error('scope supervisor: prearmMs must be positive');
+  // K-69: tells the script's sweeper that its scopes can do without it.
+  declareSelfVisits();
   // What the uploader reads from the bundle's text before it switches the signed calls on (#3466).
   // Here and not at module top level, so a bundle that defines no supervisor carries no key.
   (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SUPERVISOR_VERIFIES_SIGNED_KEY)] = true;

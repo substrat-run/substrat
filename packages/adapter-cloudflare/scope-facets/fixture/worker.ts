@@ -703,6 +703,7 @@ const withFirstDueSwitches = <T extends object>(env: FirstDueFacetEnv, extra: T 
   Object.defineProperties(out, {
     SWEEPER: { get: () => (firstDueFacetScript().noSweeper === true ? undefined : env.FIRST_DUE_FACET_SWEEPER), enumerable: true },
     SUBSTRAT_EXECUTOR_FIRST_DUE: { get: firstDueSwitch, enumerable: true },
+    SUBSTRAT_SWEEP_NET: { get: () => firstDueFacetScript().net ?? 'on', enumerable: true },
     SUBSTRAT_VERSION_ID: { get: () => firstDueFacetScript().version ?? undefined, enumerable: true },
   });
   return out as FirstDueFacetEnv & T;

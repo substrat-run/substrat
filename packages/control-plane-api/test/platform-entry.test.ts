@@ -44,6 +44,7 @@ import {
   PLATFORM_SWEEPER_CLASS,
   PLATFORM_SWEEPER_VAR,
   PLATFORM_SWEEP_HOST_KEY,
+  PLATFORM_SELF_VISIT_MARK,
   PLATFORM_LAKE_PRUNE_ASK_MARK,
   type DeployManifest,
 } from '@substrat-run/contracts';
@@ -81,6 +82,7 @@ import {
   platformBrokerFacetDecision,
   brokerFacetDropRefusal,
   platformBrokerSweepHandOffDecision,
+  platformSelfVisitDecision,
   platformPassesDecision,
   platformHostDecision,
   platformRoutesFacetDecision,
@@ -379,6 +381,14 @@ describe('the platform supplies the delivery broker (K-74, A5)', () => {
     expect(platformLakePruneAskDecision({ supply: true }, asking)).toEqual({ supply: true });
     expect(platformLakePruneAskDecision({ supply: false }, asking)).toEqual({ supply: false });
     expect(platformLakePruneAskDecision({ supply: true }, bundle([older]))).toEqual({ supply: false });
+  });
+
+  it("records that a version's scopes need no sweeper only where its own code carries the mark and registers their host (K-69)", () => {
+    const host = `globalThis[Symbol.for("${PLATFORM_SWEEP_HOST_KEY}")] = h;`;
+    expect(platformSelfVisitDecision(bundle([js('worker.js', `${host} const k = "${PLATFORM_SELF_VISIT_MARK}"; export default {}`)]))).toBe(true);
+    expect(platformSelfVisitDecision(bundle([js('worker.js', `${host} export default {}`), js(PLATFORM_SCOPE_FACET_MODULE, PLATFORM_SELF_VISIT_MARK)]))).toBe(true);
+    expect(platformSelfVisitDecision(bundle([js('worker.js', `${host} export default {}`), js(PLATFORM_SWEEPER_MODULE, PLATFORM_SELF_VISIT_MARK)]))).toBe(false);
+    expect(platformSelfVisitDecision(bundle([js('worker.js', `const k = "${PLATFORM_SELF_VISIT_MARK}"; export default {}`)]))).toBe(false);
   });
 
   it("records that a version's scopes hand a sweeper's report to the broker only where the bundle carries #4281 (G)", () => {

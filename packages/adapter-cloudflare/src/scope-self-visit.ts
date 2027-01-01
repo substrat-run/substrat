@@ -1,6 +1,6 @@
 /**
- * K-69 (#3540): a scope that no sweeper visits. Where a script binds no `SWEEPER` and its bundle registers
- * the app's own host (`SCOPE_DUE_HOST_KEY`), each scope's alarm has all of its recurring work, and the
+ * K-69 (#3540): a scope that no sweeper visits. Where a script binds no `SWEEPER`, or its sweeper is retired
+ * (`SUBSTRAT_SWEEP_NET=retired`), and its bundle registers the app's own host (`SCOPE_DUE_HOST_KEY`), each scope's alarm has all of its recurring work, and the
  * scope does for itself the one thing only a pass did: hand that alarm the executor retries, the first
  * attempts and the freshness checks, with what the host registers today. It runs on the scope's own alarm,
  * asked for when the platform notes the scope here and when what held its work is lifted, so nothing keeps
@@ -10,7 +10,7 @@
  * never makes this visit.
  */
 import { PLATFORM_SELF_VISIT_MARK, SCOPE_DUE_HOST_KEY, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import type { ScopeSweepHost } from './scope-sweeper-do.js';
+import { SWEEP_NET_BINDING, SWEEPER_RETIRED_KEY, type ScopeSweepHost } from './scope-sweeper-do.js';
 
 /**
  * When the scope asked to visit itself, epoch milliseconds (KV); absent when nothing asked. The control plane
@@ -30,8 +30,21 @@ export function registeredDueHost(): ((env: unknown) => ScopeSweepHost) | null {
   return typeof hostFor === 'function' ? (hostFor as (env: unknown) => ScopeSweepHost) : null;
 }
 
-/** Whether this script's scopes visit themselves: no sweeper is bound, and there is a host to do it with. */
-export const selfDueOf = (env: { readonly SWEEPER?: unknown }): boolean => env.SWEEPER === undefined && registeredDueHost() !== null;
+/** K-69: the switch's third value (`SWEEP_NET_MODES`): no sweeper, each scope visits itself. */
+export const SWEEPER_RETIRED = 'retired';
+
+/** Whether this script's sweeper is retired: the switch says so, and there is a host for its scopes to work with. */
+export const sweeperRetired = (env: unknown): boolean =>
+  (env as Record<string, unknown> | null | undefined)?.[SWEEP_NET_BINDING] === SWEEPER_RETIRED && registeredDueHost() !== null;
+
+/** Say in this isolate that its scope class can visit itself: the script's sweeper asks this rule before it stands down. */
+export function declareSelfVisits(): void {
+  (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SWEEPER_RETIRED_KEY)] = sweeperRetired;
+}
+
+/** Whether this script's scopes visit themselves: no sweeper is bound or it is retired, and there is a host to do it with. */
+export const selfDueOf = (env: { readonly SWEEPER?: unknown }): boolean =>
+  env.SWEEPER === undefined ? registeredDueHost() !== null : sweeperRetired(env);
 
 /** What a self-visit came to: `held` where the scope's lifecycle holds its work, so the visit is still owed. */
 export type ScopeSelfVisitAnswer = { readonly held: true } | { readonly visited: true };
