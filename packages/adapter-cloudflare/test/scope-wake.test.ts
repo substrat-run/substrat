@@ -465,6 +465,25 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(alarm).toBe(wakeDueAt(wake));
   });
 
+  it('K-69: shipped events a redrain reopens set the lake look, and a redrain that reopens none sets nothing', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await (await host.getScope(owner, t, s)).invoke('test/emit-event', { subject: ulid() });
+    // Shipped and looked at: the scope is idle, with nothing armed.
+    await runInDurableObject(stubOf(s), async (_i, state) => {
+      state.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
+      await state.storage.delete(SCOPE_WAKE_KEY);
+      await state.storage.deleteAlarm();
+    });
+    expect(await host.redrainEventsLocal(s, '2000-01-01T00:00:00.000Z')).toBe(0);
+    expect(await wakeOf(s)).toEqual({ wake: null, alarm: null });
+    const before = Date.now();
+    expect(await host.redrainEventsLocal(s, new Date(before + 60_000).toISOString())).toBeGreaterThan(0);
+    const { wake, alarm } = await wakeOf(s);
+    expect(wake?.due.events).toBeGreaterThanOrEqual(before + SCOPE_WAKE_EVENTS_DELAY_MS);
+    expect(alarm).toBe(wake!.due.events);
+  });
+
   it.each(['the alarm', 'the commit'] as const)('K-69: a commit noted beside an alarm with nothing to ask keeps its look, %s first', async (first) => {
     const s = scopeId.parse(ulid());
     await provision(s);

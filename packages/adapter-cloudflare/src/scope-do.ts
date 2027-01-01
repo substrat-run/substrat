@@ -5501,7 +5501,7 @@ function scopeClass(
      * partial run leaves a prefix of the window rather than holes scattered through it.
      */
     async redrainEvents(drainedBefore: string): Promise<number> {
-      return await this.queue.enqueue(() => {
+      return await this.queue.enqueue(async () => {
         // The batch is chosen by ONE subquery, written once, that both statements read. It
         // used to be chosen as a list of ids bound back one `?` each, which a DO refuses past
         // 100 parameters (#1776) while the batch is 5000. The two statements run in the same
@@ -5521,6 +5521,11 @@ function scopeClass(
           drainedBefore,
           REDRAIN_BATCH,
         );
+        // K-69: the rows wait for the lake again, so the scope looks for them as after a commit. The look is stored
+        // before anything is awaited, so it lands with them.
+        const tenant = tenantIdOf.safeParse(this.provisionedFor());
+        const scope = scopeIdOf.safeParse(this.ctx.id.name);
+        if (tenant.success && scope.success) await this.noteScopeWake(tenant.data, scope.data);
         return reopened;
       });
     }
