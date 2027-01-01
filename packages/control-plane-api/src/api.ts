@@ -8204,8 +8204,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * K-67: what finds the store actors a subject erasure that names no sign-in erases (`storePersonActors`):
    * the issuer the directory records for the scope, and each login (`sub`) the scope's deployment (`ref`, the
    * script it runs, as the erasure's redaction reaches it) binds to the subject, under every actor key held.
-   * Undefined when no key is held, and it finds nothing where no sign-in is recorded, since the router signed no person for the scope
-   * under it. Refuses (503), before anything is erased, when the keys are unusable, or the deployment
+   * Undefined when no key is held, and it finds nothing where no sign-in is recorded, since the router signed
+   * no person for the scope under it. Refuses (503), before anything is erased, when the keys are unusable, or the deployment
    * cannot be reached or answers no logins.
    * The logins are used here and kept nowhere: not on the receipt, the audit or a log line.
    *
@@ -15680,7 +15680,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // A login made since the erasure asked goes with the mark. Kept first, which also owes the whole erasure again.
       const finder = row.actors || !options.storeActorKeys || !(await platformStoresOf(c, scope)) ? undefined : await storeActorFinder(c, scope);
       const logins = finder?.of && (async (subs: readonly string[]) => {
-        await c.var.admin.holdOwedErasure?.(c.get('actor'), scope.tenantId, scope.id, row.subjectId, null, await finder.of!(subs));
+        const found = await finder.of!(subs);
+        // Those the row has are of an erasure that ran with them: a script that never takes the mark has them every time.
+        if (found.every((actor) => row.found?.includes(actor))) return;
+        await c.var.admin.holdOwedErasure?.(c.get('actor'), scope.tenantId, scope.id, row.subjectId, null, found);
       });
       const from = Date.now();
       const until = otherScriptsUntil(c);

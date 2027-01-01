@@ -1275,6 +1275,25 @@ describe('an install with no script on record, of an app with more scripts than 
       expect(new Set(erased().at(-1))).toEqual(new Set(await actorsOf('s0', 's1', 's2')));
     });
 
+    it('once, of a script that can never take the mark, and runs nothing else of the erasure again for it', async () => {
+      const { sid, scripts } = await withStore();
+      const who = dataSubjectId.parse(ulid());
+      login(scripts[1]!, sid, who, 'live');
+      login(scripts[0]!, sid, who, 'old');
+      signIn.run(scripts[0]!, t, 'DROP TABLE person_erased');
+      const { owed } = await expectOwed(await shred(sid, who), 502);
+      expect(new Set(erased().at(-1))).toEqual(new Set(await actorsOf('live', 'old')));
+      calls.length = 0;
+      await expect(pass(who)).resolves.toEqual({ erased: 0, settled: 0, owed: 1 });
+      expect(calls.filter((c) => c.endsWith('redact'))).toEqual([]);
+      const [row] = (await host.admin.owedErasures!(staff, t)).erasures.filter((o) => o.subjectId === who);
+      expect(row!.reason).toBe(owed.reason);
+      // One made since is kept, and the next try erases it though the script still does not take the mark.
+      login(scripts[0]!, sid, who, 'later');
+      for (let i = 0; i < 2; i++) await pass(who);
+      expect(new Set(erased().at(-1))).toEqual(new Set(await actorsOf('live', 'old', 'later')));
+    });
+
     it('of an app with 600 versions, one silent, for no call more to any of them', async () => {
       const { slug, sid, pushed, scripts } = await withStore(['1.0.0'], { unserved: true });
       // The log no longer shows when the app was first served in place, so every version's own script is asked.
