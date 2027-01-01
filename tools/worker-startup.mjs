@@ -29,6 +29,7 @@
  *   router     12 MB -> 8 MB
  *   control plane, 39.5 MB and 16,400 schemas -> 32.5 MB and 9,700 once contracts' build made each schema
  *              expression it repeats one instance (packages/contracts/scripts/share-schemas.mjs, #4442)
+ *              -> 26.5 MB once its config stopped keeping function names (`keep_names`)
  * The budgets sit between: the bundles that met the limit fail by a wide margin, the fixed ones have room.
  *
  *   pnpm lint:worker-startup
@@ -61,10 +62,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
  */
 export const WORKERS = [
   { dir: 'apps/dashboard', assets: 'web/dist', budgetMB: 60 },
-  // Held near what it is (32.5 MB of heap, 6.5 MB of script), not at the limit
+  // Held near what it is (26.5 MB of heap, 6.3 MB of script), not at the limit
   // it would be refused at: the rise since #5020 was about 0.6 MB per 100 merges and no single merge,
   // so only a budget a few MB above the value shows it. Raising either takes a line saying what the growth bought.
-  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 35, scriptBudgetMB: 7, countSchemas: true },
+  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 29, scriptBudgetMB: 6.7, countSchemas: true },
   // Small, and on every request's path: a budget well under the others, so the router taking
   // in the schemas the control plane builds shows here rather than in its next deploy.
   { dir: 'apps/router', assets: null, budgetMB: 30 },

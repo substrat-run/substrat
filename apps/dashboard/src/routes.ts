@@ -39,6 +39,7 @@ import {
   brokerReceiverQueue,
   BROKER_QUEUE_MAX,
   connectorPersonWait,
+  connectorStateNotice,
   defineRoutes,
   subjectAccessBody,
   dnsRecord,
@@ -145,6 +146,8 @@ const integrationConnection = z.object({
   lapsed: z.boolean(),
   /** What it waits for a person to do at the provider, and since when; null when it waits for nobody. */
   waitsFor: z.object({ code: connectorPersonWait, since: z.string() }).nullable(),
+  /** Its app connector's state is at 80 percent or more of a limit: which limit, how full, and whose state; null when none is. */
+  stateUsage: connectorStateNotice.nullable(),
 });
 /**
  * D-99: the scopes one of the team's connections is shared with, as the Integrations page shows them. `canShare`

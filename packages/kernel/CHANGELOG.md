@@ -1,5 +1,27 @@
 # @substrat-run/kernel
 
+## 0.312.0
+
+### Minor Changes
+
+- 6c4c9eb: A connector's sweep can answer `notes`, shown on the sweep's `ok` row. A Fortnox summary landing may declare `years`.
+- 181b19d: Staff can ask for a rollback of a scope out of its facet that the scope's own wakes run, for a scope too large for one call, see how far it has come, and withdraw it, each in the admin log. An app version built before this is refused and not asked.
+- c7faa4d: A team's archived apps keep at most 20 platform addresses: an archive at the limit releases the longest kept one. `HostAdmin.archiveScope` answers `released`, and `HostAdmin.keptAddresses` the count, the limit and a forecast.
+- 2763eda: kernel: `platformRequestsCanaryWhen` says when the intent drain net's daily canary may take each left scope: `window`, due an hour early in its one window of the day (`NET_CANARY_EARLY_MS`); `any`, any pass at the full day, as without it; or `false`, not this pass. The gauge reads each scope the canary took, and `platformRequestNetCanaryWindowLeft` counts window scopes due and left for tomorrow by a full batch. control-plane-api: the `lake-pass-net` line counts `hourTaken`, a marked scope in its own hour that an earlier pass of the hour already handed its prune. `GET /scope-visits` lists for staff the active scopes not visited for more than 30 hours, and why (`readScopeVisits`).
+
+### Patch Changes
+
+- Updated dependencies [ac93a15]
+- Updated dependencies [181b19d]
+- Updated dependencies [61000f8]
+- Updated dependencies [340787a]
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [e775f4e]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [e8c3de6]
+- Updated dependencies [88ac57c]
+  - @substrat-run/contracts@0.300.0
+
 ## 0.311.0
 
 ### Minor Changes

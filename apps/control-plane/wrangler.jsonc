@@ -4,6 +4,10 @@
 	// #4442: workerd keeps the script's text for as long as an isolate lives, so the comments in it
 	// are part of the 128 MB every request shares. `pnpm lint:worker-startup` holds its size.
 	"minify": true,
+	// Wrangler keeps every function's and class's own name by default, which here is 6 MB of heap at startup.
+	// Off, a stack this worker logs or stores shows short names until it is read with the map below. An error
+	// is never told by its class's name: an error class that anything matches sets `name` itself.
+	"keep_names": false,
 	// Said out loud so a map that cannot be uploaded fails the deploy. An uncaught exception is
 	// remapped by Cloudflare; a `stack` this worker logs itself is not, and reads as
 	// `name (worker.js:1:<column>)`, which the map of a build of the same commit resolves.
@@ -574,6 +578,12 @@
 				// Platform hostnames are <label>.global.test.substrat.run, the name the TEST router answers;
 				// prod states substrat.run.
 				"PLATFORM_HOSTNAME_DOMAIN": "test.substrat.run", // differs
+				// K-58 step 6 (#3374): this Worker's own name. Every upload and in-place serve gives its script the drain
+				// door (`SUBSTRAT_SCOPE_PROMPTS`, the `ScopePrompts` entrypoint here, the app in its props). A name, not a
+				// switch; test/scope-prompts.test.ts holds it. A new name, so it never meets a secret of the old one
+				// (a var and a secret sharing a name refuse the deploy). TEST first: production states its line after
+				// the door has answered here, and reads the SCOPE_PROMPTS_SERVICE secret until then.
+				"SCOPE_PROMPTS_WORKER": "substrat-control-plane-test", // differs
 				"PLATFORM_CP_URL": "https://console-test.substrat.net",
 				"PLATFORM_CONNECT_URL": "https://app-test.substrat.net", // differs
 				"SCRIVE_BASE_URL": "https://api-testbed.scrive.com",
