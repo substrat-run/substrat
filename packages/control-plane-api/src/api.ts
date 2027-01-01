@@ -497,6 +497,7 @@ import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, servingIfAny, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
+import { bindServedVersion, notBoundBecause } from './bind-served-version.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
@@ -19150,6 +19151,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
+    // Before the app is called, so that a bind that fails leaves a scope the same request finishes.
+    const placed = await bindServedVersion(c.var.admin, c.get('actor'), row, (ref) => vertical.scriptRef === ref);
     // #310: the platform is the authoritative source of the tenant's entitlements — it
     // gathers them HERE (not from the caller's body) and delivers them WITH provisioning so
     // the CP-less vertical projects them and enforces plan/quota/expiry at request time
@@ -19221,7 +19224,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // retry moments later heals. `provisionInstance` is idempotent at the far end
       // (K-31), so ride the window out on a short backoff.
       let at: ScopeMark | null = null;
-      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), row, 'provision', (opts, mark) => {
+      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), placed, 'provision', (opts, mark) => {
         at = mark;
         return vertical.provisionInstance({
           ...(input as Parameters<VerticalClient['provisionInstance']>[0]),
@@ -19236,13 +19239,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ...switches,
         }, opts);
       }));
-      // #1172: the hook has just run, so record what it ran against — WHEN the scope is
-      // already bound to a version. Often it is not: this route does not bind, and the
-      // usual install order binds afterwards (adopt-serving), in which case there is
-      // nothing truthful to record yet and the sweep's first pass reconciles once. That
-      // is the right trade — a receipt written before a bind would name no version, and
-      // one guessed from the serving pointer would claim a hook ran against code this
-      // scope was not running.
+      // #1172: the hook has just run, so record what it ran against, where a version is on record. An app
+      // served by no script the platform records has none here, and a receipt would name a guess: the
+      // sweep's first pass reconciles such a scope once.
       const provisioned = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
       // #1674: this route is idempotent (K-31), so an already-bound scope that was wiped can
       // come back through it, re-seated live by the deployment — and the receipt below means
@@ -19276,7 +19275,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           { ...outcome, ...(at ? { routedBy: { ref: (at as ScopeMark).servingRef } } : {}) },
         );
       }
-      return c.json(instance, 201);
+      const boundVersionId = provisioned?.verticalVersionId ?? null;
+      return c.json({ ...instance, boundVersionId, ...(boundVersionId ? {} : { notBound: notBoundBecause(placed) }) }, 201);
     } catch (e) {
       // Propagate the vertical's own status rather than collapsing it to a 500. A
       // 403 means the platform secrets do not match — a deployment error someone

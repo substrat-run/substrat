@@ -51,9 +51,9 @@ describe('createInstance', () => {
       'createTenant',
       'provisionScope',
       'provisionInstance',
-      'activateScope',
       // bindVersion resolves the prod channel; nothing promoted here, so no bind.
       'listChannels',
+      'activateScope',
     ]);
   });
 
@@ -70,6 +70,8 @@ describe('createInstance', () => {
     });
     await createInstance(api, { ...ids, verticalSlug: 'fsm', slug: 'acme', name: 'Acme' });
     expect(calls).toContain('bindScopeVersion');
+    // Before it is in use: a bind that fails leaves no active scope without a version.
+    expect(calls.indexOf('activateScope')).toBeGreaterThan(calls.indexOf('bindScopeVersion'));
     expect(bind).toHaveBeenCalledWith(ids.tenantId, ids.scopeId, '01JZVERSION');
   });
 
@@ -101,8 +103,8 @@ describe('createInstance', () => {
       'createTenant',
       'provisionScope',
       'provisionInstance',
-      'activateScope',
       'listChannels',
+      'activateScope',
       'bindHostname',
       'setHostnameStatus',
     ]);

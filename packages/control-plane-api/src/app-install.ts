@@ -288,9 +288,9 @@ export async function bindDeclaredSurfaces(opts: {
  * the production path (dashboard.md §6). Mirrors the operator console's proven
  * create-instance sequence (apps/console/src/lib/create-instance.ts): a directory
  * row (`provisionScope`), the vertical instance (`provisionInstance` → the vertical
- * grants entitlements + assigns the owner its role), activation, then a bound
- * default hostname the router resolves. No `bindScopeVersion`: with WfP off the
- * router dispatches on a static `VERTICAL_<slug>` binding, which needs no version.
+ * grants entitlements + assigns the owner its role), its version, activation, then a bound
+ * default hostname the router resolves. An app with no promoted version has none to bind:
+ * the router dispatches on a static `VERTICAL_<slug>` binding, which needs no version.
  */
 export async function provisionOnPlane(
   cp: TenantPlane,
@@ -372,7 +372,6 @@ export async function provisionOnPlane(
   const provisionResult = instance?.result;
 
   await step('activate', async () => {
-    if (!input.resumeBinding) await cp.activateScope(input.appScopeId);
     // Pin the scope to the vertical's prod version so the router dispatches on it once
     // Workers-for-Platforms is enabled (D-35). No promoted version today ⇒ this is a
     // no-op and the router serves via the static `VERTICAL_<slug>` binding. It is the
@@ -383,6 +382,8 @@ export async function provisionOnPlane(
       throw substratError('conflict', 'The prod version changed during installation. Rerun install to check its settings.');
     }
     if (prod) await cp.bindScopeVersion(input.appScopeId, prod.versionId);
+    // Last: an install whose version could not be bound stays `provisioning`, and the next attempt finishes it.
+    if (!input.resumeBinding) await cp.activateScope(input.appScopeId);
   });
 
   const domain = input.baseDomain ?? 'substrat.run';

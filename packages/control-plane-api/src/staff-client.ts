@@ -821,11 +821,13 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * Call this AFTER `provisionScope`: the plane reads the scope's row first and
    * refuses one that is not recorded for this app. The row stays `provisioning`
    * until `activateScope`, so a failure here leaves nothing serving.
+   *
+   * The answer names the version the scope is bound to, or why it has none (`notBound`).
    */
   provisionInstance = (
     verticalSlug: string,
     input: { tenantId: TenantId; scopeId: ScopeId; owner: string; slug: string; name: string },
-  ): Promise<{ tenantId: TenantId; scopeId: ScopeId; owner: string }> =>
+  ): Promise<{ tenantId: TenantId; scopeId: ScopeId; owner: string; boundVersionId?: string | null; notBound?: string }> =>
     this.post(
       `/verticals/${seg(verticalSlug)}/instances`,
       input,

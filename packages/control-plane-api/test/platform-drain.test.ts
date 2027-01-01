@@ -1422,6 +1422,21 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('binds a child to what the script serves when its parent has no version to hand on', async () => {
+    const vertical = `unbound-${ulid().toLowerCase()}`;
+    const version = ulid();
+    await host.admin.registerVertical(staff, { slug: vertical, name: 'Unbound', source: 'cli' });
+    await host.admin.publishVersion(staff, { id: version, verticalSlug: vertical, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${vertical}-v1` });
+    await host.admin.admitVersion(staff, version);
+    await host.admin.setVerticalServing(staff, vertical, { ref: `${vertical}-serving`, versionId: version, doClasses: [], migrationTag: 'v1' });
+    const unbound = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: unbound, vertical });
+    await host.admin.activateScope(staff, t, unbound);
+    const outcome = await handlers()['provision-child']({ ...drainCtx(), scopeId: unbound, vertical }, intent('provision-child', { payload: { scopeType: 'record', slug: 'p-unbound', name: 'Patient', owner } }));
+    expect(await host.admin.getScopeRecord(staff, t, scopeId.parse((outcome.result as { scopeId: string }).scopeId)))
+      .toMatchObject({ status: 'active', servingRef: `${vertical}-serving`, verticalVersionId: version });
+  });
+
   it('provisions and activates the child under the drained scope, and tells the vertical its parent and type', async () => {
     const req = intent('provision-child', { payload: { scopeType: 'record', slug: 'p-1', name: 'Patient 1', owner } });
     const { client, settled } = fakeTransport([req]);

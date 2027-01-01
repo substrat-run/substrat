@@ -197,6 +197,12 @@ and data to that instant, with #278's backup/restore as the considered path beyo
 the window. Old archive scripts are garbage-collected once no scope and no channel
 reference them, as before.
 
+A scope born on the serving script inherits the script, and is bound to the version that script serves
+before it is activated (`bindServedVersion`): in the drain, in `POST /verticals/:slug/instances`, and, for
+the prod version, in the app install. A bind that fails leaves the scope `provisioning`, and the next attempt
+makes it. An app that serves no version leaves its install with none, and the route's answer says so
+(`notBound`). An install already in use is not rebound by any of these.
+
 ### 5.4 Reach — dispatch + per-scope version resolution
 
 `verticalFor`/`verticalsFor` become `env.DISPATCH.get(name)`. The open question is **what
