@@ -284,6 +284,7 @@ import {
   type StoreDriverApprovals,
   createWfpBindingsPatcher,
   createWfpModulesFetcher,
+  createWfpScriptBindingsReader,
   createWfpScriptDeleter,
   restorePassBoxApplication,
   loaderMigrationExtractor,
@@ -2277,6 +2278,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * The archive-script retention (`pruneArchiveScripts`): `off` (the default, and any other value)
    * runs nothing; `report` logs how many archive scripts the guard would let go and deletes none;
    * `delete` deletes up to `ARCHIVE_SCRIPT_DELETES_PER_PASS` of them a pass and marks each version.
+   * Either names the scripts it holds for a data class of the app's own, `ARCHIVE_SCRIPTS_READ_PER_APP` read an app.
    */
   ARCHIVE_SCRIPT_RETENTION?: string;
   /**
@@ -3545,11 +3547,12 @@ async function rebuildStoreScripts(env: Env, admin: HostAdmin): Promise<void> {
 async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = env.ARCHIVE_SCRIPT_RETENTION === 'report' || env.ARCHIVE_SCRIPT_RETENTION === 'delete' ? env.ARCHIVE_SCRIPT_RETENTION : null;
   const deleteScript = deleteVerticalScriptFor(env);
-  if (!mode || !deleteScript) return;
+  const readBindings = readScriptBindingsFor(env);
+  if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
-  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
-  if (pass.candidates || pass.failed.length || pass.held.length || pass.skipped.length) {
-    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
+  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, readBindings, now }, { mode, rotation: Math.floor(now / 900_000) });
+  if (pass.candidates || pass.unread || pass.failed.length || pass.held.length || pass.skipped.length) {
+    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates, unread: pass.unread,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
   }
 }
@@ -3558,7 +3561,8 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
 async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = storeScriptRetentionMode(env.STORE_SCRIPT_RETENTION);
   const deleteScript = deleteVerticalScriptFor(env);
-  if (!mode || !deleteScript) return;
+  const readBindings = readScriptBindingsFor(env);
+  if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
   const pass = await pruneStoreScripts({
     admin,
@@ -3566,6 +3570,7 @@ async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> 
     drivers: STORE_DRIVERS,
     listScripts: () => listDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: dispatchNamespaceOf(env), fetch: globalFetch }),
     deleteScript,
+    readBindings,
     backups: env.SCOPE_BACKUPS ? createR2BackupStore(env.SCOPE_BACKUPS) : undefined,
     now,
   }, { mode, rotation: Math.floor(now / 900_000) });
@@ -3689,6 +3694,12 @@ function deleteVerticalScriptFor(env: Env) {
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
   });
+}
+
+/** Reads what one script of the namespace binds now, for the retentions above to judge the classes it declares. */
+function readScriptBindingsFor(env: Env) {
+  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
+  return createWfpScriptBindingsReader({ accountId: env.CF_ACCOUNT_ID, namespace: dispatchNamespaceOf(env), apiToken: env.CF_API_TOKEN });
 }
 
 /**
