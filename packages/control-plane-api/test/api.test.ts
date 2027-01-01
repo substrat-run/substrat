@@ -5333,15 +5333,15 @@ describe('control-plane API — vertical registry', () => {
       expect((await get(`/verticals/fsm/versions/${id}/registry`)).status).toBe(404);
     });
 
-    it('refuses a manifest naming platformBrokerFacet, which only a push records (scope-facets.md §8)', async () => {
+    it.each(['platformScopeFacet', 'platformBrokerFacet'])('refuses a manifest naming %s, which only a push records (scope-facets.md §7, §8)', async (key) => {
       const id = ulid();
       const res = await post(id, JSON.stringify({
         version: id.toLowerCase(), entry: 'index.js', compatibilityDate: '2026-07-01',
-        digests: { manifest: 'm', permission: 'p', migration: 'g' }, platformBrokerFacet: false,
+        digests: { manifest: 'm', permission: 'p', migration: 'g' }, [key]: false,
       }));
       expect(res.status).toBe(400);
       expect(((await res.json()) as { error: string }).error).toBe(
-        'manifestJson is not a deploy manifest: platformBrokerFacet: recorded by the control plane at push, never sent',
+        `manifestJson is not a deploy manifest: ${key}: recorded by the control plane at push, never sent`,
       );
       expect((await get(`/verticals/fsm/versions/${id}/registry`)).status).toBe(404);
     });
