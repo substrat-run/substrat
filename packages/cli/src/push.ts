@@ -46,6 +46,7 @@ import {
   PLATFORM_FEATURES_HEADER,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURE_HAND_WRITTEN_SCOPES,
   PLATFORM_FEATURE_BROKER_FACET,
   PLATFORM_FEATURE_ROUTES_FACET,
   PLATFORM_FEATURE_PLATFORM_HOST,
@@ -1835,16 +1836,25 @@ const SUPERVISED_SCOPE_BINDING = 'SCOPE_SUPERVISED';
 /** The migration step that creates it: a step of its own, so a local run's existing storage takes it too. */
 const SUPERVISED_SCOPE_MIGRATION = 'substrat-supervised-scopes';
 
-/** `substrat.entry.scopes` as package.json spells it. Read here rather than through `entry.ts`, which imports this module. */
-function declaredScopes(dir: string): unknown {
+/**
+ * `substrat.entry.scopes` as package.json spells it, or `substrat.handWrittenEntry.scopes`, the same opt-in for
+ * an entry written by hand (hand-written-entry.ts judges it), and which of the two was read. Read here rather
+ * than through `entry.ts`, which imports this module.
+ */
+function readDeclaredScopes(dir: string): { scopes: unknown; key: string; byHand: boolean } {
   const pkgPath = join(resolve(dir), 'package.json');
-  if (!existsSync(pkgPath)) return undefined;
-  return (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { scopes?: unknown } } }).substrat?.entry?.scopes;
+  const s = existsSync(pkgPath)
+    ? (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { scopes?: unknown }; handWrittenEntry?: { scopes?: unknown } | null } }).substrat
+    : undefined;
+  return s?.entry === undefined && s?.handWrittenEntry?.scopes === 'new-supervised'
+    ? { scopes: s.handWrittenEntry.scopes, key: 'substrat.handWrittenEntry.scopes', byHand: true }
+    : { scopes: s?.entry?.scopes, key: 'substrat.entry.scopes', byHand: false };
 }
+const declaredScopes = (dir: string): unknown => readDeclaredScopes(dir).scopes;
 
 /**
- * Track B: an app that declares `substrat.entry.scopes: "new-supervised"` runs a second scope class its
- * generated entry exports. Its binding and its class are added here, to the one config the bundler, the
+ * Track B: an app that declares `scopes: "new-supervised"` (`substrat.entry`, or `substrat.handWrittenEntry`)
+ * runs a second scope class its entry exports. Its binding and its class are added here, to the one config the bundler, the
  * manifest and a local run all read, so the declaration is the only place an app says so. It is the
  * app's own class, as its `ScopeDO` is. Any other app's config comes back as it was.
  */
@@ -1855,7 +1865,7 @@ export function withSupervisedScopeClass(dir: string, cfg: Record<string, unknow
   const migrations = (cfg.migrations ?? []) as { tag: string; new_sqlite_classes?: string[] }[];
   if (bindings.some((b) => b.name === SUPERVISED_SCOPE_BINDING || b.class_name === SUPERVISED_SCOPE_CLASS)) {
     throw new Error(
-      `the deploy config binds '${SUPERVISED_SCOPE_BINDING}' or '${SUPERVISED_SCOPE_CLASS}', which substrat.entry.scopes: "new-supervised" ` +
+      `the deploy config binds '${SUPERVISED_SCOPE_BINDING}' or '${SUPERVISED_SCOPE_CLASS}', which ${readDeclaredScopes(dir).key}: "new-supervised" ` +
         'declares by itself. Remove the store from substrat.runtimeNeeds (or wrangler.jsonc).',
     );
   }
@@ -1960,7 +1970,7 @@ export async function assertPlaneShipsRoutesFacet(
  * release whose entry declares `substrat.entry.broker: "supervised"` carries the packaged broker as a
  * Text module, and its entry hands the platform's broker class the supervisor to forward to: a plane
  * that does not publish the text would deploy a script whose every broker call fails. A plane says so
- * with `PLATFORM_FEATURE_BROKER_FACET`, listed behind the same switch as the scope facet. Silence is a
+ * with `PLATFORM_FEATURE_BROKER_FACET`, listed for the app behind a setting of its own. Silence is a
  * refusal, before anything is uploaded.
  */
 export async function assertPlaneShipsBrokerFacet(
@@ -1974,9 +1984,9 @@ export async function assertPlaneShipsBrokerFacet(
   if (planeSupplies(res.headers, PLATFORM_FEATURE_BROKER_FACET)) return;
   throw new Error(
     `substrat.entry.broker asks for a supervised broker, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
-      `supervised broker's facet (no '${PLATFORM_FEATURE_BROKER_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+      `supervised broker's facet for '${opts.slug}' (no '${PLATFORM_FEATURE_BROKER_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
       'Without it the release would deploy and every message after commit would fail to reach its broker (scope-facets.md §8).\n\n' +
-      '  Remove substrat.entry.broker, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
+      '  Remove substrat.entry.broker, run `substrat entry`, commit the result and push again, or ask the platform\'s operator to open it for this app (BROKER_FACETS).',
   );
 }
 
@@ -1985,23 +1995,32 @@ export async function assertPlaneShipsBrokerFacet(
  * declares `substrat.entry.scopes: "supervised"` carries its facet as a Text module, and only a plane
  * that binds the Worker Loader beside it and hands the text to the supervisor can serve one: anything
  * else would deploy a script whose every scope call fails. A plane says so with
- * `PLATFORM_FEATURE_SCOPE_FACET`, which it lists only behind a switch it is deployed with, off by
- * default. Silence is a refusal, before anything is uploaded, as for the sweeper (#1902).
+ * `PLATFORM_FEATURE_SCOPE_FACET`, which it lists only where a setting opens it for the app asked about, off by
+ * default, or the app already runs one. Silence is a refusal, before anything is uploaded, as for the sweeper (#1902).
  */
 export async function assertPlaneShipsScopeFacets(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+  /** `dir`: the project, so the refusal names the declaration it made. */
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; dir?: string },
 ): Promise<void> {
   const res = await planeFor(opts.controlPlaneUrl, opts.authHeader).request(
     `/verticals/${encodeURIComponent(opts.slug)}/versions?limit=1`,
     { method: 'GET' },
   );
   await res.body?.cancel();
-  if (planeSupplies(res.headers, PLATFORM_FEATURE_SCOPE_FACET)) return;
+  // An entry written by hand asks under a name of its own: a platform that knows only the first would build
+  // the release without its second scope class.
+  const { key, byHand } = opts.dir === undefined ? { key: 'substrat.entry.scopes', byHand: false } : readDeclaredScopes(opts.dir);
+  const feature = byHand ? PLATFORM_FEATURE_HAND_WRITTEN_SCOPES : PLATFORM_FEATURE_SCOPE_FACET;
+  if (planeSupplies(res.headers, feature)) return;
   throw new Error(
-    `substrat.entry.scopes asks for supervised scopes, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
-      `supervised scope's facet (no '${PLATFORM_FEATURE_SCOPE_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+    `${key} asks for supervised scopes, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
+      `supervised scope's facet for '${opts.slug}'${byHand ? ', whose entry is written by hand' : ''} (no '${feature}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
       'Without it the release would deploy and every call on a scope would fail (scope-facets.md §7).\n\n' +
-      '  Remove substrat.entry.scopes, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
+      `  Remove ${byHand ? 'substrat.handWrittenEntry' : 'substrat.entry.scopes, run `substrat entry`'}, commit the result and push again, or ` +
+      // Facets open to the app, and this form not known: no setting helps, only a newer platform.
+      (byHand && planeSupplies(res.headers, PLATFORM_FEATURE_SCOPE_FACET)
+        ? 'push again once the platform is updated: it ships facets for this app, and predates this declaration.'
+        : "ask the platform's operator to open it for this app (SCOPE_FACETS)."),
   );
 }
 
@@ -2609,6 +2628,9 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   // declaration they fold into are judged here, before upload.
   assertDependencyUses(checkedDependencies(opts).dependencies, opts.dir);
   checkedProtocolContracts(opts);
+  // An entry written by hand that says it carries both scope forms does, or nothing is uploaded.
+  const { assertHandWrittenScopes } = await import('./hand-written-entry.js');
+  assertHandWrittenScopes(opts.dir, 'push');
   // #3466: a supervised entry ships only to a plane that says it uploads the facet with its loader, and
   // a supervised broker only to one that says it uploads the broker's facet too.
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
@@ -2677,6 +2699,8 @@ export async function buildRelease(
   const files = readdirSync(out).filter((f) => /\.(m?js)$/.test(f) && !f.endsWith('.map'));
   const entry = files.find((f) => f.replace(/\.[cm]?js$/, '') === mainBase) ?? files[0];
   if (!entry) throw new Error(`no built module found in ${out}`);
+  const { assertReleaseCarriesBothForms } = await import('./hand-written-entry.js');
+  await assertReleaseCarriesBothForms(opts.dir, cfg, join(out, entry));
   // RFC §6.4: a release on the platform's own host ships the host in place of the worker build.
   const platformHost = declaresPlatformHost(opts.dir);
   // In a process of its own while the surface and the migrations are read, so it adds no time of its

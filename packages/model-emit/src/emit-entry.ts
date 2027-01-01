@@ -318,7 +318,7 @@ const RESERVED = new Set([
   'mountRoutes', 'mcpAppRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
   'connectors', 'declareConnectorEvents',
-  'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
+  'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom', 'supervisedScopesFrom',
   'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
   'registerSupervisedDeliveryBroker', 'defineRoutesDoor', 'defineRoutesLiveDoor', 'localRoutesFacet',
   'registerRoutesDoor', 'routesFacetHooksFrom', 'routesScopeTarget', 'RoutesDoorCalls', 'pinnedNodeFor',
@@ -505,6 +505,7 @@ export function renderEntry(config: EntryConfig): string {
   line('  defineScopeSweeperDO,');
   line('  SCOPE_SWEEPER_NAME,');
   if (supervisor !== undefined) line('  scopeFacetCodeFrom,');
+  if (supervisor?.newScopesOnly) line('  supervisedScopesFrom,');
   if (supervisor?.broker) {
     line('  brokerFacetCodeFrom,');
     line('  defineDeliveryBrokerSupervisorDO,');
@@ -659,8 +660,8 @@ export function renderEntry(config: EntryConfig): string {
   line('  SUBSTRAT_VERSION_ID?: string;');
   line('  SCOPE: DurableObjectNamespace;');
   if (supervisor?.newScopesOnly) {
-    line('  /** `SupervisedScopeDO`, where a scope this deployment does not hold yet starts. Bound by the push. */');
-    line('  SCOPE_SUPERVISED: DurableObjectNamespace;');
+    line('  /** `SupervisedScopeDO`, where a scope this deployment does not hold yet starts. Bound by the push; absent once `SCOPE` is that class. */');
+    line('  SCOPE_SUPERVISED?: DurableObjectNamespace;');
   }
   if (supervisor !== undefined) {
     line('  /** The Worker Loader the supervisor loads the scope\'s facet through (#3466). */');
@@ -779,8 +780,7 @@ export function renderEntry(config: EntryConfig): string {
     line('    attachmentExtractors: defaultAttachmentExtractors(),');
     line('    permissions,');
     if (supervisor?.newScopesOnly) {
-      line('    supervisedScope: env.SCOPE_SUPERVISED,');
-      line("    newScopes: 'supervised',");
+      line('    ...supervisedScopesFrom(env),');
     }
     line('    // The service accounts the door minted, so a reconcile does not count them as people (#1896).');
     line('    servicePrincipals: (tenantId, scopeId) => door.servicePrincipals(env, { tenantId, scopeId }),');
@@ -790,8 +790,7 @@ export function renderEntry(config: EntryConfig): string {
     line('    scope: env.SCOPE,');
     line('    attachmentExtractors: defaultAttachmentExtractors(),');
     line('    permissions,');
-    line('    supervisedScope: env.SCOPE_SUPERVISED,');
-    line("    newScopes: 'supervised',");
+    line('    ...supervisedScopesFrom(env),');
     line('  });');
   } else {
     line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');

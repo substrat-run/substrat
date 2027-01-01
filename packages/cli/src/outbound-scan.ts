@@ -21,7 +21,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
-import { parse } from '@babel/parser';
+import { parse, type ParseResult } from '@babel/parser';
 import { matchesOutboundHost, outboundHost } from '@substrat-run/contracts';
 import { resolveRelative, SOURCE_EXTENSIONS } from './schedule-sweeper.js';
 
@@ -60,7 +60,7 @@ function* nodesOf(node: unknown): Generator<Record<string, unknown>> {
   }
 }
 
-function parseSource(source: string, file: string) {
+export function parseSource(source: string, file: string): ParseResult {
   return parse(source, {
     sourceType: 'module',
     plugins: file.endsWith('.tsx') ? ['typescript', 'jsx'] : ['typescript'],
@@ -100,7 +100,7 @@ function startOf(node: Node): string | undefined {
  * a braced list whose every specifier is inline `type`. An empty `import {} from` still loads the
  * module, so it is not type-only.
  */
-function isTypeOnly(node: Node): boolean {
+export function isTypeOnly(node: Node): boolean {
   if (node.importKind === 'type' || node.importKind === 'typeof' || node.exportKind === 'type') return true;
   const specifiers = (node.specifiers as Node[] | undefined) ?? [];
   return specifiers.length > 0 && specifiers.every((s) => s.importKind === 'type' || s.importKind === 'typeof' || s.exportKind === 'type');
