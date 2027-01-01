@@ -1016,6 +1016,26 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ status: 'active', verticalVersionId: null });
     });
 
+    it('one bound and still provisioning takes its data along to the version prod is on by then', async () => {
+      const { sid } = await provisioning();
+      await host.admin.bindScopeVersion(staff, t, sid, versions.v1);
+      storesOf(v1Ref()).set(sid, { tables: notes('seeded'), loadStamp: ulid(), revision: '1' });
+      storesOf(SERVING).delete(sid);
+      const res = await post(sid, 'version', { versionId: versions.v2 });
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ status: 'provisioning', verticalVersionId: versions.v2 });
+      expect(storeOf(refOf.get(versions.v2)!, sid).tables).toEqual(notes('seeded'));
+    });
+
+    it('a store that is filled while the bind is under way is not left behind', async () => {
+      const { sid } = await provisioning();
+      storesOf(SERVING).set(sid, onlyWoke());
+      hooks.listed = async () => { delete hooks.listed; queueMicrotask(() => storesOf(SERVING).set(sid, { tables: notes('late'), loadStamp: ulid(), revision: '2' })); };
+      const res = await bindV1(sid);
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('has data in the script app')]);
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ verticalVersionId: null });
+    });
+
     describe('an install that names its app without the team\'s prefix', () => {
       const BARE = 'own-app';
       const FULL = `crash-co/${BARE}`;
@@ -1057,9 +1077,18 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
         const sid = await bare();
         const kept = vi.spyOn(host.admin, 'listTenantStores').mockImplementation(async (_a, f) => (f?.vertical === BARE ? [{ binding: 'DB' }] : []) as never);
         const res = await named('adopt-serving', {}, sid).finally(() => kept.mockRestore());
-        expect([res.status, await res.text()]).toEqual([409, expect.stringContaining("the tenant's database DB")]);
+        expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/the tenant's database DB.*Platform staff decide/)]);
         expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ vertical: BARE, verticalVersionId: null });
       });
+    });
+
+    it('a rebind without its data is refused as one in use, which serving it first would not change', async () => {
+      const { sid } = await unrouted();
+      await withoutScript(sid);
+      const before = await stateOf(sid, TARGET_SERVING);
+      const res = await post(sid, 'rebind-vertical', { vertical: TARGET, abandonData: true });
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('is in use, so it cannot be moved')]);
+      expect(await stateOf(sid, TARGET_SERVING)).toEqual(before);
     });
 
     it('a rebind within its own app puts the script on record', async () => {
@@ -1141,7 +1170,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       const own = storeOf(SERVING, sid).tables;
       const serve = (ref: string) => host.admin.setVerticalServing(staff, slug, { ref, versionId: versions.v2, doClasses: [], migrationTag: ulid() });
       await serve(`${slug}-next`);
-      // As a bind before the route refused one left it: on a version's script, with its own store where its app resolved.
+      // This state remains only for an install bound before the door refused it, or while it was provisioning.
       await host.admin.bindScopeVersion(staff, t, sid, versions.v1);
       await serve(SERVING);
       storesOf(refOf.get(versions.v1)!).set(sid, { tables: notes('on v1'), loadStamp: ulid(), revision: '1' });

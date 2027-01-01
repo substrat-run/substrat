@@ -50,6 +50,8 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
   /** Who the next request is: a person (verified or not), or a push token, which is no person. */
   /** Whether the plane routes a scope by its version's own script, as the hosted one does. */
   let byVersion: boolean;
+  /** The script each provision went to, where the plane routes by version. */
+  let provisionedIn: string[];
   let as: { person?: { id: string; verifiedEmail?: string } };
 
   const publish = async (slug: string, manifest: object = {}) => {
@@ -90,6 +92,11 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     provisioned = [];
     configured = [];
     byVersion = false;
+    provisionedIn = [];
+    const inScript = (ref: string | null | undefined) => (ref ? {
+      ...deployment, scriptRef: ref,
+      provisionInstance: async (input: Parameters<typeof deployment.provisionInstance>[0]) => (provisionedIn.push(ref), deployment.provisionInstance(input)),
+    } : undefined) as never;
     as = { person: { id: PERSON, verifiedEmail: 'owner@acme.test' } };
     const builder = async (): Promise<BuilderIdentity> => ({ actor: staff, tenantId: tenant, tenantSlug: 'acme', ...(as.person ? { person: as.person } : {}) });
     const deployment = {
@@ -115,13 +122,11 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
         // An app with nothing served in place resolves to its prod version's own script.
         resolveVertical: async (slug: string) => {
           const prod = (await host.admin.listChannels(staff, slug)).find((ch) => ch.channel === 'prod');
-          const ref = prod && (await host.admin.getVersion(staff, prod.versionId))?.deploymentRef;
-          return (ref ? { ...deployment, scriptRef: ref } : undefined) as never;
+          return inScript(prod && (await host.admin.getVersion(staff, prod.versionId))?.deploymentRef);
         },
         verticals: {},
         resolveVerticalVersion: async (_slug: string, id: string) => {
-          const ref = (await host.admin.getVersion(staff, id))?.deploymentRef;
-          return (ref ? { ...deployment, scriptRef: ref } : undefined) as never;
+          return inScript((await host.admin.getVersion(staff, id))?.deploymentRef);
         },
       } : {}),
     });
@@ -242,6 +247,22 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     const [scope] = await installOf(TODO);
     expect(scope).toMatchObject({ verticalVersionId: v });
     expect(scope!.servingRef ?? null).toBeNull();
+  });
+
+  it('an install that was bound and did not come up is provisioned again in the script on its record', async () => {
+    const first = await publish(TODO);
+    await host.admin.promoteVersion(staff, TODO, 'prod', first);
+    byVersion = true;
+    app = makeApi({ allowed });
+    vi.spyOn(TenantPlane.prototype, 'activateScope').mockRejectedValueOnce(new Error('the directory went away'));
+    const request = { vertical: TODO, config: { GREETING: 'hello' } };
+    expect((await install(request)).ok).toBe(false);
+    const [home] = await host.admin.listScopes(staff, { tenantId: tenant, vertical: TODO });
+    expect(home).toMatchObject({ status: 'provisioning', verticalVersionId: first });
+    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
+    await install(request);
+    const ref = (await host.admin.getVersion(staff, first))!.deploymentRef;
+    expect(provisionedIn).toEqual([ref, ref]);
   });
 
   it.each(['channel read', 'binding'])('a failed %s leaves the install provisioning, and the same request finishes it', async (failure) => {

@@ -8771,7 +8771,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (slug !== scope.vertical) {
       const runs = thereAlready ? { ...scope, verticalVersionId: serving.versionId } : scope;
       const stores = storesNotMovedRefusal(scope, slug, await storesNotMoved(c.var.admin, actor, runs, source, { slug, versionId: serving.versionId }));
-      if (stores) throw stores;
+      if (stores) throw new ControlPlaneError(409, `${stores.message}. Platform staff decide what becomes of that: ask them`);
     }
     // #1742: the recorded OFF positions ride the restore, applied in the replay's own event.
     // Data landed — only then do the route and the version pointer move, in one write: a failure between
@@ -9624,7 +9624,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (opts.leaveClasses && scope.vertical === target) {
       throw new ControlPlaneError(400, '`leaveClasses` is for a move onto another app: one within the app names what it left in its answer. Nothing was moved');
     }
-    await refuseLeavingUnrecordedStore(c, scope, serving.ref, scope.vertical === target);
+    // One in use never moves without its data, served first or not: `refuseInUse` below says so.
+    if (!opts.abandonData || scope.status === 'provisioning') await refuseLeavingUnrecordedStore(c, scope, serving.ref, scope.vertical === target);
     // Judged before anything is copied, and again right before the route flips.
     let approval = await opts.approve(scope, serving.versionId);
     // #2347: the review binding is the rebind's own; what the host's bind takes is the rest.
@@ -18943,10 +18944,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           throw e;
         }
       }
-      // Judged as it was still provisioning: one that came up since is judged as an install that is up.
+      // Asked again as the scope is now: one that came up since is judged as an install that is up.
       if (unrecordedTo && !carried) {
         const now = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
-        if (now && now.status !== 'provisioning') await refuseLeavingUnrecordedStore(c, now, unrecordedTo);
+        if (now) await refuseLeavingUnrecordedStore(c, now, unrecordedTo);
       }
       moved = await bindAfterCarry(c, scope, versionId, carried, {
         ...opts,
@@ -19148,10 +19149,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (row.vertical !== slug) return refuse(c, 'conflict', `scope ${input.scopeId} is not an install of '${slug}'`);
     // A first install has no deployment of its own yet, so it goes to the app's: static binding first
     // (milestone-one shape), then the dispatch resolver. A scope already in use goes to the one it runs
-    // on, which on an earlier version or in a named environment is another script with its own records.
+    // on, which on an earlier version or in a named environment is another script with its own records. So does a
+    // first install sent again after it was bound: its store is in the script on its record, whatever prod is now.
     const vertical = row.status === 'provisioning'
       // For no scope: provisioning is the one call made through it, and names its own.
-      ? options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor'), null))
+      ? options.verticals?.[slug] ?? ((await routeOf(c, row)) !== null
+        ? await verticalForScope(c, row)
+        : await options.resolveVertical?.(slug, c.get('actor'), null))
       : await verticalForScope(c, row);
     if (!vertical) {
       return refuseStatus(c, 501, row.status === 'provisioning'

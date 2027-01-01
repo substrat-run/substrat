@@ -824,8 +824,6 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
     it('over the real plane, an unbound acknowledgement is refused with its reason, and a bound one passes the gate', async () => {
       const { from, bound } = await lineages();
       const s1 = await bound('hr');
-      await host.admin.setVerticalServing(staff, 'acme/courses', { ref: 'courses-serving', versionId: from, doClasses: [], migrationTag: 't' });
-      await host.admin.setScopeServingRef(staff, A, s1, 'courses-serving');
       const plane = planeFor(A);
       // `planeFor` intercepts the rebind itself, so the real plane's gate is asked directly here.
       const real = api();
@@ -833,6 +831,11 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       const ask = (body: unknown) => real.request(`/tenants/${A}/scopes/${s1}/rebind-vertical`, {
         method: 'POST', headers: { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' }, body: JSON.stringify(body),
       });
+      // First of all that it runs on no script on record: serving it makes a review read before then stale.
+      const unrecorded = await ask({ vertical: 'acme/coaching', ackMigrations: true });
+      expect([unrecorded.status, ((await unrecorded.json()) as { reason?: string }).reason]).toEqual([409, undefined]);
+      await host.admin.setVerticalServing(staff, 'acme/courses', { ref: 'courses-serving', versionId: from, doClasses: [], migrationTag: 't' });
+      await host.admin.setScopeServingRef(staff, A, s1, 'courses-serving');
       const refused = await ask({ vertical: 'acme/coaching', ackMigrations: true });
       expect([refused.status, ((await refused.json()) as { reason?: string }).reason]).toEqual([412, 'rebind_review_unbound']);
       const { review } = await plane.rebindReview(s1, 'acme/coaching');
