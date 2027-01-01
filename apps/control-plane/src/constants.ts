@@ -32,6 +32,16 @@ export const BROKER_INTENT_RETURNS_MS: readonly number[] = [15_000, 60_000, 4 * 
  */
 export const HELD_SCOPE_REST_MS = 24 * 60 * 60_000;
 
+/**
+ * How long after a lost kick the one later try is made, for a kick no scope's own ask stands behind
+ * (`kickPlatformDrainUnasked`). Past the 10 seconds over which the runtime counts an object's requests before it calls
+ * it overloaded, and well inside the 30 seconds a request's work may go on after its answer.
+ */
+export const DRAIN_KICK_LATER_TRY_MS = 15_000;
+
+/** In the worker's env: another wait than {@link DRAIN_KICK_LATER_TRY_MS}. A symbol, so that no binding or var can be it. */
+export const KICK_LATER_TRY = Symbol('kick later try');
+
 /** #3365: one kicked drain's bound — rounds of re-listing and refilling, and wall time. */
 export const PLATFORM_DRAIN_KICK_ROUNDS = 25;
 export const PLATFORM_DRAIN_KICK_BUDGET_MS = 2 * 60_000;
