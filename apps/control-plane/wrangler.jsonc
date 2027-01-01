@@ -4,6 +4,10 @@
 	// #4442: workerd keeps the script's text for as long as an isolate lives, so the comments in it
 	// are part of the 128 MB every request shares. `pnpm lint:worker-startup` holds its size.
 	"minify": true,
+	// Wrangler keeps every function's and class's own name by default, which here is 6 MB of heap at startup.
+	// Off, a stack this worker logs or stores shows short names until it is read with the map below. An error
+	// is never told by its class's name: an error class that anything matches sets `name` itself.
+	"keep_names": false,
 	// Said out loud so a map that cannot be uploaded fails the deploy. An uncaught exception is
 	// remapped by Cloudflare; a `stack` this worker logs itself is not, and reads as
 	// `name (worker.js:1:<column>)`, which the map of a build of the same commit resolves.
