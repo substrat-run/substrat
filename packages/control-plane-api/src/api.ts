@@ -18775,8 +18775,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // admission read above and before any carry, snapshot or bind, which would otherwise move data onto a script that no longer exists.
     let unrecordedTo: string | undefined;
     {
-      // By its id alone: an install may name its app without the team's prefix, and the bind takes a version of any app.
-      const target = await c.var.admin.getVersion(actor, versionId);
+      // By the registered name: an install may name its app without the team's prefix (#417).
+      const target = await c.var.admin.getVersion(actor, versionId,
+        scope?.vertical ? await registeredSlugOf(deploymentLadder(c), actor, tenantId, scope.vertical) : undefined);
       const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
       if (pruned) throw pruned;
       if (scope && target?.deploymentRef && options.resolveVerticalVersion) {

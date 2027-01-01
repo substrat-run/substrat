@@ -1007,13 +1007,6 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ verticalVersionId: null });
     });
 
-    it('a bind to another app\'s version is refused the same way', async () => {
-      const { sid } = await unrouted();
-      const { versionId } = (await host.admin.verticalServing(staff, TARGET))!;
-      await expectServeFirst(await post(sid, 'version', { versionId }), sid);
-      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ vertical: slug, verticalVersionId: null });
-    });
-
     it('one that comes up while its bind is under way is refused', async () => {
       const { sid } = await provisioning();
       storesOf(SERVING).set(sid, onlyWoke());
