@@ -65,6 +65,8 @@ test('the release step runs twice over unchanged bytes: each version is its own 
   assert.deepEqual(problems, []);
   assert.deepEqual(rows.map((r) => [r.version, r.state]), [['0.1.0', 'trusted'], ['0.1.1', 'trusted']]);
   assert.notEqual(rows[0]!.digest, rows[1]!.digest);
+  // One version is one digest, built again. That it is so on another machine too: vertical-host's pack-renderer.test.ts.
+  assert.equal(await build('0.1.1'), await build('0.1.1'));
   assert.ok((await bundledDigest('0.1.1')).text.startsWith('/* @substrat-run/platform-host@0.1.1 */'));
   // Run again for a version that has its row: nothing changes.
   assert.equal(((await recordRow(second.source, '0.1.1', never)) as { source: string }).source, second.source);
