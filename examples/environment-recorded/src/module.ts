@@ -7,9 +7,14 @@
  * connector completes the order at the store and lands the record as it now stands through
  * `fixture/record-commerce`, which the manifest declares as the WooCommerce landing (`bind: 'on-request'`,
  * so only the scope that asks binds its own connection).
+ *
+ * The connection is stored and bound by writing, never by calling up (K-58 step 6, #3374 decisions (b) and
+ * (d)(1)). `fixture/request-connect` writes a `connect-credential` intent: the platform's own form takes the
+ * invented key from the browser and stores the scope's connection. `fixture/bind-stored` reads which
+ * connection that stored and writes a `connection-bind` intent for it, which the drain runs.
  */
-import { isPlatformRequest, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, permissionKey } from '@substrat-run/contracts';
-import { assertAllowed, operationsFor, ulid, type ModuleRegistration, type OperationContext, type SqlMigration } from '@substrat-run/kernel';
+import { CONNECT_CREDENTIAL_KIND, connectionId, isPlatformRequest, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, permissionKey } from '@substrat-run/contracts';
+import { assertAllowed, operationsFor, requestConnectCredential, requestConnectionBind, ulid, type ModuleRegistration, type OperationContext, type SqlMigration } from '@substrat-run/kernel';
 import { fixtureEntities, fixtureOperations } from '../spec/model.js';
 
 export const WOOCOMMERCE_ORDER_COMPLETE_REQUESTED = 'woocommerce.order-complete-requested';
@@ -56,6 +61,9 @@ const manifest = moduleManifest.parse({
   // these operations.
   entitlementKey: 'environment-recorded',
 });
+
+/** An invented store: `.invalid` never resolves, so nothing can answer for it but a recording. */
+const STORE = 'shop.invalid';
 
 /** A value of a record, read as a string when it is one. */
 const field = (value: unknown, key: string): string | null => {
@@ -108,15 +116,36 @@ const bound = operationsFor(fixtureOperations)({
     return { connection: heldConnection(ctx), requests, orders };
   },
 
-  'fixture/remember-connection': async (ctx, input) => {
+  'fixture/request-connect': async (ctx, input) => {
     assertAllowed(await ctx.check(FIXTURE_PERM.connect));
-    ctx.sql.exec('INSERT INTO fixture_connection (only_row, connection_id) VALUES (1, ?) ON CONFLICT (only_row) DO UPDATE SET connection_id = excluded.connection_id', [input.connectionId]);
-    return { principal: ctx.principal };
+    const requestId = requestConnectCredential(ctx, {
+      provider: 'woocommerce',
+      // Nothing here is a real account: the README names the invented values to type.
+      fields: [
+        { key: 'storeUrl', label: 'Store address', secret: false, placeholder: `https://${STORE}` },
+        { key: 'consumerKey', label: 'Consumer key', secret: false, placeholder: 'ck_invented' },
+        { key: 'consumerSecret', label: 'Consumer secret', secret: true, placeholder: 'cs_invented' },
+      ],
+      label: 'environment-recorded fixture',
+      externalAccountRef: STORE,
+      owner: 'scope',
+      ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}),
+    });
+    return { requestId };
   },
 
-  'fixture/authorize-relay': async (ctx) => {
+  'fixture/bind-stored': async (ctx) => {
     assertAllowed(await ctx.check(FIXTURE_PERM.connect));
-    return { principal: ctx.principal };
+    // The newest form request the platform settled with a stored connection.
+    const stored = ctx
+      .platformRequests({ kind: CONNECT_CREDENTIAL_KIND, limit: 20 })
+      .filter(isPlatformRequest)
+      .map((r) => field(r.result, 'connectionId'))
+      .find((id): id is string => id !== null);
+    if (stored === undefined) throw new Error("no connection stored yet: store one through the platform's form first");
+    const requestId = requestConnectionBind(ctx, { connectionId: connectionId.parse(stored) });
+    ctx.sql.exec('INSERT INTO fixture_connection (only_row, connection_id) VALUES (1, ?) ON CONFLICT (only_row) DO UPDATE SET connection_id = excluded.connection_id', [stored]);
+    return { requestId, connectionId: stored };
   },
 
   'fixture/record-commerce': async (ctx, input) => {

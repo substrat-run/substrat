@@ -23,12 +23,14 @@ environment's recording; with none, there is nothing to answer it.
     text) and which orders landed.
   - `fixture/record-commerce` is the app's declared WooCommerce landing (`bind: 'on-request'`). The connector
     writes the order it completed through it, as the connection.
-- [`src/routes.ts`](src/routes.ts): `POST /api/fixture/connect`, the one call only the worker can make. It stores
-  the scope's own WooCommerce connection through the platform's connection relay and binds it. Nothing is typed in.
+- [`src/routes.ts`](src/routes.ts): `POST /api/fixture/connect` writes a `connect-credential` request
+  (`fixture/request-connect`) and answers the address of the platform's own form, where the invented key is typed.
+  `POST /api/connection/bind` (`fixture/bind-stored`) then writes a `connection-bind` request for the connection the
+  form stored. Neither calls up or holds a platform credential (K-58 step 6, #3374).
 - [`src/host.ts`](src/host.ts): registers the connector's request type for routing only, which is what
   `declareWooCommerceConnector` does. `@substrat-run/connector-woocommerce` is private, so a fixture installed
   from npm writes the declaration out.
-- [`public/index.html`](public/index.html): three buttons and a plain text result under each.
+- [`public/index.html`](public/index.html): a button per step and a plain text result under each.
 - [`recordings/woocommerce.json`](recordings/woocommerce.json): the scrubbed recording for `answered`: the
   two calls the connector makes to complete invented order 10 (`GET` then `PUT /wp-json/wc/v3/orders/10`).
   Do not edit it by hand: `packages/control-plane-api/test/environment-recorded-fixture.test.ts` records the
@@ -52,7 +54,8 @@ Needs `ENVIRONMENT_RECORDED_CONNECTIONS=on` in the control plane (TEST sets it; 
    the provider nothing; one that holds none asks the store which account the key belongs to (WooCommerce is
    keyed on its store), and `shop.invalid` cannot answer, so that connect would be refused and stored nothing.
 6. **Connect, in a browser, at each environment's preview address** (sign in there first: each preview has its
-   own sign-in). Press **Store connection**. Expect *Stored and bound.* in both.
+   own sign-in). Press **Store connection**. The platform's form opens: type `https://shop.invalid`, `ck_invented`
+   and `cs_invented`, and save. Back on the page, press **Bind it**. Expect *Bind asked.* in both.
 7. **Take the recording off `refused`:**
    `substrat environment connector-recording refused woocommerce --remove`. Its connection stays, and nothing
    asks the store: the choice is still `recorded-connections`, so every call it makes is refused, as one with no

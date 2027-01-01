@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
-  The fixture's one page, served as its static asset at `/`. Three buttons, pressed in order, and a plain
-  text result under each: no JSON is typed and none is shown. The numbers the page asks about (order 10
+  The fixture's one page, served as its static asset at `/`. Its buttons, pressed in order, and a plain
+  text result under each: no JSON is typed and none is shown. The platform's own form takes the invented key. The numbers the page asks about (order 10
   and order 11) are the fixture's invented data. Inline HTML/CSS/JS, no external resources.
 -->
 <html lang="en">
@@ -29,8 +29,9 @@
 
   <div class="card">
     <h2>1. Store this environment's connection to the store</h2>
-    <div class="row"><button data-call="connect">Store connection</button></div>
+    <div class="row"><button data-call="connect">Store connection</button> <button data-call="bind">Bind it</button></div>
     <pre id="out-connect"></pre>
+    <div class="mono">Store connection opens the platform's form: type https://shop.invalid, ck_invented and cs_invented. It sends you back here; then press Bind it.</div>
   </div>
 
   <div class="card">
@@ -62,7 +63,12 @@
   const calls = {
     connect: async () => {
       const a = await call('POST', '/api/fixture/connect');
-      return ['out-connect', a.status === 200 ? 'Stored and bound. The connection holds an invented key for shop.invalid.' : 'Not stored (' + a.status + '): ' + said(a)];
+      if (a.status === 200 && a.json && typeof a.json.url === 'string') { location.assign(a.json.url); return ['out-connect', 'To the platform form …']; }
+      return ['out-connect', 'Not asked (' + a.status + '): ' + said(a)];
+    },
+    bind: async () => {
+      const a = await call('POST', '/api/connection/bind');
+      return ['out-connect', a.status === 200 ? 'Bind asked. The connection holds an invented key for shop.invalid; the platform binds it shortly.' : 'Not bound (' + a.status + '): ' + said(a)];
     },
     'complete-10': () => complete('10'),
     'complete-11': () => complete('11'),
