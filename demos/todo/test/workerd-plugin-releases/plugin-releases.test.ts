@@ -14,7 +14,7 @@ import { env } from 'cloudflare:test';
 import { facetOf, MODULES, NOTEPAD_CONTRACT, permissions, ROLES, sides } from 'plugin-releases';
 import { describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid, type ScopeDelegation } from '@substrat-run/kernel';
+import { scopeNotHeldRefusal, ulid, type ScopeDelegation } from '@substrat-run/kernel';
 
 type Release = 'now' | 'floor';
 const e = env as unknown as Record<`SUPERVISOR_${Release}`, DurableObjectNamespace>;
@@ -95,8 +95,9 @@ describe.each(PAIRS)('host $host, supervisor $supervisor, facet $facet', (at) =>
     await provision();
     expect(await texts()).toEqual(['kept']);
     expect(await host.redactSubjectLocal(s, person)).toBeDefined();
+    expect((await host.introspectScopeTables(s)).map((table) => table.name)).toContain('notes_notes');
     await host.deleteScopeLocal(s, t);
-    await expect(host.introspectScopeTables(s)).rejects.toThrow();
+    await expect(host.introspectScopeTables(s)).rejects.toThrow(scopeNotHeldRefusal(s));
   });
 });
 
