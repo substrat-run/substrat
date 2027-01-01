@@ -1,4 +1,5 @@
 import { regionCredential } from './region-credentials.js';
+import { RegionRequestNotSent, sendToRegion } from './region-send.js';
 import { EncryptJWT } from 'jose';
 import { FLEET_CONFIGURE_MAX_BYTES, FLEET_CONFIGURE_PATH, fleetConfigureKey, fleetConfigureRefusal, type Scope } from '@substrat-run/contracts';
 import { ControlPlaneError, type VerticalClient } from '@substrat-run/control-plane-api';
@@ -33,9 +34,13 @@ export async function regionalConfig(
         .encrypt(await fleetConfigureKey(region.id, secret));
       if (body.length > FLEET_CONFIGURE_MAX_BYTES) throw new ControlPlaneError(413, 'Regional configuration too large');
       if (signal.aborted) throw new ControlPlaneError(503, 'Regional configuration unavailable');
-      const result = await send(`https://control.${region.base_domain}${FLEET_CONFIGURE_PATH}`, {
-        method: 'POST', redirect: 'error', body, signal,
-      }).catch(() => undefined);
+      // A redirect is not followed: it answers as itself, which is not the 204 below.
+      const result = await sendToRegion(send, `https://control.${region.base_domain}${FLEET_CONFIGURE_PATH}`, {
+        method: 'POST', redirect: 'manual', body, signal,
+      }).catch((error: unknown) => {
+        if (error instanceof RegionRequestNotSent) throw new ControlPlaneError(503, 'Regional configuration not sent.');
+        return undefined;
+      });
       if (result?.status !== 204) {
         const { status, message } = fleetConfigureRefusal(result?.status);
         throw new ControlPlaneError(status, message);

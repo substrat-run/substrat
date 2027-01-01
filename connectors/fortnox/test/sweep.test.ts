@@ -323,7 +323,9 @@ describe('fortnox connector — inbound sync', () => {
 
   it('polls one scope as a contract sweep, its hosts carried in the call’s config and nowhere else (#3377)', async () => {
     await bind();
-    const { period: _, ...config } = options();
+    const { period: _, ...rest } = options();
+    // No period, so the year polled is the clock's: held inside the years the fake ledger has.
+    const config = { ...rest, now: () => Date.parse('2026-06-15T12:00:00.000Z') };
 
     const first = await pollFortnoxScopeOverContract(host, connId, s, config);
     const again = await pollFortnoxScopeOverContract(host, connId, s, config);
