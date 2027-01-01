@@ -8,6 +8,7 @@ import {
   BROKER_MOVE_MOST,
   BROKER_MOVE_USUAL,
   brokerMoveAudit,
+  brokerMoveStep,
   platformActorId,
   scopeId,
   tenantId,
@@ -271,6 +272,19 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       await host.admin.suspendScope(staff, w.t, w.s);
       await refused(w, '', /no active instance/, { to: 'object' });
       expect(w.broker.calls).toEqual([]);
+    });
+
+    it.each(['object', 'facet'] as const)('has no step that asks anything of a broker in the %s form where the switch is off', async (form) => {
+      const w = await world();
+      if (form === 'facet') w.broker.asFacet();
+      const before = structuredClone(w.broker.state);
+      const answers: Record<string, number> = {};
+      for (const [step, body] of [['', { to: form === 'facet' ? 'object' : 'facet' }], ...brokerMoveStep.options.map((s) => [`/${s}`, {}] as const)] as const) {
+        answers[step] = (await post(w, step, body, appOff)).status;
+      }
+      // An open broker is answered as it stands to the two calls that open one.
+      expect(answers).toEqual({ '': 409, '/shut': 409, '/put-back': 409, '/undo': 409, '/open': 200, '/cancel': 200 });
+      expect([w.broker.calls, w.broker.state, await rows(w), await free(w)]).toEqual([[], before, [], true]);
     });
 
     it("is staff's alone, the read too", async () => {

@@ -6,6 +6,7 @@
  * A stop in the middle is planted rather than raced: the storage is put as the stopped move would have left
  * it, and the object restarted. Each broker is fresh: storage carries across `it`s.
  */
+import { runDurableObjectAlarm } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid, type BrokerMessage } from '@substrat-run/kernel';
 import { BROKER_FACET } from '../src/broker-facet-seam.js';
@@ -14,7 +15,7 @@ import { BROKER_MOVE_LIMIT, BROKER_MOVE_TIMING, type BrokerForm } from '../src/b
 import { servedBySupervisor } from '../src/scope-facets.js';
 import { holdsAt, moveTimings } from './fixture/worker.js';
 import {
-  ASKED, asking, brokerOf, busy, drains, ended, endOf, facetRows, inside, intent, live, moved, nameOf, objectBroker, objectRows, pause, restart, servesDrains, until,
+  ASKED, asking, brokerOf, busy, drains, ended, endOf, facetRows, inside, intent, live, moved, nameOf, objectBroker, objectRows, pause, restart, servesDrains, stubOf, until,
 } from './fixture/moving.js';
 
 describe('a broker that serves, moved between its two forms (step B, slice 2)', () => {
@@ -53,6 +54,26 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
     busy.clear();
     expect(await until(() => live(t), (c) => c.delivered === 3)).toMatchObject({ delivered: 3 });
     expect([done, waiting, late].map(drainsOf)).toEqual([1, 1, 1]);
+  });
+
+  it('stays the object it is, with its rows, through a new version, its wakes and its work, where nobody asks', async () => {
+    const { t, done, waiting } = await objectBroker();
+    const kept = (state: DurableObjectState) =>
+      ['SELECT id FROM broker_messages ORDER BY id', 'SELECT scope_id, kind, mark FROM broker_marks ORDER BY scope_id, kind'].map((q) => state.storage.sql.exec(q).toArray());
+    const before = await inside(t, kept);
+    expect(JSON.stringify(before)).toContain(waiting.id);
+    for (let i = 0; i < 2; i += 1) {
+      await restart(t);
+      await asking(() => inside(t, (state) => state.storage.setAlarm(Date.now())));
+      await asking(() => runDurableObjectAlarm(stubOf(t)));
+      await asking(() => brokerOf(t).handOff([done, waiting], { mode: 'live' }));
+    }
+    expect(await asking(() => brokerOf(t).moveState())).toEqual({ form: 'object', moving: null, last: null, shut: null });
+    await inside(t, (state) => {
+      expect(kept(state)).toEqual(before);
+      expect([BROKER_MOVING_KEY, BROKER_LAST_MOVE_KEY].map((key) => state.storage.kv.get(key))).toEqual([undefined, undefined]);
+      expect(servedBySupervisor(state.storage)).toBe(false);
+    });
   });
 
   it('takes every hand-off made while it moves, one already stored included, once', async () => {
