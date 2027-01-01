@@ -5523,9 +5523,7 @@ function scopeClass(
         );
         // K-69: the rows wait for the lake again, so the scope looks for them as after a commit. The look is stored
         // before anything is awaited, so it lands with them.
-        const tenant = tenantIdOf.safeParse(this.provisionedFor() ?? this.soleRoleTenant());
-        const scope = scopeIdOf.safeParse(this.ctx.id.name);
-        if (tenant.success && scope.success) await this.noteScopeWake(tenant.data, scope.data);
+        await this.wakeForPlatformIntent('a redrain');
         return reopened;
       });
     }
