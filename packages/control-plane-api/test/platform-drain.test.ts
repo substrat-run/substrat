@@ -364,6 +364,14 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
       expect(report).toEqual({ drained: 20, done: 20, failed: 0, pending: 0, unwoken: 20 });
     });
 
+    it('says apart how many its wake never asked about for longer than the caller allows, and when the oldest was', async () => {
+      const listed = [intent('provision-sibling', { requestedAt: at(5) }), intent('provision-sibling', { requestedAt: at(20) }), intent('provision-sibling', { requestedAt: at(25) }), intent('provision-sibling', { requestedAt: at(40) })];
+      const run = (unwokenPast: string) => drainScopePlatformRequests(fakeTransport(listed).client, ctx, { 'provision-sibling': done }, { holdFrom: hold, scopeWokeAt: async () => at(10), unwokenPast });
+      // The first was asked about, so it is no lost wake however old it is.
+      expect(await run(at(30))).toMatchObject({ unwoken: 3, unwokenPast: { count: 2, oldestAt: at(20) } });
+      expect(await run(at(20))).not.toHaveProperty('unwokenPast');
+    });
+
     it('a waking scope at half the cap is not held, whichever hold asks', async () => {
       const young = Array.from({ length: PLATFORM_REQUEST_HOLD_CEILING }, (_, i) => intent('provision-sibling', { requestedAt: at(i + 1) }));
       for (const options of [{ holdFrom: hold, scopeWokeAt: async () => at(59) }, { brokerHoldFrom: hold }]) {

@@ -575,6 +575,7 @@ import {
   type IntentClaimState,
   type IntentClaims,
 } from './intent-claim.js';
+import { intentNetUnwoken, INTENT_NET_UNWOKEN_MS } from './intent-net-unwoken.js';
 import { beginIntentNetDay, renoteIncompleteIndex, type IntentNetDay, type IntentNetFellBack } from './intent-net-day.js';
 import { handleInboundEmail, mailInAddressBook, mailInAddressDeps, mailInTenantDoor } from './mail-in.js';
 import {
@@ -2013,11 +2014,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SUPERVISOR_RELAY_SERVICE?: string;
   /**
-   * K-58 step 6 (#3374): this environment's control-plane Worker service name. Set, every upload and
-   * in-place serve gives its script `SUBSTRAT_SCOPE_PROMPTS`, a binding to `ScopePrompts` with the app
-   * in its props, and a script whose kernel reads it asks for its drains over it instead of with the
-   * shared credential. Unset binds nothing. Cleared, each script loses it at its next upload and asks
-   * as before.
+   * K-58 step 6 (#3374): this Worker's own service name, stated in each environment's wrangler.jsonc
+   * (a name, not a switch). Every upload and in-place serve gives its script `SUBSTRAT_SCOPE_PROMPTS`, a
+   * binding to `ScopePrompts` with the app in its props, and a script whose kernel reads it asks for its
+   * drains over it instead of with the shared credential, which still answers a script that does not.
+   * Missing or malformed binds nothing and warns once (`scopePromptsUploadOptions`).
+   */
+  SCOPE_PROMPTS_WORKER?: string;
+  /**
+   * The secret `SCOPE_PROMPTS_WORKER` replaces, read only where that var is absent. A new name because a
+   * var and a secret sharing a name refuse the deploy.
    */
   SCOPE_PROMPTS_SERVICE?: string;
   /**
@@ -2795,11 +2801,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   GATED_FENCE?: string;
   /**
    * Track B (#3466): `all`, or exact registry app IDs, comma-separated, whose scope supervisors verify a
-   * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
+   * signed call themselves: a relay, a peer call, and the control plane's own calls. Unset ⇒ none. An app whose
    * release cannot take the path is refused, with the reason in the log, and so is every app where this
    * worker's own settings rule the path out (`supervisorSignedHeld`). Takes effect at the app's next
-   * upload or serve. The peer one selects no app yet, whatever it
-   * names (`SUPERVISOR_SIGNED_PEER_HELD`).
+   * upload or serve.
    */
   SUPERVISOR_SIGNED_RELAY_APPS?: string;
   SUPERVISOR_SIGNED_PEER_APPS?: string;
@@ -3115,7 +3120,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...egressGateUploadOptions(env),
     // K-74: off unless DELIVERY_BROKER_LAKE_WRITER_APPS names an app.
     ...lakeWriterUploadOptions(env),
-    // K-58 step 6 (#3374): off unless set; no wrangler config sets it.
+    // K-58 step 6 (#3374): the drain door, named by SCOPE_PROMPTS_WORKER (wrangler.jsonc).
     ...scopePromptsUploadOptions(env),
   };
 }
@@ -8199,6 +8204,8 @@ async function drainOneScope(
     rounds?: number;
     deadline?: number;
     holdFrom?: string;
+    /** #3540: with `holdFrom`, `PlatformDrainOptions.unwokenPast`. */
+    unwokenPast?: string;
     /** A5 (#3471): the drain a delivery broker asked for, which a live tenant's hold does not apply to. */
     byBroker?: boolean;
     /**
@@ -8421,6 +8428,7 @@ async function drainOneScope(
       ...(opts?.deadline !== undefined ? { deadline: opts.deadline } : {}),
       // K-69: the pass's check mode — an intent younger than this is its scope's own wake's.
       ...(opts?.holdFrom !== undefined ? { holdFrom: opts.holdFrom } : {}),
+      ...(opts?.unwokenPast !== undefined ? { unwokenPast: opts.unwokenPast } : {}),
       ...(opts?.scopeWokeAt ? { scopeWokeAt: opts.scopeWokeAt } : {}),
       ...(brokerHold !== undefined ? { brokerHoldFrom: brokerHold } : {}),
       ...(brokerOverdueBefore !== undefined ? { brokerOverdueBefore } : {}),
@@ -9152,6 +9160,9 @@ export default {
       // The issuer is never left: the pending read is how it is told its delivery mode, and its mail reserve is
       // kicked from it (`issuerMailReserve`); it has no scope wake that would note its intents.
       const intentNetOn = intentNet.state === 'selected' && intentNet.mode === 'on';
+      // A lost wake, for each app the setting selects, which the comparison does not show (`intent-net-unwoken.ts`).
+      const unwokenByApp = intentCheck && intentNet.state === 'selected' ? intentNetUnwoken(intentNet.apps) : null;
+      const unwokenPast = new Date(passStartedAt.getTime() - INTENT_NET_UNWOKEN_MS).toISOString();
       // A day whose calls are used, a day that cannot be counted, and an index a note was refused by walk every scope too
       // (`intent-net-day.ts`): asked after the read above, so a note refused since is seen.
       const intentNetDay = intentNet.state === 'selected'
@@ -9175,7 +9186,7 @@ export default {
       const platformDrain = timedDrain(async (t: TenantId, s: ScopeId, o?: { skip?: readonly string[] }) => {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
-        const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
+        const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s), ...(unwokenByApp ? { unwokenPast } : {}) } : {};
         // #4183: each scope a budget of the pass, so a lifted scope's backlog is spread over passes.
         // #4140: an expiring snapshot fork its deployment refuses is standing, not a failed drain.
         const r = await drainedOrNotHeld({
@@ -9189,6 +9200,7 @@ export default {
           }),
         });
         intentCheck?.add(r, s);
+        if (unwokenByApp && r.vertical && intentDrainNetSelects(intentNet, r.vertical)) unwokenByApp.add(r.vertical, t, s, r);
         retiredCheck?.add(r);
         if (intentNetWalk && r.script !== undefined && intentDrainNetSelects(intentNet, r.vertical)) {
           const wake = walkedWakeOf(r);
@@ -9383,6 +9395,11 @@ export default {
       // K-69: what the check of each phase the scopes own found — on every such pass, zeros included.
       const wakeCheck = scopeWakeCheckLogOf(intentCheck);
       if (wakeCheck) console.log('scope-wake-check', wakeCheck);
+      if (unwokenByApp) {
+        console.log(JSON.stringify(unwokenByApp.line()));
+        const evidence = unwokenByApp.evidence(passStartedAt.getTime());
+        if (evidence) await recordTenantDueEvidence(tenantDueIndexFor(env)!, evidence);
+      }
       // `on` whose daily canary could not be timed walked every scope: said as the other fallbacks are, on every such pass.
       if (report.platformRequestNetFellBack) {
         console.error(JSON.stringify({ substrat: 'intent-drain-net', mode: 'on', fellBack: report.platformRequestNetFellBack, walked: 'every scope' }));
