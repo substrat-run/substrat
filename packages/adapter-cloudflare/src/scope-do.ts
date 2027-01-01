@@ -7668,6 +7668,8 @@ function scopeClass(
         if (!s) continue;
         if (s.expiresAt !== undefined && s.expiresAt <= now) {
           closeSessionEnded(ws);
+          // Work done: expiries close together are no alarm that spins (`slowIdleAlarm`).
+          this.#alarmWorked = true;
           continue;
         }
         live.push(s);
@@ -8805,7 +8807,7 @@ function scopeClass(
         // Held by a lifecycle delivered meanwhile, and perhaps lifted again since: looked at again shortly.
         if (held) return await this.reaskSelfVisit(asked, Date.now() + PURGE_ALARM_MIN_GAP_MS);
         // Asked again while it ran (a later version noted, a switch moved back on): that ask stands.
-        if ( kv.get<number>(SELF_VISIT_KEY) === asked && asked !== undefined) kv.delete(SELF_VISIT_KEY);
+        if (kv.get<number>(SELF_VISIT_KEY) === asked && asked !== undefined) kv.delete(SELF_VISIT_KEY);
       } catch (err) {
         console.error('substrat: the scope could not visit itself; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
         await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
