@@ -1477,8 +1477,8 @@ describe('a move whose source changes after its copy was read', () => {
   describe('adopting an install with no script on record, of an app that serves an earlier major too', () => {
     const OWN = ['mine-1', 'mine-2'];
     /** Active installs with no script on their record; `earlier` is the first major's script, `current` what the app is served from. */
-    const world = async (opts: { majors?: 1 | 2; installs?: number } = {}) => {
-      const { slug, v2, more } = await pushed(['2.0.0', '2.1.0']);
+    const world = async (opts: { majors?: 1 | 2; installs?: number; status?: string } = {}) => {
+      const { slug, v1, v2, more } = await pushed(['2.0.0', '2.1.0']);
       const app_ = `/verticals/${encodeURIComponent(slug)}`;
       const ok = async (path: string, body?: unknown) => {
         const res = await post(path, body);
@@ -1490,7 +1490,7 @@ describe('a move whose source changes after its copy was read', () => {
       const sids = Array.from({ length: opts.installs ?? 1 }, () => scopeId.parse(ulid()));
       for (const sid of sids) {
         await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
-        await host.admin.activateScope(staff, t, sid);
+        if (opts.status !== 'provisioning') await host.admin.activateScope(staff, t, sid);
         await host.admin.setScopeServingRef(staff, t, sid, null);
       }
       if (opts.majors !== 1) {
@@ -1500,7 +1500,7 @@ describe('a move whose source changes after its copy was read', () => {
       const [sid] = sids as [ScopeId];
       hooks.scope = sid;
       const fill = (ref: string, of = sid) => void Object.assign(storeOf(ref, of), { ids: [...OWN], revision: 7 });
-      return { slug, app_, ok, sids, sid, earlier, current: await served(), next: more[1]!, fill, adopt: () => post(`/tenants/${t}/scopes/${sid}/adopt-serving`) };
+      return { slug, v1, v2, app_, ok, sids, sid, earlier, current: await served(), next: more[1]!, fill, adopt: () => post(`/tenants/${t}/scopes/${sid}/adopt-serving`) };
     };
     type World = Awaited<ReturnType<typeof world>>;
     const asItWas = async (w: World) => {
@@ -1534,11 +1534,11 @@ describe('a move whose source changes after its copy was read', () => {
       expect([await routed(w.sid), storeOf(w.current, w.sid).ids]).toEqual([w.current, ids]);
     });
 
-    it.each(['earlier', 'current'] as const)('answers 503 while the %s script cannot say, writes nothing, and may be sent again', async (which) => {
+    it.each([['earlier', 503], ['current', 503], ['earlier', 429]] as const)('answers 503 while the %s script cannot say (%i), writes nothing, and may be sent again', async (which, status) => {
       const w = await world();
-      hooks.listing = silent(w[which]);
+      hooks.listing = (ref) => { if (ref === w[which]) throw new ControlPlaneError(status, 'not now'); };
       const res = await w.adopt();
-      expect([res.status, await res.text()]).toEqual([503, expect.stringMatching(new RegExp(`'${w[which]}'.*could not say.*app unreachable.*Send this again`))]);
+      expect([res.status, await res.text()]).toEqual([503, expect.stringMatching(new RegExp(`'${w[which]}'.*could not say.*not now.*Send this again`))]);
       await asItWas(w);
       delete hooks.listing;
       expect((await w.adopt()).status).toBe(200);
@@ -1572,10 +1572,14 @@ describe('a move whose source changes after its copy was read', () => {
       ['was built before the question', () => new ControlPlaneError(404, 'app tables failed: 404', undefined, { body: '404 Not Found' }), /was built before it could say/],
       ['has no such read', () => new ControlPlaneError(501, 'not implemented'), /was built before it could say/],
       ['refuses to say', () => new ControlPlaneError(403, 'forbidden'), /does not say/],
+      ['resolves to no deployment', () => new ControlPlaneError(404, 'never thrown'), /does not say .*no deployment resolves for it/],
     ])('is refused in words, and not told to send it again, while the earlier script %s', async (_, answer, says) => {
       const w = await world();
-      hooks.listing = (ref) => { if (ref === w.earlier) throw answer(); };
-      const res = await w.adopt();
+      const at = answer();
+      hooks.listing = (ref) => { if (ref === w.earlier) throw at; };
+      const plane = at.message === 'never thrown'
+        ? createControlPlaneApi({ ...options, resolveVerticalRef: async (ref: string) => (ref === w.earlier ? undefined : deployment(ref)) }) : app;
+      const res = await plane.request(`/tenants/${t}/scopes/${w.sid}/adopt-serving`, { method: 'POST', headers, body: '{}' });
       const text = await res.text();
       expect([res.status, text]).toEqual([409, expect.stringMatching(says)]);
       expect(text).toMatch(/sending this again does not change that.*Nothing was changed"/);
@@ -1591,6 +1595,41 @@ describe('a move whose source changes after its copy was read', () => {
       const res = await w.adopt();
       expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`the copy in '${w.earlier}' was ${says} and wiped`)]);
       await asItWas(w);
+    });
+
+    it('is refused while that copy was moved to a third script, whatever the serving script has', async () => {
+      const w = await world();
+      hooks.marks = { [w.earlier]: 'desk-elsewhere' };
+      w.fill(w.current);
+      expect((await w.adopt()).status).toBe(409);
+      await asItWas(w);
+    });
+
+    it('goes through for an install whose script is on record, whatever an earlier script still has of it', async () => {
+      const w = await world();
+      const sid = await scopeOn(w.slug, w.v1);
+      w.fill(w.earlier, sid);
+      const res = await post(`/tenants/${t}/scopes/${sid}/adopt-serving`);
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect([await routed(sid), storeOf(w.current, sid).ids, storeOf(w.earlier, sid).ids]).toEqual([w.current, ['first'], OWN]);
+    });
+
+    it('for the whole app, one refused and one to be tried again are both named, in a 409', async () => {
+      const w = await world({ installs: 2 });
+      hooks.listing = silent(w.earlier);
+      w.fill(w.earlier, w.sids[1]);
+      const res = await post(`${w.app_}/adopt-serving`);
+      const body = (await res.json()) as { installsNotMoved: { scopeId: string }[] };
+      expect([res.status, body.installsNotMoved.map((x) => x.scopeId).sort()]).toEqual([409, [...w.sids].sort()]);
+    });
+
+    it('for the whole app, the list of scripts is read once', async () => {
+      const w = await world({ installs: 2 });
+      const listNamespaceScripts = vi.fn(async () => [w.current]);
+      const gone = { ...deployment(w.earlier), listScopeTables: async () => { throw new ControlPlaneError(502, 'app is not reachable: Worker not found.'); } } as unknown as VerticalClient;
+      const plane = createControlPlaneApi({ ...options, listNamespaceScripts, resolveVerticalRef: async (ref: string) => (ref === w.earlier ? gone : deployment(ref)) });
+      const res = await plane.request(`${w.app_}/adopt-serving`, { method: 'POST', headers, body: '{}' });
+      expect([res.status, ((await res.json()) as { installsNotMoved: unknown[] }).installsNotMoved.length, listNamespaceScripts.mock.calls.length]).toEqual([409, 2, 1]);
     });
 
     it.each([['goes through', 200, true], ['is refused', 409, false]] as const)('%s where that copy was moved to the serving script (%i), its rows there: %s', async (_, status, there) => {
@@ -1616,6 +1655,22 @@ describe('a move whose source changes after its copy was read', () => {
       } finally {
         alsoBound = [];
       }
+    });
+
+    it.each<[string, string, (w: World, v: string) => Promise<Response>]>([
+      ['an install that is up, bound to a version', 'active', (w, v) => post(`/tenants/${t}/scopes/${w.sid}/version`, { versionId: v })],
+      ['one still provisioning, bound to a version', 'provisioning', (w, v) => post(`/tenants/${t}/scopes/${w.sid}/version`, { versionId: v })],
+      ['an install that is up, rebound within its app', 'active', (w) => post(`/tenants/${t}/scopes/${w.sid}/rebind-vertical`, { vertical: w.slug })],
+      ['one still provisioning, rebound within its app', 'provisioning', (w) => post(`/tenants/${t}/scopes/${w.sid}/rebind-vertical`, { vertical: w.slug })],
+    ])('no other door leaves those rows behind: %s', async (_, status, go) => {
+      const w = await world({ status });
+      w.fill(w.earlier);
+      for (const v of [w.v2, w.next]) {
+        const res = await go(w, v);
+        expect(res.status, await res.clone().text()).toBe(409);
+        await asItWas(w);
+      }
+      expect((await w.adopt()).status).toBe(409);
     });
 
     it.each([['has its rows in the earlier script', 409], ['has a script that cannot say', 503]] as const)('for the whole app, one that %s is named and the others are adopted', async (_, status) => {

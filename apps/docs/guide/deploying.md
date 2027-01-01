@@ -516,7 +516,8 @@ Where the platform has no record of the script a scope runs on, and the app stil
 **409**, naming the script, while an earlier major's script holds any, while a script holds only the mark of a copy
 whose data was moved elsewhere, and while a script never can say: it no longer exists, or was built before it could
 be asked. A script that cannot say just now is a **503**, and the call may be sent again. Nothing is written in any
-of these cases. With `--vertical`, and in a promote, the other installs still move.
+of these cases. With `--vertical`, and in a promote, the other installs still move. A bind and a
+`scope rebind` of such an install are refused in the same way.
 
 ### A rebind answers one review {#a-rebind-answers-one-review}
 
