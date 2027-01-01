@@ -296,7 +296,8 @@ export function brokerHoldFrom(
  * A6 and G (#3473): the hold a kick ships the lake of a scope whose broker owns it with. The broker's
  * own ask holds nothing. Any other kick holds a young event for the broker and ships the older ones
  * (the backstop), unless the switch retires the scope's drain: then it holds every event, whatever its
- * age, and marks as overdue those the backstop would have shipped (`brokerOverdueBefore`).
+ * age, and marks as overdue those the backstop would have shipped (`brokerOverdueBefore`), which the
+ * drain object then asks for as the broker.
  */
 export function lakeHoldOf(
   retired: boolean,
