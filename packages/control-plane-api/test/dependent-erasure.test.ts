@@ -343,6 +343,11 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
       reached: ['A'], notReached: ['X', 'Y'],
     },
     {
+      name: 'two uninstalled links whose versions are gone: the app behind each is named',
+      nodes: [{ id: 'R1', vertical: 'notes', kind: 'gone' }, { id: 'R2', vertical: 'shelf', kind: 'gone' }, { id: 'X', vertical: 'board', master: 'notes' }, { id: 'Y', vertical: 'ticket0', master: 'shelf' }],
+      reached: [], notReached: ['X', 'Y'],
+    },
+    {
       name: 'an uninstalled link whose version is gone and that no live app names: nothing to say',
       nodes: [{ id: 'A', vertical: 'tock', master: 'todo' }, { id: 'R', vertical: 'notes', kind: 'gone' }, { id: 'X', vertical: 'board', master: 'zed' }],
       reached: ['A'], notReached: [],

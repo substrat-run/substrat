@@ -15862,8 +15862,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * K-63: what an erasure at this scope leaves out today: the apps only a contradicted past link leads to
-   * (`dependentsOf`), judged by the tenant's installs as they stand now. One where the person has been erased since (its key
+   * K-63: what an erasure at this scope leaves out today: the apps only a contradicted past link, or one that cannot be read,
+   * leads to (`dependentsOf`), judged by the tenant's installs as they stand now. One where the person has been erased since (its key
    * a tombstone) is not named, so erasing them there, as the reason says, ends it. A read that fails says so, never nothing.
    */
   const notReachedNow = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, subjectId: string): Promise<Pick<SubjectShredStillOwed, 'notReached' | 'notReachedUnread'>> => {
