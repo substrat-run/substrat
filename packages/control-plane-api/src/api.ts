@@ -495,7 +495,7 @@ import type { PersonaIssuerSeam } from './persona-issuer.js';
 import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
-import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
+import { registeredSlugOf, scopeDeployment, servingIfAny, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
@@ -8377,6 +8377,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `or rebind the install to the slug the versions live under.`
       );
     }
+    // Kept: this words a refusal already made, and picks no script.
     const serving = await admin.verticalServing(actor, slug).catch(() => null);
     if (!serving) {
       return `app '${slug}' has ${versions.length} version(s) but none is promoted to a serving channel — promote one to prod.`;
@@ -8639,12 +8640,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     (await routeOf(c, scope)) === null && (await verticalForScope(c, scope))?.scriptRef === ref;
 
   /**
-   * A scope with no script on record has its data where its app resolves by slug, and nothing names that store once
-   * the scope runs on `to`. Refused while the store holds data (`holdsData`), and while it cannot be asked.
-   * Asked by a version's bind and by a rebind, before anything is written.
+   * A scope with no script on record, asked by a version's bind and by a rebind before anything is written.
+   *
+   * An install that has come up is refused, whatever its app's script holds: where its app resolves by slug is not a
+   * record of where it runs. Adopting the serving script makes that record. A rebind within its own app is such an
+   * adoption (`withinApp`), so it is not refused for this.
+   *
+   * One still provisioning, a preview and a fork go on as their app resolves by slug: refused while that store holds
+   * data (`holdsData`), and while it cannot be asked, since nothing names it once the scope runs on `to`.
    */
-  const refuseLeavingUnrecordedStore = async (c: ReqCtx, scope: Scope, to: string): Promise<void> => {
+  const refuseLeavingUnrecordedStore = async (c: ReqCtx, scope: Scope, to: string, withinApp = false): Promise<void> => {
     if ((await routeOf(c, scope)) !== null) return;
+    if (scope.vertical && scope.status !== 'provisioning' && isPrimaryScope(scope) && !withinApp) {
+      throw new ControlPlaneError(
+        409,
+        `the platform has no record of the script scope ${scope.id} runs on. Nothing was changed. Serve it first: ` +
+          `a promote of app '${scope.vertical}' to prod does that for the installs of the team that owns a private app, and platform staff do it for any ` +
+          `install of a promoted app with \`substrat scope adopt-serving ${scope.id}\` (POST /tenants/${scope.tenantId}/scopes/${scope.id}/adopt-serving). Then send this again`,
+      );
+    }
     let held: boolean;
     try {
       const holder = await verticalForScope(c, scope);
@@ -9597,7 +9611,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (opts.leaveClasses && scope.vertical === target) {
       throw new ControlPlaneError(400, '`leaveClasses` is for a move onto another app: one within the app names what it left in its answer. Nothing was moved');
     }
-    await refuseLeavingUnrecordedStore(c, scope, serving.ref);
+    await refuseLeavingUnrecordedStore(c, scope, serving.ref, scope.vertical === target);
     // Judged before anything is copied, and again right before the route flips.
     let approval = await opts.approve(scope, serving.versionId);
     // #2347: the review binding is the rebind's own; what the host's bind takes is the rest.
@@ -11619,7 +11633,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // serving script, the pointer is read BEFORE the call, as the sweep reads it, so a
     // promote landing mid-call cannot have its version recorded by a hook that ran as the
     // one before. Best-effort: without it the receipt falls back to the bound version, the
-    // pre-#1653 answer, which costs at most one more reconcile.
+    // pre-#1653 answer, which costs at most one more reconcile. It picks no script: `vertical` is reached already.
     const serving =
       reached.via === 'serving-script' && scope.vertical
         ? await c.var.admin.verticalServing(actor, scope.vertical).catch(() => null)
@@ -13535,14 +13549,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * The script a slug-resolved scope lives in, by the hosted resolver's rule: the vertical's
    * stable serving script, else its prod channel's version script (control-plane worker
-   * `resolveVerticalFor`). Null unless the platform can also reach that script by ref.
+   * `resolveVerticalFor`). Null unless the platform can also reach that script by ref. A read that failed is thrown.
    */
   const slugRefOf = async (c: ReqCtx, slug: string): Promise<string | null> => {
     const actor = c.get('actor');
-    const serving = await c.var.admin.verticalServing(actor, slug).catch(() => null);
+    const serving = await servingIfAny(c.var.admin, actor, slug);
     let ref = serving?.ref ?? null;
     if (!ref) {
-      const prod = (await c.var.admin.listChannels(actor, slug).catch(() => [])).find((ch) => ch.channel === 'prod');
+      const prod = (await c.var.admin.listChannels(actor, slug)).find((ch) => ch.channel === 'prod');
       ref = prod ? ((await c.var.admin.getVersion(actor, prod.versionId, slug))?.deploymentRef ?? null) : null;
     }
     return ref && (await options.resolveVerticalRef?.(ref, null)) ? ref : null;
