@@ -35,15 +35,16 @@ describe('a new install is activated on the version its script serves', () => {
 
   const serve = (slug: string, versionId: string, extra: object = {}) =>
     host.admin.setVerticalServing(staff, slug, { ref: `${slug}-serving`, versionId, doClasses: [], migrationTag: 'v1', ...extra });
-  /** An app of its own per case, with two admitted versions, serving the first in place unless told otherwise. */
-  const app = async (served = true) => {
+  /** An app of its own per case, with two admitted versions, serving the first in place unless told otherwise. `held`: with the manifest a promote from one to the other reads. */
+  const app = async (served = true, held = false) => {
     const slug = `app-${ulid().toLowerCase()}`;
     await host.admin.registerVertical(staff, { slug, name: 'App', source: 'cli' });
     const version = async (label: string) => {
       const id = ulid();
-      await host.admin.publishVersion(staff, await heldVersion({ id, verticalSlug: slug, version: label, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: JSON.stringify({
+      const input = { id, verticalSlug: slug, version: label, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) };
+      await host.admin.publishVersion(staff, held ? await heldVersion({ ...input, manifestJson: JSON.stringify({
         version: label, entry: 'worker.js', compatibilityDate: '2026-06-01', doClasses: ['ScopeDO'], migrations: [], calls: [], digests: { manifest: 'm', permission: 'p', migration: 'g' },
-      }) }));
+      }) }) : input);
       await host.admin.admitVersion(staff, id);
       return id;
     };
@@ -302,7 +303,7 @@ describe('a new install is activated on the version its script serves', () => {
     });
 
     it('an app install bound and not activated comes up on what its script serves by the next attempt', async () => {
-      const { slug, v1, v2, ref } = await app();
+      const { slug, v1, v2, ref } = await app(true, true);
       await host.admin.promoteVersion(staff, slug, 'prod', v1);
       const s = scopeId.parse(ulid());
       const { client } = deployment(ref);
@@ -315,7 +316,7 @@ describe('a new install is activated on the version its script serves', () => {
     });
 
     it('an install in use whose later steps are sent again keeps its version, whatever prod names by now', async () => {
-      const { slug, v1, v2 } = await app(false);
+      const { slug, v1, v2 } = await app(false, true);
       await host.admin.promoteVersion(staff, slug, 'prod', v1);
       const s = scopeId.parse(ulid());
       const { client, seated } = deployment(deploymentRefFor(slug, v1));
