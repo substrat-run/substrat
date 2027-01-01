@@ -2052,8 +2052,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   LAKE_PASS_NET?: string;
   /**
    * #3540 (c): the day (`YYYY-MM-DD`) the `LAKE_PASS_NET` compare figures were first read in this
-   * environment, written by the owner when they decide `on`; `on:` is honoured a week after it and not
-   * before. Unset (the default): `on:` reads as `compare:`.
+   * environment, written by the owner when they decide `on`; `on:` is honoured once a whole
+   * UTC day has passed after it, with one promote of a selected app in that day, and not before. Unset (the default): `on:` reads as `compare:`.
    */
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   /**
