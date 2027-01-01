@@ -3,12 +3,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
 import { plantRetiredChannelMove } from './setup/retired-channel-row.js';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { SIGN_IN_RECORDS_MOVE_ID, ulid, type HostAdmin } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { ScriptMissingError } from '../src/wfp.js';
 import {
+  ARCHIVE_SCRIPTS_READ_PER_APP,
   archiveScriptDeleteRefusal,
+  createWfpScriptBindingsReader,
   deploymentRefFor,
   DEV_ACTOR_HEADER,
   pruneArchiveScripts,
@@ -18,6 +22,14 @@ import {
 } from '../src/index.js';
 
 const DAY = 86_400_000;
+
+const bound = (name: string, class_name: string) => ({ type: 'durable_object_namespace', name, class_name });
+/** The manifest of an app that keeps nothing but the scope's own store, and the bindings its scripts answer. */
+const PLAIN = JSON.stringify({
+  version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [SCOPE_STORE_BINDING],
+  digests: { manifest: 'm', permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
+});
+const plainBindings = async (): Promise<readonly unknown[]> => [SCOPE_STORE_BINDING];
 
 describe('archiveScriptDeleteRefusal', () => {
   const slug = 'acme-ledger';
@@ -109,7 +121,7 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     await host.admin.registerVertical(staff, { slug, name: 'Ledger', source: 'cli', ownerTenant: owner });
     for (let i = 0; i < 3; i++) {
       const id = ulid();
-      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${i}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${i}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: PLAIN });
       await host.admin.admitVersion(staff, id);
       versions.push(id);
     }
@@ -121,16 +133,16 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
   });
 
   it('reports and deletes nothing inside the grace, nor in report mode', async () => {
-    const young = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: Date.now() }, { mode: 'delete', rotation: 0 });
-    const report = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() }, { mode: 'report', rotation: 0 });
+    const young = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: Date.now() }, { mode: 'delete', rotation: 0 });
+    const report = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() }, { mode: 'report', rotation: 0 });
     expect([young.candidates, report.candidates, report.deleted]).toEqual([0, 2, []]);
     expect(deleteScript).not.toHaveBeenCalled();
   });
 
   it('deletes at most its bound a pass, marks each version before its delete, and keeps the promoted one', async () => {
-    const first = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() }, { mode: 'delete', rotation: 0, deletesPerPass: 1 });
-    const second = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() }, { mode: 'delete', rotation: 0, deletesPerPass: 1 });
-    const third = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() }, { mode: 'delete', rotation: 0 });
+    const first = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() }, { mode: 'delete', rotation: 0, deletesPerPass: 1 });
+    const second = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() }, { mode: 'delete', rotation: 0, deletesPerPass: 1 });
+    const third = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() }, { mode: 'delete', rotation: 0 });
     expect([first.deleted, second.deleted, third.candidates]).toEqual([[deploymentRefFor(slug, versions[1]!)], [deploymentRefFor(slug, versions[2]!)], 0]);
     const pruned = await Promise.all(versions.map(async (v) => Boolean((await host.admin.getVersion(staff, v))?.bundlePrunedAt)));
     expect(pruned).toEqual([false, true, true]);
@@ -138,22 +150,22 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
 
   it('keeps a marked version a candidate while its delete fails, and deletes it on a later pass', async () => {
     const id = ulid();
-    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.9', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.9', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: PLAIN });
     await host.admin.admitVersion(staff, id);
     const ref = deploymentRefFor(slug, id);
     const failing = vi.fn(async () => { throw new Error('upstream 503'); });
     // No grace, so the mark lands inside the retry window of the next pass.
-    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript: failing, now: Date.now() + 1000 }, { mode: 'delete', rotation: 0, graceDays: 0 });
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript: failing, readBindings: plainBindings, now: Date.now() + 1000 }, { mode: 'delete', rotation: 0, graceDays: 0 });
     expect(pass.failed).toContainEqual({ ref, error: 'upstream 503' });
     expect((await host.admin.getVersion(staff, id))?.bundlePrunedAt).toEqual(expect.any(String));
-    const retried = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: Date.now() + 1000 }, { mode: 'delete', rotation: 0, graceDays: 0 });
+    const retried = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: Date.now() + 1000 }, { mode: 'delete', rotation: 0, graceDays: 0 });
     expect(retried.deleted).toContain(ref);
   });
 
   it('takes a new candidate before retrying one an earlier pass marked, so a busy app keeps draining', async () => {
     for (let i = 0; i < 2; i++) {
       const id = ulid();
-      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: PLAIN });
       await host.admin.admitVersion(staff, id);
     }
     const gone = new Set<string>();
@@ -164,7 +176,7 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     });
     // One `now`, inside the retry window of the first pass's mark.
     const at = Date.now() + 1000;
-    const run = () => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript: once, now: at }, { mode: 'delete', rotation: 0, graceDays: 0, deletesPerPass: 1 });
+    const run = () => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript: once, readBindings: plainBindings, now: at }, { mode: 'delete', rotation: 0, graceDays: 0, deletesPerPass: 1 });
     const first = await run();
     const second = await run();
     expect(first.deleted).toHaveLength(1);
@@ -174,7 +186,7 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
 
   it('keeps the script of a version a scope came onto between the first read and the mark, and takes the mark back', async () => {
     const id = ulid();
-    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.10', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.10', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: PLAIN });
     await host.admin.admitVersion(staff, id);
     const ref = deploymentRefFor(slug, id);
     const real = host.admin.listScopes.bind(host.admin);
@@ -185,7 +197,7 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
       return ++reads === 2 ? [...scopes, { id: scopeId.parse(ulid()), status: 'active', servingRef: null, verticalVersionId: id, provisionedVersionId: id } as unknown as (typeof scopes)[number]] : scopes;
     });
     deleteScript.mockClear();
-    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 1000 }, { mode: 'delete', rotation: 0 });
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() + 1000 }, { mode: 'delete', rotation: 0 });
     spy.mockRestore();
     expect(pass.held.map((h) => h.ref)).toEqual([ref]);
     expect(deleteScript).not.toHaveBeenCalledWith(ref);
@@ -195,11 +207,11 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
   describe('a script a scope was moved from, the scope since of another app', () => {
     const pushed = async () => {
       const id = ulid();
-      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: PLAIN });
       await host.admin.admitVersion(staff, id);
       return { id, ref: deploymentRefFor(slug, id) };
     };
-    const prune = (now = later() + 1000) => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now }, { mode: 'delete', rotation: 0, deletesPerPass: 1 });
+    const prune = (now = later() + 1000) => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now }, { mode: 'delete', rotation: 0, deletesPerPass: 1 });
     const marked = async (id: string) => Boolean((await host.admin.getVersion(staff, id))?.bundlePrunedAt);
     /** A scope whose directory record names another app, with a `done` entry for its old copy on `ref`. */
     const movedAway = (ref: string, status = 'active') => {
@@ -207,7 +219,7 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
       return { copies: [{ ...at, scriptRef: ref, state: 'done' as const }], scopes: [{ id: at.scopeId, tenantId: at.tenantId, status, servingRef: 'other', vertical: 'other' }], environmentRefs: [] };
     };
     // What the cases above left is pruned first, so each pass here judges only what its case pushed.
-    beforeAll(async () => void (await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() }, { mode: 'delete', rotation: 0 })));
+    beforeAll(async () => void (await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() }, { mode: 'delete', rotation: 0 })));
     afterEach(() => void vi.restoreAllMocks());
 
     it('is passed over before the mark, and lets the pass take the next one; a reaped scope holds none', async () => {
@@ -263,7 +275,7 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
 
   it('keeps the script of a version production came onto between the first read and the mark', async () => {
     const id = ulid();
-    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: PLAIN });
     await host.admin.admitVersion(staff, id);
     const ref = deploymentRefFor(slug, id);
     const real = host.admin.listVerticals.bind(host.admin);
@@ -274,7 +286,7 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
       return ++reads === 2 ? verticals.map((v) => (v.slug === slug ? { ...v, servingVersionId: id } : v)) : verticals;
     });
     deleteScript.mockClear();
-    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 1000 }, { mode: 'delete', rotation: 0 });
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() + 1000 }, { mode: 'delete', rotation: 0 });
     spy.mockRestore();
     expect(pass.held).toContainEqual({ ref, reason: expect.stringContaining('production runs the version') });
     expect(deleteScript).not.toHaveBeenCalledWith(ref);
@@ -282,20 +294,20 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
   });
 
   it('skips an app whose holds would not fit the pass budget, and spends nothing more on it', async () => {
-    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 3000 }, { mode: 'report', rotation: 0, subrequests: 3 });
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() + 3000 }, { mode: 'report', rotation: 0, subrequests: 3 });
     expect([pass.skipped, pass.candidates]).toEqual([[slug], 0]);
     expect(pass.subrequests).toBeLessThanOrEqual(3);
   });
 
   it('reads the whole copy ledger of a scope, past its first page, and keeps a script an entry on a later page names', async () => {
     const id = ulid();
-    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.11', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.11', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: PLAIN });
     await host.admin.admitVersion(staff, id);
     const t = tenantId.parse(ulid());
     const s = scopeId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'copies-co', name: 'Copies Co' });
     await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
-    const report = () => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 2000 }, { mode: 'report', rotation: 0 });
+    const report = () => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() + 2000 }, { mode: 'report', rotation: 0 });
     const without = (await report()).candidates;
     // 100 entries on other scripts fill the first page; the one that names this version's script is the 101st.
     for (let i = 0; i < 100; i++) await host.admin.recordScopeScriptCopy(staff, t, s, `aaa-filler-${String(i).padStart(3, '0')}`, ulid(), { role: 'source' });
@@ -327,11 +339,161 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
   });
 });
 
+describe("a script that declares a data class of the app's own", () => {
+  let dir: string;
+  let host: SqliteScopeHost;
+  const staff = platformActorId.parse(ulid());
+  const deleteScript = vi.fn(async () => ({ deleted: true }));
+  const NOTES = [SCOPE_STORE_BINDING, bound('NOTES', 'NotesDO')];
+  let apps = 0;
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-retention-own-classes-'));
+    host = new SqliteScopeHost({ dir });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** An app served from `<slug>`, with old versions nothing holds; each script answers what `scripts` says of it, or fails. */
+  const world = async (count = 1, manifest: unknown = { doClasses: ['ScopeDO'], bindings: [SCOPE_STORE_BINDING] }) => {
+    deleteScript.mockClear();
+    const slug = `own-${++apps}`;
+    await host.admin.registerVertical(staff, { slug, name: 'Own', source: 'cli' });
+    const olds: { id: string; ref: string }[] = [];
+    for (let i = 0; i < count; i++) {
+      const id = ulid();
+      const ref = deploymentRefFor(slug, id);
+      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: ref, manifestJson: typeof manifest === 'string' ? manifest : JSON.stringify(manifest) });
+      await host.admin.admitVersion(staff, id);
+      olds.push({ id, ref });
+    }
+    const scripts = new Map<string, readonly unknown[] | Error>([[slug, [SCOPE_STORE_BINDING]], ...olds.map((o) => [o.ref, [SCOPE_STORE_BINDING]] as const)]);
+    const readBindings = vi.fn(async (ref: string) => {
+      const answer = scripts.get(ref) ?? new Error('not asked for');
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    const real = host.admin;
+    const writes: string[] = [];
+    // The pass sees this app alone, served from `<slug>`, and every call it makes is named.
+    const admin = new Proxy(real, {
+      get: (target, key, receiver) => {
+        const value = Reflect.get(target, key, receiver) as unknown;
+        if (typeof value !== 'function') return value;
+        return async (...args: unknown[]) => {
+          if (!/^(list|version|scriptHolds)/.test(String(key))) writes.push(String(key));
+          if (key === 'listVerticals') return (await real.listVerticals(staff)).filter((v) => v.slug === slug).map((v) => ({ ...v, servingRef: slug }));
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    const run = (mode: 'report' | 'delete', rotation = 0) =>
+      pruneArchiveScripts({ admin, actor: staff, deleteScript, readBindings, now: Date.now() + 30 * DAY }, { mode, rotation });
+    return { slug, old: olds[0]!, olds, scripts, readBindings, writes, run };
+  };
+
+  it('is a candidate where the app has none, and where the serving script binds the same class', async () => {
+    const plain = await world();
+    expect(await plain.run('report')).toMatchObject({ candidates: 1, held: [], unread: 0 });
+    const both = await world(1, { doClasses: ['ScopeDO', 'NotesDO'], bindings: NOTES });
+    both.scripts.set(both.old.ref, NOTES).set(both.slug, NOTES);
+    expect(await both.run('report')).toMatchObject({ candidates: 1, held: [] });
+    expect((await both.run('delete')).deleted).toEqual([both.old.ref]);
+  });
+
+  const declared = { doClasses: ['ScopeDO', 'NotesDO'], bindings: NOTES };
+  type World = Awaited<ReturnType<typeof world>>;
+  it.each<[string, unknown, (w: World) => void, RegExp]>([
+    ['declared by its version and bound there, and not by the serving script', declared, (w) => w.scripts.set(w.old.ref, NOTES), /\(NotesDO\) that the serving script 'own-\d+' does not bind/],
+    ['declared by its version and bound by nothing now', declared, () => {}, /\(NotesDO\) that the serving script/],
+    ['bound by the script and not in its version\'s manifest', undefined, (w) => w.scripts.set(w.old.ref, [SCOPE_STORE_BINDING, { ...bound('NOTES', 'NotesDO'), script_name: w.old.ref }]), /\(NotesDO\) that the serving script/],
+    ['whose script cannot be read', undefined, (w) => w.scripts.set(w.old.ref, new Error('upstream 503')), /could not be read/],
+    ['whose script the namespace does not answer', undefined, (w) => w.scripts.set(w.old.ref, new ScriptMissingError('gone')), /could not be read/],
+    ['whose script answers a class binding with no class', undefined, (w) => w.scripts.set(w.old.ref, [{ type: 'durable_object_namespace', name: 'NOTES' }]), /could not be read/],
+    ['whose manifest cannot be read', '{ not json', () => {}, /could not be read/],
+    ['where the serving script cannot be read', declared, (w) => w.scripts.set(w.slug, new Error('upstream 503')), /which of them the serving script 'own-\d+' binds could not be read/],
+  ])('holds one %s, in either mode, and deletes and marks nothing', async (_what, manifest, arrange, reason) => {
+    const w = await world(1, manifest);
+    arrange(w);
+    for (const mode of ['report', 'delete'] as const) {
+      expect(await w.run(mode)).toMatchObject({ candidates: 0, deleted: [], failed: [], held: [{ ref: w.old.ref, reason: expect.stringMatching(reason) }] });
+    }
+    expect([deleteScript.mock.calls, w.writes]).toEqual([[], []]);
+  });
+
+  it('is held, and its mark taken back, where the app came to be served without the class after the first read', async () => {
+    const w = await world(1, declared);
+    w.scripts.set(w.old.ref, NOTES);
+    let reads = 0;
+    const read = w.readBindings.getMockImplementation()!;
+    w.readBindings.mockImplementation(async (ref) => (ref === w.slug ? (++reads === 1 ? NOTES : [SCOPE_STORE_BINDING]) : read(ref)));
+    expect(await w.run('delete')).toMatchObject({ candidates: 1, deleted: [], held: [{ ref: w.old.ref, reason: expect.stringContaining('NotesDO') }] });
+    expect(deleteScript).not.toHaveBeenCalled();
+    expect((await host.admin.getVersion(staff, w.old.id))?.bundlePrunedAt ?? null).toBeNull();
+  });
+
+  it('is named in the report where an install was moved from it, and its bindings are not asked for', async () => {
+    const w = await world(1, declared);
+    const at = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) };
+    const asked = vi.spyOn(host.admin, 'scriptHolds').mockResolvedValue({
+      copies: [{ ...at, scriptRef: w.old.ref, moveId: ulid(), state: 'done' }],
+      scopes: [{ id: at.scopeId, tenantId: at.tenantId, status: 'active', servingRef: 'other', vertical: 'other' }], environmentRefs: [],
+    } as unknown as Awaited<ReturnType<HostAdmin['scriptHolds']>>);
+    const pass = await w.run('report');
+    asked.mockRestore();
+    expect(pass).toMatchObject({ candidates: 0, held: [{ ref: w.old.ref, reason: expect.stringContaining('was moved from it') }] });
+    expect(w.readBindings).not.toHaveBeenCalledWith(w.old.ref);
+  });
+
+  it('asks no more of one an earlier pass marked and deleted', async () => {
+    const w = await world();
+    expect((await w.run('delete')).deleted).toEqual([w.old.ref]);
+    w.scripts.set(w.old.ref, new ScriptMissingError('gone'));
+    deleteScript.mockClear();
+    // The mark carries the real clock, so the retry window is judged from it.
+    const again = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: w.readBindings, now: Date.now() + 1000 }, { mode: 'delete', rotation: 0, graceDays: 0, appsPerPass: 100 });
+    expect(again.held.filter((h) => h.ref === w.old.ref)).toEqual([]);
+    expect(deleteScript).not.toHaveBeenCalledWith(w.old.ref);
+  });
+
+  it('reads at most its bound of an app a visit, and the rest on the next ones', async () => {
+    const w = await world(ARCHIVE_SCRIPTS_READ_PER_APP + 2, declared);
+    const asked = () => new Set(w.readBindings.mock.calls.map(([ref]) => ref).filter((ref) => ref !== w.slug));
+    const first = await w.run('report', 0);
+    expect([first.held.length, first.unread, first.candidates, asked().size]).toEqual([ARCHIVE_SCRIPTS_READ_PER_APP, 2, 0, ARCHIVE_SCRIPTS_READ_PER_APP]);
+    // The app list, its versions, scopes, environments (none: no owner) and history, the moves by name, the serving script, and two a script.
+    expect(first.subrequests).toBe(6 + 2 * ARCHIVE_SCRIPTS_READ_PER_APP);
+    await w.run('report', 1);
+    expect(asked().size).toBe(ARCHIVE_SCRIPTS_READ_PER_APP + 2);
+  });
+});
+
+it('reads the bindings of one script of the namespace, and takes no other answer for an empty list', async () => {
+  const answers = [
+    Response.json({ success: true, result: [SCOPE_STORE_BINDING] }), Response.json({ success: false, result: [] }),
+    Response.json({ success: true, result: null }), new Response('no', { status: 503 }), new Response('no', { status: 404 }),
+  ];
+  const asked = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answers.shift()!);
+  try {
+    const read = createWfpScriptBindingsReader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' });
+    expect(await read('a b')).toEqual([SCOPE_STORE_BINDING]);
+    expect(asked.mock.calls[0]![0]).toBe('https://api.cloudflare.com/client/v4/accounts/acct/workers/dispatch/namespaces/ns/scripts/a%20b/bindings');
+    await expect(read('x')).rejects.toThrow('answered no list');
+    await expect(read('x')).rejects.toThrow('answered no list');
+    await expect(read('x')).rejects.toThrow('(503)');
+    await expect(read('x')).rejects.toBeInstanceOf(ScriptMissingError);
+  } finally {
+    asked.mockRestore();
+  }
+});
+
 describe('the rotation', () => {
   it('visits disjoint apps on consecutive passes', async () => {
     const slugs = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
     const admin = { listVerticals: async () => slugs.map((s) => ({ slug: s })), listVersions: async () => [] } as unknown as HostAdmin;
-    const run = (rotation: number) => pruneArchiveScripts({ admin, actor: platformActorId.parse(ulid()), deleteScript: async () => ({ deleted: true }), now: 0 }, { mode: 'report', rotation, appsPerPass: 4 });
+    const run = (rotation: number) => pruneArchiveScripts({ admin, actor: platformActorId.parse(ulid()), deleteScript: async () => ({ deleted: true }), readBindings: plainBindings, now: 0 }, { mode: 'report', rotation, appsPerPass: 4 });
     const [one, two, three] = await Promise.all([run(0), run(1), run(2)]);
     expect([one.visited, two.visited, three.visited]).toEqual([['a', 'b', 'c', 'd'], ['e', 'f', 'g', 'h'], ['i', 'a', 'b', 'c']]);
   });
@@ -394,13 +556,13 @@ it('runs past a history row on a retired channel, keeping both versions it names
     const ids: string[] = [];
     for (let i = 0; i < 3; i++) {
       const id = ulid();
-      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: PLAIN });
       await host.admin.admitVersion(staff, id);
       ids.push(id);
     }
     const [named, from, free] = ids as [string, string, string];
     plantRetiredChannelMove(dir, slug, named, from);
-    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: Date.now() + 30 * DAY }, { mode: 'delete', rotation: 0 });
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: Date.now() + 30 * DAY }, { mode: 'delete', rotation: 0 });
     expect(pass.deleted).toEqual([deploymentRefFor(slug, free)]);
     expect(deleteScript.mock.calls).toEqual([[deploymentRefFor(slug, free)]]);
     const pruned = await Promise.all(ids.map(async (v) => Boolean((await host.admin.getVersion(staff, v))?.bundlePrunedAt)));

@@ -12,6 +12,8 @@ import {
 import { STORE_SCRIPT_QUIET_DAYS, storeAppHoldKey, ulid, type HostAdmin, type StoreScriptQuietRecord } from '@substrat-run/kernel';
 import type { ScopeBackupStore } from './backups.js';
 import type { DeleteVerticalScriptFn } from './deploy.js';
+import { STORE_OBJECT_CLASS } from './store-entry.generated.js';
+import { classesHeldRefusal, scriptClassesHeld, type ReadScriptBindingsFn } from './uncarried-state.js';
 
 /**
  * The store-script retention (D-70, option 1). A store script is one per (driver, app), and nothing
@@ -212,6 +214,9 @@ export interface StoreScriptPass {
  * In `report` mode it only reads: no hold, no quiet record, no delete. It says what holds each
  * script, and which would go once a `delete` pass had found it quiet for the window.
  *
+ * In both modes a script the guard would let go has its own bindings read, one read a script: one that holds any
+ * class but the platform's store object, or cannot be read, is kept ({@link classesHeldRefusal}).
+ *
  * In `delete` mode, per script: the driver and the app are held exclusively (a push, serve, rollout or
  * rebuild in progress, or a scope of the app coming or going, makes it `busy`), and under those holds
  * the app's holds are read, the quiet record cleared if
@@ -228,6 +233,7 @@ export async function pruneStoreScripts(
     /** Every script name the dispatch namespace holds. */
     readonly listScripts: () => Promise<readonly string[]>;
     readonly deleteScript: DeleteVerticalScriptFn;
+    readonly readBindings: ReadScriptBindingsFn;
     readonly backups: Pick<ScopeBackupStore, 'list'> | undefined;
     readonly now: number;
   },
@@ -281,6 +287,13 @@ export async function pruneStoreScripts(
       });
       if (refusal !== null) {
         pass.kept.push({ script, reason: refusal });
+        continue;
+      }
+      // The store object's data is what the holds above answer for. Nothing answers for another class.
+      const classes = await deps.readBindings(script).then((bindings) => scriptClassesHeld(script, bindings), () => null);
+      const other = classesHeldRefusal(classes, { ref: null, classes: [STORE_OBJECT_CLASS] });
+      if (other !== null) {
+        pass.kept.push({ script, reason: `the store script '${script}' is kept: ${other}` });
         continue;
       }
       pass.candidates.push(script);

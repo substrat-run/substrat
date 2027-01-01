@@ -54,6 +54,7 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { saysStartupTooSlow } from './startup-refusal.js';
+import type { ReadScriptBindingsFn } from './uncarried-state.js';
 import { propsUnread } from './wire-settings.js';
 import { SUPERVISOR_SIGNED_PATH_NAMES, SUPERVISOR_SIGNED_PATHS, supervisorSignedRefusal, type SupervisorSignedApps, type SupervisorSignedEnvironment } from './supervisor-signed-setting.js';
 import { PLATFORM_FACET_EGRESS_MODULE, platformHostDecision, withPlatformEntry } from './platform-entry.js';
@@ -1212,6 +1213,29 @@ export function createWfpModulesFetcher(
         contentType: contentType || 'application/javascript+module',
       },
     ];
+  };
+}
+
+/** How long one read of a script's bindings may take. */
+const BINDINGS_READ_TIMEOUT_MS = 10_000;
+
+/**
+ * A `ReadScriptBindingsFn` over the namespace's script-bindings endpoint. Anything but a whole list throws,
+ * {@link ScriptMissingError} for a 404, so no answer is ever taken for a script with no bindings.
+ */
+export function createWfpScriptBindingsReader(
+  opts: Pick<WfpUploaderOptions, 'accountId' | 'namespace' | 'apiToken'>,
+): ReadScriptBindingsFn {
+  return async (scriptName) => {
+    const url =
+      `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}` +
+      `/workers/dispatch/namespaces/${opts.namespace}/scripts/${encodeURIComponent(scriptName)}/bindings`;
+    const res = await fetch(url, { headers: { authorization: `Bearer ${opts.apiToken}` }, signal: AbortSignal.timeout(BINDINGS_READ_TIMEOUT_MS) });
+    if (res.status === 404) throw new ScriptMissingError(`the namespace answers no script '${scriptName}'`);
+    if (!res.ok) throw new Error(`WfP bindings read failed (${res.status}) for '${scriptName}': ${clip(await res.text().catch(() => ''))}`);
+    const body = (await res.json()) as { success?: unknown; result?: unknown } | null;
+    if (body?.success === false || !Array.isArray(body?.result)) throw new Error(`WfP bindings read for '${scriptName}' answered no list`);
+    return body.result as unknown[];
   };
 }
 
