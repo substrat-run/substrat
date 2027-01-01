@@ -49,13 +49,15 @@ describe('the Cloudflare reader counts the fixed list from recorded lines', () =
   const matches = (l: Record<string, unknown>, f: Filter): boolean =>
     'kind' in f ? (f.filterCombination === 'or' ? f.filters.some((g) => matches(l, g)) : f.filters.every((g) => matches(l, g))) : l[f.key] === f.value;
   /** Answers each query from LINES the way the store does: a line with a null group-by field is left out. */
-  const store = (refuse?: (filters: Filter[]) => Response | null) =>
-    vi.fn(async (_url: string, init: { body: string }) => {
+  const store = (refuse?: (filters: Filter[]) => Response | null, lines = LINES, before?: (query: number) => void) => {
+    let asked = 0;
+    return vi.fn(async (_url: string, init: { body: string }) => {
+      before?.(++asked);
       const { groupBys, filters } = (JSON.parse(init.body) as { parameters: { groupBys: Array<{ value: string }>; filters: Filter[] } }).parameters;
       const refused = refuse?.(filters);
       if (refused) return refused;
       const groups = new Map<string, { groups: Array<{ key: string; value: unknown }>; value: number }>();
-      for (const l of LINES) {
+      for (const l of lines) {
         if (!filters.every((f) => matches(l, f))) continue;
         const values = groupBys.map(({ value: key }) => ({ key, value: l[key] ?? null }));
         if (values.some((v) => v.value === null)) continue;
@@ -64,7 +66,8 @@ describe('the Cloudflare reader counts the fixed list from recorded lines', () =
       }
       return new Response(JSON.stringify({ success: true, result: { calculations: [{ series: [{ time: '2026-12-02T00:00:00.000Z', data: [...groups.values()] }] }] } }), { status: 200 });
     });
-  const reader = () => createCfObservabilityReader({ accountId: 'acct', apiToken: 't' });
+  };
+  const reader = (namespaces?: [string, ...string[]]) => createCfObservabilityReader({ accountId: 'acct', apiToken: 't', ...(namespaces ? { namespaces } : {}) });
   const window = { since: '2026-12-02T00:00:00.000Z', until: '2026-12-03T00:00:00.000Z' };
 
   it('counts each line of the list by its fields, the derived ones from the two they are made of, and leaves every team’s id out', async () => {
@@ -105,6 +108,81 @@ describe('the Cloudflare reader counts the fixed list from recorded lines', () =
     // A derived count is only as good as the counts it is made of.
     expect(part.upCallUnlisted).toMatchObject({ ok: false, failure: { cause: 'busy' } });
     expect(part.readSignalsPass.ok && part.liveRequests.ok && part.deployBuildNoTeam.ok).toBe(true);
+  });
+
+  describe('given the environment’s namespaces', () => {
+    const inNamespace = (namespace: string, l: Record<string, unknown>) => ({ ...l, '$workers.dispatchNamespace': namespace });
+    const live = (service: string) => ({ substrat: 'invocation', '$metadata.service': service, path: '/api/live' });
+    const OWN = [
+      inNamespace('apps', log('app-a', PASS)), inNamespace('apps', log('app-a', MISSED)), inNamespace('apps', log('app-a', DEFECT)), inNamespace('apps', live('app-a')),
+      log('substrat-dashboard', PASS), build('waited', false, 'cli', null), upCall('email-relay', 'credential'),
+    ];
+    // Another environment's: a script of the same name, and the platform workers of the other kind.
+    const OTHERS = [
+      inNamespace('apps-test', log('app-a', PASS)), inNamespace('apps-test', log('app-a', MISSED)), inNamespace('apps-test', log('app-a', DEFECT)), inNamespace('apps-test', live('app-a')),
+      log('substrat-dashboard-test', PASS),
+      { ...build('waited', false, 'cli', null), '$metadata.service': `${CP}-test` }, upCall('email-relay', 'credential', `${CP}-test`),
+    ];
+    const APP_COUNTS = ['readSignalsPass', 'readSignalsMissed', 'readSignalsDefect', 'liveRequests'] as const;
+    const read = async (lines: Record<string, unknown>[], refuse?: (filters: Filter[]) => Response | null) => {
+      vi.stubGlobal('fetch', store(refuse, lines));
+      return reader(['apps']).logCounts!(window);
+    };
+    const one = (script: string) => ({ labels: { script }, count: 1 });
+
+    it('counts its own lines alone, a platform worker’s among them, and the control plane’s of its own kind', async () => {
+      const part = await read([...OWN, ...OTHERS]);
+      expect(part.readSignalsPass).toMatchObject({ rows: [one('app-a'), one('substrat-dashboard')], complete: true });
+      for (const name of ['readSignalsMissed', 'readSignalsDefect', 'liveRequests'] as const) expect(part[name]).toMatchObject({ rows: [one('app-a')], complete: true });
+      for (const name of ['deployBuild', 'deployBuildNoTeam', 'upCall', 'upCallAll'] as const) expect(part[name]).toMatchObject({ rows: [{ count: 1 }], complete: true });
+      expect(part.unplaced).toEqual({ ok: true, rows: [], sampled: false, complete: true });
+    });
+
+    it('counts the lines that name no namespace by kind, and answers the app counts of that kind as not whole', async () => {
+      const part = await read([...OWN, ...OTHERS, live('app-b'), live('app-b')]);
+      expect(part.unplaced).toMatchObject({ rows: [{ labels: { kind: 'invocation' }, count: 2 }] });
+      expect(part.liveRequests).toMatchObject({ rows: [one('app-a')], complete: false });
+      expect(part.readSignalsPass).toMatchObject({ complete: true });
+      const logs = await read([...OWN, log('app-b', DEFECT)]);
+      expect(APP_COUNTS.map((name) => logs[name].ok && logs[name].complete)).toEqual([false, false, false, true]);
+    });
+
+    it('answers no app count as whole when the lines that name none could not be counted', async () => {
+      // The queries of that count alone name every app line in one group.
+      const part = await read(OWN, (filters) => (JSON.stringify(filters).includes('"and"') ? new Response('{"errors":[]}', { status: 429 }) : null));
+      expect(part.unplaced).toMatchObject({ ok: false, failure: { cause: 'busy' } });
+      for (const name of APP_COUNTS) expect(part[name]).toMatchObject({ ok: true, complete: false });
+      expect(part.upCall).toMatchObject({ ok: true, complete: true });
+    });
+
+    it('answers no app count as whole when the store does not filter on the namespace', async () => {
+      const healthy = store(undefined, OWN);
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body: string }) =>
+        healthy(url, { body: init.body.replaceAll('"key":"$workers.dispatchNamespace"', '"key":"no-such-field"') })));
+      const part = await reader(['apps']).logCounts!(window);
+      expect(part.unplaced).toMatchObject({ ok: true, rows: [] });
+      expect(APP_COUNTS.map((name) => part[name].ok && part[name].complete)).toEqual([false, false, false, false]);
+      expect(part.deployBuild).toMatchObject({ complete: true });
+    });
+
+    it('answers the count of a line that names our namespace and no service as not whole', async () => {
+      const part = await read([...OWN, inNamespace('apps', { ...live('x'), '$metadata.service': null })]);
+      expect(part.liveRequests).toMatchObject({ rows: [one('app-a')], complete: false });
+      expect(part.readSignalsPass).toMatchObject({ complete: true });
+    });
+
+    it('hides no line behind one that arrives during the read', async () => {
+      const gap = [live('app-b'), build('waited', false, 'cli', null), upCall(null, 'credential')];
+      const late = [inNamespace('apps', live('app-a')), build('waited', false, 'cli', 'team-1'), upCall('email-relay', 'credential')];
+      for (let at = 1; at <= 11; at++) {
+        const lines: Record<string, unknown>[] = [...gap];
+        vi.stubGlobal('fetch', store(undefined, lines, (n) => { if (n === at) lines.push(...late); }));
+        const part = await reader(['apps']).logCounts!(window);
+        expect(lines).toHaveLength(6);
+        for (const name of ['unplaced', 'deployBuildNoTeam', 'upCallUnlisted'] as const) expect([at, name, part[name]]).toMatchObject([at, name, { ok: true, rows: [{}] }]);
+        expect(part.liveRequests).toMatchObject({ complete: false });
+      }
+    });
   });
 });
 

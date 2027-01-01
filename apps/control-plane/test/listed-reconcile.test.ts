@@ -392,6 +392,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
   const owner = principalId.parse(ulid());
 
   /** A hosted scope the deployment has provisioned, optionally switched off, then wiped. */
+  const installOf = async (tenant: TenantId, id: ScopeId) => (await host.admin.getScopeRecord(staff, tenant, id))!;
   const wipedScope = async (tenant: TenantId, switchedOff: boolean, id = scopeId.parse(ulid()), slug?: string) => {
     await host.provisionScope(staff, { tenantId: tenant, scopeId: id, slug, vertical: VERT });
     await host.admin.activateScope(staff, tenant, id);
@@ -423,7 +424,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
     const payload = { entitlements: [], identityLinks: [], connectionGrants: [], connectionKeys: [] };
     it('a switched-off scope whose storage was wiped comes back OFF', async () => {
       const s = await wipedScope(t, true);
-      await reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, deployment, payload);
+      await reconcileReachedScope(host.admin, await installOf(t, s), deployment, payload);
       expect(atReturn.get(s)).toBe('off'); // #1742: off before the re-assert, not only after it
       expect(store.get(s)).toBe('off');
       // The deployment's in-unit move is on the admin log, once; the re-assert moved nothing.
@@ -434,7 +435,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       honoursList = false;
       try {
         const s = await wipedScope(t, true);
-        await reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, deployment, payload);
+        await reconcileReachedScope(host.admin, await installOf(t, s), deployment, payload);
         expect(atReturn.get(s)).toBe('on'); // the window this issue closes, still open here
         expect(store.get(s)).toBe('off');
         const log = await host.admin.auditLog(staff, { scopeId: s, action: ['reassertSystemSwitch'] });
@@ -445,9 +446,32 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
     });
     it('twin: with no record, the scope comes back on', async () => {
       const s = await wipedScope(t, false);
-      await reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, deployment, payload);
+      await reconcileReachedScope(host.admin, await installOf(t, s), deployment, payload);
       expect(atReturn.get(s)).toBe('on');
       expect(store.get(s)).toBe('on');
+    });
+
+    it('a mark the deployment answers on the live copy is taken off, and only at the script the scope is routed to', async () => {
+      const s = await switchedOffScope();
+      const mark = { carriedTo: 'elsewhere', keptAt: '2026-12-01T00:00:00.000Z', revision: '1' };
+      const marked = async (servingRef: string) => {
+        const released: unknown[] = [];
+        const client = {
+          ...deployment,
+          reconcileInstance: async (input: Parameters<typeof deployment.reconcileInstance>[0]) => ({ ...(await deployment.reconcileInstance(input)), keptCopy: true as const }),
+          keptCopy: async () => mark,
+          loadMarker: async () => ({ loadStamp: 'stamp', revision: '2' }),
+          releaseKeptCopy: async (input: unknown) => (released.push(input), { released: true as const }),
+        };
+        const scope = { ...(await host.admin.getScopeRecord(staff, t, s))!, servingRef };
+        await reconcileReachedScope(host.admin, await installOf(t, s), client as never, payload, { scope, reached: { client: client as never, via: 'serving-script' } });
+        return released;
+      };
+      await host.admin.setScopeServingRef(staff, t, s, `${VERT}-live`);
+      // Chosen before the scope moved: the store it reached is one the scope has left.
+      expect(await marked(`${VERT}-before`)).toEqual([]);
+      expect(await marked(`${VERT}-live`)).toEqual([{ scopeId: s, revision: '2', loadStamp: 'stamp', mark }]);
+      expect(await host.admin.auditLog(staff, { scopeId: s, action: 'resolveKeptCopy' })).toHaveLength(1);
     });
 
     /** A scope switched off whose marker survived: the operator can restore it mid-call. */
@@ -469,7 +493,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
         await host.admin.restoreToSystem(staff, { moduleId: MODULE as never, node: { tenantId: t, scopeId: s }, reason: 'resolved mid-call' });
       };
       try {
-        await reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, deployment, payload);
+        await reconcileReachedScope(host.admin, await installOf(t, s), deployment, payload);
       } finally {
         beforeUnit = null;
       }
@@ -480,7 +504,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
 
     it('twin: with no ON mid-call, the same scope stays off and nothing is reverted', async () => {
       const s = await switchedOffScope();
-      await reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, deployment, payload);
+      await reconcileReachedScope(host.admin, await installOf(t, s), deployment, payload);
       expect(store.get(s)).toBe('off');
       expect(JSON.stringify(await staleRows(s))).not.toContain('staleCarry');
     });
@@ -562,8 +586,8 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       const answering = (extra: object) => ({
         reconcileInstance: async (input: { tenantId: TenantId; scopeId: ScopeId }) => ({ tenantId: input.tenantId, scopeId: input.scopeId, owner, ...extra }),
       });
-      const outcome = (extra: object, entityGrants?: typeof retiring) =>
-        reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, answering(extra) as never, { ...payload, ...(entityGrants ? { entityGrants } : {}) } as never);
+      const outcome = async (extra: object, entityGrants?: typeof retiring) =>
+        reconcileReachedScope(host.admin, await installOf(t, s), answering(extra) as never, { ...payload, ...(entityGrants ? { entityGrants } : {}) } as never);
       // These shapes hold nobody by a table, so nothing can be bound through them (#2184): [].
       expect(await outcome({ retirementsLeftOpen: 0 }, retiring)).toEqual({ retirementsFinished: true, boundShapes: [], entitlements: [] });
       expect(await outcome({ retirementsLeftOpen: 1 }, retiring)).toEqual({ retirementsFinished: false, boundShapes: [], entitlements: [] });
@@ -588,8 +612,8 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
           return { tenantId: input.tenantId, scopeId: input.scopeId, owner: null };
         },
       };
-      const outcome = (entityGrants?: typeof retiring) =>
-        reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, ownerless as never, { ...payload, ...(entityGrants ? { entityGrants } : {}) } as never);
+      const outcome = async (entityGrants?: typeof retiring) =>
+        reconcileReachedScope(host.admin, await installOf(t, s), ownerless as never, { ...payload, ...(entityGrants ? { entityGrants } : {}) } as never);
       expect(await outcome(retiring)).toEqual({ retirementsFinished: false, boundShapes: [], entitlements: [] });
       expect(await outcome()).toEqual({ retirementsFinished: true, boundShapes: [], entitlements: [] });
       expect(asked).toEqual(['seat', 'seat']);
@@ -604,8 +628,8 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       const answering = (extra: object) => ({
         reconcileInstance: async (input: { tenantId: TenantId; scopeId: ScopeId }) => ({ tenantId: input.tenantId, scopeId: input.scopeId, owner, ...extra }),
       });
-      const outcome = (extra: object) =>
-        reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, answering(extra) as never, { ...payload, entityGrants: held } as never);
+      const outcome = async (extra: object) =>
+        reconcileReachedScope(host.admin, await installOf(t, s), answering(extra) as never, { ...payload, entityGrants: held } as never);
       expect(await outcome({ retirementsLeftOpen: 0, boundShapeTypes: ['contact', 'other'] })).toEqual({ retirementsFinished: true, boundShapes: ['contact'], entitlements: [] });
       expect(await outcome({ retirementsLeftOpen: 0, boundShapeTypes: [] })).toEqual({ retirementsFinished: true, boundShapes: [], entitlements: [] });
       // A deployment that predates the report: unknown, so the gate counts the shape bound and the sweep asks again.
@@ -646,7 +670,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
         gcSnapshots: false,
         provisionReconcileBatch: 10_000,
         reconcileScopeFn: async (tenant, id) =>
-          id === s ? reconcileReachedScope(host.admin, { tenantId: tenant, scopeId: id }, deployment, payload) : 'unsupported',
+          id === s ? reconcileReachedScope(host.admin, await installOf(tenant, id), deployment, payload) : 'unsupported',
       });
 
     it('a rewind that drops the OFF marker is switched off again by the next sweep', async () => {
@@ -686,6 +710,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       exportScope: async (s: string) => ({ tenantId: t, scopeId: s, capturedAt: new Date().toISOString(), tables: [], stores: [] }),
       // A move exports stamped (#1722); a deployment that predates the stamp answers none.
       exportScopeStamped: async () => ({ tables: [], loadStamp: null, revision: null }),
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       // The copy lands with the grants live and no marker; the carried list (#1742) goes back
       // off in the same event, as the real `/internal/restore` does.

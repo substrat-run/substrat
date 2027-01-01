@@ -1,3 +1,4 @@
+import type { EgressPolicyView, EgressTenantPolicy } from '@substrat-run/contracts';
 import type {
   AdminLogEntry,
   AppMachineClientOutcome,
@@ -738,6 +739,11 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares`);
   }
 
+  /** #4806: the address to point a connection's provider at, or null for one that takes no webhook now. */
+  connectionWebhookAddress(connectionId: string): Promise<{ address: string | null }> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/webhook-address`);
+  }
+
   /** #4823: let one scope bind the tenant's connection; the plane refuses unless `sharedBy` is the person who connected it. */
   shareConnectionScope(connectionId: string, scopeId: ScopeId, sharedBy: string): Promise<ConnectionShares> {
     return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares/${encodeURIComponent(scopeId)}`, {
@@ -965,9 +971,9 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * wipes on that copy, or refuses with `names_bound` (copy whole) while a name still resolves to the app.
    * The copy is always the plane's own and always from after the archive, so no earlier copy is named here.
    */
-  async reapScopeAsJob(scopeId: ScopeId): Promise<{ copying: boolean }> {
-    const answer = await this.post<{ status?: string } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { copyAs: 'job' });
-    return { copying: answer?.status === 'copying' };
+  async reapScopeAsJob(scopeId: ScopeId): Promise<{ copying: boolean; storageStranded: boolean }> {
+    const answer = await this.post<{ status?: string; storageStranded?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { copyAs: 'job' });
+    return { copying: answer?.status === 'copying', storageStranded: answer?.storageStranded === true };
   }
 
   /**
@@ -1028,14 +1034,17 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /** Every hostname across all of this tenant's scopes — the account-level Domains list. */
-  listTenantHostnames(): Promise<HostnameBindingRow[]> {
-    const q = new URLSearchParams({ tenantId: this.tenantId });
+  listTenantHostnames(held?: 'only'): Promise<HostnameBindingRow[]> {
+    const q = new URLSearchParams({ tenantId: this.tenantId, ...(held ? { held } : {}) });
     return this.listAll<HostnameBindingRow>(`/hostnames?${q}`);
   }
 
-  /** One page of the tenant's hostnames (keyset on the hostname) — the paged Domains read. */
-  listTenantHostnamesPage(page: ListPage): Promise<Page<HostnameBindingRow>> {
-    const q = new URLSearchParams({ tenantId: this.tenantId });
+  /**
+   * One page of the tenant's hostnames (keyset on the hostname) — the paged Domains read. The names
+   * an archived app keeps are a list of their own (`held: 'only'`).
+   */
+  listTenantHostnamesPage(page: ListPage, held?: 'only'): Promise<Page<HostnameBindingRow>> {
+    const q = new URLSearchParams({ tenantId: this.tenantId, ...(held ? { held } : {}) });
     return this.page<HostnameBindingRow>(`/hostnames?${q}`, page);
   }
 
@@ -1921,6 +1930,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
         safetyCopiesSkipped?: { scopeId: string; reason: string }[];
         installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[];
         heldInstalls?: { suspended: number; archived: number; otherTeams: number };
+        warnings?: string[];
       }
     | undefined
   > {
@@ -2193,9 +2203,23 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.call<SnapshotRecord[]>(`/tenants/${this.tenantId}/scopes/${scopeId}/snapshots`);
   }
 
-  /** Reap one snapshot. The CP refuses anything that is not a fork (409). `storageStranded` as `reapScope`'s. */
-  async deleteSnapshot(snapshotScopeId: ScopeId): Promise<{ storageStranded: boolean }> {
-    const answer = await this.call<{ storageStranded?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${snapshotScopeId}`, { method: 'DELETE' });
+  /**
+   * Reap one snapshot. The CP refuses anything that is not a fork (409). `storageStranded` as `reapScope`'s.
+   * `backup` has the plane copy it first and refuse where it cannot; `withoutCopy` is a person's answer to that
+   * refusal (#5537). Both go to a route of their own, so a plane older than this dashboard refuses and deletes
+   * nothing. With neither it is deleted with no copy asked for.
+   */
+  async deleteSnapshot(
+    snapshotScopeId: ScopeId,
+    opts?: { backup: true } | { withoutCopy: { reason: string } },
+  ): Promise<{ storageStranded: boolean }> {
+    type Answer = { storageStranded?: unknown } | undefined;
+    const answer = opts
+      ? await this.call<Answer>(`/tenants/${this.tenantId}/scopes/${snapshotScopeId}/delete`, {
+          method: 'POST',
+          body: JSON.stringify('withoutCopy' in opts ? { withoutCopy: opts.withoutCopy } : {}),
+        })
+      : await this.call<Answer>(`/tenants/${this.tenantId}/scopes/${snapshotScopeId}`, { method: 'DELETE' });
     return { storageStranded: answer?.storageStranded === true };
   }
 
@@ -2371,12 +2395,14 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * bindings before the delete is sent — a foreign hostname reads as not bound,
    * never as deletable.
    */
-  async unbindHostname(scopeId: ScopeId, hostname: string): Promise<void> {
+  async unbindHostname(scopeId: ScopeId, hostname: string): Promise<'removed' | 'kept'> {
     const own = await this.listHostnames(scopeId);
     if (!own.some((h) => h.hostname === hostname.toLowerCase())) {
       throw substratError('not_found', `hostname '${hostname}' is not bound to this app`);
     }
-    return this.call(`/hostnames/${encodeURIComponent(hostname)}`, { method: 'DELETE' });
+    // `kept`: the app was archived since the list, and the name stays with the team.
+    const answer = await this.call<{ kept?: string } | undefined>(`/hostnames/${encodeURIComponent(hostname)}`, { method: 'DELETE' });
+    return answer?.kept ? 'kept' : 'removed';
   }
 
   /**
@@ -2476,6 +2502,17 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   setPeerBinding(scopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null): Promise<AuditedAnswer & { changed: boolean; previous: ScopeId | null }> {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/peer-bindings`, {
       method: 'PUT', body: JSON.stringify({ vertical, targetScopeId }),
+    });
+  }
+
+  /** D-91: the tenant's own egress policy for one app, by the name its scope runs. */
+  egressPolicy(vertical: string): Promise<EgressPolicyView> {
+    return this.call(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(vertical)}/egress-policy`);
+  }
+
+  setEgressPolicy(vertical: string, policy: EgressTenantPolicy | null): Promise<EgressPolicyView> {
+    return this.call(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(vertical)}/egress-policy`, {
+      method: 'PUT', body: JSON.stringify({ policy }),
     });
   }
 

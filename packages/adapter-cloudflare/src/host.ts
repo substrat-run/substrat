@@ -1,5 +1,7 @@
-import { scopeMovedOf } from './scope-moved.js';
-import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+import { knowingMoves } from './scope-moved.js';
+import type {
+  EgressTenantPolicy,
+  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -8,6 +10,7 @@ import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
 import { connectorRoutePayload, EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import {
+  egressTenantPolicySchema,
   delegatedReadParams,
   operationSeriesCount,
   fromWireFailure,
@@ -272,6 +275,7 @@ import {
   type PrincipalId,
   type ProcessRunStatus,
   type PromoteSafetyCopy,
+  type PublishApproval,
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
@@ -398,6 +402,7 @@ import {
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
+  moveUnheldOf,
   prePromoteSnapshotExpiresAt,
   jobSystemKeysOf,
   jobKeySeats,
@@ -510,6 +515,8 @@ import {
   type CarriedAway,
   type KeptCopy,
   type LoadMarker,
+  type MoveSealAnswer,
+  type MoveSealCall,
   KEPT_COPY_REFUSAL,
   capabilityTokenHash,
   checkBecomeInput,
@@ -617,6 +624,7 @@ import {
   type FleetScopePage,
   type ScopeListing,
   type ScopeHost,
+  type DeleteSnapshotOptions,
   type ScopeStub,
   type PersonScopeOptions,
   type ScopeStubOptions,
@@ -1074,6 +1082,9 @@ export interface ControlPlaneStub {
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
+  /** D-91: the tenant's own egress policy for one app; called through `reply`. */
+  setEgressPolicy(tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit: AdminEntry): Promise<{ changed: boolean; before: EgressPolicyAnswer }>;
+  egressPolicyOf(tenantId: string, vertical: string): Promise<EgressPolicyAnswer>;
   backgroundHoldOf(tenantId: string): Promise<string | null>;
   tenantStatusOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
@@ -1402,9 +1413,9 @@ export interface ControlPlaneStub {
     },
     audit?: AdminEntry,
   ): Promise<boolean>;
-  deleteHostname(hostname: string, owner?: { tenantId: string; scopeId: string }, audit?: AdminEntry): Promise<{ tenant_id: string; scope_id: string; status: string } | null>;
+  deleteHostname(hostname: string, owner?: { tenantId: string; scopeId: string }, audit?: AdminEntry, free?: boolean): Promise<{ tenant_id: string; scope_id: string; status: string } | { kept: true } | null>;
   listHostnames(
-    filter: { tenantId?: string; scopeId?: string; status?: string; verticalSlug?: string } & ListPage,
+    filter: { tenantId?: string; scopeId?: string; status?: string; verticalSlug?: string; held?: 'include' | 'only' } & ListPage,
   ): Promise<HostnameRow[]>;
   readVertical(slug: string): Promise<VerticalRow | undefined>;
   insertVertical(slug: string, name: string, source: string, ownerTenant: string | null, envSpec: string | null, installSpec: string | null, listed: number, createdAt: string,
@@ -1418,7 +1429,7 @@ export interface ControlPlaneStub {
   updateVerticalTenantProvisioner(slug: string, granted: number, audit: AdminEntry): Promise<void>;
   updateVerticalEmailSender(slug: string, granted: number, audit: AdminEntry): Promise<void>;
   updateVerticalTraceSampling(slug: string, serving: number, previews: number, audit: AdminEntry): Promise<void>;
-  deleteVertical(slug: string, audit: AdminEntry, until?: string): Promise<void>;
+  deleteVertical(slug: string, audit: AdminEntry, until?: string, nameTenant?: boolean): Promise<void>;
   listVerticals(page?: ListPage): Promise<VerticalRow[]>;
   readVersion(id: string): Promise<VersionRow | undefined>;
   insertVersion(v: {
@@ -1468,6 +1479,7 @@ export interface ControlPlaneStub {
   markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit: AdminEntry,
     deadlines?: { archivedBy?: string; deletingBy?: string }): Promise<void>;
   scopeStoresFencedAt(tenantId: string, scopeId: string): Promise<string | null>;
+  scopeReapClaimedAt(tenantId: string, scopeId: string): Promise<string | null>;
   settleScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string, loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null, ifPending?: boolean): Promise<boolean>;
   touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): Promise<void>;
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs?: number): Promise<{ renewedAt: number; leaseUntil: string } | null>;
@@ -1510,6 +1522,11 @@ export interface ControlPlaneStub {
   /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`); #4134: none for a version the scope does not serve. */
   beginScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, versionId?: string, unrecorded?: boolean): Promise<{ hold: string } | { refused: 'busy' | 'not_found' | 'recorded' }>;
   abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): Promise<void>;
+  /** A settings delivery under way (`SCOPE_MARK_MS`): any number at once, none while the scope is being moved. */
+  markScopeSettings(tenantId: string, scopeId: string): Promise<{ mark: string; versionId: string | null; servingRef: string | null } | { refused: 'moving' | 'not_found' }>;
+  /** The scope is being moved to another script: given while nothing is delivered to it, and judged by the bind that names it. */
+  markScopeMove(tenantId: string, scopeId: string, moveId: string): Promise<{ mark: string } | { refused: 'delivering' | 'moving' | 'not_found' }>;
+  releaseScopeMark(tenantId: string, scopeId: string, mark: string): Promise<void>;
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
     expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
   /** #2555: `onlyWhile` removes the scope only if still in that status, judged in the DO's unit. */
@@ -2092,13 +2109,12 @@ interface ScopeStubRpc {
   closeWorldBuild(at: string): Promise<boolean>;
   /** Mark the scope a copy (#2005); whether this call stamped it. */
   markCopy(): Promise<boolean>;
-  noteServed(tenantId: TenantId, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean }>;
-  /** The lifecycle the platform last delivered to this scope (#1713), or null for none. */
-  lifecycle(): Promise<StoredScopeLifecycle | null>;
+  noteServed(tenantId: TenantId, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean; keptCopy?: true }>;
+  /** What a background pass holds the scope's work by (#1713, #1722); scope code from before #1722's half answers the lifecycle alone. */
+  lifecycle(background: true): Promise<StoredScopeLifecycle | null | Required<BackgroundHold>>;
   /** #2016: how `tenantId` reads against the scope's record, and its lifecycle — one door's read. */
-  admission(tenantId: TenantId): Promise<{
+  admission(tenantId: TenantId): Promise<BackgroundHold & {
     verdict: TenantVerdict;
-    lifecycle: StoredScopeLifecycle | null;
     /** #2995: the scope's type and parent as its storage holds them. */
     type: string;
     parent: string | null;
@@ -3055,6 +3071,7 @@ interface ScopeStubRpc {
   commitStagedDumpCheckedPlatform: ScopeStubRpc['commitStagedDumpChecked'];
   commitStagedDumpJudgedPlatform: ScopeStubRpc['commitStagedDumpJudged'];
   loadMarkerPlatform(): Promise<LoadMarker>;
+  moveSealPlatform(call: MoveSealCall): Promise<MoveSealAnswer>;
   wipeCarriedPlatform(
     scopeId: ScopeId,
     expectLoadStamp: string | null,
@@ -3103,6 +3120,7 @@ interface ScopeStubRpc {
     revision: string | null,
     markCopy?: boolean,
     loadStamp?: string | null,
+    mark?: KeptCopy,
   ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   /** Wipe this scope's storage — the reap half of deleteSnapshot (§9). */
   destroyStorage(): Promise<void>;
@@ -3405,9 +3423,17 @@ export interface LifecycleDelegation {
  */
 const BACKGROUND_DOORS: ReadonlySet<string> = new Set(['drainDue', 'runDueJobs', 'startJobRun', 'dispatchConnector', 'runDueSchedules']);
 
-/** Whether a delivered lifecycle holds a scope's background work: held (#1713), or paused now (D-88). */
-const heldForBackground = (lifecycle: StoredScopeLifecycle | null): boolean =>
-  lifecycleRefusal(lifecycle) !== null || backgroundPauseRefusal(lifecycle, new Date()) !== null;
+/** What a CP-less scope's own storage says of its background work, read in one call. */
+interface BackgroundHold {
+  lifecycle: StoredScopeLifecycle | null;
+  /** #1722: the store is a kept copy. The scope runs where it was carried, so this one runs none of its work.
+   *  Absent from scope code that does not say. */
+  keptCopy?: boolean;
+}
+
+/** Whether a scope's background work is held: its lifecycle holds it (#1713), it is paused now (D-88), or this is a kept copy (#1722). */
+const heldForBackground = ({ lifecycle, keptCopy }: BackgroundHold): boolean =>
+  keptCopy === true || lifecycleRefusal(lifecycle) !== null || backgroundPauseRefusal(lifecycle, new Date()) !== null;
 
 /**
  * How far ahead of the clock a held lifecycle epoch may be and still be learned past (#1713). An
@@ -6397,6 +6423,11 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.scopeStub(scopeId).loadMarkerPlatform();
   }
 
+  /** Hold this scope's store still while a move changes its route, or let it go (`MoveSealCall`), behind `/internal/move-seal`. */
+  async moveSealLocal(scopeId: ScopeId, call: MoveSealCall): Promise<MoveSealAnswer> {
+    return this.scopeStub(scopeId).moveSealPlatform(call);
+  }
+
   /**
    * Wipe the copy a carry left in THIS deployment (#1722), behind the vertical's
    * `/internal/wipe-carried`: only if nothing was loaded into the scope's DO since the stamp
@@ -6425,7 +6456,7 @@ export class CloudflareScopeHost implements ScopeHost {
     });
   }
 
-  /** Release a kept copy that is the live store after all (#1722), at the revision read. */
+  /** Release a kept copy that is the live store after all (#1722), at the mark read, else at the revision read. */
   async releaseKeptCopyLocal(
     scopeId: ScopeId,
     revision: string | null,
@@ -6433,9 +6464,13 @@ export class CloudflareScopeHost implements ScopeHost {
     markCopy?: ScopeLineage,
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`; a replaced store is refused. */
     loadStamp?: string | null,
+    /** The mark read, compared in place of `revision`: the app's own writes do not refuse this release. */
+    mark?: KeptCopy,
   ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
     if (markCopy) assertCopyLineage(markCopy);
-    return this.scopeStub(scopeId).releaseKeptCopyPlatform(revision, markCopy !== undefined, ...(loadStamp !== undefined ? [loadStamp] : []));
+    const stub = this.scopeStub(scopeId);
+    if (mark) return stub.releaseKeptCopyPlatform(revision, markCopy !== undefined, loadStamp, mark);
+    return stub.releaseKeptCopyPlatform(revision, markCopy !== undefined, ...(loadStamp !== undefined ? [loadStamp] : []));
   }
 
   /**
@@ -6469,9 +6504,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * The vertical's surface calls it where it notes the scope on its sweeper's roster: provision, seat
    * and reconcile. Made where the scope is served, through the object's door: a move's hold waits it
    * out, so it never writes into a source whose work state the move has already taken. Where a facet
-   * serves the scope, the facet refuses it and its supervisor keeps asking the sweeper.
+   * serves the scope, the facet refuses it and its supervisor keeps asking the sweeper. `keptCopy`: the
+   * scope's store here is marked a kept copy (#1722), which the platform settles against the route.
    */
-  async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }> {
+  async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean; keptCopy?: true }> {
     // K-74: with the executors this fetch-path host names, so the scope notes the digest its alarm is compared with.
     return this.scopeStub(scopeId).noteServed(tenantId, this.executorSubscribers());
   }
@@ -8257,12 +8293,12 @@ export class CloudflareScopeHost implements ScopeHost {
     return snapshotId;
   }
 
-  async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+  async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: DeleteSnapshotOptions): Promise<void> {
     const rec = await this.cp.getScopeRecord(tenantId, scopeId);
-    await withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.deleteSnapshotHeld(actor, tenantId, scopeId));
+    await withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.deleteSnapshotHeld(actor, tenantId, scopeId, opts));
   }
 
-  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: DeleteSnapshotOptions): Promise<void> {
     // The refusal that keeps this narrow: only a throwaway PREVIEW may be hard-deleted —
     // a FORK (`forkedFrom` set) or a clean-room preview (`kind === 'preview'`, source-less,
     // #509 ask (b)). A PRIMARY scope keeps the platform's tombstone-only rule (archive it).
@@ -8285,6 +8321,7 @@ export class CloudflareScopeHost implements ScopeHost {
       forkedAt: rec.forkedAt,
       expiresAt: rec.expiresAt,
       kind: rec.kind,
+      ...(opts?.withoutCopy ? { withoutCopy: { reason: opts.withoutCopy.reason } } : {}),
     });
   }
 
@@ -8318,7 +8355,7 @@ export class CloudflareScopeHost implements ScopeHost {
       } catch {
         // deliberately swallowed — the rethrow below is the real signal
       }
-      throw scopeMovedOf(err) ?? err;
+      throw err;
     }
   }
 
@@ -11874,11 +11911,14 @@ export class CloudflareScopeHost implements ScopeHost {
           validationRecords: fields.validationRecords.length ? JSON.stringify(fields.validationRecords) : null,
         }, this.adminEntry(actor, 'setHostnameIssuance', { tenantId: null }, null, { status: fields.status, note: fields.note ?? null }));
       },
-      unbindHostname: async (actor, raw: string, owner) => {
+      unbindHostname: async (actor, raw: string, owner, opts) => {
         const hostname = raw.toLowerCase(); // DNS is case-insensitive; the map is normalized
-        // The row the delete removed, so an owner is judged by the delete itself (#2285).
-        await this.directory('deleteHostname', hostname, owner,
-          this.adminEntry(actor, 'unbindHostname', { tenantId: null }, null, null));
+        const free = opts?.free === true;
+        // The row the delete removed, so an owner and the hold are judged by the delete itself (#2285).
+        const answer = (await this.directory('deleteHostname', hostname, owner,
+          this.adminEntry(actor, 'unbindHostname', { tenantId: null }, null, free ? { freed: true } : null),
+          free)) as { kept?: true } | null;
+        return answer === null ? 'absent' : answer.kept ? 'kept' : 'removed';
       },
       listHostnames: async (actor, filter) => {
         const rows = await this.cp.listHostnames({
@@ -11886,6 +11926,7 @@ export class CloudflareScopeHost implements ScopeHost {
           scopeId: filter?.scopeId,
           status: filter?.status,
           verticalSlug: filter?.verticalSlug,
+          held: filter?.held,
           limit: filter?.limit,
           cursor: filter?.cursor,
           order: filter?.order,
@@ -12201,13 +12242,13 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('updateVerticalTraceSampling', slug, rates.serving, rates.previews,
           this.adminEntry(actor, 'setVerticalTraceSampling', { tenantId: null }, null, rates));
       },
-      deleteVertical: async (actor, slug: string) => {
+      deleteVertical: async (actor, slug: string, opts?: { nameTenant?: boolean }) => {
         // Refused while any restorable scope is bound (the DO counts them in the delete's unit).
         // `reaped` is terminal history and never blocks. Deployed dispatch scripts are NOT reaped
         // here — they become orphans for the cleanup script (#248). #2501: the period's `until`
         // is read here, on the clock its `since` was.
         await this.directory('deleteVertical', slug,
-          this.adminEntry(actor, 'deleteVertical', { tenantId: null }, null, null), verticalOwnerNow());
+          this.adminEntry(actor, 'deleteVertical', { tenantId: null }, null, null), verticalOwnerNow(), opts?.nameTenant === true);
       },
       listVerticalOwners: async (actor, slug: string) => {
         const periods = (await this.cp.listVerticalOwners(slug)).map((p) => verticalOwnerPeriod.parse(p));
@@ -12260,7 +12301,7 @@ export class CloudflareScopeHost implements ScopeHost {
         channel,
         versionId: string,
         acknowledge?: PromotionAcknowledgement,
-        options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[] },
+        options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[]; judgedBase?: string | null; approval?: PublishApproval },
       ) => {
         const incoming = await this.cp.readVersion(versionId);
         if (!incoming) throw substratError('not_found', `unknown version ${versionId}`);
@@ -12289,6 +12330,8 @@ export class CloudflareScopeHost implements ScopeHost {
             })();
         const current = target ? { version_id: target.versionId } : await this.cp.readChannel(verticalSlug, channel);
         const outgoing = current ? await this.cp.readVersion(current.version_id) : undefined;
+        // The caller's own gate was judged against another version than this promote is.
+        if (options?.judgedBase !== undefined && options.judgedBase !== (outgoing?.id ?? null)) throw promoteRaceRefusal(channel);
         const ack = promotionAcknowledgement.parse(acknowledge ?? {});
 
         // The owning tenant's live scopes a PRIVATE prod promote re-points — below for an embedded
@@ -12403,7 +12446,7 @@ export class CloudflareScopeHost implements ScopeHost {
               'promoteVersion',
               { tenantId: null, vertical: verticalSlug },
               outgoing ? { versionId: outgoing.id, version: outgoing.version } : null,
-              { channel, versionId, version: incoming.version, earlierMajor: target.major, acknowledged: ack },
+              { channel, versionId, version: incoming.version, earlierMajor: target.major, acknowledged: ack, ...(options?.approval ? { approval: options.approval } : {}) },
             ), breakingWithinMajor);
           if (!judged) throw promoteRaceRefusal(channel);
           return;
@@ -12431,7 +12474,7 @@ export class CloudflareScopeHost implements ScopeHost {
           'promoteVersion',
           { tenantId: null, vertical: verticalSlug },
           outgoing ? { versionId: outgoing.id, version: outgoing.version } : null,
-          { channel, versionId, version: incoming.version, acknowledged: ack, ...(options?.safetyCopies?.length ? { safetyCopies: options.safetyCopies } : {}) },
+          { channel, versionId, version: incoming.version, acknowledged: ack, ...(options?.safetyCopies?.length ? { safetyCopies: options.safetyCopies } : {}), ...(options?.approval ? { approval: options.approval } : {}) },
         ), breakingWithinMajor);
         if (!moved) throw promoteRaceRefusal(channel);
         // For a PRIVATE vertical, prod IS what the owner's apps run: re-point the
@@ -12571,6 +12614,8 @@ export class CloudflareScopeHost implements ScopeHost {
             ...(opts?.expectedServing ? { expectedServing: opts.expectedServing } : {}),
             // #3638: an environment's acknowledgement is recorded with this bind, as a serve's is with its record.
             ...(ack.exportBreak || envAck ? { acknowledged: { ...ack, ...envAck } } : {}),
+            ...(opts?.approval ? { approval: opts.approval } : {}),
+            ...moveUnheldOf(opts?.confirmMove),
           });
         // #3638: through `reply`, so an environment's checkpoint refusal arrives with its code and reason.
         if (!await this.directory('bindScopeVersionJudged', scopeId, versionId, v.vertical_slug, opts?.expectedVersionId,
@@ -12597,6 +12642,7 @@ export class CloudflareScopeHost implements ScopeHost {
           opts?.archivedBy === undefined && opts?.deletingBy === undefined ? undefined : opts);
       },
       scopeStoresFencedAt: async (_actor, tenantId, scopeId) => this.cp.scopeStoresFencedAt(tenantId, scopeId),
+      scopeReapClaimedAt: async (_actor, tenantId, scopeId) => this.cp.scopeReapClaimedAt(tenantId, scopeId),
       beginScopeScriptReap: async (_actor, tenantId, scopeId, opts) => {
         const result = await this.cp.beginScopeScriptReap(tenantId, scopeId, opts?.expiredBy, opts?.unlessEnvironment);
         if (result.startsWith('environment:')) throw environmentReapRefusal(result.slice('environment:'.length));
@@ -12852,7 +12898,7 @@ export class CloudflareScopeHost implements ScopeHost {
         if (!await this.cp.setScopeServingRef(scopeId, servingRef, opts?.expectedErasureEpoch, opts?.confirmMove,
           this.adminEntry(actor, 'setScopeServingRef', { tenantId, scopeId },
             { servingRef: scope.serving_ref ?? null },
-            { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}) }))) {
+            { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}), ...moveUnheldOf(opts?.confirmMove) }))) {
           throw substratError('precondition_failed', 'scope erasure or reap changed; reload and retry');
         }
         if (opts?.confirmMove) await this.deliverLifecycles(actor, { tenantId, scopeId, moved: true });
@@ -12864,8 +12910,8 @@ export class CloudflareScopeHost implements ScopeHost {
           actor,
           'resolveKeptCopy',
           { tenantId, scopeId },
-          { script: r.script, keptAt: r.keptAt, revision: r.revisionBefore },
-          { action: r.action, liveScript: r.liveScript, revision: r.revisionAfter },
+          { script: r.script, keptAt: r.keptAt, revision: r.revisionBefore, ...(r.tables ? { tables: r.tables } : {}), ...(r.signInRecords ? { signInRecords: r.signInRecords } : {}) },
+          { action: r.action, liveScript: r.liveScript, revision: r.revisionAfter, ...(r.outcome ? { outcome: r.outcome } : {}) },
         );
       },
       setScopeExpiresAt: async (actor, tenantId, scopeId, expiresAt) => {
@@ -12896,6 +12942,21 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       abandonScopeSignIn: async (_actor, tenantId, scopeId, hold) => {
         await this.cp.abandonScopeSignIn(tenantId, scopeId, hold);
+      },
+      markScopeSettings: async (_actor, tenantId, scopeId) => {
+        const marked = await this.cp.markScopeSettings(tenantId, scopeId);
+        if ('mark' in marked) return { mark: marked.mark, versionId: marked.versionId, servingRef: marked.servingRef };
+        if (marked.refused === 'moving') return null;
+        throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      },
+      releaseScopeSettings: async (_actor, tenantId, scopeId, mark) => {
+        await this.cp.releaseScopeMark(tenantId, scopeId, mark);
+      },
+      markScopeMove: async (_actor, tenantId, scopeId, moveId) => {
+        const marked = await this.cp.markScopeMove(tenantId, scopeId, moveId);
+        if ('mark' in marked) return { mark: marked.mark };
+        if (marked.refused !== 'not_found') return { refused: marked.refused };
+        throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
       },
       scopeSignIn: async (actor, tenantId, scopeId) => {
         const row = await this.cp.getScopeRecord(tenantId, scopeId);
@@ -13131,6 +13192,11 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const changed of paused.changed ?? paused.tenants) await this.deliverLifecycles(actor, { tenantId: changed as TenantId });
         return { payer: paused.payer as TenantId, tenants: paused.tenants.map((t) => t as TenantId) };
       },
+      setEgressPolicy: async (actor, tenantId, vertical: string, policy: EgressTenantPolicy | null) =>
+        // Judged on the stored policies and audited in the DO's one write; it fills `before` and `after`.
+        this.directory('setEgressPolicy', tenantId, verticalSlug.parse(vertical), policy === null ? null : egressTenantPolicySchema.parse(policy),
+          this.adminEntry(actor, 'setEgressPolicy', { tenantId, vertical }, null, null)),
+      egressPolicyOf: async (_actor, tenantId, vertical: string) => this.cp.egressPolicyOf(tenantId, vertical),
       backgroundPauseOf: async (_actor, tenantId) => this.cp.backgroundPauseOf(tenantId),
       backgroundHoldOf: async (_actor, tenantId) => this.cp.backgroundHoldOf(tenantId),
       tenantStatusOf: async (_actor, tenantId) => {
@@ -13960,7 +14026,9 @@ export class CloudflareScopeHost implements ScopeHost {
         // from ever landing on an app that is still online (§4.4). `force` is the
         // deliberate-teardown bypass (tenant reap / retention sweep), where every name is
         // released below instead; the interactive per-scope reap never sets it.
-        const bound = opts?.force ? [] : await this.cp.listHostnames({ scopeId, limit: 1 });
+        // A platform name the archive keeps is not listed: it stays with the reaped scope. With the
+        // tenant named, a cut-over tenant's own object answers.
+        const bound = opts?.force ? [] : await this.cp.listHostnames({ tenantId, scopeId, limit: 1 });
         if (bound.length > 0) {
           throw substratError('conflict',
             `scope ${scopeId} still resolves hostname '${bound[0]!.hostname}' — ` +
@@ -15515,10 +15583,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * under the wrong tenant meets K-3's refusal at the door instead of relying on the permission
    * gate's grant data to deny it.
    *
-   * Answers with the lifecycle the CP-less scope holds (#1713), read in the same DO call as the
-   * pair check, so an `assertLive` door still costs one round-trip; a door that reads the scope
-   * without the lifecycle half pays the one DO call the pair check needs. Null with a directory,
-   * whose refusal already covered the lifecycle.
+   * Answers with the lifecycle the CP-less scope holds (#1713) and whether its store is a kept copy
+   * (#1722), read in the same DO call as the pair check, so an `assertLive` door still costs one
+   * round-trip; a door that reads the scope without the lifecycle half pays the one DO call the pair
+   * check needs. Neither holds anything with a directory, whose refusal already covered the lifecycle.
    */
   private async validateScopeAccess(
     tenantId: TenantId,
@@ -15527,15 +15595,15 @@ export class CloudflareScopeHost implements ScopeHost {
     door: string,
     /** #2995: filled, on a CP-less host, with the scope's type and parent as its storage holds them. */
     held?: ScopeLinkHeld,
-  ): Promise<StoredScopeLifecycle | null> {
+  ): Promise<BackgroundHold> {
     const refusal = await this.cp.scopeAccessRefusal(tenantId, scopeId);
     if (refusal) {
       throw refusal.code
         ? substratError(refusal.code, refusal.message, refusal.reason ? { reason: refusal.reason } : undefined)
         : new Error(refusal.message);
     }
-    if (!this.cpLess) return null;
-    const { verdict, lifecycle, type, parent } = await this.scopeStub(scopeId).admission(tenantId);
+    if (!this.cpLess) return { lifecycle: null };
+    const { verdict, lifecycle, keptCopy, type, parent } = await this.scopeStub(scopeId).admission(tenantId);
     if (held) {
       held.type = type;
       held.parent = parent;
@@ -15547,7 +15615,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // The caller meets the foreign pair's refusal, word for word; only the log tells them apart.
     if (verdict === 'unknown') console.warn(JSON.stringify(tenantUnrecordedRefusedLine(tenantId, scopeId, door)));
     if (verdict === 'foreign' || verdict === 'unknown') throw unknownScopeForTenant(tenantId, scopeId);
-    return lifecycle;
+    return { lifecycle, ...(keptCopy !== undefined ? { keptCopy } : {}) };
   }
 
   /**
@@ -15566,13 +15634,17 @@ export class CloudflareScopeHost implements ScopeHost {
    * grants) keep `validateScopeAccess` alone: an operator still reads a suspended scope.
    */
   private async assertLive(tenantId: TenantId, scopeId: ScopeId, door: string, held?: ScopeLinkHeld): Promise<void> {
-    const lifecycle = await this.validateScopeAccess(tenantId, scopeId, door, held);
+    const { lifecycle, keptCopy } = await this.validateScopeAccess(tenantId, scopeId, door, held);
     const refusal = lifecycleRefusal(lifecycle, { tenantId, scopeId });
     if (refusal) throw substratError('conflict', refusal, { reason: SCOPE_GATE_REASONS.notActive });
     // D-88: a paused scope's background doors are held as a suspended scope's are, so the work is
     // left due and the next pass after the pause runs it. A request's doors stay open: the scope
     // answers reads, and refuses a write itself (`allowancePauseWriteRefusal`).
+    // #1722: a kept copy's are held the same way, until it is released.
     if (BACKGROUND_DOORS.has(door)) {
+      if (keptCopy) {
+        throw substratError('conflict', `this copy of the scope is kept and runs no background work (${tenantId}, ${scopeId})`, { reason: SCOPE_GATE_REASONS.notActive });
+      }
       const paused = backgroundPauseRefusal(lifecycle, new Date(), { tenantId, scopeId });
       if (paused) throw substratError('conflict', paused, { reason: SCOPE_GATE_REASONS.notActive });
     }
@@ -15910,13 +15982,15 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
-   * Whether a CP-less host holds this scope's work (#1713): `assertLive`'s predicate, answered
+   * Whether a CP-less host holds this scope's background work (#1713, #1722): `assertLive`'s predicate, answered
    * rather than thrown, for the entry points that defer instead of refusing — a sweep pass, a
    * schedule run, an executor drain. Always false on a host with a directory, whose entry
    * points ask the directory themselves.
    */
   async lifecycleHeld(scopeId: ScopeId): Promise<boolean> {
-    return this.cpLess && heldForBackground(await this.scopeStub(scopeId).lifecycle());
+    if (!this.cpLess) return false;
+    const held = await this.scopeStub(scopeId).lifecycle(true);
+    return heldForBackground(held !== null && 'keptCopy' in held ? held : { lifecycle: held });
   }
 
   /**
@@ -16249,7 +16323,7 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   private scopeStub(scopeId: ScopeId): ScopeStubRpc {
-    return servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs, this.platformProof);
+    return knowingMoves(servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs, this.platformProof));
   }
 
   /**

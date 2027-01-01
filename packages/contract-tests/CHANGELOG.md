@@ -1,5 +1,146 @@
 # @substrat-run/contract-tests
 
+## 0.311.0
+
+### Minor Changes
+
+- 4506f1f: Platform staff can look at what a move of a scope is refused for in its target script, data or sign-in records, and let it go. The discard takes the marker they were shown, is refused if anything changed since, and is recorded in the admin log with what was there, counted. Sign-in records that could not be removed are shown again.
+- d4ebb3a: A tenant's own egress policy per app: `HostAdmin.setEgressPolicy` and `egressPolicyOf`, audited and stored on the tenant's row, `GET` and `PUT /tenants/:tenantId/verticals/:slug/egress-policy`, and the policy on the directory's answer about a gated caller. Deleting an app removes every tenant's policy for it. It narrows the hosts an app declares, and holds only calls that leave through the egress gate.
+
+### Patch Changes
+
+- e8fe25b: A team's last apps on one script, removed at the same time, take the team's sessions there with them. `HostAdmin.scopeReapClaimedAt` says when a removal claimed a scope.
+- Updated dependencies [4355319]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [3913966]
+- Updated dependencies [a102a0a]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [4506f1f]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/contracts@0.299.0
+  - @substrat-run/kernel@0.311.0
+
+## 0.310.0
+
+### Minor Changes
+
+- 43f73e0: For the teams a control plane names (`publishApprovalTeams`, none by default), an owner or admin of the team publishes the first version of an app made in the builder and every version that changes its permissions or data. The admin log records who approved it and why that was needed. What a schedule runs with counts as permissions. `builtForScope` is taken from staff alone when an app is registered over HTTP: the platform records it from a scope builder's own sign-in.
+- 9a46499: An archived app keeps its platform address: only its own team can bind the name again. `unbindHostname` now answers `removed`, `kept` or `absent`, and `listHostnames` leaves kept names out unless asked with `held`.
+
+### Patch Changes
+
+- 563c3e8: A move of a scope to another script asks the script what it holds of the scope before anything is written. Data that no move on record left there, or a script that cannot say, refuses the move with a 409 and changes nothing. A copy made again within a move replaces that move's own copy alone. A move that ended early can be sent again.
+- 1bfa562: A moved scope is served only from the move's own copy, and only where that holds what the source confirmed: writes are refused while the route changes (503, `scope_moving`, send again), and the old copy takes none after it. The answer and the admin log name an end that could not be held (`sourceNotSealed`, `targetNotHeld`).
+- 386a14a: A person's erasure revokes the links they made and any sign-in link to their seat, closes an owner seat they had not claimed, and deletes the refresh tokens kept for their sign-in. Removing a member deletes those tokens too, where the sign-in is bound nowhere else.
+- 92c4e5d: A kept copy runs no schedules. A mark left on the copy a scope is served from is taken off by the move, the clean-up pass and the reconcile.
+- 386a14a: Removing an app clears its sign-in records. A script that cannot answer is named in `signInRecordsLeft` and asked again.
+- Updated dependencies [84a5792]
+- Updated dependencies [563c3e8]
+- Updated dependencies [1bfa562]
+- Updated dependencies [a94594d]
+- Updated dependencies [43f73e0]
+- Updated dependencies [a832c43]
+- Updated dependencies [9a46499]
+- Updated dependencies [0387215]
+- Updated dependencies [b570c6b]
+- Updated dependencies [386a14a]
+- Updated dependencies [08b7e0d]
+- Updated dependencies [b7b090e]
+- Updated dependencies [c4e0120]
+- Updated dependencies [ba25109]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [bb6d267]
+- Updated dependencies [029464d]
+  - @substrat-run/contracts@0.298.0
+  - @substrat-run/kernel@0.310.0
+
+## 0.309.0
+
+### Minor Changes
+
+- 2f6fc25: An access row is removed once its own shipment is confirmed (`HostAdmin.deleteShippedAccessLog`, which a host adds).
+- 504fc4d: `HostAdmin.deleteShippedAccessLog` takes the confirmed shipment (`ref`, `rows`), and the access-log drain's admin entry records it.
+- b1c6735: The connections view also shows a connection whose syncs keep failing (`syncFailing` on `GET /connections/health`), judged as `GET /failing-syncs` judges it; both read the sweep record through the new `HostAdmin.listConnectorSweepStreaks`, which judges at most 500 connections and says when there were more.
+- 179d6f6: A host option `afterScopeReturns` runs work once a suspended or archived scope is active again. A kick coalescer's pass can answer `gone`, which ends its object, or `rest`, which keeps the ask for a held producer until a kick or a set time.
+- 753904b: `paymentLandingConformanceSuite`: an app that lands checkouts runs it over its own landing operation, and is held to one row and one effect per payment, however often the payment lands.
+- f019d66: Staff can pause and resume a deployment region: `HostAdmin.recordRegionPause`, the `pauseRegion` and `resumeRegion` admin actions, and the staff client's `pauseRegion` / `resumeRegion`.
+- d636999: A restore into an app on its own deployment names what the app would be left without: the refusal, the admin row and the answer list the tables, indexes, triggers and views the deployment held that the load does not put back. The control plane reads them there before the load (`restoreScope`'s new optional `servingObjects`). For a build that answers no record of its own, the answer is read from the deployment after the load. A deployment that cannot be read stops no restore; the answer then holds no record, and the admin row holds the reason.
+- 1d3906b: A confirmed retirement plan is refused if a scope's status changed and changed back since. `HostAdmin` has a new read, `scopeLifecycleRevisions`.
+- 330e1b2: The message of every mail an app queues is cleared once its send is over, and the recipient and the refusal's reason 14 days later. Mail settled before this is counted, and cleared when the platform switches that on.
+
+### Patch Changes
+
+- d636999: A receiver that asks the delivery broker to wait (`DeliveryFailure`'s `waitMs`), or answers `429` or a `Retry-After`, is asked again after a second at the soonest, also when it names less. `BrokerTiming` gains the required field `minSlowDownMs`: code that writes out a whole `BrokerTiming` must add it; the `timing` options stay partial.
+- 1d8da41: `recordOpsFailure` takes `once`: a row with no tenant is not written again while the ledger holds one with its operation, stage, code, scope, app and version. `problemReasonOf` is exported from `control-plane-api`.
+- 733834c: Archiving an install checks its contract bindings again in the archive's own transaction, so one made while the archive is under way refuses it (#4401).
+- ad22f70: A subject erasure keeps a routed connector delivery: its event payload is emptied as the outbox row's is, and the delivery goes on without the event payload, with no text about it kept.
+- 46f0138: Staff can list the kept copies nobody has resolved yet (`GET /scope-copies/kept`), a page at a time, and resolving one settles its ledger entry. `listScopeScriptCopies` takes `afterCopy` to read the copy ledger across scopes.
+- 509b768: **Breaking for a self-hosted host with an `eventSink`.** The event drain now always seals personal data before it reaches the sink. `sealEventPayloads` is gone from `runPlatformSweep` and `drainScopeEvents`, with nothing in its place: leaving it unset used to ship those payloads in the clear.
+
+  - **Give the host a `secretBox`** (`webCryptoSecretBox(id, key)`) if it has none. Without one, a scope stops shipping at the first batch that carries personal data. Its events wait in the outbox, which grows meanwhile. None is lost, and they ship, sealed, once the key is there.
+  - **Your sink receives `{ __sealed: { keyId, ciphertext } }`** as the payload of an event with personal data. `HostAdmin.openSubjectPayloads` opens it, until the person is erased.
+  - `LakeSealAnswer` no longer has `seal: 'off'`.
+
+- d636999: A masked export keeps ids as they are, the ids inside references included (an app that uses an address as an id shows it in a masked file), says that it is masked, and is refused when restored over a live app; a backup taken of a copy loaded from such a file is refused there too; the restore's admin row says what was loaded and whether it was masked. An install in another deployment of the platform is a live app: a masked file goes into a preview of it.
+- 1585e10: A move onto a serving script copies again when the scope was written to while it was being moved, at most three times with a short wait before each, and is then refused with the scope served as it was. Every copy is a move of its own, with its own lease. A promote names each install it left, also one whose copy was written to before it was served or whose move took longer than a move may, and goes on; `intact` marks one that is served as it was. A move whose bind landed and whose answer was lost is answered as made. `settleScopeScriptCopy` takes `ifPending`.
+- a3b7eb6: A moved scope is reconciled at its new script.
+- b8e14ae: The failure ledger's contract: one row is read by its id through the list's cursor, on every adapter.
+- 6eb27f5: A sweep row may say `partial` and name the scopes its pass missed, and one whose outcome this build does not know reads as `unknown` instead of refusing the page.
+- d636999: A restore is refused before anything is written when one of the dump's scope stores holds a value no database column can, naming the store, the table and the column, as it already is for the scope's own tables.
+- 5703d7c: A schedule's failure and its scope's pulse no longer break each other's repeat hold: a failure is compared with the schedule's newest run and a pulse with its newest pulse (`SWEEP_REPEAT.newestWhere`).
+- Updated dependencies [840f478]
+- Updated dependencies [93ba9b1]
+- Updated dependencies [ee56590]
+- Updated dependencies [d636999]
+- Updated dependencies [2f6fc25]
+- Updated dependencies [504fc4d]
+- Updated dependencies [1d8da41]
+- Updated dependencies [157b7f9]
+- Updated dependencies [733834c]
+- Updated dependencies [0af1012]
+- Updated dependencies [7499e3b]
+- Updated dependencies [b1c6735]
+- Updated dependencies [ad22f70]
+- Updated dependencies [8346f3e]
+- Updated dependencies [bc702a3]
+- Updated dependencies [76e9c05]
+- Updated dependencies [812b9cc]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [66a4ba3]
+- Updated dependencies [46f0138]
+- Updated dependencies [d636999]
+- Updated dependencies [179d6f6]
+- Updated dependencies [509b768]
+- Updated dependencies [ad31b8b]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [e8185ac]
+- Updated dependencies [1585e10]
+- Updated dependencies [a3b7eb6]
+- Updated dependencies [66dcf84]
+- Updated dependencies [5088364]
+- Updated dependencies [753904b]
+- Updated dependencies [d636999]
+- Updated dependencies [6eb27f5]
+- Updated dependencies [f019d66]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [1d3906b]
+- Updated dependencies [4061bd6]
+- Updated dependencies [96f0143]
+- Updated dependencies [330e1b2]
+- Updated dependencies [d636999]
+- Updated dependencies [f4dc41d]
+- Updated dependencies [d636999]
+- Updated dependencies [5703d7c]
+- Updated dependencies [b8e14ae]
+- Updated dependencies [8bd0a23]
+  - @substrat-run/contracts@0.297.0
+  - @substrat-run/kernel@0.309.0
+
 ## 0.308.0
 
 ### Minor Changes

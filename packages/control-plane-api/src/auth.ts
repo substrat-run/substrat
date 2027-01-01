@@ -183,6 +183,12 @@ export interface BuilderIdentity {
    * address an install's owner seat is reserved for.
    */
   person?: BuilderPerson;
+  /**
+   * The login of a person's session, on every route, where `person` is set on the install routes alone.
+   * Read only where a publish asks who is calling (`publish-approval.ts`). A push token, a build and a
+   * scope builder's sign-in have none.
+   */
+  signedInAs?: { id: string };
 }
 
 /** #4599: who signed in, as a builder identity carries them. */
@@ -284,7 +290,7 @@ export type TenantServiceAuth = (
  */
 export type Principal =
   | { kind: 'staff'; actor: PlatformActorId }
-  | { kind: 'builder'; actor: PlatformActorId; tenantId: TenantId; tenantSlug: string; scope?: ScopeBuilderBound; build?: BuildBound; person?: BuilderPerson }
+  | { kind: 'builder'; actor: PlatformActorId; tenantId: TenantId; tenantSlug: string; scope?: ScopeBuilderBound; build?: BuildBound; person?: BuilderPerson; signedInAs?: { id: string } }
   // No `tenantSlug`: the only thing that reads one is the builder's bare-slug
   // prefixing (#417), and a tenant principal resolves a slug through the
   // `x-substrat-tenant` header instead — which the plane pins to this same tenant.

@@ -17,7 +17,9 @@ import {
   sweepNetApps,
   parseDirectoryLakeAdminWindow,
   parseDirectoryLakeReads,
+  teamsNamed,
   type AppSelection,
+  type TeamSelection,
 } from '@substrat-run/control-plane-api';
 import { parseDirectoryLakeCapture } from '@substrat-run/kernel';
 import { parseAppSwitch } from './delivery-broker-switch.js';
@@ -125,7 +127,7 @@ export interface SwitchInForce {
   readonly mode?: string;
   /** For a list: `all`, or how many apps it names, never which. */
   readonly apps?: 'all' | number;
-  /** For a delivery broker list: `all`, or how many entries it holds, tenant ids and `<tenant>:<app>` pairs together, never which. */
+  /** For a delivery broker list: `all`, or how many entries it holds, tenant ids and `<tenant>:<app>` pairs together, never which. For a list of teams: how many. */
   readonly entries?: 'all' | number;
   /** For a set of data sets: how many it names, never which. */
   readonly datasets?: number;
@@ -145,6 +147,11 @@ function ofSelection(setting: string, selection: AppSelection): SwitchInForce {
   if (selection.state === 'none') return { setting, state: 'off' };
   if (selection.state === 'refused') return { setting, state: 'unrecognised' };
   return { setting, state: 'selected', apps: appsOf(selection.apps) };
+}
+
+function ofTeams(setting: string, selection: TeamSelection): SwitchInForce {
+  if (selection.state === 'none') return { setting, state: 'off' };
+  return selection.state === 'refused' ? { setting, state: 'unrecognised' } : { setting, state: 'selected', entries: selection.teams.size };
 }
 
 function ofModed(
@@ -180,6 +187,7 @@ export interface SwitchesEnv {
   DIRECTORY_LAKE_ADMIN_ARCHIVE?: string;
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
   CREDENTIAL_RESOLVER?: string;
+  PUBLISH_APPROVAL_TEAMS?: string;
 }
 
 /**
@@ -284,6 +292,7 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofAdminArchive(env.DIRECTORY_LAKE_ADMIN_ARCHIVE),
     ofAdminWindow(env.DIRECTORY_LAKE_ADMIN_WINDOW_DAYS),
     ofOnOff('CREDENTIAL_RESOLVER', env.CREDENTIAL_RESOLVER, false),
+    ofTeams('PUBLISH_APPROVAL_TEAMS', teamsNamed(env.PUBLISH_APPROVAL_TEAMS)),
     ofSignedPath(env, 'relay'),
     ofSignedPath(env, 'peer'),
     ofSignedPath(env, 'platform'),

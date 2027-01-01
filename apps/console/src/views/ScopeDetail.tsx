@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { retireOutcomeOf, retireOutcomeWords } from '../lib/retire';
-import type { PlatformRetention, RetirePlan } from '@substrat-run/control-plane-api/browser';
+import { answerPlanRead, archiveAsConfirmed, retireOutcomeOf, retireOutcomeWords, type ArchiveAsk, type PlanRead } from '../lib/retire';
+import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
 import type { ScopeRuns } from '../lib/use-scope-run';
+import { ArchiveDialog } from '../patterns/ArchiveDialog';
 import { BackupsCard } from '../patterns/BackupsCard';
-import { archiveWindowNote, ownExpiryNote } from '../lib/scope-list';
 import { heldScopeAsks, type HeldScopeAcknowledgement, type HeldScopeCopy, type HostnameBinding, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Dialog, Input, KeyValue } from '../components';
 import {
@@ -95,11 +95,12 @@ function RefLink({ href, children }: { href: string | null; children: string }) 
  * type-the-slug gate rather than acting on click.
  */
 export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, hostnames, runtime, onBack, onChanged, onToast }: ScopeDetailProps) {
-  const [confirmReap, setConfirmReap] = useState(false);
   const [reapArmed, setReapArmed] = useState('');
   // #4696: the plan read when the reap dialog opens. The reap is held to it, and releases its names itself after its copy.
-  const [reapPlan, setReapPlan] = useState<{ plan: RetirePlan; names: number } | null>(null);
-  const [confirmArchive, setConfirmArchive] = useState(false);
+  // Null while the dialog is closed.
+  const [reapAsk, setReapAsk] = useState<PlanRead | null>(null);
+  // #5537: the plan read when the archive dialog opens; the archive is held to it. Null while the dialog is closed.
+  const [archiveAsk, setArchiveAsk] = useState<ArchiveAsk | null>(null);
   /** K-79: the copy taken before a suspended or archived app migrates failed, and a person may go on without it. */
   const [goOn, setGoOn] = useState<{ action: 'unsuspend' | 'unarchive'; said: string; asks: HeldScopeAcknowledgement[] } | null>(null);
   // Role-projection health (#321): fetched lazily on select so the fleet list stays
@@ -132,6 +133,8 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
   // levers here. Archive takes them dark (an outage); reap is refused until they're
   // released (#500/#501). A serving scope always has ≥1, which is what makes it live.
   const bound = boundHostnames(scope, hostnames);
+  const reapPlan = reapAsk?.plan;
+  const reapNames = reapPlan?.hostnames.length ?? bound.length;
 
   // Probe the scope's role projection. Only an ACTIVE scope can exhibit the silent-deny
   // condition; skip the call otherwise.
@@ -293,7 +296,20 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
                 an outage — it stops resolving. Confirm through a dialog that names the
                 hostnames going dark rather than taking a live app offline on one click. */}
             {actions.includes('archive') && (
-              <Button variant="secondary" onClick={() => setConfirmArchive(true)}>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  const opened: ArchiveAsk = { plan: null, changes: [] };
+                  setArchiveAsk(opened);
+                  api.retirePlan(scope.tenantId, scope.id).then(
+                    (plan) => setArchiveAsk(answerPlanRead(opened, plan)),
+                    (e: unknown) => {
+                      setArchiveAsk(answerPlanRead(opened, null));
+                      onToast('Could not read what the archive would change', e instanceof Error ? e.message : String(e), 'danger');
+                    },
+                  );
+                }}
+              >
                 Archive
               </Button>
             )}
@@ -323,10 +339,10 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
                 variant="danger"
                 onClick={() => {
                   setReapArmed('');
-                  setReapPlan(null);
-                  setConfirmReap(true);
+                  const opened: PlanRead = { plan: null };
+                  setReapAsk(opened);
                   api.retirePlan(scope.tenantId, scope.id).then(
-                    (p) => setReapPlan({ plan: p, names: p.hostnames.length }),
+                    (plan) => setReapAsk(answerPlanRead(opened, plan)),
                     (e: unknown) => onToast('Could not read what the reap would change', e instanceof Error ? e.message : String(e), 'danger'),
                   );
                 }}
@@ -567,22 +583,22 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
           slug must be typed to enable Confirm; an unarmed dialog passes onConfirm=undefined,
           which the Dialog renders as a disabled button. */}
       <Dialog
-        open={confirmReap}
+        open={reapAsk !== null}
         title={`Reap ${scopeHandle(scope, tenants)}?`}
         danger
-        confirmLabel={(reapPlan?.names ?? bound.length) > 0 ? `Unbind ${reapPlan?.names ?? bound.length} & reap` : 'Reap storage'}
+        confirmLabel={reapNames > 0 ? `Unbind ${reapNames} & reap` : 'Reap storage'}
         width={520}
         onConfirm={
           reapArmed === scope.slug && reapPlan
             ? () => {
-                setConfirmReap(false);
+                setReapAsk(null);
                 setReapArmed('');
                 // #4696: the plan read when this dialog opened. The plane refuses the reap if the family, a
                 // state or a name moved since, and releases the names itself only once its copy is whole, so
                 // a copy that fails leaves the names bound.
-                const { plan, names } = reapPlan;
+                const names = reapPlan.hostnames.length;
                 void run(
-                  () => api.reapScope(scope.tenantId, scope.id, { backup: true, plan, releaseNames: true }),
+                  () => api.reapScope(scope.tenantId, scope.id, { backup: true, plan: reapPlan, releaseNames: true }),
                   'Storage reaped',
                   names > 0
                     ? `${scope.slug} · ${names} hostname${names === 1 ? '' : 's'} released, Durable Object wiped`
@@ -593,7 +609,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
             : undefined
         }
         onCancel={() => {
-          setConfirmReap(false);
+          setReapAsk(null);
           setReapArmed('');
         }}
       >
@@ -648,9 +664,6 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
         </div>
       </Dialog>
 
-      {/* Archive confirmation — archive is reversible (Restore replays migrations on next
-          access), but a serving scope stops resolving the moment it archives. Name the
-          hostnames going dark so "Archive" on a live install is a decision, not a reflex. */}
       <Dialog
         open={goOn !== null}
         title={`${goOn?.action === 'unarchive' ? 'Restore' : 'Unsuspend'} ${scopeHandle(scope, tenants)} all the same?`}
@@ -667,56 +680,27 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
         <p style={{ margin: 0, fontSize: 13, fontWeight: 500 }}>{goOnWords(goOn?.asks ?? []).says}</p>
         <p style={{ margin: '8px 0 0', fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>{goOn?.said}</p>
       </Dialog>
-      <Dialog
-        open={confirmArchive}
-        title={`Archive ${scopeHandle(scope, tenants)}?`}
-        confirmLabel={bound.length > 0 ? 'Take offline & archive' : 'Archive'}
-        width={520}
-        onConfirm={() => {
-          setConfirmArchive(false);
-          void run(() => api.archiveScope(scope.tenantId, scope.id), 'Scope archived', scope.slug);
+      <ArchiveDialog
+        ask={archiveAsk}
+        scope={scope}
+        handle={scopeHandle(scope, tenants)}
+        hostnames={bound}
+        retention={retention}
+        onConfirm={(plan) => {
+          setArchiveAsk(null);
+          void run(
+            async () => {
+              const moved = await archiveAsConfirmed(api, scope, plan);
+              if (moved) setArchiveAsk(moved);
+              return moved;
+            },
+            'Scope archived',
+            scope.slug,
+            (moved) => moved && { title: 'Not archived', detail: `${scope.slug} changed after you confirmed; review it and confirm again` },
+          );
         }}
-        onCancel={() => setConfirmArchive(false)}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
-            Archiving suspends the scope (§4.4). It is <strong>reversible</strong> — Restore brings it back
-            and replays migrations on next access — but the app goes offline until then.{' '}
-            {archiveWindowNote(retention?.archivedScopeDays)} {ownExpiryNote(scope)}
-          </p>
-          {bound.length > 0 ? (
-            <div
-              style={{
-                border: '1px solid var(--status-warning-border, var(--border-subtle))',
-                borderRadius: 6,
-                padding: '8px 10px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-              }}
-            >
-              <span style={{ fontSize: 12.5, color: 'var(--status-warning-fg)', lineHeight: '18px' }}>
-                <strong>
-                  {bound.length} hostname{bound.length === 1 ? ' goes' : 's go'} dark
-                </strong>{' '}
-                the moment this archives — the router stops resolving:
-              </span>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontFamily: 'var(--font-mono)', fontSize: 12 }}>
-                {bound.map((h) => (
-                  <span key={h.hostname}>
-                    {h.hostname}
-                    {h.canonical ? ' · canonical' : ''}
-                  </span>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-              No hostnames bound — no live traffic is affected.
-            </span>
-          )}
-        </div>
-      </Dialog>
+        onCancel={() => setArchiveAsk(null)}
+      />
     </div>
   );
 }

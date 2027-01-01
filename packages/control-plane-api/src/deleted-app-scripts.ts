@@ -1,9 +1,10 @@
 import { verticalScriptStem, type AppEnvironment, type PlatformActorId, type Vertical } from '@substrat-run/contracts';
-import { isLiveCopyState, type HostAdmin, type ScopeScriptCopy, type ScriptHoldScope } from '@substrat-run/kernel';
+import { SIGN_IN_RECORDS_MOVE_ID, isLiveCopyState, type HostAdmin, type ScopeScriptCopy, type ScriptHoldScope } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, stableDeploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
 import { unrecordedMovesRefusal } from './moved-from-scripts.js';
 import { uncarriedClassesOf } from './uncarried-state.js';
+import { settleRecordsGoneWithScript } from './scope-copy-cleanup.js';
 
 /**
  * #5254: the scripts a deleted app leaves that are named after its slug alone — its serving script
@@ -74,7 +75,7 @@ export interface DeletedAppScriptHolds {
    */
   readonly scopes: readonly ScriptHoldScope[];
   /** Every copy-ledger entry, of any scope and in any state, that names one of the scripts judged. */
-  readonly copies: readonly Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'state'>[];
+  readonly copies: readonly Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'moveId' | 'state'>[];
 }
 
 /**
@@ -103,10 +104,12 @@ export function deletedAppScriptDeleteRefusal(input: DeletedAppScriptHolds & { r
   const served = input.scopes.find((s) => s.servingRef === ref && s.status !== 'reaped');
   if (served) return `${kept}: the scope ${served.id} (${served.status}) is served from it`;
   // A stranded entry (#5537) is no live copy: deleting the script is how it ends.
-  const copy = input.copies.find((c) => c.scriptRef === ref && isLiveCopyState(c.state));
+  // Sign-in records a reaped scope left there end with the script too: deleting it is how they go.
+  const holding = input.copies.filter((c) => c.scriptRef === ref && c.moveId !== SIGN_IN_RECORDS_MOVE_ID);
+  const copy = holding.find((c) => isLiveCopyState(c.state));
   if (copy) return `${kept}: a ${copy.state} copy of the scope ${copy.scopeId} is on it`;
   const status = new Map(input.scopes.map((s) => [`${s.tenantId}/${s.id}`, s.status]));
-  const live = input.copies.find((c) => c.scriptRef === ref && status.get(`${c.tenantId}/${c.scopeId}`) !== 'reaped');
+  const live = holding.find((c) => status.get(`${c.tenantId}/${c.scopeId}`) !== 'reaped');
   if (live) return `${kept}: the scope ${live.scopeId} has a copy on it and is ${status.get(`${live.tenantId}/${live.scopeId}`) ?? 'not listed'}`;
   return null;
 }
@@ -208,7 +211,9 @@ export async function deleteDeletedAppScripts(
       continue;
     }
     try {
-      if ((await deps.deleteScript(ref)).deleted) out.deleted.push(ref);
+      const answer = await deps.deleteScript(ref);
+      if (answer.deleted) out.deleted.push(ref);
+      await settleRecordsGoneWithScript(admin, actor, slug, ref, answer);
     } catch (err) {
       out.kept.push({ ref, reason: `the delete failed: ${err instanceof Error ? err.message : String(err)}` });
     }

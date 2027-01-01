@@ -217,6 +217,42 @@ describe('delegatedToken', () => {
     expect(w.state.seen).toHaveLength(before);
   });
 
+  it.each(['before the renewed token is stored', 'as the renewed token is stored'])(
+    'keeps the renewed token when another isolate renewed the same session at once, and was refused %s', async (when) => {
+      vi.resetModules();
+      const isolate = await import('../src/delegate.js');
+      let stored = () => {};
+      const renewed = new Promise<void>((done) => { stored = done; });
+      // The other isolate's write of what it was refused, held back until this one has stored.
+      let writes = () => {};
+      const writing = new Promise<void>((begun) => { writes = begun; });
+      const late: RefreshStore = { ...w.store, put: async (...put) => { writes(); if (when.startsWith('as')) await renewed; await w.store.put(...put); } };
+      let refused: Promise<unknown> | undefined;
+      const fetch: FetchLike = async (url, init) => {
+        const answer = await w.deps.fetch!(url, init);
+        if (!refused) {
+          refused = isolate.delegatedToken({ ...w.deps, store: late }, { sid, audience: 'notes-client' }).then(() => 'ok', (e: { kind: string }) => e.kind);
+          // It has been refused, and has read the row, before this one goes on.
+          await (when.startsWith('as') ? writing : refused);
+        }
+        return answer;
+      };
+      const store: RefreshStore = { ...w.store, put: async (...put) => { await w.store.put(...put); stored(); } };
+      expect((await ask({ ...w.deps, fetch, store })).token).toBe('delegated-at');
+      expect(await refused).toBe('reauth');
+      expect(await w.store.get(sid)).toEqual({ sub: 'ada', refreshToken: 'rt-2' });
+      w.state.now = NOW + 600_000;
+      expect((await ask()).token).toBe('delegated-at');
+    },
+  );
+
+  it('keeps no renewed token for a session whose row went while the issuer was asked', async () => {
+    w.state.meanwhile = async () => void (await w.store.delete(sid));
+    expect((await ask()).token).toBe('delegated-at');
+    expect(await w.store.get(sid)).toBeNull();
+    expect(await failure(ask())).toEqual({ kind: 'reauth', step: 'refresh', code: null });
+  });
+
   it('forgets the row when the rotated refresh token cannot be kept, so the spent one is never presented', async () => {
     const store: RefreshStore = { ...w.store, put: async () => Promise.reject(new Error('storage down')) };
     expect((await ask({ ...w.deps, store })).token).toBe('delegated-at');
@@ -244,7 +280,10 @@ describe('delegatedToken', () => {
   it('is reauth, and forgets the row, when the issuer refuses the refresh token', async () => {
     w.state.live.clear();
     expect(await failure(ask())).toEqual({ kind: 'reauth', step: 'refresh', code: 'invalid_grant' });
-    expect(await w.store.get(sid)).toBeNull();
+    expect(await w.store.get(sid)).toEqual({ sub: 'ada', refreshToken: '' });
+    // Nothing is sent for it again.
+    expect(await failure(ask())).toEqual({ kind: 'reauth', step: 'refresh', code: null });
+    expect(w.state.seen).toHaveLength(1);
   });
 
   it('tries the newer token once when another refresh rotated the row meanwhile', async () => {

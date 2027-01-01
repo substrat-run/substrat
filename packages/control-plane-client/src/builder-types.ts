@@ -252,6 +252,10 @@ export interface PromoteResult {
    * to all the while, or took too long), so it is served as it was, with its data in place.
    */
   installsNotMoved?: InstallNotMoved[];
+  /** The installs it moved between deployments of which one could not be held still for it. */
+  installsMovedUnheld?: InstallMovedUnheld[];
+  /** What the release changed for the installs already here that a person should know of: where they keep sign-in. */
+  warnings?: string[];
   /**
    * K-65 (#3539): present when the promote released the version into an earlier major, on that
    * major's own script. `channel` and `versionId` are then prod's as they stand, untouched.
@@ -384,6 +388,11 @@ export interface RebindScopeBody {
   ackMigrations?: true | undefined;
   abandonData?: true | undefined;
   /**
+   * Durable Object classes whose data is left behind on purpose, by name: ones the script the scope runs on was given
+   * by an earlier version and the running version no longer declares. The rebind is refused while one is not named here.
+   */
+  leaveClasses?: string[];
+  /**
    * #2347: `review` names the rebind review `ackMigrations` answers, exactly as the
    * rebind-review read returned it beside the diff that was shown. The control plane refuses one
    * whose base or stored rows moved since (`rebind_review_stale`), and an `ackMigrations` sent
@@ -416,10 +425,39 @@ export interface RebindReview<M> {
   migrationsWithheld: boolean;
   /** The Durable Object classes the target declares over the base's. Null when withheld. */
   classes?: StoreClassDiff | null;
+  /**
+   * What the scope keeps outside its own store that a move onto another app does not take along, by name: its
+   * attached files, the tenant's databases, and a database the app binds by id where the other app does not. The
+   * rebind is refused while there is any. Absent from an older plane.
+   */
+  storesNotMoved?: string[];
   review: PromoteReviewBinding;
 }
 
-export interface AdoptServingResult {
+/**
+ * What a scope's move went on without: the ends that were read and not held still, each in a deployment that
+ * predates the hold a move puts on its stores, and the classes it left.
+ */
+export interface MoveUnheldEnds {
+  /** The deployment the scope left: it was read right before the route changed. */
+  sourceNotSealed?: true;
+  /** The deployment the scope went to: likewise. */
+  targetNotHeld?: true;
+  /**
+   * Durable Object classes an earlier version of the app gave the script the scope left, which the version it ran no
+   * longer declares: what they hold stays on that script. `classes` is null where no record says which there are.
+   * The names are for staff and the app's publisher. Anyone else is told `withheld`: that something the app keeps of
+   * its own stayed behind, or may have.
+   */
+  classesLeft?: { vertical: string; script: string; classes: string[] | null } | { withheld: true };
+}
+
+/** One install of several that moved so. */
+export interface InstallMovedUnheld extends MoveUnheldEnds {
+  scopeId: string;
+}
+
+export interface AdoptServingResult extends MoveUnheldEnds {
   servingRef?: string;
   alreadyAdopted?: boolean;
   tables?: number;
@@ -428,14 +466,17 @@ export interface AdoptServingResult {
 export interface AdoptVerticalResult {
   adopted?: string[];
   alreadyAdopted?: string[];
+  installsMovedUnheld?: InstallMovedUnheld[];
 }
 
-export interface RebindVerticalResult {
+export interface RebindVerticalResult extends MoveUnheldEnds {
   servingRef?: string;
   versionId?: string;
   alreadyBound?: boolean;
   tables?: number;
   dataAbandoned?: boolean;
+  /** Settings that did not go along to the other app, by name: set them again there. */
+  settingsLeftOut?: string[];
 }
 
 export interface ProvisionScopeResult {
@@ -445,7 +486,7 @@ export interface ProvisionScopeResult {
   storeError?: string;
 }
 
-export interface BoundScopeVersion {
+export interface BoundScopeVersion extends MoveUnheldEnds {
   verticalVersionId: string | null;
   vertical: string | null;
   servingRef?: string | null;

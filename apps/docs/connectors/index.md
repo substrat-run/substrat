@@ -88,6 +88,20 @@ If a provider genuinely exposes nothing to probe with, the connector still carri
 *says* so, rather than leaving the route to 501. A stated "this provider exposes no verification
 read" is something a console can render and a person can act on.
 
+## How much a connection may run in a day
+
+A connector that polls can have a connection **swept on its own schedule**. When it is, the time
+its sweeps run is bounded per UTC day:
+
+- Every connection has **20 minutes** a day that nothing else can take from it.
+- Above that it uses a **common part of 320 minutes** that all connections share.
+- One connection stops at **80 minutes** (160 for a connector that reads in long passes, such as
+  Planima) or at **200 runs**, whichever comes first.
+
+At any of these limits, and above 20 minutes once the common part is used up, the connection's
+scheduled syncs wait until 00:00 UTC and then continue from where they stopped. Data is late, never
+lost, and **Test connection** and a sync your app asks for itself are not bounded.
+
 ## What a connector is *not*
 
 - **Not a [published module](/engines/).** A published module owns invariants, operations, events and domain

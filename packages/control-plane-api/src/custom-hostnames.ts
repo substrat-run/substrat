@@ -24,7 +24,7 @@ import type {
   ScopeStatus,
   TenantId,
 } from '@substrat-run/contracts';
-import { UNREADABLE_SCOPE_ROWS_NAMED } from '@substrat-run/kernel';
+import { UNREADABLE_SCOPE_ROWS_NAMED, type HostnameUnbindOutcome } from '@substrat-run/kernel';
 import { getRegistrableDomain, isPublicSuffix, normalizeHost } from '@substrat-run/psl';
 
 /**
@@ -312,7 +312,8 @@ export interface HostnameReconcileAdmin {
     actor: PlatformActorId,
     filter?: { tenantId?: TenantId; status?: ScopeStatus | ScopeStatus[] },
   ): Promise<{ scopes: Array<{ id: ScopeId }>; unreadable: Array<{ scopeId: string; tenantId: string; fields: string[] }> }>;
-  unbindHostname(actor: PlatformActorId, hostname: string): Promise<void>;
+  /** A held name answers `'kept'` and stays (`hostnameIsHeld`). */
+  unbindHostname(actor: PlatformActorId, hostname: string): Promise<HostnameUnbindOutcome | void>;
 }
 
 export interface ReconcileHostnamesResult {
@@ -422,9 +423,9 @@ export async function stepHostnameIssuance(
 async function unbindOrphanHostname(
   deps: { admin: Pick<HostnameReconcileAdmin, 'unbindHostname'>; actor: PlatformActorId; provisioner: Pick<CustomHostnameProvisioner, 'remove'> },
   h: Pick<HostnameBinding, 'hostname' | 'customHostnameId'>,
-): Promise<void> {
+): Promise<HostnameUnbindOutcome | void> {
   if (h.customHostnameId) await deps.provisioner.remove(h.customHostnameId).catch(() => {});
-  await deps.admin.unbindHostname(deps.actor, h.hostname);
+  return deps.admin.unbindHostname(deps.actor, h.hostname);
 }
 
 type HostnameScopeRead = Pick<HostnameReconcileAdmin, 'listScopesReadable'> & {
@@ -456,7 +457,8 @@ async function hostnameScopeDead(
  * judges them as the pass would, so a row armed for work that is no longer owed (activated, unbound,
  * rebound to a platform name, its app deleted) does nothing. Answers `done`, or when to look again:
  * a domain still in flight is looked at every {@link HOSTNAME_ISSUANCE_POLL_MS}. A throw is the
- * caller's retry. A row whose scope is dead is an orphan, custom or platform alike, and is unbound.
+ * caller's retry. A row whose scope is dead is an orphan, custom or platform alike, and is unbound. An
+ * archived app's kept platform address (`hostnameIsHeld`) is not listed, so never judged here.
  */
 export async function runHostnameIssuance(
   deps: HostnameIssuanceDeps & {
@@ -602,10 +604,9 @@ export async function reconcilePendingHostnames(deps: {
 
   // A live fork is `active`; a preview's reap archives it only after unrouting it (#1704),
   // and its delete removes its rows, so this set never holds a live preview's hostname.
-  // `archived` is restorable (unarchiveScope), and unbinding here is still deliberate:
-  // delete-app already unbinds at delete time, so a bound row on an archived scope is a
-  // relic; a staff rescue that unarchives re-binds hostnames as part of the restore,
-  // while leaving rows bound would parade dead names on the Domains page all retention.
+  // `archived` is restorable (unarchiveScope), and unbinding here is still deliberate: a custom
+  // domain left bound there would parade a dead name on the Domains page all retention. The
+  // platform address an archived app keeps is not listed, and comes back with an unarchive.
   //
   // Read through `listScopesReadable` when the host has it: a row that does not read as a scope
   // is named instead of failing the whole pass. It matched the status filter, so it is dead, and
@@ -630,8 +631,8 @@ export async function reconcilePendingHostnames(deps: {
   const orphans = rows.filter((h) => deadScopes.has(h.scopeId));
   for (const h of deps.handOver ? [] : orphans) {
     try {
-      await unbindOrphanHostname(deps, h);
-      out.orphaned++;
+      // A list read before the scope was archived here can still name a row the delete keeps.
+      if ((await unbindOrphanHostname(deps, h)) !== 'kept') out.orphaned++;
     } catch (err) {
       out.errors.push({ hostname: h.hostname, error: err instanceof Error ? err.message : String(err) });
     }

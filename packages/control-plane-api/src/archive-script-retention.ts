@@ -3,6 +3,7 @@ import { isLiveCopyState, type HostAdmin, type ScopeScriptCopy } from '@substrat
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { BrokerScriptHeld } from './broker-script-hold.js';
 import { MOVED_FROM_NAMES_PER_READ, movedFromHolds, movedFromRefusal, unrecordedMovesRefusal } from './moved-from-scripts.js';
+import { settleRecordsGoneWithScript } from './scope-copy-cleanup.js';
 import { deploymentRefFor, deploymentRefProblem, type DeleteVerticalScriptFn } from './deploy.js';
 
 /**
@@ -304,8 +305,8 @@ export async function pruneArchiveScripts(
     // One read of the holds is the environments, the promotions and one ledger page per live scope; a
     // delete pass reads them twice (the second with the app and its scopes again), asks twice, by name, for
     // the scopes moved from the batch, and spends up to five calls a version (mark, delete between the
-    // deleter's own hold and its release, undo). It takes the versions what is left pays for, and an app
-    // that leaves none is a later pass's.
+    // deleter's own hold and its release, and the undo or the ledger read after the delete). It takes the
+    // versions what is left pays for, and an app that leaves none is a later pass's.
     const live = scopes.filter((s) => s.status !== 'reaped').length;
     let read = live + 3;
     const cost = (of: number) => (opts.mode === 'delete' ? read + (read + 2) + 5 * of + 2 * Math.ceil(of / MOVED_FROM_NAMES_PER_READ) : read);
@@ -370,6 +371,8 @@ export async function pruneArchiveScripts(
         const { deleted } = await deleteScript(ref);
         // A version an earlier pass marked may already be gone: that delete was the earlier pass's.
         if (deleted || !version.bundlePrunedAt) pass.deleted.push(ref);
+        // The script and its storage are gone, so no removed scope's sign-in records are left there.
+        await settleRecordsGoneWithScript(admin, actor, vertical.slug, ref, { deleted });
       } catch (err) {
         const at = marked.get(version.id);
         if (err instanceof BrokerScriptHeld && at) {

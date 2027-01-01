@@ -103,5 +103,33 @@ it("logs a load whose pass changed only text the counts leave out: a failed deli
   await host.close();
 });
 
+it('logs a load whose pass only ended a link the person had made', async () => {
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  host.registerModule(erasureMod);
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  const who = dataSubjectId.parse(ulid());
+  await host.admin.createTenant(staff, { id: t, slug: `race-${t.toLowerCase()}`, name: 'Race' });
+  await host.admin.grantEntitlement(staff, t, 'erasure');
+  await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'erasure-vertical' });
+  await host.admin.activateScope(staff, t, s);
+  const file = new BetterSqlite(join(dir, `${t}__${s}.sqlite`));
+  file
+    .prepare(
+      `INSERT INTO _substrat_download_links (id, token_hash, attachment_id, entity_type, entity_id, minted_by, minted_at, expires_at)
+       VALUES (?, ?, 'a', 'person', 'e', ?, '2026-12-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z')`,
+    )
+    .run(ulid(), ulid(), who);
+  file.close();
+  const copy = await host.admin.exportScope(staff, t, s);
+  await host.admin.shredSubject(staff, t, s, who);
+  const directory = (host as unknown as { directory: Database.Database }).directory;
+  expect(logged(directory, s)).toHaveLength(1);
+  await host.restoreScope(staff, t, s, copy);
+  expect(logged(directory, s)).toHaveLength(2);
+  await host.close();
+});
+
 const logged = (directory: Database.Database, s: string) =>
   directory.prepare('SELECT subject_id, at FROM private_scope_erasure_log WHERE scope_id = ? ORDER BY at').all(s);

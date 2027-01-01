@@ -169,6 +169,8 @@ describe('runPlatformSweep over a directory with an unreadable row', () => {
         listTenants: async (_a: unknown, filter?: { provisionedByTenant?: string }) =>
           filter?.provisionedByTenant ? [] : [{ id: T, status: 'deleting', deletingAt: '2000-01-01T00:00:00.000Z' }],
         archiveScope: async () => {},
+        // No removed app left sign-in records anywhere.
+        listScopeScriptCopies: async () => [],
         reapTenant: async (_a: unknown, t: string) => void cleared.push(t),
       });
       const report = await runPlatformSweep(host, {

@@ -134,11 +134,15 @@ export class Meter {
     this.#replace(kv, 'list', (list) => function (this: unknown, ...args) {
       const self = this as object;
       const rows = list.apply(this, args) as Iterable<unknown>;
+      // A list that finds nothing is one read, as a `get` that finds nothing is.
       return (function* () {
+        let found = 0;
         for (const row of rows) {
+          found += 1;
           op(self, 'storage.kv.list', 1, 0);
           yield row;
         }
+        if (found === 0) op(self, 'storage.kv.list', 1, 0);
       })();
     });
     for (const name of ['put', 'delete'] as const) {

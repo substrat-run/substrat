@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ulid } from '@substrat-run/kernel';
+import { SIGN_IN_RECORDS_MOVE_ID, ulid } from '@substrat-run/kernel';
 import { environmentScriptDeleteRefusal } from '../src/environment-script-delete.js';
 import { environmentServingRefFor, majorServingRefFor, stableDeploymentRefFor, deploymentRefFor } from '../src/deploy.js';
 
@@ -32,6 +32,13 @@ describe('environmentScriptDeleteRefusal', () => {
     ['a scope of another app that was moved from it', { movedFrom: new Map([[ref, `the scope ${other} (active) was moved from it`]]) }, `the scope ${other} (active) was moved from it`],
   ] as const)('keeps it for %s', (_what, change, reason) => {
     expect(environmentScriptDeleteRefusal({ ...clear, ...change } as Parameters<typeof environmentScriptDeleteRefusal>[0])).toContain(reason);
+  });
+
+  it('is not held by sign-in records a removed scope left there: deleting the script removes them', () => {
+    expect(environmentScriptDeleteRefusal({
+      ...clear,
+      copies: [{ scopeId: other, scriptRef: ref, moveId: SIGN_IN_RECORDS_MOVE_ID, state: 'eligible' }],
+    } as Parameters<typeof environmentScriptDeleteRefusal>[0])).toBeNull();
   });
 
   it('is not held by a reaped scope, a done copy or a stranded one (#5537: only this call\'s own flag refuses)', () => {

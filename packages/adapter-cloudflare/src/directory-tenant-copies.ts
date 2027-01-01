@@ -16,6 +16,8 @@ import {
   COPY_MOVE_RENEW_SQL,
   COPY_SETTLE_GUARD_SQL,
   COPY_STRAND_INSERT_SQL,
+  COPY_SIGN_IN_RECORDS_INSERT_SQL,
+  SIGN_IN_RECORDS_MOVE_ID,
   STRANDED_MOVE_ID,
   copyBackfillParams,
   copyBackfillRefusal,
@@ -142,7 +144,7 @@ export function settleScopeCopyIn(store: CopyStore, tenantId: string, key: CopyK
   return touchedBy(store, [ofScope(tenantId, key.scopeId)], () => {
     const strandedClass = to.state === 'stranded' ? (to.strandedClass ?? null) : null;
     const settled = store.sql.exec(
-      `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
+      `UPDATE scope_script_copies SET state = ?, load_stamp = COALESCE(?, CASE role WHEN 'destination' THEN load_stamp END), revision = ?,
          stranded_class = CASE WHEN ? = 'stranded' THEN ? ELSE stranded_class END,
          last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
        WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?
@@ -155,6 +157,9 @@ export function settleScopeCopyIn(store: CopyStore, tenantId: string, key: CopyK
     if (settled && to.state === 'done') store.sql.exec(COPY_BACKFILL_SUPERSEDE_SQL, tenantId, key.scopeId);
     if (!settled && to.state === 'stranded' && key.moveId === STRANDED_MOVE_ID) {
       return store.sql.exec(COPY_STRAND_INSERT_SQL, tenantId, key.scopeId, key.scriptRef, strandedClass).rowsWritten > 0;
+    }
+    if (!settled && to.state === 'eligible' && key.moveId === SIGN_IN_RECORDS_MOVE_ID) {
+      return store.sql.exec(COPY_SIGN_IN_RECORDS_INSERT_SQL, tenantId, key.scopeId, key.scriptRef).rowsWritten > 0;
     }
     return settled;
   });

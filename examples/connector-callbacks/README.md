@@ -24,7 +24,8 @@ is deployed by a workflow.
   `callbacks/land` is the landing `fixture.hook` writes through, as the connection (its key, `callbacks:land`, is
   the connector's standing grant and no role's).
 - [`src/routes.ts`](src/routes.ts): the two calls only the worker can make. `POST /api/callbacks/hook {signingSecret}`
-  stores the team's `fixture.hook` connection and keeps its id; `POST /api/callbacks/idp` asks the platform for the
+  stores the team's `fixture.hook` connection, keeps its id and answers the address a provider calls, which only the
+  platform can make and the app does not keep; `POST /api/callbacks/idp` asks the platform for the
   consent round's address.
 - [`public/index.html`](public/index.html): the buttons.
 

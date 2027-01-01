@@ -1,6 +1,7 @@
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { changeClients, followBinding, type ScopeMark, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /**
@@ -41,8 +42,10 @@ import type { VerticalClient } from './vertical-client.js';
  */
 
 export interface StudioSignInDeps {
-  admin: Pick<ScopeHost['admin'], 'getTenant' | 'listVerticals' | 'resolveHostname' | 'getScopeRecord' | 'scopeSignIn'>;
+  admin: Pick<ScopeHost['admin'], 'getTenant' | 'listVerticals' | 'resolveHostname' | 'getScopeRecord' | 'scopeSignIn' | ScopeMarks>;
   actor: PlatformActorId;
+  /** `MOVE_WAIT_MS` unless given (`whileNotMoving`). */
+  moveWaitMs?: number;
   /** The deployment serving a scope, or undefined when none is bound. */
   resolveVerticalForScope: (scope: Scope) => Promise<VerticalClient | undefined>;
   /** The studio's own hostname, from the control plane's setting; the issuer derives every URI from it. */
@@ -63,13 +66,14 @@ const CLIENT_NAME = 'Substrat studio';
 
 export async function studioSignInFor(deps: StudioSignInDeps, tenantId: TenantId, scopeId: ScopeId): Promise<StudioSignIn> {
   const at = await scopeIssuerOf(deps, tenantId, scopeId);
-  const ensured = await at.client.ensureStudioClient({
-    tenantId: at.tenantId,
-    scopeId: at.scopeId,
-    appTenantId: tenantId,
-    hostname: deps.studioHostname,
-    clientName: CLIENT_NAME,
-  });
+  const ensured = await changeClients(deps, at.tenantId, at.scopeId, at.clientAt, (issuer) =>
+    issuer.ensureStudioClient({
+      tenantId: at.tenantId,
+      scopeId: at.scopeId,
+      appTenantId: tenantId,
+      hostname: deps.studioHostname,
+      clientName: CLIENT_NAME,
+    }));
   return { issuer: at.issuer, clientId: ensured.clientId, clientSecret: ensured.clientSecret };
 }
 
@@ -81,6 +85,8 @@ export interface ScopeIssuer {
   tenantId: TenantId;
   scopeId: ScopeId;
   client: VerticalClient;
+  /** Its deployment as a delivery or a change to its clients finds it under a mark (`followBinding`). */
+  clientAt: (mark: ScopeMark | null) => Promise<VerticalClient>;
 }
 
 /**
@@ -116,7 +122,8 @@ export async function scopeIssuerOf(
   }
   const client = await deps.resolveVerticalForScope(issuerScope);
   if (!client) throw new ControlPlaneError(503, `the auth-server scope ${scopeId} signs in at has no deployment bound`);
-  return { issuer: `https://${hostname}`, tenantId: issuerScope.tenantId, scopeId: issuerScope.id, client };
+  const clientAt = followBinding(deps, issuerScope, client, deps.resolveVerticalForScope);
+  return { issuer: `https://${hostname}`, tenantId: issuerScope.tenantId, scopeId: issuerScope.id, client, clientAt };
 }
 
 /**

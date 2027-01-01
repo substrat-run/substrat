@@ -74,6 +74,8 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       resolveVerticalRef: async () => ({
+        // Keeps nobody's sign-in records.
+        signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
         redactSubject: async (s: string) => {
           if (refusing.has(s)) throw new ControlPlaneError(503, 'out of reach');
           await duringRedaction?.(s);

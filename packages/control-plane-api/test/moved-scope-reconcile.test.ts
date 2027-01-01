@@ -4,7 +4,7 @@ import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { reconcileMovedScope, type MovedScopeDeps } from '../src/moved-scope-reconcile.js';
-import { resendConnectionRevocations } from '../src/reconcile.js';
+import { REGIVE_RETRY_MS, resendConnectionRevocations } from '../src/reconcile.js';
 
 const node = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) };
 const taken = { connectionId: ulid(), permission: 'due:write' };
@@ -25,6 +25,7 @@ const moved = (connectorRevoke: () => Promise<boolean>, scope: object = { kind: 
       versionManifest: async () => null,
       peerSwitchCarry: async () => ({ fences: {}, switchedOffPeers: [], tenantHeldPeers: [] }),
       connectionReach: async () => 'tenant',
+      markScopeSettings: async () => ({ mark: 'm', versionId: undefined, servingRef: null }),
       recordOpsFailure: async (f: { status: number; message: string }) => { told.push(f); },
     }, { get: (known, name) => known[name as string] ?? (async () => []) }),
     deploymentFor: async () => ({ client: { connectorGrants: async () => [taken], connectorRevoke: revoked, reconcileInstance, seatEnvironment, peerGrantsStatus: async () => [] } }),
@@ -81,4 +82,12 @@ it('a key given again is delivered again also when a later removal fails', async
   };
   await expect(resendConnectionRevocations(admin as never, platformActorId.parse(ulid()), node, client as never)).rejects.toThrow('no answer');
   expect(connectorGrant).toHaveBeenCalledExactlyOnceWith({ ...node, ...taken });
+});
+
+it('a key given again whose delivery keeps failing is tried three times, and then fails the reconcile', async () => {
+  const connectorGrant = vi.fn(async () => { throw new ControlPlaneError(503, 'no answer'); });
+  const admin = { listConnectionGrants: async (_a: unknown, _t: unknown, opts?: { takenBackOn?: string }) => (opts?.takenBackOn ? [taken] : [{ ...taken, scopeId: node.scopeId }]) };
+  const client = { connectorGrants: async () => [taken], connectorRevoke: async () => true, connectorGrant };
+  await expect(resendConnectionRevocations(admin as never, platformActorId.parse(ulid()), node, client as never, undefined, [1, 1])).rejects.toThrow('no answer');
+  expect([connectorGrant.mock.calls.length, REGIVE_RETRY_MS]).toEqual([3, [100, 400]]);
 });

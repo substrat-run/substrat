@@ -120,6 +120,8 @@ describe('a dropped scope-store binding stays reached (#2286)', () => {
 
   /** The deployment a serving-pinned scope is erased and deleted through: it holds nothing of its own here. */
   const deployment = {
+    // Keeps nobody's sign-in records.
+    signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
     redactSubject: async () => ({
       events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [],
       vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] },

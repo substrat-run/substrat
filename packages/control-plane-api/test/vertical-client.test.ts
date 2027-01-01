@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, platformActorId, principalId, tenantId, scopeId, z, jsonTables, toProblem } from '@substrat-run/contracts';
+import { MACHINE_CLIENT_PATH, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, platformActorId, principalId, tenantId, scopeId, z, jsonTables, toProblem } from '@substrat-run/contracts';
 import { releaseRoleSetRefusal, runPlatformSweep, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { VerticalClient, ControlPlaneError } from '../src/index.js';
-import { PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
+import { AUDITED_CALL_DEADLINE_MS, PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
 
 /**
  * The transport seam (#391): a dispatch/cold-start REJECTION (the fetch itself throws)
@@ -1201,6 +1201,14 @@ describe('VerticalClient.wipeCarriedCopy (#1722)', () => {
       platformSecret: 'secret',
     });
 
+  it.each(['wipeCarriedCopy', 'discardKeptCopy'] as const)('%s given a deadline is answered 504 at it, and its request is aborted', async (verb) => {
+    let signal: AbortSignal | null | undefined;
+    const client = new VerticalClient({ platformSecret: 's', fetch: (_url, init) => { signal = init?.signal; return new Promise<Response>(() => {}); } });
+    const err = await client[verb]({ scopeId: scopeId.parse(ulid()), expectLoadStamp: null, revision: null, carriedTo: 'x', at: '2026-10-03T00:00:00.000Z' }, { deadlineMs: 10 })
+      .then(() => null, (e: unknown) => e);
+    expect([(err as ControlPlaneError).status, signal?.aborted]).toEqual([504, true]);
+  });
+
   it('posts the stamp and the tombstone and reads the outcome, a refusal included', async () => {
     const seen: { path: string; body: unknown }[] = [];
     await expect(answering(() => Response.json({ wiped: true }), seen).wipeCarriedCopy(input)).resolves.toEqual({ wiped: true });
@@ -1290,6 +1298,13 @@ describe('VerticalClient.loadMarker (#1722)', () => {
     ['a 501', () => Response.json({ error: 'redeploy it' }, { status: 501 })],
   ])('%s is unfenced', async (_n, res) => {
     await expect(client(res).loadMarker(s)).resolves.toBe('unfenced');
+    await expect(client(res).moveSeal(s, { act: 'release', moveId: 'm' })).resolves.toBe('unfenced');
+  });
+
+  it("gives a move the store's own word, and fails on any other shape", async () => {
+    const said = (body: object) => client(() => Response.json(body)).moveSeal(s, { act: 'release', moveId: 'm' });
+    expect([await said({ done: true }), await said({ refused: 'busy' })]).toEqual([{ done: true }, { refused: 'busy' }]);
+    await expect(said({ ok: true })).rejects.toMatchObject({ status: 502 });
   });
 
   it('a body that fails to read, a 5xx and a wrong shape are failures', async () => {
@@ -2033,6 +2048,19 @@ describe('the paged copy verbs answer within PAGE_CALL_DEADLINE_MS (#2450)', () 
       expect(errors.map((e) => (e as ControlPlaneError).status)).toEqual([504, 504, 504]);
       expect(String(errors[0])).toMatch(/did not answer export-page within 60 s/);
       expect(aborted.sort()).toEqual(['/internal/export-page', '/internal/stage', '/internal/stage/discard']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('so is a change to the clients an auth-server holds, which is made under its mark', async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, aborted } = stalled();
+      const refused = client.removeMachineClient({ tenantId: t, scopeId: s, appScopeId: s }).then(() => null, (e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(AUDITED_CALL_DEADLINE_MS);
+      expect(await refused).toMatchObject({ status: 504 });
+      expect(aborted).toEqual([MACHINE_CLIENT_PATH]);
     } finally {
       vi.useRealTimers();
     }

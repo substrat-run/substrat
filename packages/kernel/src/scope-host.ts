@@ -10,6 +10,7 @@ import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
 import type { ContractBindingTo, ContractBindingsOfTarget, JudgedBinding } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
+import type { MoveUnheld } from './scope-move-seal.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { ScriptHolds } from './script-holds.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
@@ -24,6 +25,8 @@ import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
 import type { DueOwedErasure, OwedErasureAttempt } from './owed-erasure.js';
 import type {
+  EgressTenantPolicy,
+  EgressPolicyAnswer,
   OnBehalfOf,
   ExportReadInput,
   ExportedBatch,
@@ -164,6 +167,7 @@ import type {
   HostnameBinding,
   HostnameStatus,
   PromoteSafetyCopy,
+  PublishApproval,
   PromotionAcknowledgement,
   BindAcknowledgement,
   StoredVersionInput,
@@ -323,6 +327,7 @@ import type { PruneDrainedEventsInput } from './outbox-prune.js';
 import type { AccessSummaryResult } from './access-summary.js';
 import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
+import type { HostnameUnbindOutcome } from './held-hostnames.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
@@ -3140,8 +3145,11 @@ export interface HostAdmin {
    * scripts are NOT reaped here — they become orphans for the cleanup script (#248),
    * so a mistaken delete never destroys a deployment that scopes may still need
    * while the refusal above is being raced. Staff-only, audited.
+   *
+   * D-91: a refusal that waits on another tenant's own row names no tenant, since the app's owner may read
+   * it. `nameTenant` puts the tenant's id in it, for a caller that answers staff.
    */
-  deleteVertical(actor: PlatformActorId, slug: string): Promise<void>;
+  deleteVertical(actor: PlatformActorId, slug: string, opts?: { nameTenant?: boolean }): Promise<void>;
   /**
    * Every period of a slug's ownership (#2501), oldest first: opened by `registerVertical`, closed
    * by `deleteVertical`, each in that write's transaction. Served for a deleted slug too, which is
@@ -3196,6 +3204,12 @@ export interface HostAdmin {
    *
    * **`safetyCopies` (K-79)** are the copies the caller took of the installs this promote migrates. They
    * are recorded on its admin row as given, so the row names what the data can be restored from.
+   *
+   * **`judgedBase`** is the version the caller judged this promote against (null: none). When what it
+   * is judged against here is another one, it is refused as stale, before any other gate that compares.
+   *
+   * **`approval`** says who approved this version and why that was needed. Recorded on the admin row as
+   * given: the caller judged it, and this call is not asked to.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -3203,7 +3217,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[] },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[]; judgedBase?: string | null; approval?: PublishApproval },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the
@@ -3301,6 +3315,8 @@ export interface HostAdmin {
        * and recorded on this bind's admin row, so it never counts for another environment.
        */
       environmentAcknowledge?: EnvironmentServeAcknowledgement;
+      /** Who approved this version for the scope, and why that was needed. Recorded on the admin row as given. */
+      approval?: PublishApproval;
     },
   ): Promise<void>;
   /**
@@ -3686,6 +3702,52 @@ export interface HostAdmin {
   abandonScopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, hold: string): Promise<void>;
 
   /**
+   * Mark a delivery to the scope's instance (its settings, or a change to its people) as under way, until
+   * `releaseScopeSettings`; it ends on its own soon after the longest call made under one. Any number at
+   * once: a mark holds back no other delivery. Null while the scope is being moved to another script, so
+   * nothing is written into the one it leaves. `not_found` for a scope the tenant does not hold, or one
+   * reaped: a caller delivers only once the scope's row exists.
+   *
+   * Answers the version and the script the scope was bound to as the mark was given, in the same
+   * directory call: a caller that found the instance earlier finds it again when they differ.
+   *
+   * Optional, with `releaseScopeSettings`: a host without them moves no scope between scripts.
+   */
+  markScopeSettings?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+  ): Promise<{ readonly mark: string; readonly versionId: string | null; readonly servingRef: string | null } | null>;
+
+  /**
+   * The instance answered the delivery under `mark`, with a success or a refusal. Never call it for a delivery that
+   * ended without an answer (a timeout, an abort, a lost connection): it may still be carried out in the
+   * script the scope runs on now, so its mark is left to end on its own.
+   *
+   * One carried out later than that is past what a mark can hold back. It is found only when a move compares the
+   * copy it leaves behind with what it read from it, right before removing it: the marks do not make that superfluous.
+   */
+  releaseScopeSettings?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, mark: string): Promise<void>;
+
+  /**
+   * The other side of `markScopeSettings`: mark the scope as being moved to another script. Refused while a delivery is
+   * under way (`delivering`) or another move has the scope (`moving`); while it stands, no delivery is marked. It ends
+   * on its own as a delivery's does, so a move takes it for its last look at what it copied
+   * and the bind right after, never for the copy. It is named after the move, `moveId`,
+   * the id of its ledger entries: the bind that says it is marked (`ScopeCopyMoveConfirmation.marked`) ends it, and the
+   * move that holds it may ask for it again, and has it for the full time from then.
+   *
+   * `releaseScopeSettings` ends one no bind ended. That is safe whatever became of the bind: one still under way
+   * finds its mark gone and changes nothing. `not_found` as for `markScopeSettings`.
+   */
+  markScopeMove?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    moveId: string,
+  ): Promise<{ readonly mark: string } | { readonly refused: 'delivering' | 'moving' }>;
+
+  /**
    * K-67: the sign-in the directory records for a scope (`recordScopeSignIn`), null for none: the
    * issuer the router verifies a person's token against, and so the one a person's store actor was
    * signed under. An erasure reads it to find that actor. Audited as a read of the scope's record.
@@ -3772,6 +3834,8 @@ export interface HostAdmin {
    * the push ran is never reaped by it. Naming one refuses a preview already claimed, in turn. Only
    * `environment rm --delete-data` reaps an environment's preview, and it claims without it. */
   beginScopeScriptReap(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { expiredBy?: string; unlessEnvironment?: boolean }): Promise<void>;
+  /** When `beginScopeScriptReap` claimed this scope, or null: never, or no such scope. */
+  scopeReapClaimedAt(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
   /**
    * Record, immediately before the first `substrat.fence` on a scope whose row outlives it, that its
    * stores are being fenced (D-71). It cannot be undone, as the fence cannot, and from then on the host
@@ -3794,6 +3858,9 @@ export interface HostAdmin {
    * #5537: `stranded` is a reap's: the script answered that it cannot delete the scope. It records
    * `strandedClass`, and under `STRANDED_MOVE_ID` it writes the entry when none is there (a script no
    * move named: the scope's route, or the deployment its app resolves to).
+   *
+   * Without a `marker`, a source's stamp and revision are cleared, and a destination keeps the stamp its move was to load
+   * with: only that says whether a copy found there later is this move's.
    */
   settleScopeScriptCopy(
     actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
@@ -3970,12 +4037,19 @@ export interface HostAdmin {
    * `owner` (#2285): remove the binding only while it still names this tenant and scope,
    * decided by the delete itself. A name rebound to another scope since the caller listed it
    * is left bound to that scope, and the call is a silent no-op, as for an unknown name.
+   *
+   * A HELD binding (`hostnameIsHeld`: a platform name of an archived app) is kept, and the call
+   * answers `'kept'` and records nothing. The delete itself decides that, from the scope's status
+   * then. `opts.free` is the deliberate release: it needs `owner`, the holder the caller saw, and
+   * removes the row only while it is held by that holder; anything else is left and answers
+   * `'absent'`.
    */
   unbindHostname(
     actor: PlatformActorId,
     hostname: string,
     owner?: { tenantId: TenantId; scopeId: ScopeId },
-  ): Promise<void>;
+    opts?: { free?: boolean },
+  ): Promise<HostnameUnbindOutcome>;
   /**
    * Ordered by hostname; the cursor is a hostname.
    *
@@ -3992,6 +4066,11 @@ export interface HostAdmin {
       scopeId?: ScopeId;
       status?: HostnameStatus;
       verticalSlug?: string;
+      /**
+       * Held bindings (a platform name an archived app keeps) are left out unless asked for:
+       * `'include'` lists them with the rest, `'only'` lists nothing else.
+       */
+      held?: 'include' | 'only';
     } & ListPage,
   ): Promise<HostnameBinding[]>;
 
@@ -4344,6 +4423,17 @@ export interface HostAdmin {
    * tenant: `not_found`.
    */
   setBackgroundPause?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
+  /**
+   * D-91's answer 4: set the tenant's own egress policy for the app registered as `vertical`, or take it
+   * away (null, or a policy that narrows nothing). It narrows the hosts the app's version declares and
+   * never widens them. Audited with the policy before and after; a write that changes nothing writes no row.
+   * Judged and written in one transaction on the tenant's own row. Optional: a host without it stores
+   * none. Unknown tenant, or an app that is not registered: `not_found`; stored policies that cannot be
+   * read, or a reaped tenant: `conflict`.
+   */
+  setEgressPolicy?(actor: PlatformActorId, tenantId: TenantId, vertical: string, policy: EgressTenantPolicy | null): Promise<{ changed: boolean; before: EgressPolicyAnswer }>;
+  /** The tenant's own egress policy for the app, null for none, `'unreadable'` when what is stored is not one. Unknown tenant: null. */
+  egressPolicyOf?(actor: PlatformActorId, tenantId: TenantId, vertical: string): Promise<EgressPolicyAnswer>;
   /** The background pause on a tenant's own row (`setBackgroundPause`): when it lapses, or null for none. Unknown tenant: null. */
   backgroundPauseOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
@@ -5410,6 +5500,8 @@ export interface HostAdmin {
    * (a dependent app's, a restore's re-run, a shred asked for with no fence). Called AFTER the rows have changed, and again by
    * every retry, even when it finds nothing left to erase: a copy that read the epoch before the first page is then one
    * behind, and a copy that reads it afterwards reads rows already clean. An extra bump costs a copy, never counts one.
+   * Also moved by a removal made in the scope's own store (a member, a role, a grant) while the scope is being moved to
+   * another script, before the removal as well as after it, so the copy under way cannot land without the removal.
    * Answers the epoch now. A bind that read the old one is refused, which is what the epoch is for.
    */
   bumpScopeErasureEpoch(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number>;
@@ -7279,10 +7371,19 @@ export type ScopeCopyRole = 'source' | 'destination';
  * settle `done` (the route reaches them) and the source entries settle as the `source` field
  * says, with `sourceMarker` as the marker a later fenced wipe expects.
  */
-export interface ScopeCopyMoveConfirmation {
+/** What it did not hold still (`MoveUnheld`) goes on the bind's row in the admin log. */
+export interface ScopeCopyMoveConfirmation extends MoveUnheld {
   moveId: string;
   source: 'eligible' | 'retained';
   sourceMarker?: { loadStamp: string | null; revision: string | null };
+  /** The bind lands only before this instant, inside the lease too: what a move that holds both stores still names (`MOVE_FLIP_MS`). */
+  notAfter?: string;
+  /**
+   * The move holds its mark (`HostAdmin.markScopeMove`), judged in the write that routes the scope: the bind then
+   * lands only while the mark of `moveId` still stands in the store the row is written to, and ends it. So a bind that comes
+   * after its mark was released, ran out, or was left on the other side of a directory cut-over changes nothing.
+   */
+  marked?: true;
 }
 
 /** Directory inventory of one script's copy of a scope (#1722). */
@@ -7314,12 +7415,24 @@ export interface KeptCopyResolution {
   script: string;
   /** The script the scope routes to, which a restore forward replaced; null for a discard. */
   liveScript: string | null;
-  /** When the copy was kept, from its marker. */
-  keptAt: string;
+  /** When the copy was kept, from its marker; null for a store a move had left, which carries none. */
+  keptAt: string | null;
   /** The kept copy's write revision the operator acted on. */
   revisionBefore: string | null;
   /** The write revision of the store the resolution changed, after it. */
   revisionAfter: string | null;
+  /** What was there, counted, of a copy that was let go without being marked as kept. */
+  tables?: readonly { name: string; rows: number }[];
+  /** How many rows of sign-in records went with it, where it had some. */
+  signInRecords?: number;
+  /** Of such a copy: a row is written before the wipe, and one of how it ended after. `started` alone is an answer that was lost. */
+  outcome?: 'started' | 'discarded' | 'not-discarded';
+}
+
+/** What a `deleteSnapshot` may say about itself (#5537). */
+export interface DeleteSnapshotOptions {
+  /** A person chose to delete the fork without a copy of it, and why. Written into the audit entry. */
+  withoutCopy?: { reason: string };
 }
 
 /** Filter for `listOpsFailures` — cursor/order/limit exactly as `AuditLogFilter`. */
@@ -7787,9 +7900,10 @@ export interface ScopeHost {
    * Removes, in order: the scope's hostname bindings (a reaped preview URL must stop
    * resolving), the directory row, and the scope's own storage (the DO's SQLite / the
    * adapter's file). Audited as `deleteSnapshot` with the fork's provenance in the
-   * entry, so the log records what was reaped and where it came from.
+   * entry, so the log records what was reaped and where it came from. `withoutCopy` (#5537) says a
+   * person chose to delete it although no copy could be taken, and the entry keeps their reason.
    */
-  deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: DeleteSnapshotOptions): Promise<void>;
 
   /** Enforcement-input writes: roles, assignments, grants, membership. */
   readonly admin: HostAdmin;

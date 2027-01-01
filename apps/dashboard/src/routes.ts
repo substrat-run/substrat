@@ -98,6 +98,8 @@ import {
   verticalTraceSamplingReading,
   z,
   teamBuild,
+  egressPolicyView,
+  egressTenantPolicySchema,
 } from '@substrat-run/contracts';
 import { LOGS_INCOMPLETE_HEADER } from '@substrat-run/control-plane-api/browser';
 import { appAuthChoiceBody } from './app-auth-body.js';
@@ -486,6 +488,14 @@ export const contractChoices = z.object({
   ),
 });
 
+/** A platform address an archived app keeps for its team. */
+export const keptDomainRow = z.object({
+  hostname: z.string(),
+  /** The app's name. */
+  app: z.string(),
+  archivedAt: z.string().nullable(),
+});
+
 /** One custom domain, as the team's Domains view lists it. */
 export const domainRow = z.object({
   hostname: z.string(),
@@ -674,7 +684,11 @@ const migrationDiff = z.object({
 
 /** The Durable Object classes a version adds or removes (contracts `StoreClassDiff`). */
 const storeClassDiffOut = z.union([
-  z.object({ known: z.literal(true), added: z.array(z.string()), removed: z.array(z.string()), relisted: z.boolean() }),
+  z.object({
+    known: z.literal(true), added: z.array(z.string()), removed: z.array(z.string()), relisted: z.boolean(),
+    // Where the installs keep sign-in, when the release changes it.
+    signIn: z.object({ store: z.enum(['new', 'returning', 'left']), dropped: z.array(z.string()) }).optional(),
+  }),
   z.object({ known: z.literal(false), unrecorded: z.enum(['serving', 'incoming', 'both']) }),
 ]);
 
@@ -887,6 +901,9 @@ export const connectorCallsView = z.object({
     durationP50: z.number(), durationP95: z.number(),
   })),
 });
+/** D-91: the plane's answer for one app, and whether the person asking may change it. `inEffect` is the plane's word: one this build does not know is passed on, not refused after a save. */
+export const appEgressPolicyView = egressPolicyView.extend({ inEffect: z.string(), mayManage: z.boolean() });
+
 /**
  * D-86: this team's public reads per app and host. `available: false` when the plane has no egress
  * dataset to read (the route 501s there), which the screen shows as nothing rather than as "no reads".
@@ -1001,6 +1018,8 @@ export const moveReviewRow = z.object({
   classes: orNull(storeClassDiffOut, 'moveReview.classes'),
   /** The SQL is shown only to an owner of both verticals; the digests and the binding still are. */
   migrationsWithheld: z.boolean(),
+  /** What the install keeps under its app's name that a move onto another app leaves, and is refused over. */
+  storesNotMoved: z.array(z.string()).optional(),
   review: reviewBindingOut,
 });
 
@@ -1746,7 +1765,8 @@ export const dashboardRoutes = defineRoutes({
     // A declared route owes an output; the cookie route's empty 204 becomes this 200.
     // `dataKept`: the data is not wiped — why, and what to do. The app may still be listed: while a large app's
     // copy is being made, or after a refused wipe, its record goes only after the wipe.
-    output: z.object({ removed: z.literal(true), dataKept: z.string().optional() }),
+    // `dataLeft` (#5537): the delete went on, but some stored data could not be deleted and is recorded.
+    output: z.object({ removed: z.literal(true), dataKept: z.string().optional(), dataLeft: z.literal(true).optional() }),
     http: { method: 'DELETE', path: '/apps/{id}' },
   },
   'dashboard/retry-app': {
@@ -2112,6 +2132,12 @@ export const dashboardRoutes = defineRoutes({
     output: connectionShareView,
     http: { method: 'GET', path: '/integrations/connections/{connectionId}/shares' },
   },
+  'dashboard/connection-webhook-address': {
+    summary: "The address to give the provider of one of the team's connections for its webhook; null when the connection takes none",
+    input: z.object({ connectionId: z.string().min(1) }),
+    output: z.object({ address: z.string().nullable() }),
+    http: { method: 'GET', path: '/integrations/connections/{connectionId}/webhook-address' },
+  },
   'dashboard/reconnect-connection': {
     summary: "Start the sign-in again for an app connector's connection whose sign-in has ended; it renews that connection, with the same account only",
     input: z.object({ connectionId: z.string().min(1), returnPath: dashboardReturnPath }),
@@ -2230,6 +2256,12 @@ export const dashboardRoutes = defineRoutes({
     input: z.object(pageInput),
     output: pageOutput(domainRow),
     http: { method: 'GET', path: '/domains' },
+  },
+  'dashboard/list-kept-domains': {
+    summary: "One page of the platform addresses this team's archived apps keep: only this team can use them again",
+    input: z.object(pageInput),
+    output: pageOutput(keptDomainRow),
+    http: { method: 'GET', path: '/domains/kept' },
   },
   'dashboard/add-domain': {
     summary: "Add a custom domain to one of this team's apps; lands verifying with the DNS records to publish",
@@ -2406,6 +2438,19 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1), granted: z.boolean() }),
     output: z.object({ slug: z.string(), emailSender: z.boolean() }),
     http: { method: 'POST', path: '/apps/{scopeId}/email-sender' },
+  },
+  // D-91: which outside hosts one app may call for this team, a list that narrows what its version declares.
+  'dashboard/app-egress-policy': {
+    summary: "Read this team's own list of the outside hosts one app may call, the hosts the app declares, and whether the list is in effect",
+    input: z.object({ scopeId: z.string().min(1) }),
+    output: appEgressPolicyView,
+    http: { method: 'GET', path: '/apps/{scopeId}/egress-policy' },
+  },
+  'dashboard/set-app-egress-policy': {
+    summary: "Set or clear this team's own list of the outside hosts one app may call; it narrows what the app declares and never widens it",
+    input: z.object({ scopeId: z.string().min(1), policy: egressTenantPolicySchema.nullable() }),
+    output: appEgressPolicyView,
+    http: { method: 'PUT', path: '/apps/{scopeId}/egress-policy' },
   },
   'dashboard/app-trace-sampling': {
     summary: 'Read the Workers trace rates of a vertical owned by this team: asked, the platform default, and what its next upload declares',
@@ -2600,6 +2645,7 @@ export const dashboardRoutes = defineRoutes({
       safetyCopiesSkipped: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
       installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string(), overtaken: z.boolean().optional(), intact: z.boolean().optional() })).optional(),
       heldInstalls: z.object({ suspended: z.number().int(), archived: z.number().int(), otherTeams: z.number().int() }).optional(),
+      warnings: z.array(z.string()).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/promote' },
   },
@@ -2687,10 +2733,13 @@ export const dashboardRoutes = defineRoutes({
       // D-84: a plugin among them is wiped with its data, so its retire carries the confirmation that the
       // export was offered, as a single delete does. Without it nothing is retired and `needsExport` says why.
       exportOffered: z.boolean().optional(),
+      // #5537: delete one selected snapshot fork without a copy, after `failure.copyRefused` named it.
+      // `acknowledge` is what the person TYPED; `reason` goes into the platform's audit entry.
+      withoutCopy: z.object({ scopeId: z.string().min(1), acknowledge: z.string(), reason: z.string().trim().min(1).max(500) }).optional(),
     }),
     output: z.object({
       retired: z.array(z.string()),
-      failure: z.object({ scopeId: z.string(), message: z.string() }).nullable(),
+      failure: z.object({ scopeId: z.string(), message: z.string(), copyRefused: z.literal(true).optional(), unanswered: z.literal(true).optional() }).nullable(),
       // The retired installs some of whose stored data could not be deleted (recorded by the plane).
       dataLeft: z.array(z.string()).optional(),
       // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.

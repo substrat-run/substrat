@@ -363,6 +363,7 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/stage-changes': ['stageDumpChangesPlatform'],
   '/internal/restore-staged': ['commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform'],
   '/internal/load-marker': ['loadMarkerPlatform'],
+  '/internal/move-seal': ['moveSealPlatform'],
   // What a carry leaves behind, and the copies a rollback or a staff resolution lets go of.
   '/internal/wipe-carried': ['wipeCarriedPlatform'],
   '/internal/kept-copy': ['keptCopyPlatform'],
@@ -499,6 +500,17 @@ function canonical(value: unknown): string | undefined {
   );
 }
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
+
+/** A kept copy's mark as the release route hands it on: the fields it knows, so one a later platform adds refuses nothing. */
+const keptMarkAsParsed = (mark: unknown): unknown => {
+  if (!isRecord(mark)) return mark;
+  const { carriedTo, keptAt, revision, leftAgain, clearedOnly } = mark;
+  return {
+    carriedTo, keptAt, revision,
+    ...(isRecord(leftAgain) ? { leftAgain: { to: leftAgain.to, at: leftAgain.at } } : {}),
+    ...(isRecord(clearedOnly) ? { clearedOnly: { revision: clearedOnly.revision } } : {}),
+  };
+};
 
 /**
  * How far a time the host stamped itself may sit from the supervisor's clock. The host reads its
@@ -750,10 +762,11 @@ export function signedArguments(
       return held(args.length === 0 && query.get('scopeId') === scopeId);
     case 'releaseKeptCopyPlatform':
       return held(
-        args.length === (body.loadStamp !== undefined ? 3 : 2) &&
+        args.length === (body.mark !== undefined ? 4 : body.loadStamp !== undefined ? 3 : 2) &&
         same(args[0], body.revision) &&
         args[1] === (body.markCopy !== undefined) &&
-        (body.loadStamp === undefined || same(args[2], body.loadStamp)),
+        (args.length === 2 || same(args[2], body.loadStamp)) &&
+        (body.mark === undefined || same(args[3], keptMarkAsParsed(body.mark))),
       );
     case 'discardKeptCopy':
       return held(
@@ -1031,6 +1044,10 @@ export function signedArguments(
       return held(args.length === 1 && typeof body.copyId === 'string' && args[0] === body.copyId);
     case 'loadMarkerPlatform':
       return held(args.length === 0 && query.get('scopeId') === scopeId);
+    case 'moveSealPlatform': {
+      const { scopeId: _named, ...call } = body;
+      return held(args.length === 1 && same(args[0], call));
+    }
     case 'importDumpChecked':
       return sameLoad(args, body, scopeId, false, nowMs, skew);
     case 'importDumpJudged':

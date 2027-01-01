@@ -471,9 +471,38 @@ left in the old script is deleted by the platform's scheduled sweep, the same fo
 `substrat scope rebind` onto another lineage. If you want a way back, snapshot or back up the
 scope **before** the move; the old copy is not kept as one.
 
-A move to another script carries the scope's own database. Where the version a scope runs declares a
-Durable Object class of its own besides that, or its manifest cannot be read, the move is refused with
-**409** and the scope stays where it is. `adopt-serving` and `scope rebind` also refuse a scope whose
+A move to another script carries the scope's own database, and the scope's rows in the app's
+`IdentityDO`: who signs in, open invites, the owner's seat and the settings delivered to it. Where the
+version a scope runs declares any other Durable Object class of its own, or its manifest cannot be read,
+the move is refused with **409** and the scope stays where it is. It is also refused while another site of
+the same team runs in the same script, and where the script it leaves or the one it goes to was uploaded
+before the platform could move these rows: push the app again, and move it then. So there is no moving back
+to such an older script. A `scope rebind` onto another app takes the sign-in setting
+along, and its answer names the other settings, which are set again there. It is refused while the version the
+scope runs binds a D1 database by id in its `wrangler` config and the other app's served version does not bind
+that same id. That is asked of a rebind that takes the scope's data along; one that leaves it behind
+(`--abandon-data`, for a scope that never came up) is not asked. Within the same app nothing changes.
+
+A script keeps every class it was ever given, with what the class holds, also after a later version of the app
+stops declaring it. A move within the app, such as an update to a new major, goes on and leaves that behind: the
+answer names the class and the script it stays on (`classesLeft`), and so does the move's row in the admin log.
+Platform staff and the app's publisher read the names; a team that only installed the app reads that something of
+the app's own stayed behind (`{ "withheld": true }`). Where no record says which classes the script was given,
+`classes` is `null`: something may have stayed, and the platform cannot say what.
+
+A rebind onto another app is refused with **409** until its request names each such class in `leaveClasses`. The
+CLI has no flag for it, so send it to the API: `POST /tenants/:tenantId/scopes/:scopeId/rebind-vertical`.
+
+```json
+{ "vertical": "acme/helpdesk-two", "leaveClasses": ["NotesDO"] }
+```
+
+Only a class the running version no longer declares can be named there. A name that is not such a class is
+refused, and so is the rebind when the platform has no record of the script's classes. What a class left behind
+holds stays only as long as that script does.
+
+A preview's version bind carries the database alone, and so does a push onto
+an existing preview, whose answer names what stayed. `adopt-serving` and `scope rebind` also refuse a scope whose
 parent or child scopes would stay behind. A promote still goes through, and lists the installs it left
 where they were in `installsNotMoved`.
 
@@ -511,6 +540,10 @@ differ, and the token to acknowledge with, but not the SQL.
 The dashboard's and the console's Move dialogs read the same review before they ask, show the
 migrations, and send each install's token with the acknowledgement. When a version changes under
 them, they read it again and ask again from scratch.
+
+A team's own list of [outside hosts](/platform/dashboard) is kept per app, and a rebind does not take
+it along: the list that counts is the team's for the app it moved onto, if it has one. These lists are
+saved and not in effect today, so none of them restricts a scope yet.
 
 The compatibility rule is the promote's: `--ack-migrations` without a token is refused when the
 digests differ, and the refusal says to upgrade to a CLI release whose `substrat scope rebind`
@@ -671,6 +704,12 @@ review shows always agree. A CLI whose digest covers the SQL and its declaration
 unaffected; one from before the SQL was hashed is refused at push, and the refusal says to upgrade
 it. Versions stored before the control plane derived the digest are derived the same way when they
 are next read, so a promote compares derived digests on both sides.
+
+When only one of the two versions keeps sign-in in `IdentityDO` and the app has installs, the review
+and the promote's answer (`warnings`) say so, and the promote goes on. A store the app's script never
+had starts empty, so nobody who signed in before is known in it. Saving **Identity** in the dashboard
+gives an install its sign-in settings in that store. It does not bring back the owner or anyone else
+who had access.
 
 A version whose manifest carries no migrations gives the platform nothing to compare: one pushed
 before manifests carried them, or one whose SQL is over what a manifest carries, which

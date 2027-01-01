@@ -545,7 +545,7 @@ describe('a master calls its plugin as the signed-in person: peerAs (#3161)', ()
     expect(wired[0]!.refreshStore).toBeDefined();
     expect(net.issuer.map((f) => f['grant_type'])).toEqual(['refresh_token', 'urn:ietf:params:oauth:grant-type:token-exchange']);
     expect(net.issuer[1]).toMatchObject({ audience: 'notes-client', client_id: 'todo-client', requested_token_type: TOKEN_TYPE.accessToken });
-    expect(directory.putSessionRefresh).toHaveBeenCalledWith(sid, { sub: 'ada-sub', refreshToken: 'rt-2' });
+    expect(directory.putSessionRefresh).toHaveBeenCalledWith(sid, { sub: 'ada-sub', refreshToken: 'rt-2' }, { renews: true });
     expect(net.peer.at(-1)).toEqual({ vertical: 'notes', operation: 'notes/list', input: { item: 'i-1' }, onBehalf: { token: 'delegated-at' } });
   });
 
@@ -563,5 +563,12 @@ describe('a master calls its plugin as the signed-in person: peerAs (#3161)', ()
     expect(res.headers.get('content-type')).toBe('application/problem+json');
     expect(await res.json()).toMatchObject({ code });
     expect(net.peer.filter((b) => b['operation'] === 'notes/list')).toEqual([]);
+  });
+
+  // The team's apps on one script share these tokens.
+  it('never presents the kept token of a person this app does not know', async () => {
+    const directory = Object.assign(directoryOf(), { resolvePrincipal: async () => null, claimOwnerByAddress: async () => null });
+    expect((await master(directory as never).app.request('/')).status).toBe(401);
+    expect([directory.sessionRefresh.mock.calls, net.issuer, net.peer.filter((b) => b['operation'] === 'notes/list')]).toEqual([[], [], []]);
   });
 });

@@ -56,9 +56,11 @@ export interface PeerCallCounts {
   readonly unnamed: readonly PeerCallUnnamedRow[];
   /** Synchronous lines that named no target at all. */
   readonly untargeted: number;
+  /** Lines in none of the counts above: they name no dispatch namespace, so nothing says which environment's they are. */
+  readonly unplaced: number;
   /** The log store counted from a sample, at ingestion or at query: the numbers are estimates. */
   readonly sampled: boolean;
-  /** False when a group page filled, so a row may be missing. */
+  /** False when a group page filled, or the rows hold fewer lines than the environment is counted to have written. */
   readonly complete: boolean;
 }
 
@@ -79,11 +81,11 @@ export function peerCallVerdict(row: PeerCallCountRow): PeerCallVerdict {
 export interface PeerCallReport extends PeerCallCounts {
   readonly rows: readonly (PeerCallCountRow & { readonly verdict: PeerCallVerdict })[];
   /** Rows by verdict; the queued calls, and the synchronous calls the read could not attribute. */
-  readonly summary: { readonly command: number; readonly query: number; readonly unknown: number; readonly queued: number; readonly unnamed: number; readonly untargeted: number };
+  readonly summary: { readonly command: number; readonly query: number; readonly unknown: number; readonly queued: number; readonly unnamed: number; readonly untargeted: number; readonly unplaced: number };
   /**
-   * Over THIS window only: every synchronous call read was a query, every call was attributed, and
-   * the read is whole and exact (no sample); queued calls do not count against it. The
-   * switch's own criterion spans longer than the log store keeps, so it is this read repeated.
+   * Over THIS window only: every synchronous call read was a query, every call was attributed, no
+   * line was left out for naming no namespace, and the read is whole and exact (no sample); queued
+   * calls do not count against it. The switch's own criterion spans longer than the log store keeps, so it is this read repeated.
    */
   readonly clear: boolean;
 }
@@ -102,8 +104,9 @@ export function peerCallReport(counts: PeerCallCounts): PeerCallReport {
     queued: counts.queued.reduce((n, r) => n + r.calls, 0),
     unnamed: counts.unnamed.reduce((n, r) => n + r.calls, 0),
     untargeted: counts.untargeted,
+    unplaced: counts.unplaced,
   };
-  const clear = summary.command === 0 && summary.unknown === 0 && summary.unnamed === 0 && summary.untargeted === 0 && counts.complete && !counts.sampled;
+  const clear = summary.command === 0 && summary.unknown === 0 && summary.unnamed === 0 && summary.untargeted === 0 && summary.unplaced === 0 && counts.complete && !counts.sampled;
   return { ...counts, rows, summary, clear };
 }
 
@@ -177,6 +180,7 @@ export function addPeerCallCounts(window: { readonly since: string; readonly unt
   const queued = new Map<string, { operation: string; caller: string; calls: number }>();
   const unnamed = new Map<string, { target: string; operation: string; calls: number }>();
   let untargeted = 0;
+  let unplaced = 0;
   for (const part of parts) {
     for (const r of part.rows) {
       const key = `${r.target}\u0000${r.operation}\u0000${r.caller}`;
@@ -192,6 +196,7 @@ export function addPeerCallCounts(window: { readonly since: string; readonly unt
       unnamed.set(key, { target: r.target, operation: r.operation, calls: (unnamed.get(key)?.calls ?? 0) + r.calls });
     }
     untargeted += part.untargeted;
+    unplaced += part.unplaced;
   }
   return {
     since: window.since,
@@ -200,6 +205,7 @@ export function addPeerCallCounts(window: { readonly since: string; readonly unt
     queued: [...queued.values()],
     unnamed: [...unnamed.values()],
     untargeted,
+    unplaced,
     sampled: parts.some((p) => p.sampled),
     complete: parts.every((p) => p.complete),
   };

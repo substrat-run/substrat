@@ -1,5 +1,129 @@
 # @substrat-run/platform-host
 
+## 0.311.0
+
+### Patch Changes
+
+- Updated dependencies [768d4c5]
+- Updated dependencies [4355319]
+- Updated dependencies [4355319]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [3913966]
+- Updated dependencies [a102a0a]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [4506f1f]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/adapter-cloudflare@0.311.0
+  - @substrat-run/contracts@0.299.0
+  - @substrat-run/kernel@0.311.0
+  - @substrat-run/vertical-host@0.311.0
+
+## 0.310.0
+
+### Patch Changes
+
+- Updated dependencies [84a5792]
+- Updated dependencies [563c3e8]
+- Updated dependencies [be46c90]
+- Updated dependencies [1bfa562]
+- Updated dependencies [9562e61]
+- Updated dependencies [a94594d]
+- Updated dependencies [43f73e0]
+- Updated dependencies [a832c43]
+- Updated dependencies [9a46499]
+- Updated dependencies [0387215]
+- Updated dependencies [bfd203f]
+- Updated dependencies [b570c6b]
+- Updated dependencies [386a14a]
+- Updated dependencies [08b7e0d]
+- Updated dependencies [b7b090e]
+- Updated dependencies [92c4e5d]
+- Updated dependencies [c4e0120]
+- Updated dependencies [0a50fc1]
+- Updated dependencies [ba25109]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [bb6d267]
+- Updated dependencies [029464d]
+  - @substrat-run/contracts@0.298.0
+  - @substrat-run/kernel@0.310.0
+  - @substrat-run/vertical-host@0.310.0
+  - @substrat-run/adapter-cloudflare@0.310.0
+
+## 0.309.0
+
+### Minor Changes
+
+- d636999: Each install can limit how many new people its open sign-up admits a minute (#2773). `substrat.entry.signUp.rateSetting` names a `kind: 'count'` setting the provision module's `envSpec` declares; no value is no limit, `0` and any value that is not a whole number admit nobody, and the dashboard refuses a malformed one when it is saved. The count lives in the identity object's memory, and a newcomer past it is answered as when sign-up is closed. An app that sets `rateSetting` needs this release of `@substrat-run/vertical-auth` too: an identity object from an older one cannot count, so on an install with a limit a newcomer's sign-in fails.
+
+### Patch Changes
+
+- Updated dependencies [840f478]
+- Updated dependencies [1d8da41]
+- Updated dependencies [93ba9b1]
+- Updated dependencies [ee56590]
+- Updated dependencies [d636999]
+- Updated dependencies [2f6fc25]
+- Updated dependencies [504fc4d]
+- Updated dependencies [1d8da41]
+- Updated dependencies [157b7f9]
+- Updated dependencies [733834c]
+- Updated dependencies [0af1012]
+- Updated dependencies [7499e3b]
+- Updated dependencies [60aa8ef]
+- Updated dependencies [49eac49]
+- Updated dependencies [60aa8ef]
+- Updated dependencies [2ae14da]
+- Updated dependencies [d636999]
+- Updated dependencies [b1c6735]
+- Updated dependencies [ad22f70]
+- Updated dependencies [8346f3e]
+- Updated dependencies [bc702a3]
+- Updated dependencies [76e9c05]
+- Updated dependencies [812b9cc]
+- Updated dependencies [dc5cf75]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [78fab12]
+- Updated dependencies [d636999]
+- Updated dependencies [66a4ba3]
+- Updated dependencies [51b4a54]
+- Updated dependencies [46f0138]
+- Updated dependencies [d636999]
+- Updated dependencies [179d6f6]
+- Updated dependencies [509b768]
+- Updated dependencies [ad31b8b]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [e8185ac]
+- Updated dependencies [1585e10]
+- Updated dependencies [a3b7eb6]
+- Updated dependencies [66dcf84]
+- Updated dependencies [5088364]
+- Updated dependencies [753904b]
+- Updated dependencies [d636999]
+- Updated dependencies [6eb27f5]
+- Updated dependencies [f019d66]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [1d3906b]
+- Updated dependencies [4061bd6]
+- Updated dependencies [96f0143]
+- Updated dependencies [330e1b2]
+- Updated dependencies [d636999]
+- Updated dependencies [f4dc41d]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [5703d7c]
+- Updated dependencies [b8e14ae]
+- Updated dependencies [8bd0a23]
+  - @substrat-run/contracts@0.297.0
+  - @substrat-run/kernel@0.309.0
+  - @substrat-run/vertical-host@0.309.0
+  - @substrat-run/adapter-cloudflare@0.309.0
+
 ## 0.308.0
 
 ### Patch Changes

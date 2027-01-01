@@ -937,6 +937,12 @@ const authorizeDeadLettersOp = checkOnly(DASHBOARD_PERM.manageDeadLetters);
 /** D-92 Q3: whether the caller may give and revoke the team's support grants. The grant and its admin row are the plane's. */
 const authorizeSupportGrantsOp = checkOnly(DASHBOARD_PERM.giveSupportAccess);
 
+/** Whether the caller is an owner or admin of the team, who may publish what a member may not. The publish and its admin row are the plane's. */
+const authorizePublishOp = checkOnly(DASHBOARD_PERM.manageMembers);
+
+/** D-91: whether the caller may narrow which outside hosts an app of the team may call. The write and its admin row are the plane's. */
+const authorizeEgressPolicyOp = checkOnly(DASHBOARD_PERM.manageIntegrations);
+
 /** D-92 Q3: whether the caller may read another team's trace under a support grant. The grant is judged by the plane. */
 const authorizeSupportTraceReadOp = checkOnly(DASHBOARD_PERM.readSupportTraces);
 
@@ -2386,6 +2392,13 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     // No session passes (#4708); staff use the control plane's own routes.
     impersonation: 'refused',
   },
+  'dashboard/authorize-egress-policy': {
+    summary: 'Answer whether the caller may narrow which outside hosts an app may call',
+    permission: DASHBOARD_PERM.manageIntegrations,
+    output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's change as the member's own.
+    impersonation: 'refused',
+  },
   'dashboard/authorize-findings-read': {
     summary: 'Answer whether the caller may read the team’s findings',
     permission: DASHBOARD_PERM.readFindings,
@@ -2432,6 +2445,13 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
   'dashboard/authorize-support-grants': {
     summary: 'Answer whether the caller may give an app’s developer a time-bound read of the team’s traces, and revoke it',
     permission: DASHBOARD_PERM.giveSupportAccess,
+    output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
+  },
+  'dashboard/authorize-publish': {
+    summary: 'Answer whether the caller may publish an app’s first version, or one that changes its permissions or data',
+    permission: DASHBOARD_PERM.manageMembers,
     output: ok,
     // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
     impersonation: 'refused',
@@ -2737,6 +2757,8 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/authorize-subject-access': authorizeSubjectAccessOp,
     'dashboard/authorize-dead-letters': authorizeDeadLettersOp,
     'dashboard/authorize-support-grants': authorizeSupportGrantsOp,
+    'dashboard/authorize-publish': authorizePublishOp,
+    'dashboard/authorize-egress-policy': authorizeEgressPolicyOp,
     'dashboard/authorize-support-trace-read': authorizeSupportTraceReadOp,
     'dashboard/authorize-rewind': authorizeRewindOp,
     'dashboard/mark-app-failed': markAppFailedOp,

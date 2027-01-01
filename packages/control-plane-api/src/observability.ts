@@ -52,6 +52,8 @@ export interface RecentLogEvent {
   level: string | null;
   message: string | null;
   service: string | null;
+  /** The pool the service ran in, where the line says so (as `ServiceMetricsRow.namespace`). Absent: the line does not say. */
+  namespace?: string;
   /** How the invocation ended (e.g. `ok`, `exception`), provider-worded. */
   outcome: string | null;
   /** What set the invocation off — an operation/route/RPC name (e.g. `default.importDump`).
@@ -98,6 +100,38 @@ export const LOGS_INCOMPLETE_HEADER = 'x-substrat-logs-incomplete';
  * staff client, the dashboard's authority and the dashboard's web client alike.
  */
 export const logsIncompleteOf = (headers: Headers): boolean => headers.get(LOGS_INCOMPLETE_HEADER) === '1';
+
+/**
+ * On `GET /observability/logs`, how many lines were left out because they name no dispatch namespace and
+ * are no platform worker's, so nothing says whose they are. Absent when there were none.
+ */
+export const LOGS_UNPLACED_HEADER = 'x-substrat-logs-unplaced';
+
+/** The count a response states, or 0 when it states none. */
+export const logsUnplacedOf = (headers: Headers): number => {
+  const said = headers.get(LOGS_UNPLACED_HEADER);
+  return said !== null && /^[1-9]\d*$/.test(said) ? Number(said) : 0;
+};
+
+/**
+ * Why a list from `GET /observability/logs` is empty, as far as the platform knows. Sent only beside an
+ * empty, complete read of one script with no level or search filter, to a caller not confined to a tenant.
+ *
+ * - `no-calls`: no invocation of the script was counted in the window. It speaks of the script, not of
+ *   its app's traffic.
+ * - `mounted-with-calls`: the upload carried the line and invocations were counted, so why is not known.
+ *   A call the router did not vouch for writes no line.
+ * - `unknown`: what the platform holds does not say.
+ */
+export const LOGS_EMPTY_REASON_HEADER = 'x-substrat-logs-empty-reason';
+const LOGS_EMPTY_REASONS = ['no-calls', 'mounted-with-calls', 'unknown'] as const;
+export type LogsEmptyReason = (typeof LOGS_EMPTY_REASONS)[number];
+
+/** The reason a response states, or `undefined` when it states none this build knows. */
+export const logsEmptyReasonOf = (headers: Headers): LogsEmptyReason | undefined => {
+  const said = headers.get(LOGS_EMPTY_REASON_HEADER);
+  return LOGS_EMPTY_REASONS.find((reason) => reason === said);
+};
 
 /**
  * One destination a service was OBSERVED reaching (#859, D-46).

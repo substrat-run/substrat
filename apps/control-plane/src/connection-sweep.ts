@@ -39,6 +39,20 @@
  *   `started` or `overdue` is what the index did not cover;
  * - `index`: the walk runs only on the pass in the first quarter of each hour, as the fallback.
  * Unset (`walk`), nothing notes, arms at a write or reads the index, and the pass walks as above.
+ *
+ * A connection's object bounds how long and how often its sweep runs in a UTC day
+ * (`connection-sweep-do.ts`). At a limit the object records it (`recordConnectionSweepLimit`): a
+ * `connector-limit` row saying when it starts again, which staff read at `GET /sweep-runs`, and a note
+ * on the connection that the pass reads before it takes over an object it could not reach. The pass
+ * that owns every sweep reads neither. A person's own connection test and a scope's sync call do not
+ * go through the object, and are not bounded by it.
+ *
+ * The connections' objects are bounded together too: the guaranteed time times the connections they
+ * sweep, plus one common part, the same in every environment (`CONNECTION_SWEEP_DAILY_LIMITS`). Staff
+ * read at `GET /sweep-runs` which connections used the common part (`recordConnectionSweepDraw`, a
+ * `connector-limit` row, which alerts nobody), and are told in the failure digest when an environment
+ * sweeps more connections than the bound was sized for (`noticeConnectionSweepCount`, an ops
+ * failure). Neither refuses a connection.
  */
 import { connectionId, tenantId as tenantIdSchema, type Connection, type ConnectionId, type PlatformActorId } from '@substrat-run/contracts';
 import { runConnectorSweep, type ConnectorSweepOptions, type ConnectorSweepReport, type ScopeHost, type SweepRunInput } from '@substrat-run/kernel';
@@ -46,12 +60,30 @@ import {
   connectionSweepName,
   type ConnectionSweepCheck,
   type ConnectionSweepDo,
+  type ConnectionSweepLimit,
   type ConnectionSweepRef,
   type ConnectionSweepRun,
   type TenantDueEvidenceEntry,
   type TenantDueIndexDo,
 } from '@substrat-run/adapter-cloudflare';
 import { firstPassOfHour } from './scheduled-pass.js';
+
+/**
+ * What connection sweeps may use in a UTC day, all in this one place. `runs` and the active times are
+ * one connection's own; a connector that declares long passes (`sweepLongPass`) reads for minutes a
+ * run by design, and has its own. All connections together use at most `guaranteedMs` each plus
+ * `commonMs`: the daily bound was sized for `sizedForConnections` connections in all, both
+ * environments together, so one environment passing `noticeAboveConnections` is worth staff's notice.
+ */
+export const CONNECTION_SWEEP_DAILY_LIMITS = {
+  runs: 200,
+  activeMs: 80 * 60_000,
+  longPassActiveMs: 160 * 60_000,
+  guaranteedMs: 20 * 60_000,
+  commonMs: 320 * 60_000,
+  sizedForConnections: 70,
+  noticeAboveConnections: 60,
+} as const;
 
 /** Who sweeps: the pass, every connection's object, or one pilot connection's object. */
 export type ConnectorSweepOwner = 'pass' | 'connection' | { connectionId: ConnectionId };
@@ -197,18 +229,102 @@ async function ensureEach<T>(
   await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, items.length) }, worker));
 }
 
+/** The connection-state key holding until when a connection is at its daily limit. */
+export const CONNECTION_SWEEP_LIMIT_KEY = 'platform:sweep-daily-limit';
+
+/**
+ * A connection's object reached a daily limit. The note comes first, since it is what holds the pass
+ * off; the row is what staff read at `GET /sweep-runs`. Its kind is `connector-limit` and not
+ * `connector`, since no sweep ran: a `connector` row is a sweep's outcome to everything that reads one.
+ */
+export async function recordConnectionSweepLimit(host: ScopeHost, ref: ConnectionSweepRef, limit: ConnectionSweepLimit): Promise<void> {
+  const id = connectionId.parse(ref.id);
+  const tenant = tenantIdSchema.parse(ref.tenantId);
+  const until = new Date(limit.resumesAt).toISOString();
+  await host.admin.putConnectorState(id, CONNECTION_SWEEP_LIMIT_KEY, { until }, { tenantId: tenant });
+  await host.admin.recordSweepRun({
+    kind: 'connector-limit',
+    unit: ref.id,
+    outcome: 'skipped',
+    tenantId: tenant,
+    vertical: ref.vertical,
+    operation: `sweep.connector:${ref.provider}`,
+    connectionId: ref.id,
+    error:
+      (limit.commonSpent ? 'stopped: the common part of the daily sweep time is used up' : 'stopped at its daily limit') +
+      ` (${limit.runs} runs, ${Math.round(limit.activeMs / 60_000)} minutes active today); ` +
+      `scheduled syncs start again at ${until}`,
+  });
+}
+
+/** A connection went above its guaranteed time today: staff read which ones use the common part. */
+export async function recordConnectionSweepDraw(host: ScopeHost, ref: ConnectionSweepRef, activeMs: number): Promise<void> {
+  await host.admin.recordSweepRun({
+    kind: 'connector-limit',
+    unit: ref.id,
+    outcome: 'skipped',
+    tenantId: tenantIdSchema.parse(ref.tenantId),
+    vertical: ref.vertical,
+    operation: `sweep.connector:${ref.provider}`,
+    connectionId: ref.id,
+    error:
+      `using the common part of the daily sweep time: ${Math.round(activeMs / 60_000)} minutes active today, ` +
+      `${CONNECTION_SWEEP_DAILY_LIMITS.guaranteedMs / 60_000} guaranteed`,
+  });
+}
+
+/**
+ * Tell staff, at most once a day, that this environment's objects sweep more connections than the
+ * daily bound was sized for. Never refuses one, and never throws.
+ */
+export async function noticeConnectionSweepCount(host: ScopeHost, actor: PlatformActorId, swept: number, now: number): Promise<void> {
+  const { noticeAboveConnections, sizedForConnections } = CONNECTION_SWEEP_DAILY_LIMITS;
+  if (swept <= noticeAboveConnections) return;
+  const operation = 'connector.sweep-connections';
+  try {
+    const since = new Date(now - 24 * 60 * 60_000).toISOString();
+    if ((await host.admin.listOpsFailures(actor, { operation, since, limit: 1 })).length > 0) return;
+    await host.admin.recordOpsFailure({
+      actor,
+      operation,
+      message:
+        `this environment sweeps ${swept} connections on their own schedule, above ${noticeAboveConnections}; ` +
+        `the daily bound on sweep time was sized for ${sizedForConnections} connections in all, both environments together`,
+    });
+  } catch (err) {
+    console.error('connector wake check: the connection count notice could not be written', { swept, err });
+  }
+}
+
+/**
+ * Whether a connection's object noted a daily limit that is not over. A note that cannot be read
+ * counts as one: the pass tries again in a quarter of an hour.
+ */
+export async function connectionSweepLimited(host: ScopeHost, c: Connection, now: number): Promise<boolean> {
+  try {
+    const note = (await host.admin.getConnectorState(c.id, CONNECTION_SWEEP_LIMIT_KEY, { tenantId: c.tenantId })) as { until?: string } | undefined;
+    return Date.parse(note?.until ?? '') > now;
+  } catch (err) {
+    console.warn('connector wake check: the daily limit could not be read; the connection waits a pass', { connectionId: c.id, err });
+    return true;
+  }
+}
+
 /**
  * Make sure each selected live connection's object is armed. The pass sweeps live connections
- * outside the selection and ones whose object could not be reached.
+ * outside the selection and ones whose object could not be reached, except one `limited` says is at
+ * its daily limit.
  */
 export async function checkConnectionSweeps(
   ns: DurableObjectNamespace,
   connections: readonly Connection[],
   owner: Exclude<ConnectorSweepOwner, 'pass'> = 'connection',
+  limited?: (connection: Connection) => Promise<boolean>,
 ): Promise<{ check: ConnectorWakeCheck; sweepInPass: Connection[] }> {
   const check: ConnectorWakeCheck = { held: 0, started: 0, overdue: 0, fallback: 0 };
   const sweepInPass: Connection[] = [];
   const selected: Connection[] = [];
+  const unreachable: Connection[] = [];
   for (const connection of connections) {
     if (connection.revokedAt !== null) continue;
     (ownsConnectionSweep(owner, connection.id) ? selected : sweepInPass).push(connection);
@@ -218,10 +334,16 @@ export async function checkConnectionSweeps(
       check[found] += 1;
       return;
     }
-    console.warn('connector wake check: the connection object could not be reached; the pass sweeps it', { connectionId: c.id, err });
-    check.fallback += 1;
-    sweepInPass.push(c);
+    console.warn('connector wake check: the connection object could not be reached', { connectionId: c.id, err });
+    unreachable.push(c);
   });
+  for (let i = 0; i < unreachable.length; i += CHECK_CONCURRENCY) {
+    const batch = unreachable.slice(i, i + CHECK_CONCURRENCY);
+    const held = await Promise.all(batch.map((c) => limited?.(c)));
+    const free = batch.filter((_c, j) => !held[j]);
+    check.fallback += free.length;
+    sweepInPass.push(...free);
+  }
   return { check, sweepInPass };
 }
 

@@ -224,6 +224,31 @@ export function isScopeMovedRefusal(err: unknown): boolean {
   return errorCodeOf(e) === 'conflict' && e?.extensions?.reason === SCOPE_MOVED_REASON;
 }
 
+/**
+ * The reason a scope's store refuses a write with (`unavailable`, 503) while a move of the scope changes its route:
+ * nothing of it was written, reads are answered as before, and the same request is taken again within a minute, by the
+ * store the scope is served from then.
+ */
+export const SCOPE_MOVING_REASON = 'scope_moving';
+
+const SCOPE_MOVING_REFUSAL =
+  'this scope is being moved to another deployment and takes no write for a moment; nothing was written — send it again';
+
+export function scopeMovingRefusal(): Error {
+  return substratError('unavailable', SCOPE_MOVING_REFUSAL, { reason: SCOPE_MOVING_REASON });
+}
+
+/** That refusal rebuilt from an error that crossed a plain RPC, which keeps the sentence alone; null when it is another. */
+export function scopeMovingOf(err: unknown): Error | null {
+  return err instanceof Error && err.message.endsWith(SCOPE_MOVING_REFUSAL) ? scopeMovingRefusal() : null;
+}
+
+/** Whether `err` is that refusal (`SCOPE_MOVING_REASON`). */
+export function isScopeMovingRefusal(err: unknown): boolean {
+  const e = err as SubstratError | null;
+  return errorCodeOf(e) === 'unavailable' && e?.extensions?.reason === SCOPE_MOVING_REASON;
+}
+
 /** What the router answers, with a 404, for a hostname with no serving scope behind it. */
 export const NO_APPLICATION_DETAIL = 'No application is configured for this hostname.';
 

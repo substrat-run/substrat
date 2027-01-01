@@ -245,7 +245,7 @@ import {
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
 import type { OutboxAlarmPruned, OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswer, SettledMailAnswer, StoredMailMode } from '@substrat-run/kernel';
-import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
+import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, MoveSealAnswer, MoveSealCall, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
 import { settledMailAnswer, outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
@@ -257,6 +257,7 @@ const schemaRecordOf = (raw: unknown): { schemaRecord?: SchemaRecordWire } => {
   return parsed.success ? { schemaRecord: parsed.data } : {};
 };
 import { enforcesOf, removedOf, type ConfigureAnswer } from './configure-answer.js';
+import { SIGN_IN_RECORDS_PATH, signInRecordsAnswer, type SignInRecordsAnswer, type SignInRecordsCalls, type SignInRecordsOp } from './sign-in-records.js';
 
 /**
  * A 404 the vertical's router answered because it has no such route: a non-empty body that is
@@ -558,7 +559,8 @@ function denialParams(scopeId: ScopeId, filter?: DenialFilter): URLSearchParams 
 /**
  * How long an AUDITED vertical call may run (#2064): the owner hand-over and the member changes,
  * and (#2089) the kill switches' delegated calls — a switch makes at most three (the fence
- * preflight, the move and one retry), well inside the settle's hour. An `intent` row is written
+ * preflight, the move and one retry), and a member, seat or owner removal at most `REMOVAL_SENDS_MAX`
+ * and one read, well inside the settle's hour. An `intent` row is written
  * before the call and its outcome after. The scheduled settle calls an intent with no outcome
  * `unknown` once its grace window has passed.
  * This bound is what keeps a live call from being settled: `settleUnrecordedOutcomes` refuses a
@@ -606,6 +608,9 @@ const attachmentTextTaken = z.union([
   z.object({ taken: z.number().int().nonnegative(), queued: z.number().int().nonnegative().optional(), marker: loadMarkerWire }),
 ]);
 
+/** How long a store is given to answer a call that ends its hold (`moveSeal`). */
+const MOVE_SEAL_CALL_DEADLINE_MS = 5_000;
+
 /**
  * Run the WHOLE exchange `run` under one deadline (#2064): the request, its status, and the
  * body, whether that body is the answer or a refusal. A vertical that answers its headers in
@@ -629,6 +634,10 @@ async function withDeadline<T>(verb: string, ms: number, run: (signal: AbortSign
     clearTimeout(timer);
   }
 }
+
+/** {@link withDeadline} where the caller has one. */
+const withinDeadline = <T>(verb: string, ms: number | undefined, run: (signal?: AbortSignal) => Promise<T>): Promise<T> =>
+  ms === undefined ? run() : withDeadline(verb, ms, run);
 
 /** #4737: a response body read as text, refused (502) the moment it passes `maxBytes`. */
 async function boundedText(res: Response, maxBytes: number, verb: string): Promise<string> {
@@ -1110,6 +1119,8 @@ export interface ReconciledInstance {
   contractBindings?: { bound: number; unbound: number };
   /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
   seatedContracts?: string[];
+  /** #1722: the scope's store in this deployment is marked a kept copy (`releaseReconciledCopy`). */
+  keptCopy?: true;
 }
 
 /** What a prune visit answered about the scope's settled mail; nothing from a deployment older than it. */
@@ -1133,7 +1144,13 @@ export class VerticalClient {
    * than duplicating — which K-31 makes load-bearing, because this is the second
    * phase of a two-phase creation and the reconciliation sweep re-runs exactly it.
    */
-  async provisionInstance(input: ProvisionInstanceInput): Promise<ProvisionedInstance> {
+  async provisionInstance(input: ProvisionInstanceInput, options: { deadlineMs?: number } = {}): Promise<ProvisionedInstance> {
+    const { deadlineMs } = options;
+    if (deadlineMs === undefined) return this.provision(input);
+    return withDeadline('provisioning', deadlineMs, (signal) => this.provision(input, signal));
+  }
+
+  private async provision(input: ProvisionInstanceInput, signal?: AbortSignal): Promise<ProvisionedInstance> {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     const res = await this.reach('provisioning', () =>
       this.options.fetch(`${base}/internal/provision`, {
@@ -1143,6 +1160,7 @@ export class VerticalClient {
           [PLATFORM_SECRET_HEADER]: this.options.platformSecret,
         },
         body: JSON.stringify(input),
+        ...(signal ? { signal } : {}),
       }),
     );
 
@@ -1582,7 +1600,7 @@ export class VerticalClient {
     /** Who asked (#1686) — the vertical records it as the claim link's minter. */
     actor?: PlatformActorId;
   }): Promise<OwnerClaimLink> {
-    return ownerClaimLink.parse(await this.postInternal<unknown>('/internal/owner-claim', input, 'owner-claim'));
+    return ownerClaimLink.parse(await this.postInternal<unknown>('/internal/owner-claim', input, 'owner-claim', AUDITED_CALL_DEADLINE_MS));
   }
 
   /**
@@ -2538,12 +2556,15 @@ export class VerticalClient {
         `then re-run. Nothing was changed there.`,
       shape: `auth server answered ${verb} with an unexpected shape for scope ${issuerScopeId}.`,
     };
-    return this.parsedAnswer(verb, rule, schema, () =>
-      this.options.fetch(`${base}${path}`, {
-        method,
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
-        body: JSON.stringify(body),
-      }),
+    return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
+      this.parsedAnswer(verb, rule, schema, () =>
+        this.options.fetch(`${base}${path}`, {
+          method,
+          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          body: JSON.stringify(body),
+          signal,
+        }),
+      ),
     );
   }
 
@@ -3193,16 +3214,17 @@ export class VerticalClient {
     /** #2005: the directory's classification, sent when the scope is not primary, so a copy
      *  made before the marker leaves the wipe marked, tombstoned or kept. */
     markCopy?: ScopeLineage;
-  }): Promise<{ wiped: boolean } | 'unfenced'> {
+  }, opts: { deadlineMs?: number } = {}): Promise<{ wiped: boolean } | 'unfenced'> {
     const verb = 'wipe-carried';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
-    const answer = await this.routeAnswer(verb, FENCED, () =>
+    const answer = await withinDeadline(verb, opts.deadlineMs, (signal) => this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/wipe-carried`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
         body: JSON.stringify(input),
+        ...(signal ? { signal } : {}),
       }),
-    );
+    ));
     if (answer === PREDATES) return 'unfenced';
     const wiped = (answer as { wiped?: unknown } | null)?.wiped;
     if (typeof wiped !== 'boolean') {
@@ -3212,6 +3234,25 @@ export class VerticalClient {
       );
     }
     return { wiped };
+  }
+
+  /**
+   * One call on the scope's sign-in records in this script (`sign-in-records.ts`). Both ids are in the body,
+   * so the call is signed for this scope: the script answers no other.
+   */
+  async signInRecords<O extends SignInRecordsOp>(
+    op: O, tenantId: TenantId, scopeId: ScopeId, input: SignInRecordsCalls[O], opts: { deadlineMs?: number } = {},
+  ): Promise<SignInRecordsAnswer<O>> {
+    const verb = `sign-in-records ${op}`;
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    return withDeadline(verb, opts.deadlineMs ?? AUDITED_CALL_DEADLINE_MS, async (signal) =>
+      signInRecordsAnswer(op, await this.reach(verb, () =>
+        this.options.fetch(`${base}${SIGN_IN_RECORDS_PATH}${op}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          body: JSON.stringify({ tenantId, scopeId, ...input }),
+          signal,
+        }))));
   }
 
   /**
@@ -3234,6 +3275,23 @@ export class VerticalClient {
       throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
     }
     return { loadStamp: loadStamp as string | null, revision: revision as string | null };
+  }
+
+  /**
+   * Hold this deployment's store of a scope still while a move changes its route, or let it go (`MoveSealCall`).
+   * `'unfenced'` on `wipeCarriedCopy`'s terms: the deployment predates the route, and holds nothing still.
+   */
+  async moveSeal(scopeId: ScopeId, call: MoveSealCall): Promise<MoveSealAnswer | 'unfenced'> {
+    const verb = 'move-seal';
+    const ask = (signal?: AbortSignal) =>
+      this.routeAnswer(verb, FENCED, () => this.postRaw('/internal/move-seal', { scopeId, ...call }, signal));
+    // What lets a store go follows a route that is already decided, so it never holds up the answer to the move for long.
+    const answer = call.act === 'seal' || call.act === 'hold' ? await ask() : await withDeadline(verb, MOVE_SEAL_CALL_DEADLINE_MS, ask);
+    if (answer === PREDATES) return 'unfenced';
+    const { done, refused, left } = (answer ?? {}) as { done?: unknown; refused?: unknown; left?: unknown };
+    if (done === true) return { done };
+    if (refused === 'changed' || refused === 'busy') return { refused, ...(typeof left === 'string' ? { left } : {}) };
+    throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
   }
 
   /**
@@ -3268,7 +3326,7 @@ export class VerticalClient {
     };
   }
 
-  /** Release the marker of a kept copy that is the live store after all (#1722), at the revision read. */
+  /** Release the marker of a kept copy that is the live store after all (#1722), at the revision read, or at `mark`. */
   async releaseKeptCopy(input: {
     scopeId: ScopeId;
     revision: string | null;
@@ -3276,6 +3334,8 @@ export class VerticalClient {
     markCopy?: ScopeLineage;
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`. */
     loadStamp?: string | null;
+    /** The mark `keptCopy` answered, compared in place of `revision`. A deployment that predates it reads `revision`. */
+    mark?: KeptCopy;
   }): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
     const verb = 'kept-copy-release';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
@@ -3305,16 +3365,17 @@ export class VerticalClient {
     markCopy?: ScopeLineage;
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`. */
     loadStamp?: string | null;
-  }): Promise<{ discarded: true } | { refused: 'changed' | 'not-kept' }> {
+  }, opts: { deadlineMs?: number } = {}): Promise<{ discarded: true } | { refused: 'changed' | 'not-kept' }> {
     const verb = 'kept-copy-discard';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
-    const answer = await this.routeAnswer(verb, FENCED, () =>
+    const answer = await withinDeadline(verb, opts.deadlineMs, (signal) => this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/kept-copy/discard`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
         body: JSON.stringify(input),
+        ...(signal ? { signal } : {}),
       }),
-    );
+    ));
     if (answer === PREDATES) {
       throw new ControlPlaneError(501, `the deployment holding scope ${input.scopeId} keeps no copies (#1722)`);
     }

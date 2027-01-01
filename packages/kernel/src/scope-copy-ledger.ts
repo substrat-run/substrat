@@ -29,8 +29,15 @@ export const COPY_MOVE_LIVE_PREDICATE = `
       AND (move.state <> 'pending' OR move.lease_owner IS NOT NULL
         OR move.lease_until IS NULL OR move.lease_until <= ?))`;
 
+/** The mark of the move `moveId` on its scope (`HostAdmin.markScopeMove`): the id its ledger entries, its seal and its bind carry too. */
+export const moveMarkOf = (moveId: string): string => `move:${moveId}`;
+
+/** Past every lease: judged at this time, no entry is live. */
+const NO_LEASE_REACHES = '9999-12-31T23:59:59.999Z';
+
+/** `now` is what the leases are judged at. A confirmation past its own `notAfter` is judged where no lease reaches. */
 export const copyMoveLiveParams = (confirm: ScopeCopyMoveConfirmation, now: string): string[] =>
-  [confirm.moveId, confirm.moveId, now];
+  [confirm.moveId, confirm.moveId, confirm.notAfter !== undefined && now >= confirm.notAfter ? NO_LEASE_REACHES : now];
 
 /**
  * Run in the bind's own transaction once its row update landed: the destination is now the
@@ -329,6 +336,22 @@ export const COPY_SETTLE_GUARD_SQL = `(state <> 'done' OR ? = 'done') AND state 
 export const COPY_STRAND_INSERT_SQL = `
   INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, stranded_class, last_attempt_at)
   VALUES (?, ?, ?, '${STRANDED_MOVE_ID}', 'stranded', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`;
+
+/**
+ * The move id of an entry naming a script that may still hold a reaped scope's sign-in records (who signs in,
+ * invites, the owner's seat): written `eligible` when that script could not be asked to clear them, so the copy
+ * sweep asks again, and named in a listing by this id.
+ */
+export const SIGN_IN_RECORDS_MOVE_ID = 'sign-in-records';
+
+/**
+ * That entry, written under a reap claim, where no new entry is otherwise taken: when a settle to `eligible`
+ * under `SIGN_IN_RECORDS_MOVE_ID` found no row. Params: tenantId, scopeId, scriptRef.
+ */
+export const COPY_SIGN_IN_RECORDS_INSERT_SQL = `
+  INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, last_attempt_at)
+  VALUES (?, ?, ?, '${SIGN_IN_RECORDS_MOVE_ID}', 'eligible', strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`;
 
 /** A ledger row as both adapters read it. */

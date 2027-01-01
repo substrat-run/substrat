@@ -189,6 +189,21 @@ alarm and clears itself without polling the provider.
 - **The object decides only when.** Its alarm runs the pass's own `runConnectorSweep` for its one
   connection, with the pass's options. The attempt rows, the crash back-off, the per-connection
   budget, the landings and `CONNECTOR_SWEEP_PAUSED` all hold unchanged.
+- **All connections together are bounded too.** Each has 20 minutes a day of its own
+  (`guaranteedMs`); above that they share 320 (`commonMs`), the same in every environment, so a day
+  costs at most 20 minutes times the connections plus 320. One more instance of the sweep class
+  (`common`) counts it. A run inside the guaranteed time is never refused; one above it reserves its
+  share first and settles it after. With the common part used up the connection waits for the next
+  day, and with it only reserved by open runs, for its next interval. A `connector-limit` row names
+  each connection that used it; `GET /ops-failures` says when an environment sweeps more than 60
+  connections (the bound was sized for 70 in all, both environments together).
+- **A day is bounded.** One connection's object starts at most 200 runs in a UTC day and is active
+  for at most 80 minutes, or 160 where its connector declares long passes (`sweepLongPass`); the
+  three numbers are `CONNECTION_SWEEP_DAILY_LIMITS` in the control plane. At either limit nothing runs until the next 00:00 UTC; the cursor and the data are kept. A run is
+  charged as 15 minutes before it starts and corrected when it ends. A `connector-limit` row
+  (`GET /sweep-runs`) says when it starts again; it is a notice and no sweep's outcome, so no reader
+  of `connector` rows sees it. And the pass does not take over a connection at its limit whose object it cannot
+  reach. A person's connection test and a scope's sync call do not go through the object.
 - **One connection's sweep is its own invocation.** A slow or failing one holds no other behind it,
   and the pass no longer carries that provider's download while the alarm is reachable.
 - **It re-arms by its own clock.** The next run is the provider's interval (`sweepEveryMinutes`,
@@ -220,6 +235,18 @@ alarm and clears itself without polling the provider.
   a day, or once an hour for a provider that takes payments. Everything that ends the wait above ends
   this one, and so does any use of the connection that works, since that clears the line. A pass where
   some bindings wait and others landed or failed is recorded as any failed pass.
+- **An app's own connector can say how often it is swept** (`sweepEveryMinutes` in its declaration, 15
+  to 1440). After a sweep that went well, the next is held until the interval has passed. Kept with the
+  hold is what that sweep ran against: the credential's generation, the bindings, the grants and the
+  versions the app's installs run, or the environment's own where it owns the connection. A difference
+  in any of them ends the hold at the next pass. A connection's first good sweep only notes the
+  interval, so the one after it runs at the usual cadence. Nothing is held after a sweep that failed, or
+  one whose connector has more to read. Where a connection's bindings run versions that declare
+  different intervals the shortest counts, and one that declares none means no hold. The wake itself
+  stays on its usual cadence: the alarm keeps its own interval, and a held run only reads the directory
+  to compare. It calls neither the app nor the provider, and writes only what every wake does: the next
+  alarm, its note in the due index where that check is on, and the access log's one entry for those
+  reads. The numbers in the platform's own registrations stand above it.
 - **A connector can declare that it is never waited out** (`sweepNeverWaitedOut` on its
   registration). Its failing sweeps then run at its usual cadence however often they fail, and
   nothing about a wait is written. The crash back-off above still holds for it. Fortnox and Planima

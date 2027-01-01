@@ -1,0 +1,90 @@
+/**
+ * A person erased in a scope is marked erased in every script that keeps the scope's sign-in records: the one the
+ * scope runs on, where their login, seat and invite would otherwise still let them in, and every other one a live
+ * copy-ledger entry names, which holds what it had when the scope left it.
+ */
+import type { PlatformActorId, Scope } from '@substrat-run/contracts';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import type { HostAdmin } from '@substrat-run/kernel';
+import { isNamelessSnapshot } from './scope-copy-cleanup.js';
+import { NAMING_TABLES, onlyErasuresBetween, scriptKeepsNoSignInStore } from './sign-in-move.js';
+import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
+import type { VerticalClient } from './vertical-client.js';
+
+export interface SignInMarks {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+}
+
+/** Each script that may keep the scope's sign-in records, by name, with the client that reaches it, if one does. */
+export type SignInStores = ReadonlyMap<string, Pick<VerticalClient, 'signInRecords'> | undefined>;
+
+/** The erasure is done but for the mark in `scripts`, each the name of a script and why it was not taken. */
+export class EraseMarkOwed extends ControlPlaneError {
+  constructor(scopeId: string, readonly scripts: readonly string[]) {
+    super(502, `the person's sign-in records are not erased yet for scope ${scopeId} in ${scripts.join(', ')}`);
+  }
+}
+
+/**
+ * Tell the script `ref` that `principal` is erased, and answer how it is named where it has not taken that: its name,
+ * and the kind of failure only, since what an app's script answers could name a person.
+ */
+export async function unmarkedSignIn(
+  deps: SignInMarks, scope: Scope, principal: string, ref: string, holder: Pick<VerticalClient, 'signInRecords'> | undefined,
+): Promise<string | undefined> {
+  if (!holder) return `'${ref}' (not reached)`;
+  try {
+    await markIn(deps, scope, ref, holder, principal);
+    return undefined;
+  } catch (err) {
+    return `'${ref}' (${err instanceof SignInRecordsRefused ? err.why : 'not reached'})`;
+  }
+}
+
+/** Tell each of `stores` that `principal` is erased. Every one is asked, and `EraseMarkOwed` is thrown while one has not taken it. */
+export async function markErasedSignIns(deps: SignInMarks, scope: Scope, principal: string, stores: SignInStores): Promise<void> {
+  const unmarked: string[] = [];
+  for (const [ref, holder] of stores) {
+    const missed = await unmarkedSignIn(deps, scope, principal, ref, holder);
+    if (missed) unmarked.push(missed);
+  }
+  if (unmarked.length > 0) throw new EraseMarkOwed(scope.id, unmarked);
+}
+
+async function markIn(
+  { admin, actor }: SignInMarks, scope: Scope, ref: string, holder: Pick<VerticalClient, 'signInRecords'>, principal: string,
+): Promise<void> {
+  const { tenantId, id: scopeId } = scope;
+  let before: SignInRecords;
+  try {
+    before = await holder.signInRecords('read', tenantId, scopeId, {});
+  } catch (e) {
+    if (e instanceof SignInRecordsRefused && e.why !== 'failed' && await scriptKeepsNoSignInStore(admin, actor, scope, ref)) return;
+    // Nobody can have signed in to it, so records a script will not hand over are nobody's (as at its removal).
+    if (await isNamelessSnapshot(admin, actor, tenantId, scopeId)) return;
+    throw e;
+  }
+  // Nothing about anybody is there, and a mark on its own would read to the copy sweep as a change.
+  if (before.empty) return;
+  try {
+    await holder.signInRecords('append', tenantId, scopeId, { erased: [principal] });
+  } catch (e) {
+    // A store from before erasure marks can take none. It holds nobody up where it holds nothing about them.
+    const holds = NAMING_TABLES.some((table) => before.rows[table]?.some((row) => row['principal'] === principal));
+    if (e instanceof SignInRecordsRefused && e.why === 'missing-table' && !holds) return;
+    throw e;
+  }
+  // The sweep keeps a copy whose rows are no longer what the move read. Where only erasures changed
+  // them, the store is told again that these are the rows that left.
+  const left = before.marks.left?.digest === before.digest ? before.marks.left : null;
+  const waiting = (rows: SignInRecords['rows']) => rows['pending_owner']?.some((row) => row['principal'] === principal) ?? false;
+  if (!left && !waiting(before.rows)) return;
+  const after = await holder.signInRecords('read', tenantId, scopeId, {});
+  if (left && onlyErasuresBetween(before.rows, after.rows)) {
+    await holder.signInRecords('look', tenantId, scopeId, { digest: after.digest, leaving: left.moveId });
+  }
+  // A script from before the mark closed an unclaimed owner seat takes the mark and leaves the seat, which a sign-in
+  // could still claim. The erasure stays owed until the app is pushed again.
+  if (waiting(after.rows)) throw new SignInRecordsRefused(409, 'not-stored', 'the owner seat of a person erased is still open');
+}

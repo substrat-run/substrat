@@ -3,7 +3,7 @@ import './object-work-als.js';
 import { projectClone } from './project-clone.js';
 import { differingTablesOf, directoryCopyFaultCauseOf, fileDirectoryCopyFault } from './directory-copy-fault.js';
 import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
-import type { VerticalConnectorDeps } from '@substrat-run/control-plane-api';
+import type { PublishPerson, VerticalConnectorDeps } from '@substrat-run/control-plane-api';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { selectableModel } from '@substrat-run/model-providers';
 import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
@@ -116,7 +116,7 @@ import {
 } from '@substrat-run/contracts';
 import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY_PREFIX, sourceUploadStep, SubstratError as SourceReadError } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
-import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import type { CloudflareUsageDay, Connection, ConnectionId, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
 import { oldBuildPaths } from './old-build-paths.js';
 import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
@@ -138,6 +138,7 @@ import {
   isSnapshotReapDue,
   isTenantReapDue,
   reapTenantThroughScopes,
+  SignInRecordsLeft,
   type OwnedReap,
   runConnectorSweep,
   setSweepFailing,
@@ -197,6 +198,7 @@ import {
   type SettledMailAnswer,
   type StoredMailMode,
   OUTBOX_RETENTION_DAYS,
+  owedForTheMarkAlone,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -246,6 +248,8 @@ import {
   type AnalyticsEngineDatasetLike,
   type BrokerRetirementVerdict,
   defineCopyJobDO,
+  CONNECTION_SWEEP_COMMON_NAME,
+  type ConnectionSweepDo,
 } from '@substrat-run/adapter-cloudflare';
 import {
   type PersonaIssuerSeam,
@@ -263,6 +267,7 @@ import {
   assertNoUnreachableScopeCopies,
   claimScopeScriptReap,
   drainScopeScriptCopies,
+  reapSignInRecords,
   createWfpUploader,
   connectStateKeysOf,
   connectStateKeyProblem,
@@ -315,6 +320,8 @@ import {
   readCatalogScripts,
   listDispatchScripts,
   listAllDispatchScripts,
+  type ListNamespaceScriptsFn,
+  type EnvironmentNamespace,
   createCfDoNamespaceReader,
   createR2AccessLogSink,
   createPipelinesEventSink,
@@ -347,6 +354,7 @@ import {
   reconcileEnvironmentScope,
   reconcilePayloadFor,
   reconcileOutcomeOf,
+  releaseReconciledCopy,
   reconcileThenReassert,
   reconcilePendingHostnames,
   runHostnameIssuance,
@@ -538,7 +546,7 @@ import {
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { connectionStateOf as connectionStateOfHost } from '@substrat-run/control-plane-api';
-import { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
+import { connectorWebhookAddress, connectorWebhookResponse, countWebhookFault, enterConnectorWebhook, readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
 import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
@@ -600,6 +608,7 @@ import {
   connectFlowsFor,
   connectorSweepersFor,
   connectorSweepEveryMinutesFor,
+  connectorSweepReadsLong,
   connectorSweepNeverWaitedOutFor,
   connectionBindersFor,
   paymentCheckoutsFor,
@@ -608,13 +617,18 @@ import {
   environmentOwnable,
   type ConnectorEnv,
 } from './connectors.js';
-import { secretBoxFor } from './secret-box.js';
+import { secretBoxFor, secretBoxKeyOf } from './secret-box.js';
 import { typedHostDoorFor } from './typed-hosts.js';
 import { sourceReadInstallCap, sourceReadPersonCap } from './source-reads.js';
 import { sourceHeaderCheckFor, verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
   checkOverdueConnectionSweeps,
+  CONNECTION_SWEEP_DAILY_LIMITS,
+  connectionSweepLimited,
+  recordConnectionSweepLimit,
+  recordConnectionSweepDraw,
+  noticeConnectionSweepCount,
   connectorIndexEvidenceOf,
   connectorSweepCheckOf,
   connectorSweepOwnerOf,
@@ -1233,6 +1247,16 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
     return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle(), ...(cleanUpUploads ? { cleanUpUploads } : {}) }, connection);
   },
   onError: (err) => console.error('connection sweep: the run failed; the next is armed at the interval', err),
+  dailyRuns: CONNECTION_SWEEP_DAILY_LIMITS.runs,
+  dailyActiveMs: (_env, connection) =>
+    connectorSweepReadsLong(connection.provider) ? CONNECTION_SWEEP_DAILY_LIMITS.longPassActiveMs : CONNECTION_SWEEP_DAILY_LIMITS.activeMs,
+  onLimit: (env, connection, limit) => recordConnectionSweepLimit(hostFor(env), connection, limit),
+  common: {
+    count: (env) => env.CONNECTION_SWEEP!.get(env.CONNECTION_SWEEP!.idFromName(CONNECTION_SWEEP_COMMON_NAME)) as unknown as ConnectionSweepDo,
+    guaranteedMs: CONNECTION_SWEEP_DAILY_LIMITS.guaranteedMs,
+    commonMs: CONNECTION_SWEEP_DAILY_LIMITS.commonMs,
+    onDraw: (env, connection, activeMs) => recordConnectionSweepDraw(hostFor(env), connection, activeMs),
+  },
   // #3376: notes into the tenant due index only while the pass reads it (`CONNECTOR_SWEEP_CHECK`).
   index: (env) => (connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk' ? undefined : tenantDueIndexFor(env)),
 });
@@ -1619,7 +1643,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   [PASS_SETTLED_MAIL]?: SettledMailTally;
   [KICK_CARRIED]?: CarriedScope;
   SOURCE_BUILDER?: Fetcher;
-  STUDIO_ACCESS?: { allowed(team: string, subject: string): Promise<boolean> };
+  STUDIO_ACCESS?: {
+    allowed(team: string, subject: string): Promise<boolean>;
+    mayApprove(team: string, person: PublishPerson): Promise<{ allowed: boolean; principal?: string }>;
+  };
+  /** The teams where an owner or admin publishes what needs one: exact team ids, comma-separated. Set in no environment. */
+  PUBLISH_APPROVAL_TEAMS?: string;
   GITHUB_APP_ID?: string;
   GITHUB_APP_SLUG?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
@@ -2729,6 +2758,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   FACET_EGRESS_APPS?: string;
   /**
+   * D-91: `on` says the environment's egress fence is on, as `GATED_FENCE` on the egress worker makes it. Here
+   * it only decides what a team is told: whether its own list of outside hosts is in effect for an app. Set in
+   * one step with the egress worker's, as a var in both wrangler configs (`lint:wrangler-config` refuses one
+   * without the other). Unset, as everywhere: no list is said to be in effect.
+   */
+  GATED_FENCE?: string;
+  /**
    * Track B (#3466): `all`, or exact registry app IDs, comma-separated, whose scope supervisors verify a
    * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
    * release cannot take the path is refused, with the reason in the log, and so is every app where this
@@ -2798,11 +2834,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   APP_CONNECTOR_OAUTH_CLIENTS?: string;
   /**
-   * #4806: `on` serves `POST /connectors/webhooks/:connectionId`, an app-defined connector's provider
+   * #4806: `on` serves `POST /connectors/webhooks/<connection id>.<mark>`, an app-defined connector's provider
    * calling back, verified by the platform before the app runs. Set in no environment: until it is, the
    * route answers 404 and reads nothing.
    */
   CONNECTOR_WEBHOOKS?: string;
+  /** #4806: the count of refused webhook calls that this worker's copies share. Unset, each copy has its own limits alone. */
+  CONNECTOR_WEBHOOK_FAULTS?: RateLimit;
   /**
    * #4315: `on` serves `/internal/connections/upload/{start,parts,status,complete,abort}`, an upload
    * straight to a customer's own storage, and the clean-up of expired uploads from each connection's
@@ -3220,6 +3258,12 @@ function facetEgressUploadOptions(env: Pick<Env, 'FACET_EGRESS_APPS'>): { facetE
   return selection.state === 'selected' ? { facetEgressApps: selection.apps } : {};
 }
 
+/** D-91: the apps a team's own list of outside hosts can hold for, while the fence is on; none while it is off. */
+export function gatedFenceOptions(env: Pick<Env, 'GATED_FENCE' | 'FACET_EGRESS_APPS' | 'EGRESS_GATE_SERVICE'>): { gatedFence?: { apps: ReadonlySet<string> | 'all' } } {
+  const { facetEgressApps: apps } = facetEgressUploadOptions(env);
+  return env.GATED_FENCE === 'on' && apps && egressGateUploadOptions(env).egressGate ? { gatedFence: { apps } } : {};
+}
+
 const supervisorSignedRefusalLogged = new Set<string>();
 
 /** #3466: the apps whose supervisors verify a signed call themselves, per path; a refused setting names none, once logged. */
@@ -3385,6 +3429,12 @@ function outsideConnectorReleasesFor(
       },
     },
   };
+}
+
+/** The outside connectors' namespace, for the reads by script name; with no CF token its scripts cannot be listed. */
+function outsideConnectorScriptsOf(env: Env, name: string): EnvironmentNamespace {
+  const { CF_ACCOUNT_ID: accountId, CF_API_TOKEN: apiToken } = env;
+  return { name, ...(accountId && apiToken ? { listScripts: () => listAllDispatchScripts({ accountId, apiToken, namespace: name, fetch: globalFetch }) } : {}) };
 }
 
 /**
@@ -3702,6 +3752,8 @@ export function observabilityOptionsFor(env: Env): CfObservabilityOptions | unde
   return {
     accountId: env.CF_ACCOUNT_ID,
     apiToken: env.CF_API_TOKEN,
+    // The staff counts over every app's lines are this environment's. Never defaulted: `dispatchNamespaceOf` throws.
+    namespaces: [dispatchNamespaceOf(env), ...(env.OUTSIDE_CONNECTOR_NAMESPACE ? [env.OUTSIDE_CONNECTOR_NAMESPACE] : [])],
     // #1877: each closed block of an app's script is counted once and kept here.
     ...(env.OBS_CACHE ? { cubeStore: durableCubeStore(env.OBS_CACHE) } : {}),
     // Per-environment and never defaulted — see `ROUTER_ANALYTICS_DATASET`. Absent ⇒ the
@@ -3944,7 +3996,12 @@ function resolveVerticalFor(
     // A vertical serving in place (#286) provisions into its stable serving script —
     // that's where a new scope's data DO must be born, or the router (which resolves
     // scopes to the serving script) would serve empty storage.
-    const serving = await host.admin.verticalServing(actor, slug).catch(() => null);
+    // Only an app that is not registered has none to name (a bare slug is asked again under its tenant's prefix). A read
+    // that failed is thrown: the version below is another script, and what it says of a scope is not that scope's.
+    const serving = await host.admin.verticalServing(actor, slug).catch((e: unknown) => {
+      if (errorCodeOf(e) === 'not_found') return null;
+      throw e;
+    });
     if (serving) return verticalClientAt(env, dispatch, serving.ref, secret, on);
     const prod = (await host.admin.listChannels(actor, slug)).find((c) => c.channel === 'prod');
     if (!prod) return undefined;
@@ -3984,6 +4041,13 @@ function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, se
     on,
   );
   return new VerticalClient({ fetch, platformSecret: secret, scriptRef: ref });
+}
+
+/** The names of every script in the namespace `DISPATCH` is bound to (`DISPATCH_NAMESPACE` is stated to match it). */
+function namespaceScriptsFor(env: Env): ListNamespaceScriptsFn | undefined {
+  const { CF_ACCOUNT_ID: accountId, CF_API_TOKEN: apiToken, DISPATCH_NAMESPACE: namespace } = env;
+  if (!accountId || !apiToken || !namespace) return undefined;
+  return () => listAllDispatchScripts({ accountId, apiToken, namespace, fetch: globalFetch });
 }
 
 /** Resolve a vertical by a KNOWN dispatch script name (#286) — scopes on the stable
@@ -4158,11 +4222,18 @@ const PERSONA_ISSUER_ACTOR = platformActorId.parse('01JZ00000000000000000000PN')
 // parity reading, which files the batched pass's receipts by it (K-69).
 const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
 /**
- * #4806: one per isolate, at module scope because the app is built per request. Each source and each
- * connection id is held to a per-minute limit, and an id the directory did not know is answered from
- * memory, before anything is read or asked.
+ * #4806: one per isolate, at module scope because the app is built per request. Each source is held to a
+ * per-minute limit at each connection, and an id the directory did not know is answered from memory,
+ * before anything is read or asked.
  */
 const WEBHOOK_ADMISSION = new WebhookAdmission();
+
+/** #4806: the address a connection's provider calls, or null while it, or this deployment, takes no webhook. */
+async function webhookAddressFor(env: Env, host: CloudflareScopeHost, actor: PlatformActorId, id: ConnectionId): Promise<string | null> {
+  const boxKey = secretBoxKeyOf(env);
+  if (env.CONNECTOR_WEBHOOKS !== 'on' || !boxKey || !env.PLATFORM_CP_URL) return null;
+  return connectorWebhookAddress(verticalConnectorDepsFor(env, host, actor), { boxKey, origin: env.PLATFORM_CP_URL }, id);
+}
 // The actor the connection relay effects as (connections.md §3.5.2). Distinct from the
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.
@@ -4233,6 +4304,7 @@ function connectionUpsertOptionsFor(
     accountFromProbe: (provider) => connectionInspectorsFor(env)[provider]?.accountFromProbe === true,
     // A vertical-defined provider's standing grants come from its serving declaration.
     declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
+    webhookAddress: (id) => webhookAddressFor(env, hostFor(env), CONNECTION_RELAY_ACTOR, id),
     // #2614 (RFC §3): an outside provider's fields and standing grants are its approved release's, on
     // this door as on the tenant's: the same reading, so no door holds a connection to the caller's.
     ...outsideReleaseOptionFor(env),
@@ -4874,6 +4946,7 @@ function socialRelayDepsFor(env: Env, relay: SocialRelayOptions): ScopeReconcile
         provisioner: provisionHostnameFor(env),
       }),
     deploymentOf: async (scope) => (await scopeDeployment(ladder, SWEEP_ACTOR, scope))?.client,
+    delivery: { admin, actor: SWEEP_ACTOR },
   };
 }
 
@@ -6178,7 +6251,8 @@ async function handOverTenantDueWork(
   const before = index
     ? await readTenantDueIndexRows(index, [...byTenant.keys()], (err) => console.error('tenant due index read failed', { site, err }))
     : undefined;
-  const coverage = index ? tenantDueCoverage() : undefined;
+  // The reap site's rows are the directory's own writes' to arm (a copy's removal), so a tenant whose row was not held is named there.
+  const coverage = index ? tenantDueCoverage({ nameUnheld: site === 'reap' }) : undefined;
   let failures = 0;
   for (const [tenant, items] of byTenant) {
     try {
@@ -6264,11 +6338,13 @@ async function armOwedErasuresMet(env: Env, due: readonly { tenantId: string; ne
 /** A `now` past every next try the ladder can set: the due read with it answers a tenant's earliest row. */
 const OWED_ERASURE_EARLIEST_NOW = '9999-12-31T23:59:59.999Z';
 
-/** K-63 (#3624): how the pass and the tenant's alarm ask a dependent's door: the API's own ladder, the dispatch rungs in its order. */
+/** K-63 (#3624): how the pass and the tenant's alarm ask a dependent's door: the API's own ladder, the dispatch rungs in its order.
+ *  An app being moved is not waited for: the rows behind it would wait too, and its row is tried again anyway. */
 function dependentEraseFor(env: Env, host: ReturnType<typeof hostFor>) {
   return erasePersonAtScope({
     admin: host.admin,
     actor: SWEEP_ACTOR,
+    moveWaitMs: 0,
     deploymentOf: async (scope) => (await scopeDeployment(scopeDeploymentLadderFor(env), SWEEP_ACTOR, scope))?.client,
   });
 }
@@ -6468,7 +6544,8 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       // object counts it, and from the third such run in a row staff are told, or at once for a pending copy whose
       // move began long ago (`tellCopyFailures`).
       const failed: FailedCopy[] = [];
-      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, {
+      const listScripts = namespaceScriptsFor(env);
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef, ...(listScripts ? { listScripts } : {}) }, {
         tenantId: t,
         onCopy: (copy, outcome) => {
           if (outcome === 'failed') failed.push({ scopeId: copy.scopeId, moveId: copy.moveId, pending: copy.state === 'pending' });
@@ -6495,8 +6572,18 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       if (!isTenantReapDue(record, days, nowMs)) return { at: Date.parse(due) };
       const deps = retainedReapDepsFor(env, host);
       const deletingBy = retentionCutoff(days, nowMs);
-      await reapTenantThroughScopes(admin, SWEEP_ACTOR, t, (tenant, scope) =>
-        reapRetainedScope(deps, tenant, scope, { whileTenantDeleting: true, deletingBy }), { deletingBy });
+      try {
+        await reapTenantThroughScopes(admin, SWEEP_ACTOR, t, (tenant, scope) =>
+          reapRetainedScope(deps, tenant, scope, { whileTenantDeleting: true, deletingBy }), { deletingBy });
+      } catch (e) {
+        if (!(e instanceof SignInRecordsLeft)) throw e;
+        // The scopes are reaped and stay so. One record for staff, then the team is asked at a growing gap:
+        // only a script uploaded again or removed changes the answer. A record that fails is tried with the run.
+        if (row.heldReason !== 'sign-in-records') {
+          await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'tenant.reap', stage: 'sign-in-records-left', tenantId: t, scopeId: null, code: e.code, message: e.message });
+        }
+        return { at: nowMs + Math.min(24, 2 ** (row.heldRuns ?? 0)) * 3_600_000, held: 'sign-in-records' };
+      }
       return 'done';
     }
     if (row.kind === 'studio') {
@@ -6595,7 +6682,10 @@ export async function reapExpiredSnapshot(
     if (storageStranded) console.warn(`snapshot reap: storage of ${scopeId} stranded in a script without delete-scope (recorded)`);
   } else if (rec?.vertical && rec.verticalVersionId && resolveVersion) {
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
-    if (vertical) await vertical.deleteScope({ tenantId, scopeId });
+    if (vertical) {
+      await vertical.deleteScope({ tenantId, scopeId });
+      await reapSignInRecords({ admin: host.admin, actor }, tenantId, scopeId, vertical, vertical.scriptRef ?? null, [], false);
+    }
   }
   await removeScopeEndingBackups(deps.backups, tenantId, scopeId, () => host.deleteSnapshot(actor, tenantId, scopeId));
 }
@@ -6679,7 +6769,9 @@ async function refuseWhileErasureOwed(admin: Pick<HostAdmin, 'owedErasures'> & P
     for (const child of await unreapedChildrenOf(admin, SWEEP_ACTOR, tenantId, id)) await walk(child.id);
   };
   await walk(scopeId);
-  const n = owed.erasures.filter((r) => family.has(r.scopeId)).length + owed.dependents.filter((r) => family.has(r.scopeId)).length;
+  // A row owed for the mark alone holds nothing: what it waits for is in the scripts this removal clears.
+  const n = owed.erasures.filter((r) => family.has(r.scopeId) && !owedForTheMarkAlone(r.reason)).length +
+    owed.dependents.filter((r) => family.has(r.scopeId)).length;
   if (n > 0) throw new RetentionErasureOwed(scopeId, n);
 }
 
@@ -6766,11 +6858,16 @@ export async function reapRetainedScope(
   await unrouteScope(host.admin, actor, { tenantId, id: scopeId }, deps.provisioner);
   if (resolveRef) {
     // As the snapshot reap above: a stranded script is recorded, then the reap goes on.
-    const { storageStranded } = await drainScopeScriptCopies({ admin: host.admin, actor, resolveRef }, tenantId, scopeId);
+    // A team's removal wipes what staff kept too, and says which; a person's reap refuses instead.
+    const { storageStranded } = await drainScopeScriptCopies({ admin: host.admin, actor, resolveRef }, tenantId, scopeId,
+      { recordKeptWiped: opts.whileTenantDeleting });
     if (storageStranded) console.warn(`retention reap: storage of ${scopeId} stranded in a script without delete-scope (recorded)`);
   } else if (rec?.vertical && rec.verticalVersionId && resolveVersion) {
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
-    if (vertical) await vertical.deleteScope({ tenantId, scopeId });
+    if (vertical) {
+      await vertical.deleteScope({ tenantId, scopeId });
+      await reapSignInRecords({ admin: host.admin, actor }, tenantId, scopeId, vertical, vertical.scriptRef ?? null, [], false);
+    }
   }
   await workspace?.remove(mark);
   // Automated retention / tenant-teardown reap: force past the bound-hostname guard
@@ -6853,7 +6950,7 @@ async function reconcileOneScope(
     // #2071: the version just asserted reached, so the shapes are that version's reviewed ones.
     expected,
   );
-  return reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, client, payload);
+  return reconcileReachedScope(host.admin, rec, client, payload, { scope: rec, reached });
 }
 
 /**
@@ -6864,15 +6961,19 @@ async function reconcileOneScope(
  * Exported so the sweep's own path is tested, not only the helper it goes through.
  */
 export async function reconcileReachedScope(
-  admin: Parameters<typeof reconcileThenReassert>[0],
-  node: { tenantId: TenantId; scopeId: ScopeId },
+  admin: Parameters<typeof reconcileThenReassert>[0] & Parameters<typeof releaseReconciledCopy>[0]['admin'],
+  /** The scope as it was read to find `client`. */
+  scope: Parameters<typeof reconcileThenReassert>[2],
   client: Pick<VerticalClient, 'reconcileInstance'> & Parameters<typeof reconcileThenReassert>[3],
   payload: Awaited<ReturnType<typeof reconcilePayloadFor>>,
+  /** How the deployment was chosen, by which a mark it answers on the scope's live store is settled. */
+  chosen?: { scope: Parameters<typeof releaseReconciledCopy>[1]; reached: Parameters<typeof releaseReconciledCopy>[2] },
 ): Promise<'unsupported' | ReconcileOutcome> {
-  const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, client, (carry) =>
+  const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, scope, client, 'reconcile', (carry) =>
     reconcileOrUnsupported(() =>
       client.reconcileInstance({
-        ...node,
+        tenantId: scope.tenantId,
+        scopeId: scope.id,
         entitlements: payload.entitlements as never,
         identityLinks: payload.identityLinks as never,
         connectionGrants: payload.connectionGrants as never,
@@ -6886,6 +6987,7 @@ export async function reconcileReachedScope(
       }),
     ),
   );
+  if (chosen) await releaseReconciledCopy({ admin, actor: SWEEP_ACTOR }, chosen.scope, chosen.reached, outcome);
   // #2185: with whether it finished the version's retirements, for the receipt the sweep writes.
   return outcome === 'unsupported' ? 'unsupported' : reconcileOutcomeOf(payload.entityGrants, outcome, payload.entitlements);
 }
@@ -8410,6 +8512,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
       : {}),
     tenantTokenSecret: env.TENANT_TOKEN_SECRET,
     appManagement: env.STUDIO_ACCESS,
+    publishApprovalTeams: env.PUBLISH_APPROVAL_TEAMS,
     // #4599: a model setting on an install from the CLI is judged against the platform's list.
     selectableModel,
     resolveRegionalConfig: (scope) => regionalConfig(env.AUTH_DB, scope, env),
@@ -8445,6 +8548,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     brokerPeerCalls: (tenantId, app) => deliveryBrokerSwitchesOf(env).peerFor(tenantId, app, PRODUCTION_ENVIRONMENT),
     ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
     ...scopeFacetMoveUploadOptions(env),
+    ...gatedFenceOptions(env),
     ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
     ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
     ...(env.ENVIRONMENT_RECORDED_CONNECTIONS === 'on' ? { environmentRecordedConnections: true } : {}),
@@ -8489,9 +8593,8 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     humanStaffActor: humanStaffActorFor(env),
     fetchVerticalModules: fetchVerticalModulesFor(env),
     deleteVerticalScript: deleteVerticalScriptFor(env, apiHost.admin),
-    ...(env.CF_API_TOKEN && env.CF_ACCOUNT_ID && env.DISPATCH_NAMESPACE
-      ? { listNamespaceScripts: () => listAllDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: env.DISPATCH_NAMESPACE!, fetch: globalFetch }) }
-      : {}),
+    ...(namespaceScriptsFor(env) ? { listNamespaceScripts: namespaceScriptsFor(env)! } : {}),
+    ...(env.OUTSIDE_CONNECTOR_NAMESPACE ? { furtherNamespaces: [outsideConnectorScriptsOf(env, env.OUTSIDE_CONNECTOR_NAMESPACE)] } : {}),
     // #4107: only with the platform's CF credential.
     ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
     managedTenantUsage: 'on' as const,
@@ -8581,6 +8684,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
         context,
       ),
     verticalConnectorDeclaration: servingConnectorDeclaration(env, SERVICE_ACTOR),
+    connectorWebhookAddress: (id) => webhookAddressFor(env, hostFor(env), SERVICE_ACTOR, id),
     // D-98 (#4846): a person types into this door (the dashboard's), so it may save their server's address.
     typedHosts: typedHostDoorFor(env),
     // D-81 (#3640): the stored connectors of a running version, for the unbound-credentials read.
@@ -9651,7 +9755,11 @@ export default {
           }
           // A read of the index that failed leaves the walk as this pass's only check, whatever the hour.
           if (!index || walksConnectionsThisPass(checkMode, _controller.scheduledTime, found)) {
-            const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, await host.admin.listConnections(SWEEP_ACTOR, {}), connectorOwner);
+            const all = await host.admin.listConnections(SWEEP_ACTOR, {});
+            const swept = all.filter((c) => c.revokedAt === null && ownsConnectionSweep(connectorOwner, c.id));
+            await noticeConnectionSweepCount(host, SWEEP_ACTOR, swept.length, Date.now());
+            const { check, sweepInPass } = await checkConnectionSweeps(env.CONNECTION_SWEEP, all, connectorOwner,
+              (c) => connectionSweepLimited(host, c, Date.now()));
             console.log('connector-wake-check', check);
             if (index) await recordTenantDueEvidence(index, connectorWakeEvidenceOf(check, Date.now()));
             only = sweepInPass;
@@ -10821,37 +10929,49 @@ export default {
     }
 
     // #4806: an app-defined connector's provider calling back (vertical-connectors.md §6.5). Behind
-    // CONNECTOR_WEBHOOKS, which no environment sets. Unauthenticated by design: the signature over the
-    // body, with the secret the connection holds and the app never reads, is the authentication. The body
-    // is read only up to its bound; the provider is answered before anything of the app's runs, and the
+    // CONNECTOR_WEBHOOKS, which no environment sets. The address carries the platform's mark, checked before
+    // anything is counted or asked, and it is never logged: the lines below name the connection alone.
+    // Unauthenticated by design: the signature over the body, with the secret the connection holds and the
+    // app never reads, is the authentication. The body is read only up to its bound; the provider is answered before anything of the app's runs, and the
     // verified delivery is handed to the app after the answer. Every refusal is one uniform 404, the WHY
     // in the log. A delivery that fails after the answer is the sweep's to land: push collapses the
     // sweep's latency, never replaces it.
     app.post(CONNECTOR_WEBHOOK_ROUTE, async (c) => {
       if (c.env.CONNECTOR_WEBHOOKS !== 'on') return refuse('not_found', 'not found');
-      const place = WEBHOOK_ADMISSION.enterSource(webhookSourceKey(c.req.raw), c.req.param('connectionId'), Date.now());
-      if (!place) return refuseStatus(429, 'too many requests');
+      const call = { boxKey: secretBoxKeyOf(c.env), address: c.req.param('address'), source: webhookSourceKey(c.req.raw), now: Date.now() };
+      const entered = await enterConnectorWebhook(WEBHOOK_ADMISSION, call);
+      if ('refused' in entered) {
+        if (entered.refused.log !== null) console.log(`[connector-webhook] ${entered.refused.log}`);
+        return connectorWebhookResponse(entered.refused);
+      }
+      const { connectionId, place } = entered;
       try {
         const deps = verticalConnectorDepsFor(c.env, hostFor(c.env), SWEEP_ACTOR);
         // The body is read by the ingress, after the connection's own limit and the directory: an id it
         // refuses costs no read.
         const body = () => readConnectorWebhookBody(c.req.raw);
-        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION, place });
+        const ingress = await receiveConnectorWebhook(deps, { connectionId, body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION, place });
         console.log(`[connector-webhook] ${ingress.log}`);
+        // After the answer, so no caller waits for the count.
+        c.executionCtx.waitUntil(
+          countWebhookFault(WEBHOOK_ADMISSION, c.env.CONNECTOR_WEBHOOK_FAULTS, { source: call.source, connectionId, now: () => Date.now() }, ingress).then((line) => {
+            if (line !== null) console.warn(`[connector-webhook] ${line}`);
+          }),
+        );
         if (ingress.run) {
           c.executionCtx.waitUntil(
             ingress
               .run()
               // The scopes that failed, not why: an app's connector writes that text.
               .then(({ failed, ...report }) =>
-                console.log(JSON.stringify({ connectorWebhook: 'ran', connectionId: c.req.param('connectionId'), ...report, failed: failed.map((f) => f.scopeId) })))
-              .catch((err) => console.error('[connector-webhook] the delivery did not run', calledFailureFacts(c.req.param('connectionId'), err))),
+                console.log(JSON.stringify({ connectorWebhook: 'ran', connectionId, ...report, failed: failed.map((f) => f.scopeId) })))
+              .catch((err) => console.error('[connector-webhook] the delivery did not run', calledFailureFacts(connectionId, err))),
           );
         }
         return connectorWebhookResponse(ingress);
       } catch (err) {
         // Not verified, or not remembered: 500, so the provider retries; nothing of the app's ran.
-        console.error('[connector-webhook] failed before the answer', calledFailureFacts(c.req.param('connectionId'), err));
+        console.error('[connector-webhook] failed before the answer', calledFailureFacts(connectionId, err));
         return refuseStatus(500, 'webhook failed');
       }
     });

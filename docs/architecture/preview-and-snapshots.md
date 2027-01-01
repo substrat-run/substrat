@@ -180,6 +180,92 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   overlap. A carry whose bind landed never wipes its own destination either: whatever moved the
   route off that live store carried out of it, and wipes it under its own fence.
 
+  A move changes the route only onto its own copy, and only where that holds what the source
+  confirmed. Its last steps go through `POST /internal/move-seal`, on both stores
+  (`packages/control-plane-api/src/scope-move-seal.ts`):
+  - The target is held to the stamp this move's load left in it: no other move loads or empties it.
+  - The source is sealed in the step that reads it last. It answers reads and refuses a write with a
+    503 (`scope_moving`), to be sent again. A source that changed since the export is copied again.
+  - The directory changes the route within 30 seconds of that or not at all (`notAfter` on the
+    confirmed move), judged in the write itself: in both adapters, and in the tenant's own directory
+    object where the route is written there.
+  - What the stores are told when the move ends follows the route, read once no bind of the move can
+    land. A source the scope is still routed to takes writes at once. One it is routed away from takes
+    none again and answers `scope_moved`, until its clean-up or another load. If the scope is routed
+    back to it without a load, the next move's tail or the clean-up opens it, and so does staff's
+    release (`POST …/kept-copy/resolve`).
+  - A move that died says nothing: a store it held lets itself go 60 seconds after, by its own clock.
+  - An end whose script does not answer the call is read right before the route changes and not held.
+    The move's answer and the bind's row in the admin log say so (`sourceNotSealed`, `targetNotHeld`).
+  - A copy that took a write after the move is kept for staff when the clean-up finds it.
+  - An event the broker delivers to a scope held this way waits a few seconds, and that is no attempt.
+
+  An app's sign-in records (its `IdentityDO`: who signs in, open invites, the owner's seat, the settings
+  delivered to it) are in a store of their own, one per team and script, and a move takes the scope's rows there along
+  (`packages/control-plane-api/src/sign-in-move.ts`). The scope is marked in the directory for the last steps
+  (`HostAdmin.markScopeMove`), so no settings delivery and no change to its people is under way in them. The mark, the seals,
+  the ledger's entries and the bind carry one id, the move's, and are taken in one order:
+  1. Both scripts are asked whether they can hand the rows over, and whether their scope's store can be held still. One
+     that cannot do both is a 409, with nothing copied: push the app again. So such an app has no way back to a script that cannot.
+  2. The ledger names the move, and the data is exported to the target's stage. The sign-in rows are written there,
+     then the data is loaded. Of two moves at once the first to write its rows has the target.
+  3. What waits on others: the rollback copy, the publisher's approval.
+  4. The mark (90 seconds, by the directory's clock), then the target's hold, then the source's seal.
+  5. The last look at the sign-in rows in the source. Changed: everything is let go and copied again. A source that could
+     not be sealed, or a target that could not be held, is the same 409 as in step 1: an earlier version was uploaded over it meanwhile.
+  6. The bind, in one write: it lands only on a live ledger entry, a standing mark and before `notAfter`, and ends the mark.
+  7. The source is left sealed. A sign-in change that came after the last look is brought along where the target
+     still holds what was written there, and is told to staff where it does not.
+  8. The clean-up takes the old copy, both stores of it, once the move's lease and the time a router may keep an earlier
+     route (`STALE_ROUTE_MS`) are over. It sends on whom the app erased and which sessions it ended there meanwhile. Rows that
+     changed keep the whole copy, and staff are told. Rows that an earlier move had brought there are what says that it took any
+     along. So before they go, the script that move left is asked whether it says what it holds, while its own copy is still to be
+     settled. Where it does not, staff are told once.
+
+  Staff settle a kept copy as one: a discard and a restore forward both take its sign-in rows with it. A restore forward loads the
+  scope's data and leaves the sign-in rows of the script the scope runs on as they are, so it is refused where those hold nobody who
+  signs in and the kept copy does, until one person signs in there or the app is pushed again. Rows that could not be removed, or whose script does not say what it holds, keep the ledger's entry.
+
+  A script that holds data or sign-in records of the scope which no move on record left there refuses every move onto it, until staff
+  have looked. `GET …/kept-copy?script=` shows what is there beside the store the scope is served from, counted table by table, what a
+  discard would take (`left.discards`) and the marker of it (`left.marker`: the store's own, and the digest of the sign-in records).
+  `POST …/kept-copy/resolve` with `discard`, and with that marker as `expect`, lets the data go, the sign-in records with it, or the
+  records alone where no data has to go. Records that could not be removed are shown again, and the same call lets them go. It is
+  refused for the script the scope is served from, for one a move that has not ended names, for a scope with no script on record or
+  that has not come up, where the served store has no rows of the app's own (the platform's do not count) or cannot say, where the
+  served script does not hold sign-in records of the people who sign in, and when anything changed since it was shown. For a script
+  that keeps no marker, or does not say whether sign-in records are there, the way on is to push the app again, built with a current
+  kernel, and to move the scope onto that version. **Compare the two counts before you confirm:** rows that a
+  migration puts in count as the app's own, so a served store that is new and otherwise empty is not refused. It runs under the
+  scope's move mark, so no move or rebind changes the route meanwhile, and each call has a deadline that ends before the mark does. A copy its store marked as kept because it was written to
+  just then is held to the same rules, as long as no move on record left it. The admin log keeps who, the script and the counts, in a
+  row before (`started`) and one of how it ended; `started` alone is an answer that was lost. No move, promote or sweep does this by itself.
+
+  No seal holds the sign-in store. Most of what an app writes there it begins in the scope (a newcomer's role, an invite's
+  single use, a member's roles taken back), so the seal refuses it, the sign-in store hears nothing, and it is made when it is sent again.
+  What an app writes there alone, an owner's claim by address or an erasure, is what steps 7 and 8 are for.
+
+  A move that fails lets go in the order mark, ledger entry, seals, so its bind can no longer land by the time its source takes writes
+  again, and then takes its sign-in rows back, unless the route read after that says the scope runs on them. One that died leaves each to its own clock, and the sweep takes its
+  rows and its copy. Where the target's script does not say what it holds, its entry stays open: after a failed move always, and in the sweep unless the version there is
+  known to keep no sign-in store and the source's script keeps no rows. A preview's bind carries the data alone. A rebind that leaves the data behind has nothing to hold: it takes the mark and is one write.
+
+  A scope with no script on record runs where its app resolves by slug. A version's bind and a rebind ask that store first, before
+  anything is written: one that holds data is a 409, and one that cannot be asked a 503, to be sent again. A store that holds nothing, and
+  a bind to the very script it is in, go on. After that 409, platform staff look at where the scope's data is before it moves. An adopt onto the
+  script the scope is already in leaves nothing behind, so it goes through whatever else that version holds.
+
+  Every move that loads a scope into a script first asks what that script holds of it. The load replaces it, so it has to be
+  nothing, or a copy the ledger accounts for: one an earlier move left there, or one a move that ended early loaded, known by the
+  stamp of its load. Data that no move on record left there is a 409 before anything is written. Both stores stay as they are,
+  staff get one row for it however often the move is sent, and a person says which of the two is right. A script that cannot say
+  what it holds is a 409 too, to be sent again. A target written to after it was asked refuses the load.
+
+  A move back onto a script is refused while the copy left there changed after the scope left it. A
+  rebind onto another app is refused, and names the stores, where the install has attached files or a
+  tenant database: the directory holds both under the app's name. It is asked before anything is
+  copied, and again while the source is sealed.
+
   A copy into a scope's store is refused before its first page when the source is larger than
   `COPY_MAX_BYTES` (4 GiB, `copyMaxBytes` on the control-plane API). The refusal is 413 and names
   the size. The limit is structural: while the destination commits, it holds the staged rows and

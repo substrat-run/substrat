@@ -409,8 +409,9 @@ export interface MoveReviewRow {
   target: { vertical: string; versionId: string };
   digestsMatch: boolean;
   migrations: { baseline: "version" | "none" | "unavailable"; added: ({ moduleId: string; version: string; sql: string | null; moves?: Record<string, string>; discards?: Record<string, string>; declarationsLeftOut?: true; edited?: "sql" | "declarations" })[]; changed: ({ moduleId: string; version: string; sql: string | null; moves?: Record<string, string>; discards?: Record<string, string>; declarationsLeftOut?: true; edited?: "sql" | "declarations" })[]; total: number; truncated: boolean } | null;
-  classes: { known: true; added: string[]; removed: string[]; relisted: boolean } | { known: false; unrecorded: "serving" | "incoming" | "both" } | null;
+  classes: { known: true; added: string[]; removed: string[]; relisted: boolean; signIn?: { store: "new" | "returning" | "left"; dropped: string[] } } | { known: false; unrecorded: "serving" | "incoming" | "both" } | null;
   migrationsWithheld: boolean;
+  storesNotMoved?: string[];
   review: { base: string | null; digest: string };
 }
 
@@ -482,7 +483,7 @@ export interface PromotionReviewRow {
   servingRegistry: { permissions: { key: string; description: string; declaredBy: string[]; holder?: "system" }[]; roles: ({ key: string; permissions: string[]; source: string | "vertical"; holder?: "person" | "system" })[]; entityGrants?: ({ entityType: string; permissions: string[]; bootstrap?: true; holder?: "self" | "grantee" | { table: string; idColumn: string; principalColumn: string }; retired?: string[]; bind?: { permission: string } })[]; exports?: { type: string; schemaVersion: number; readPermission: string; declaredBy: string[] }[]; imports?: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[]; connections?: { provider: string; operation: string; permission: string; options?: Record<string, unknown>; bind?: "on-request"; declaredBy: string[] }[]; connectors?: { provider: string; grants: string[]; reachesTypedHost?: true }[]; delegations?: ({ actor?: string; contract?: string; permissions: string[] | "own"; channels?: ("mcp" | "peer")[]; declaredBy: string[] })[]; uses?: ({ contract: string; as: "app" | "person"; personalData: boolean })[]; offers?: { contract: string; operations: string[]; permissions: string[]; events?: string[]; personal?: { operation: string; fields: string[] }[]; declaredBy: string[] }[]; stores?: { binding: string; operations: { operation: string; permission: string }[] }[]; scopeTypes?: ({ name: string; modules: string[]; roles: string[]; stores: string[]; children: string[]; accepts: ("direct" | "parent" | "app")[]; ownerRole?: string })[]; issuerScopes?: string[] } | null;
   incomingRegistry: { permissions: { key: string; description: string; declaredBy: string[]; holder?: "system" }[]; roles: ({ key: string; permissions: string[]; source: string | "vertical"; holder?: "person" | "system" })[]; entityGrants?: ({ entityType: string; permissions: string[]; bootstrap?: true; holder?: "self" | "grantee" | { table: string; idColumn: string; principalColumn: string }; retired?: string[]; bind?: { permission: string } })[]; exports?: { type: string; schemaVersion: number; readPermission: string; declaredBy: string[] }[]; imports?: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[]; connections?: { provider: string; operation: string; permission: string; options?: Record<string, unknown>; bind?: "on-request"; declaredBy: string[] }[]; connectors?: { provider: string; grants: string[]; reachesTypedHost?: true }[]; delegations?: ({ actor?: string; contract?: string; permissions: string[] | "own"; channels?: ("mcp" | "peer")[]; declaredBy: string[] })[]; uses?: ({ contract: string; as: "app" | "person"; personalData: boolean })[]; offers?: { contract: string; operations: string[]; permissions: string[]; events?: string[]; personal?: { operation: string; fields: string[] }[]; declaredBy: string[] }[]; stores?: { binding: string; operations: { operation: string; permission: string }[] }[]; scopeTypes?: ({ name: string; modules: string[]; roles: string[]; stores: string[]; children: string[]; accepts: ("direct" | "parent" | "app")[]; ownerRole?: string })[]; issuerScopes?: string[] } | null;
   migrations: { baseline: "version" | "none" | "unavailable"; added: ({ moduleId: string; version: string; sql: string | null; moves?: Record<string, string>; discards?: Record<string, string>; declarationsLeftOut?: true; edited?: "sql" | "declarations" })[]; changed: ({ moduleId: string; version: string; sql: string | null; moves?: Record<string, string>; discards?: Record<string, string>; declarationsLeftOut?: true; edited?: "sql" | "declarations" })[]; total: number; truncated: boolean } | null;
-  classes: { known: true; added: string[]; removed: string[]; relisted: boolean } | { known: false; unrecorded: "serving" | "incoming" | "both" } | null;
+  classes: { known: true; added: string[]; removed: string[]; relisted: boolean; signIn?: { store: "new" | "returning" | "left"; dropped: string[] } } | { known: false; unrecorded: "serving" | "incoming" | "both" } | null;
   needs: { permissionChange: boolean; migrationChange: boolean } | null;
   exportBreaks: { affected: ({ tenantId: string; scopeId: string; vertical: string; version: string | null; type: string; schemaVersion: number; incoming: number | null })[]; otherTenants?: number } | null;
   review: { base: string | null; digest: string } | null;
@@ -594,6 +595,13 @@ export interface DashboardClient {
    * `GET /apps/{scopeId}/edges` — `dashboard/app-edges`
    */
   appEdges(input: { scopeId: string }): Promise<{ tenantId: string; checkedAt: string; edges: ({ tenantId: string; consumer: { scopeId: string; vertical: string }; producer: { vertical: string; scopeId: string | null }; state: string; reason: string | null; watermark: { cursor: string; updatedAt: string | null } | null; oldestPending: { id: string; occurredAt: string } | null; lagMs: number | null; unexported: { type: string; schemaVersion: number }[]; lastDelivered: { at: string } | null; lastProblem: { at: string; outcome: string; error: string | null } | null })[]; unavailable: string | null; history: { available: boolean; reason: string | null } }>;
+
+  /**
+   * Read this team's own list of the outside hosts one app may call, the hosts the app declares, and whether the list is in effect
+   *
+   * `GET /apps/{scopeId}/egress-policy` — `dashboard/app-egress-policy`
+   */
+  appEgressPolicy(input: { scopeId: string }): Promise<{ vertical: string; policy: { deny?: string[]; allow?: string[] } | null; unreadable: boolean; declared: string[] | null; inEffect: string; mayManage: boolean }>;
 
   /**
    * Read email sending permission for a vertical owned by this team
@@ -792,6 +800,13 @@ export interface DashboardClient {
    * `GET /integrations/connections/{connectionId}/shares` — `dashboard/connection-shares`
    */
   connectionShares(input: { connectionId: string }): Promise<{ shares: { scopeId: string; name: string; sharedAt: string }[]; candidates: { scopeId: string; name: string }[]; canShare: boolean }>;
+
+  /**
+   * The address to give the provider of one of the team's connections for its webhook; null when the connection takes none
+   *
+   * `GET /integrations/connections/{connectionId}/webhook-address` — `dashboard/connection-webhook-address`
+   */
+  connectionWebhookAddress(input: { connectionId: string }): Promise<{ address: string | null }>;
 
   /**
    * Connector calls for this team on Pulse's time axis
@@ -1410,6 +1425,13 @@ export interface DashboardClient {
   listGithubRepos(input: { account?: string }): Promise<{ configured: boolean; connected: boolean; account?: string | null; accounts: string[]; repos: { fullName: string; defaultBranch: string; private: boolean; updatedAt: string }[] }>;
 
   /**
+   * One page of the platform addresses this team's archived apps keep: only this team can use them again
+   *
+   * `GET /domains/kept` — `dashboard/list-kept-domains`
+   */
+  listKeptDomains(input: { limit?: number; cursor?: string }): Promise<{ entries: ({ hostname: string; app: string; archivedAt: string | null })[]; nextCursor: string | null }>;
+
+  /**
    * One page of this team's roster (active members and outstanding invites), newest first
    *
    * `GET /members` — `dashboard/list-members`
@@ -1528,7 +1550,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
    */
-  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; openRewinds?: string[]; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number } }>;
+  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; openRewinds?: string[]; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number }; warnings?: string[] }>;
 
   /**
    * This team's public reads per app and host (D-86)
@@ -1633,7 +1655,7 @@ export interface DashboardClient {
    *
    * `DELETE /apps/{id}` — `dashboard/remove-app`
    */
-  removeApp(input: { id: string; exportOffered?: "true" | "false" }): Promise<{ removed: true; dataKept?: string }>;
+  removeApp(input: { id: string; exportOffered?: "true" | "false" }): Promise<{ removed: true; dataKept?: string; dataLeft?: true }>;
 
   /**
    * Take this app off one of the team's connections; the connection, its other apps and what this app received stay
@@ -1717,7 +1739,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/scopes/retire` — `dashboard/retire-scopes`
    */
-  retireScopes(input: { slug: string; scopeIds: string[]; confirm: string; exportOffered?: boolean }): Promise<{ retired: string[]; failure: { scopeId: string; message: string } | null; dataLeft?: string[]; needsExport?: { scopeId: string; name: string; canExport?: boolean }[] }>;
+  retireScopes(input: { slug: string; scopeIds: string[]; confirm: string; exportOffered?: boolean; withoutCopy?: { scopeId: string; acknowledge: string; reason: string } }): Promise<{ retired: string[]; failure: { scopeId: string; message: string; copyRefused?: true; unanswered?: true } | null; dataLeft?: string[]; needsExport?: { scopeId: string; name: string; canExport?: boolean }[] }>;
 
   /**
    * Re-provision a failed app under a fresh scope (409 unless it failed)
@@ -1795,6 +1817,13 @@ export interface DashboardClient {
    * `PUT /apps/{scopeId}/integrations/{provider}/connections/{connectionId}/upload-mode` — `dashboard/set-app-connection-upload-mode`
    */
   setAppConnectionUploadMode(input: { scopeId: string; provider: string; connectionId: string; mode: "read" | "read-write" }): Promise<{ mode: string; conditionalCreate: boolean; folder: string; holderOnly: boolean; mayAllowUploads: boolean; setAt: string | null; changed: boolean }>;
+
+  /**
+   * Set or clear this team's own list of the outside hosts one app may call; it narrows what the app declares and never widens it
+   *
+   * `PUT /apps/{scopeId}/egress-policy` — `dashboard/set-app-egress-policy`
+   */
+  setAppEgressPolicy(input: { scopeId: string; policy: { deny?: string[]; allow?: string[] } | null }): Promise<{ vertical: string; policy: { deny?: string[]; allow?: string[] } | null; unreadable: boolean; declared: string[] | null; inEffect: string; mayManage: boolean }>;
 
   /**
    * Enable or disable email sending across all installations of this team’s vertical
@@ -1977,6 +2006,8 @@ const read = <M extends keyof DashboardClient>(operation: string, method: M, how
 export const reads = {
   /** The event edges into and out of this app */
   appEdges: read("dashboard/app-edges", "appEdges"),
+  /** Read this team's own list of the outside hosts one app may call, the hosts the app declares, and whether the list is in effect */
+  appEgressPolicy: read("dashboard/app-egress-policy", "appEgressPolicy"),
   /** Read email sending permission for a vertical owned by this team */
   appEmailSender: read("dashboard/app-email-sender", "appEmailSender"),
   /** Log-line facet counts for one of this team's installed apps: request lines and ctx.log lines */
@@ -2013,6 +2044,8 @@ export const reads = {
   connectionFolders: read("dashboard/connection-folders", "connectionFolders"),
   /** The apps one of the team's connections is shared with, and, to the person who connected it, the apps it could be shared with */
   connectionShares: read("dashboard/connection-shares", "connectionShares"),
+  /** The address to give the provider of one of the team's connections for its webhook; null when the connection takes none */
+  connectionWebhookAddress: read("dashboard/connection-webhook-address", "connectionWebhookAddress"),
   /** Connector calls for this team on Pulse's time axis */
   connectorCalls: read("dashboard/connector-calls", "connectorCalls"),
   /** What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use */
@@ -2153,6 +2186,8 @@ export const reads = {
   listGithubBranches: read("dashboard/list-github-branches", "listGithubBranches"),
   /** The repos one of this team's GitHub accounts granted (`account` omitted: the oldest), and every connected account */
   listGithubRepos: read("dashboard/list-github-repos", "listGithubRepos"),
+  /** One page of the platform addresses this team's archived apps keep: only this team can use them again */
+  listKeptDomains: read("dashboard/list-kept-domains", "listKeptDomains"),
   /** One page of this team's roster (active members and outstanding invites), newest first */
   listMembers: read("dashboard/list-members", "listMembers"),
   /** A vertical's live previews: each a scope with data bound to a version, at its own `--<tag>` URL */
@@ -2294,6 +2329,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/members/${encodeURIComponent(String(input.principal))}/role`, "POST", omit(input, ["scopeId","principal"]), undefined),
     appEdges: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/edges`, "GET", undefined, omit(input, ["scopeId"])),
+    appEgressPolicy: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/egress-policy`, "GET", undefined, omit(input, ["scopeId"])),
     appEmailSender: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/email-sender`, "GET", undefined, omit(input, ["scopeId"])),
     appInviteMember: (input: Args) =>
@@ -2350,6 +2387,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}/folders`, "GET", undefined, omit(input, ["provider","connectionId"])),
     connectionShares: (input: Args) =>
       send(`/integrations/connections/${encodeURIComponent(String(input.connectionId))}/shares`, "GET", undefined, omit(input, ["connectionId"])),
+    connectionWebhookAddress: (input: Args) =>
+      send(`/integrations/connections/${encodeURIComponent(String(input.connectionId))}/webhook-address`, "GET", undefined, omit(input, ["connectionId"])),
     connectorCalls: (input: Args) =>
       send("/observability/connector-calls", "GET", undefined, input),
     contractChoices: (input: Args) =>
@@ -2526,6 +2565,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/github/branches", "GET", undefined, input),
     listGithubRepos: (input: Args) =>
       send("/github/repos", "GET", undefined, input),
+    listKeptDomains: (input: Args) =>
+      send("/domains/kept", "GET", undefined, input),
     listMembers: (input: Args) =>
       send("/members", "GET", undefined, input),
     listPreviews: (input: Args) =>
@@ -2636,6 +2677,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/auth`, "PUT", omit(input, ["scopeId"]), undefined),
     setAppConnectionUploadMode: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}/upload-mode`, "PUT", omit(input, ["scopeId","provider","connectionId"]), undefined),
+    setAppEgressPolicy: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/egress-policy`, "PUT", omit(input, ["scopeId"]), undefined),
     setAppEmailSender: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/email-sender`, "POST", omit(input, ["scopeId"]), undefined),
     setAppEnv: (input: Args) =>

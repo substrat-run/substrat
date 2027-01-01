@@ -83,6 +83,8 @@ describe('defineConnectors', () => {
     ['a provider without a dot', { scrive: def() }, /namespace>\.<name/],
     ['routed events with no dispatch', { [P]: def({ events: ['documents.files-requested'] }) }, /no dispatch/],
     ['a dispatch nothing routes to', { [P]: def({ dispatch: async () => {} }) }, /routes no events/],
+    ['an interval over a day', { [P]: def({ sweep: async () => {}, sweepEveryMinutes: 1441 }) }, /acme\.docbox: sweepEveryMinutes is a whole number of minutes, from 15 to 1440 \(a day\)$/],
+    ['an interval with no sweep', { [P]: def({ sweepEveryMinutes: 60 }) }, /this connector defines no sweep$/],
     ['a whole-connection sweep with no per-binding one (#3376)', { [P]: def({ sweepConnection: async () => ({ scopes: [] }) }) }, /defines sweepConnection but no sweep/],
   ])('refuses %s at define time', (_, defs, message) => {
     expect(() => defineConnectors(defs)).toThrow(message);
@@ -99,6 +101,7 @@ describe('defineConnectors', () => {
     expect(c.declarations()[0]).not.toHaveProperty('connect');
     // #3376: the flag appears only when the hook does.
     expect(defineConnectors({ [P]: def({ sweep: async () => {}, sweepConnection: async () => ({ scopes: [] }) }) }).declarations()[0]).toMatchObject({ sweeps: true, sweepsConnection: true });
+    expect(defineConnectors({ [P]: def({ sweep: async () => {}, sweepEveryMinutes: 60 }) }).declarations()[0]).toMatchObject({ sweepEveryMinutes: 60 });
     expect(c.declarations()).toEqual([
       { provider: P, label: 'docbox', description: 'A document box.', fields, grants: [], events: [], sweeps: true, binds: false, dispatches: false },
       {

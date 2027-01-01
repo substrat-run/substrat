@@ -58,6 +58,8 @@ describe('a staff session at the doors in front of the control plane', () => {
     ['dashboard/authorize-rewind', {}],
     ['dashboard/authorize-scope-change', {}],
     ['dashboard/authorize-support-grants', {}],
+    ['dashboard/authorize-publish', {}],
+    ['dashboard/authorize-egress-policy', {}],
     ['dashboard/authorize-findings-change', {}],
     ['dashboard/authorize-findings-read', {}],
     ['dashboard/authorize-event-lake-read', {}],

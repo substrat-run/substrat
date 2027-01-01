@@ -65,6 +65,7 @@ export type {
   FleetScopeFilter,
   FleetScopePage,
   ScopeHost,
+  DeleteSnapshotOptions,
   ImportAnswer,
   TenantFilter,
   ScopeListing,
@@ -132,6 +133,7 @@ export {
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
 export { assertReapLeavesNoneManaged, refuseUnderDeletedManager, refuseWhileManaging } from './managed-tenants.js';
 export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain, SERVING_PAYERS_DUE_OF_SQL } from './payer.js';
+export { egressPolicyHeld, egressPolicyIn, egressPolicyWrite, type EgressPolicyWrite } from './egress-policy.js';
 export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
 export { CONNECTION_GRANTS_TAKEN_BACK_SQL } from './connection-grants-read.js';
@@ -277,14 +279,29 @@ export {
   SCOPE_SCRIPT_COPY_COLUMNS,
   copyMoveConfirmParams,
   copyMoveLiveParams,
+  moveMarkOf,
   scopeScriptCopyOf,
   isLiveCopyState,
   STRANDED_COPY_STATE,
   STRANDED_MOVE_ID,
+  SIGN_IN_RECORDS_MOVE_ID,
+  COPY_SIGN_IN_RECORDS_INSERT_SQL,
   COPY_SETTLE_GUARD_SQL,
   COPY_STRAND_INSERT_SQL,
   type ScopeScriptCopyRow,
 } from './scope-copy-ledger.js';
+export {
+  MOVE_FLIP_MS,
+  MOVE_SEAL_MAX_MS,
+  MOVE_SEAL_MS,
+  judgeMoveSeal,
+  moveSealInForce,
+  moveUnheldOf,
+  type MoveSeal,
+  type MoveSealAnswer,
+  type MoveSealCall,
+  type MoveUnheld,
+} from './scope-move-seal.js';
 export {
   SCRIPT_HOLDS_INDEX_DDL,
   scriptHoldsIn,
@@ -541,6 +558,7 @@ export {
   redactSecrets,
   redactSecretText,
   resolveCapabilitySession,
+  revokeLinksOfErased,
   revokeCapabilityAsPlatform,
   CAPABILITY_BECOME_MINT_OPERATION,
   becomeMintCheck,
@@ -1663,6 +1681,8 @@ export {
   OWED_ERASURE_SUBJECTS_SQL,
   claimOwedErasureIn,
   dueOwedErasureOf,
+  ERASE_MARK_OWED_REASON,
+  owedForTheMarkAlone,
   holdOwedErasureIn,
   nextOwedErasureAt,
   owedErasureClaimUntil,
@@ -1945,6 +1965,8 @@ export {
   isSnapshotReapDue,
   isTenantReapDue,
   reapTenantThroughScopes,
+  assertNoSignInRecordsLeft,
+  SignInRecordsLeft,
   REAP_CONNECTIONS_PER_UNIT,
   reapConnectionsLeftRefusal,
   retentionCutoff,
@@ -1962,6 +1984,8 @@ export { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnections
 export { AFTER_SCOPE_RETURNS_MS, afterScopeReturns, type AfterScopeReturns, type ReturnedScope } from './scope-returned.js';
 // The hostnames of a scope that is ending, released: both adapters' forced reap and the control plane's.
 export { releaseScopeHostnames } from './release-hostnames.js';
+// A platform address an archived app keeps: one rule for both adapters' lists, deletes, reaps and binds.
+export { heldHostnameSql, hostnameHoldLapsed, hostnameIsHeld, type HostnameUnbindOutcome } from './held-hostnames.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.
 export { PRE_PROMOTE_SNAPSHOT_TTL_MS, prePromoteSnapshotExpiresAt } from './snapshot-retention.js';
 // #2316: a vertical's declared connection landings, granted and bound by the connector pass.

@@ -5,7 +5,7 @@ import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
 import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
 import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
-import { resolveWhoami } from '../src/builder-auth.js';
+import { oidcBuilderReader, resolveWhoami } from '../src/builder-auth.js';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import { brokerRetirementCensus } from '../src/delivery-broker-census.js';
 import worker, { delegateLakeToDrainObject, lakeDrainOf, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
@@ -338,6 +338,74 @@ describe('builder auth — live self-serve path', () => {
       });
       expect(res.status, route).toBe(403);
     }
+  });
+
+  /** The whole worker, as this session's CLI calls it. */
+  const asCli = async (token: string, path: string, method: string, body: object, over: object = {}) =>
+    worker.fetch(new Request(`https://cp.test/api${path}`, {
+      method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }), { ...env, ...over } as never);
+
+  it('a promote from the CLI is judged as the person whose session it is, for a team that is named', async () => {
+    const token = await sessionFor(userId, email);
+    const slug = 'acme-co/approved';
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    try {
+      await host.admin.registerVertical(RESOLVER, { slug, name: 'Approved', source: 'cli', ownerTenant: t });
+      const id = ulid();
+      await host.admin.publishVersion(RESOLVER, {
+        id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+      });
+      await host.admin.admitVersion(RESOLVER, id);
+      const asked: unknown[] = [];
+      const access = (allowed: boolean) => ({
+        PUBLISH_APPROVAL_TEAMS: t,
+        STUDIO_ACCESS: { mayApprove: async (team: string, person: object) => { asked.push([team, person]); return allowed ? { allowed, principal: me } : { allowed }; } },
+        SOURCE_BUILDER: { fetch: async () => Response.json({ outcome: 'unchanged', status: { state: 'artifacts', projectId: 'P1', branch: 'main', madeInBuilder: true } }) },
+      });
+      const promote = (over: object) => asCli(token, `/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, 'POST', { versionId: id }, over);
+      const prod = async () => (await host.admin.listChannels(RESOLVER, slug)).find((c) => c.channel === 'prod')?.versionId;
+
+      const refused = await promote(access(false));
+      expect([refused.status, await refused.json()]).toEqual([403, expect.objectContaining({ reason: 'publish_approval_needed' })]);
+      expect(await prod()).toBeUndefined();
+      const published = await promote(access(true));
+      expect(published.status, await published.clone().text()).toBe(200);
+      expect(asked).toEqual([[t, { subject: userId }], [t, { subject: userId }]]);
+      expect(await prod()).toBe(id);
+    } finally {
+      await host.close();
+    }
+  });
+
+  it('names the session’s login on every route, and the person an install is for on the install routes alone', async () => {
+    const token = await sessionFor(userId, email);
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    try {
+      const read = (path: string) => oidcBuilderReader(host, oidcEnv)(new Request(`https://cp.test/api${path}`, { method: 'POST', headers: { authorization: `Bearer ${token}` } }));
+      const promote = await read('/verticals/x/channels/prod/promote');
+      expect(promote).toMatchObject({ tenantId: t, signedInAs: { id: userId } });
+      expect(promote).not.toHaveProperty('person');
+      expect(await read(`/tenants/${t}/installs`)).toMatchObject({ signedInAs: { id: userId }, person: { id: userId } });
+    } finally {
+      await host.close();
+    }
+  });
+
+  it('changes no other door that asks for a person: each answers this session as it did', async () => {
+    const token = await sessionFor(userId, email);
+    const slug = 'acme-co/doors';
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    try {
+      await host.admin.registerVertical(RESOLVER, { slug, name: 'Doors', source: 'cli', ownerTenant: t });
+    } finally {
+      await host.close();
+    }
+    const app = `/verticals/${encodeURIComponent(slug)}`;
+    const uncopied = await asCli(token, `${app}/channels/prod/promote`, 'POST', { versionId: ulid(), acknowledge: { noCopy: { installs: 1, teams: 1 } } });
+    expect([uncopied.status, await uncopied.json()]).toEqual([403, expect.objectContaining({ detail: expect.stringContaining('is acknowledged by a person') })]);
+    const setting = await asCli(token, `${app}/environments/test/settings/MODE`, 'PUT', { value: 'x' });
+    expect([setting.status, await setting.json()]).toEqual([403, expect.objectContaining({ detail: expect.stringContaining('changes no environment') })]);
   });
 
   it('whoami resolves the session to its tenants', async () => {

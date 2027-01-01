@@ -74,7 +74,7 @@ import type { DriveHandler, LakeShipAsk, PeerDeliverHandler } from '@substrat-ru
 import type { ReadSignalLimits } from '@substrat-run/kernel';
 import { brokerIdsOf, brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
-import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
+import { CONNECTION_SWEEP_COMMON_NAME, defineConnectionSweepDO, type ConnectionSweepDo } from '../src/connection-sweep-do.js';
 import { defineTenantDueIndexDO, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '../src/tenant-due-index-do.js';
 import { defineTenantDueWorkDO } from '../src/tenant-due-work-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
@@ -84,6 +84,7 @@ import { DirectoryRegistryDO } from '../src/directory-objects.js';
 import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache } from '../src/route-resolver.js';
 import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
+import { moveWindowMod } from './move-window-module.js';
 import { erasureCursorMod } from './erasure-cursor-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
@@ -435,6 +436,10 @@ export const SpineDropScopeDO = defineScopeDO([spineDropMod], {});
 
 /** #113: a migration-free module set, so a wiped copy's writes reach `WriteRevision` (test/wiped-copy-module.ts). */
 export const WipedCopyScopeDO = defineScopeDO([wipedCopyMod], {});
+
+/** Two deployed scripts a scope is moved between (test/move-window-fixture.ts). Identical classes, as `PreviewV1ScopeDO`'s are. */
+export const MoveWindowAScopeDO = defineScopeDO([moveWindowMod], {});
+export const MoveWindowBScopeDO = defineScopeDO([moveWindowMod], {});
 
 /**
  * #2263: `peerMod` as a later version ships it — the caller narrowed, or dropped. A DO closes over
@@ -2103,6 +2108,10 @@ const connectionSweepRun = async (env: KickEnv, connection: { id: string }) => {
   const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
   await log.record(`run:${connection.id}`);
   const answer = (await log.lines()).filter((l) => l.startsWith(`answer:${connection.id}=`)).at(-1)?.split('=')[1];
+  if (answer === 'hold') {
+    // Held until the test releases it, so nothing depends on timing.
+    while (!(await log.lines()).includes(`release:${connection.id}`)) await new Promise((r) => setTimeout(r, 5));
+  }
   if (answer === 'throw') throw new Error('the sweep failed');
   if (answer === 'gone') return { gone: true };
   if (answer?.startsWith('notBefore:')) return { notBefore: Number(answer.slice('notBefore:'.length)) };
@@ -2125,6 +2134,90 @@ export const ConnectionSweepUnownedDO = defineConnectionSweepDO<KickEnv>({
   run: connectionSweepRun,
   firstDelayMs: () => 60_000,
 });
+
+/**
+ * The same, with small daily limits: two runs, or ten minutes active with each run charged four. What
+ * it was told at a limit goes into the log; `answer:<id>=hold` above holds a run open.
+ */
+export const ConnectionSweepLimitedDO = defineConnectionSweepDO<KickEnv>({
+  owned: () => true,
+  run: connectionSweepRun,
+  intervalMs: 10 * 60_000,
+  firstDelayMs: () => 60_000,
+  // An alarm due within five minutes counts as overdue: the runtime keeps no alarm in the past to plant.
+  overdueAfterMs: -5 * 60_000,
+  dailyRuns: 2,
+  dailyActiveMs: () => 10 * 60_000,
+  runChargeMs: 4 * 60_000,
+  onError: () => undefined,
+  onLimit: async (env, connection, limit) => {
+    const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
+    // Once, when the test asks: a record that cannot be written.
+    if ((await log.lines()).includes(`limitfails:${connection.id}`) && !(await log.lines()).includes(`limitfailed:${connection.id}`)) {
+      await log.record(`limitfailed:${connection.id}`);
+      throw new Error('the record could not be written');
+    }
+    await log.record(`limit:${connection.id}=${limit.resumesAt}`);
+    await heldOpen(env, 'limit', connection.id);
+  },
+  index: (env) => {
+    const index = dueIndexOf(env as unknown as DueIndexEnv);
+    return {
+      noteConnection: async (...args: Parameters<TenantDueIndexDo['noteConnection']>) => {
+        await heldOpen(env, 'note', args[0].id);
+        return index!.noteConnection(...args);
+      },
+    };
+  },
+});
+
+/**
+ * A common part: three minutes guaranteed, five shared, each run charged four. `commondown` in the
+ * log, until `commonup`, makes the count unreadable.
+ */
+export const ConnectionSweepSharedDO = defineConnectionSweepDO<KickEnv>({
+  owned: () => true,
+  run: connectionSweepRun,
+  intervalMs: 10 * 60_000,
+  firstDelayMs: () => 60_000,
+  dailyRuns: 100,
+  dailyActiveMs: () => 60 * 60_000,
+  runChargeMs: 4 * 60_000,
+  onError: () => undefined,
+  onLimit: async (env, connection, limit) => {
+    await (kickLog(env) as unknown as { record(l: string): Promise<void> }).record(`limit:${connection.id}=${limit.commonSpent ? 'common' : 'own'}`);
+  },
+  common: {
+    count: (env) => {
+      const shared = env as unknown as { CONNECTION_SWEEP_SHARED: DurableObjectNamespace };
+      const stub = shared.CONNECTION_SWEEP_SHARED.get(shared.CONNECTION_SWEEP_SHARED.idFromName(CONNECTION_SWEEP_COMMON_NAME)) as unknown as ConnectionSweepDo;
+      return {
+        takeCommon: async (...args) => {
+          const lines = await (kickLog(env) as unknown as { lines(): Promise<string[]> }).lines();
+          if (lines.lastIndexOf('commondown') > lines.lastIndexOf('commonup')) throw new Error('the count cannot be read');
+          return stub.takeCommon(...args);
+        },
+        settleCommon: (...args) => stub.settleCommon(...args),
+      };
+    },
+    guaranteedMs: 3 * 60_000,
+    commonMs: 5 * 60_000,
+    onDraw: async (env, connection) => {
+      await (kickLog(env) as unknown as { record(l: string): Promise<void> }).record(`drew:${connection.id}`);
+      await heldOpen(env, 'draw', connection.id);
+    },
+  },
+});
+
+/** Wait while the log says `<what>hold:<id>` and not yet `<what>release:<id>`. */
+async function heldOpen(env: KickEnv, what: 'limit' | 'note' | 'draw', id: string): Promise<void> {
+  const log = kickLog(env) as unknown as { lines(): Promise<string[]> };
+  for (;;) {
+    const lines = await log.lines();
+    if (!lines.includes(`${what}hold:${id}`) || lines.includes(`${what}release:${id}`)) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
 
 /** K-69's safety net (#3540): the tenant due index, and due-work objects that note into it. */
 export const TenantDueIndexTestDO = defineTenantDueIndexDO();

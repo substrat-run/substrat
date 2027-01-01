@@ -80,6 +80,7 @@ describe('the bind gate route (#1756)', () => {
       // #1722: a deployment built before the fenced wipe — no stamp on its export, no fenced wipe
       // (so nothing wipes its copy, #3230), and the meta read the cleanup checks.
       wipeCarriedCopy: async () => 'unfenced',
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       keptCopy: async () => null,
       readTombstoneTable: async (sid: string) => {
@@ -478,6 +479,7 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
       // #1722: a deployment built before the fenced wipe — no stamp on its export, no fenced wipe
       // (so nothing wipes its copy, #3230), and the meta read the cleanup checks.
       wipeCarriedCopy: async () => 'unfenced',
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       keptCopy: async () => null,
       readTombstoneTable: async (sid: string) => {

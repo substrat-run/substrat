@@ -117,6 +117,9 @@ export const COMPUTED_TARGETS = {
     { sites: 4, reason: "K-68 step 3c: the backfill's own run and per-owner progress rows (a walk's and a restore's refill), and the dual-write's claims-due list, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-verify.ts':
     { sites: 2, reason: "K-68 step 3d: the comparison's own run and per-owner report rows, in the control plane, which holds no scope's attachments" },
+  'packages/control-plane-api/platform-entry/identity-carry.ts':
+    { sites: 1, reason: "a scope's rows in a vertical's identity store, into the tables of that object alone, which holds no attachments" },
+  'packages/control-plane-api/src/platform-entry.generated.ts': { sites: 1, reason: "the same insert, as the identity store's module is bundled" },
   'scripts/lake/lakes.mjs': { sites: 1, reason: 'an R2 SQL pipeline statement for the lake, not SQLite' },
   'packages/contract-tests/src/entity-state-module.ts': { sites: 2, reason: "a test fixture module writing its own tables" },
   'packages/contract-tests/src/entity-state-suite.ts': { sites: 1, reason: 'a test suite writing a fixture table through an operation' },

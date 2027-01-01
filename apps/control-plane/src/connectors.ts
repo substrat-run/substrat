@@ -9,7 +9,7 @@ import {
   type MailSender,
   type ScopeHost,
 } from '@substrat-run/kernel';
-import { connectionId, credentialBinding, isVerticalConnectorProvider, platformActorId, scopeId, tenantId, type Connection, type ConnectionId, type CredentialBindings } from '@substrat-run/contracts';
+import { connectionId, credentialBinding, isPlatformHost, isVerticalConnectorProvider, parsePlatformBaseDomains, platformActorId, scopeId, tenantId, type Connection, type ConnectionId, type CredentialBindings } from '@substrat-run/contracts';
 import type { BillingCardDoors, ConnectFlowSpec, ConnectionInspector, PaymentCheckout, ScopeSync } from '@substrat-run/control-plane-api';
 import {
   bindingChangeRefusal,
@@ -405,6 +405,11 @@ export interface ConnectorRegistration {
   syncScope?(env: ConnectorEnv): ScopeSync;
   /** Poll this provider's connections no more often than this many minutes; absent means every pass. */
   readonly sweepEveryMinutes?: number;
+  /**
+   * One healthy sweep of this provider reads for minutes by design, so a connection of it has more
+   * active time a day than others (`CONNECTION_SWEEP_DAILY_LIMITS`).
+   */
+  readonly sweepLongPass?: true;
   /**
    * This provider's failing scheduled sweeps are run again at their usual cadence however often
    * they fail: no wait is recorded for them, and none is held. Absent, a sweep that provably
@@ -950,6 +955,7 @@ const PLANIMA: ConnectorRegistration = {
   // some 5,800 of Planima's 10,000 daily calls, whatever the plan's size, which leaves room for the
   // token's other users and connect-time probes.
   sweepEveryMinutes: 120,
+  sweepLongPass: true,
   sweepNeverWaitedOut: true,
   inspector: (env) => ({
     ...placedProbes(env, planimaSpec(env)),
@@ -1138,6 +1144,20 @@ export const icsScriptSpec = (env: ConnectorEnv): ConnectorScriptSpec => ({
     } catch {
       return [];
     }
+  },
+  // A calendar that moved: the host its script says the request was sent on to is judged here, by the rules the pasted
+  // address is, and never one of the platform's own domains. Nothing is stored; it holds for the call or the pass.
+  hops: {
+    admits: (host) => {
+      // The spelling the egress compares: what icsFeedUrl would make of it is what it is, not a name that only becomes one.
+      try {
+        if (icsFeedUrl(`https://${host}/`).host !== host) return false;
+      } catch {
+        return false;
+      }
+      const own = [...parsePlatformBaseDomains((env as { PLATFORM_BASE_DOMAINS?: string }).PLATFORM_BASE_DOMAINS), ...parsePlatformBaseDomains((env as { SUBSTRAT_PLATFORM_DOMAINS?: string }).SUBSTRAT_PLATFORM_DOMAINS)];
+      return !isPlatformHost(host, own);
+    },
   },
   guard: guardFor(env, ICS_PROVIDER),
   bindings: bindingsFor(env, ICS_PROVIDER),
@@ -1792,6 +1812,11 @@ export function connectorSweepersFor(env: ConnectorEnv) {
 /** Provider poll intervals, from the same registrations as their sweepers. */
 export function connectorSweepEveryMinutesFor(): Record<string, number> {
   return Object.fromEntries(CONNECTORS.flatMap((c) => c.sweepEveryMinutes ? [[c.provider, c.sweepEveryMinutes]] : []));
+}
+
+/** Whether this provider's registration declares long passes (`sweepLongPass`). */
+export function connectorSweepReadsLong(provider: string): boolean {
+  return CONNECTORS.some((c) => c.provider === provider && c.sweepLongPass);
 }
 
 /** The providers whose failing sweeps are never waited out, from the same registrations. */

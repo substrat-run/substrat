@@ -2,7 +2,7 @@ import { BUILD_PAGE } from '@substrat-run/contracts';
 import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget } from '@substrat-run/ui';
-import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
+import { Button, Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, showsSignedOut, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type InstallReview, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
 import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_INSTALL_REVIEW, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
 import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
@@ -215,6 +215,8 @@ function readMembers(team: ReturnType<typeof teamApi>, setCursor: (c: string | n
   });
 }
 
+type Notice = { status: 'success' | 'warning' | 'danger'; title: string; detail?: string };
+
 export function App() {
   const [me, setMe] = useState<MeResult | null | undefined>(undefined);
   const [newTeamOpen, setNewTeamOpen] = useState(false);
@@ -257,7 +259,13 @@ export function App() {
   const [paletteModels, setPaletteModels] = useState<PaletteContext['models']>({});
   const [notifs, setNotifs] = useState(false);
   const [unread, setUnread] = useState(DEV_MOCK);
-  const [toast, setToast] = useState<{ status: 'success' | 'warning' | 'danger'; title: string; detail?: string }>();
+  const [toast, setPassingToast] = useState<Notice>();
+  // A warning says what a person has to do, so each stays until they close it, whatever is said after it.
+  const [warnings, setWarnings] = useState<Notice[]>([]);
+  const setToast = useCallback((notice: Notice) => {
+    if (notice.status === 'warning') setWarnings((open) => [...open, notice]);
+    else setPassingToast(notice);
+  }, []);
   // Set when a signed-in user follows an invite meant for a different email — shown
   // instead of dropping them into onboarding ("create a team").
   const [inviteBlock, setInviteBlock] = useState<{ token: string; teamName?: string; invitedEmail?: string; signedInAs?: string; refusal?: string } | null>(null);
@@ -591,7 +599,7 @@ export function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(undefined), 4500);
+    const t = setTimeout(() => setPassingToast(undefined), 4500);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -654,19 +662,23 @@ export function App() {
       if (deletingRef.current) return;
       deletingRef.current = true;
       try {
+        // #5537: the words for stored data the plane could not delete, or nothing.
+        let dataLeft = '';
         if (DEV_MOCK) setApps((a) => a.filter((x) => x.id !== app.id));
         else {
-          const { dataKept: why } = await teamClient().removeApp({ id: app.id, ...(opts?.exportOffered ? { exportOffered: 'true' as const } : {}) });
+          const answer = await teamClient().removeApp({ id: app.id, ...(opts?.exportOffered ? { exportOffered: 'true' as const } : {}) });
+          const why = answer.dataKept;
+          if (answer.dataLeft) dataLeft = ' Some of its stored data could not be deleted; we have recorded it.';
           await reloadApps();
           if (why !== undefined) {
             if (!opts?.stay) go('/apps');
-            setDataKept({ app, why });
+            setDataKept({ app, why: why + dataLeft });
             return;
           }
         }
         // #3614: a plugin deleted from its host's page leaves the reader there.
         if (!opts?.stay) go('/apps');
-        setToast({ status: 'success', title: `${app.name} deleted`, detail: 'Its hostname is offline; audit history is retained.' });
+        setToast({ status: dataLeft ? 'warning' : 'success', title: `${app.name} deleted`, detail: `Its hostname is offline; audit history is retained.${dataLeft}` });
       } catch (e) {
         // D-84: the server found a plugin the page did not know was one; the dialog then asks for the export.
         if (isApiError(e) && e.status === 412 && JSON.stringify(e.body ?? '').includes('plugin_export_not_offered')) return 'export-first';
@@ -773,6 +785,7 @@ export function App() {
       let skipped: SkippedSafetyCopy[] = [];
       let notMoved: SkippedSafetyCopy[] = [];
       let held: HeldInstalls | undefined;
+      let warnings: string[] = [];
       try {
         if (DEV_MOCK) {
           await act(async () => mockPromote(slug, versionId, channel));
@@ -796,6 +809,7 @@ export function App() {
               skipped = answer?.safetyCopiesSkipped ?? [];
               notMoved = answer?.installsNotMoved ?? [];
               held = answer?.heldInstalls;
+              warnings = answer?.warnings ?? [];
             },
             ask: (checkpoint) =>
               new Promise<Acks | null>((resolve) => {
@@ -815,7 +829,7 @@ export function App() {
           }
         }
         await answered(reads.listDeployments({}));
-        setToast(promotedToast(slug, channel, skipped, notMoved, held));
+        setToast(promotedToast(slug, channel, skipped, notMoved, held, warnings));
       } catch (e) {
         setToast({ status: 'danger', ...promoteFailureToast(e) });
       } finally {
@@ -1461,9 +1475,15 @@ export function App() {
         />
       )}
 
-      {toast && (
-        <div style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 60 }}>
-          <Toast status={toast.status} title={toast.title} detail={toast.detail} />
+      {(toast || warnings.length > 0) && (
+        <div style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 60, display: 'grid', gap: 12 }}>
+          {warnings.map((warning, i) => (
+            <div key={i}>
+              <Toast status={warning.status} title={warning.title} detail={warning.detail} />
+              <Button size="sm" variant="secondary" onClick={() => setWarnings((open) => open.filter((w) => w !== warning))}>Close</Button>
+            </div>
+          ))}
+          {toast && <Toast status={toast.status} title={toast.title} detail={toast.detail} />}
         </div>
       )}
     </DashShell>

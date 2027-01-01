@@ -382,6 +382,19 @@ Three decisions worth not re-litigating:
   the wipe, its snapshot forks go after it too, and a repeated Delete goes on from where the copy is. Until the wipe is done the app still counts toward the team's storage (intended). Once deletion has begun the dashboard's record of the app is marked (`failed`, `delete_unfinished`) before its names go, and the lists, the registration passes, Retry and recovery all leave it alone; if staff bring the archived scope back after that, the row stays "Deletion not finished" until Delete is pressed again, and nothing un-marks it by itself. The staff way past a refused copy is
   still explicit: a plain archive (the console's Archive, which sends no body), the copy taken as a job
   (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
+- **A fork's delete may take a copy first** (#5537): `POST …/scopes/:s/delete`, with an optional `{ "plan": … }`. The plan is
+  compared as an archive's is, before the copy and again after it; the copy is taken and checked while the names are still bound, and
+  one that cannot be made refuses the delete with the fork as it was. The console's retire and the dashboard's Retire use it.
+  `DELETE …/scopes/:s` is unchanged and takes no copy. It is a route of its own rather than a field on the `DELETE`, so a control
+  plane that cannot take the copy has no route to act on: a newer client is refused there and nothing is deleted.
+  **No route reads a deleted fork's copy**: the fork's row goes with it, and the backup download and restore look that row up,
+  so the object is only held, for up to `FORK_DELETE_COPY_DAYS` (30, K-84's window). An erasure of a person does not rewrite a
+  stored copy. No procedure for bringing such a fork back is written.
+  A fork holds a copy of real people's data, so **a refused copy is never a dead end**: the refusal is marked `copyRefused`, and
+  `{ "withoutCopy": { "reason": … } }` on the same route then deletes the fork without one, the reason going into the
+  `deleteSnapshot` audit entry. The console (on a single
+  retire) and the dashboard's Retire offer it only after such a refusal, behind a typed phrase. A delete of an app still takes its
+  forks with it and asks for no copy of them.
 - **A retirement may be held to the plan the person confirmed** (#4696). `GET …/retire-plan` answers the
   scope's family (its unreaped children and itself), each member's status, archive time and archived-from
   status and whether it is a fork, every name bound to them, and `plan`, a digest of all of it. The whole
@@ -431,7 +444,7 @@ bounded by key destruction — this window is the cost/hygiene bound, not the pr
 backup window allows removal on the next sweep. The archive window (`SCOPE_RETENTION_DAYS`) is a day at
 least: `0` reads as unset. Past it the sweep reaps an app only on a whole copy taken since its archive, and
 takes none itself: an app without one stays archived and is recorded as a failure for staff, asked again a day later, until
-one is taken. A copy counts only if it will still be there 30 days after the reap: with `SCOPE_BACKUP_RETENTION_DAYS` set, one older than that window less 30 days does not (the age prune deletes it at the window, whatever end the reap gave), so a window under 30 days leaves no copy the check can count, and the failure record says so in those words. An app refused on seven asks in a row files, on the eighth, one more record, `scope.retention-waiting`, which the staff failure digest mails. A copy also counts only if it was taken at the scope's current erasure epoch: each copy carries the epoch read before its first page, every erasure in the scope (a subject's shred, a dependent app's erasure of a person, a restore's re-erasure) moves the epoch, and a copy without the field, or from before an erasure, does not count, so the sweep asks for a fresh one. A platform with no backup store reaps none by the window; a person's reap with `backup: false` is the only wipe without a copy. A null field means that window is unset. A null
+one is taken. A copy counts only if it will still be there 30 days after the reap: with `SCOPE_BACKUP_RETENTION_DAYS` set, one older than that window less 30 days does not (the age prune deletes it at the window, whatever end the reap gave), so a window under 30 days leaves no copy the check can count, and the failure record says so in those words. An app refused on seven asks in a row files, on the eighth, one more record, `scope.retention-waiting`, which the staff failure digest mails. A copy also counts only if it was taken at the scope's current erasure epoch: each copy carries the epoch read before its first page, every erasure in the scope (a subject's shred, a dependent app's erasure of a person, a restore's re-erasure), and a removal of a member, role, grant or capability made while the scope is being moved to another script, moves the epoch, and a copy without the field, or from before either, does not count, so the sweep asks for a fresh one. A platform with no backup store reaps none by the window; a person's reap with `backup: false` is the only wipe without a copy. A null field means that window is unset. A null
 response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
@@ -1148,6 +1161,16 @@ owning tenant are active (#1713). The uncached directory read returns no route f
 any non-active lifecycle state; the router returns its existing neutral 404. Bindings
 are preserved, so restoring lifecycle needs no rebind. Active previews and embedded
 scopes without a deployment still resolve, with stable/per-version selection unchanged.
+
+**An archived app keeps its platform address.** The binding itself is the hold, with no table
+or column of its own (`hostnameIsHeld`): an `active` row with no custom-hostname id, whose
+first label has no `--`, on a non-fork scope that is `archiving`, `archived` or `reaped`. Each
+adapter judges it inside the unit that acts on the row. `unbindHostname` answers `kept` and
+writes nothing; `listHostnames` leaves held rows out unless asked (`held`); a reap, of one scope or of a tenant, leaves them; and `bindHostname`
+refuses another tenant as it refuses any taken name, until the tenant is reaped and twelve
+months have passed since the scope was archived. Staff release one with `free`, naming the
+holder. A custom domain set `active` on a deployment with no custom-hostname provisioner has no
+id to tell it by, and is held too; the staff release is the way out.
 
 This corrects the earlier getScope-only rationale: CP-less deployments do not consult
 the directory in `getScope`. CP-backed `getScope` retains its own gate. Suspension

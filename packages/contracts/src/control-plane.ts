@@ -161,6 +161,7 @@ export const adminAction = z.enum([
   'setTenantStatus',
   'setTenantName', // §4.1 — display rename only; the slug (in registry ids) never moves
   'setServingHold', // D-88 serving ceiling: a payer's apps held from serving, or released, team-wide
+  'setEgressPolicy', // D-91 answer 4: a tenant's own narrowing of the hosts one of its apps may call
   'setBackgroundPause', // D-88 hard cap at the allowance: a payer's background work paused, or resumed, team-wide
   // §4.8 — the terminal tenant reap: wipe every scope's storage (via reapScope) and clear
   // the tenant's PII/config directory rows, keeping the `tenants` row + admin log as a
@@ -2088,8 +2089,14 @@ export type IssueEntry = z.infer<typeof issueEntry>;
  * the pass died in (an isolate reset leaves no other trace), and the sweep backs that connection
  * off instead of running it again on the next pass. Staff's alone: the row carries no tenant, so a
  * tenant's read never meets it, and its readers are the sweep itself and the console.
+ *
+ * `connector-limit` is a notice, not a sweep, about a connection's daily sweep limits: `error` says
+ * that its scheduled syncs stopped and until when, or that it uses the part all connections share.
+ * `unit` is the connection id. It is no `connector` row's
+ * outcome, so it ends no attempt and no run of failures, and says nothing about the connection's
+ * health.
  */
-export const sweepRunKind = z.enum(['connector', 'schedule', 'freshness', 'vertical-events', 'platform-request', 'model-reconcile', 'connector-attempt']);
+export const sweepRunKind = z.enum(['connector', 'schedule', 'freshness', 'vertical-events', 'platform-request', 'model-reconcile', 'connector-attempt', 'connector-limit']);
 export type SweepRunKind = z.infer<typeof sweepRunKind>;
 /** `skipped` records a pass with nothing to poll; `unsupported` records a known binding
  * awaiting a connector capability, without counting it as a failed poll. `started` is the
@@ -2179,7 +2186,7 @@ export type PlatformRequestDrainTotalsEntry = z.infer<typeof platformRequestDrai
  */
 export const sweepRunEntry = z.object({
   id: z.string().min(1), // ULID, stamped platform-side; sortable = chronological
-  kind: sweepRunKind,
+  kind: orUnknown(sweepRunKind),
   unit: z.string().min(1),
   outcome: orUnknown(sweepRunOutcome),
   tenantId: tenantId.nullable(),
@@ -2536,6 +2543,8 @@ export const connectionRelayRequest = z.object({
    * (`/internal/connections/bind`).
    */
   owner: z.enum(['tenant', 'scope']).default('tenant'),
+  /** #4806: also answer the address the provider's webhook is pointed at ({@link connectionRelayResult}). */
+  webhookAddress: z.literal(true).optional(),
 });
 export type ConnectionRelayRequest = z.infer<typeof connectionRelayRequest>;
 
@@ -2882,6 +2891,14 @@ export const connectionRelayResult = z.object({
    * with 422 and writes nothing.
    */
   probe: connectionProbe.optional(),
+  /**
+   * The full address to point the provider's webhook at (#4806), when the request asked for it; null for a
+   * connection that takes no webhook now. Absent from a control plane that predates it, or when it could not
+   * be read: the credential is stored all the same. Ask when a person needs it rather than keep it, and
+   * never log it: whoever holds it gets past the first check, and has room of their own for calls to this
+   * connection that do not verify.
+   */
+  webhookAddress: z.string().url().nullable().optional(),
 });
 export type ConnectionRelayResult = z.infer<typeof connectionRelayResult>;
 
@@ -3519,7 +3536,11 @@ export type CostDimension = z.infer<typeof costDimension>;
  *   `tenant:<id>` for a tenant the directory holds: a tenant's directory object (`TenantDirectoryDO`,
  *   `idFromName('tenant:' + tenantId)`). Only the platform's code names objects in its own scripts,
  *   so the name is the platform's fact, never a vertical's. A platform object with any other name
- *   (`registry`, `control-plane`) stays `platform`: it serves every tenant.
+ *   (`registry`, `control-plane`) stays `platform`: it serves every tenant. In the builder's script,
+ *   two more of its objects serve one tenant each: a `BuilderAgent` by its name (`<id>`, or
+ *   `scope:<id>:<scope id>`), and a `Sandbox` or `BuildSandbox` by the tenant label of the container
+ *   that ran as it that day. Both tenants must be ones the directory holds. Any other builder object,
+ *   the studio's own scope among them, stays `platform`.
  * - `installation`: an object of a class that holds no scope (a SweeperDO, SubstratDeliveryBrokerDO,
  *   ConfigDO, IdentityDO) in a vertical's script, where the directory records the scopes of exactly
  *   one tenant in that script (`scopes`, and `_substrat_scope_objects` for a reaped one): that

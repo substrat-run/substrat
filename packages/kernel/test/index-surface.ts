@@ -155,6 +155,7 @@ export const INDEX_VALUE_EXPORTS = [
   'COPY_RESTORE_FENCE_LAPSED',
   // #5537: the settle guard both adapters share, and the stranded entry a reap writes for a script no move named.
   'COPY_SETTLE_GUARD_SQL',
+  'COPY_SIGN_IN_RECORDS_INSERT_SQL',
   'COPY_STRAND_INSERT_SQL',
   'COST_ROLLUP_DDL',
   'COST_ROLLUP_LIMIT_DEFAULT',
@@ -241,6 +242,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_PEER_CAP_META_KEY',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
   'ENVIRONMENT_SECRETS_DDL',
+  'ERASE_MARK_OWED_REASON',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'EVERY_TABLE',
   // K-69: the two alarm-side switches the uploader binds per app and the scope and its sweeper read.
@@ -383,6 +385,10 @@ export const INDEX_VALUE_EXPORTS = [
   // The module intents' count toward the cap, the same on both hosts: reports and routed deliveries have their own rooms.
   'MODULE_INTENT_ROOM_PARAMS',
   'MODULE_INTENT_ROOM_SQL',
+  // A move's two stores held still while its route changes: how long, and until when the route may.
+  'MOVE_FLIP_MS',
+  'MOVE_SEAL_MAX_MS',
+  'MOVE_SEAL_MS',
   'NEWEST_EVENT_SQL',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
@@ -598,6 +604,7 @@ export const INDEX_VALUE_EXPORTS = [
   'SHIPPED_ACCESS_IDS_MAX',
   // #2993 (K-64): the reason on a sibling refused beside a typed app's home scope, which the drain settles at once.
   'SIBLING_OF_HOME_REASON',
+  'SIGN_IN_RECORDS_MOVE_ID',
   // #4315 §4.14: one person's caps on reads at a customer's storage, a minute's burst and an hour's share.
   'SOURCE_PROCESS_PER_PERSON_PER_HOUR',
   'SOURCE_PROCESS_PER_PERSON_PER_MINUTE',
@@ -661,6 +668,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SearchTermTooShort',
   'SecretBoxUnconfiguredError',
   'ShadowLeftovers',
+  // A team's reap that waits only on sign-in records, told apart so its alarm holds back instead of retrying.
+  'SignInRecordsLeft',
   // #3471 (A5): the recorder and its comparison windows; both adapters' brokers.
   'SortNotDeclared',
   'StateColumnLost',
@@ -808,6 +817,8 @@ export const INDEX_VALUE_EXPORTS = [
   // a load refuses, before it drops anything, to end without the indexes, triggers and views it began with.
   'assertNoSchemaLoss',
   'assertNoSecret',
+  // A tenant is not reaped while a script still holds a removed app's sign-in records.
+  'assertNoSignInRecordsLeft',
   'assertPermissionKey',
   'assertPlatformRequestRoom',
   // Track C: both adapters re-check a process's approval in the scope's invoke.
@@ -1128,6 +1139,10 @@ export const INDEX_VALUE_EXPORTS = [
   'earlierMajorsOf',
   'effectiveOutcomes',
   'effectiveRoleGrantQuery',
+  // D-91: a tenant's own egress policy per app, one column on the tenant's row; both adapters write and read it.
+  'egressPolicyHeld',
+  'egressPolicyIn',
+  'egressPolicyWrite',
   'emittedHere',
   'emittedReportOf',
   'emittedSinceQuery',
@@ -1254,6 +1269,8 @@ export const INDEX_VALUE_EXPORTS = [
   'handoffOutcome',
   // K-74: the reads a scope's handoff makes past its marks; both adapters.
   'handoffQueries',
+  // An archived app's kept platform address: one rule both adapters' directories judge by.
+  'heldHostnameSql',
   // #3360: the keys a person could pass a check for, one helper so both adapters answer `heldPermissions` alike.
   'heldKeysOf',
   'heldPurgePass',
@@ -1270,6 +1287,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #4599: the same rule over scope rows already read, which the dashboard joins an install by.
   'homeScopeAmong',
   'homeScopeIn',
+  'hostnameHoldLapsed',
+  'hostnameIsHeld',
   'idempotencyLookupQuery',
   'idempotencyOptedOutMessage',
   'idempotencyPruneStatement',
@@ -1359,6 +1378,8 @@ export const INDEX_VALUE_EXPORTS = [
   'jobRunListLimit',
   'jobRunOf',
   'jobSystemKeysOf',
+  // A move's two stores held still while its route changes: the scope's store judges, the control plane asks.
+  'judgeMoveSeal',
   'judgeReadAnswers',
   'judgedBindingsOf',
   'kernelJobFor',
@@ -1475,7 +1496,12 @@ export const INDEX_VALUE_EXPORTS = [
   'moduleMigrations',
   'moduleRowsErased',
   'moveImportCursor',
+  // The mark a move has on its scope in the directory: the control plane releases it by name where the answer that gave it was lost.
+  'moveMarkOf',
+  'moveSealInForce',
   'moveSwitch',
+  // Which ends of a move were not held still, written on the bind's admin row by both adapters.
+  'moveUnheldOf',
   // D-83 (#3530 step 5): the named environment a scope is and may act as now (active, pinned), or null.
   'namedEnvironmentScopeIn',
   'newImpersonationSession',
@@ -1543,6 +1569,7 @@ export const INDEX_VALUE_EXPORTS = [
   'owedErasureClaimUntil',
   // #37: a ledger row as staff read it, one mapping for both adapters.
   'owedErasureOf',
+  'owedForTheMarkAlone',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
@@ -1912,6 +1939,7 @@ export const INDEX_VALUE_EXPORTS = [
   'revokeCapabilityAsPlatform',
   'revokeConnectLinkRow',
   'revokeFindingRule',
+  'revokeLinksOfErased',
   'revokeScopeRoles',
   'revokeStoreDriverReleaseIn',
   'revokeSupportGrant',

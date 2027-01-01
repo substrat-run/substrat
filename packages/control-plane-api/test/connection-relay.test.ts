@@ -100,6 +100,18 @@ describe('relayConnectionUpsert — /internal/connections/upsert logic', () => {
     expect(rotated?.after).toMatchObject({ id: before!.id, rotatedBy: admin });
   });
 
+  it('answers the webhook address when the request asks for it, and stores the credential when it cannot be read', async () => {
+    const read = (webhookAddress: () => Promise<string | null>, over: Record<string, unknown> = { webhookAddress: true }) =>
+      relayConnectionUpsert(host, relayActor, request(over), { webhookAddress });
+    expect(await read(async () => 'https://cp.example/connectors/webhooks/x')).toMatchObject({ created: false, webhookAddress: 'https://cp.example/connectors/webhooks/x' });
+    expect(await read(async () => null)).toMatchObject({ webhookAddress: null });
+    // Not asked, an answer a server on an older contract parses strictly is what it was.
+    for (const result of [await read(async () => 'https://cp.example/x', {}), await read(async () => { throw new Error('no directory'); }), await relayConnectionUpsert(host, relayActor, request({ webhookAddress: true }))]) {
+      expect(Object.keys(result).sort()).toEqual(['connectionId', 'created', 'granted']);
+    }
+    expect(JSON.stringify(await host.admin.auditLog(staff, { tenantId: t1 }))).not.toContain('/connectors/webhooks/');
+  });
+
   it('never lets the credential reach the audit log, on either path', async () => {
     const log = await host.admin.auditLog(staff, { tenantId: t1 });
     expect(JSON.stringify(log)).not.toContain('SECRET');

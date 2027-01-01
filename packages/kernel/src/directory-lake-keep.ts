@@ -122,6 +122,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setServingHold: both(['until'], ['until', 'tenants']),
   // D-88: the pause's lapse instant and how many tenants it covers; the payer is the row's subject.
   setBackgroundPause: both(['until'], ['until', 'tenants']),
+  // D-91: the app; never the hosts, which a person typed.
+  setEgressPolicy: after('vertical'),
   // The connections the reap revoked, by id, so the lake records them as it records each revoke.
   reapTenant: both(['status'], ['status', 'connectionsRevoked']),
   // Scopes: never the scope's name or slug.
@@ -140,7 +142,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     ['servingRef', 'version', 'versionId'],
     [
       'versionId', 'vertical', 'version', 'via', 'servingRef', 'expectedVersionId', 'expectedServing.ref', 'expectedServing.versionId',
-      'expectedServing.vertical', 'acknowledged',
+      'expectedServing.vertical', 'acknowledged', 'approval.needed',
     ],
   ),
   markScopeProvisioned: after('versionId', 'withheldVersionId', 'withheldFor', 'retirementsFinished', 'boundShapes'),
@@ -149,7 +151,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   markScopeCopy: after('outcome'),
   clearScopeCopyMark: after('outcome'),
   backfillScopeCopy: both(['erasureEpoch'], ['scriptRef', 'fromLogId']),
-  resolveKeptCopy: both(['script', 'keptAt', 'revision'], ['action', 'liveScript', 'revision']),
+  resolveKeptCopy: both(['script', 'keptAt', 'revision', 'signInRecords'], ['action', 'liveScript', 'revision', 'outcome']),
   importScope: after('sourceScopeId', 'tables', 'capturedAt', 'reprojected'),
   restoreScope: after(
     'sourceScopeId', 'tables', 'capturedAt', 'loadedFrom', 'masked', 'moduleObjects.carried', 'storeErasureIncomplete', 'storeErasuresReplayed', 'storeErasureSourceUnknown',
@@ -183,7 +185,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   sweepOrphanAttachments: after('dryRun', 'listed', 'candidates', 'orphans', 'deleted', 'fencedUntil'),
   // Hostnames: never the hostname itself, which can be a person's name, nor a note.
   bindHostname: after('tenantId', 'scopeId', 'surface', 'region', 'canonical'),
-  unbindHostname: both(['status'], []),
+  unbindHostname: both(['status'], ['freed']),
   setHostnameStatus: both(['status'], ['status']),
   setHostnameIssuance: both(['status'], ['status']),
   // The registry: a vertical's slug is the platform's name for it; never its display name, its
@@ -206,7 +208,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   pruneVersionBundle: both(['bundlePrunedAt'], ['versionId', 'deploymentRef', 'bundlePrunedAt']),
   unpruneVersionBundle: both(['versionId', 'bundlePrunedAt'], ['bundlePrunedAt']),
   deleteStoreScript: both(['quietSince'], ['scriptName', 'driver', 'vertical']),
-  promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged']),
+  // Why an approval was needed, never who gave it.
+  promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged', 'approval.needed']),
   setVerticalServing: both(['ref', 'versionId'], ['vertical', 'ref', 'versionId']),
   setVerticalListed: both(['listed'], ['listed']),
   setVerticalInstallsBlocked: both(['installsBlocked'], ['installsBlocked']),

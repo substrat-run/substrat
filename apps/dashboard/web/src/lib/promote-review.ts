@@ -523,10 +523,12 @@ export function promotedToast(
   /** Installs it did not move onto the new version: they stay on the version they had. */
   notMoved: readonly NotMovedInstall[] = [],
   held?: HeldInstalls,
+  /** What the release changed for the installs already here, as the control plane words it. */
+  warnings: readonly string[] = [],
 ): { status: 'success' | 'warning'; title: string; detail: string } {
   const left = held ? heldSentence(held) : null;
   const served = [`${slug} now serves ${channel} from this version.`, ...(left ? [left] : [])].join(' ');
-  if (skipped.length === 0 && notMoved.length === 0) return { status: 'success', title: `Promoted to ${channel}`, detail: served };
+  if (skipped.length === 0 && notMoved.length === 0 && warnings.length === 0) return { status: 'success', title: `Promoted to ${channel}`, detail: served };
   const count = (n: number): string => (n === 1 ? '1 install' : `${n} installs`);
   const unmoved = new Set(notMoved.filter((s) => !s.overtaken).map((s) => s.scopeId));
   const lines = [
@@ -535,10 +537,12 @@ export function promotedToast(
       (unmoved.has(s.scopeId) ? 'It was not moved onto the new version either, so the migration has not run on it.' : 'The migration runs on it without a copy.'),
     ),
     ...notMoved.map(notMovedSentence),
+    ...warnings,
   ];
   const said = [
     ...(skipped.length > 0 ? [`without a copy of ${count(skipped.length)}`] : []),
     ...(notMoved.length > 0 ? [`${count(notMoved.length)} not moved`] : []),
+    ...(warnings.length > 0 ? ['with a warning'] : []),
   ];
   return { status: 'warning', title: `Promoted to ${channel}, ${said.join(', ')}`, detail: [served, ...lines].join(' ') };
 }

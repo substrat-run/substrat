@@ -102,6 +102,8 @@ routing stays on the same script or the incoming version is co-located. When a c
 
 - **The previous version's copy is wiped once the switch lands.** It is emptied rather than
   deleted, so binding the preview back to that version later copies the data into it again.
+  The settings delivered there are still in place, but the people are not: everyone signs in or is
+  invited again. The sample people of a seeded preview are back with its next push.
 - **Two pushes to the same preview at once cannot both switch it.** When a retried CI job runs next
   to a new push, the one that finishes second is refused (`412`), its copy is discarded, and
   re-running it moves the data from wherever the first one left the preview. A push that has

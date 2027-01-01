@@ -50,6 +50,7 @@ import { brokenAppLines, sendWithExportBreakAck, type BrokenApp } from '../lib/b
 import { AppTraffic } from './AppTraffic';
 import { FieldReads } from './FieldReads';
 import { ModelSettingPicker } from './ModelSettingPicker';
+import { EgressPolicyCard } from './EgressPolicyCard';
 import { EnvImport, type EnvEntry } from './EnvImport';
 
 /**
@@ -3886,6 +3887,10 @@ export function AppDomains({ teamId, app, authServers, canManageApp }: { teamId:
         <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
           Requests to <span style={{ fontFamily: 'var(--font-mono)' }}>{toRemove?.hostname}</span> stop
           resolving the moment you confirm.
+          {/* A name in the zone of the app's own default hostname is a Substrat address, kept if the app is deleted. */}
+          {toRemove && app.hostname && toRemove.hostname.endsWith(app.hostname.slice(app.hostname.indexOf('.'))) && (
+            <>{' '}Removing it releases the address. Deleting the app instead keeps it for your team.</>
+          )}
           {toRemove?.canonical && (
             <>
               {' '}This is the <span style={{ fontFamily: 'var(--font-mono)' }}>canonical</span> hostname for
@@ -3997,7 +4002,7 @@ function Settings({ teamId, app, section, onSection, onDeleted, authServers, can
       {section === 'domains' && <AppDomains teamId={teamId} app={app} authServers={authServers} canManageApp={canManageApp} />}
       {section === 'integrations' && <AppIntegrations teamId={teamId} app={app} />}
       {section === 'members' && <AppMembers teamId={teamId} app={app} />}
-      {section === 'permissions' && <><EmailSenderPermission key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} /><AppPermissions teamId={teamId} app={app} /></>}
+      {section === 'permissions' && <><EmailSenderPermission key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} /><EgressPolicyCard key={`egress:${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} /><AppPermissions teamId={teamId} app={app} /></>}
       {section === 'tracing' && <AppTracing key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} />}
     </div>
   );
