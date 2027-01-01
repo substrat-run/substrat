@@ -378,7 +378,7 @@ export async function stateOf(host: ScopeHost, connection: OwnedConnection, scop
       // Stored over a limit, so no call can carry it: said on the connection, where the tenant reads it.
       const line = connectorStateFullLine(over, scopeId === null ? 'connection' : 'app');
       await recordStateFull(host, connection, line);
-      throw new Error(line);
+      throw new StateFull(line);
     }
     throw new Error(
       `the connector state of ${scopeId === null ? 'the connection' : `scope ${scopeId}`} does not fit one call: ${parsed.error.issues[0]?.message ?? 'invalid'}`,
@@ -386,6 +386,9 @@ export async function stateOf(host: ScopeHost, connection: OwnedConnection, scop
   }
   return parsed.data;
 }
+
+/** Stored state over a limit, whose line {@link stateOf} has already recorded on the connection. */
+export class StateFull extends Error {}
 
 /**
  * A state limit's line, recorded as a failed use of the connection (§6.2), so its last error, which the
@@ -477,7 +480,7 @@ async function answerOf(
   if (!parsed.success) {
     // An answer over a state limit reads as no answer at all; it says which limit, not that it is unreadable.
     const over = stateOverInAnswer(answer.body);
-    if (over) return unanswered(connectorStateFullLine(over, isConnectionLevelConnectorRole(request.role) ? 'connection' : 'app'));
+    if (over) return unanswered(connectorStateFullLine(over, isConnectionLevelConnectorRole(request.role) ? 'connection' : 'app', 'sent'));
     return unanswered("the app's connector answered something that is not a connector-call response");
   }
   const response = parsed.data;
@@ -893,7 +896,7 @@ async function sweepWholeConnection(
     if (!result.success) {
       await answered.recordUses();
       const over = stateOverInAnswer({ result: answered.response.result });
-      const line = over ? connectorStateFullLine(over, 'connection') : null;
+      const line = over ? connectorStateFullLine(over, 'connection', 'sent') : null;
       if (line) await recordStateFull(deps.host, connection, line);
       failAll(line ?? 'the connector answered a sweep-connection result that does not read as one');
       return { found, failed, landed, rest };

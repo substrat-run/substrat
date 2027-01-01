@@ -38,7 +38,7 @@ import {
 import { ControlPlaneError, type ConnectionScopeBinding } from '@substrat-run/control-plane-client';
 import type { ConnectionBinder, ConnectorSweeper, ScopeHost } from '@substrat-run/kernel';
 import { admitOutsideConnectorRelease, callOutsideConnector, type OutsideConnectorReleaseBytes, type OutsideConnectorTransport } from './outside-connectors.js';
-import { SWEEP_LEASE_PREFIX, claimStateLease, releaseStateLease, scopeBindingOf, stateAfter, stateOf, recordStateFull, noteStateUsage, storedBindings } from './vertical-connectors.js';
+import { SWEEP_LEASE_PREFIX, claimStateLease, releaseStateLease, scopeBindingOf, stateAfter, stateOf, StateFull, recordStateFull, noteStateUsage, storedBindings } from './vertical-connectors.js';
 
 export interface OutsideConnectorRunDeps {
   host: ScopeHost;
@@ -99,6 +99,16 @@ async function callUnderLease(
   if (!lease) return { busy: true };
   try {
     const digest = digestOf(connection);
+    // Read before the call's own failure is recorded: state over a limit has recorded its own line, which
+    // the team reads, and "could not be called" on top of it would be the last error instead.
+    let state: Awaited<ReturnType<typeof stateOf>>;
+    try {
+      state = await stateOf(deps.host, connection, scopeId);
+    } catch (e) {
+      const error = message(e);
+      if (!(e instanceof StateFull)) await admin.recordConnectionUse(connection.id, { ok: false, error }, of);
+      return { ok: false, refused: false, error };
+    }
     let answer: ConnectorCallResponse;
     try {
       answer = await callOutsideConnector({
@@ -107,7 +117,7 @@ async function callUnderLease(
         bytes: deps.bytes,
         provider: connection.provider,
         digest,
-        call: request(await stateOf(deps.host, connection, scopeId)),
+        call: request(state),
         transport: deps.transport({ tenantId: connection.tenantId, vertical: connection.vertical, connectionId: connection.id }),
         ...(deps.leaseMs !== undefined ? { leaseMs: deps.leaseMs } : {}),
       });

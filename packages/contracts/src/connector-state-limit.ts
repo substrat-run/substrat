@@ -5,57 +5,61 @@ import { CONNECTOR_CALL_STATE_MAX_BYTES, CONNECTOR_CALL_STATE_MAX_KEYS, CONNECTO
  * Which of an app connector's state limits a state breaks, in the tenant's own words (§6.2): the
  * line a failed use records, which the Integrations page shows as the connection's last error.
  *
- * A key is never repeated: a file connector keeps a key per file, and a key can be a file's path. What
- * is named is the key's class, the name a connector puts in front of its keys (`seen:` in `seen:<id>`),
- * and only where that name reads as one, so a key with no such name is told as "its keys".
+ * Nothing in it is taken from a key: a key can be a file's path, a person's name or an account. It
+ * says which limit, whose state, and the numbers; the app's maker knows their own connector's keys.
  */
 export type ConnectorStateLimit = 'key-length' | 'keys' | 'bytes';
 
 /** Whose state it is: the connection's own, or the state it keeps for one app it is bound to. */
 export type ConnectorStateOwner = 'connection' | 'app';
 
-const CLASS = /^([A-Za-z0-9_.-]{1,32}):/;
-
-/** The name in front of a key, up to its first `:`, when that is 1 to 32 letters, digits, `_`, `.` or `-`; else null. */
-export function connectorStateKeyClass(key: string): string | null {
-  return CLASS.exec(key)?.[1] ?? null;
-}
+/** A limit broken, with the number that breaks it: the longest name's length, the count, or the serialised size in bytes. */
+export type ConnectorStateOver =
+  | { limit: 'key-length'; longest: number }
+  | { limit: 'keys'; keys: number }
+  | { limit: 'bytes'; bytes: number };
 
 const bytesOf = (entries: readonly { key: string; value: unknown }[]) => new TextEncoder().encode(JSON.stringify(entries)).byteLength;
 
-/**
- * The limit `entries` breaks, and the class most of it is under, or null when it keeps to all three. The
- * key length is judged first (one key is enough), then the count, then the size. The class is the
- * over-long key's, or the one holding the most keys, or the most bytes.
- */
-export function connectorStateOverOf(entries: readonly { key: string; value: unknown }[]): { limit: ConnectorStateLimit; keyClass: string | null } | null {
-  const long = entries.find((e) => e.key.length > CONNECTOR_STATE_KEY_MAX);
-  if (long) return { limit: 'key-length', keyClass: connectorStateKeyClass(long.key) };
-  const over: ConnectorStateLimit | null = entries.length > CONNECTOR_CALL_STATE_MAX_KEYS ? 'keys' : bytesOf(entries) > CONNECTOR_CALL_STATE_MAX_BYTES ? 'bytes' : null;
-  if (over === null) return null;
-  const weight = new Map<string | null, number>();
-  for (const e of entries) {
-    const cls = connectorStateKeyClass(e.key);
-    weight.set(cls, (weight.get(cls) ?? 0) + (over === 'keys' ? 1 : bytesOf([e])));
-  }
-  let keyClass: string | null = null;
-  let most = -1;
-  for (const [cls, n] of weight) if (n > most) [keyClass, most] = [cls, n];
-  return { limit: over, keyClass };
+/** The limit `entries` breaks, or null when it keeps to all three: a name's length first (one is enough), then the count, then the size. */
+export function connectorStateOverOf(entries: readonly { key: string; value: unknown }[]): ConnectorStateOver | null {
+  const longest = entries.reduce((n, e) => Math.max(n, e.key.length), 0);
+  if (longest > CONNECTOR_STATE_KEY_MAX) return { limit: 'key-length', longest };
+  if (entries.length > CONNECTOR_CALL_STATE_MAX_KEYS) return { limit: 'keys', keys: entries.length };
+  const bytes = bytesOf(entries);
+  return bytes > CONNECTOR_CALL_STATE_MAX_BYTES ? { limit: 'bytes', bytes } : null;
 }
 
-const LIMIT: Record<ConnectorStateLimit, string> = {
-  'key-length': `a state name longer than ${CONNECTOR_STATE_KEY_MAX} characters`,
-  keys: `more than ${CONNECTOR_CALL_STATE_MAX_KEYS.toLocaleString('en-US')} state entries`,
-  bytes: `more than ${CONNECTOR_CALL_STATE_MAX_BYTES / 1024} KiB of state`,
-};
+const count = (n: number) => n.toLocaleString('en-US');
+const kib = (n: number) => `${count(Math.ceil(n / 1024))} KiB`;
 const OWNER: Record<ConnectorStateOwner, string> = { connection: 'for this connection', app: 'for one app it is bound to' };
 
-/** The line a failed use records. */
-export function connectorStateFullLine(over: { limit: ConnectorStateLimit; keyClass: string | null }, owner: ConnectorStateOwner): string {
-  const under = over.keyClass === null ? 'its keys' : `its "${over.keyClass}" keys`;
+/**
+ * The line a failed use records. `kept`: what the state would hold once the answer's writes are applied
+ * (or holds already). `sent`: one answer's own writes, whose cap is on how many changes one answer
+ * carries, deletes included, so an answer that only deletes is not told it would keep too much.
+ */
+export function connectorStateFullLine(over: ConnectorStateOver, owner: ConnectorStateOwner, what: 'kept' | 'sent' = 'kept'): string {
+  const whose = OWNER[owner];
+  if (over.limit === 'key-length') {
+    const verb = what === 'kept' ? 'would keep' : 'sent';
+    return (
+      `the app's connector stopped: it ${verb} a state name of ${count(over.longest)} characters ${whose}, over the ${CONNECTOR_STATE_KEY_MAX} a name may have. ` +
+      `Nothing it sent was kept; the app's maker has to make the connector use shorter names.`
+    );
+  }
+  if (what === 'sent') {
+    const sent = over.limit === 'keys' ? `${count(over.keys)} state changes` : `${kib(over.bytes)} of state changes`;
+    const cap = over.limit === 'keys' ? count(CONNECTOR_CALL_STATE_MAX_KEYS) : kib(CONNECTOR_CALL_STATE_MAX_BYTES);
+    return (
+      `the app's connector stopped: it sent ${sent} ${whose} in one answer, over the ${cap} one answer may carry. ` +
+      `Nothing it sent was kept; the app's maker has to make the connector send fewer at once.`
+    );
+  }
+  const kept = over.limit === 'keys' ? `${count(over.keys)} state entries` : `${kib(over.bytes)} of state`;
+  const cap = over.limit === 'keys' ? count(CONNECTOR_CALL_STATE_MAX_KEYS) : kib(CONNECTOR_CALL_STATE_MAX_BYTES);
   return (
-    `the app's connector stopped: it would keep ${LIMIT[over.limit]} ${OWNER[owner]}, most of it under ${under}. ` +
+    `the app's connector stopped: it would keep ${kept} ${whose}, over the ${cap} it may keep. ` +
     `What it keeps was not changed; the app's maker has to make the connector keep less.`
   );
 }

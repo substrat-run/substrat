@@ -267,10 +267,11 @@ keys, on each call's writes and on the total kept, and a key is at most 200 char
 would cross a cap writes no state, lands nothing it answered, and fails, so delete keys you no
 longer need. A document box of a few hundred items fits; a whole drive does not.
 
-The team sees which cap stopped the connection as its last error on the Integrations page: a key's
-length, the number of keys or the size, the connection's state or one app's, and the name your keys
-start with before their first `:` (`seen` in `seen:<id>`). It never shows a key, so start keys with
-a short name of letters, digits, `_`, `.` or `-` and a colon, and the team can tell which of yours grew.
+The team sees which cap stopped the connection as its last error on the Integrations page: the
+longest name, the number of entries or the size, against its cap, and whether it is the connection's
+state or one app's. Nothing in it comes from a key. To find which of your keys grew, count them in
+your connector: group the keys a test sweep leaves by what comes before their first `:`, and the
+largest group is the one to trim.
 
 Before that, from 80 percent of either cap, the connection shows **Connector state nearly full** on the
 Integrations page, with how full it is and of which cap, and whether it is the connection's state or one

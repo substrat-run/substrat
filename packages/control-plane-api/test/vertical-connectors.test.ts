@@ -288,13 +288,31 @@ describe('vertical-defined connectors — the platform side', () => {
 
       const result = await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
 
-      const line = `the app's connector stopped: it would keep more than 512 KiB of state for this connection, most of it under its "file" keys. What it keeps was not changed; the app's maker has to make the connector keep less.`;
+      const line = expect.stringMatching(/^the app's connector stopped: it would keep 6\d\d KiB of state for this connection, over the 512 KiB it may keep\. What it keeps was not changed;/);
       // Judged before the landings: nothing landed, so the next sweep, with the cursor where it was, lands no double.
       expect(landedInputs).toEqual([]);
       expect(result).toMatchObject({ landed: 0, failed: [{ scopeId: a, error: line, whole: true }] });
       expect(await stateAt(null, 'file:next')).toBeUndefined();
       // Recorded after the call's own use that worked, so the connection's last error is it.
+      expect(await lastErrorOf(row.id)).toEqual(line);
+    });
+
+    it("says which state was sent over a limit in a whole-connection answer: a scope's is the connection's own, and so is the call's", async () => {
+      declaration = declare({ sweepsConnection: true });
+      await bind(a);
+      const many = Array.from({ length: 2100 }, (_, i) => ({ key: `file:${i}`, value: i }));
+      const line = `the app's connector stopped: it sent 2,100 state changes for this connection in one answer, over the 2,000 one answer may carry. Nothing it sent was kept; the app's maker has to make the connector send fewer at once.`;
+      const sweep = () => verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
+
+      // A scope's writes over the cap: the result does not read, and it is said as sent, for the connection.
+      answer = async () => ok({ result: { scopes: [{ scopeId: a, land: [{ n: 1 }], state: many }], more: false }, uses: [{ ok: true, status: 200 }] });
+      expect((await sweep()).failed).toEqual([{ scopeId: a, error: line, whole: true }]);
       expect(await lastErrorOf(row.id)).toBe(line);
+
+      // The call's own writes over the cap: the whole answer does not read, and a connection-level role is the connection's.
+      answer = async () => ok({ result: { scopes: [], more: false }, state: many });
+      expect((await sweep()).failed).toEqual([{ scopeId: a, error: line, whole: true }]);
+      expect(landedInputs).toEqual([]);
     });
 
     it('sweeps per binding when the serving version does not sweep whole connections', async () => {
@@ -829,14 +847,15 @@ describe('vertical-defined connectors — the platform side', () => {
     let n = 0;
     answer = async () => {
       n += 1;
-      return ok({ result: { landed: 0, more: true }, state: Array.from({ length: 1500 }, (_, i) => ({ key: `seen:p${n}-${i}`, value: i })) });
+      // A use that worked: recorded first, so it cannot clear the line recorded after it.
+      return ok({ result: { landed: 0, more: true }, state: Array.from({ length: 1500 }, (_, i) => ({ key: `seen:p${n}-${i}`, value: i })), uses: [{ ok: true, status: 200 }] });
     };
     const sweep = () => verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
     expect(await sweep()).toEqual({ found: 1, failed: [], landed: 0 });
 
     const second = await sweep();
 
-    const full = `the app's connector stopped: it would keep more than 2,000 state entries for one app it is bound to, most of it under its "seen" keys. What it keeps was not changed; the app's maker has to make the connector keep less.`;
+    const full = `the app's connector stopped: it would keep 3,000 state entries for one app it is bound to, over the 2,000 it may keep. What it keeps was not changed; the app's maker has to make the connector keep less.`;
     expect(second.failed).toEqual([{ scopeId: a, error: full }]);
     // The tenant reads it on the connection, in those words, and no key is named.
     expect((await lastErrorOf(row.id))).toBe(full);
@@ -880,9 +899,9 @@ describe('vertical-defined connectors — the platform side', () => {
     await host.admin.putConnectorState(row.id, verticalConnectorStateKey(null, 'one'), big);
     await host.admin.putConnectorState(row.id, verticalConnectorStateKey(null, 'two'), big);
     const inspector = verticalConnectorInspector(deps(), PROVIDER, { tenantId: t, vertical: SLUG, scopeId: null });
-    expect(await inspector.probe(host, row)).toMatchObject({ ok: false, refused: false, error: expect.stringMatching(/^the probe could not run: the app's connector stopped: it would keep more than 512 KiB of state for this connection, most of it under its keys\./) });
+    expect(await inspector.probe(host, row)).toMatchObject({ ok: false, refused: false, error: expect.stringMatching(/^the probe could not run: the app's connector stopped: it would keep 6\d\d KiB of state for this connection, over the 512 KiB it may keep\./) });
     expect(calls).toEqual([]);
-    expect(await lastErrorOf(row.id)).toMatch(/^the app's connector stopped: it would keep more than 512 KiB of state for this connection/);
+    expect(await lastErrorOf(row.id)).toMatch(/^the app's connector stopped: it would keep 6\d\d KiB of state for this connection/);
   });
 
   it('says a state name is too long, in the tenant\'s words and without the name, where the whole answer could not be read', async () => {
@@ -890,7 +909,7 @@ describe('vertical-defined connectors — the platform side', () => {
     const path = `seen:/clients/${'deep/'.repeat(50)}contract.pdf`;
     answer = async () => ok({ result: { landed: 0, more: false }, state: [{ key: path, value: 1 }] });
     const swept = await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
-    const line = `the app's connector stopped: it would keep a state name longer than 200 characters for one app it is bound to, most of it under its "seen" keys. What it keeps was not changed; the app's maker has to make the connector keep less.`;
+    const line = `the app's connector stopped: it sent a state name of ${path.length} characters for one app it is bound to, over the 200 a name may have. Nothing it sent was kept; the app's maker has to make the connector use shorter names.`;
     expect(swept.failed).toEqual([expect.objectContaining({ scopeId: a, error: line })]);
     expect(await lastErrorOf(row.id)).toBe(line);
     expect(JSON.stringify(swept)).not.toContain('contract.pdf');
