@@ -2322,6 +2322,119 @@ describe('fortnox connector — inbound sync', () => {
     expect(landed).toHaveLength(0);
   });
 
+  describe('the turn of the year', () => {
+    const SWEPT = Date.parse('2026-12-31T12:00:00.000Z');
+    const NEW_YEAR = Date.parse('2027-01-01T12:00:00.000Z');
+    const DAY = 24 * 3_600_000;
+    const Y2025 = { Id: 1, FromDate: '2025-01-01', ToDate: '2025-12-31' };
+    const Y2026 = { Id: 2, FromDate: '2026-01-01', ToDate: '2026-12-31' };
+    const Y2027 = { Id: 3, FromDate: '2027-01-01', ToDate: '2027-12-31' };
+    /** One voucher per day given, 100 SEK each. */
+    const books = (...days: string[]) =>
+      ['#FNAMN "Testbolaget AB"', '#VALUTA SEK', ...days.flatMap((d, n) => [`#VER A ${n + 1} ${d.replaceAll('-', '')} ""`, '{', '#TRANS 4160 {} 100.00', '}']), ''].join('\r\n');
+    const open = (years: (typeof Y2026)[], sie: Record<number, string>) => {
+      fortnox = new FortnoxMock({ financialYears: years, sie });
+    };
+    const sweepAt = (ms: number) => sweepFortnoxLedger(host, connId, { ...options(), fetch: fortnox.fetch, period: undefined, now: () => ms });
+    const bindFile = (years?: FortnoxLedgerYears) =>
+      bindFortnoxScope(host, {
+        connectionId: connId, tenantId: t, scopeId: s, vertical: 'forecast', operation: 'ledger/record-file', permission: LEDGER_RECORD,
+        form: 'sie', ...(years === undefined ? {} : { years }),
+      });
+    const months = () => landed.map((p) => [p.financialYear.id, p.balances.map((b) => `${b.month} ${b.amount.amount}`)]);
+    const fileYears = () => filesLanded.map((f) => f.financialYear.id);
+
+    it('goes on summing the year that ended until the new one is opened, then lands the new one, empty', async () => {
+      open([Y2025, Y2026], { 2: books('2026-12-10') });
+      await bind();
+      await sweepAt(SWEPT);
+
+      // Nothing new: the same year through the same window, so the same id, and nothing lands.
+      expect(await sweepAt(NEW_YEAR)).toMatchObject({ unchanged: 1, synced: [] });
+      fortnox.setSie(2, books('2026-12-10', '2026-12-30'));
+      await sweepAt(NEW_YEAR + DAY);
+      open([Y2025, Y2026, Y2027], { 2: books('2026-12-10', '2026-12-30'), 3: books() });
+      await sweepAt(NEW_YEAR + 2 * DAY);
+
+      expect(months()).toEqual([[2, ['2026-12 100']], [2, ['2026-12 200']], [3, []]]);
+      expect(fortnox.calls.filter((c) => c.includes('/sie/'))).toEqual(['/3/sie/4?financialyear=3']);
+    });
+
+    it('goes on landing the files of the year that ended, and older ones, until the new one is opened', async () => {
+      open([Y2025, Y2026], { 1: books('2025-12-10'), 2: books('2026-12-10') });
+      await bindFile(1);
+
+      await sweepAt(NEW_YEAR);
+
+      expect(fileYears()).toEqual([2, 1]);
+    });
+
+    it('lands a December voucher booked in January beside the new year, once a day, for a file binding that keeps a year', async () => {
+      open([Y2026, Y2027], { 2: books('2026-12-10'), 3: books() });
+      await bindFile(1);
+      await sweepAt(SWEPT);
+      await sweepAt(NEW_YEAR);
+      fortnox.setSie(2, books('2026-12-10', '2026-12-30'));
+
+      await sweepAt(NEW_YEAR + 3_600_000);
+      expect(fileYears()).toEqual([2, 3]);
+      await sweepAt(NEW_YEAR + DAY);
+      expect(fileYears()).toEqual([2, 3, 2]);
+    });
+
+    it.each([
+      ['the summary', () => bind(), () => landed],
+      ['the whole file', () => bindFile(), () => filesLanded],
+    ])('reads the broken year that runs now, not the next one already opened, as %s', async (_form, seat, landings) => {
+      open(
+        [{ Id: 7, FromDate: '2026-07-01', ToDate: '2027-06-30' }, { Id: 8, FromDate: '2027-07-01', ToDate: '2028-06-30' }],
+        { 7: books('2026-11-15', '2027-02-15'), 8: books() },
+      );
+      await seat();
+
+      await sweepAt(NEW_YEAR);
+
+      expect(landings().map((l) => l.financialYear.id)).toEqual([7]);
+    });
+
+    it('lands every month of a broken year, once, on both sides of the turn of the year', async () => {
+      open([{ Id: 7, FromDate: '2026-07-01', ToDate: '2027-06-30' }], { 7: books('2026-11-15', '2027-02-15') });
+      await bind();
+
+      await sweepAt(SWEPT);
+      await sweepAt(NEW_YEAR);
+
+      expect(months()).toEqual([[7, ['2026-11 100', '2027-02 100']]]);
+    });
+
+    it('reads a first year begun mid-year under the id it has always had, before and after it begins', async () => {
+      const first = { Id: 1, FromDate: '2027-04-24', ToDate: '2027-12-31' };
+      open([first], { 1: books('2027-04-24') });
+      await bind();
+      await syncFortnoxScope(host, connId, (await listFortnoxBindings(host, connId))[0]!, { ...options(), fetch: fortnox.fetch, period: { from: '2027-01-01', to: '2027-12-31' } });
+
+      const early = await sweepAt(NEW_YEAR);
+      const late = await sweepAt(Date.parse('2027-08-01T12:00:00.000Z'));
+
+      expect([early.unchanged, late.unchanged, early.noFinancialYear, fortnox.calls.filter((c) => c.includes('/sie/')).length]).toEqual([1, 1, undefined, 3]);
+      expect(months()).toEqual([[1, ['2027-04 100']]]);
+    });
+
+    it.each([
+      ['the summary', () => bind()],
+      ['the whole file', () => bindFile()],
+    ])('says a company has no financial year, apart from unchanged, as %s', async (_form, seat) => {
+      open([], {});
+      await seat();
+
+      expect(await sweepAt(NEW_YEAR)).toMatchObject({ unchanged: 1, failed: [], noFinancialYear: [s] });
+      const { period: _, ...config } = options();
+      expect(await pollFortnoxScope(host, connId, s, { ...config, fetch: fortnox.fetch, now: () => NEW_YEAR })).toEqual({ outcome: 'unchanged', pending: false, noFinancialYear: true, errors: [] });
+      // Over the contract each scope is its own call; the pass put back together still names it.
+      expect(await sweepFortnoxLedgerOverContract(host, connId, { ...config, fetch: fortnox.fetch, now: () => NEW_YEAR })).toMatchObject({ unchanged: 1, noFinancialYear: [s] });
+    });
+  });
+
   it('projects the binding ledger as connection activity, never claiming to be live', async () => {
     await bind();
     await sweepFortnoxLedger(host, connId, options());

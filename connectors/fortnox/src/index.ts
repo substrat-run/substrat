@@ -35,7 +35,7 @@ import {
   type FortnoxSupplierInvoice,
   type FortnoxSupplierInvoiceFile,
 } from './api.js';
-import { financialYearFor, ledgerSum } from './aggregate.js';
+import { currentFinancialYear, financialYearFor, ledgerSum } from './aggregate.js';
 import { readSie4, sieReader, sieWithoutExportStamp } from './sie4.js';
 import {
   FORTNOX_CONSENT_SCOPES,
@@ -874,6 +874,7 @@ export interface FortnoxSyncResult {
   /** False when the file, its `#GEN` and `#KSUMMA` records aside, was as at the last sync — nothing was landed. */
   changed: boolean;
   syncId: string;
+  /** Null when there was no financial year to read: nothing was compared, so this is not "unchanged". */
   financialYearId: number | null;
   balances: number;
   pages: number;
@@ -919,8 +920,9 @@ async function sieSha256(scope: string): Promise<{ update(text: string): Promise
 }
 
 /**
- * Sync ONE bound scope: read the year that covers `period`, summing it as it arrives, and land
- * it through the binding's operation as the connection itself (#97).
+ * Sync ONE bound scope: read the year that covers `period`, or without one the current year
+ * ({@link currentFinancialYear}), summing it as it arrives, and land it through the binding's
+ * operation as the connection itself (#97).
  *
  * Idempotent and cheap on a no-op. The SIE payload is hashed as it is read, before anything is landed,
  * and an unchanged hash returns `changed: false` without a single `invoke` — which
@@ -941,16 +943,12 @@ export async function syncFortnoxScope(
   await noteConsent(conn.state, api, options);
   await requireFortnoxScopes(api, FORTNOX_LEDGER_SCOPES, 'a ledger binding');
 
-  // The period defaults to the calendar year containing "now", which is the sane
-  // default for a recurring sync; a caller back-filling names its own.
   const nowMs = options.now?.() ?? Date.now();
-  const year = new Date(nowMs).toISOString().slice(0, 4);
-  const period = options.period ?? { from: `${year}-01-01`, to: `${year}-12-31` };
-
   const years = await api.financialYears();
-  // Overlap, never containment — a first financial year can start mid-month. See
-  // `financialYearFor`.
-  const financialYear = financialYearFor(years, period);
+  // A caller back-filling names its own period; a recurring sync reads the current year.
+  const financialYear = options.period
+    ? financialYearFor(years, options.period)
+    : currentFinancialYear(years, new Date(nowMs).toISOString().slice(0, 10));
   if (!financialYear) {
     return {
       scopeId: binding.scopeId,
@@ -963,6 +961,14 @@ export async function syncFortnoxScope(
     };
   }
 
+  // Every calendar year the financial year touches, so a broken year lands whole. Whole calendar years,
+  // not the financial year's own dates, because the window is in the sync's identity below: a calendar
+  // year, and a first year begun mid-year, keep the id they have always landed under.
+  const period = options.period ?? {
+    from: `${financialYear.FromDate.slice(0, 4)}-01-01`,
+    to: `${financialYear.ToDate.slice(0, 4)}-12-31`,
+  };
+
   // Hashed and summed as it arrives, keeping only the sums: the file, or a parsed year, which is many
   // times the file, has no place in a worker that shares 128 MB (#4189). An unchanged year is summed
   // for nothing, which costs less than a second read of a changed one.
@@ -972,14 +978,8 @@ export async function syncFortnoxScope(
   //
   // What lands is `summarizeLedger(ledger, period)` — the payload filtered to the
   // window — so hashing the payload alone makes two genuinely different results share
-  // an identity, and the skip below then drops the second one. A broken financial year
-  // is all it takes: with `#RAR` running 2026-07-01..2027-06-30, a December sweep uses
-  // the default period 2026-01-01..2026-12-31 and lands only the 2026 months; a January
-  // sweep selects the SAME year by overlap, downloads the SAME unchanged payload, and
-  // returns `changed: false` — so the 2027 months never land until the books happen to
-  // change. Non-calendar financial years are ordinary in Sweden, so this was reachable
-  // rather than theoretical. An explicit back-fill over a different window inside an
-  // already-synced year was a silent no-op for the same reason.
+  // an identity, and the skip below then drops the second one: an explicit back-fill over
+  // a different window inside an already-synced year would be a silent no-op.
   //
   // Folding the window in fixes the second half too: `syncId` IS this hash, and it is
   // the consumer's idempotency key. Two windows that land different rows must never
@@ -1084,7 +1084,12 @@ export async function syncFortnoxSieFiles(
   conn: FortnoxOpened,
   binding: FortnoxBinding,
   options: FortnoxPassOptions & { period?: { from: string; to: string } },
-): Promise<{ synced: FortnoxSyncResult[]; failed: { financialYearId: number; error: unknown }[] }> {
+): Promise<{
+  synced: FortnoxSyncResult[];
+  failed: { financialYearId: number; error: unknown }[];
+  /** Present when the company has no financial year to read yet. */
+  noFinancialYear?: true;
+}> {
   const connectionId = conn.connection.id;
   ownerOf(connectionId, binding);
   const api = new FortnoxApi(apiConnection(conn), apiOptions(options));
@@ -1092,10 +1097,11 @@ export async function syncFortnoxSieFiles(
   await requireFortnoxScopes(api, FORTNOX_LEDGER_SCOPES, 'a ledger binding');
 
   const nowMs = options.now?.() ?? Date.now();
-  const year = new Date(nowMs).toISOString().slice(0, 4);
   const years = await api.financialYears();
-  const current = financialYearFor(years, options.period ?? { from: `${year}-01-01`, to: `${year}-12-31` });
-  if (!current) return { synced: [], failed: [] };
+  const current = options.period
+    ? financialYearFor(years, options.period)
+    : currentFinancialYear(years, new Date(nowMs).toISOString().slice(0, 10));
+  if (!current) return { synced: [], failed: [], ...(options.period ? {} : { noFinancialYear: true }) };
 
   const held = (y: FortnoxFinancialYear) => binding.yearSync?.[String(y.Id)];
   // The last time a year was tried, landed or failed: a failed year waits its turn like a read one.
@@ -2128,6 +2134,11 @@ export interface FortnoxSweepResult {
   invoices: FortnoxInvoiceSyncResult[];
   unchanged: number;
   /**
+   * The ledger bindings, counted in `unchanged` too, whose company has no financial year to read: none
+   * opened, or a first one that begins in a later calendar year. Absent when there is none.
+   */
+  noFinancialYear?: string[];
+  /**
    * One per failed binding. An invoice binding with an invoice set aside is here on every pass, beside
    * its entry in `invoices` when the rest landed. `error` is staff's; `said`, when present, is what the binding's tenant may read about it (#3103).
    */
@@ -2225,6 +2236,7 @@ export async function sweepFortnoxLedger(
   const budget = options.budget ?? { details: INVOICE_DETAILS_PER_PASS };
   const pass = { ...options, rateWindow: options.rateWindow ?? [] };
   const clock = () => options.now?.() ?? Date.now();
+  const noFinancialYear = (scopeId: string) => void (result.noFinancialYear ??= []).push(scopeId);
 
   for (const { value } of rows) {
     // A tombstoned binding (`unbindFortnoxScope`) — present as a row, not a target.
@@ -2270,7 +2282,8 @@ export async function sweepFortnoxLedger(
         continue;
       }
       if (binding.form === 'sie') {
-        const { synced, failed } = await syncFortnoxSieFiles(leased, binding, pass);
+        const { synced, failed, noFinancialYear: none } = await syncFortnoxSieFiles(leased, binding, pass);
+        if (none) noFinancialYear(binding.scopeId);
         const landed = synced.filter((r) => r.changed);
         result.synced.push(...landed);
         for (const f of failed) {
@@ -2283,6 +2296,7 @@ export async function sweepFortnoxLedger(
         continue;
       }
       const r = await syncFortnoxScope(leased, binding, pass);
+      if (r.financialYearId === null && !options.period) noFinancialYear(binding.scopeId);
       if (r.changed) result.synced.push(r);
       else result.unchanged += 1;
     } catch (err) {
@@ -2337,6 +2351,7 @@ export function fortnoxSweepResultOf(
     out.synced.push(...part.synced);
     out.invoices.push(...part.invoices);
     out.unchanged += part.unchanged;
+    if (part.noFinancialYear) (out.noFinancialYear ??= []).push(...part.noFinancialYear);
     out.failed.push(...part.failed);
     out.busy.push(...part.busy);
   }
@@ -2350,6 +2365,8 @@ export interface FortnoxScopePoll {
   outcome: 'landed' | 'unchanged' | 'failed' | 'not-bound' | 'in-progress';
   /** True when the pass's budget or deadline left work for a later pass. */
   pending: boolean;
+  /** On `unchanged`, present when the company has no financial year to read ({@link FortnoxSweepResult.noFinancialYear}). */
+  noFinancialYear?: true;
   /** On `failed`, each binding's own error: staff's to read, never the tenant's. */
   errors: string[];
   /** On `failed`, what the tenant may read about why, for the bindings that say (#3103). */
@@ -2378,7 +2395,7 @@ export function fortnoxScopePollOf(r: FortnoxSweepResult): FortnoxScopePoll {
   if (r.found === 0) return { outcome: 'not-bound', pending: false, errors: [] };
   if (r.busy.length > 0) return { outcome: 'in-progress', pending: false, errors: [] };
   const landed = r.synced.length > 0 || r.invoices.some((i) => i.landed > 0 || i.files > 0 || i.held > 0 || i.written > 0);
-  return { outcome: landed ? 'landed' : 'unchanged', pending, errors: [] };
+  return { outcome: landed ? 'landed' : 'unchanged', pending, ...(r.noFinancialYear ? { noFinancialYear: true } : {}), errors: [] };
 }
 
 /**
