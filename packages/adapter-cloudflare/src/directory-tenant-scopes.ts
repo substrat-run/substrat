@@ -107,6 +107,9 @@ export interface ScopeStore {
 /** What `provisionScope` is handed, as the coordinator sends it. */
 export type ScopeProvisionRecord = Parameters<ControlPlaneDO['provisionScope']>[2];
 
+/** Whether a provision created the scope's row, and whether its admin row was written with it (`provisionScopeIn`). */
+export type ScopeCreated = boolean | 'recorded';
+
 const switchSqlOf = (sql: SqlStorage): SwitchSql => ({
   all: (q, ...params) => sql.exec(q, ...params).toArray() as Record<string, unknown>[],
   run: (q, ...params) => {
@@ -187,7 +190,8 @@ export function childScopeIdsIn(sql: SqlStorage, tenantId: string, parentScopeId
  * type and parent fixed at the first provision, the parent of a new child, the tenant's slugs, and its
  * one home scope per app (#3625). The tenant's status was judged by the caller, which also read the
  * serving script a new scope is born on (`servingRef`, #286: null for a preview, #527). Answers whether
- * it created the row.
+ * it created the row: `'recorded'` when it wrote `audit`, the creation's admin row, beside it in the
+ * caller's unit. A coordinator answered `true` records the row itself: this object predates `audit`.
  */
 export function provisionScopeIn(
   store: ScopeStore,
@@ -196,7 +200,8 @@ export function provisionScopeIn(
   record: ScopeProvisionRecord,
   createdAt: string,
   servingRef: string | null,
-): boolean {
+  audit?: ScopeAdminEntry | null,
+): ScopeCreated {
   const { sql } = store;
   const existing = sql.exec('SELECT scope_type, parent_scope_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as
     | { scope_type: string | null; parent_scope_id: string | null }
@@ -275,7 +280,9 @@ export function provisionScopeIn(
     createdAt,
   );
   touchedScope(store, scopeId);
-  return true;
+  if (!audit) return true;
+  store.admin(audit);
+  return 'recorded';
 }
 
 /** The scope's migration state (#32): `failure` null clears it, a failure counts one more consecutive attempt. */
@@ -859,7 +866,8 @@ export function deleteScopeIn(store: ScopeStore, scopeId: string, onlyWhile: 'pr
  * the directory holds was judged there first, in the same exclusive step, and is handed in.
  */
 export type ScopeOp =
-  | { kind: 'provision'; scopeId: string; record: ScopeProvisionRecord; createdAt: string; servingRef: string | null }
+  // `audit` is ignored by an object that predates it, which answers `true` (`provisionScopeIn`).
+  | { kind: 'provision'; scopeId: string; record: ScopeProvisionRecord; createdAt: string; servingRef: string | null; audit?: ScopeAdminEntry | null }
   | { kind: 'migrationState'; scopeId: string; schemaVersion: string; failure: { version: string; error: string } | null; at: string }
   | ({ kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string } & OwnedOnWire)
   // `judged` (#4401): sent where the object holds the bindings; one that predates it archives as before.
@@ -919,7 +927,7 @@ export function runScopeOp(store: ScopeStore, tenantId: string, op: ScopeOp): Sc
 function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown {
   switch (op.kind) {
     case 'provision':
-      return provisionScopeIn(store, tenantId, op.scopeId, op.record, op.createdAt, op.servingRef);
+      return provisionScopeIn(store, tenantId, op.scopeId, op.record, op.createdAt, op.servingRef, op.audit);
     case 'migrationState':
       setMigrationStateIn(store, op.scopeId, op.schemaVersion, op.failure, op.at);
       return null;

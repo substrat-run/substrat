@@ -5133,43 +5133,60 @@ export class SqliteScopeHost implements ScopeHost {
         typed,
       });
       if (secondHome) throw secondHome;
-      this.directory
-        .prepare(
-          `INSERT INTO scopes
-             (scope_id, tenant_id, parent_scope_id, scope_type, slug, kind, name, vertical,
-              storage_shape, jurisdiction, status, forked_from, forked_at, expires_at,
-              serving_ref, created_at)
-           -- 'provisioning', not 'active' (K-31): the directory row exists before the
-           -- vertical has created the scope DO, and only activateScope says it has.
-           -- serving_ref sub-selected (#286): a scope born while its vertical serves
-           -- in place is born ON the serving script, so its routing points there.
-           -- EXCEPTION (#527): a PREVIEW binds a specific (usually not-yet-serving)
-           -- version and its data is restored into THAT version's per-version script;
-           -- inheriting serving_ref would route it to the prod serving script instead
-           -- (COALESCE(s.serving_ref, vv.deployment_ref)). A null slug matches no row,
-           -- so the sub-select is NULL and routing falls through to the bound version.
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
-                   (SELECT serving_ref FROM verticals WHERE slug = ?), ?)`,
-        )
-        .run(
-          input.scopeId,
-          input.tenantId,
-          parentScopeId,
-          // NULL for 'home', the reading every row from before scope types has, so a host that
-          // declares no types writes exactly the row it always did.
-          scopeType === HOME_SCOPE_TYPE ? null : scopeType,
-          record.slug,
-          record.kind,
-          record.name,
-          record.vertical,
-          record.storageShape,
-          record.jurisdiction,
-          record.forkedFrom,
-          record.forkedAt,
-          record.expiresAt,
-          record.kind === 'preview' ? null : record.vertical,
-          new Date().toISOString(),
+      // The scope's row and the admin row of its creation, in one unit: an install that stops or fails after
+      // it has its creation on record. An idempotent re-provision creates nothing and writes none.
+      this.directory.transaction(() => {
+        this.directory
+          .prepare(
+            `INSERT INTO scopes
+               (scope_id, tenant_id, parent_scope_id, scope_type, slug, kind, name, vertical,
+                storage_shape, jurisdiction, status, forked_from, forked_at, expires_at,
+                serving_ref, created_at)
+             -- 'provisioning', not 'active' (K-31): the directory row exists before the
+             -- vertical has created the scope DO, and only activateScope says it has.
+             -- serving_ref sub-selected (#286): a scope born while its vertical serves
+             -- in place is born ON the serving script, so its routing points there.
+             -- EXCEPTION (#527): a PREVIEW binds a specific (usually not-yet-serving)
+             -- version and its data is restored into THAT version's per-version script;
+             -- inheriting serving_ref would route it to the prod serving script instead
+             -- (COALESCE(s.serving_ref, vv.deployment_ref)). A null slug matches no row,
+             -- so the sub-select is NULL and routing falls through to the bound version.
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
+                     (SELECT serving_ref FROM verticals WHERE slug = ?), ?)`,
+          )
+          .run(
+            input.scopeId,
+            input.tenantId,
+            parentScopeId,
+            // NULL for 'home', the reading every row from before scope types has, so a host that
+            // declares no types writes exactly the row it always did.
+            scopeType === HOME_SCOPE_TYPE ? null : scopeType,
+            record.slug,
+            record.kind,
+            record.name,
+            record.vertical,
+            record.storageShape,
+            record.jurisdiction,
+            record.forkedFrom,
+            record.forkedAt,
+            record.expiresAt,
+            record.kind === 'preview' ? null : record.vertical,
+            new Date().toISOString(),
+          );
+        this.recordAdmin(
+          actor,
+          'provisionScope',
+          { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
+          null,
+          // #2993: a typed scope's audit row names its type; a home scope's reads as it always did.
+          // #2995: a child's names its parent.
+          {
+            ...record,
+            ...(scopeType === HOME_SCOPE_TYPE ? {} : { scopeType }),
+            ...(parentScopeId === null ? {} : { parentScopeId }),
+          },
         );
+      })();
     }
     const rt = this.runtime(input.tenantId, input.scopeId);
     await this.applyPendingMigrations(rt);
@@ -5213,22 +5230,6 @@ export class SqliteScopeHost implements ScopeHost {
       // (`system-switch-record.ts`).
       this.reassertSwitchesInTurn(rt, actor, input.tenantId, input.scopeId);
     });
-    // Audit a real provision only; an idempotent re-provision changed nothing.
-    if (!existing) {
-      this.recordAdmin(
-        actor,
-        'provisionScope',
-        { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
-        null,
-        // #2993: a typed scope's audit row names its type; a home scope's reads as it always did.
-        // #2995: a child's names its parent.
-        {
-          ...record,
-          ...(scopeType === HOME_SCOPE_TYPE ? {} : { scopeType }),
-          ...(parentScopeId === null ? {} : { parentScopeId }),
-        },
-      );
-    }
   }
 
   /**

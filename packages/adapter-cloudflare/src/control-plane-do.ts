@@ -708,6 +708,7 @@ import {
   type FamilyArchiveOutcome,
   type ReapClaim,
   type ScopeAdminEntry,
+  type ScopeCreated,
   type ScopeMoveSet,
   type ScopeOp,
   type ScopeOpResult,
@@ -6138,7 +6139,8 @@ export class ControlPlaneDO extends DurableObject {
   /**
    * Mandatory active tenant: a scope with no tenant record is the "tenant is an
    * FK string" hole the registry closes — fail closed. INSERT OR IGNORE the
-   * scope with status 'active'; return whether it was newly created.
+   * scope with status 'active'; return whether it was newly created. `audit` is the creation's admin
+   * row, written in the row's own unit and answered `'recorded'` (`provisionScopeIn`).
    */
   provisionScope(
     tenantId: string,
@@ -6176,12 +6178,13 @@ export class ControlPlaneDO extends DurableObject {
       claimsHome?: boolean | 'sibling';
     },
     createdAt: string,
-  ): boolean | Promise<boolean> {
+    audit?: AdminEntryInput,
+  ): ScopeCreated | Promise<ScopeCreated> {
     // K-68 step 3f, option A: an install of an app is registered in the app's index before its row commits.
     if (record.vertical && installIntentsOn(this.env)) {
-      return this.withInstallIntent(record.vertical, (register) => this.provisionScopeRow(tenantId, scopeId, record, createdAt, register));
+      return this.withInstallIntent(record.vertical, (register) => this.provisionScopeRow(tenantId, scopeId, record, createdAt, audit, register));
     }
-    return this.provisionScopeRow(tenantId, scopeId, record, createdAt);
+    return this.provisionScopeRow(tenantId, scopeId, record, createdAt, audit);
   }
 
   /**
@@ -6191,20 +6194,21 @@ export class ControlPlaneDO extends DurableObject {
    */
   private provisionScopeRow(
     tenantId: string, scopeId: string, record: Parameters<ControlPlaneDO['provisionScope']>[2], createdAt: string,
-    register?: InstallIntentRegister,
-  ): boolean | Promise<boolean> {
+    audit?: AdminEntryInput, register?: InstallIntentRegister,
+  ): ScopeCreated | Promise<ScopeCreated> {
     // K-68 step 3e (the ninth family): a cut-over tenant's scope is judged and written first in its object.
-    if (this.scopesCutOver(tenantId)) return this.provisionScopeFirst(tenantId, scopeId, record, createdAt, register);
+    if (this.scopesCutOver(tenantId)) return this.provisionScopeFirst(tenantId, scopeId, record, createdAt, audit, register);
     this.judgeProvisionTenant(tenantId);
     // An id routed to a cut-over tenant whose fallback is still owed is that tenant's, as one this copy holds is.
     if (this.scopeIdHeldElsewhere(tenantId, scopeId)) return false;
     // Registered, then judged again from the start: the wait let other writes in.
     if (register && !this.copyHoldsScope(scopeId)) {
-      return register(tenantId, scopeId).then(() => this.provisionScopeRow(tenantId, scopeId, record, createdAt));
+      return register(tenantId, scopeId).then(() => this.provisionScopeRow(tenantId, scopeId, record, createdAt, audit));
     }
     // Idempotency is on the scope_id (§3.3: idempotent and journaled — safe to re-run), so an existing
     // scope short-circuits before the slug check: re-provisioning must not collide with itself.
-    const created = provisionScopeIn(this.scopeStore(), tenantId, scopeId, record, createdAt, this.inheritedServingRef(record));
+    const created = this.ctx.storage.transactionSync(() =>
+      provisionScopeIn(this.scopeStore(), tenantId, scopeId, record, createdAt, this.inheritedServingRef(record), (audit ?? null) as unknown as ScopeAdminEntry | null));
     if (created) this.armProvisionedSnapshotReap(tenantId, scopeId, record);
     return created;
   }
@@ -6261,8 +6265,8 @@ export class ControlPlaneDO extends DurableObject {
    */
   private provisionScopeFirst(
     tenantId: string, scopeId: string, record: Parameters<ControlPlaneDO['provisionScope']>[2], createdAt: string,
-    register?: InstallIntentRegister,
-  ): Promise<boolean> {
+    audit?: AdminEntryInput, register?: InstallIntentRegister,
+  ): Promise<ScopeCreated> {
     return this.scopeStep(tenantId, async () => {
       this.judgeProvisionTenant(tenantId, await this.tenantJudged(tenantId));
       // The object holds only this tenant's scopes, so an id another tenant holds is judged here.
@@ -6271,9 +6275,9 @@ export class ControlPlaneDO extends DurableObject {
       if (register && !this.copyHoldsScope(scopeId)) await register(tenantId, scopeId);
       const servingRef = this.inheritedServingRef(record);
       const routed = scopeTenantIn(this.sql, scopeId) === null && routeScopeIn(this.sql, scopeId, tenantId, new Date().toISOString());
-      let created: boolean;
+      let created: ScopeCreated;
       try {
-        created = await this.scopeFirst<boolean>(tenantId, { kind: 'provision', scopeId, record, createdAt, servingRef });
+        created = await this.scopeFirst<ScopeCreated>(tenantId, { kind: 'provision', scopeId, record, createdAt, servingRef, audit: (audit ?? null) as unknown as ScopeAdminEntry | null });
       } catch (err) {
         if (isSubstratError(err) && (routed || this.abandonedScopeRoute(tenantId, scopeId))) unrouteScopeIn(this.sql, scopeId);
         throw err;
@@ -9097,7 +9101,7 @@ export class ControlPlaneDO extends DurableObject {
    * the write before anything is written: what is already installed runs and moves within its app as
    * before, since none of that registers anything.
    */
-  private async withInstallIntent(vertical: string, write: (register: InstallIntentRegister) => boolean | Promise<boolean>): Promise<boolean> {
+  private async withInstallIntent<T extends ScopeCreated>(vertical: string, write: (register: InstallIntentRegister) => T | Promise<T>): Promise<T> {
     const ns = appInstallIndexNamespaceOf(this.env);
     const registered: string[] = [];
     const index = ns ? appInstallIndexStub(ns, vertical) : null;
@@ -9126,7 +9130,7 @@ export class ControlPlaneDO extends DurableObject {
         });
       }
     };
-    let wrote: boolean;
+    let wrote: T;
     try {
       wrote = await write(register);
     } catch (err) {

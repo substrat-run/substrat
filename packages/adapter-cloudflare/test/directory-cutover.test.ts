@@ -1576,8 +1576,10 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const [a, b, gone] = [ulid(), ulid(), ulid()];
 
     // Provisioned first in the object, the directory's copy after; idempotent on the id.
-    expect(await directory.provisionScope(t, a, scopeRecord('alpha'), NOW)).toBe(true);
-    expect(await directory.provisionScope(t, a, scopeRecord('alpha'), NOW)).toBe(false);
+    const [creation, repeat] = [entry(t, 'provisionScope'), entry(t, 'provisionScope')];
+    expect(await directory.provisionScope(t, a, scopeRecord('alpha'), NOW, creation as never)).toBe('recorded');
+    expect(await directory.provisionScope(t, a, scopeRecord('alpha'), NOW, repeat as never)).toBe(false);
+    expect(await adminIds(directory, [creation.id, repeat.id])).toEqual([creation.id]);
     // Refused in the object, with its code, writing nothing and leaving no route.
     expect(await directory.reply('provisionScope', [t, b, scopeRecord('alpha'), NOW])).toMatchObject({
       failure: { code: 'conflict', message: expect.stringMatching(/slug 'alpha' already taken/) },
