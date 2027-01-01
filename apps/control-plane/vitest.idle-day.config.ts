@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 import { bundledEntry } from '../../tools/bundled-entry.mjs';
+import { ownSourceMaps } from '../../tools/vitest/own-source-maps.mjs';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url).href);
@@ -28,6 +29,7 @@ export default defineConfig({
     ),
   },
   plugins: [
+    ownSourceMaps(),
     cloudflareTest({
       main: './test/idle-day/worker.ts',
       miniflare: {
