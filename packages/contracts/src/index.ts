@@ -139,6 +139,8 @@ export * from './lake-sealer.js';
 export * from './supervisor-relay.js';
 export * from './supervisor-signed-relay.js';
 export * from './scope-facet-move.js';
+// D-84: what a plugin's release carries so that it can run inside its host app.
+export * from './plugin-inside.js';
 export * from './broker-dead-letters.js';
 export * from './broker-queue.js';
 export * from './edge-headers.js';

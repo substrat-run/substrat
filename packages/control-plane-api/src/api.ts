@@ -247,6 +247,7 @@ import {
   PLATFORM_FEATURE_BROKER_FACET,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
+  PLATFORM_FEATURE_PLUGIN_INSIDE,
   PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_FEATURE_ROUTES_FACET,
   PLATFORM_FEATURE_PLATFORM_HOST,
@@ -763,6 +764,8 @@ import {
   platformPassesDecision,
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
+  pluginInsideRefusal,
+  servedModules,
   platformHostDecision,
   platformSweeperDecision,
   ownReservedModule,
@@ -4598,6 +4601,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     await next();
     c.header(PLATFORM_FEATURES_HEADER, [
       PLATFORM_FEATURE_SCOPE_SWEEPER,
+      PLATFORM_FEATURE_PLUGIN_INSIDE,
       ...(options.sourceBuilds ? [PLATFORM_FEATURE_SOURCE_BUILDS] : []),
       ...(options.sourceBuilds?.toolchain ? [PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN] : []),
       // #3466: the facets the app asked about may push, or with no app in hand, those every app may.
@@ -21253,9 +21257,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #1923: the serving upload is the other door a script name is minted through.
     const collision = platformScriptCollision(slug) ?? (PLATFORM_SCRIPT_NAMES.has(ref) ? ref : null);
     if (collision) throw new ControlPlaneError(422, platformScriptRefusal(slug, collision));
-    const modules = await options.fetchVerticalModules(version.deploymentRef);
+    const archived = await options.fetchVerticalModules(version.deploymentRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
-    await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules }, 'serve');
+    await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules: archived }, 'serve');
+    const modules = servedModules(archived);
     // D-85 (#3752): the pass box, read from the version's own bundle (it carries `substrat-passes.js`)
     // and kept on a serving script that already has its class, as the broker is.
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
@@ -21704,9 +21709,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await kernelFreeGate(admin, actor, { slug, versionId }, [scope, ...following].map(running));
     }
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
-    const modules = await deps.fetchVerticalModules(archiveRef);
+    const archived = await deps.fetchVerticalModules(archiveRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
-    await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules }, 'environment');
+    await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules: archived }, 'environment');
+    const modules = servedModules(archived);
     // D-85 (#3752): the pass box, read from the version's own bundle (it carries `substrat-passes.js`)
     // and kept on a serving script that already has its class, as the broker is.
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
@@ -23610,6 +23616,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const hostSupply = await platformHostDecision({ entry: manifest.entry, modules });
     if ('refuse' in hostSupply) return refuseStatus(c, 422, hostSupply.refuse);
+    // D-84: what a plugin's release carries for its host's script. No switch: nothing reads it yet.
+    const pluginRefused = pluginInsideRefusal({ modules }, { slug, version: manifest.version, model: manifest.model, registry: manifest.registry });
+    if (pluginRefused !== null) return refuseStatus(c, 422, pluginRefused);
 
     // #2351: the migrations the bundle registers, read before anything is uploaded. Where the
     // manifest carries migrations they must be the registered ones, or the push is refused, and

@@ -8,10 +8,10 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { PLUGIN_FACET_PROTOCOL, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { scopeNotHeldRefusal, ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
-import { PLATFORM_PLUGINS_KEY, PLUGIN_FACET_PROTOCOL, type PluginFacet, type PluginScopeStub } from '../src/plugin-scope.js';
+import { PLATFORM_PLUGINS_KEY, type PluginFacet, type PluginScopeStub } from '../src/plugin-scope.js';
 import { MODULES, OWNER_ROLE_KEY, permissions, ROLES, typedPermissions } from './fixture/module.js';
 import { PLATFORM_MODULES, PLATFORM_ROLES, platformPermissions } from './fixture/platform-module.js';
 import type { SignedRelayEnv } from './fixture/worker.js';

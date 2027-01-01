@@ -1901,8 +1901,8 @@ needed:
 ## 10. The scope of a plugin inside its host app (D-84)
 
 `definePluginScopeDO` (`packages/adapter-cloudflare/src/plugin-scope.ts`) stands in front of a plugin's facet as the
-supervisor of §1 stands in front of an app's. **No deployed app defines it**: no release carries a plugin's code yet,
-and nothing installs one.
+supervisor of §1 stands in front of an app's. **No deployed app defines it**: a plugin's release can carry its code
+(below), and nothing puts that code in a host's script or installs a plugin there.
 
 - **It is a class of its own, and holds only what a plugin is lent.** There is no alarm, socket, broker, sweeper,
   directory or egress gate in it, whatever the app turns on. The facet has no network, its env is two constants, and a
@@ -1932,5 +1932,19 @@ and nothing installs one.
   protocol: it is packaged again. `pluginStateLocal` says which. Its deletion still works, since it runs
   no plugin code; an export and an erasure need the code.
 
-`scope-facets/plugin-scope.test.ts` holds these. `demos/todo/test/workerd-plugin-releases/` runs `demos/notes` in Todo's
+**How a plugin's release carries its code.** An app that declares `substrat.plugin` in package.json (`inside: true`, and
+`roles`, what each of the host's roles is worth here) gets two more Text modules in its one release:
+`substrat-plugin-facet.txt`, the facet `substrat push` packages from the versions the app pins, and
+`substrat-plugin-facts.txt`, its name, version, protocol, roles, offers and that map. The push and the control plane
+judge them by one function (`pluginInsideProblems` in contracts): both or neither, the facts repeat what the release
+says, the protocol is known, a mapped role is the app's own and one a person may hold, and the facet is within its
+limit. The push also refuses an app whose door maps the same roles otherwise, and one whose own files read a
+person's profile. The control plane does not run the facet, so taking it does not say that it works.
+
+- **They are in the release's digest**, so an admission covers them.
+- **The version's own script keeps them, and nothing in it imports them.** That script is the release's archive: every
+  later upload reads it back and takes its digest again.
+- **A script that serves the app is uploaded without them** (`servedModules`): production's and an environment's.
+
+`scope-facets/plugin-scope.test.ts` holds the class. `demos/todo/test/workerd-plugin-releases/` runs `demos/notes` in Todo's
 own script under the class, its facet from an older release and then from this one. Nothing here has run on the edge.

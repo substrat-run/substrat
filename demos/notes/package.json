@@ -55,6 +55,12 @@
         }
       }
     ],
+    "plugin": {
+      "inside": true,
+      "roles": {
+        "member": ["writer"]
+      }
+    },
     "entry": {
       "out": "src/worker.generated.ts",
       "model": "spec/model.ts",

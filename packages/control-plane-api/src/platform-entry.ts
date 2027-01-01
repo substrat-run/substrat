@@ -57,6 +57,11 @@ import {
   PLATFORM_SCOPE_LOADER_BINDING,
   PLATFORM_ROUTES_DOOR_KEY,
   PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_PLUGIN_FACET_MODULE,
+  PLATFORM_PLUGIN_FACTS_MODULE,
+  PLUGIN_INSIDE_MODULES,
+  pluginFacts,
+  pluginInsideProblems,
   SCOPE_DUE_HOST_KEY,
   PLATFORM_SWEEPER_BINDING,
   PLATFORM_SWEEPER_CLASS,
@@ -67,6 +72,7 @@ import {
   type DeployManifest,
   type PlatformHostBuild,
   type PlatformHostBuildState,
+  type PluginRelease,
 } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import type { VerticalBundle } from './deploy.js';
@@ -155,13 +161,15 @@ const isScript = (m: VerticalBundle['modules'][number]) =>
 
 /**
  * The modules a release carries as text: the facets of a supervised release (#3466), a scope's, its
- * broker's and its routes' (25d A), and the app's data a platform host release reads (RFC §6.4).
+ * broker's and its routes' (25d A), the app's data a platform host release reads (RFC §6.4), and what a
+ * plugin's release carries for its host's script (D-84), which its own never imports.
  */
 const TEXT_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_SCOPE_FACET_MODULE,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_HOST_DATA_MODULE,
+  ...PLUGIN_INSIDE_MODULES,
 ]);
 
 /**
@@ -859,6 +867,36 @@ export function platformRoutesFacetDecision(
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_ROUTES_DOOR_KEY)) return { supply: true };
   return refuse('its @substrat-run/adapter-cloudflare predates registering the routes door the platform\'s routes module forwards to: update it');
 }
+
+/**
+ * D-84: why a push that carries a plugin for inside its host app is refused, or null when it is taken or carries
+ * none. The two modules are inert here whatever they say: no script of this release imports them. They are judged at
+ * the push because that is where the release's people can still change them, and an admission vouches for the bytes.
+ * The packaged module is not run, so this does not say that it works.
+ */
+export function pluginInsideRefusal(bundle: Pick<VerticalBundle, 'modules'>, release: PluginRelease): string | null {
+  const [facet, facts] = [PLATFORM_PLUGIN_FACET_MODULE, PLATFORM_PLUGIN_FACTS_MODULE].map((name) => bundle.modules.find((m) => m.name === name));
+  if (!facet && !facts) return null;
+  const refuse = (problems: readonly string[]) => `this release carries a plugin for inside its host app (substrat.plugin), and it is refused: ${problems.join('; ')}`;
+  if (!facet || !facts) return refuse([`it carries ${facet ? PLATFORM_PLUGIN_FACET_MODULE : PLATFORM_PLUGIN_FACTS_MODULE} without the other module`]);
+  let read: unknown;
+  try {
+    read = JSON.parse(new TextDecoder().decode(facts.content));
+  } catch {
+    return refuse(['its facts are not JSON']);
+  }
+  const parsed = pluginFacts.safeParse(read);
+  if (!parsed.success) return refuse(parsed.error.issues.map((i) => `its facts do not read at '${i.path.join('.')}': ${i.message}`));
+  const problems = pluginInsideProblems(release, parsed.data, facet.content.byteLength);
+  return problems.length > 0 ? refuse(problems) : null;
+}
+
+/**
+ * The modules a script that SERVES a release is uploaded with: all but what it carries for a host's script. Never for
+ * the version's own script, which is the archive every later upload reads back and takes the digest of.
+ */
+export const servedModules = (modules: VerticalBundle['modules']): VerticalBundle['modules'] =>
+  modules.some((m) => PLUGIN_INSIDE_MODULES.includes(m.name)) ? modules.filter((m) => !PLUGIN_INSIDE_MODULES.includes(m.name)) : modules;
 
 /**
  * The Durable Object classes an upload of a version actually DEPLOYS (#1902): the ones its

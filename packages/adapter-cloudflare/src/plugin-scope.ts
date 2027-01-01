@@ -14,7 +14,7 @@
  * - **Deleting the scope loads no plugin code**, so it works for a plugin this script no longer carries.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { substratError, SUPERVISOR_VERIFIES_SIGNED_KEY, supervisorSignedRelayOn, type SignedPlatformProof } from '@substrat-run/contracts';
+import { PLUGIN_FACET_PROTOCOL, substratError, SUPERVISOR_VERIFIES_SIGNED_KEY, supervisorSignedRelayOn, type SignedPlatformProof } from '@substrat-run/contracts';
 import type { WireNonceMemo } from '@substrat-run/kernel';
 import { pluginEntrySource, encodeSeam, readSeam } from './plugin-seam.js';
 import { noForwardedMethod, SCOPE_RPC_METHODS } from './scope-facets.js';
@@ -22,13 +22,6 @@ import { SCOPE_FACET_COMPATIBILITY_DATE, type ScopeSupervisorEnv } from './scope
 import { argsWithSignedTables } from './signed-dump.js';
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_ONLY_NAMES, PLATFORM_READ_TWINS } from './supervisor-identity.js';
 import { signedPlatformArgs, wireNoncesOf } from './supervisor-signed.js';
-
-/**
- * What a packaged facet says it speaks. Raised when the object in front starts to need more of a facet than one
- * admitted before can answer, which refuses those: they are packaged again. The oldest release whose facet
- * answers this protocol is `FLOOR` in demos/todo/vitest.plugin-releases.config.ts, beside the test that proves it.
- */
-export const PLUGIN_FACET_PROTOCOL = 1;
 
 /** Where a script's plugins are published, by `<app>@<major>`: set before any handler runs, never replaced. */
 export const PLATFORM_PLUGINS_KEY = 'substrat.plugins';
