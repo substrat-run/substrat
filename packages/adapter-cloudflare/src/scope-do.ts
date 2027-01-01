@@ -19474,8 +19474,12 @@ function scopeClass(
       const target = this.env.SCOPE_SUPERVISED;
       if (!scopeId || !target) return null;
       const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+      const before = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       // Unknown, not "nothing held": a facet that cannot answer now says nothing about the route.
       const sealed = await facet.moveCheck().then(unwrapReply).catch(() => null);
+      // The route moved while the facet answered: that seal is an earlier rollback's, not what the record names now.
+      const now = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+      if (before?.class !== now?.class || before?.since !== now?.since || before?.under !== now?.under) return null;
       return sealed?.carriedAwayTo === classMoveTarget('object') ? sealed : null;
     }
 
