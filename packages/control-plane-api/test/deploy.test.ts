@@ -98,6 +98,13 @@ describe('assertSandboxContract', () => {
     expect((thrown as Error).message).toMatch(/^deploy refused: /);
   };
 
+  it('refuses SCOPE bound to the supervisor class, and admits that class beside it (Track B)', () => {
+    const scope = (class_name: string, name = 'SCOPE'): DeclaredBinding => ({ type: 'durable_object_namespace', name, class_name });
+    const both = ['ScopeDO', 'SupervisedScopeDO'];
+    expectRefusal([scope('SupervisedScopeDO')], /'SCOPE'.*SupervisedScopeDO/, both);
+    ok([scope('ScopeDO'), scope('SupervisedScopeDO', 'SCOPE_SUPERVISED')], both);
+  });
+
   it('admits a vertical binding its OWN DO class', () => {
     ok([{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }]);
   });

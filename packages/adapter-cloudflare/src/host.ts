@@ -16622,6 +16622,11 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.scopeNs.get(this.scopeNs.idFromName(SWITCH_HOLDS_NAME)) as unknown as ScopeStubRpc;
   }
 
+  /** Every rewind hold of this deployment, read live: what stands in the class behind `SCOPE` alone. Throws when it cannot be read. */
+  async switchHoldsLocal(): Promise<{ scopeId: string; moduleId: string }[]> {
+    return this.switchHoldsStub().switchHoldsAll();
+  }
+
   /**
    * Is this module held off on this scope? Read from one snapshot of the whole hold, re-read
    * once it is older than `SWITCH_HOLD_SNAPSHOT_MS`. Called only AFTER the scope's own state

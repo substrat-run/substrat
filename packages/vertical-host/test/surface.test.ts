@@ -971,6 +971,18 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect((await appWith(odd).request(`/internal/facet-move?scopeId=${SCOPE}`, { headers: authed() }, ENV)).status).toBe(500);
   });
 
+  // Every rewind hold of the deployment (#1819), which the platform reads before it changes the class
+  // behind `SCOPE`: a hold lives in an object of that class. A host that cannot say so never reads as none.
+  it('reads the rewind holds behind the gate, and 501s on a host that cannot', async () => {
+    const holds = [{ scopeId: SCOPE, moduleId: 'todo' }, { scopeId: SCOPE, moduleId: 'vertical:sibling' }];
+    const read = (host: VerticalScopeHost, headers: Record<string, string> = authed()) => appWith(host).request('/internal/switch-holds', { headers }, ENV);
+    expect(await (await read(fakeHost({ switchHoldsLocal: async () => holds }))).json()).toEqual({ holds });
+    expect(await (await read(fakeHost({ switchHoldsLocal: async () => [] }))).json()).toEqual({ holds: [] });
+    expect((await read(fakeHost({ switchHoldsLocal: async () => holds }), {})).status).toBe(403);
+    expect((await read(fakeHost())).status).toBe(501);
+    expect((await read(fakeHost({ switchHoldsLocal: async () => [{ scope: SCOPE }] as never }))).status).toBe(500);
+  });
+
   // #2541: a scope the deployment does not hold is the host's refusal, and the route lets it through
   // as a 409 on both size reads: not a 404, which the platform reads as "this deployment predates
   // the route", and not a 200 with a size of 0.

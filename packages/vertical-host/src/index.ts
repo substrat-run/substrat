@@ -296,6 +296,8 @@ import {
   facetMoveRequested,
   facetMoveState,
   facetMoveWithdrawn,
+  switchHolds,
+  type SwitchHolds,
   facetRolledBack,
   type FacetMoveRequested,
   type FacetMoveStateWire,
@@ -792,6 +794,8 @@ export interface VerticalScopeHost {
   requestFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveRequested>;
   facetMoveStateLocal?(scopeId: ScopeId, opts?: { wakeRoute?: boolean }): Promise<FacetMoveStateWire>;
   withdrawFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveWithdrawn>;
+  /** Every rewind hold of this deployment (#1819), which the platform reads before the class behind `SCOPE` changes. OPTIONAL as those are. */
+  switchHoldsLocal?(): Promise<SwitchHolds['holds']>;
   rollbackScopeFromFacetLocal?(scopeId: ScopeId, opts?: { tenantId?: TenantId }): Promise<{ class: 'object'; attempt: number; pages: number; batches: number }>;
   /**
    * One orphan-attachment pass over a scope this deployment holds (#2314). OPTIONAL for the reason
@@ -3139,6 +3143,15 @@ export function mountPlatformSurface<Env extends object>(
     if (!read) return refuseStatus(c, 501, noFacetMoves);
     // The staff read: with the route's last move by the scope's own wake, which no admin log entry records.
     return c.json(facetMoveAnswer(facetMoveState, await read(scope, { wakeRoute: true })));
+  });
+  // The rewind holds (#1819), which live in the class behind `SCOPE`: 501 where a host cannot read them, and
+  // a failed read is an error, so neither is ever taken for no hold.
+  app.get('/internal/switch-holds', async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.switchHoldsLocal) return refuseStatus(c, 501, 'this deployment cannot read its rewind holds (scope-facets.md §7). Redeploy it');
+    const read = switchHolds.safeParse({ holds: await host.switchHoldsLocal() });
+    if (!read.success) throw substratError('internal', 'the deployment answered its rewind holds with an unexpected shape');
+    return c.json(read.data);
   });
   app.post('/internal/facet-move', async (c) => {
     const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());

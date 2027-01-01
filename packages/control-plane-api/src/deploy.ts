@@ -12,6 +12,7 @@ import {
   STORE_DRIVERS,
   storeNamesOfBindings,
   substratError,
+  SUPERVISED_SCOPE_CLASS,
   verticalScriptStem,
   type ScopeStoreNeed,
   type StoreDriverRegistration,
@@ -408,6 +409,19 @@ export function scopeWorkBindings(
 }
 
 /**
+ * Track B: why no upload may carry these bindings, or null. `SCOPE` may not name the supervisor class an app
+ * ships beside its object form: a scope the object form still serves would be asked for in that class, found
+ * nowhere and provisioned afresh, empty. A push is refused by the sandbox contract, and every upload, a serve
+ * of a stored version included, by the uploader. The platform's own change of that binding, which first
+ * proves every scope has moved, is not built (scope-facets.md §7).
+ */
+export function supervisorBoundAsScope(bindings: readonly { readonly name: string; readonly class_name?: unknown }[]): string | null {
+  return bindings.some((b) => b.name === 'SCOPE' && b.class_name === SUPERVISED_SCOPE_CLASS)
+    ? `'SCOPE' names ${SUPERVISED_SCOPE_CLASS}, and a scope its object form still serves would start again there, empty. Bind the app's own scope class as SCOPE`
+    : null;
+}
+
+/**
  * The §4 sandbox contract. Throws a `forbidden` `substratError` (403 — the upload is well-formed
  * and still refused) if a declared binding is not one of the vertical's OWN admissible
  * resources — a positive
@@ -444,6 +458,8 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
     scopeStores: m.scopeStores,
     drivers,
   });
+  const asScope = supervisorBoundAsScope(m.bindings);
+  if (asScope !== null) throw substratError('forbidden', `deploy refused: ${asScope} (scope-facets.md §7)`);
   const own = new Set(m.doClasses);
   const admissible = new Set<string>(ADMISSIBLE_BINDING_TYPES);
   const doc = 'self-serve-deploy.md §4';
