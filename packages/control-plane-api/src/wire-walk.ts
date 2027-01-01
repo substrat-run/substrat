@@ -217,19 +217,21 @@ export async function wireAuthRecordsOf(admin: HostAdmin, actor: PlatformActorId
  * Hand each script from `fleet` to `each` in order, at most `limit` of them, answering where the next pass starts:
  * `null` when the last one handled was the fleet's last. Looks one ahead, so the pass that ends on the
  * fleet's last script already answers `null`; a look that fails does not undo a pass that is done.
+ * `enough` ends the pass before `limit`, asked after each script with how many are handled.
  */
 export async function wireInventoryPass<T>(
   fleet: AsyncGenerator<InventoryScript>,
   limit: number,
   each: (script: InventoryScript) => Promise<T>,
   out: T[],
+  enough?: (handled: number) => boolean,
 ): Promise<string | null> {
   try {
     let step = await fleet.next();
     while (!step.done) {
       const script = step.value;
       out.push(await each(script));
-      if (out.length >= limit) {
+      if (out.length >= limit || enough?.(out.length)) {
         try {
           step = await fleet.next();
           return step.done ? null : script.cursor;

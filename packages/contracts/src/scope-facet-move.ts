@@ -103,6 +103,26 @@ export type FacetRouteBackHeld = z.infer<typeof facetRouteBackHeld>;
 export const facetRouteByWake = z.object({ to: scopeClass, at: z.string(), by: z.literal('wake') });
 export type FacetRouteByWake = z.infer<typeof facetRouteByWake>;
 
+/**
+ * A rollback registered on a moved scope and run by the scope's own wakes, for one that does not fit one
+ * platform call: a move's registration, read the same way. Its `stopped` is always `tries`, and the facet
+ * goes on serving the scope, whole, with no copy left in its own object.
+ */
+export const facetRollbackRegistration = facetMoveRegistration;
+export type FacetRollbackRegistrationWire = z.infer<typeof facetRollbackRegistration>;
+
+/**
+ * Where a rollback by the scope's own wakes stands. `progress` reads as a move's does (`facetMoveRunProgress`),
+ * counted from the facet into the scope's own object: `running` while a wake holds the scope, `held` while
+ * another transition does, `sealed` once the facet is sealed and only the route is left. It carries neither
+ * `sourceReadAt` nor `lastEventAt`, which the facet holds and this read does not ask for. Absent once stopped.
+ */
+export const facetRollbackState = z.object({
+  registration: facetRollbackRegistration,
+  progress: facetMoveRunProgress.optional().catch(undefined),
+});
+export type FacetRollbackStateWire = z.infer<typeof facetRollbackState>;
+
 /** Where one scope's move stands, and how far a move under way has come (absent from an older adapter). */
 export const facetMoveState = z.object({
   class: scopeClass,
@@ -113,6 +133,11 @@ export const facetMoveState = z.object({
   routeBack: facetRouteBackHeld.optional().catch(undefined),
   /** The route's last move by the scope's own wake (`facetRouteByWake`). */
   lastWakeRoute: facetRouteByWake.optional().catch(undefined),
+  /**
+   * The rollback by the scope's own wakes: null when none is registered. Absent means the deployment does not
+   * say, which is how one built before that door answers, so the control plane asks it for none.
+   */
+  rollback: facetRollbackState.nullable().optional().catch(undefined),
 });
 export type FacetMoveStateWire = z.infer<typeof facetMoveState>;
 
@@ -151,6 +176,29 @@ export const facetRolledBack = z.object({
   batches: z.number().int().nonnegative(),
 });
 export type FacetRolledBack = z.infer<typeof facetRolledBack>;
+
+/**
+ * What a request for a rollback by the scope's own wakes answers. Registered already, it is answered as it
+ * stands; one that stopped by itself is registered afresh. Refused, nothing is written: `not-moved` (no facet
+ * serves the scope, or its move has not finished), `no-class` (the script binds no supervisor class, so it
+ * cannot read the facet).
+ */
+export const facetRollbackRequested = z.union([
+  z.object({ registered: facetRollbackRegistration }),
+  z.object({ refused: z.enum(['not-moved', 'no-class']) }),
+]);
+export type FacetRollbackRequested = z.infer<typeof facetRollbackRequested>;
+
+/**
+ * What withdrawing one answers: whether a rollback was there to withdraw. Before the facet's seal a withdrawal
+ * wins, with a wake under way, and the facet goes on serving the scope. Refused `sealed` from the seal on (the
+ * rollback finishes), and `held` while another transition holds the scope.
+ */
+export const facetRollbackWithdrawn = z.union([
+  z.object({ withdrawn: z.boolean() }),
+  z.object({ refused: z.enum(['sealed', 'held']) }),
+]);
+export type FacetRollbackWithdrawn = z.infer<typeof facetRollbackWithdrawn>;
 
 /** The most tenants one wave names, and the most scopes it acts on in one request. */
 export const FACET_MOVE_WAVE_TENANTS_MAX = 20;
@@ -225,6 +273,8 @@ export const facetMoveProgress = z.object({
       lastError: z.string().optional(),
       /** A stopped move's reason, what a person can do, and the scope's rows when it stopped. */
       stopped: z.object({ reason: z.enum(['too-large', 'tries']), detail: z.string(), rows: z.number().int().nonnegative() }).optional(),
+      /** On a `supervised` scope: a rollback by its own wakes, its failed tries, and why it stopped if it did. */
+      rollback: z.object({ attempts: z.number().int().nonnegative(), lastError: z.string().optional(), stopped: z.string().optional() }).optional(),
     }),
   ),
   /** The cursor for the next page, null on the last. */

@@ -1981,7 +1981,10 @@ export { AFTER_SCOPE_RETURNS_MS, afterScopeReturns, type AfterScopeReturns, type
 // The hostnames of a scope that is ending, released: both adapters' forced reap and the control plane's.
 export { releaseScopeHostnames } from './release-hostnames.js';
 // A platform address an archived app keeps: one rule for both adapters' lists, deletes, reaps and binds.
-export { heldHostnameSql, hostnameHoldLapsed, hostnameIsHeld, type HostnameUnbindOutcome } from './held-hostnames.js';
+export {
+  heldHostnameSql, heldHostnamesToRelease, hostnameHoldLapsed, hostnameIsHeld, KEPT_ADDRESS_LIMIT, keptAddressesIn, keptLimitRelease,
+  type ArchiveScopeOutcome, type HeldHostnameRow, type HostnameUnbindOutcome, type KeptAddresses,
+} from './held-hostnames.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.
 export { PRE_PROMOTE_SNAPSHOT_TTL_MS, prePromoteSnapshotExpiresAt } from './snapshot-retention.js';
 // #2316: a vertical's declared connection landings, granted and bound by the connector pass.
