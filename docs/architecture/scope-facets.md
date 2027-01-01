@@ -553,6 +553,10 @@ transition lease), since its copy runs inside the call and is as large as the mo
 wakes' to run. The door's answers are held to one vocabulary,
 `scope-facet-move.ts` in `@substrat-run/contracts`.
 
+**Trying it.** `examples/facet-move` is a small app to try a move, a rollback and a refused promote with in
+TEST before a real app is moved. Its `RUNBOOK.md` gives the steps, and says which of them local workerd has
+shown (`packages/adapter-cloudflare/facet-move-fixture/`) and which only TEST can. Nobody has run it there yet.
+
 **Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
 scopes in up to 20 named tenants (a preview or a fork is never moved): `request` registers each move,
 `withdraw` withdraws each one before its seal (a scope past it answers `sealed`, and moves; one moved already answers `withdrawn: false`), `rollback` rolls each moved scope back. A rollback wave

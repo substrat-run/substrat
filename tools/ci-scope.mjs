@@ -431,6 +431,12 @@ export const BUILD_READS = [
     packages: ['@substrat-run/adapter-cloudflare', '@substrat-run/platform-host'],
     suite: 'packages/control-plane-api/test/kernel-scope-bundle.test.ts',
   },
+  // The facet-move fixture's suite signs in at the dev issuer's built entry (#3466).
+  {
+    reader: '@substrat-run/adapter-cloudflare',
+    packages: ['@substrat-run/dev-issuer'],
+    suite: 'packages/adapter-cloudflare/facet-move-fixture/harness.ts',
+  },
 ];
 
 /**
@@ -544,6 +550,12 @@ export const READS = [
     reader: '@substrat-run/adapter-cloudflare',
     paths: /^demos\/(todo|notes)\/(package|model)\.json$/,
     suite: 'packages/adapter-cloudflare/test/peer-parity-todo-notes.test.ts',
+  },
+  // The facet-move fixture, built as a push builds it and walked through its runbook in workerd (#3466).
+  {
+    reader: '@substrat-run/adapter-cloudflare',
+    paths: /^examples\/facet-move\/(public\/|spec\/|src\/|(model|package|tsconfig)\.json$|pick-version\.mjs$|PERMISSIONS\.md$)/,
+    suite: 'packages/adapter-cloudflare/facet-move-fixture/walk.test.ts',
   },
   // Holds the scope DO to one write-counted SQL handle; the adapter's own suite runs in
   // workerd and cannot read a source file. The kernel does not depend on the adapter.
