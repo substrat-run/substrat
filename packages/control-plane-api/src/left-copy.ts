@@ -66,6 +66,10 @@ export function holdsOwnRows(tables: readonly TableCount[]): boolean {
   return tables.some((t) => t.rows > 0 && !namesSpineTable(t.name) && !behindAnIndex(t.name.toLowerCase()));
 }
 
+/** {@link holdsOwnRows} of what `holder` holds of the scope, asked now. A store that answers that it does not hold it has none; any other failure is thrown. */
+export const storeHoldsOwnRows = async (holder: Pick<VerticalClient, 'listScopeTables'>, scope: Scope, retry: Retry): Promise<boolean> =>
+  holdsOwnRows(await countsIn(holder, scope, retry));
+
 type Copies = Awaited<ReturnType<typeof listAllScopeScriptCopies>>;
 
 /**

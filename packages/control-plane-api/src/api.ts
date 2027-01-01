@@ -465,7 +465,7 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
-import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
+import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
@@ -496,7 +496,7 @@ import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type Preview
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
-import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
+import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, storeHoldsOwnRows, type LeftMarker } from './left-copy.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
@@ -5075,7 +5075,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // delays, well inside a Worker request budget; a persistent fault still exhausts
   // and surfaces (and lands an ops-failure row via the paths that record).
   const PROVISION_RETRY_DELAYS_MS: readonly number[] = [750, 2500];
-  const retryTransient = async <T>(fn: () => Promise<T>): Promise<T> => {
+  // `waits`: what the installs of one request have left to wait together (`MoveWaits`).
+  const retryTransient = async <T>(fn: () => Promise<T>, waits?: { leftMs: number }): Promise<T> => {
     const delays = options.provisionRetryDelaysMs ?? PROVISION_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -5085,7 +5086,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           e instanceof ControlPlaneError && (e.status === 0 || (e.status >= 500 && e.status !== 501));
         const delay = delays[attempt];
         if (!transient || delay === undefined) throw e;
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        const wait = Math.min(delay, waits?.leftMs ?? Infinity);
+        if (waits) waits.leftMs -= wait;
+        await new Promise((resolve) => setTimeout(resolve, wait));
       }
     }
   };
@@ -8700,6 +8703,41 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (refusal) throw refusal;
   };
 
+  /**
+   * Asked by an adopt before anything is written. A scope with no script on record resolves to the script its app is
+   * served from now, and its rows may be in an earlier major's: adopted, it would be served without them. So every script
+   * the app is served from is asked, and one that cannot say is never read as empty. An app with no earlier major has one
+   * such script, and nothing is asked.
+   */
+  const refuseDataInEarlierMajor = async (
+    c: ReqCtx, scope: Scope, serving: { ref: string; earlier?: readonly { ref: string }[] }, waits?: MoveWaits,
+  ): Promise<void> => {
+    if (!serving.earlier?.length || !options.resolveVerticalRef || (await routeOf(c, scope)) !== null) return;
+    const holding: string[] = [];
+    for (const ref of [...serving.earlier.map((m) => m.ref), serving.ref]) {
+      try {
+        const holder = await options.resolveVerticalRef(ref, scope);
+        if (!holder) throw new Error('no deployment resolves for it');
+        if (await storeHoldsOwnRows(holder, scope, (fn) => retryTransient(fn, waits))) holding.push(ref);
+      } catch (e) {
+        throw new DataNotWhereServed(
+          503, scope.id,
+          `the platform has no record of the script scope ${scope.id} runs on, and '${ref}', which app '${scope.vertical}' is served from, could not say ` +
+            `whether it holds rows of it (${e instanceof Error ? e.message : String(e)}). Nothing was moved, and it stays as it was. Send this again`,
+          'the platform has no record of the script it runs on, and a script of the app could not say whether it holds its data, so it is as it was; try again',
+        );
+      }
+    }
+    if (!holding.some((ref) => ref !== serving.ref)) return;
+    throw new DataNotWhereServed(
+      409, scope.id,
+      `the platform has no record of the script scope ${scope.id} runs on, and its rows are in ${holding.map((ref) => `'${ref}'`).join(' and ')}. ` +
+        `App '${scope.vertical}' is served from '${serving.ref}' now, and adopted there the scope would be served without the rows an earlier major's ` +
+        `script holds. Nothing was moved, and it stays as it was. Platform staff look at each script with GET /tenants/${scope.tenantId}/scopes/${scope.id}/kept-copy?script=<it>`,
+      "the platform has no record of the script it runs on, and an earlier major's script holds its data, so it is as it was; platform staff have to look at it first",
+    );
+  };
+
   const adoptScopeOntoServing = async (
     c: ReqCtx,
     tenantId: TenantId,
@@ -8732,6 +8770,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `app '${scope.vertical}' has no serving script yet — promote a version to prod first`,
       );
     }
+    await refuseDataInEarlierMajor(c, scope, serving, opts.waits);
     // #1756: onto the serving script, the scope runs the served version from the moment routing
     // flips — whatever its own version exported. Asked before the export below moves anything.
     await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, serving.versionId, {
@@ -18229,7 +18268,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const adopted: string[] = [];
     const alreadyAdopted: string[] = [];
     // An install a move would leave something of behind stays where it is, and the rest still move.
-    const left: (InstallNotMovable | TargetHoldsData)[] = [];
+    const left: (InstallNotMovable | TargetHoldsData | DataNotWhereServed)[] = [];
     const unheld: InstallMovedUnheld[] = [];
     const waits: MoveWaits = { leftMs: moveWaitsCapMs };
     try {
@@ -18239,12 +18278,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           (r.alreadyAdopted ? alreadyAdopted : adopted).push(s.id);
           unheld.push(...unheldInstall(s.id, r));
         } catch (e) {
-          if (!(e instanceof InstallNotMovable || e instanceof TargetHoldsData)) throw e;
+          if (!(e instanceof InstallNotMovable || e instanceof TargetHoldsData || e instanceof DataNotWhereServed)) throw e;
           left.push(e);
         }
       }
       if (left.length > 0) {
-        return refuse(c, 'conflict', left.map((e) => e.message).join('\n'),
+        // 503, so sent again, only where every one of them waits for a script that could not say.
+        return refuse(c, left.every((e) => e.status === 503) ? 'unavailable' : 'conflict', left.map((e) => e.message).join('\n'),
           { adopted, alreadyAdopted, installsNotMoved: left.map((e) => ({ scopeId: e.scopeId, reason: e.why, intact: true })) });
       }
     } catch (e) {

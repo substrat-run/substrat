@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { SCOPE_COPY_LEASE_MS, moveMarkOf, previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
+import { SCOPE_COPY_LEASE_MS, moveMarkOf, previewScopeSlug, scopeNotHeldRefusal, supersedeMajor, ulid } from '@substrat-run/kernel';
 import { migrationDigestOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { SCOPE_STORE_BINDING, heldManifest } from './held-manifest.js';
 import {
@@ -62,6 +62,8 @@ describe('a move whose source changes after its copy was read', () => {
   const deployment = (ref: string): VerticalClient =>
     ({
       ...NO_SERVICE_ACCOUNTS,
+      // As the control plane's own clients: each names the script it calls.
+      scriptRef: ref,
       ...signIn.of(ref),
       ...signIn.sealsOf(ref, (sid) => {
         if (sid === hooks.scope) hooks.asked?.(ref);
@@ -174,7 +176,7 @@ describe('a move whose source changes after its copy was read', () => {
 
   let n = 0;
   /** An app of the tenant's own with two versions, pushed through the real uploader. */
-  const pushed = async (): Promise<{ slug: string; v1: string; v2: string }> => {
+  const pushed = async (further: string[] = []): Promise<{ slug: string; v1: string; v2: string; more: string[] }> => {
     const name = `desk-${++n}`;
     const one = async (version: string) => {
       const fd = new FormData();
@@ -192,7 +194,9 @@ describe('a move whose source changes after its copy was read', () => {
     };
     const v1 = await one('1.0.0');
     const v2 = await one('1.1.0');
-    return { slug: v1.verticalSlug, v1: v1.id, v2: v2.id };
+    const more: string[] = [];
+    for (const version of further) more.push((await one(version)).id);
+    return { slug: v1.verticalSlug, v1: v1.id, v2: v2.id, more };
   };
   const serve = (slug: string, ref: string, versionId: string) =>
     host.admin.setVerticalServing(staff, slug, { ref, versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' });
@@ -299,6 +303,11 @@ describe('a move whose source changes after its copy was read', () => {
         { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
       ],
       resolveVerticalRef: async (ref: string) => deployment(ref),
+      // As `resolveVerticalFor` in the control plane's worker: the script the app is served from.
+      resolveVertical: async (slug: string) => {
+        const serving = await host.admin.verticalServing(staff, slug).catch(() => null);
+        return serving ? deployment(serving.ref) : undefined;
+      },
       resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await refOf(slug, versionId)),
       platformBaseDomains: ['global.substrat.run'],
       moveRetryWaitsMs: [1, 1],
@@ -1429,6 +1438,118 @@ describe('a move whose source changes after its copy was read', () => {
       const to = await routed(sid);
       expect(to).not.toBe(from);
       expect(storeOf(to, sid).ids).toEqual(['first', 'w1', 'w2', 'w3']);
+    });
+  });
+
+  describe('adopting an install with no script on record, of an app that serves an earlier major too', () => {
+    const OWN = ['mine-1', 'mine-2'];
+    /** Active installs with no script on their record; `earlier` is the first major's script, `current` what the app is served from. */
+    const world = async (opts: { majors?: 1 | 2; installs?: number } = {}) => {
+      const { slug, v2, more } = await pushed(['2.0.0', '2.1.0']);
+      const app_ = `/verticals/${encodeURIComponent(slug)}`;
+      const ok = async (path: string, body?: unknown) => {
+        const res = await post(path, body);
+        expect(res.status, await res.clone().text()).toBeLessThan(300);
+      };
+      await ok(`${app_}/channels/prod/promote`, { versionId: v2 });
+      const served = async () => (await host.admin.verticalServing(staff, slug))!.ref;
+      const earlier = await served();
+      const sids = Array.from({ length: opts.installs ?? 1 }, () => scopeId.parse(ulid()));
+      for (const sid of sids) {
+        await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+        await host.admin.activateScope(staff, t, sid);
+        await host.admin.setScopeServingRef(staff, t, sid, null);
+      }
+      if (opts.majors !== 1) {
+        await ok(`${app_}/listing`, { listed: true });
+        await ok(`${app_}/channels/prod/promote`, { versionId: more[0]! });
+      }
+      const [sid] = sids as [ScopeId];
+      hooks.scope = sid;
+      const fill = (ref: string, of = sid) => void Object.assign(storeOf(ref, of), { ids: [...OWN], revision: 7 });
+      return { slug, app_, ok, sids, sid, earlier, current: await served(), next: more[1]!, fill, adopt: () => post(`/tenants/${t}/scopes/${sid}/adopt-serving`) };
+    };
+    type World = Awaited<ReturnType<typeof world>>;
+    const asItWas = async (w: World) => {
+      expect(await record(w.sid)).toEqual({ vertical: w.slug, servingRef: null, versionId: null });
+      expect(await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: w.sid })).toEqual([]);
+    };
+    const silent = (script: string) => (ref: string) => { if (ref === script) throw new ControlPlaneError(503, 'app unreachable'); };
+
+    it.each([['the earlier script alone', false], ['each of the two scripts', true]])('is refused while %s has its rows, by name, with nothing written', async (_, both) => {
+      const w = await world();
+      w.fill(w.earlier);
+      if (both) w.fill(w.current);
+      const res = await w.adopt();
+      const text = await res.text();
+      expect(res.status, text).toBe(409);
+      expect(text).toContain(both ? `its rows are in '${w.earlier}' and '${w.current}'` : `its rows are in '${w.earlier}'. `);
+      expect(text).toContain(`/scopes/${w.sid}/kept-copy?script=`);
+      expect([storeOf(w.earlier, w.sid).ids, storeOf(w.current, w.sid).ids]).toEqual([OWN, both ? OWN : []]);
+      await asItWas(w);
+    });
+
+    it.each(['its rows are in the serving script', 'neither has a row of its own', 'the earlier script does not hold it'])('goes through where %s', async (where) => {
+      const w = await world();
+      if (where.startsWith('its rows')) w.fill(w.current);
+      if (where.startsWith('neither')) hooks.platformRows = w.earlier;
+      if (where.startsWith('the earlier')) hooks.listing = (ref) => { if (ref === w.earlier) throw new ControlPlaneError(409, scopeNotHeldRefusal(w.sid)); };
+      const ids = [...storeOf(w.current, w.sid).ids];
+      const res = await w.adopt();
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect([await routed(w.sid), storeOf(w.current, w.sid).ids]).toEqual([w.current, ids]);
+    });
+
+    it.each(['earlier', 'current'] as const)('answers 503 while the %s script cannot say, writes nothing, and may be sent again', async (which) => {
+      const w = await world();
+      hooks.listing = silent(w[which]);
+      const res = await w.adopt();
+      expect([res.status, await res.text()]).toEqual([503, expect.stringMatching(new RegExp(`'${w[which]}'.*could not say.*app unreachable.*Send this again`))]);
+      await asItWas(w);
+      delete hooks.listing;
+      expect((await w.adopt()).status).toBe(200);
+    });
+
+    it.each([['has its rows in the earlier script', 409], ['has a script that cannot say', 503]] as const)('for the whole app, one that %s is named and the others are adopted', async (_, status) => {
+      const w = await world({ installs: 3 });
+      if (status === 409) w.fill(w.earlier);
+      else hooks.listing = silent(w.earlier);
+      const res = await post(`${w.app_}/adopt-serving`);
+      const body = (await res.json()) as { adopted: string[] };
+      expect([res.status, body]).toMatchObject([status, { installsNotMoved: [{ scopeId: w.sid, reason: expect.stringContaining('no record of the script it runs on'), intact: true }] }]);
+      expect([...body.adopted].sort()).toEqual(w.sids.slice(1).sort());
+      await asItWas(w);
+    });
+
+    it.each([['has its rows in the earlier script', 409], ['has a script that cannot say', 503]] as const)("a promote lands, names the one that %s, and staff have a row of it", async (_, status) => {
+      const w = await world({ installs: 2 });
+      await w.ok(`${w.app_}/listing`, { listed: false });
+      if (status === 409) w.fill(w.earlier);
+      else hooks.listing = silent(w.earlier);
+      const res = await post(`${w.app_}/channels/prod/promote`, { versionId: w.next });
+      expect([res.status, await res.json()]).toMatchObject([200, { installsNotMoved: [{ scopeId: w.sid, reason: expect.stringContaining('no record of the script it runs on'), intact: true }] }]);
+      expect(await routed(w.sids[1]!)).toBe(w.current);
+      expect((await host.admin.listOpsFailures(staff, { scopeId: w.sid, limit: 10 })).map((f) => [f.stage, f.status])).toEqual([['adopt-skipped', status]]);
+      await asItWas(w);
+    });
+
+    it('waits for a script that cannot say out of what the installs of one call may wait together', async () => {
+      const w = await world();
+      const hurried = createControlPlaneApi({ ...options, provisionRetryDelaysMs: [600_000], moveWaitsCapMs: 5 });
+      let asked = 0;
+      hooks.listing = (ref) => { asked++; silent(w.earlier)(ref); };
+      const res = await hurried.request(`${w.app_}/adopt-serving`, { method: 'POST', headers, body: '{}' });
+      expect([res.status, asked]).toEqual([503, 2]);
+    });
+
+    it('asks no store of an app with one major', async () => {
+      const w = await world({ majors: 1 });
+      w.fill(w.current);
+      const asked: string[] = [];
+      hooks.listing = (ref) => void asked.push(ref);
+      expect((await w.adopt()).status).toBe(200);
+      expect(asked).toEqual([]);
+      expect([await routed(w.sid), storeOf(w.current, w.sid).ids]).toEqual([w.current, OWN]);
     });
   });
 });

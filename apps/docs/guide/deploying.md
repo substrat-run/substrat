@@ -506,6 +506,12 @@ an existing preview, whose answer names what stayed. `adopt-serving` and `scope 
 parent or child scopes would stay behind. A promote still goes through, and lists the installs it left
 where they were in `installsNotMoved`.
 
+Where the platform has no record of the script a scope runs on, and the app still serves an earlier major,
+`adopt-serving` asks each script the app is served from whether it holds the scope's rows. It is refused with
+**409** while an earlier major's script holds any, and the answer names the script: moved, the scope would be
+served without them. A script that cannot say is a **503**, and the call may be sent again. Nothing is written
+in either case. With `--vertical`, and in a promote, the other installs still move.
+
 ### A rebind answers one review {#a-rebind-answers-one-review}
 
 `substrat scope rebind <scopeId> --to <vertical>` moves a scope onto another app's serving
