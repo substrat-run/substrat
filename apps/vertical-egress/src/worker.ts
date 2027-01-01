@@ -132,6 +132,7 @@ import {
   type Problem,
   type StoreResponse,
 } from '@substrat-run/contracts';
+import type { EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
 import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
 import { inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
 import { GATED_CALLER_HEADER, GATED_FENCE_VAR } from './gated-caller.js';
@@ -245,7 +246,7 @@ export interface Env extends InjectionEnv {
      * (`trustedGatedCall`). Optional, because a router that predates it has no such method: the call is
      * then refused.
      */
-    gatedCaller?(ask: { tenantId: string; scopeId: string; app: string }): Promise<{ state: string; primary: boolean }>;
+    gatedCaller?(ask: { tenantId: string; scopeId: string; app: string }): Promise<GatedConfirmation>;
   };
   /**
    * The router's scope-store entrypoint (#2207). Same shape as `PEER_CALLS`: the
@@ -1340,6 +1341,65 @@ function gatedCallerOf(props: unknown): GatedCaller | null {
   return { app, version, hosts: hosts as string[], ...marked };
 }
 
+/** The directory's answer about a gated caller: its scope's standing and kind, and the tenant's own policy for the app. */
+export interface GatedConfirmation {
+  state: string;
+  primary: boolean;
+  /** `null` for none. Absent or anything but a policy: not known, and nothing is sent (`gatedPolicy`). */
+  egressPolicy?: unknown;
+}
+
+/**
+ * The tenant's own egress policy (D-91's answer 4) for the calls the gate judges: the tenant the platform's
+ * exit named, for the gate's props, and the `tenantPolicy` port over the directory's one answer. `confirmed`
+ * is that same answer, handed to the fence so a call asks the directory once, not twice.
+ */
+export interface GatedPolicy {
+  tenant: string;
+  tenantPolicy(): Promise<EgressTenantPolicy | null>;
+  confirmed(): Promise<GatedConfirmation>;
+}
+
+/**
+ * The port for one call, or null where the gate has none to pass: exactly the calls `fenceGatedCall` refuses
+ * whatever a tenant wrote (the switch off, no trusted host build, no platform-written caller, a version that
+ * declared no hosts). On every other call the directory is asked, at most once and only when the gate asks.
+ *
+ * The answer is not kept between calls: the fence asks for the scope's standing on every call anyway, so
+ * the policy costs nothing beside it, and a change holds from the next call.
+ *
+ * Fails closed: a directory that cannot be asked throws, as does an answer with no policy in it (a router
+ * from before the field) or one the directory could not read. A scope the directory does not confirm has
+ * no policy to judge by; the fence refuses it on the same answer, in its own words and on its own meter.
+ */
+export function gatedPolicy(request: Request, props: unknown, env: Env, trust?: GatedTrust): GatedPolicy | null {
+  const caller = gatedCallerOf(props);
+  if (caller === null || !caller.isolated || caller.hosts === null || env[GATED_FENCE_VAR] !== 'on') return null;
+  if (platformHostBuildState(caller.hostDigest, trust?.builds) !== 'trusted') return null;
+  const identity = gatedIdentityOf(request.headers.get(GATED_CALLER_HEADER));
+  if (identity === null) return null;
+  let asked: Promise<GatedConfirmation> | undefined;
+  const confirmed = () => (asked ??= confirmGatedCaller(identity, caller.app, env));
+  return {
+    tenant: identity.tenant,
+    confirmed,
+    tenantPolicy: async () => {
+      const answer = await confirmed();
+      if (answer?.state !== 'ok') return null;
+      const policy = answer.egressPolicy;
+      if (policy === null) return null;
+      if (typeof policy !== 'object') throw new Error("the tenant's policy for this app is not known");
+      return policy as EgressTenantPolicy;
+    },
+  };
+}
+
+/** Ask the directory whose scope a gated call names (the router's `PeerCalls.gatedCaller`). Throws when it cannot be asked. */
+async function confirmGatedCaller(identity: { tenant: string; scope: string }, app: string, env: Env): Promise<GatedConfirmation> {
+  if (typeof env.PEER_CALLS?.gatedCaller !== 'function') throw new Error('no directory read on this binding');
+  return env.PEER_CALLS.gatedCaller({ tenantId: identity.tenant, scopeId: identity.scope, app });
+}
+
 /** What the fence trusts a host build by: the deployment's own table, unless a test hands it another. */
 export interface GatedTrust {
   builds?: readonly PlatformHostBuild[];
@@ -1397,7 +1457,7 @@ function gatedIdentityOf(raw: string | null): { tenant: string; scope: string } 
  *   releases already uploaded on it at their next call, before the next upload takes the mark off;
  * - `unknown` (a build this deployment has no row for): no mark, and the call is answered as above.
  */
-export async function fenceGatedCall(request: Request, props: unknown, env: Env, ctx?: ExecutionContext, trust?: GatedTrust): Promise<Response> {
+export async function fenceGatedCall(request: Request, props: unknown, env: Env, ctx?: ExecutionContext, trust?: GatedTrust, confirmed?: GatedPolicy['confirmed']): Promise<Response> {
   const hostname = new URL(request.url).hostname;
   const caller = gatedCallerOf(props);
   // The caller header never leaves the platform, whichever path the call takes.
@@ -1415,7 +1475,7 @@ export async function fenceGatedCall(request: Request, props: unknown, env: Env,
         'this release runs on a platform host build the platform has revoked, so nothing it asks for is sent; it runs again once pushed on a trusted build (D-91)',
       );
     }
-    if (state === 'trusted') return trustedGatedCall(request, caller, gatedIdentityOf(named), env, ctx);
+    if (state === 'trusted') return trustedGatedCall(request, caller, gatedIdentityOf(named), env, ctx, confirmed);
   }
   if (caller === null) {
     console.warn(JSON.stringify({ event: 'egress.refused', verdict: 'refused', host: hostname, vertical: null, tenant: null, gate: true }));
@@ -1466,6 +1526,8 @@ async function trustedGatedCall(
   identity: { tenant: string; scope: string } | null,
   env: Env,
   ctx?: ExecutionContext,
+  /** The directory's answer the gate already asked for (`gatedPolicy`); absent, asked here. */
+  ask: () => Promise<GatedConfirmation> = () => confirmGatedCaller(identity!, caller.app, env),
 ): Promise<Response> {
   const hostname = new URL(request.url).hostname;
   const refuse = (detail: string): Response => {
@@ -1486,10 +1548,9 @@ async function trustedGatedCall(
     return refuse('a call through the egress gate goes to a third-party host, never to the platform');
   }
   // The scope's standing and kind are the directory's, never the call's.
-  let confirmed: { state: string; primary: boolean };
+  let confirmed: GatedConfirmation;
   try {
-    if (typeof env.PEER_CALLS?.gatedCaller !== 'function') throw new Error('no directory read on this binding');
-    confirmed = await env.PEER_CALLS.gatedCaller({ tenantId: identity.tenant, scopeId: identity.scope, app: caller.app });
+    confirmed = await ask();
   } catch {
     return refuse('the directory could not be asked whose scope named this call through the egress gate, so nothing is sent');
   }

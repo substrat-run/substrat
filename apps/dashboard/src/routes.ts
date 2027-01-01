@@ -98,6 +98,8 @@ import {
   verticalTraceSamplingReading,
   z,
   teamBuild,
+  egressPolicyView,
+  egressTenantPolicySchema,
 } from '@substrat-run/contracts';
 import { LOGS_INCOMPLETE_HEADER } from '@substrat-run/control-plane-api/browser';
 import { appAuthChoiceBody } from './app-auth-body.js';
@@ -899,6 +901,9 @@ export const connectorCallsView = z.object({
     durationP50: z.number(), durationP95: z.number(),
   })),
 });
+/** D-91: the plane's answer for one app, and whether the person asking may change it. `inEffect` is the plane's word: one this build does not know is passed on, not refused after a save. */
+export const appEgressPolicyView = egressPolicyView.extend({ inEffect: z.string(), mayManage: z.boolean() });
+
 /**
  * D-86: this team's public reads per app and host. `available: false` when the plane has no egress
  * dataset to read (the route 501s there), which the screen shows as nothing rather than as "no reads".
@@ -2442,6 +2447,19 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1), granted: z.boolean() }),
     output: z.object({ slug: z.string(), emailSender: z.boolean() }),
     http: { method: 'POST', path: '/apps/{scopeId}/email-sender' },
+  },
+  // D-91: which outside hosts one app may call for this team, a list that narrows what its version declares.
+  'dashboard/app-egress-policy': {
+    summary: "Read this team's own list of the outside hosts one app may call, the hosts the app declares, and whether the list is in effect",
+    input: z.object({ scopeId: z.string().min(1) }),
+    output: appEgressPolicyView,
+    http: { method: 'GET', path: '/apps/{scopeId}/egress-policy' },
+  },
+  'dashboard/set-app-egress-policy': {
+    summary: "Set or clear this team's own list of the outside hosts one app may call; it narrows what the app declares and never widens it",
+    input: z.object({ scopeId: z.string().min(1), policy: egressTenantPolicySchema.nullable() }),
+    output: appEgressPolicyView,
+    http: { method: 'PUT', path: '/apps/{scopeId}/egress-policy' },
   },
   'dashboard/app-trace-sampling': {
     summary: 'Read the Workers trace rates of a vertical owned by this team: asked, the platform default, and what its next upload declares',

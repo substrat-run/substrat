@@ -1136,6 +1136,10 @@ export const INDEX_VALUE_EXPORTS = [
   'earlierMajorsOf',
   'effectiveOutcomes',
   'effectiveRoleGrantQuery',
+  // D-91: a tenant's own egress policy per app, one column on the tenant's row; both adapters write and read it.
+  'egressPolicyHeld',
+  'egressPolicyIn',
+  'egressPolicyWrite',
   'emittedHere',
   'emittedReportOf',
   'emittedSinceQuery',

@@ -1201,6 +1201,14 @@ describe('VerticalClient.wipeCarriedCopy (#1722)', () => {
       platformSecret: 'secret',
     });
 
+  it.each(['wipeCarriedCopy', 'discardKeptCopy'] as const)('%s given a deadline is answered 504 at it, and its request is aborted', async (verb) => {
+    let signal: AbortSignal | null | undefined;
+    const client = new VerticalClient({ platformSecret: 's', fetch: (_url, init) => { signal = init?.signal; return new Promise<Response>(() => {}); } });
+    const err = await client[verb]({ scopeId: scopeId.parse(ulid()), expectLoadStamp: null, revision: null, carriedTo: 'x', at: '2026-10-03T00:00:00.000Z' }, { deadlineMs: 10 })
+      .then(() => null, (e: unknown) => e);
+    expect([(err as ControlPlaneError).status, signal?.aborted]).toEqual([504, true]);
+  });
+
   it('posts the stamp and the tombstone and reads the outcome, a refusal included', async () => {
     const seen: { path: string; body: unknown }[] = [];
     await expect(answering(() => Response.json({ wiped: true }), seen).wipeCarriedCopy(input)).resolves.toEqual({ wiped: true });

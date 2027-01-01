@@ -122,6 +122,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setServingHold: both(['until'], ['until', 'tenants']),
   // D-88: the pause's lapse instant and how many tenants it covers; the payer is the row's subject.
   setBackgroundPause: both(['until'], ['until', 'tenants']),
+  // D-91: the app; never the hosts, which a person typed.
+  setEgressPolicy: after('vertical'),
   // The connections the reap revoked, by id, so the lake records them as it records each revoke.
   reapTenant: both(['status'], ['status', 'connectionsRevoked']),
   // Scopes: never the scope's name or slug.
@@ -149,7 +151,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   markScopeCopy: after('outcome'),
   clearScopeCopyMark: after('outcome'),
   backfillScopeCopy: both(['erasureEpoch'], ['scriptRef', 'fromLogId']),
-  resolveKeptCopy: both(['script', 'keptAt', 'revision'], ['action', 'liveScript', 'revision']),
+  resolveKeptCopy: both(['script', 'keptAt', 'revision', 'signInRecords'], ['action', 'liveScript', 'revision', 'outcome']),
   importScope: after('sourceScopeId', 'tables', 'capturedAt', 'reprojected'),
   restoreScope: after(
     'sourceScopeId', 'tables', 'capturedAt', 'loadedFrom', 'masked', 'moduleObjects.carried', 'storeErasureIncomplete', 'storeErasuresReplayed', 'storeErasureSourceUnknown',

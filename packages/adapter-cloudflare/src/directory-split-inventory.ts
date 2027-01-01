@@ -156,6 +156,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   ...['markScopeSettings', 'markScopeMove'].map((m) => row(m, 'transactionSync → D', 'tenant', 'none',
     'A scope’s delivery lock (`scope_sign_in_detached`, D, beside the row it reads): judged and written in one unit, with no admin row. ' +
     'For a cut-over tenant that unit is its object’s (`markSettingsIn`, `markMoveIn`).')),
+  row('setEgressPolicy', 'transactionSync → D', 'tenant', 'none', 'D-91: the tenant’s own egress policy for one app, on its row with the admin row, both D.'),
 ];
 
 /**
@@ -166,11 +167,13 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
  */
 export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordStoreDriverRelease', 'approveStoreDriverReleaseAndAudit', 'revokeStoreDriverReleaseAndAudit', 'beginStoreDriverRollout',
-    'finishStoreDriverRollout', 'insertVertical', 'updateVertical', 'deleteVertical', 'insertVersion', 'setVerticalServing',
+    'finishStoreDriverRollout', 'insertVertical', 'updateVertical', 'insertVersion', 'setVerticalServing',
     'recordMigrationsExtracted', 'recordWireAuth', 'setAdmission', 'admitVersion', 'rejectVersion', 'promoteChannel',
     'registerIdentityPool', 'setIssueStatus'].map((m) => row(m, 'writeAndAudit → G', 'registry')),
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
+  row('deleteVertical', 'writeAndAudit → crossing', 'both', 'projection',
+    'The registry’s rows in G. D-91: each tenant’s own egress policy for the app is removed from its row in D first, one step for each with an admin row there (deleteVerticalApart); an unreachable D refuses the delete, and the call made again takes the rest.'),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
   row('markVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention: that a version’s archive script was deleted, recorded once on the version’s row in G.'),
   row('recordStoreScriptDeleted', 'writeAndAudit → G', 'registry', 'none', 'D-70 option 1: the store-script retention’s delete, its quiet record removed with the admin row, in G beside the store driver.'),

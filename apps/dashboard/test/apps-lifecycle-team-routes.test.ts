@@ -570,6 +570,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       'POST /apps/{scopeId}/trace-sampling dashboard/set-app-trace-sampling',
       'POST /apps/{scopeId}/update dashboard/update-installed-app',
       'PUT /apps/{scopeId}/auth dashboard/set-app-auth',
+      // D-91: its gate is held in egress-policy-door.test.ts.
+      'PUT /apps/{scopeId}/egress-policy dashboard/set-app-egress-policy',
       'PUT /apps/{scopeId}/env dashboard/set-app-env',
       'PUT /apps/{scopeId}/environments/{name}/settings/{key} dashboard/set-app-environment-setting',
       // #3221: an app's payment account; its gate and attribution are held in choose-connection-door.test.ts.

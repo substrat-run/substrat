@@ -196,6 +196,8 @@ import {
   type ContractBindingTo,
   type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
+  egressPolicyIn,
+  egressPolicyHeld,
   ENVIRONMENT_SECRETS_DDL,
   environmentSecretsIn,
   type EnvironmentSecretRow,
@@ -477,6 +479,8 @@ type InstallProjectingStub = {
 const INSTALL_REPROJECT_ATTEMPTS = 10;
 /** #5265: the most tenants a script-holds read drains before it reads; more is refused, to be tried again. */
 const SCRIPT_HOLDS_DRAIN_MAX = 10;
+/** D-91: the most tenants' objects one call to delete an app asks, a step each; the call made again asks the rest. */
+const APP_DELETE_TENANTS_MAX = 100;
 /** K-68 3f, B3: the largest page of the fleet's scopes one read of the install indexes answers, and how many it reads at once. */
 const FLEET_SCOPES_PAGE_MAX = 200;
 const FLEET_SCOPES_FANOUT = 8;
@@ -662,6 +666,9 @@ import {
   TENANTS,
   writePeerBindingIn,
   writeBackgroundPauseIn,
+  judgeEgressPolicy,
+  setEgressPolicyIn,
+  type EgressPolicySet,
   writeServingHoldIn,
   writeServingNoticeIn,
   writeTenantNameIn,
@@ -826,6 +833,8 @@ import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjec
 import { DIRECTORY_OBJECT_REWIND_REFUSED, DIRECTORY_OBJECT_REWIND_TIME_HELD, type DirectoryObjectBookmarkForTime, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
+  EgressTenantPolicy,
+  EgressPolicyAnswer,
   AdminLogEntry,
   OnBehalfOf,
   PrincipalId,
@@ -2488,6 +2497,7 @@ export const REPLIED_METHODS = [
   'setTenantStatus',
   'setServingHold',
   'setBackgroundPause',
+  'setEgressPolicy',
   'markScopeStoresFenced',
   'reapTenant',
   'setTenantName',
@@ -4217,6 +4227,8 @@ export class ControlPlaneDO extends DurableObject {
     // D-88's hard cap at the allowance: when the tenant's payer's background pause lapses (NULL =
     // running). Written as the hold is, onto every tenant the payer pays for. See setBackgroundPause.
     this.addColumn('tenants', 'background_paused_until TEXT');
+    // D-91: the tenant's own egress policy per app (kernel `egress-policy.ts`). NULL narrows nothing.
+    this.addColumn('tenants', 'egress_policies TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.addColumn('hostnames', 'custom_hostname_id TEXT');
     this.addColumn('hostnames', 'validation_records TEXT');
@@ -5239,7 +5251,7 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover!.scopeWrite<TenantRowOpResult>(tenantId, { kind: 'tenantRow', op }).then((r) => r.row as T);
   }
 
-  private tenantRowRead(tenantId: string): Promise<(TenantRow & { serving_held_until: string | null; background_paused_until?: string | null }) | null> {
+  private tenantRowRead(tenantId: string): Promise<(TenantRow & { serving_held_until: string | null; background_paused_until?: string | null; egress_policies?: string | null }) | null> {
     return this.directoryCutover!.tupleRead(tenantId, { kind: 'tenantRow' });
   }
 
@@ -5542,7 +5554,7 @@ export class ControlPlaneDO extends DurableObject {
       // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
       adminArchiveKeyRecords(doRedactionSql(this.sql)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());
       const reaped = this.sql.exec(
-        "UPDATE tenants SET status = 'reaped', deleting_at = NULL WHERE tenant_id = ?",
+        "UPDATE tenants SET status = 'reaped', deleting_at = NULL, egress_policies = NULL WHERE tenant_id = ?",
         tenantId,
       ).rowsWritten > 0;
       // Its scopes were reaped one by one, each forgetting its own; any left over go here.
@@ -5744,6 +5756,41 @@ export class ControlPlaneDO extends DurableObject {
       }
     }
     return due;
+  }
+
+  /** D-91: the tenant's own egress policy for one app, set or taken away with its admin row (`HostAdmin.setEgressPolicy`). */
+  setEgressPolicy(tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit?: AdminEntryInput): EgressPolicySet | Promise<EgressPolicySet> {
+    if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+    // One kept for a name no app has would be the next app's of that name. Asked in the step that writes.
+    const judgeApp = () => {
+      if (policy !== null && !this.readVertical(vertical)) throw substratError('not_found', `unknown app '${vertical}'`);
+    };
+    if (this.tenantRowCutOver(tenantId)) {
+      return this.scopeStep(tenantId, async () => {
+        judgeApp();
+        // Judged here first, so a refusal keeps its code: one thrown in the object crosses the hop as text.
+        judgeEgressPolicy(await this.tenantRowRead(tenantId), tenantId, vertical, policy);
+        return this.tenantRowFirst<EgressPolicySet>(tenantId, { kind: 'egress', vertical, policy, audit: cutoverEntryOf(audit) });
+      });
+    }
+    judgeApp();
+    const store = { sql: this.sql, admin: (entry: unknown) => this.recordAdmin(entry as AdminEntryInput) };
+    return this.ctx.storage.transactionSync(() => setEgressPolicyIn(store, tenantId, vertical, policy, cutoverEntryOf(audit)));
+  }
+
+  /** D-91: the tenant's own egress policy for one app (`HostAdmin.egressPolicyOf`). */
+  egressPolicyOf(tenantId: string, vertical: string): EgressPolicyAnswer | Promise<EgressPolicyAnswer> {
+    if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => egressPolicyIn(r?.egress_policies ?? null, vertical));
+    const row = this.sql.exec('SELECT egress_policies AS held FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { held: string | null } | undefined;
+    return egressPolicyIn(row?.held ?? null, vertical);
+  }
+
+  /** D-91: the tenants keeping an egress policy for `vertical`, by this directory's copy of their rows, those with their own object apart. */
+  private egressPolicyHolders(vertical: string): { here: string[]; apart: string[] } {
+    const out = { here: [] as string[], apart: [] as string[] };
+    const rows = this.sql.exec('SELECT tenant_id, egress_policies AS held FROM tenants WHERE egress_policies IS NOT NULL').toArray() as { tenant_id: string; held: string }[];
+    for (const r of rows) if (egressPolicyHeld(r.held, vertical)) out[this.tenantRowCutOver(r.tenant_id) ? 'apart' : 'here'].push(r.tenant_id);
+    return out;
   }
 
   /** The background pause on a tenant's own row (`setBackgroundPause`), or null. */
@@ -8139,43 +8186,59 @@ export class ControlPlaneDO extends DurableObject {
    * or one being added (an open intent), or cannot be read. The copy is still read in the deleting unit
    * and refuses as before, so the index only adds refusals: an app is never deleted on one side's word
    * while the other holds an install. A difference between the two is logged as counts only.
+   *
+   * D-91: every tenant's own egress policy for the app goes with it, with an admin row on each such tenant,
+   * so an app registered under the freed name later starts with none. A tenant whose row is its own object's
+   * has it removed there first (`deleteVerticalApart`): one that cannot be reached refuses the delete. A delete
+   * refused on the way may have taken some tenants' lists already, which only an app no tenant has installed
+   * can meet, and the call made again takes the rest.
    */
-  deleteVertical(slug: string, audit?: AdminEntryInput, until?: string): void | Promise<void> {
+  deleteVertical(slug: string, audit?: AdminEntryInput, until?: string, nameTenant = false): void | Promise<void> {
     // #2501: one transaction, so the row and its ownership period close together. `until` is the
     // host's stamp, on the clock the period's `since` (the row's created_at) was read on. It is
     // optional and trailing so a caller from before it, sending (slug, audit), still closes the
     // period, on this DO's own reading of that clock; anything but an instant is refused.
     const closedAt = until === undefined ? verticalOwnerNow() : instant.parse(until);
     // The deleting unit, in this method so the directory-split inventory finds its `writeAndAudit` here.
+    // The registration this call is for, by its open ownership period (one each, never deleted): a later step
+    // may find the name another's, once a second delete has ended.
+    const registration = () => this.sql.exec('SELECT rowid AS id FROM _substrat_vertical_owners WHERE slug = ? AND until IS NULL', slug).toArray()[0]?.['id'];
+    const begun = registration();
+    const judge = (index?: InstallsHeld, log = false): NonNullable<ReturnType<ControlPlaneDO['readVertical']>> => {
+      const existing = this.readVertical(slug);
+      if (!existing || registration() !== begun) throw substratError('not_found', `unknown app '${slug}'`);
+      // An `archived` scope (a deleted app) still blocks — unarchive can bring it back — but the
+      // refusal names reap/restore, because the app itself is already gone.
+      const bound = this.countScopesForVertical(slug);
+      if (index && log) {
+        logInstallDiff('app delete', {
+          copyOnly: Math.max(0, bound.live - index.live) + Math.max(0, bound.archived - index.archived),
+          indexOnly: Math.max(0, index.live - bound.live) + Math.max(0, index.archived - bound.archived),
+        }, Date.now());
+      }
+      if (bound.live > 0) {
+        throw substratError('conflict', `app '${slug}' still backs ${bound.live} scope(s) — delete or rebind them first`);
+      }
+      if (bound.archived > 0) {
+        throw substratError('conflict',
+          `app '${slug}' still backs ${bound.archived} archived scope(s) — reap or restore them first`);
+      }
+      if (index && index.live + index.archived > 0) {
+        throw substratError('conflict',
+          `app '${slug}': its install index holds ${index.live + index.archived} install(s) (${index.archived} archived) the directory's copy does not — ` +
+            'delete, rebind or reap them first');
+      }
+      if (index && index.adding > 0) {
+        throw substratError('conflict', `app '${slug}' has ${index.adding} install(s) being added — try again once they have settled`);
+      }
+      return existing;
+    };
+    const forgotten = (tenantId: string) =>
+      cutoverEntryOf(audit && { ...audit, id: ulid(), action: 'setEgressPolicy', tenantId, vertical: slug });
     const deleteNow = (index?: InstallsHeld, closeHeld?: () => void): void => {
       let before: unknown = null;
       this.writeAndAudit(() => {
-        const existing = this.readVertical(slug);
-        if (!existing) throw substratError('not_found', `unknown app '${slug}'`);
-        // An `archived` scope (a deleted app) still blocks — unarchive can bring it back — but the
-        // refusal names reap/restore, because the app itself is already gone.
-        const bound = this.countScopesForVertical(slug);
-        if (index) {
-          logInstallDiff('app delete', {
-            copyOnly: Math.max(0, bound.live - index.live) + Math.max(0, bound.archived - index.archived),
-            indexOnly: Math.max(0, index.live - bound.live) + Math.max(0, index.archived - bound.archived),
-          }, Date.now());
-        }
-        if (bound.live > 0) {
-          throw substratError('conflict', `app '${slug}' still backs ${bound.live} scope(s) — delete or rebind them first`);
-        }
-        if (bound.archived > 0) {
-          throw substratError('conflict',
-            `app '${slug}' still backs ${bound.archived} archived scope(s) — reap or restore them first`);
-        }
-        if (index && index.live + index.archived > 0) {
-          throw substratError('conflict',
-            `app '${slug}': its install index holds ${index.live + index.archived} install(s) (${index.archived} archived) the directory's copy does not — ` +
-              'delete, rebind or reap them first');
-        }
-        if (index && index.adding > 0) {
-          throw substratError('conflict', `app '${slug}' has ${index.adding} install(s) being added — try again once they have settled`);
-        }
+        const existing = judge(index, true);
         // The last judgment before the writes: the index's close still holds by this directory's own clock.
         closeHeld?.();
         before = { slug, source: existing.source, ownerTenant: existing.owner_tenant };
@@ -8191,10 +8254,21 @@ export class ControlPlaneDO extends DurableObject {
         this.sql.exec('DELETE FROM vertical_versions WHERE vertical_slug = ?', slug);
         const changed = this.sql.exec('DELETE FROM verticals WHERE slug = ?', slug).rowsWritten > 0;
         if (changed) closeVerticalOwnerRow(doRedactionSql(this.sql), slug, closedAt);
+        const store = { sql: this.sql, admin: (entry: unknown) => this.recordAdmin(entry as AdminEntryInput) };
+        for (const t of this.egressPolicyHolders(slug).here) setEgressPolicyIn(store, t, slug, null, forgotten(t));
         return changed;
       }, audit && (() => ({ ...audit, before })));
     };
-    if (!installIndexWalksOn(this.env)) return deleteNow();
+    // Where a tenant's own object keeps a policy for the app, or may (this copy is behind it), those go first,
+    // one exclusive step for each, so the directory answers its other callers between two of them.
+    const run = (index?: InstallsHeld, closeHeld?: () => void): void | Promise<void> => {
+      const cutover = this.directoryCutover;
+      const max = this.appDeleteTenantsMax();
+      const first = cutover ? [...new Set([...cutover.behindTenants(max), ...this.egressPolicyHolders(slug).apart])].slice(0, max) : [];
+      if (!cutover || first.length === 0) return deleteNow(index, closeHeld);
+      return this.deleteVerticalApart(slug, first, () => judge(index), forgotten, () => deleteNow(index, closeHeld), nameTenant);
+    };
+    if (!installIndexWalksOn(this.env)) return run();
     // The index is closed to new installs in the unit that reads it, so none is registered between that read
     // and this delete. Reopened when the delete ends, whatever its outcome; one that never ends lapses with the lease.
     // Its lease is timed on this directory's own clock, from before the close is sent: the index's lease starts
@@ -8204,18 +8278,64 @@ export class ControlPlaneDO extends DurableObject {
     const sentAt = Date.now();
     return this.closeIndexForDelete(slug, closureId, leaseMs).then(async (held) => {
       try {
-        deleteNow(held, () => {
+        await run(held, () => {
           const elapsed = Date.now() - sentAt;
           if (elapsed >= leaseMs - installCloseMarginMs(leaseMs)) {
             throw substratError('unavailable',
               `the close of app '${slug}'s install index took too long to answer (${elapsed} ms of its ${leaseMs} ms lease), ` +
-                'so the app was not deleted and nothing was written. Try again.');
+                'so the app was not deleted. Try again.');
           }
         });
       } finally {
         await this.reopenIndexAfterDelete(slug, closureId);
       }
     });
+  }
+
+  /**
+   * `deleteVertical` where tenants keep their own row (K-68): one exclusive step for each of `tenants`, which
+   * brings this copy level with its object, judges the app, and takes the tenant's list for it. No step asks
+   * more than one object. The app's row, and with it the name, goes last: the step that deletes asks no object
+   * and refuses while a tenant is behind or a list is left in one, past the bound or saved on the way. A list
+   * taken is not asked for again. A refusal may go to whoever owns the app, so it names the tenant it waits for
+   * only where asked (`nameTenant`, for staff); the log always does, with the reason.
+   */
+  private async deleteVerticalApart(
+    slug: string, tenants: readonly string[], judge: () => unknown, forgotten: (tenantId: string) => CutoverAdminEntry | null,
+    deleteNow: () => void, nameTenant: boolean,
+  ): Promise<void> {
+    const cutover = this.directoryCutover!;
+    const refused = (tenantId: string, reason: string, text: string, ...err: unknown[]) => {
+      console.error(`app delete: '${slug}' was refused, to be tried again: ${reason}: ${tenantId}`, ...err);
+      return substratError('unavailable', `app '${slug}' was not deleted: ${text}${nameTenant ? ` (team ${tenantId})` : ''}; try again`);
+    };
+    const notApplied = "a team's own row is not yet applied here";
+    const reached = (tenantId: string, call: Promise<unknown>) =>
+      call.catch((err: unknown) => { throw refused(tenantId, 'its object was not reached', notApplied, err); });
+    for (const t of tenants) {
+      await this.exclusive(async () => {
+        await reached(t, cutover.catchUpScopes(t));
+        judge();
+        const row = this.sql.exec('SELECT egress_policies AS held FROM tenants WHERE tenant_id = ?', t).toArray()[0] as { held: string | null } | undefined;
+        if (!this.tenantRowCutOver(t) || !egressPolicyHeld(row?.held ?? null, slug)) return;
+        await reached(t, this.tenantRowFirst(t, { kind: 'egress', vertical: slug, policy: null, audit: forgotten(t) }));
+      });
+      // A step begun in the same turn goes ahead of every call that waited for this one.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    await this.exclusive(async () => {
+      judge();
+      const [behind] = cutover.behindTenants(1);
+      if (behind !== undefined) throw refused(behind, 'still behind its object', notApplied);
+      const [holder] = this.egressPolicyHolders(slug).apart;
+      if (holder !== undefined) throw refused(holder, 'its object still keeps a list for the app', "the teams' own lists for it are not all taken away yet");
+      deleteNow();
+    });
+  }
+
+  /** How many tenants' objects one call to delete an app asks. A host option: a test directory sets a small one. */
+  protected appDeleteTenantsMax(): number {
+    return APP_DELETE_TENANTS_MAX;
   }
 
   /**
