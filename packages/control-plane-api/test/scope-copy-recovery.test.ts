@@ -1172,7 +1172,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       const own = storeOf(SERVING, sid).tables;
       const serve = (ref: string) => host.admin.setVerticalServing(staff, slug, { ref, versionId: versions.v2, doClasses: [], migrationTag: ulid() });
       await serve(`${slug}-next`);
-      // This state remains only for an install bound before the door refused it, or while it was provisioning.
+      // A state from before this refusal.
       await host.admin.bindScopeVersion(staff, t, sid, versions.v1);
       await serve(SERVING);
       storesOf(refOf.get(versions.v1)!).set(sid, { tables: notes('on v1'), loadStamp: ulid(), revision: '1' });
