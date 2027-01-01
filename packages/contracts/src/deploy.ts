@@ -3941,6 +3941,12 @@ export const storedDeployManifest = deployManifest.extend({
    * Only the scopes of such a version can have their prune taken over from the pass. ABSENT: a version pushed before it.
    */
   platformLakePruneAsk: z.boolean().optional(),
+  /**
+   * K-69 (#3540): recorded at push beside the two above, whether this version's scopes take the prune, either way, only
+   * after their own alarm has judged it once, read from the bundle ({@link PLATFORM_LAKE_PRUNE_JUDGED_MARK}). Both
+   * marks above count only beside this one. ABSENT: a version pushed before it, which the pass keeps visiting.
+   */
+  platformLakePruneJudged: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

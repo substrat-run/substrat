@@ -7525,7 +7525,7 @@ function pruneAnswerFor(env: Env, rec: Scope, prune: unknown) {
     {
       selected: (r) => isPrimaryScope(r) && lakeBackstopSelects(env, r.vertical!),
       lakeOwned: async (r) => deliveryOfScope(env, r).lake === true && (await host.brokerRetirementVerdict(r).catch(() => 'unreadable')) === 'leaves',
-      askMark: (r) => host.lakePruneAsk(r).catch(() => false as const),
+      askMark: (r) => host.lakePruneAsk(r),
       recordReport: (r, report) => host.recordScopeReport(SWEEP_ACTOR, r.tenantId, r.id, report, Date.now()),
       behind: async (r) => {
         await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [r.id], remove: [], hour: -1 });

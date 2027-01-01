@@ -49,7 +49,9 @@ beforeAll(async () => {
       manifestJson: JSON.stringify({
         platformBroker: true,
         ...(kind === 'unmarked' ? {} : { platformBrokerSweepHandOff: true }),
-        ...(kind === 'handIn' || kind === 'handOut' ? { platformLakePruneHandOff: true } : {}),
+        ...(kind === 'handIn' || kind === 'handOut' ? { platformLakePruneHandOff: true, platformLakePruneJudged: true } : {}),
+        // The older mark alone: a version pushed before the scope checked that its own alarm had judged stays with the pass.
+        ...(kind === 'owned' ? { platformLakePruneHandOff: true } : {}),
       }),
     });
     await host.admin.setVerticalServing(staff, slug, { versionId, ref: `${kind}-${tail}`, doClasses: [], migrationTag: 'v1' });

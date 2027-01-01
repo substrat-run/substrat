@@ -5237,7 +5237,7 @@ function scopeClass(
     /**
      * #3540 (c), {@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}: the pass hands this scope its outbox prune
      * (`LAKE_PASS_NET=on`). The scope takes it only where it runs the version the pass saw (`versionId`),
-     * its own host names its executors, and its subscribers are the pass's; it then holds a hand-over until
+     * its own host names its executors, its subscribers are the pass's and its own alarm has judged once with them (`outboxPruneNotJudged`); it then holds a hand-over until
      * `leaseMs` from now and its alarm prunes. It deletes here only where the alarm has not yet deleted in
      * this hour, so the day the hand-over starts again is not a day without a prune. Anything else and the same call drops
      * any hand-over and prunes as the pass would, so one of the two prunes at a time, never neither (in the renewal hour a take before that hour's alarm run and the run itself may each delete one batch that day, in one object and by one rule).
@@ -5274,7 +5274,7 @@ function scopeClass(
         : outboxPruneHandOffRefusal(
             { versionId, digest: passDigest, leaseUntil, grantedAt: now, ...(retentionDays === undefined ? {} : { retentionDays }) },
             { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest: alarmIn.digest, nowMs: now },
-          );
+          ) ?? this.outboxPruneNotJudged(state, alarmIn.digest);
       const exportTypes = this.crossVertical.exportTypes();
       const broker = handedOffThrough === undefined ? {} : { handedOffThrough };
       const alarmDeletedThisHour = state?.deleted !== undefined && state.ranAt !== undefined && state.ranAt >= hourStart;
@@ -5307,22 +5307,36 @@ function scopeClass(
       );
       const refused = refusal ?? done.inactive;
       const mail = await this.settledMail(due, storedMail);
+      // Taken or refused, the alarm prune is armed where nothing has, and a lost wake armed again: a scope no compare visit
+      // ever reached is refused until its alarm has judged, so the refusal has to bring that run.
+      const late = state && outboxPruneAlarmStateOf(state, now) === 'overdue' ? { lateDays: outboxPruneLateDays(state, now) } : {};
+      if (scope.success && !('unavailable' in alarmIn) && !this.carriedAwayCopy && done.inactive === null) {
+        if (!state) {
+          state = { armedFor: hourStart + 86_400_000 };
+          await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
+        }
+        await this.armOutboxPrune(state.armedFor);
+      }
       const lap = {
         ...(done.lapDays === undefined ? {} : { lapDays: done.lapDays }),
         ...(done.undrainedHours === undefined ? {} : { undrainedHours: done.undrainedHours }),
         ...(done.alarmPruned === undefined ? {} : { alarmPruned: done.alarmPruned }),
       };
       if (refused !== null) {
-        const late = state && outboxPruneAlarmStateOf(state, now) === 'overdue' ? { lateDays: outboxPruneLateDays(state, now) } : {};
         return { pruned: done.pruned, handedOver: false, reason: refused.slice(0, 300), ...lap, ...late, ...mail };
       }
-      // Taken: the alarm prune is armed where nothing has, and a lost wake armed again.
-      if (!state && scope.success) {
-        state = { armedFor: hourStart + 86_400_000 };
-        await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
-      }
-      if (state) await this.armOutboxPrune(state.armedFor);
       return { pruned: done.pruned, handedOver: true, ...lap, ...mail };
+    }
+
+    /**
+     * #3540 (c), {@link PLATFORM_LAKE_PRUNE_JUDGED_MARK}: why the alarm may be given no prune yet, or null. It has judged once,
+     * deleting nothing, with the subscribers it has now: until then the pass prunes. Asked of both grants, since the day the
+     * owner names for `on` says nothing of one scope, or of an app selected after it.
+     */
+    private outboxPruneNotJudged(state: OutboxPruneAlarmState | undefined, digest: string): string | null {
+      if (state?.unavailable !== undefined) return `its alarm could judge nothing at its last run: ${state.unavailable}`;
+      if (!state?.last) return 'its own alarm has not judged its prune yet';
+      return state.last.digest === digest ? null : 'its own alarm last judged with other subscribers than it has now';
     }
 
     /**
@@ -5332,7 +5346,7 @@ function scopeClass(
      * and has not had acknowledged. A grant it gets is written as the one-run record the delete's own transaction checks and
      * removes. No door, no answer, an error, an old control plane or a refusal: nothing is written, nothing is deleted.
      */
-    private async askOutboxPrune(alarmIn: { digest: string } | { unavailable: string }, now: number): Promise<void> {
+    private async askOutboxPrune(state: OutboxPruneAlarmState, alarmIn: { digest: string } | { unavailable: string }, now: number): Promise<void> {
       try {
         const door = (this.env as ScopePromptEnv)[SCOPE_PROMPTS_BINDING];
         if (!door || runtime === 'facet') return;
@@ -5352,7 +5366,7 @@ function scopeClass(
           : !note ? "the app's host has noted no digest of its subscribers"
           : note.versionId !== version ? "the app's host noted its subscribers for another version"
           : note.digest !== alarmIn.digest ? "the app's host and the alarm name different subscribers"
-          : lifecycleRefusal(readLifecycle(this.switchSql()));
+          : this.outboxPruneNotJudged(state, alarmIn.digest) ?? lifecycleRefusal(readLifecycle(this.switchSql()));
         const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
         const prune: NonNullable<WakeKick['prune']> =
           cannot !== null
@@ -5406,7 +5420,7 @@ function scopeClass(
         const alarmIn = await this.alarmPruneSubscribers();
         // K-74: asks for the prune where the version carries the ask (the mark is this very method), then reads the boundary
         // just before the delete's transaction: the mark only moves forward, so an earlier read can only delete fewer rows.
-        await this.askOutboxPrune(alarmIn, now);
+        await this.askOutboxPrune(state, alarmIn, now);
         const handedOffThrough = await this.pruneHandedOffThrough();
         const next: OutboxPruneAlarmState = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000, ranAt: now };
         if ('unavailable' in alarmIn) next.unavailable = alarmIn.unavailable;

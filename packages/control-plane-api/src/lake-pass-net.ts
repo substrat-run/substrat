@@ -8,11 +8,16 @@
  *   nothing. One `lake-pass-net` line a pass counts what an `on` pass would have skipped, and every
  *   difference between the two prunes with its reason.
  * - `LAKE_PASS_NET=on:<apps>` (#3540 c): for such a scope whose running version carries the push mark
- *   (`platformLakePruneHandOff`), the pass calls only in the scope's own prune hour, 4 passes of 96, and
+ *   (`platformLakePruneHandOff` beside `platformLakePruneJudged`), the pass calls only in the scope's own prune hour, 4 passes of 96, and
  *   hands it the prune there (`takeOutboxPruneHandOff`); outside that hour it makes no call. The scope takes
  *   it or refuses it and prunes in the same call. Every other scope is pruned as under `compare`. `on` is
  *   honoured only beside `LAKE_PASS_NET_COMPARED_SINCE`, the day the compare figures were first read in that
  *   environment, with a whole day of them since: the owner's decision, written down. Without it `on` reads as `compare`.
+ *   **The day is written only when the compare line reads, for EVERY app `on` will name (`compare:` naming that app
+ *   alone), `compare.judged` and `compare.withRows` above 0 and `compare.differ` 0.** The date is one for the environment, so no
+ *   code holds it to an app: what the code holds is one scope at a time. A scope refuses its prune until its own alarm has
+ *   judged once with the subscribers it has now, and the pass prunes it meanwhile. A version pushed before that check is not
+ *   handed anything (`on.unmarked` counts its scopes) until its app is pushed again.
  *
  * Ownership is decided without a read per scope: the switch by tenant and app, and the census verdict of
  * the scope's running version (`brokerRetirementVerdict`), read once per version for the pass.
@@ -166,6 +171,7 @@ export class LakePassNetTally {
       skipped: 0,
       /** Marked scopes in their hour that an earlier pass of the hour already handed their prune: no call. */
       hourTaken: 0,
+      /** Owned scopes whose version lacks the push marks, one of them newer than the hand-over's: they stay with the pass until the app is pushed again. */
       unmarked: 0,
       taken: 0,
       refused: 0,
