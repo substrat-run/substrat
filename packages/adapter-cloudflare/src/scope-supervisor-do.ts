@@ -840,8 +840,9 @@ export function defineScopeSupervisorDO(
     #inflight = 0;
     /**
      * #3466: signed peer calls the facet answered as moved (`systemDoorMoved`: the scope restarted
-     * after the door's gate read it, and nothing ran), by a digest of their proof, until the proof
-     * expires (epoch ms). Their nonce stays spent, so the door's re-gated send of the same proof is
+     * after the door's gate read it; or `SupervisedReply.moved`: a later move overtook the call on its
+     * way from the object form's record; nothing ran either way), by a digest of their proof, until the
+     * proof expires (epoch ms). Their nonce stays spent, so the second send of the same proof is
      * still refused, but as `unavailable` (make the call again) rather than as a replay. Nothing is
      * admitted on it. In memory: a reset forgets it, and the re-sent call is refused as a replay.
      */
@@ -1370,7 +1371,7 @@ export function defineScopeSupervisorDO(
           }
           throw err;
         }
-        if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
+        if (admitted !== undefined && (reply.moved === true || isSystemDoorMoved(reply.value))) this.#movedPeer(admitted.digest, admitted.expiresAt);
         // The facet is a tombstone now (a rollback, or a carry): nothing is pushed from here again.
         if ((method === 'wipeCarried' || method === 'wipeCarriedPlatform') && reply.value === true) this.#closeMoved();
         // Only a facet that answers `cold` to an unarmed call is sent one: older facet code is always armed.
@@ -1523,7 +1524,7 @@ export function defineScopeSupervisorDO(
       });
       if (!verdict.ok) {
         if (verdict.reason === 'unverified' && verdict.wire === 'replay' && digest !== null && this.#movedOnce(digest)) {
-          return failure('unavailable', 'scope supervisor: a peer call refused for now: the scope restarted after its door read it, and nothing ran; make the call again');
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: the scope restarted or moved after its door read it, and nothing ran; make the call again');
         }
         if (verdict.reason === 'missing') {
           return failure('unavailable', 'scope supervisor: a peer call refused for now: it carries no signature; its sender does not sign for this deployment yet');

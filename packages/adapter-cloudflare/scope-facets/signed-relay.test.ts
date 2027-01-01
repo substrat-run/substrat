@@ -390,7 +390,7 @@ describe('the supervisor checks a peer call’s signed identity (#3466)', () => 
     // replay, and the proof admits neither.
     const outcomes = await Promise.allSettled([peerInvoke(host, call, proof), peerInvoke(host, call, proof)]);
     const reasons = outcomes.map((o) => (o.status === 'rejected' ? String((o.reason as Error).message) : 'ran'));
-    expect(reasons.filter((r) => /the scope restarted after its door read it, and nothing ran/.test(r))).toHaveLength(1);
+    expect(reasons.filter((r) => /the scope restarted or moved after its door read it, and nothing ran/.test(r))).toHaveLength(1);
     expect(reasons.filter((r) => NOT_SIGNED_HERE.test(r))).toHaveLength(1);
     // A further send is a replay too, and nothing ever ran.
     await expect(() => peerInvoke(host, call, proof)).rejects.toThrow(NOT_SIGNED_HERE);
@@ -401,6 +401,25 @@ describe('the supervisor checks a peer call’s signed identity (#3466)', () => 
     expect(await peerInvoke(host, again.call, again.proof)).toEqual({ binId });
     expect(await binExists(host, t, s, binId)).toBe(true);
     await expect(() => peerInvoke(host, again.call, again.proof)).rejects.toThrow(NOT_SIGNED_HERE);
+  });
+
+  // The other way a facet says it: a later move overtook the call between the host's read of the scope's
+  // record and its arrival (`ServedCall`). The host asks the record once more and sends the same proof again.
+  it.each([
+    { from: 'the router', sign: {}, send: peerInvoke, options: undefined },
+    { from: 'the control plane, queued', sign: { iss: 'platform' }, send: queuedInvoke, options: { queued: true } },
+  ] as const)('tells a call from $from that a later move overtook to call again, never that it is refused for good', async ({ sign, send, options }) => {
+    const { t, s } = await pinnedScope();
+    const { proof, call, binId } = await peerCallTo(t, s, sign);
+    const scope = e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)) as unknown as {
+      serveCall(method: string, args: unknown[], routedUnder: number): Promise<unknown>;
+    };
+    const args = [call.operation, call.input, principalId.parse(ulid()), t, s, undefined, undefined, undefined, true, options, undefined, undefined, call.caller, undefined, undefined, undefined, proof];
+    expect(await scope.serveCall('invoke', args, 999)).toEqual({ moved: true });
+    await expect(() => send(host, call, proof)).rejects.toThrow(FOR_NOW);
+    // Its proof stays spent, and nothing ran.
+    await expect(() => send(host, call, proof)).rejects.toThrow(NOT_SIGNED_HERE);
+    expect(await binExists(host, t, s, binId)).toBe(false);
   });
 
   /** Two scopes of one tenant: production's install of the target app, and a named environment's pair of it (D-83). */
