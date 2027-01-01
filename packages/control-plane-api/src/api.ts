@@ -8751,6 +8751,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     );
     const holding: string[] = [];
     const left: { ref: string; mark: string }[] = [];
+    // Thrown once every script was asked: rows that another one has say more. One that never can say comes before one that cannot now.
+    let unsaid: DataNotWhereServed | undefined;
+    const silent = (e: DataNotWhereServed): void => { if (!unsaid || unsaid.status === 503) unsaid = e; };
     for (const ref of [...serving.earlier.map((m) => m.ref), serving.ref]) {
       try {
         const holder = await options.resolveVerticalRef(ref, scope);
@@ -8766,23 +8769,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const listed = scriptsListed.get(c) ?? listingOnce({ listScripts: options.listNamespaceScripts });
         scriptsListed.set(c, listed);
         if (await noLongerThere(listed, ref, e)) {
-          throw refused(409, `${script} is gone: the dispatch namespace has no such script, so nobody can say whether it held rows of the scope, and sending this again does not change that`,
-            'a script of the app that may have held its data is gone');
+          silent(refused(409, `${script} is gone: the dispatch namespace has no such script, so nobody can say whether it held rows of the scope, and sending this again does not change that`,
+            'a script of the app that may have held its data is gone'));
+          continue;
         }
         const said = e instanceof Error ? e.message : String(e);
         // What `retryTransient` tries again is what may pass; any other answer is the same the next time.
         if (!(e instanceof ControlPlaneError) || e.status === 0 || e.status === 408 || e.status === 429 || (e.status >= 500 && e.status !== 501)) {
-          throw refused(503, `${script} could not say whether it holds rows of it (${said})`, 'a script of the app could not say whether it holds its data');
+          silent(refused(503, `${script} could not say whether it holds rows of it (${said})`, 'a script of the app could not say whether it holds its data'));
+          continue;
         }
         const tooOld = e.status === 501 || isRouteMiss(e);
-        throw refused(409, `${script} ${tooOld ? 'was built before it could say' : 'does not say'} whether it holds rows of it (${said}), and sending this again does not change that. ` +
-          'A release onto that script, built with a current kernel, can say', 'a script of the app cannot say whether it holds its data');
+        silent(refused(409, `${script} ${tooOld ? 'was built before it could say' : 'does not say'} whether it holds rows of it (${said}), and sending this again does not change that. ` +
+          'A release onto that script, built with a current kernel, can say', 'a script of the app cannot say whether it holds its data'));
       }
     }
     if (holding.some((ref) => ref !== to && ref !== serving.ref)) {
       throw refused(409, `its rows are in ${holding.map((ref) => `'${ref}'`).join(' and ')}. App '${slug}' is served from '${serving.ref}' now, and moved to '${to}' the ` +
         "scope would be served without the rows an earlier major's script holds", "an earlier major's script holds its data");
     }
+    if (unsaid) throw unsaid;
     // A copy whose data went to the serving script, and is there, is what a move leaves.
     const astray = left.filter(({ mark }) => !(holding.length > 0 && carriedAwayTo(mark) === serving.ref));
     if (astray.length === 0) return;

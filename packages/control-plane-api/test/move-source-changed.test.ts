@@ -56,7 +56,7 @@ describe('a move whose source changes after its copy was read', () => {
   ];
   /** `found`: a scope with data in every script but the one it runs on. `listing`: its tables are asked for.
    *  What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
-  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; marks?: Record<string, string>; wiping?: () => void | Promise<void>; unmarked?: string } = {};
+  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; lookAlike?: string; marks?: Record<string, string>; wiping?: () => void | Promise<void>; unmarked?: string } = {};
   /** The copies a reconcile reached, as `<script> <scope>`. */
   const reconciled: string[] = [];
   const deployment = (ref: string): VerticalClient =>
@@ -86,8 +86,14 @@ describe('a move whose source changes after its copy was read', () => {
             ? Object.entries({ _substrat_migrations: 4, _substrat_tuples: 2, find: 0, find_data: 2, find_idx: 0, find_docsize: 0, find_config: 1 })
               .map(([name, rowCount]) => ({ name, rowCount, system: name.startsWith('_') }))
             : []),
+          // The app's own, named as an index and the tables behind one.
+          ...(ref === hooks.lookAlike
+            ? Object.entries({ catalog: 0, catalog_data: 1, catalog_idx: 0, catalog_config: 0 }).map(([name, rowCount]) => ({ name, rowCount, system: false }))
+            : []),
         ];
       },
+      // Asked for the virtual tables alone: `find` is one, and `catalog` is not.
+      queryScope: async () => ({ columns: ['name'], rows: ref === hooks.platformRows ? [['find']] : [], truncated: false }),
       /** `marks`: where the copy a script left of the scope went, by script. Such a store is not held, as a current one answers. */
       readTombstoneTable: async (sid: string) => ({
         table: '_substrat_meta', columns: ['key', 'value'],
@@ -337,6 +343,7 @@ describe('a move whose source changes after its copy was read', () => {
     delete hooks.wiping;
     delete hooks.platformRows;
     delete hooks.marks;
+    delete hooks.lookAlike;
     delete hooks.unmarked;
   });
   afterAll(async () => {
@@ -1523,6 +1530,23 @@ describe('a move whose source changes after its copy was read', () => {
       await asItWas(w);
     });
 
+    it('is refused for rows in a table of the app that is only named as one behind a text index', async () => {
+      const w = await world();
+      hooks.lookAlike = w.earlier;
+      const res = await w.adopt();
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`its rows are in '${w.earlier}'. `)]);
+      await asItWas(w);
+    });
+
+    it('is refused for rows an earlier script has, also while the serving one cannot say', async () => {
+      const w = await world();
+      w.fill(w.earlier);
+      hooks.listing = silent(w.current);
+      const res = await w.adopt();
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`its rows are in '${w.earlier}'. `)]);
+      await asItWas(w);
+    });
+
     it.each(['its rows are in the serving script', 'neither has a row of its own', 'the earlier script does not hold it'])('goes through where %s', async (where) => {
       const w = await world();
       if (where.startsWith('its rows')) w.fill(w.current);
@@ -1673,6 +1697,14 @@ describe('a move whose source changes after its copy was read', () => {
       expect((await w.adopt()).status).toBe(409);
     });
 
+    it('a bind of one still provisioning, its rows in the serving script alone, is refused as it was before an earlier major counted', async () => {
+      const w = await world({ status: 'provisioning' });
+      w.fill(w.current);
+      const res = await post(`/tenants/${t}/scopes/${w.sid}/version`, { versionId: w.v2 });
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('ask them')]);
+      await asItWas(w);
+    });
+
     it.each([['has its rows in the earlier script', 409], ['has a script that cannot say', 503]] as const)('for the whole app, one that %s is named and the others are adopted', async (_, status) => {
       const w = await world({ installs: 3 });
       if (status === 409) w.fill(w.earlier);
@@ -1700,7 +1732,7 @@ describe('a move whose source changes after its copy was read', () => {
       const w = await world();
       const hurried = createControlPlaneApi({ ...options, provisionRetryDelaysMs: [600_000], moveWaitsCapMs: 5 });
       let asked = 0;
-      hooks.listing = (ref) => { asked++; silent(w.earlier)(ref); };
+      hooks.listing = (ref) => { if (ref === w.earlier) asked++; silent(w.earlier)(ref); };
       const res = await hurried.request(`${w.app_}/adopt-serving`, { method: 'POST', headers, body: '{}' });
       expect([res.status, asked]).toEqual([503, 2]);
     });
