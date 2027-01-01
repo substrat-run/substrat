@@ -241,12 +241,21 @@ async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor
  * version that follows it. A script that serves both classes sends this read on to the facet and answers no such mark,
  * except while a rollback is between its seal and its route. One that predates the read (404, 501) holds no record.
  */
-async function refuseHeldInFacet(scope: Scope, script: string, holder: VerticalClient, retry: Retry): Promise<void> {
-  let to: string | null;
+export async function heldInFacet(holder: VerticalClient, scopeId: ScopeId, retry: Retry): Promise<boolean> {
   try {
-    to = await retry(() => carriedAwayTo(holder, scope.id));
+    return (await retry(() => carriedAwayTo(holder, scopeId)))?.startsWith(CLASS_MOVE_MARK_PREFIX) ?? false;
   } catch (e) {
-    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return;
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return false;
+    throw e;
+  }
+}
+
+/** {@link heldInFacet}, asked by a move: refused where it is so, and where the script cannot say. */
+async function refuseHeldInFacet(scope: Scope, script: string, holder: VerticalClient, retry: Retry): Promise<void> {
+  let held: boolean;
+  try {
+    held = await heldInFacet(holder, scope.id, retry);
+  } catch (e) {
     throw new InstallLeft(
       409,
       `'${script}' could not say whether a facet holds scope ${scope.id} there (${e instanceof Error ? e.message : String(e)}), so nothing was loaded ` +
@@ -254,7 +263,7 @@ async function refuseHeldInFacet(scope: Scope, script: string, holder: VerticalC
       'the script it goes to could not say whether a facet holds it there, so it is served as it was; promote this version again',
     );
   }
-  if (!to?.startsWith(CLASS_MOVE_MARK_PREFIX)) return;
+  if (!held) return;
   throw new InstallLeft(
     409,
     `'${script}' keeps scope ${scope.id} in a facet, and the version it runs does not serve it from there, so nothing was loaded there and nothing ` +

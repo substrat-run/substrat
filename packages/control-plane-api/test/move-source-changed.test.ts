@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { SCOPE_COPY_LEASE_MS, moveMarkOf, previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, moveMarkOf, previewScopeSlug, supersedeMajor, ulid } from '@substrat-run/kernel';
 import { migrationDigestOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { SCOPE_STORE_BINDING, heldManifest } from './held-manifest.js';
 import {
@@ -56,7 +56,7 @@ describe('a move whose source changes after its copy was read', () => {
   ];
   /** `found`: a scope with data in every script but the one it runs on. `listing`: its tables are asked for.
    *  What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
-  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; wiping?: () => void | Promise<void>; unmarked?: string } = {};
+  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; wiping?: () => void | Promise<void>; unmarked?: string; mark?: (ref: string) => string | null } = {};
   /** The copies a reconcile reached, as `<script> <scope>`. */
   const reconciled: string[] = [];
   const deployment = (ref: string): VerticalClient =>
@@ -73,6 +73,10 @@ describe('a move whose source changes after its copy was read', () => {
         return { tables: tables(ids), loadStamp, revision: String(revision) };
       },
       databaseSize: async () => 1024,
+      readTombstoneTable: async () => {
+        const to = hooks.mark?.(ref) ?? null;
+        return { table: '_substrat_meta', columns: ['key', 'value'], rows: to === null ? [] : [[CARRIED_AWAY_KEY, JSON.stringify({ to, at: '2026-10-03T00:00:00.000Z' })]] };
+      },
       listScopeTables: async (sid: string) => {
         const during = sid === hooks.scope ? hooks.listing?.(ref) : undefined;
         if (during) await during;
@@ -322,6 +326,7 @@ describe('a move whose source changes after its copy was read', () => {
     delete hooks.wiping;
     delete hooks.platformRows;
     delete hooks.unmarked;
+    delete hooks.mark;
   });
   afterAll(async () => {
     vi.unstubAllGlobals();
@@ -853,6 +858,25 @@ describe('a move whose source changes after its copy was read', () => {
         expect([res.status, await res.text()]).toEqual([status, expect.stringMatching(why)]);
         expect([l.both(), wipes, of(l.sid, '')]).toEqual([before, 0, []]);
         expect(await resolutions(l.sid)).toEqual([]);
+      });
+
+      it.each([
+        ['keeps the scope in a facet its version does not serve', () => 'scope-class:supervised', /keeps the scope in a facet.*supervisor class there, then look again/],
+        ['cannot say whether a facet holds the scope', down, /could not say whether a facet holds scope/],
+      ] as const)('a script that %s is shown as that, and nothing there is let go', async (_, says, why) => {
+        const l = await leftBehind();
+        // As its object shows it: no data, and sign-in records beside it, which alone could be let go.
+        storeOf(l.to, l.sid).ids = [];
+        for (const ref of [l.from, l.to]) signIn.fill(ref, t, l.sid);
+        const records = await signIn.held(l.to, t, l.sid);
+        const seen = ((await l.shown()) as { left: { marker: unknown } }).left.marker;
+        hooks.mark = (ref) => (ref === l.to ? says() : null);
+        expect(await l.shown()).toMatchObject({ left: null, refusal: expect.stringMatching(why), signInRecords: 'not-known' });
+        const res = await l.letGo(seen);
+        expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(why)]);
+        expect(await signIn.held(l.to, t, l.sid)).toEqual(records);
+        expect(await resolutions(l.sid)).toEqual([]);
+        expect((await l.move()).status).toBe(409);
       });
 
       it.each<[string, (l: Left) => void]>([

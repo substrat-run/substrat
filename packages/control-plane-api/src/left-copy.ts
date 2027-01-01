@@ -2,7 +2,7 @@ import { namesSpineTable, type PlatformActorId, type Scope } from '@substrat-run
 import { VIRTUAL_TABLE_SHADOW_SUFFIXES, isPrimaryScope, type HostAdmin, type LoadMarker, type ScopeCopyRole } from '@substrat-run/kernel';
 import { listAllScopeScriptCopies } from './scope-copy-cleanup.js';
 import { holdsData } from './scope-held.js';
-import { accountedFor } from './scope-move-seal.js';
+import { accountedFor, heldInFacet } from './scope-move-seal.js';
 import { onlyInKeptCopy, recordsRefuseAMove, scriptKeepsNoSignInStore, signInRecordsIn, signsInAnyone } from './sign-in-move.js';
 import type { SignInRecords } from './sign-in-records.js';
 import { isScopeNotHeld, type VerticalClient } from './vertical-client.js';
@@ -112,6 +112,14 @@ export async function leftCopyIn(
   const nothing = (refusal: string, signInRecords: LeftAnswer['signInRecords'] = 'none'): LeftAnswer => ({ left: null, refusal, signInRecords, records: null });
   if (route === null) return nothing(`the platform has no record of the script scope ${scope.id} runs on, so its only data may be in '${script}'`, 'not-known');
   if (route === script) return nothing(`scope ${scope.id} is served from '${script}'`, 'not-known');
+  // A move onto it is refused for this too, and what the script shows of the scope is not what it keeps.
+  try {
+    if (await heldInFacet(holder, scope.id, retry)) {
+      return nothing(`'${script}' keeps the scope in a facet, and the version it runs does not serve it from there: serve a version with the supervisor class there, then look again`, 'not-known');
+    }
+  } catch (e) {
+    return nothing(`'${script}' could not say whether a facet holds scope ${scope.id} there (${e instanceof Error ? e.message : String(e)}): look again`, 'not-known');
+  }
   // Before the tables, so that a write between the two is after the marker.
   const at = await retry(() => holder.loadMarker(scope.id));
   const tables = await countsIn(holder, scope, retry);
