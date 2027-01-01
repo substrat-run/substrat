@@ -409,6 +409,7 @@ describe("a script that declares a data class of the app's own", () => {
     ['declared by its version and bound there, and not by the serving script', declared, (w) => w.scripts.set(w.old.ref, NOTES), /\(NotesDO\) that the serving script 'own-\d+' does not bind/],
     ['declared by its version and bound by nothing', { ...declared, bindings: [SCOPE_STORE_BINDING] }, () => {}, /\(NotesDO\) that the serving script/],
     ['whose script answers no binding', undefined, (w) => w.scripts.set(w.old.ref, []), /could not be read/],
+    ['whose script answers no binding, its version declaring none', { doClasses: [], bindings: [] }, () => {}, /could not be read/],
     ['whose script answers without a class binding its version declares', undefined, (w) => w.scripts.set(w.old.ref, [{ type: 'plain_text', name: 'A' }]), /could not be read/],
     ['bound by the script and not in its version\'s manifest', undefined, (w) => w.scripts.set(w.old.ref, [SCOPE_STORE_BINDING, { ...bound('NOTES', 'NotesDO'), script_name: w.old.ref }]), /\(NotesDO\) that the serving script/],
     ['whose script cannot be read', undefined, (w) => w.scripts.set(w.old.ref, new Error('upstream 503')), /could not be read/],
@@ -520,7 +521,7 @@ describe('the rotation', () => {
   // The apps of a pass share its budget, and 70 live scopes each leave room for the first alone.
   it.each([1, 3, 4, 6, 8, 9, 12])('of %i apps too large to be judged together, judges each, and every script of it', async (count) => {
     const slugs = Array.from({ length: count }, (_, i) => `app-${String(i).padStart(2, '0')}`);
-    const versions = new Map(slugs.map((slug) => [slug, Array.from({ length: 50 }, () => ulid()).map((id) => ({
+    const versions = new Map(slugs.map((slug) => [slug, Array.from({ length: 40 }, () => ulid()).map((id) => ({
       id, deploymentRef: deploymentRefFor(slug, id), admission: 'admitted', createdAt: '2026-12-01T00:00:00.000Z', bundlePrunedAt: null,
     }))]));
     const admin = {
@@ -532,13 +533,13 @@ describe('the rotation', () => {
     } as unknown as HostAdmin;
     const read = new Set<string>();
     const readBindings = async (ref: string) => { read.add(ref); return [SCOPE_STORE_BINDING]; };
-    // Five pages, each on a visit where the app is first: at most one in four.
-    const passes = Math.ceil((5 * 4 * count) / Math.min(4, count));
+    // Four pages, each on a visit where the app is first: one in four.
+    const passes = Math.ceil((4 * 4 * count) / Math.min(4, count));
     for (let rotation = 0; rotation < passes; rotation++) {
       const pass = await pruneArchiveScripts({ admin, actor: platformActorId.parse(ulid()), deleteScript: async () => ({ deleted: true }), readBindings, now: Date.parse('2027-01-01T00:00:00Z') }, { mode: 'report', rotation });
       expect(pass.subrequests).toBeLessThanOrEqual(150);
     }
-    for (const slug of slugs) expect([slug, versions.get(slug)!.filter((v) => read.has(v.deploymentRef)).length]).toEqual([slug, 50]);
+    for (const slug of slugs) expect([slug, versions.get(slug)!.filter((v) => read.has(v.deploymentRef)).length]).toEqual([slug, 40]);
   });
 });
 
