@@ -56,6 +56,8 @@ Needs `ENVIRONMENT_RECORDED_CONNECTIONS=on` in the control plane (TEST sets it; 
 6. **Connect, in a browser, at each environment's preview address** (sign in there first: each preview has its
    own sign-in). Press **Store connection**. The platform's form opens: type `https://shop.invalid`, `ck_invented`
    and `cs_invented`, and save. Back on the page, press **Bind it**. Expect *Bind asked.* in both.
+   The bind is not made by the press: it is a request the platform's drain runs after it, so give it that
+   moment before the next step.
 7. **Take the recording off `refused`:**
    `substrat environment connector-recording refused woocommerce --remove`. Its connection stays, and nothing
    asks the store: the choice is still `recorded-connections`, so every call it makes is refused, as one with no
@@ -98,6 +100,6 @@ order through the control plane's own connection relays (`relayConnectionUpsert`
 provider's check made to throw) and then the real routed dispatch and the connector's own code over a SQLite host:
 the same request answered in the first environment and refused in the second, and the mock store asserting it
 received nothing. It does **not** run what a push
-deploys: this app's module, routes and page, the sign-in, the HTTP doors the route calls
-(`/internal/connections/upsert` and `/bind`, whose logic the suite does run), the router, and the drain of the environment's own scope on
-TEST. Those are what the steps above show.
+deploys: this app's module, routes and page, the sign-in, the platform's connect-credential form the page sends
+you to, the connection-bind request the drain runs after **Bind it** (whose relay cores the suite does run), the
+router, and the drain of the environment's own scope on TEST. Those are what the steps above show.
