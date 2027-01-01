@@ -562,8 +562,6 @@ export const INDEX_VALUE_EXPORTS = [
   // K-70: a scope's studio admission, a record both adapters' directories carry.
   'SCOPE_STUDIO_ADMISSIONS_DDL',
   'SCOPE_TYPE_META_KEY',
-  // #3540: the codes a scope's failed visit is kept and shown as, one list for both adapters and the staff read.
-  'SCOPE_VISIT_FAILURES',
   // #3316: the binding names the uploader (control-plane-api) injects and the scope host
   // (adapter-cloudflare) reads to count its rows by origin; neither may import the other.
   'SCOPE_WORK_BINDING',
@@ -2005,8 +2003,6 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeTypePlanOfManifest',
   'scopeTypeRoleRefusal',
   'scopeTypeRuns',
-  // #3540: the code of whatever a visit threw.
-  'scopeVisitFailureOf',
   'scopesSwitchedOffFor',
   // K-74: a relay failure's text screened against erasure tombstones; the pure host's per-app relay edges reuse it.
   'screenRelayError',
