@@ -135,7 +135,7 @@ async function leftBy(holder: Partial<Pick<VerticalClient, 'moveSeal'>>, scopeId
 }
 
 /** The directory's current routing decision, with no fallback to a different script. */
-async function routeOf(input: ScopeCopyCleanup, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
+async function routeOf(input: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
   const scope = await input.admin.getScopeRecord(input.actor, tenantId, scopeId);
   return scope ? routeOfScope(input, scope) : null;
 }
@@ -559,7 +559,9 @@ const wentThereSince = async ({ admin, actor }: ScopeCopyCleanup, copy: ScopeScr
  * A call that got no answer may still run, so its mark is left to end by itself, and a pass before that does nothing here.
  * `until`: inside the mark still, by which what `act` sends is to be done.
  */
-async function whileRoutedTo<T>(input: ScopeCopyCleanup, copy: ScopeScriptCopy, route: string, act: (until: number) => Promise<T>): Promise<T | null> {
+export async function whileRoutedTo<T>(
+  input: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, copy: Pick<ScopeScriptCopy, 'tenantId' | 'scopeId'>, route: string, act: (until: number) => Promise<T>,
+): Promise<T | null> {
   const asked = Date.now();
   const marked = await input.admin.markScopeMove?.(input.actor, copy.tenantId, copy.scopeId, ulid());
   if (marked && 'refused' in marked) return null;

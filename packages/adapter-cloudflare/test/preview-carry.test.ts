@@ -287,6 +287,9 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     const ref = route!.deploymentRef!;
     return { ref, bodies: bodiesIn(await hostOf.get(ref)!.exportScopeLocal(route!.scopeId)) };
   };
+  const lastMark = new Map<string, string>();
+  /** The mark a wipe under way, or one that gave no answer, left on the scope comes to its end, as it does by itself after a while. */
+  const markRunsOut = (sid: ScopeId) => dir.admin.releaseScopeSettings!(staff, t, sid, moveMarkOf(lastMark.get(sid)!));
   const push = async (tag: string, v: keyof typeof version, extra: object = {}) => {
     const res = await api.request(`/verticals/${slug}/previews`, {
       method: 'POST',
@@ -352,6 +355,12 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     // The directory. Its own scope namespace is not any version's: a hosted control plane
     // serves no vertical's storage.
     dir = new CloudflareScopeHost({ scope: env.PC_SCOPE, controlPlane: env.PC_CONTROL_PLANE, secretBox });
+    const give = dir.admin.markScopeMove!.bind(dir.admin);
+    dir.admin.markScopeMove = async (actor, tenant, sid, moveId) => {
+      const given = await give(actor, tenant, sid, moveId);
+      if ('mark' in given) lastMark.set(sid, moveId);
+      return given;
+    };
     await dir.admin.createTenant(staff, { id: t, slug: `carry-${t.toLowerCase()}`, name: 'Carry Co' });
     // PRIVATE (owned, unlisted), so each push self-admits, as a builder's does.
     await dir.admin.registerVertical(staff, { slug, name: 'Carry Vert', source: 'cli', ownerTenant: t });
@@ -662,6 +671,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       };
       expect((await push('retry-wipe', 'v2')).status).toBe(200);
       delete hooks.wipe;
+      await markRunsOut(p.scopeId);
       expect(bodiesIn(await hostFor('v1').exportScopeLocal(p.scopeId))).toEqual(['kept until retry']);
       const report = await retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) });
       expect(report.done).toBeGreaterThan(0);
@@ -1497,6 +1507,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       hooks.wipe = aWipe.hook;
       const a = bindTo(p.scopeId, 'v2');
       await aWipe.reached;
+      await markRunsOut(p.scopeId);
       expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
       // B carries v1 → v3 and is held after its re-check of v1; then the late write lands on v1.
       const bHeld = holdFirst((ref, sid) => ref === refOf.get(version.v1) && sid === p.scopeId);
@@ -1924,6 +1935,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       hooks.wipe = held.hook;
       const a = bindTo(p.scopeId, 'v2');
       await held.reached;
+      await markRunsOut(p.scopeId);
       expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
       held.release();
       expect((await a).status).toBe(200);
@@ -1949,6 +1961,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       hooks.wipe = held.hook;
       const a = bindTo(p.scopeId, 'v2');
       await held.reached;
+      await markRunsOut(p.scopeId);
       expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
       hooks.release = async (_ref, sid) => { if (sid === p.scopeId) await onRelease(sid); };
       held.release();
@@ -1973,14 +1986,12 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const onV1 = (ref: string, sid: ScopeId) => ref === v1 && sid === p.scopeId;
       hooks.wipe = async (ref, sid) => { if (onV1(ref, sid)) throw new Error('no answer'); };
       expect((await bindTo(p.scopeId, 'v2')).status).toBe(200);
+      await markRunsOut(p.scopeId);
       const held = holdFirst(onV1);
       hooks.wipe = held.hook;
-      const marks = vi.spyOn(dir.admin, 'markScopeMove');
       const pass = retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) });
       await held.reached;
-      const taken = marks.mock.calls.filter(([, , sid]) => sid === p.scopeId).at(-1)![3];
-      marks.mockRestore();
-      if (mark === 'run out') await dir.admin.releaseScopeSettings!(staff, t, p.scopeId, moveMarkOf(taken));
+      if (mark === 'run out') await markRunsOut(p.scopeId);
       const landed = async () => { held.release(); await pass; };
       const seen = async () => ({
         marked: (await hostFor('v1').keptCopyLocal(p.scopeId)) !== null,
@@ -1991,6 +2002,19 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       });
       return { ...p, onV1, landed, seen };
     };
+    it('a rollback while the wipe of a push is under way is refused, and made once that is over', async () => {
+      const p = await fresh('push-wiping', 'rb data');
+      const held = holdFirst((ref, sid) => ref === refOf.get(version.v1) && sid === p.scopeId);
+      hooks.wipe = held.hook;
+      const pushing = bindTo(p.scopeId, 'v2');
+      await held.reached;
+      expect((await bindTo(p.scopeId, 'v1')).status).toBe(409);
+      held.release();
+      expect((await pushing).status).toBe(200);
+      expect(bodiesIn(await hostFor('v1').exportScopeLocal(p.scopeId))).toEqual([]);
+      expect((await bindTo(p.scopeId, 'v1')).status).toBe(200);
+      expect(await served(p.hostname)).toEqual({ ref: refOf.get(version.v1), bodies: ['rb data'] });
+    });
     it('a rollback while the wipe of a clean-up is under way is refused, and made once that is over', async () => {
       const p = await passBeforeItsWipe('pass-marked-out', 'standing');
       // Nor does another pass over the same entry end the mark of this one, or wipe beside it.
@@ -2098,6 +2122,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       hooks.wipe = async (ref, sid) => { if (onV1(ref, sid)) throw new Error('no answer'); };
       expect((await bindTo(p.scopeId, 'v2')).status).toBe(200);
       delete hooks.wipe;
+      await markRunsOut(p.scopeId);
       await back(p.scopeId);
       let asked = 0;
       hooks.kept = async (ref, sid) => { if (onV1(ref, sid)) asked += 1; };
