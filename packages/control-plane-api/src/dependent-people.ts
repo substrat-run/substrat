@@ -11,20 +11,13 @@
  */
 import { errorCodeOf, peopleOfManifestJson, shredStatusNoteOf, type DependentErasure, type DependentNotReached, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
-import { runningVersionOf } from './platform-scope-stores.js';
+import { RunningVersionNotOnRecord, runningVersionOf } from './platform-scope-stores.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { followBinding, changePeople, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /** A page of versions read while judging a scope whose serving script names no version. */
 const VERSION_PAGE = 100;
-
-/** A live install whose running version is not on record: the erasure is refused whole, in words staff can act on. */
-export class RunningVersionNotOnRecord extends ControlPlaneError {
-  constructor(scope: Pick<Scope, 'id' | 'vertical'>) {
-    super(404, `the running version of the install ${scope.id} of ${scope.vertical} is not on record, so whether it holds the person is not known`);
-  }
-}
 
 /**
  * The dependent scopes of `master`'s tenant: each one whose running version declares `people.master` as `master`'s app,

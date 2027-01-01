@@ -415,7 +415,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import type { TenantStudioEnd } from './tenant-studio-end.js';
-import { dependentsOf, erasePersonAtScope, heldNeverTried, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason, RunningVersionNotOnRecord } from './dependent-people.js';
+import { dependentsOf, erasePersonAtScope, heldNeverTried, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
 import { EraseMarkOwed, markErasedSignIns, unmarkedSignIn, type SignInStores } from './erased-in-old-copies.js';
 import {
   BINDABLE_INSTALL_STATUSES,
@@ -452,7 +452,7 @@ import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import { dependentErasure, owedErasure, shredErasedNoteOf, shredStillOwedNoteOf, shredUnconfirmedAppOf, type ShredUnconfirmedApp, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus, type StrandedCopy } from '@substrat-run/contracts';
 import { approvalFor, PublishApprovalRefused, projectsOf, publishNeeds, teamsNamed, type PublishPerson, type PublishSide } from './publish-approval.js';
-import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
+import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion, RunningVersionNotOnRecord } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
@@ -2118,9 +2118,9 @@ const OWED_REASONS: Readonly<Record<number, string>> = {
   504: "a copy's deployment did not answer in time",
 };
 const owedReasonOf = (err: unknown, status: number): string =>
-  err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` : `${status}: ${err instanceof RunningVersionNotOnRecord ? err.message : err instanceof z.ZodError
+  err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` : `${status}: ${err instanceof z.ZodError
     ? 'an answer the platform could not read, from a copy or a store'
-    : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
+    : err instanceof RunningVersionNotOnRecord ? err.message : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
 
 /** The wait before an owed erasure's next try, after `attempts` tries: the ladder's rung. */
 const owedRung = (attempts: number): number => Date.parse(nextOwedErasureAt('2000-01-01T00:00:00.000Z', attempts)) - Date.parse('2000-01-01T00:00:00.000Z');
