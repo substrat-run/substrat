@@ -382,6 +382,7 @@ import {
   sessionPlatformAuth,
   UNSAFE_devPlatformActorAuth,
   drainScopePlatformRequests,
+  scopeMoveRefusalOf,
   fileStaleIntents,
   staleIntentAfterMs,
   intentDrainNetCompare,
@@ -715,6 +716,8 @@ import {
   DRAIN_KICK_LATER_TRY_MS,
   HELD_SCOPE_REST_MS,
   KICK_LATER_TRY,
+  MOVING_SCOPE_REST_MS,
+  SHUT_SCOPE_REST_MS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
@@ -788,6 +791,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     const keep: string[] = [];
     let intentsLeft = true;
     let held = false;
+    let move: 'moving' | 'moved' | undefined;
     // Taken whatever the run does, so a record is never held past the run it was carried to.
     const carried = takeCarried(t, s, returns, Date.now());
     // Only from a kick that asked for the intents: a lake kick's record says nothing of the ask before it.
@@ -811,6 +815,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // The scope is reaped: nothing is left to drain, now or later, so its drain object ends.
       if (report.gone) return { gone: true };
       held = report.held === true;
+      move = report.move;
       // #3540: what this drain left pending, in the tenant due index, where the setting selects the app.
       await noteIntentDue(env, storage, t, s, report);
       // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
@@ -856,12 +861,14 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // G (#3473): and what a retired scope's broker left behind is asked for once as the broker's (`as-broker`).
       if (left !== 'done') more.push('events', ...(byBroker || left === 'as-broker' ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
-    if (held) {
+    if (held || move) {
       // The intents of a held scope wait, with every name they were asked under; the lake's part was served above.
       // Its own wake is told to stop asking (`drainScopeAnswer`), so what waits is this object's once it is back.
+      // A scope a move holds waits the same way, for a short time: the ask its store makes once it is opened ends the rest.
       const names = wants === null ? ['intents'] : [...wants].filter((w) => w !== 'events' && w !== BROKER_LAKE_KICK && w !== LAKE_BACKLOG_KICK);
       const waiting = [...new Set([...names, RETURNED_KICK])];
-      return more.length > 0 ? { more: [...more, ...waiting] } : { rest: { ms: HELD_SCOPE_REST_MS, wants: waiting } };
+      const ms = held ? HELD_SCOPE_REST_MS : move === 'moving' ? MOVING_SCOPE_REST_MS : SHUT_SCOPE_REST_MS;
+      return more.length > 0 ? { more: [...more, ...waiting] } : { rest: { ms, wants: waiting } };
     }
     return { more, ...(intentsLeft ? {} : { later: false as const }), ...(keep.length > 0 ? { keep } : {}) };
   },
@@ -7510,7 +7517,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
       };
       // Told to stop only once its drain object has the ask: a lost kick left nothing behind to run it from.
       if (heldNow && answer.drain !== 'lost') wake.platformRequests = 'pass';
-      // The last drain found the scope held where its own record says active: its tenant is. The same answer, heard
+      // The last drain found the scope held where its own record says active: its tenant is, or a move held its store. The same answer, heard
       // on the scope's second ask, since no ask reads the tenant. This kick ends the rest, so it is looked at again now.
       // A scope still being provisioned rests too, and is told nothing: its activation kicks nothing, so its own asks
       // are what runs its requests.
@@ -8097,7 +8104,11 @@ export function timedDrain<A extends unknown[], R>(
 }
 
 /** What a scope's drain reports when it never reached a queue at all (#1840). */
-export type ScopeDrainReport = PlatformDrainReport & { unreachable?: boolean };
+export type ScopeDrainReport = PlatformDrainReport & {
+  unreachable?: boolean;
+  /** Beside `unreachable`: a move holds the store, which named none of its requests, so none ran (`scopeMoveRefusalOf`). */
+  move?: 'moving' | 'moved';
+};
 
 /**
  * Whether a scope has a queue to drain and a deployment to drain it through (#1840). A scope
@@ -8364,7 +8375,7 @@ async function drainOneScope(
   const attempted: string[] = [];
   const environmentPeerCalls = environmentPeerCallsFor(env);
   const backgroundPause = drainBackgroundPauseFor(env, host, t, vertical);
-  const report = await drainScopePlatformRequests(
+  const report: ScopeDrainReport = await drainScopePlatformRequests(
     client,
     // #3695: the scope's delivery mode rides the pending read, for a deployment with no scope wake
     // to be told on (the auth-server's journal); a kernel scope ignores it.
@@ -8500,7 +8511,12 @@ async function drainOneScope(
       ...(intentDrainNetSelects(intentDrainNetFor(env), vertical) ? { reportOldest: true } : {}),
       attempted,
     },
-  );
+  ).catch((err: unknown): ScopeDrainReport => {
+    const move = attempted.length === 0 ? scopeMoveRefusalOf(err) : null;
+    if (!move) throw err;
+    return { drained: 0, done: 0, failed: 0, pending: 0, unreachable: true, move };
+  });
+  if (report.move) return { ...report, attempted };
   await fileStaleIntents({
     list: (filter) => host.admin.listOpsFailures(SWEEP_ACTOR, filter),
     record: (entry) => host.admin.recordOpsFailure({ actor: SWEEP_ACTOR, ...entry }),

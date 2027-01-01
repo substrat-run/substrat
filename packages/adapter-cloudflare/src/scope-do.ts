@@ -14405,6 +14405,7 @@ function scopeClass(
      * outcome afterwards, exactly the executor-drain shape (read here, effect there).
      */
     pendingPlatformRequests(): PlatformRequestRawRow[] {
+      this.assertMayRunRequests();
       return this.sql
         .exec(
           `SELECT ${PLATFORM_REQUEST_COLUMNS}
@@ -14419,6 +14420,7 @@ function scopeClass(
      * intents the scope holds. The kernel's reader, as the pure host runs it.
      */
     pendingPlatformRequestPage(after: string | null): PendingPlatformRequestRawPage {
+      this.assertMayRunRequests();
       return readPendingPlatformRequestPage(
         (query, ...params) => this.sql.exec(query, ...params).toArray(),
         after,
@@ -14427,6 +14429,7 @@ function scopeClass(
 
     /** One pending intent by id, or null: what a caller after one request reads, not the backlog. */
     pendingPlatformRequestById(id: string): PlatformRequestRawRow | null {
+      this.assertMayRunRequests();
       return readPendingPlatformRequest((query, ...params) => this.sql.exec(query, ...params).toArray(), id);
     }
 
@@ -17735,7 +17738,11 @@ function scopeClass(
         return { done: true };
       }).then(async (answer) => {
         // A store served again does its own work again: its alarm armed nothing while it was left, or awaited its move.
-        if (call.act === 'open' && 'done' in answer) await this.armAlarmBy(Date.now());
+        // Nor was it told that what waits in it is its own to ask for (`noteServed`), where it was still shut when the platform said it is served.
+        if (call.act === 'open' && 'done' in answer) {
+          await this.wakeForLoadedWork();
+          await this.armAlarmBy(Date.now());
+        }
         return answer;
       });
     }
@@ -17748,6 +17755,12 @@ function scopeClass(
       const seal = moveSealInForce(this.moveSeal, Date.now());
       if (seal?.side !== 'source') return null;
       return seal.left ? scopeMovedRefusal() : scopeMovingRefusal();
+    }
+
+    /** A request read here is run by the platform and settled here. So a store that would refuse the settle refuses the read, in the same words: none runs twice. */
+    private assertMayRunRequests(): void {
+      const refused = this.moveSealRefusal();
+      if (refused) throw refused;
     }
 
     /** The writes a shut store takes: an erasure, which waits for no move, a kept copy's own mark, and what a move brings after its load. */

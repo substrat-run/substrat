@@ -409,6 +409,7 @@ export {
 export {
   isTerminalDispatchFailure,
   isTerminalProviderError,
+  scopeMoveRefusalOf,
   providerErrorStatus,
   RETRYABLE_CLIENT_STATUSES,
 } from './provider-error.js';
