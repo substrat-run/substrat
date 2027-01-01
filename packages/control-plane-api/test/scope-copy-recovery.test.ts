@@ -1141,10 +1141,12 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       const own = storeOf(SERVING, sid).tables;
       const serve = (ref: string) => host.admin.setVerticalServing(staff, slug, { ref, versionId: versions.v2, doClasses: [], migrationTag: ulid() });
       await serve(`${slug}-next`);
-      expect((await bindV1(sid)).status).toBe(200);
+      // As a bind before the route refused one left it: on a version's script, with its own store where its app resolved.
+      await host.admin.bindScopeVersion(staff, t, sid, versions.v1);
       await serve(SERVING);
       storesOf(refOf.get(versions.v1)!).set(sid, { tables: notes('on v1'), loadStamp: ulid(), revision: '1' });
-      expect((await post(sid, 'adopt-serving', {})).status).toBe(409);
+      const res = await post(sid, 'adopt-serving', {});
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('that no move on record left there')]);
       expect(storeOf(SERVING, sid).tables).toEqual(own);
     });
   });
