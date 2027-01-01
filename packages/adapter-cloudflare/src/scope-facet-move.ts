@@ -328,15 +328,15 @@ export interface FacetMoveProgressFacts {
   sourceReadAt: number | null;
   /** When this scope last emitted an event (its newest outbox id's time), epoch ms. */
   lastEventAt: number | null;
-  /** Where a live transition claim on the scope points (a wake's toward the facet, a rollback's toward the object form), or null. */
-  claim: ScopeClass | null;
+  /** Who holds the scope's transition claim now: a wake running this, another transition, or nobody. */
+  run: NonNullable<FacetMoveRunProgress['run']>;
 }
 
 /**
  * How far a move under way has come (`facetMoveRunProgress` in contracts), from its registration and what the
  * scope keeps anyway. Null when nothing runs: no registration, or one that stopped by itself.
  */
-export function facetMoveProgressOf(registration: FacetMoveRegistration | null, facts: FacetMoveProgressFacts): FacetMoveRunProgress | null {
+export function facetMoveProgressOf(registration: Omit<FacetMoveRegistration, 'progressAt'> | null, facts: FacetMoveProgressFacts): FacetMoveRunProgress | null {
   if (!registration || registration.stopped) return null;
   const times = {
     ...(facts.sourceReadAt !== null && registration.copy ? { sourceReadAt: new Date(facts.sourceReadAt).toISOString() } : {}),
@@ -344,7 +344,7 @@ export function facetMoveProgressOf(registration: FacetMoveRegistration | null, 
   };
   const tryNumber = registration.attempts + 1;
   if (facts.sealed) return { phase: 'sealed', try: tryNumber, ...times };
-  const run = facts.claim === 'supervised' ? 'running' : facts.claim === 'object' ? 'held' : 'idle';
+  const { run } = facts;
   const copy = registration.copy;
   if (!copy) return { phase: 'waiting', run, try: tryNumber, ...times };
   const phase = copy.loaded && copy.text && 'done' in copy.text ? 'checking' : copy.final ? 'loading' : 'copying';
@@ -419,6 +419,12 @@ export const facetMoveTriesDetail = (tries: number, lastError: string, stalledTw
   'the scope is served by its own object, whole. A scope that takes writes all through a copy may never seal: ask again in a ' +
   'quiet hour, which starts the count afresh, or withdraw the move. Withdraw it before promoting a version built on an older ' +
   'adapter, which tries a stopped move again without this bound';
+
+/** `facetMoveTriesDetail` for a rollback by wakes: the facet serves, and the copy wiped is the object form's. */
+export const facetRollbackTriesDetail = (tries: number, lastError: string): string =>
+  `the rollback failed ${tries} tries that copied and stopped by itself (last: ${lastError}). The facet serves the scope, whole, and the ` +
+  'copy in its own object is wiped. A scope that takes writes all through a copy may never seal: ask again in a quiet hour, which ' +
+  'starts the count afresh, or withdraw the rollback';
 
 /**
  * How far a paused copy got (row 27 step 4: a scope too large for one wake). The source keeps the

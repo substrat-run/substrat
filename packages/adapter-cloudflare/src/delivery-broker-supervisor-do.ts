@@ -182,7 +182,7 @@ export const BROKER_FACET_KEY = PLATFORM_BROKER_FACET_KEY;
  * pinned adapter and kernel, so the broker runs the kernel its scopes run, as the platform's supplied
  * broker does by forwarding to the class the vertical's kernel registered.
  *
- * An upload carries it as a Text module only behind the control plane's `SCOPE_FACETS` switch. A
+ * An upload carries it as a Text module only behind the control plane's `BROKER_FACETS` switch. A
  * supervisor with no packaged facet fails the call that needed it, loudly, rather than serving a broker
  * of another kernel.
  */

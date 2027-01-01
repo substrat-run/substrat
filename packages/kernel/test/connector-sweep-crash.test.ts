@@ -441,6 +441,27 @@ describe('the attempt marker in place of an attempt row per sweep', () => {
     expect(landedWhile).toEqual(['failed:open', 'skipped:open', 'unsupported:open', 'ok:open']);
   });
 
+  it("an ok row carries the sweeper's notes, each once, and a failed one leaves them out", async () => {
+    const clock = { now: T0 };
+    const id = cid();
+    const w = world({ [id]: 'acme' }, clock);
+    const notes = ['s1', 's2'].map((scopeId) => ({ scopeId, said: 'the account is closed for the day' }));
+    const written: [string, string | null | undefined][] = [];
+    const results: ConnectorSweepOptions['sweepers'][string][] = [
+      async () => ({ found: 2, failed: [], notes }),
+      async () => ({ found: 2, failed: [] }),
+      async () => ({ found: 2, failed: [{ scopeId: 's1', error: 'refused' }], notes }),
+    ];
+    for (const sweeper of results) {
+      await runConnectorSweep(w.host, options(w, clock, { acme: sweeper }, {
+        recordSweepRun: async (e) => { written.push([e.outcome, e.error]); },
+        connectionLandings: { read: async () => ({ kind: 'none' }), binders: {}, binderFor: () => ({ list: async () => [], bind: async () => undefined }) },
+      }));
+      clock.now += 15 * MIN;
+    }
+    expect(written).toEqual([['ok', 'the account is closed for the day'], ['ok', undefined], ['failed', expect.not.stringContaining('closed for the day')]]);
+  });
+
   it('a failed row that never lands keeps the attempt open, so a pass ending there is told as a died sweep', async () => {
     const clock = { now: T0 };
     const id = cid();

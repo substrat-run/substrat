@@ -1169,7 +1169,13 @@ adapter judges it inside the unit that acts on the row. `unbindHostname` answers
 writes nothing; `listHostnames` leaves held rows out unless asked (`held`); a reap, of one scope or of a tenant, leaves them; and `bindHostname`
 refuses another tenant as it refuses any taken name, until the tenant is reaped and twelve
 months have passed since the scope was archived. Staff release one with `free`, naming the
-holder. A custom domain set `active` on a deployment with no custom-hostname provisioner has no
+holder. One team keeps at most `KEPT_ADDRESS_LIMIT` (20) of them (#5796): `archiveScope` judges that
+in its own unit and releases the team's longest archived ones, as many as it added and no more, so a
+team already over the limit stays where it is. It never releases a name of the scopes it archives,
+answers the released names, and writes an `unbindHostname` admin row for each. Staff raise the number
+for one team with the quota of its `kept-addresses` entitlement; a lower quota does not lower it.
+`keptAddresses` answers the count, the limit and a forecast for a dialog.
+A custom domain set `active` on a deployment with no custom-hostname provisioner has no
 id to tell it by, and is held too; the staff release is the way out.
 
 This corrects the earlier getScope-only rationale: CP-less deployments do not consult

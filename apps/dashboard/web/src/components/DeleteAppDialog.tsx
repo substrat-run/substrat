@@ -3,6 +3,7 @@ import { Button, Checkbox, Dialog, Input } from '@substrat-run/ui/wa';
 import { api, type AppRow } from '../lib/api';
 import { DEV_MOCK } from '../lib/mock';
 import { downloadAppExport } from '../lib/export-download';
+import { KeptAddressNote, useKeptAddressForecast } from './KeptAddressForecast';
 
 /**
  * D-84: whether the team's app list shows this app as a plugin of another (the fleet read's host link):
@@ -73,6 +74,7 @@ export function DeleteAppDialog({
       setExporting(false);
     }
   };
+  const forecast = useKeptAddressForecast(teamId, open ? [app.app_scope_id] : []);
   const exportOffered = !plugin || exported !== null || withoutExport;
   return (
     <Dialog
@@ -81,7 +83,7 @@ export function DeleteAppDialog({
       danger
       confirmLabel="Delete app"
       onCancel={() => { onClose(); setConfirm(''); setExported(null); setWithoutExport(false); setExportErr(null); }}
-      confirmDisabled={confirm !== app.name || !exportOffered}
+      confirmDisabled={confirm !== app.name || !exportOffered || forecast.state === 'loading'}
       onConfirm={async () => {
         const refused = await onDeleted(plugin ? { exportOffered: true } : undefined);
         if (refused === 'export-first') setRefusedAsPlugin(true);
@@ -91,6 +93,7 @@ export function DeleteAppDialog({
         <div style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
           You cannot undo this. The moment you confirm:
           <div>→ {app.hostname ? <span style={{ fontFamily: 'var(--font-mono)' }}>{app.hostname}</span> : 'the app hostname'} goes dark, and stays kept for your team</div>
+          <KeptAddressNote forecast={forecast} />
           <div>→ members lose access to this app</div>
           <div>→ its data is deleted, with every snapshot and test environment copied from it</div>
           <div style={{ marginTop: 8 }}>

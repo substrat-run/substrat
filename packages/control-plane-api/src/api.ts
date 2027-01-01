@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
 import { egressTenantPolicySchema, platformHostBuildState, type PlatformHostBuild, type EgressPolicyAnswer, type EgressPolicyView } from '@substrat-run/contracts';
@@ -105,6 +105,7 @@ import {
   findingStatus,
   findingStatusInput,
   listPageQuery,
+  LIST_PAGE_MAX,
   matchesOutboundHost,
   pageOf,
   platformRequestFilter,
@@ -452,7 +453,7 @@ import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import { dependentErasure, owedErasure, shredErasedNoteOf, shredStillOwedNoteOf, shredUnconfirmedAppOf, type ShredUnconfirmedApp, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus, type StrandedCopy } from '@substrat-run/contracts';
 import { approvalFor, PublishApprovalRefused, projectsOf, publishNeeds, teamsNamed, type PublishPerson, type PublishSide } from './publish-approval.js';
-import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
+import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion, RunningVersionNotOnRecord } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
@@ -766,6 +767,7 @@ import {
   ownReservedModule,
   reservedModuleName,
 } from './platform-entry.js';
+import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
 import {
   extractedMigrationsDigest,
   extractedMigrationsProblem,
@@ -797,7 +799,7 @@ import {
 } from './wire-walk.js';
 import { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireFaults, WireFleetTooLarge, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
-import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage } from './wire-readiness.js';
+import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_REASONS, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage, type WireReadinessBounds } from './wire-readiness.js';
 import {
   peerCallReport,
   readPeerCallsInParts,
@@ -1232,6 +1234,8 @@ export interface ControlPlaneApiOptions {
    * answers 501.
    */
   wireSettings?: WireSettingsApi;
+  /** Replaces parts of `WIRE_READINESS_BOUNDS`, how `POST /wire-auth/readiness` bounds a page's settings reads and time. */
+  wireReadinessBounds?: Partial<WireReadinessBounds>;
   /** #1722: how long a copy move owns its ledger entries, and so how long its restore may land
    *  (`CopyRestoreFence`). `SCOPE_COPY_LEASE_MS` unless a test needs a lease it can outlive. */
   copyLeaseMs?: number;
@@ -1364,17 +1368,23 @@ export interface ControlPlaneApiOptions {
   /** The largest request body read whole, its snapshot not sent last: `BUFFERED_SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
   bufferedSourceRequestBytesMax?: number;
   /**
-   * Ship a supervised scope's facet (#3466, Track B): a push whose bundle carries one is uploaded with
-   * the Worker Loader it is loaded through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET`, which
-   * `substrat push` asks for. A supervised broker's facet rides the same switch
-   * (`PLATFORM_FEATURE_BROKER_FACET`, scope-facets.md §8). Absent ⇒ off: such a push is refused, and
-   * nothing is listed. A version accepted while it was on is never refused at a later upload.
+   * Ship a supervised scope's facet (#3466, Track B) for these apps (exact registry IDs, or `all`,
+   * `facetApps`): a push whose bundle carries one is uploaded with the Worker Loader it is loaded
+   * through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET` in its answer to `substrat push`'s
+   * question about the app. Any other app's such push is refused, unless the app already runs one
+   * (`facetsRunBy`). Absent ⇒ none. A version accepted once is never refused at a later upload.
    */
-  scopeFacets?: boolean;
+  scopeFacetApps?: ReadonlySet<string> | 'all';
+  /**
+   * The same for a supervised broker's facet (`PLATFORM_FEATURE_BROKER_FACET`, scope-facets.md §8), which
+   * is one-way for the script that runs it: a list of its own, never opened by `scopeFacetApps`, and only
+   * of use beside it, since a broker's facet ships only beside a scope's.
+   */
+  brokerFacetApps?: ReadonlySet<string> | 'all';
   /**
    * Serve an app's routes facet (25d A, scope-facets.md §9): a push whose bundle carries one
    * (`PLATFORM_ROUTES_FACET_MODULE`) is uploaded with the platform's routes module in front of its entry,
-   * and the plane lists `PLATFORM_FEATURE_ROUTES_FACET`. Its own switch, beside `scopeFacets` and only
+   * and the plane lists `PLATFORM_FEATURE_ROUTES_FACET`. Its own switch, beside `scopeFacetApps` and only
    * for a release whose scopes are supervised. Absent ⇒ off: such a push is refused, and nothing is
    * listed. A version accepted while it was on is never refused at a later upload.
    */
@@ -2059,6 +2069,8 @@ type Vars = {
    * `x-substrat-request-id` header. A failure's reference reuses it, so the caller quotes one id.
    */
   substratInvocationId?: string;
+  /** Which facets the app this request is about may push (`facetsOpenTo`), for the features header. Unset: no app was asked about. */
+  facetsOpen?: Facets;
 };
 
 /** A failure's reference: the request's own id where the host minted one, else a fresh ULID. */
@@ -2121,7 +2133,7 @@ const OWED_REASONS: Readonly<Record<number, string>> = {
 const owedReasonOf = (err: unknown, status: number): string =>
   err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` : `${status}: ${err instanceof z.ZodError
     ? 'an answer the platform could not read, from a copy or a store'
-    : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
+    : err instanceof RunningVersionNotOnRecord ? err.message : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
 
 /** The wait before an owed erasure's next try, after `attempts` tries: the ladder's rung. */
 const owedRung = (attempts: number): number => Date.parse(nextOwedErasureAt('2000-01-01T00:00:00.000Z', attempts)) - Date.parse('2000-01-01T00:00:00.000Z');
@@ -4025,6 +4037,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings$/, pin: 'path' },
   // The installs bound to this one by a contract: what an archive of it is refused for.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bound-installs$/, pin: 'path' },
+  // #5796: how many platform addresses the tenant's archived apps keep, and what an archive would release.
+  { method: 'GET', re: /\/tenants\/[^/]+\/kept-addresses$/, pin: 'path' },
   // D-84: the tenant's plugin installs and the host each is bound to, for the dashboard's app list.
   { method: 'GET', re: /\/tenants\/[^/]+\/plugin-hosts$/, pin: 'path' },
   // D-89 (row 14): the installs bound to this one for contracts, which a delegation through a contract reaches.
@@ -4578,14 +4592,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // scope sweeper. The CLI asks before omitting one and refuses on silence, which is what an
   // older plane answers.
   const advisory = options.cliAdvisory;
+  const facetsNamed = (slug: string | undefined): Facets => ({
+    scope: selectsApp(options.scopeFacetApps, slug), broker: selectsApp(options.brokerFacetApps, slug),
+  });
+  const openFacetFeatures = (open: Facets): string[] =>
+    // A broker's facet ships only beside a scope's.
+    open.scope ? [PLATFORM_FEATURE_SCOPE_FACET, ...(open.broker ? [PLATFORM_FEATURE_BROKER_FACET] : [])] : [];
   app.use('*', async (c, next) => {
     await next();
     c.header(PLATFORM_FEATURES_HEADER, [
       PLATFORM_FEATURE_SCOPE_SWEEPER,
       ...(options.sourceBuilds ? [PLATFORM_FEATURE_SOURCE_BUILDS] : []),
       ...(options.sourceBuilds?.toolchain ? [PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN] : []),
-      // #3466: a supervised broker's facet rides the same switch as the scope's.
-      ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_BROKER_FACET] : []),
+      // #3466: the facets the app asked about may push, or with no app in hand, those every app may.
+      ...openFacetFeatures(c.get('facetsOpen') ?? facetsNamed(undefined)),
       // 25d A: a routes facet, behind its own switch.
       ...(options.routesFacets ? [PLATFORM_FEATURE_ROUTES_FACET] : []),
       // RFC §6.4: the platform's own host as a release's main module, behind its own switch.
@@ -12278,13 +12298,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * applied answer (logged at error level, the `asked` row standing); after a failed call the call's
    * own error is the answer. A non-`ControlPlaneError` is thrown.
    */
+  type FacetMoveAnswered = FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack | FacetRollbackRequested | FacetRollbackWithdrawn;
   type FacetMoveStep =
-    | { ok: true; outcome: string; class?: ScopeClassName; answer: FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack }
+    | { ok: true; outcome: string; class?: ScopeClassName; answer: FacetMoveAnswered }
     | { ok: false; outcome: string; error: ControlPlaneError };
   const facetMoveStep = async (
     c: Context<{ Variables: Vars }>,
     at: { tenantId: TenantId; scopeId: ScopeId; vertical: VerticalClient },
-    action: FacetMoveWaveInput['action'],
+    action: FacetMoveAudit['action'],
   ): Promise<FacetMoveStep> => {
     const record = (outcome: string, cls?: ScopeClassName) =>
       c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action, outcome, ...(cls ? { class: cls } : {}) });
@@ -12329,20 +12350,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   const facetMoveStepAsked = async (
     c: Context<{ Variables: Vars }>,
     at: { tenantId: TenantId; scopeId: ScopeId; vertical: VerticalClient },
-    action: FacetMoveWaveInput['action'],
+    action: FacetMoveAudit['action'],
     record: (outcome: string, cls?: ScopeClassName) => Promise<void>,
     unwritten: (outcome: string) => (e: unknown) => void,
     strandedBy: () => Promise<string | null>,
   ): Promise<FacetMoveStep> => {
     await record('asked');
-    let answer: FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack;
+    let answer: FacetMoveAnswered;
     try {
       answer =
         action === 'request'
           ? await at.vertical.requestFacetMove(at.scopeId)
           : action === 'withdraw'
             ? await at.vertical.withdrawFacetMove(at.scopeId)
-            : await at.vertical.rollbackScopeFromFacet(at.tenantId, at.scopeId);
+            : action === 'request-rollback'
+              ? await at.vertical.requestFacetRollback(at.scopeId)
+              : action === 'withdraw-rollback'
+                ? await at.vertical.withdrawFacetRollback(at.scopeId)
+                : await at.vertical.rollbackScopeFromFacet(at.tenantId, at.scopeId);
     } catch (e) {
       const outcome = e instanceof ControlPlaneError ? `failed-${e.status}` : 'failed';
       await record(outcome).catch(unwritten(outcome));
@@ -12373,6 +12398,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const w = answer as FacetMoveWithdrawn;
       outcome = 'refused' in w ? w.refused : w.withdrawn ? 'withdrawn' : 'not-registered';
       cls = 'class' in w ? w.class : undefined;
+    } else if (action === 'request-rollback') {
+      outcome = 'refused' in answer ? answer.refused : 'registered';
+    } else if (action === 'withdraw-rollback') {
+      outcome = 'refused' in answer ? answer.refused : (answer as { withdrawn: boolean }).withdrawn ? 'withdrawn' : 'not-registered';
     } else {
       outcome = 'rolled-back';
       cls = 'object';
@@ -12424,6 +12453,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json(step.answer);
   });
 
+  /** The refusal of a rollback, now or by wakes, of a scope no facet serves; null where one does. */
+  const noFacetToRollBack = (c: Context<{ Variables: Vars }>, state: FacetMoveStateWire) =>
+    state.class === 'supervised'
+      ? null
+      : refuse(
+          c,
+          'conflict',
+          state.registration
+            ? 'no facet serves this scope, so there is nothing to roll back; a move registered on it has not finished: withdraw it to stop it (refused while a run of the move holds the scope; ask again once that run ends). Nothing was asked'
+            : 'no facet serves this scope, so there is nothing to roll back. Nothing was asked',
+          { reason: state.registration ? 'move-registered' : 'not-moved' },
+        );
+
   app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback', async (c) => {
     const at = await facetMoveScope(c, 'rolling a scope back out of a facet');
     if ('refused' in at) return at.refused;
@@ -12437,19 +12479,72 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
-    if (state.class !== 'supervised') {
-      const reason = state.registration ? 'move-registered' : 'not-moved';
+    const nothing = noFacetToRollBack(c, state);
+    if (nothing) return nothing;
+    const step = await facetMoveStep(c, at, 'rollback');
+    if (!step.ok) return relayRefusal(c, step.error);
+    return c.json(step.answer);
+  });
+
+  // The same rollback run by the moved scope's own wakes, for one too large for the call above: asked, read
+  // (`rollback` in the state read, `GET …/facet-move`) and withdrawn as a move is. Both doors read the state
+  // first, and a version of the app built before them, whose state has no `rollback`, is refused and not asked.
+  const facetRollbackDoor = async (c: Context<{ Variables: Vars }>, verb: string) => {
+    const at = await facetMoveScope(c, verb);
+    if ('refused' in at) return { refused: at.refused } as const;
+    try {
+      const state = await at.vertical.facetMoveState(at.scopeId);
+      if (state.rollback !== undefined) return { ...at, state } as const;
+      // A scope its own object serves has nothing to roll back, whatever its version can do.
+      const refused = noFacetToRollBack(c, state) ?? refuse(
+        c,
+        'conflict',
+        'the version of the app that serves this scope cannot run a rollback by the scope\'s own wakes: it was built before that was possible. Push and promote a version built on a current release, then ask again. Nothing was asked',
+        { reason: 'rollback-by-wakes-unsupported' },
+      );
+      return { refused } as const;
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return { refused: relayRefusal(c, e) } as const;
+      throw e;
+    }
+  };
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback/request', async (c) => {
+    const at = await facetRollbackDoor(c, 'rolling a scope back out of a facet');
+    if ('refused' in at) return at.refused;
+    const nothing = noFacetToRollBack(c, at.state);
+    if (nothing) return nothing;
+    const step = await facetMoveStep(c, at, 'request-rollback');
+    if (!step.ok) return relayRefusal(c, step.error);
+    if (step.outcome !== 'registered') {
       return refuse(
         c,
         'conflict',
-        state.registration
-          ? 'no facet serves this scope, so there is nothing to roll back; a move registered on it has not finished: withdraw it to stop it (refused while a run of the move holds the scope; ask again once that run ends). Nothing was asked'
-          : 'no facet serves this scope, so there is nothing to roll back. Nothing was asked',
-        { reason },
+        step.outcome === 'no-class'
+          ? 'the version of the app that serves this scope binds no supervisor class, so its wakes cannot read the facet; nothing was registered'
+          : 'the move of this scope has not finished, or the scope was rolled back meanwhile; nothing was registered. Read where it stands and ask again',
+        { reason: step.outcome },
       );
     }
-    const step = await facetMoveStep(c, at, 'rollback');
+    return c.json(step.answer, 202);
+  });
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback/withdraw', async (c) => {
+    const at = await facetRollbackDoor(c, 'withdrawing a scope rollback');
+    if ('refused' in at) return at.refused;
+    const step = await facetMoveStep(c, at, 'withdraw-rollback');
     if (!step.ok) return relayRefusal(c, step.error);
+    if (step.outcome === 'held') {
+      return refuse(c, 'conflict', 'another move, rollback, erasure or deletion holds the scope now; nothing was withdrawn. Ask again once it ends', { reason: step.outcome });
+    }
+    if (step.outcome === 'sealed') {
+      return refuse(
+        c,
+        'conflict',
+        'the rollback is past its seal, its point of no return, and will finish; nothing was withdrawn. The scope\'s own object serves it next',
+        { reason: step.outcome },
+      );
+    }
     return c.json(step.answer);
   });
 
@@ -12537,7 +12632,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (!vertical) return { ...at, standing: 'unreachable' };
       const state = await vertical.facetMoveState(scope.id).catch(() => null);
       if (!state) return { ...at, standing: 'unreachable' };
-      if (state.class === 'supervised') return { ...at, standing: 'supervised' };
+      if (state.class === 'supervised') {
+        const back = state.rollback?.registration;
+        return {
+          ...at,
+          standing: 'supervised',
+          ...(back ? { rollback: { attempts: back.attempts, ...(back.lastError ? { lastError: back.lastError } : {}), ...(back.stopped ? { stopped: back.stopped.detail } : {}) } } : {}),
+        };
+      }
       const reg = state.registration;
       if (!reg) return { ...at, standing: 'object' };
       return {
@@ -13262,6 +13364,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ installs, refusal: installBoundRefusal(installs) });
   });
 
+  // #5796: how many platform addresses the tenant's archived apps keep, its limit, and which of them
+  // archiving `?archiving=<scope>,…` would release, for a dialog to name before the person confirms.
+  app.get('/tenants/:tenantId/kept-addresses', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const archiving = z.array(scopeIdSchema).max(LIST_PAGE_MAX).parse((c.req.query('archiving') ?? '').split(',').filter(Boolean));
+    return c.json(await c.var.admin.keptAddresses(c.get('actor'), tenantId, { archiving }));
+  });
+
   // #4696: the plan a retirement of this scope is confirmed against: its family, each member's state, every
   // name bound to them, and the digest the archive and the reap compare with what the directory holds then.
   app.get('/tenants/:tenantId/scopes/:scopeId/retire-plan', async (c) => {
@@ -13485,8 +13595,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const machineBefore = machineSettled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const machine = machineBefore?.vertical ? await mayHoldMachineClient(appMachineClientDeps(c), machineBefore) : false;
       const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
+      // #5796: the kept addresses this archive really released, whatever a dialog was told before.
+      let released: string[] = [];
       if (!finishing) {
-        if (action === 'archive') await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { judgedBindings });
+        if (action === 'archive') ({ released } = await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { judgedBindings }));
         else await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy, unverified);
       }
       if (machine) {
@@ -13520,9 +13632,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           );
         }
       }
-      const after = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      const record = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      const after = record && released.length > 0 ? { ...record, releasedAddresses: released } : record;
       // #4696: the plan this archive left, read now, so the reap that follows is held to it and not to the one before.
-      if (confirmedPlan !== undefined && after) return c.json({ ...after, plan: await retirePlanOf(c.var.admin, c.get('actor'), after) });
+      if (confirmedPlan !== undefined && after) return c.json({ ...after, plan: await retirePlanOf(c.var.admin, c.get('actor'), record!) });
       return c.json(copy ? { ...after, copy } : after);
     });
   }
@@ -15863,8 +15976,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * K-63: what an erasure at this scope leaves out today: the apps only a contradicted past link leads to
-   * (`dependentsOf`), judged by the tenant's installs as they stand now. One where the person has been erased since (its key
+   * K-63: what an erasure at this scope leaves out today: the apps only a contradicted past link, or one that cannot be read,
+   * leads to (`dependentsOf`), judged by the tenant's installs as they stand now. One where the person has been erased since (its key
    * a tombstone) is not named, so erasing them there, as the reason says, ends it. A read that fails says so, never nothing.
    */
   const notReachedNow = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, subjectId: string): Promise<Pick<SubjectShredStillOwed, 'notReached' | 'notReachedUnread'>> => {
@@ -19452,6 +19565,39 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return (await ownerOf(c.var.admin, actor, prefixed)) !== undefined ? prefixed : raw;
   };
 
+  /**
+   * Which of the facets in `asks` the app `slug` may push: those a setting opens to it, and those it
+   * already runs. What it runs is read only for a facet asked about that no setting opens, and throws
+   * where it cannot be told.
+   */
+  const facetsOpenTo = async (c: Context<{ Variables: Vars }>, slug: string, asks: Facets): Promise<Facets> => {
+    const named = facetsNamed(slug);
+    if ((named.scope || !asks.scope) && (named.broker || !asks.broker)) return named;
+    const actor = c.get('actor');
+    const runs = await facetsRunBy(c.var.admin, actor, slug, await verticalOf(c.var.admin, actor, slug), options.fetchVerticalModules);
+    return { scope: named.scope || runs.scope, broker: named.broker || runs.broker };
+  };
+  /**
+   * `substrat push`'s question, `GET /verticals/:slug/versions?limit=1`, before it uploads: the features
+   * header answers it for the app the push would land on, which need not exist yet, so the slug is
+   * resolved as a pinned push claims it (`buildSlugOf`), not as a read addresses it. Any other read of the
+   * versions is answered with what every app may push. Where what the app runs cannot be read, the
+   * settings alone answer, and the push is refused before it uploads.
+   */
+  const answerOpenFacets = async (c: Context<{ Variables: Vars }>, raw: string): Promise<void> => {
+    const p = c.get('principal');
+    if (p.kind === 'tenant' || c.req.query('limit') !== '1' || c.req.query('id') !== undefined) return;
+    try {
+      const pin = p.kind === 'builder' ? undefined : c.req.header(TENANT_HEADER)?.trim();
+      const workspace = pin ? (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.slug === pin || t.id === pin) : undefined;
+      const slug = workspace ? await buildSlugOf(c, workspace, raw) : effectiveSlug(p, raw);
+      c.set('facetsOpen', facetsNamed(slug));
+      c.set('facetsOpen', await facetsOpenTo(c, slug, { scope: true, broker: true }));
+    } catch (e) {
+      console.warn('facets.open-unread', { slug: raw, detail: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
   app.get('/verticals', async (c) => {
     const page = pageParams(c);
     const p = c.get('principal');
@@ -19640,6 +19786,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   app.get('/verticals/:slug/versions', async (c) => {
     const p = c.get('principal');
+    await answerOpenFacets(c, c.req.param('slug'));
     const slug = await resolveVerticalId(c, c.req.param('slug'));
     // A builder reading a vertical it does not own gets 404 — indistinguishable from
     // absent, the same fail-closed reflex K-3 uses for a cross-tenant scope.
@@ -19735,9 +19882,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (raw !== null && typeof raw === 'object' && 'platformKernelScope' in raw) {
         return refuseManifest({ path: ['platformKernelScope'], message: 'recorded by the platform from an upload, never published' });
       }
-      // scope-facets.md §8: what the control plane recorded at a push it made; nothing published here was.
-      if (checked.data.platformBrokerFacet !== undefined) {
-        return refuseManifest({ path: ['platformBrokerFacet'], message: 'recorded by the control plane at push, never sent' });
+      // scope-facets.md §7 and §8: what the control plane recorded at a push it made; nothing published here was.
+      for (const key of ['platformScopeFacet', 'platformBrokerFacet'] as const) {
+        if (checked.data[key] !== undefined) return refuseManifest({ path: [key], message: 'recorded by the control plane at push, never sent' });
       }
       publishedManifest = checked.data;
       if (checked.data.modules !== undefined && !checked.data.registry) {
@@ -23497,25 +23644,42 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // D-85 (#3752): container-placed jobs the platform cannot run are refused while this is a push.
     const passesSupply = platformPassesDecision({ entry: manifest.entry, modules });
     if ('refuse' in passesSupply) return refuseStatus(c, 422, passesSupply.refuse);
-    // #3466 (Track B): a supervised scope's facet is shipped only by a plane switched to ship it, and
-    // only when the bundle can take it. Refused now, while it is a push, never at a later upload.
-    if (modules.some((m) => m.name === PLATFORM_SCOPE_FACET_MODULE) && !options.scopeFacets) {
+    // #3466 (Track B): a supervised scope's facet is shipped only for an app the plane is set to ship it
+    // for, or one that already runs it, and only when the bundle can take it. Refused now, while it is a
+    // push, never at a later upload.
+    const facetsAsked: Facets = {
+      scope: modules.some((m) => m.name === PLATFORM_SCOPE_FACET_MODULE), broker: modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE),
+    };
+    let facetsOpen: Facets;
+    try {
+      facetsOpen = await facetsOpenTo(c, slug, facetsAsked);
+    } catch (e) {
+      console.error('facets.open-unread', { slug, detail: e instanceof Error ? e.message : String(e) });
+      return refuse(c, 'unavailable', `whether '${slug}' already runs the facets this release carries could not be read, and no setting opens them to it: nothing was uploaded. Push again`);
+    }
+    c.set('facetsOpen', facetsOpen);
+    // Taken though no setting opens it: the app already runs it. Said, so a list that left it out is seen.
+    const settingOpens = facetsNamed(slug);
+    for (const facet of ['scope', 'broker'] as const) {
+      if (facetsAsked[facet] && facetsOpen[facet] && !settingOpens[facet]) console.log('facets.kept-running', JSON.stringify({ slug, facet }));
+    }
+    if (facetsAsked.scope && !facetsOpen.scope) {
       return refuseStatus(
         c,
         422,
-        'this release serves its scopes through the supervisor (substrat.entry.scopes: "supervised"), and this platform ' +
-          'does not ship a supervised scope\'s facet: remove substrat.entry.scopes, run `substrat entry`, and push again',
+        `this release serves its scopes through the supervisor (substrat.entry.scopes), and this platform does not ship a supervised scope's facet for '${slug}': ` +
+          `remove substrat.entry.scopes, run \`substrat entry\`, and push again, or ask the platform's operator to open it for '${slug}' (${SCOPE_FACETS_SETTING})`,
       );
     }
     const facetSupply = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetSupply) return refuseStatus(c, 422, facetSupply.refuse);
-    // #3466 (scope-facets.md §8): a supervised broker's facet, behind the same switch.
-    if (modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE) && !options.scopeFacets) {
+    // #3466 (scope-facets.md §8): a supervised broker's facet, behind a setting of its own.
+    if (facetsAsked.broker && !facetsOpen.broker) {
       return refuseStatus(
         c,
         422,
-        'this release serves its broker through the supervisor (substrat.entry.broker: "supervised"), and this platform ' +
-          'does not ship a supervised broker\'s facet: remove substrat.entry.broker, run `substrat entry`, and push again',
+        `this release serves its broker through the supervisor (substrat.entry.broker), and this platform does not ship a supervised broker's facet for '${slug}': ` +
+          `remove substrat.entry.broker, run \`substrat entry\`, and push again, or ask the platform's operator to open it for '${slug}' (${BROKER_FACETS_SETTING})`,
       );
     }
     const brokerFacetSupply = platformBrokerFacetDecision({ modules }, brokerSupply, facetSupply, declaresSupervisedClass(manifest.doClasses));
@@ -23746,7 +23910,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply,
             // Only an exempt version carries the key, and only the platform writes it: a pushed manifest's own is dropped by the parse.
             ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}),
-            platformBrokerFacet: brokerFacetSupply.supply }),
+            platformScopeFacet: facetSupply.supply, platformBrokerFacet: brokerFacetSupply.supply }),
         });
       } catch (e) {
         await dropUnrecordedUpload(c, slug, id, deploymentRef);
@@ -30146,6 +30310,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   });
 
   app.post('/wire-auth/readiness', async (c) => {
+    const startedAt = Date.now();
     const actor = await byAPerson(c, { write: 'a wire readiness report', person: 'the wire readiness report is read by a person' });
     if (!c.var.admin.listWireAuth) throw new ControlPlaneError(501, 'this control plane does not keep capability records');
     const body = z
@@ -30157,6 +30322,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           .strict()
           .optional(),
         bindings: z.boolean().optional(),
+        // `false` leaves the fleet cutover counts unread, the slow part of a page; every gate is then blocked.
+        counts: z.boolean().optional(),
         faults: z
           .object({ hours: z.number().int().min(1).max(WIRE_FAULT_WINDOW_HOURS_MAX).optional(), until: z.unknown().optional() })
           .strict()
@@ -30169,7 +30336,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const fleetScripts = () => fleetScriptNames(options, c.var.admin, actor);
     // The faults over a window of the caller's: one query, and none of the report's own.
     if (body.faults) {
-      if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop || body.bindings !== undefined) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
+      if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop || body.bindings !== undefined || body.counts !== undefined) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
       const window = wireFaultWindowOf(body.faults, new Date());
       if ('refused' in window) throw new ControlPlaneError(422, window.refused);
       return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours, fleetScripts) });
@@ -30187,7 +30354,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
-    const counts = await fleetWireCounts(options, hours, c.var.admin, actor);
+    const countsLeftOut = body.counts === false;
+    const counts = countsLeftOut ? { unread: WIRE_READINESS_REASONS.countsNotAsked } : await fleetWireCounts(options, hours, c.var.admin, actor);
     const report = await wireReadinessReport(
       {
         admin: c.var.admin,
@@ -30205,9 +30373,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           cachedWireCounts(options, ['upCalls', hours, refs], () =>
             readWireUpCallCounts(options.observability?.wireUpCallCounts?.bind(options.observability), refs, new Date(), hours),
           ),
-        ...(wireSettings ? { readBindings: (script: string) => wireSettings.read(script) } : {}),
+        ...(wireSettings ? { readBindings: (script: string, signal: AbortSignal) => wireSettings.read(script, signal) } : {}),
+        ...(options.wireReadinessBounds ? { bounds: options.wireReadinessBounds } : {}),
       },
-      { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}), ...(body.bindings ? { bindings: true } : {}) },
+      { cursor, from: body.cursor ?? null, startedAt, countsLeftOut, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}), ...(body.bindings ? { bindings: true } : {}) },
     );
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.

@@ -1,32 +1,27 @@
 /**
  * The idle day's world (`idle-day.test.ts`): the control plane as it ships, and one pushed app beside
  * it — the real `/internal` surface, a scope class and the sweeper the platform supplies, each with the
- * bindings an upload gives a script. The app is deliberately small: one table, one daily schedule and one
- * schedule due by event, and nobody ever uses it.
+ * bindings an upload gives a script. The app is deliberately small (`module.ts`).
+ *
+ * Its scope runs in the form `world.form` names: as one object, or as a facet behind the platform's
+ * supervisor, in an app that runs both classes as an entry declaring `scopes: "new-supervised"` does.
  */
 import { Hono } from 'hono';
-import { defineScopeDO, defineScopeSweeperDO, CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import {
-  moduleManifest,
-  PLATFORM_SWEEPER_BINDING,
-  PLATFORM_SWEEPER_VAR,
-  SCOPE_PROMPTS_BINDING,
-  type PermissionKey,
-  type RoleDefinition,
-} from '@substrat-run/contracts';
-import {
-  assertAllowed,
-  CADENCE_DUE_BINDING,
-  CADENCE_DUE_BY_ALARM,
-  PURGE_DUE_BINDING,
-  PURGE_DUE_BY_EVENT,
-  undeclaredOperations,
-  type ModuleRegistration,
-  type OperationHandler,
-} from '@substrat-run/kernel';
+  CloudflareScopeHost,
+  defineScopeDO,
+  defineScopeSupervisorDO,
+  defineScopeSweeperDO,
+  scopeFacetCodeFrom,
+} from '@substrat-run/adapter-cloudflare';
+import { PLATFORM_SWEEPER_BINDING, PLATFORM_SWEEPER_VAR, SCOPE_PROMPTS_BINDING } from '@substrat-run/contracts';
+import { CADENCE_DUE_BINDING, CADENCE_DUE_BY_ALARM, PURGE_DUE_BINDING, PURGE_DUE_BY_EVENT } from '@substrat-run/kernel';
 import { mountPlatformSurface } from '@substrat-run/vertical-host';
 import sweeperSource from '../../../../tools/platform-entry-emit.mts?raw';
 import * as controlPlane from '../../src/worker.js';
+import type { FacetCounts } from './facet.js';
+import { built } from './meter.js';
+import { idleModule, report, roles } from './module.js';
 
 export * from '../../src/worker.js';
 export { default } from '../../src/worker.js';
@@ -44,52 +39,26 @@ export const suppliedSweeper = (() => {
   };
 })();
 
-const manifest = moduleManifest.parse({
-  id: '@test/idle',
-  version: '1.0.0',
-  kernelContract: '^0.0.1',
-  permissions: [
-    { key: 'idle:read', description: 'read an item' },
-    { key: 'idle:run', description: 'run the schedules' },
-  ],
-  events: { emits: [], consumes: [] },
-  migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
-  attachmentTargets: [],
-  entitlementKey: 'idle',
-  schedules: [
-    { operation: 'idle/daily', cadence: { everyMinutes: 1440 }, permissions: ['idle:run'] },
-    { operation: 'idle/expire', cadence: { everyMinutes: 60 }, permissions: ['idle:run'], due: 'event' },
-  ],
-});
-
-/** A schedule that finds nothing to do, as every schedule of an app nobody uses does. */
-const nothingDue = (name: string) =>
-  (async (ctx) => {
-    world.call(`app schedule ${name}`);
-    assertAllowed(await ctx.check('idle:run' as PermissionKey));
-    ctx.sql.query('SELECT id FROM idle_items WHERE expires_at <= ? LIMIT 1', [ctx.now()]);
-  }) as OperationHandler<never, unknown>;
-
-const idleModule: ModuleRegistration = {
-  manifest,
-  migrations: [
-    {
-      version: '0001-init',
-      sql: `CREATE TABLE idle_items (id TEXT PRIMARY KEY, expires_at TEXT);
-            CREATE INDEX idle_items_expiry ON idle_items (expires_at);`,
-    },
-  ],
-  ...undeclaredOperations('a test fixture: an app nobody uses', { 'idle/daily': nothingDue('idle/daily'), 'idle/expire': nothingDue('idle/expire') }),
-};
-
-const roles: RoleDefinition[] = [{ key: 'admin', permissions: ['idle:read' as PermissionKey], source: 'vertical' }];
+/**
+ * How the app's scopes run. `object`: the one class every deployed app has. `facet`: both classes, and a new
+ * scope starts in the facet. `both`: both classes, and a new scope starts as an object, which is what a move
+ * starts from.
+ */
+export type ScopeForm = 'object' | 'facet' | 'both';
 
 /** What the app's script and the platform it prompts report to the suite that is counting. */
 export const world = {
+  form: 'object' as ScopeForm,
+  /** The supervisor's namespace as the app's script holds it. A new one is a script isolate that just started. */
+  supervised: (env: Record<string, unknown>) => env.APP_SCOPE_SUPERVISED as DurableObjectNamespace,
+  /** A call the supervisor made into its facet, and what the facet did during it. */
+  facet: (_supervisor: DurableObjectId, _counts: FacetCounts): void => {},
   call: (_name: string): void => {},
   /** Work a script or an entry point started and did not await. The suite settles it before going on. */
   pending: [] as Promise<unknown>[],
 };
+
+report.call = (name) => world.call(name);
 
 export function track<T>(work: Promise<T>): Promise<T> {
   world.pending.push(work.catch(() => undefined));
@@ -107,6 +76,7 @@ export interface AppEnv {
 export function appEnvOf(env: Record<string, unknown>): AppEnv {
   return {
     SCOPE: env.APP_SCOPE as DurableObjectNamespace,
+    ...(world.form === 'object' ? {} : { SCOPE_SUPERVISED: world.supervised(env) }),
     [PLATFORM_SWEEPER_BINDING]: env.APP_SWEEPER as DurableObjectNamespace,
     [PLATFORM_SWEEPER_VAR]: PLATFORM_SWEEPER_BINDING,
     PLATFORM_SECRET: env.PLATFORM_SECRET as string,
@@ -125,7 +95,12 @@ export function appEnvOf(env: Record<string, unknown>): AppEnv {
 }
 
 export function hostFor(env: AppEnv): CloudflareScopeHost {
-  const host = new CloudflareScopeHost({ scope: env.SCOPE });
+  const supervisedScope = env.SCOPE_SUPERVISED as DurableObjectNamespace | undefined;
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    ...(supervisedScope ? { supervisedScope } : {}),
+    ...(world.form === 'facet' ? { newScopes: 'supervised' as const } : {}),
+  });
   host.registerModule(idleModule);
   return host;
 }
@@ -137,6 +112,36 @@ const ScopeBase = defineScopeDO([idleModule], {});
 export class IdleScopeDO extends ScopeBase {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
     super(ctx, appEnvOf(env) as never);
+    built.add(ctx);
+  }
+}
+
+type FacetStub = Record<string, (...args: unknown[]) => Promise<unknown>>;
+interface Facets {
+  get(name: string, start: () => unknown): FacetStub;
+  abort(name: string, reason: unknown): void;
+}
+
+/**
+ * The platform's supervisor as a generated entry exports it. The facet runs in an isolate of its own, which has
+ * the real clock and a storage this isolate's meter never sees: so each call into it goes through the facet's
+ * `idleDayCall` (`facet.ts`), which takes the simulated time and hands back what the facet did.
+ */
+const SupervisedBase = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: IDLE_APP });
+export class IdleSupervisedScopeDO extends SupervisedBase {
+  constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
+    const real = (ctx as unknown as { facets: Facets }).facets;
+    const facets: Facets = {
+      abort: (name, reason) => real.abort(name, reason),
+      get: (name, start) =>
+        new Proxy(real.get(name, start), {
+          get: (stub, method: string) => (...args: unknown[]) =>
+            stub.idleDayCall!(Date.now(), (counts: FacetCounts) => world.facet(ctx.id, counts), method, args),
+        }),
+    };
+    Object.defineProperty(ctx, 'facets', { configurable: true, value: facets });
+    super(ctx, { ...appEnvOf(env), SCOPE_LOADER: env.SCOPE_LOADER, SCOPE_FACET: env.SCOPE_FACET } as never);
+    built.add(ctx);
   }
 }
 
@@ -150,5 +155,6 @@ const SweeperBase = defineScopeSweeperDO<AppEnv>({
 export class IdleSweeperDO extends SweeperBase {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
     super(ctx, appEnvOf(env));
+    built.add(ctx);
   }
 }

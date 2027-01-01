@@ -118,6 +118,7 @@ import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, ConnectionId, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
+import { facetUploadOptions } from './facet-settings.js';
 import { oldBuildPaths } from './old-build-paths.js';
 import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
 import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
@@ -284,6 +285,7 @@ import {
   type StoreDriverApprovals,
   createWfpBindingsPatcher,
   createWfpModulesFetcher,
+  createWfpScriptBindingsReader,
   createWfpScriptDeleter,
   restorePassBoxApplication,
   loaderMigrationExtractor,
@@ -1673,11 +1675,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   MIGRATION_LOADER?: WorkerLoader;
   /**
-   * #3466 (Track B): `on` ships a supervised scope's facet: a push whose bundle carries one is uploaded
-   * with the Worker Loader its supervisor loads it through, and the plane lists `scope-facet`. Unset,
-   * or anything else, refuses such a push. Set in no environment.
+   * #3466 (Track B): the apps whose pushes may carry a supervised scope's facet: `on` for every app, or
+   * exact registry app IDs, comma-separated (`facetApps`). Such a push is uploaded with the Worker Loader
+   * its supervisor loads it through, and the plane lists `scope-facet` to that app's `substrat push`. Any
+   * other app's is refused, unless the app already runs one. Unset, `off` or unreadable: none.
    */
   SCOPE_FACETS?: string;
+  /**
+   * scope-facets.md §8: the same, in the same forms, for a supervised broker's facet, beside
+   * `SCOPE_FACETS` and never opened by it: a script that has run one takes no version without it again.
+   */
+  BROKER_FACETS?: string;
   /**
    * D-70, part 1 (#4596): `on` uploads a vertical's NEW store script with the supervised entry, which
    * runs the driver in a loaded isolate of its own (no network, an empty env) as a facet of the store
@@ -2290,6 +2298,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * The archive-script retention (`pruneArchiveScripts`): `off` (the default, and any other value)
    * runs nothing; `report` logs how many archive scripts the guard would let go and deletes none;
    * `delete` deletes up to `ARCHIVE_SCRIPT_DELETES_PER_PASS` of them a pass and marks each version.
+   * Either names the scripts it holds for a data class of the app's own, `ARCHIVE_SCRIPTS_READ_PER_APP` read an app.
    */
   ARCHIVE_SCRIPT_RETENTION?: string;
   /**
@@ -3558,11 +3567,12 @@ async function rebuildStoreScripts(env: Env, admin: HostAdmin): Promise<void> {
 async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = env.ARCHIVE_SCRIPT_RETENTION === 'report' || env.ARCHIVE_SCRIPT_RETENTION === 'delete' ? env.ARCHIVE_SCRIPT_RETENTION : null;
   const deleteScript = deleteVerticalScriptFor(env);
-  if (!mode || !deleteScript) return;
+  const readBindings = readScriptBindingsFor(env);
+  if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
-  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
-  if (pass.candidates || pass.failed.length || pass.held.length || pass.skipped.length) {
-    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
+  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, readBindings, now }, { mode, rotation: Math.floor(now / 900_000) });
+  if (pass.candidates || pass.unread || pass.failed.length || pass.held.length || pass.skipped.length) {
+    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates, unread: pass.unread,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
   }
 }
@@ -3571,7 +3581,8 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
 async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = storeScriptRetentionMode(env.STORE_SCRIPT_RETENTION);
   const deleteScript = deleteVerticalScriptFor(env);
-  if (!mode || !deleteScript) return;
+  const readBindings = readScriptBindingsFor(env);
+  if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
   const pass = await pruneStoreScripts({
     admin,
@@ -3579,6 +3590,7 @@ async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> 
     drivers: STORE_DRIVERS,
     listScripts: () => listDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: dispatchNamespaceOf(env), fetch: globalFetch }),
     deleteScript,
+    readBindings,
     backups: env.SCOPE_BACKUPS ? createR2BackupStore(env.SCOPE_BACKUPS) : undefined,
     now,
   }, { mode, rotation: Math.floor(now / 900_000) });
@@ -3702,6 +3714,12 @@ function deleteVerticalScriptFor(env: Env) {
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
   });
+}
+
+/** Reads what one script of the namespace binds now, for the retentions above to judge the classes it declares. */
+function readScriptBindingsFor(env: Env) {
+  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
+  return createWfpScriptBindingsReader({ accountId: env.CF_ACCOUNT_ID, namespace: dispatchNamespaceOf(env), apiToken: env.CF_API_TOKEN });
 }
 
 /**
@@ -8613,7 +8631,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...withTenantStudioEnd(env),
     serviceActor: SERVICE_ACTOR,
     askStudioBuilder: askStudioBuilder(env),
-    ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+    ...facetUploadOptions(env),
     ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
     ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
     ...scopeFacetMoveUploadOptions(env),

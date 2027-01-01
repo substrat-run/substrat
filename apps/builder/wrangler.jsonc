@@ -118,8 +118,9 @@
 			// where the app holding the scope lets them. Set together with the control plane's STUDIO_TENANT_SIGN_IN.
 			// Production leaves both unset until TEST has proven it. Off again: remove it here and there.
 			// #3466, TEST only (STUDIO_SUPERVISED_SCOPES): a new studio app declares `new-supervised`, so its scopes
-			// start in facets. It needs the builder's SCOPE_FACETS too, a secret here as in production, where it
-			// is on for the Todo pilot alone and this default stays unset (owner decision 2026-12-21).
+			// start in facets. It needs the builder's SCOPE_FACETS too, a secret that is on or off for every
+			// build; which apps may then upload one is the control plane's SCOPE_FACETS, which can name them.
+			// Production leaves this default unset (owner decision 2026-12-21).
 			"vars": { "STUDIO_ASYNC_BUILD": "on", "STUDIO_TENANT_SIGN_IN": "on", "STUDIO_SUPERVISED_SCOPES": "on" },
 			// Not inherited from the top level (#444): the record's daily purge (#4379).
 			"triggers": { "crons": ["23 4 * * *"] },

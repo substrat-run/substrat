@@ -416,6 +416,7 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
       'dashboard/list-apps', 'dashboard/get-app-install-steps', 'dashboard/get-app-concept',
       'dashboard/list-app-events',
       'dashboard/list-app-audit', 'dashboard/list-team-audit', 'dashboard/list-domains', 'dashboard/list-kept-domains',
+      'dashboard/get-kept-address-limit',
       'dashboard/list-app-hostnames', 'dashboard/list-members', 'dashboard/app-email-sender', 'dashboard/app-egress-policy', 'dashboard/app-trace-sampling',
       'dashboard/observability-metrics', 'dashboard/observability-logs',
       'dashboard/app-observability-metrics', 'dashboard/tenant-metrics-series',
