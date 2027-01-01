@@ -110,7 +110,8 @@ describe('planima over the call contract', () => {
         expect(written).toHaveLength(10);
         expect(written.at(-1)).toBeGreaterThanOrEqual(T + 1_000);
         // What the in-process report says of the scope, read back off its pages.
-        const local = resultOf(await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase } }), { fetch: planima.fetch }));
+        // The same clocks as the hop: the window a sweep reads, and so its sync id, starts at the clock's year.
+        const local = resultOf(await runPlanimaCall(sweep({ config: { apiBase: planima.apiBase } }), { fetch: planima.fetch, clocks }));
         expect(planimaSyncOfPages(A, result.scopes[0]!.land as never)).toEqual(local.report.changed[0]);
       });
 

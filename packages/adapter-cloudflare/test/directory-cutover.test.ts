@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { REAP_CONNECTIONS_PER_UNIT, recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenantOwnerOf, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { roleDefinition, upstreamReferenceMarker, type Scope } from '@substrat-run/contracts';
 import { removeAtScope } from '../../control-plane-api/dist/removal-at-scope.js';
@@ -1689,7 +1689,12 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
       sql.exec("UPDATE scopes SET kind = 'install', status = 'active', vertical = 'todo' WHERE scope_id = ?", w.scope);
     });
     const on = await flip(directory, t, 'on');
-    expect(await directory.gatedCaller(t, scope, 'todo')).toEqual({ state: 'ok', primary: true });
+    expect(await directory.gatedCaller(t, scope, 'todo')).toEqual({ state: 'ok', primary: true, egressPolicy: null });
+    // The tenant's own policy, written in its object, is on the same answer.
+    const policy = { deny: ['api.example.com'] };
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT OR IGNORE INTO verticals (slug, name, source, created_at) VALUES ('todo', 'todo', 'cli', ?)`, NOW));
+    await directory.setEgressPolicy(t, 'todo', policy, entry(t, 'setEgressPolicy') as never);
+    expect(await directory.gatedCaller(t, scope, 'todo')).toEqual({ state: 'ok', primary: true, egressPolicy: policy });
     // The suspension is committed in the tenant's object only; the directory's copy is marked behind.
     await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(
       'INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)', t, NOW));
@@ -3402,7 +3407,7 @@ describe('directory cut-over, what a tenant’s scopes take up (K-68 step 3e)', 
 describe('directory cut-over, the tenant’s own row and its apps’ bindings (K-68 step 3e)', () => {
   const rowIn = (stub: DurableObjectStub, tenantId: string) =>
     runInDurableObject(stub, (_i, state) =>
-      state.storage.sql.exec(`SELECT name, status, deleting_at, serving_held_until, serving_checked_at, serving_notice, background_paused_until FROM tenants WHERE tenant_id = ?`, tenantId).toArray()[0]);
+      state.storage.sql.exec(`SELECT name, status, deleting_at, serving_held_until, serving_checked_at, serving_notice, background_paused_until, egress_policies FROM tenants WHERE tenant_id = ?`, tenantId).toArray()[0]);
   const bindingsIn = (stub: DurableObjectStub, tenantId: string) =>
     runInDurableObject(stub, (_i, state) =>
       state.storage.sql.exec(`SELECT caller_scope_id, vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ?`, tenantId).toArray());
@@ -3425,7 +3430,8 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
   it('a verified tenant’s name, status, serving hold and background pause are written and read first in its own object, the registry’s copy follows, and flipping it off returns the row with no difference', async () => {
     const { directory, world } = await verified((sql, w) => sql.exec(`UPDATE tenants SET provisioned_by_tenant = ? WHERE tenant_id = ?`, w.t, w.other));
     const { t, other } = world;
-    expect((await flip(directory, t, 'on')).tables).toContain('tenants');
+    const on = await flip(directory, t, 'on');
+    expect(on.tables).toContain('tenants');
     const same = async (want: Record<string, unknown>) => {
       for (const stub of [tenantObject(t), directory]) expect(await rowIn(stub, t)).toMatchObject(want);
     };
@@ -3459,6 +3465,54 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     expect([await directory.recordServingNotice(t, 'warned'), await directory.recordServingNotice(t, 'warned')]).toEqual([true, false]);
     await same({ serving_checked_at: NOW, serving_notice: 'warned' });
 
+    // D-91: the tenant's own egress policy for an app, its admin row beside it in the object; a repeat writes neither.
+    const register = (sql: SqlStorage, slug: string) => sql.exec(`INSERT INTO verticals (slug, name, source, created_at) VALUES (?, ?, 'cli', ?)`, slug, slug, NOW);
+    await runInDurableObject(directory, (_i, state) => { for (const slug of ['acme/crm', 'acme/board']) register(state.storage.sql, slug); });
+    const policy = { deny: ['api.example.com'] };
+    for (const changed of [true, false]) {
+      expect(await directory.setEgressPolicy(t, 'acme/crm', policy, entry(t, 'setEgressPolicy') as never)).toEqual({ changed, before: changed ? null : policy });
+    }
+    await same({ egress_policies: JSON.stringify({ 'acme/crm': policy }) });
+    expect(await actionsOf(directory, t, 'setEgressPolicy')).toEqual([[{ policy: null }, { vertical: 'acme/crm', policy }]]);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET egress_policies = NULL WHERE tenant_id = ?`, t));
+    expect(await directory.egressPolicyOf(t, 'acme/crm')).toEqual(policy);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET egress_policies = ? WHERE tenant_id = ?`, JSON.stringify({ 'acme/crm': policy }), t));
+
+    // Two apps' lists saved at once: neither write loses the other's.
+    const board = { allow: ['one.example.com'] };
+    await Promise.all([
+      directory.setEgressPolicy(t, 'acme/crm', null, entry(t, 'setEgressPolicy') as never),
+      directory.setEgressPolicy(t, 'acme/board', board, entry(t, 'setEgressPolicy') as never),
+    ]);
+    await directory.setEgressPolicy(t, 'acme/crm', policy, entry(t, 'setEgressPolicy') as never);
+    await directory.setEgressPolicy(other, 'acme/crm', policy, entry(other, 'setEgressPolicy') as never);
+    expect([await directory.egressPolicyOf(t, 'acme/crm'), await directory.egressPolicyOf(t, 'acme/board')]).toEqual([policy, board]);
+
+    // The app deleted: its entry leaves the object's row and a tenant's here, one admin row each, and a new app of that name has none.
+    const before = (await actionsOf(directory, t, 'setEgressPolicy')).length;
+    await directory.deleteVertical('acme/crm', { ...entry(t, 'deleteVertical'), tenantId: null } as never);
+    await same({ egress_policies: JSON.stringify({ 'acme/board': board }) });
+    expect(await rowIn(directory, other)).toMatchObject({ egress_policies: null });
+    expect((await actionsOf(directory, t, 'setEgressPolicy')).slice(before)).toEqual([[{ policy }, { vertical: 'acme/crm', policy: null }]]);
+    expect((await actionsOf(directory, other, 'setEgressPolicy')).at(-1)).toEqual([{ policy }, { vertical: 'acme/crm', policy: null }]);
+    await runInDurableObject(directory, (_i, state) => register(state.storage.sql, 'acme/crm'));
+    expect(await directory.egressPolicyOf(t, 'acme/crm')).toBeNull();
+    // A refused delete takes nothing.
+    await directory.setEgressPolicy(t, 'acme/crm', policy, entry(t, 'setEgressPolicy') as never);
+    const ran = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT vertical FROM scopes WHERE scope_id = ?`, world.scope).one()['vertical'] as string);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET vertical = 'acme/crm' WHERE scope_id = ?`, world.scope));
+    await expect(() => directory.deleteVertical('acme/crm')).rejects.toThrow(/still backs/);
+    expect(await directory.egressPolicyOf(t, 'acme/crm')).toEqual(policy);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET vertical = ? WHERE scope_id = ?`, ran, world.scope));
+    // A list the object holds and this copy does not yet (its fallback never landed) goes too: the delete brings the copy level first.
+    await directory.setEgressPolicy(t, 'acme/crm', null, entry(t, 'setEgressPolicy') as never);
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t, op: { kind: 'tenantRow', op: { kind: 'egress', vertical: 'acme/crm', policy, audit: entry(t, 'setEgressPolicy') } },
+    });
+    await directory.deleteVertical('acme/crm');
+    await same({ egress_policies: JSON.stringify({ 'acme/board': board }) });
+
     // Read from the object, not the copy.
     await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'drift', serving_held_until = NULL, background_paused_until = NULL WHERE tenant_id = ?`, t));
     expect([(await directory.getTenant(t))?.name, await directory.servingHoldOf(t), await directory.backgroundPauseOf(t), await directory.backgroundHoldOf(t)])
@@ -3471,6 +3525,141 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     await directory.settleDirectoryMirror();
     await compareAgain(directory);
     expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  });
+
+  describe('an app’s deletion where its tenants keep their own rows (D-91)', () => {
+    const APP = 'acme/crm';
+    const policy = { deny: ['api.example.com'] };
+    /** Two tenants, each with its own object and a list for the app. */
+    const listed = async () => {
+      const { directory, world: { t, other } } = await verified((sql) => {
+        sql.exec(`INSERT INTO verticals (slug, name, source, created_at) VALUES (?, ?, 'cli', ?)`, APP, APP, NOW);
+        sql.exec(`INSERT INTO _substrat_vertical_owners (slug, since) VALUES (?, ?)`, APP, NOW);
+      });
+      for (const id of [t, other]) {
+        await flip(directory, id, 'on');
+        await directory.setEgressPolicy(id, APP, policy, entry(id, 'setEgressPolicy') as never);
+      }
+      const held = async () => [await directory.egressPolicyOf(t, APP), await directory.egressPolicyOf(other, APP)];
+      const removals = async () => Promise.all([t, other].map(async (id) => (await actionsOf(directory, id, 'setEgressPolicy')).filter(([, after]) => after.policy === null).length));
+      const app = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT 1 FROM verticals WHERE slug = ?`, APP).toArray().length);
+      const remove = () => directory.deleteVertical(APP, { ...entry(t, 'deleteVertical'), tenantId: null } as never);
+      return { directory, t, other, held, removals, app, remove };
+    };
+
+    it('lets another call in between two tenants, refuses while a list saved there stands, and finishes when asked again', async () => {
+      const { directory, t, other, held, app, remove } = await listed();
+      const later = { deny: ['later.example.com'] };
+      // Sent behind the delete: saves that waited for all of it would find no app to be for.
+      const [deleted, ...saved] = await Promise.allSettled([remove(), ...[t, other].map((id) => directory.setEgressPolicy(id, APP, later, entry(id, 'setEgressPolicy') as never))]);
+      expect(saved).toMatchObject([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
+      expect(deleted).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/not deleted.*try again/) }) });
+      expect(await app()).toBe(1);
+      await remove();
+      expect([await app(), await held()]).toEqual([0, [null, null]]);
+    });
+
+    it('is refused naming no tenant while one’s object cannot be reached, and asked again takes only what is left', async () => {
+      const { directory, t, other, held, removals, app, remove } = await listed();
+      const refused = await runInDurableObject(directory, async (instance) => {
+        const cutover = (instance as unknown as { directoryCutover: { scopeWrite: (...a: unknown[]) => Promise<unknown> } }).directoryCutover;
+        const write = cutover.scopeWrite;
+        let writes = 0;
+        cutover.scopeWrite = (...args) => (++writes === 2 ? Promise.reject(new Error(`the object of ${String(args[0])} did not answer`)) : write.apply(cutover, args));
+        try {
+          return await (instance.deleteVertical(APP, { ...entry(t, 'deleteVertical'), tenantId: null } as never) as Promise<void>).then(() => null, (e: { code: string; message: string }) => ({ code: e.code, message: e.message }));
+        } finally {
+          cutover.scopeWrite = write;
+        }
+      });
+      expect(refused).toEqual({ code: 'unavailable', message: `app '${APP}' was not deleted: a team's own row is not yet applied here; try again` });
+      expect(refused!.message).not.toMatch(new RegExp(`${t}|${other}`));
+      expect([await app(), (await held()).filter((p) => p === null).length, (await removals()).sort()]).toEqual([1, 1, [0, 1]]);
+      await remove();
+      expect([await app(), await held(), await removals()]).toEqual([0, [null, null], [1, 1]]);
+    });
+
+    it.each([['another owner', true, NOW], ['the same owner, at the same instant', false, NOW]])('leaves the app of %s that took the name while it ran, and the list for it', async (_, foreign, createdAt) => {
+      const { directory, t, other, app } = await listed();
+      const outcome = await runInDurableObject(directory, async (instance) => {
+        const own = instance as unknown as { deleteVerticalApart?: (...a: unknown[]) => Promise<void> };
+        const steps = own.deleteVerticalApart!;
+        // Before this delete's first step another one ends, and the name is taken again.
+        own.deleteVerticalApart = async (...args) => {
+          delete own.deleteVerticalApart;
+          await instance.deleteVertical(APP);
+          instance.insertVertical(APP, 'Another', 'cli', foreign ? other : null, null, null, 0, createdAt);
+          await instance.setEgressPolicy(t, APP, policy, entry(t, 'setEgressPolicy') as never);
+          return steps.apply(instance, args);
+        };
+        return (instance.deleteVertical(APP) as Promise<void>).then(() => 'deleted', (e: { code: string }) => e.code);
+      });
+      expect([outcome, await app(), await directory.egressPolicyOf(t, APP)]).toEqual(['not_found', 1, policy]);
+    });
+
+    it.each([['a tenant still behind', 2, 'still behind its object'], ['a list still kept', 0, 'its object still keeps a list for the app']])('logs what the last step waits for and for whom, and names the tenant only where asked: %s', async (_, planted, reason) => {
+      const { directory, t, other } = await listed();
+      const behind = Array.from({ length: planted }, () => ulid()).sort();
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const messages = await runInDurableObject(directory, async (instance, state) => {
+          (instance as unknown as { appDeleteTenantsMax: () => number }).appDeleteTenantsMax = () => 1;
+          const out: string[] = [];
+          for (const nameTenant of [undefined, true]) {
+            // Each call settles one of the two, so what it did is put back.
+            for (const id of behind) state.storage.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, id, NOW);
+            for (const id of planted === 0 ? [t, other] : []) await instance.setEgressPolicy(id, APP, policy);
+            out.push(await (instance.deleteVertical(APP, undefined, undefined, nameTenant) as Promise<void>).then(() => 'deleted', (e: Error) => e.message));
+          }
+          return out;
+        });
+        const lines = logged.mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('app delete:'));
+        expect(lines).toHaveLength(2);
+        const waited = lines.map((line) => line.split(`${reason}: `)[1]);
+        for (const id of waited) expect(planted === 0 ? [t, other] : behind).toContain(id);
+        expect(messages[0]).toMatch(/not deleted.*try again/);
+        for (const id of [t, other, ...behind]) expect(messages[0]).not.toContain(id);
+        expect(messages[1]).toContain(`(team ${waited[1]})`);
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
+    it('asks a bounded number of objects a call and goes on where it stopped, the name held until no list is left', async () => {
+      const { directory, held, removals, app, remove } = await listed();
+      // Three tenants behind, then the two lists: five objects, two a call.
+      const threeBehind = () => runInDurableObject(directory, (_i, state) => {
+        for (let i = 0; i < 3; i++) state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, ulid(), NOW);
+      });
+      await threeBehind();
+      const bound = await runInDurableObject(directory, (instance) => {
+        const own = instance as unknown as { appDeleteTenantsMax: () => number };
+        const standing = own.appDeleteTenantsMax();
+        own.appDeleteTenantsMax = () => 2;
+        return standing;
+      });
+      expect(bound).toBe(100);
+      const left = async () => [
+        await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT 1 FROM directory_mirror_cutover_behind`).toArray().length),
+        (await held()).filter((p) => p !== null).length,
+      ];
+      const again = () => directory.insertVertical(APP, 'Another', 'cli', null, null, null, 0, NOW);
+      for (const now of [[1, 2], [0, 1]]) {
+        await expect(() => remove()).rejects.toThrow(/not deleted.*try again/);
+        expect(await left()).toEqual(now);
+        await expect(() => again()).rejects.toThrow(/UNIQUE/);
+      }
+      await remove();
+      expect([await app(), await left(), await removals()]).toEqual([0, [0, 0], [1, 1]]);
+      await again();
+      expect(await held()).toEqual([null, null]);
+      // With no list in this copy a tenant still behind may keep one, so it is not deleted either.
+      await threeBehind();
+      await expect(() => remove()).rejects.toThrow(/not deleted.*try again/);
+      expect([await app(), await left()]).toEqual([1, [1, 0]]);
+      await remove();
+      expect(await app()).toBe(0);
+    });
   });
 
   it('a verified tenant’s peer bindings are judged on its scopes, written first in its own object, and invalidated with the scope they name', async () => {
