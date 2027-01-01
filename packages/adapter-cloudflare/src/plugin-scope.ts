@@ -173,7 +173,8 @@ export function definePluginScopeDO(
           : argsWithSignedTables(method, args, proof ?? undefined);
       }
       if (method === 'destroyStorage') return this.#delete();
-      if (held.deleted) throw substratError('not_found', 'plugin scope: this scope was deleted');
+      // Read again: a signed call waited above, and the scope may have been deleted meanwhile.
+      if (this.#record()?.deleted !== false) throw substratError('not_found', 'plugin scope: this scope was deleted');
       const value = await this.#ask(held, method, args);
       return method === 'invoke' ? invokeAnswer(value) : value;
     }

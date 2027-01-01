@@ -8,8 +8,8 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
-import { scopeNotHeldRefusal, ulid } from '@substrat-run/kernel';
+import { defineOperations, definePermissions, moduleId, moduleManifest, permissionKey, principalId, scopeId, tenantId, z, type ScopeId } from '@substrat-run/contracts';
+import { operationsFor, scopeNotHeldRefusal, ulid, type ModuleRegistration } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import { PLATFORM_PLUGINS_KEY, PLUGIN_FACET_PROTOCOL, type PluginFacet, type PluginScopeStub } from '../src/plugin-scope.js';
 import { MODULES, OWNER_ROLE_KEY, permissions, ROLES, typedPermissions } from './fixture/module.js';
@@ -62,6 +62,14 @@ const tablesOf = (s: ScopeId) =>
     return (state.facets.get('scope', () => ({ class: look.getDurableObjectClass('Look') })) as unknown as { tables(): Promise<string[]> }).tables();
   });
 
+/** What a field of a host holds, as text, five levels down: two hosts' fields are compared by what was put in them. */
+const contentOf = (value: unknown, level = 0): string => {
+  if (typeof value === 'function') return 'function';
+  if (typeof value !== 'object' || value === null || level === 5) return String(value);
+  const inside = value instanceof Map ? [...value] : value instanceof Set ? [...value] : Object.entries(value);
+  return `${value.constructor?.name}[${inside.map((v) => contentOf(v, level + 1)).join()}]`;
+};
+
 describe('a plugin inside its host app (#3535)', () => {
   it("runs the plugin's own code for its scope, and the app's own scopes run none of it", async () => {
     const { app, t, invoke, provision } = await pluginScope();
@@ -100,6 +108,45 @@ describe('a plugin inside its host app (#3535)', () => {
     expect(ran).toHaveLength(1);
   });
 
+  it("is a view that holds nothing the app's host was told of", () => {
+    // One module and one host that say everything a registration can: a field this leaves as it was is not held.
+    const [id, READ_KEY, RUN_KEY] = [moduleId.parse('@fixture/everything'), permissionKey.parse('all:read'), permissionKey.parse('all:run')];
+    const made = { type: 'all.made', schemaVersion: 1 };
+    const everything: ModuleRegistration = {
+      manifest: moduleManifest.parse({
+        id, version: '1.0.0', kernelContract: '^0.0.1', entitlementKey: 'everything', migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
+        permissions: [{ key: READ_KEY, description: 'read' }, { key: RUN_KEY, description: 'run', holder: 'system' }],
+        events: { emits: [made], consumes: [], exports: [{ ...made, readPermission: READ_KEY }] },
+        schedules: [{ operation: 'all/read', cadence: { everyMinutes: 60 }, permissions: [RUN_KEY] }],
+        peers: [{ vertical: 'acme', operations: ['all/read'], permissions: [READ_KEY] }],
+        offers: [{ contract: '@acme/all@1', operations: ['all/read'], permissions: [READ_KEY] }],
+        freshness: [{ eventType: made.type, within: { hours: 1 } }], attachmentTargets: [],
+        withdraws: ['other/gone'],
+      }),
+      migrations: [{ version: '0001-init', sql: 'CREATE TABLE fixture_all (id TEXT PRIMARY KEY)' }],
+      jobs: { work: { version: 1, start: { permission: READ_KEY }, payload: z.object({}), permissions: [RUN_KEY] } },
+      predicates: { 'all/ready': () => undefined },
+      ...operationsFor(defineOperations({}, [READ_KEY])({ 'all/read': { summary: 'Read', permission: READ_KEY, query: true, input: z.object({}), output: z.object({}), http: { method: 'GET', path: '/all' } } }))({ 'all/read': () => ({}) }),
+    };
+    const typed = { name: 'home', modules: [id], roles: [] };
+    const full = new CloudflareScopeHost({
+      scope: e.OBJECT_SCOPE, pluginScope: e.PLUGIN_SCOPE, servicePrincipals: async () => [], declaredEntitlements: { keys: ['everything'] },
+      permissions: definePermissions({ modules: [everything], roles: [], scopeTypes: [typed] }),
+    });
+    full.registerModule(everything);
+    full.registerExecutor('all/seen', made.type, async () => undefined);
+    full.registerJob(id, 'other', async () => undefined);
+    const bare = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, pluginScope: e.PLUGIN_SCOPE });
+
+    const view = full.forPlugin(PLUGIN);
+    const said = (host: CloudflareScopeHost, field: string) => contentOf(Reflect.get(host, field));
+    const told = Object.keys(full).filter((field) => said(full, field) !== said(bare, field)).sort();
+    expect(told.filter((field) => said(view, field) !== said(bare, field))).toEqual([]);
+    // And everything the view empties was told here, so the line above judged it.
+    expect(told).toEqual(Object.keys(view).filter((field) => field !== 'plugin').sort());
+    expect(view.migrationFrontier()).toEqual({ total: 0 });
+  });
+
   it('holds nothing of the platform: no network, no environment, no handle, and no alarm for anything it asks', async () => {
     const { s, invoke } = await pluginScope();
     // What a supervised scope hands the platform: an event for the broker, a request for the drain, a purge for the sweeper.
@@ -135,6 +182,8 @@ describe('a plugin inside its host app (#3535)', () => {
       await expect(host[call](s), call).rejects.toThrow(/has one form; nothing was asked of the app's own class/);
     }
     expect(await host.facetMoveStateLocal(s)).toEqual({ class: 'plugin', registration: null });
+    // And by the class itself, whoever asks it.
+    await expect(() => at(s).servePlugin(PLUGIN, 'beginSupervisedHere', [])).rejects.toThrow(/no method 'beginSupervisedHere' to serve/);
   });
 
   it('is never made afresh under a name the caller says exists', async () => {
@@ -243,6 +292,7 @@ describe("what crosses from a plugin's facet (#3535)", () => {
   it.each([
     ['text that is no data', "return new Response('<p>');"],
     ['data of another form', "return new Response('3');"],
+    ['a bigint of more digits than any row holds', `return new Response('{"value":{"value":{"$":"bigint","v":"' + '9'.repeat(65) + '"}}}');`],
     ['a tag nobody writes', `return new Response('{"value":{"value":{"$":"run"}}}');`],
   ])('drops an answer that is %s', async (_what, raw) => {
     await expect((await written({ raw })).ask()).rejects.toThrow(/not data, and its answer was dropped/);
