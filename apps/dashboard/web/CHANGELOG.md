@@ -1,5 +1,19 @@
 # @substrat-run/dashboard-web
 
+## 0.24.0
+
+### Minor Changes
+
+- d4ebb3a: An app's Settings show and save the team's own list of the outside hosts it may call, and say that the list is not in effect yet.
+
+### Patch Changes
+
+- Updated dependencies [4355319]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/contracts@0.299.0
+
 ## 0.23.68
 
 ### Patch Changes

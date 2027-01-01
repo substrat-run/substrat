@@ -96,7 +96,8 @@ export interface ScriptBinding {
 
 /** The namespace's script-settings endpoint: read a script's bindings, write them back. */
 export interface WireSettingsApi {
-  read(script: string): Promise<readonly ScriptBinding[]>;
+  /** `signal`, when given, ends the request. */
+  read(script: string, signal?: AbortSignal): Promise<readonly ScriptBinding[]>;
   write(script: string, body: { readonly bindings: readonly ScriptBinding[]; readonly keep_bindings: readonly string[] }): Promise<void>;
   /**
    * How long to wait before each further read when the read after a write does not hold what was
@@ -319,8 +320,8 @@ export function createWfpWireSettingsApi(opts: { readonly accountId: string; rea
   const auth = { authorization: `Bearer ${opts.apiToken}` };
   return {
     rereadAfterWriteMs: WFP_REREAD_AFTER_WRITE_MS,
-    async read(script) {
-      const res = await fetch(urlOf(script), { headers: auth });
+    async read(script, signal) {
+      const res = await fetch(urlOf(script), { headers: auth, ...(signal ? { signal } : {}) });
       if (!res.ok) {
         await res.body?.cancel();
         throw new Error(`the settings of '${script}' could not be read (${res.status})`);

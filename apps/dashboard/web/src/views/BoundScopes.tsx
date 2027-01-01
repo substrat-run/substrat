@@ -15,6 +15,8 @@ import {
   reviewsToShow,
   WITHOUT_COPY_PHRASE,
 } from '../lib/bound-scopes';
+import { releasedWords } from '../lib/kept-addresses';
+import { KeptAddressNote, useKeptAddressForecast } from '../components/KeptAddressForecast';
 import { PromoteMigrations } from '../components/PromoteMigrations';
 import { DEV_MOCK, MOCK_BOUND_SCOPES } from '../lib/mock';
 import { card, MonoTag, Pill, type PillKind } from '../components/ui';
@@ -151,6 +153,8 @@ export function BoundScopes({
 
   const shown = review ? reviewsToShow(review) : [];
 
+  const forecast = useKeptAddressForecast(teamId, dialog === 'retire' ? chosen.map((s) => s.id) : []);
+
   const openRetire = () => {
     setTyped('');
     setNoCopy(null);
@@ -279,7 +283,7 @@ export function BoundScopes({
     try {
       const ids = chosen.map((s) => s.id);
       const result = DEV_MOCK
-        ? { retired: ids, failure: null }
+        ? { retired: ids, failure: null, releasedAddresses: [] }
         : await teamApi(teamId).retireScopes({ slug: d.slug, scopeIds: ids, confirm: typed, ...(withoutExport ? { exportOffered: true } : {}) });
       if (DEV_MOCK) setView((v) => dropScopes(v, result.retired));
       else await load();
@@ -291,9 +295,9 @@ export function BoundScopes({
       } else if (result.failure) {
         offerWithoutCopy(result.failure);
         const who = scopes.find((s) => s.id === result.failure!.scopeId)?.slug ?? result.failure.scopeId;
-        setRefusal(`${result.retired.length > 0 ? `${plural(result.retired.length, 'install')} retired.${dataLeftWords(result.dataLeft, scopes)} ` : ''}Stopped at ${who}: ${result.failure.message}`);
+        setRefusal(`${result.retired.length > 0 ? `${plural(result.retired.length, 'install')} retired.${dataLeftWords(result.dataLeft, scopes)} ` : ''}Stopped at ${who}: ${result.failure.message}${releasedWords(result.releasedAddresses)}`);
       } else {
-        setNotice(`${plural(result.retired.length, 'install')} retired.${dataLeftWords(result.dataLeft, scopes)}`);
+        setNotice(`${plural(result.retired.length, 'install')} retired.${dataLeftWords(result.dataLeft, scopes)}${releasedWords(result.releasedAddresses)}`);
         closeDialog();
       }
     } catch (e) {
@@ -515,9 +519,9 @@ export function BoundScopes({
         open={dialog === 'retire'}
         danger
         title={`Retire ${plural(chosen.length, 'install')}`}
-        description="For each: a backup is taken while it is still running — if it can’t be, that install is left running and nothing changes. Then it is archived and its names are released, a last backup is taken, and its storage is wiped; if that one can’t be, the install is left archived, not wiped. A snapshot fork is copied first and then deleted; if no copy can be made it is left as it was, and you can then choose to delete it without one. Every backup of a wiped install or a deleted fork is itself deleted within 30 days. There is no restore from here."
+        description="For each: a backup is taken while it is still running — if it can’t be, that install is left running and nothing changes. Then it is archived, its platform addresses stay kept for your team and its other names are released, a last backup is taken, and its storage is wiped; if that one can’t be, the install is left archived, not wiped. A snapshot fork is copied first and then deleted; if no copy can be made it is left as it was, and you can then choose to delete it without one. Every backup of a wiped install or a deleted fork is itself deleted within 30 days. There is no restore from here."
         confirmLabel="Retire"
-        confirmDisabled={!isRetireArmed(typed, chosen.length)}
+        confirmDisabled={!isRetireArmed(typed, chosen.length) || forecast.state === 'loading'}
         busy={busy}
         onConfirm={() => void retire()}
         onCancel={closeDialog}
@@ -539,6 +543,7 @@ export function BoundScopes({
               </div>
             ))}
           </div>
+          <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}><KeptAddressNote forecast={forecast} /></div>
           <Input
             label={`Type ${chosen.length} to confirm`}
             mono

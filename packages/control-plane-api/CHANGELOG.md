@@ -1,5 +1,31 @@
 # @substrat-run/control-plane-api
 
+## 0.311.0
+
+### Minor Changes
+
+- 3913966: A scope's move names the Durable Object classes that stay on the script it leaves, a push onto an existing preview names what its copy did not take, and a rebind of a scope with its data onto another app is refused while it would leave a class its request does not name (`leaveClasses`) or a database the app binds by id and the other app does not.
+- 0e8cacf: A promote's review and its answer (`warnings`) say when only one of the served and the incoming version keeps sign-in in `IdentityDO`, and what that means for the installs already there. It is a warning, and the promote goes on.
+- 4506f1f: Platform staff can look at what a move of a scope is refused for in its target script, data or sign-in records, and let it go. The discard takes the marker they were shown, is refused if anything changed since, and is recorded in the admin log with what was there, counted. Sign-in records that could not be removed are shown again.
+- d4ebb3a: A tenant's own egress policy per app: `HostAdmin.setEgressPolicy` and `egressPolicyOf`, audited and stored on the tenant's row, `GET` and `PUT /tenants/:tenantId/verticals/:slug/egress-policy`, and the policy on the directory's answer about a gated caller. Deleting an app removes every tenant's policy for it. It narrows the hosts an app declares, and holds only calls that leave through the egress gate.
+
+### Patch Changes
+
+- e8fe25b: A kept copy's script is reported gone only when the list of scripts no longer has it. One just uploaded, which may briefly not be found, is reported as not answering.
+- d9d02ec: A preview or a fork that moved leaves nobody's sign-in records behind even where the script it left was briefly away: the clean-up tries again.
+- e8fe25b: A team's last apps on one script, removed at the same time, take the team's sessions there with them. `HostAdmin.scopeReapClaimedAt` says when a removal claimed a scope.
+- Updated dependencies [4355319]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [3913966]
+- Updated dependencies [a102a0a]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [4506f1f]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/contracts@0.299.0
+  - @substrat-run/kernel@0.311.0
+  - @substrat-run/control-plane-client@0.34.0
+
 ## 0.310.0
 
 ### Minor Changes

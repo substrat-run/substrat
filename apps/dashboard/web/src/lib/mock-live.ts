@@ -66,6 +66,7 @@ export const mockTeam: Partial<DashboardClient> = {
   listCatalog: async () => MOCK_CATALOG,
   listDomains: async () => ({ entries: MOCK_DOMAINS, nextCursor: null }),
   listKeptDomains: async () => ({ entries: [], nextCursor: null }),
+  getKeptAddressLimit: async () => ({ kept: 0, limit: 20, releases: [] }),
   fleetHealth: async () => ({ rows: MOCK_FLEET_HEALTH }),
   appMetrics: async () => MOCK_APP_METRICS,
 };

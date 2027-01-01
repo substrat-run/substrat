@@ -32,6 +32,7 @@ export function Domains({ teamId, canManage }: { teamId: string; canManage: bool
   // Non-null `more.cursor` ⇒ older domains exist beyond the loaded page window.
   const first = useLive(reads.listDomains({}));
   const kept = requestOf(useLive(reads.listKeptDomains({ limit: 200 })));
+  const keptLimit = requestOf(useLive(reads.getKeptAddressLimit({})));
   const [more, setMore] = useState<{ rows: DomainRow[]; cursor: string | null } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [removedInPreview, setRemoved] = useState<readonly string[]>([]);
@@ -194,6 +195,12 @@ export function Domains({ teamId, canManage }: { teamId: string; canManage: bool
             <div style={{ fontSize: 13, fontWeight: 500 }}>Kept for you</div>
             <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
               Addresses of your archived apps. Only your team can use them again.
+              {keptLimit.state === 'ok' && (
+                <>
+                  {' '}Your team keeps {keptLimit.value.kept} of at most {keptLimit.value.limit}
+                  {keptLimit.value.kept >= keptLimit.value.limit ? '; the next app you archive releases the one kept longest.' : '.'}
+                </>
+              )}
             </div>
           </div>
           {kept.value.entries.map((k) => (

@@ -3911,6 +3911,13 @@ export const storedDeployManifest = deployManifest.extend({
    */
   platformKernelScope: z.literal(false).optional(),
   /**
+   * #3466 (scope-facets.md §7): recorded at push, whether this version's uploads ship a supervised
+   * scope's facet (`platformScopeFacetDecision`), so a control plane can tell that an app already runs
+   * one without reading its bundle. Written by the control plane only, as `platformBrokerFacet` is.
+   * ABSENT: a version pushed before it, which says nothing either way.
+   */
+  platformScopeFacet: z.boolean().optional(),
+  /**
    * #3466 (scope-facets.md §8): recorded at push, whether this version's uploads ship the supervised
    * broker's facet (`platformBrokerFacetDecision`), so its brokers run behind the supervisor. Written
    * by the control plane only: a push cannot send it (`deployManifest` has no such field) and the

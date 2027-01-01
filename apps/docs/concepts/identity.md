@@ -516,7 +516,9 @@ does not go on through it, and a plugin of the other app judged that way is not 
 person's id belongs to the team, not to one app, so that plugin may hold the person under the app it
 takes its people from now, which nobody asked to erase them. Erasing cannot be undone, and leaving it
 out can be put right by erasing the person at that app. A plugin whose version cannot be read and that
-no live install contradicts is erased as before. Every app that only such a link leads to is named on
+no live install contradicts is erased as before. An erasure goes on past an uninstalled app whose
+versions are gone: whose people it took is not known, so nothing is erased on a guess in the apps that
+take their people from it. Every app that only such a link leads to is named on
 the receipt under `notReached`, with its reason and what to do, so nothing is left out in silence; an
 app any link that holds leads to is reached, whatever order the apps are found in. The status read
 names the same apps under `stillOwed.notReached`, judged by the installs as they stand when it is read,
