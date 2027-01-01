@@ -12,6 +12,7 @@ import {
   STORE_DRIVERS,
   storeNamesOfBindings,
   substratError,
+  SCOPE_SUPERVISED_BINDING,
   SUPERVISED_SCOPE_CLASS,
   verticalScriptStem,
   type ScopeStoreNeed,
@@ -422,6 +423,18 @@ export function supervisorBoundAsScope(bindings: readonly { readonly name: strin
 }
 
 /**
+ * Track B: why a release that carries the supervisor class is refused, or null. A host takes the class from its
+ * binding (`supervisedScopesFrom`), and one not handed it runs every scope in the object form, a new one too,
+ * without a word. Asked of a push only, generated entry or hand-written: a stored version was judged by its own.
+ */
+export function supervisorUnbound(m: Pick<DeployManifest, 'doClasses' | 'bindings'>): string | null {
+  return m.doClasses.includes(SUPERVISED_SCOPE_CLASS) && !m.bindings.some((b) => b.name === SCOPE_SUPERVISED_BINDING && b.class_name === SUPERVISED_SCOPE_CLASS)
+    ? `the release carries ${SUPERVISED_SCOPE_CLASS} and no binding '${SCOPE_SUPERVISED_BINDING}' names it, so every scope would start in the object form. ` +
+        `Add the binding ${SCOPE_SUPERVISED_BINDING} (class_name ${SUPERVISED_SCOPE_CLASS}): declare scopes "new-supervised" under substrat.entry or substrat.handWrittenEntry, and substrat push adds it`
+    : null;
+}
+
+/**
  * The §4 sandbox contract. Throws a `forbidden` `substratError` (403 — the upload is well-formed
  * and still refused) if a declared binding is not one of the vertical's OWN admissible
  * resources — a positive
@@ -458,7 +471,7 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
     scopeStores: m.scopeStores,
     drivers,
   });
-  const asScope = supervisorBoundAsScope(m.bindings);
+  const asScope = supervisorBoundAsScope(m.bindings) ?? supervisorUnbound(m);
   if (asScope !== null) throw substratError('forbidden', `deploy refused: ${asScope} (scope-facets.md §7)`);
   const own = new Set(m.doClasses);
   const admissible = new Set<string>(ADMISSIBLE_BINDING_TYPES);

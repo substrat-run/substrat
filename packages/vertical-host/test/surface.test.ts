@@ -975,12 +975,16 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
   // behind `SCOPE`: a hold lives in an object of that class. A host that cannot say so never reads as none.
   it('reads the rewind holds behind the gate, and 501s on a host that cannot', async () => {
     const holds = [{ scopeId: SCOPE, moduleId: 'todo' }, { scopeId: SCOPE, moduleId: 'vertical:sibling' }];
+    const answer = { class: 'object' as const, holds };
     const read = (host: VerticalScopeHost, headers: Record<string, string> = authed()) => appWith(host).request('/internal/switch-holds', { headers }, ENV);
-    expect(await (await read(fakeHost({ switchHoldsLocal: async () => holds }))).json()).toEqual({ holds });
-    expect(await (await read(fakeHost({ switchHoldsLocal: async () => [] }))).json()).toEqual({ holds: [] });
-    expect((await read(fakeHost({ switchHoldsLocal: async () => holds }), {})).status).toBe(403);
+    expect(await (await read(fakeHost({ switchHoldsLocal: async () => answer }))).json()).toEqual(answer);
+    expect(await (await read(fakeHost({ switchHoldsLocal: async () => ({ class: 'supervised', holds: [] }) }))).json()).toEqual({ class: 'supervised', holds: [] });
+    expect((await read(fakeHost({ switchHoldsLocal: async () => answer }), {})).status).toBe(403);
     expect((await read(fakeHost())).status).toBe(501);
-    expect((await read(fakeHost({ switchHoldsLocal: async () => [{ scope: SCOPE }] as never }))).status).toBe(500);
+    // A hold it cannot read, and an answer that does not say which class it read.
+    for (const odd of [{ class: 'object', holds: [{ scope: SCOPE }] }, { holds: [] }]) {
+      expect((await read(fakeHost({ switchHoldsLocal: async () => odd as never }))).status).toBe(500);
+    }
   });
 
   // #2541: a scope the deployment does not hold is the host's refusal, and the route lets it through

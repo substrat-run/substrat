@@ -1,5 +1,5 @@
 import { scopeMovedRefusal } from './scope-moved.js';
-import type { EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, RoleDefinition, ScopeStandingClass } from '@substrat-run/contracts';
+import type { EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, RoleDefinition, ScopeStandingClass, SwitchHolds } from '@substrat-run/contracts';
 import { REWIND_REFUSED } from './rewind-refusal.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
@@ -11768,6 +11768,11 @@ function scopeClass(
         .exec('SELECT DISTINCT scope_id, module_id FROM _substrat_switch_holds')
         .toArray()
         .map((r) => ({ scopeId: r.scope_id as string, moduleId: r.module_id as string }));
+    }
+
+    /** The whole hold for the platform, with the class this object is of: an empty one in the other class says nothing of this one's. */
+    switchHoldsRead(): SwitchHolds {
+      return { class: runtime === 'facet' ? 'supervised' : 'object', holds: this.switchHoldsAll() };
     }
 
     /**

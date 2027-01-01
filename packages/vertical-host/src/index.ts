@@ -798,7 +798,7 @@ export interface VerticalScopeHost {
   facetMoveStateLocal?(scopeId: ScopeId, opts?: { wakeRoute?: boolean }): Promise<FacetMoveStateWire>;
   withdrawFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveWithdrawn>;
   /** Every rewind hold of this deployment (#1819), which the platform reads before the class behind `SCOPE` changes. OPTIONAL as those are. */
-  switchHoldsLocal?(): Promise<SwitchHolds['holds']>;
+  switchHoldsLocal?(): Promise<SwitchHolds>;
   rollbackScopeFromFacetLocal?(scopeId: ScopeId, opts?: { tenantId?: TenantId }): Promise<{ class: 'object'; attempt: number; pages: number; batches: number }>;
   /**
    * One orphan-attachment pass over a scope this deployment holds (#2314). OPTIONAL for the reason
@@ -3156,7 +3156,7 @@ export function mountPlatformSurface<Env extends object>(
   app.get('/internal/switch-holds', async (c) => {
     const host = deps.hostFor(c.env);
     if (!host.switchHoldsLocal) return refuseStatus(c, 501, 'this deployment cannot read its rewind holds (scope-facets.md §7). Redeploy it');
-    const read = switchHolds.safeParse({ holds: await host.switchHoldsLocal() });
+    const read = switchHolds.safeParse(await host.switchHoldsLocal());
     if (!read.success) throw substratError('internal', 'the deployment answered its rewind holds with an unexpected shape');
     return c.json(read.data);
   });

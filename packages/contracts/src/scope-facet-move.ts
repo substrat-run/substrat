@@ -164,8 +164,10 @@ export type FacetRolledBack = z.infer<typeof facetRolledBack>;
  * Every rewind hold a deployment keeps (#1819): a scope's module, or its peer (`vertical:<slug>`), switched
  * off and held so across a rewind. They live in one object of the class behind `SCOPE`, so the platform
  * reads them before it binds another class there. Not one scope's: the whole deployment's, read live.
+ * `class` is the class of the object that answered. It knows nothing of the other class's holds, so once
+ * `SCOPE` binds another class an empty list from that one never says that none stand.
  */
-export const switchHolds = z.object({ holds: z.array(z.object({ scopeId: z.string().min(1), moduleId: z.string().min(1) })) });
+export const switchHolds = z.object({ class: scopeClass, holds: z.array(z.object({ scopeId: z.string().min(1), moduleId: z.string().min(1) })) });
 export type SwitchHolds = z.infer<typeof switchHolds>;
 
 /** The most tenants one wave names, and the most scopes it acts on in one request. */

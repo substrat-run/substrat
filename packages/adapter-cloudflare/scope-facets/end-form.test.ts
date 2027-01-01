@@ -83,6 +83,18 @@ describe('a script whose SCOPE is the supervisor class', () => {
     await expect(routed.provisionScopeLocal({ tenantId: unmoved.t, scopeId: fresh().s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY, existing: true })).rejects.toMatchObject({ code: 'conflict' });
   });
 
+  it('still starts a new scope, and loads a restore into an empty one', async () => {
+    const end = hostOf(endEnv);
+    const source = await moved();
+    const made = fresh();
+    await end.provisionScopeLocal({ tenantId: made.t, scopeId: made.s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    expect(await count(end, made.t, made.s)).toBe(0);
+    const into = fresh().s;
+    await end.restoreScopeLocal(into, await end.exportScopeLocal(source.s), { tenantId: source.t, sourceScopeId: source.s });
+    expect(await count(end, source.t, into)).toBe(2);
+    for (const s of [made.s, into]) expect(await end.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null });
+  });
+
   it("leaves a moved scope's old object asleep: its alarm runs none of the work it still has on record", async () => {
     const { s } = await moved();
     const due = Date.now() + 3_600_000;
@@ -213,14 +225,16 @@ describe('the rewind holds', () => {
       switchHoldToken(): Promise<number>;
       switchHoldClaim(scopeId: string, moduleIds: string[], claimId: string, token: number): Promise<void>;
     };
-    expect(await objectOnly.switchHoldsLocal()).toEqual([]);
+    expect(await objectOnly.switchHoldsLocal()).toEqual({ class: 'object', holds: [] });
     await holds.switchHoldClaim(scope, ['facets', 'vertical:sibling'], ulid(), await holds.switchHoldToken());
-    const read = switchHolds.parse({ holds: await objectOnly.switchHoldsLocal() });
+    const read = switchHolds.parse(await objectOnly.switchHoldsLocal());
     expect(read.holds.sort((a, b) => a.moduleId.localeCompare(b.moduleId))).toEqual([
       { scopeId: scope, moduleId: 'facets' },
       { scopeId: scope, moduleId: 'vertical:sibling' },
     ]);
     // The host of an app that runs both classes reads the same object.
-    expect(await routed.switchHoldsLocal()).toHaveLength(2);
+    expect((await routed.switchHoldsLocal()).holds).toHaveLength(2);
+    // Asked after the change, the other class has none of them, and says that it is the other class.
+    expect(switchHolds.parse(await hostOf(endEnv).switchHoldsLocal())).toEqual({ class: 'supervised', holds: [] });
   });
 });
