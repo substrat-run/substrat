@@ -1,5 +1,5 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -256,7 +256,13 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
 
     expect((await promote(slug, broker)).status).toBe(200);
     expect(await told(appOff, tenant)).toEqual(BOTH);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const kept = () => log.mock.calls.filter(([m]) => m === 'facets.kept-running').map(([, row]) => JSON.parse(row as string));
+    await push(tenant, true);
+    expect(kept()).toEqual([]);
     const next = await push(tenant, true, undefined, appOff);
+    expect(kept()).toEqual([{ slug, facet: 'scope' }, { slug, facet: 'broker' }]);
+    log.mockRestore();
     expect((await promote(slug, next, appOff)).status).toBe(200);
     // Without the broker facet the promote refuses, which is why the push above may not.
     const plain = await push(tenant, 'plain', undefined, appOff);

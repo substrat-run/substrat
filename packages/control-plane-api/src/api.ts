@@ -23423,6 +23423,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuse(c, 'unavailable', `whether '${slug}' already runs the facets this release carries could not be read, and no setting opens them to it: nothing was uploaded. Push again`);
     }
     c.set('facetsOpen', facetsOpen);
+    // Taken though no setting opens it: the app already runs it. Said, so a list that left it out is seen.
+    const settingOpens = facetsNamed(slug);
+    for (const facet of ['scope', 'broker'] as const) {
+      if (facetsAsked[facet] && facetsOpen[facet] && !settingOpens[facet]) console.log('facets.kept-running', JSON.stringify({ slug, facet }));
+    }
     if (facetsAsked.scope && !facetsOpen.scope) {
       return refuseStatus(
         c,
