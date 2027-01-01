@@ -51,6 +51,9 @@
       claimed: 'Utkastet är sparat på ett konto.',
       claimedLink: 'Öppna det',
       error: 'Något gick fel. Försök igen om en stund; det ni skrev finns kvar.',
+      unread: 'Vi når inte samtalet just nu. Har ni redan börjat finns det ni skrev kvar. Försök igen om en stund.',
+      unreadDraft: 'Vi kan inte visa utkastet just nu. Försök igen om en stund.',
+      retry: 'Försök igen',
       gone: 'Länken gäller inte längre.',
       notSignedIn: 'Logga in för att se ert sparade utkast.',
       login: 'Logga in',
@@ -92,6 +95,9 @@
       claimed: 'This draft is saved to an account.',
       claimedLink: 'Open it',
       error: 'Something went wrong. Try again in a moment; what you wrote is still here.',
+      unread: "We can't reach the conversation right now. If you have already started, what you wrote is still saved. Try again in a moment.",
+      unreadDraft: "We can't show the draft right now. Try again in a moment.",
+      retry: 'Try again',
       gone: 'This link is no longer valid.',
       notSignedIn: 'Sign in to see your saved draft.',
       login: 'Sign in',
@@ -120,7 +126,19 @@
       err.status = res.status;
       throw err;
     }
+    if (data === null) throw new Error('the answer is not JSON');
     return data;
+  }
+
+  /** A read that failed for now: the text, and a button that runs `again`. */
+  function tryAgain(text, again) {
+    const go = el('button', 'btn btn-primary', T.retry);
+    go.type = 'button';
+    go.addEventListener('click', () => {
+      go.disabled = true;
+      again();
+    });
+    return [el('p', null, text), go];
   }
 
   // ── The draft, read-only or editable ─────────────────────────────────────
@@ -303,6 +321,7 @@
       const h = sec.querySelector('template[data-intro]');
       box.append(h.content.cloneNode(true));
       let ts;
+      let started = false; // the dialog exists, and only its first answer is left to send
       const c = composer({
         label: box.querySelector('h3')?.textContent || T.start,
         button: T.start,
@@ -312,16 +331,21 @@
           err.textContent = '';
           setBusy(true);
           try {
-            try {
-              await api('POST', '/api/start/dialog', { sprak: LANG, turnstile: ts.token() });
-            } finally {
-              // The token is spent whether the check passed or not: a retry needs a fresh one.
-              ts.reset();
+            // Each start replaces the cookie, so a retry after a failed answer starts no second dialog.
+            if (!started) {
+              try {
+                await api('POST', '/api/start/dialog', { sprak: LANG, turnstile: ts.token() });
+                started = true;
+              } finally {
+                // The token is spent whether the check passed or not: a retry needs a fresh one.
+                ts.reset();
+              }
             }
             state = await api('POST', '/api/start/dialog/svar', { text });
             refocus = true;
             render();
           } catch (e) {
+            if (e.status === 404) started = false; // forgotten in another tab: the next try starts anew
             fail(e);
           } finally {
             setBusy(false);
@@ -536,12 +560,27 @@
       card.append(bar, share);
     }
 
-    api('GET', '/api/start/dialog')
-      .then((s) => {
-        state = s;
-        render();
-      })
-      .catch(intro);
+    /**
+     * Only a 404 says there is no dialog. Any other failure may hide one, and starting a new dialog
+     * replaces the cookie that is the only way back to it, so the page offers the read again and
+     * nothing to write in.
+     */
+    async function load(retried) {
+      try {
+        state = await api('GET', '/api/start/dialog');
+      } catch (e) {
+        if (e.status === 404) return intro();
+        console.error(e);
+        root.dataset.state = 'intro';
+        const box = el('div', 'intro unread');
+        box.append(...tryAgain(T.unread, () => load(true)));
+        chat.replaceChildren(box);
+        if (retried) box.querySelector('button').focus({ preventScroll: true });
+        return;
+      }
+      render();
+    }
+    load(false);
   }
 
   // ── Turnstile, when the page names a site key ───────────────────────────
@@ -585,33 +624,43 @@
 
   // ── The pages a link opens ───────────────────────────────────────────────
 
-  async function shared(card, lead) {
-    const delnyckel = location.hash.slice(1);
-    try {
-      if (!delnyckel) throw Object.assign(new Error('no key'), { status: 404 });
-      draftCard(card, await api('POST', '/api/start/delat', { delnyckel }), null);
-    } catch (e) {
-      lead.replaceChildren(el('p', null, T.gone));
-      card.hidden = true;
-    }
+  /** What no retry changes: the link is cut short, is another person's, or names nothing. */
+  const GONE = [400, 403, 404];
+
+  /** Shows the draft `read` answers, or says why not: gone, not signed in, or try again. */
+  async function linked(card, lead, read) {
+    const words = [...lead.childNodes];
+    const load = async () => {
+      let utkast;
+      try {
+        if (!location.hash.slice(1)) throw Object.assign(new Error('no key in the link'), { status: 404 });
+        utkast = await read(location.hash.slice(1));
+      } catch (e) {
+        card.hidden = true;
+        if (e.status === 401) {
+          const p = el('p', null, `${T.notSignedIn} `);
+          const a = el('a', null, T.login);
+          a.href = `/api/auth/login?returnTo=${encodeURIComponent(location.pathname + location.hash)}`;
+          p.append(a);
+          lead.replaceChildren(p);
+        } else if (GONE.includes(e.status)) lead.replaceChildren(el('p', null, T.gone));
+        else {
+          console.error(e);
+          lead.replaceChildren(...tryAgain(T.unreadDraft, load));
+        }
+        return;
+      }
+      lead.replaceChildren(...words);
+      card.hidden = false;
+      draftCard(card, utkast, null);
+    };
+    await load();
   }
 
-  async function saved(card, lead) {
-    const id = location.hash.slice(1);
-    try {
-      if (!id) throw Object.assign(new Error('no id'), { status: 404 });
-      draftCard(card, await api('GET', `/api/start/utkast/${encodeURIComponent(id)}`), null);
-    } catch (e) {
-      card.hidden = true;
-      if (e.status === 401) {
-        const p = el('p', null, `${T.notSignedIn} `);
-        const a = el('a', null, T.login);
-        a.href = `/api/auth/login?returnTo=${encodeURIComponent(location.pathname + location.hash)}`;
-        p.append(a);
-        lead.replaceChildren(p);
-      } else lead.replaceChildren(el('p', null, T.gone));
-    }
-  }
+  const READS = {
+    shared: (delnyckel) => api('POST', '/api/start/delat', { delnyckel }),
+    saved: (id) => api('GET', `/api/start/utkast/${encodeURIComponent(id)}`),
+  };
 
   const root = document.querySelector('.dlg');
   if (root) dialog(root);
@@ -621,7 +670,6 @@
     document.querySelectorAll('.lang a').forEach((a) => (a.href = a.getAttribute('href') + location.hash));
     const card = page.querySelector('.draft');
     const lead = page.querySelector('.lead-msg');
-    if (page.dataset.page === 'shared') shared(card, lead);
-    if (page.dataset.page === 'saved') saved(card, lead);
+    linked(card, lead, READS[page.dataset.page]);
   }
 })();
