@@ -62,6 +62,8 @@ describe('an install with no script on record, of an app with more scripts than 
   });
   /** The only table with a row in a script, of the platform's own. */
   const onlyIn = new Map<string, string>();
+  /** A script whose only rows are in a table named as one behind the text index 'catalog', and whether that is an index. */
+  const catalogIn = new Map<string, 'an index' | 'ordinary'>();
   /** Whether Cloudflare refuses an upload. */
   let uploadsFail = false;
   /** What a script cannot say, as `<script> <what>`. */
@@ -106,8 +108,13 @@ describe('an install with no script on record, of an app with more scripts than 
         await asked('tables');
         if (tooOld.has(ref)) throw new ControlPlaneError(tooOld.get(ref)!, 'no such route');
         if (carriedTo.has(ref) || !stores.has(`${ref} ${sid}`)) throw new ControlPlaneError(409, scopeNotHeldRefusal(scopeId.parse(sid)));
+        if (catalogIn.has(ref)) return ['', '_data', '_idx', '_content', '_docsize', '_config'].map((of) => ({ name: `catalog${of}`, rowCount: of === '_content' ? 1 : 0, system: false }));
         if (onlyIn.has(ref)) return [{ name: onlyIn.get(ref)!, rowCount: 1, system: true }];
         return [{ name: '_substrat_migrations', rowCount: 1, system: true }, { name: 'books', rowCount: rowsOf(ref, sid).length, system: false }];
+      },
+      queryScope: async () => {
+        await asked('schema');
+        return { columns: ['name'], rows: catalogIn.get(ref) === 'an index' ? [['catalog']] : [] };
       },
       readTombstoneTable: async () => {
         await asked('mark');
@@ -297,6 +304,7 @@ describe('an install with no script on record, of an app with more scripts than 
     slow.clear();
     vi.useRealTimers();
     onlyIn.clear();
+    catalogIn.clear();
     silent.clear();
     carriedTo.clear();
     tooOld.clear();
@@ -814,6 +822,30 @@ describe('an install with no script on record, of an app with more scripts than 
       await archive(sid);
       await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), status);
       expect(rowsOf(scripts[0]!, sid)).toHaveLength(status === 409 ? 1 : 0);
+    });
+
+    it.each([['ordinary', 409], ['an index', 200]] as const)("with a copy, where another script's only rows are in a table named as one behind a text index, which is %s", async (is, status) => {
+      const { sid, scripts } = await world();
+      personIn(scripts[1]!, sid);
+      stores.set(`${scripts[0]} ${sid}`, ['a-row']);
+      catalogIn.set(scripts[0]!, is);
+      await archive(sid);
+      await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), status);
+      expect(rowsOf(scripts[0]!, sid)).toHaveLength(status === 409 ? 1 : 0);
+      // No store is asked for its schema but the one whose names leave it open.
+      expect(calls.filter((c) => c.endsWith(' schema'))).toEqual([`${scripts[0]} schema`]);
+    });
+
+    it('with a copy, not where another script cannot say whether such a table is one of an index', async () => {
+      const { sid, scripts } = await world();
+      stores.set(`${scripts[0]} ${sid}`, ['a-row']);
+      catalogIn.set(scripts[0]!, 'ordinary');
+      await archive(sid);
+      const real = failing.get.bind(failing);
+      vi.spyOn(failing, 'get').mockImplementation((ref) => (calls.at(-1) === `${scripts[0]} schema` ? new ControlPlaneError(404, 'no such route') : real(ref)));
+      const res = await post(`/tenants/${t}/scopes/${sid}/reap`);
+      expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ detail: expect.stringContaining('does not say what it holds') })]);
+      expect(rowsOf(scripts[0]!, sid)).toHaveLength(1);
     });
 
     it('does not end while an earlier script does not answer, and ends when it does', async () => {
