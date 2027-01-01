@@ -969,7 +969,8 @@ import {
 } from './scope-facet-move.js';
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from './supervisor-identity.js';
 import { withoutSignedTables } from './signed-dump.js';
-import { assertPluginName, type PluginScopeState, type PluginScopeStub } from './plugin-scope.js';
+import { assertPluginName } from './plugin-name.js';
+import type { PluginScopeState, PluginScopeStub } from './plugin-scope.js';
 
 /**
  * `CloudflareScopeHost` — the coordinator (design doc §5.7). It runs in the
