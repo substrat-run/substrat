@@ -13,6 +13,7 @@ import type { EgressRateKey } from '@substrat-run/contracts/egress-gate';
 import { EGRESS_APP, EGRESS_PLATFORM_HOST } from './egress.js';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
+import { definePluginScopeDO } from '../../src/plugin-scope.js';
 import { defineScopeDO, type ScopeDoEnv } from '../../src/scope-do.js';
 import { MODULES, permissions, typedPermissions } from './module.js';
 import { defineScopeSweeperDO, type ScopeAlarmWork, type ScopePurgeAnswer } from '../../src/scope-sweeper-do.js';
@@ -29,6 +30,10 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   /** #3466: the platform-reach facet bundle (`platform-facet.ts`, bundled), as text. */
   PLATFORM_FACET_BUNDLE: string;
   PLATFORM_SCOPE: DurableObjectNamespace;
+  /** #3535: a plugin's scopes; with the platform's calls held to their signature; and with little time and room. */
+  PLUGIN_SCOPE: DurableObjectNamespace;
+  SIGNED_PLUGIN_SCOPE: DurableObjectNamespace;
+  TIGHT_PLUGIN_SCOPE: DurableObjectNamespace;
   FACET_BROKER: DurableObjectNamespace;
   FACET_SWEEPER: DurableObjectNamespace;
   /** #3466: the same supervised scope as `PLATFORM_SCOPE`, handing off only under a mode a kick gave it. */
@@ -309,6 +314,45 @@ export class PlatformScopeDO extends PlatformBase {
       CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
       PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
     } as FixtureEnv);
+  }
+}
+
+/**
+ * #3535: the scopes of a plugin inside the fixture app (`plugin-scope.test.ts`), in a script whose env turns on
+ * everything the platform gives a supervised scope, so what the class leaves out is left out by the class.
+ * The plugin is the platform-reach facet, whose modules the app (`OBJECT_SCOPE`) does not hold.
+ */
+const everySwitch = (env: FixtureEnv) => ({
+  ...env,
+  SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+  SUBSTRAT_DELIVERY_HANDOFF: 'always',
+  SUBSTRAT_PURGE_DUE: 'event',
+  SUBSTRAT_FACET_EGRESS: 'gate',
+  SWEEPER: env.FACET_SWEEPER,
+  CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
+  PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+});
+const PluginBase = definePluginScopeDO({ app: 'facets-fixture', forward: ['reach', 'egressFetch', 'wakeNow'] });
+export class PluginScopeDO extends PluginBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, everySwitch(env));
+  }
+}
+/** The same in a script that holds the platform's calls to their signature. */
+export class SignedPluginScopeDO extends PluginBase {
+  constructor(ctx: DurableObjectState, env: SignedRelayEnv) {
+    super(ctx, {
+      ...everySwitch(env),
+      SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on',
+      SUBSTRAT_WIRE_PLATFORM_KEYS: env.SIGNED_PLATFORM_PUBLIC,
+      SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
+    });
+  }
+}
+/** The same with little time and room, for the plugins the suite writes itself. */
+export class TightPluginScopeDO extends definePluginScopeDO({ app: 'facets-fixture', callMs: 400, answerBytes: 4_000, forward: ['ask'] }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, everySwitch(env));
   }
 }
 

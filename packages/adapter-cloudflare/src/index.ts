@@ -44,6 +44,8 @@ export {
   type ScopeSupervisorEnv,
   type ScopeSupervisorOptions,
 } from './scope-supervisor-do.js';
+// #3535: the class of a plugin's scopes inside its host app. No deployed app defines it yet.
+export { definePluginScopeDO, PLATFORM_PLUGINS_KEY, PLUGIN_FACET_PROTOCOL, type PluginCarried, type PluginFacet, type PluginScopeOptions, type PluginScopeState } from './plugin-scope.js';
 export {
   assertNotSupervised,
   holdsScopeData,

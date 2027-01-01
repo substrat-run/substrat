@@ -1889,3 +1889,38 @@ needed:
   with the date: the teams are those whose `tenants` row has an `egress_policies`.
 - A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing
   measures it, so Cloudflare's validation 10021 would be the first to say it is too much.
+
+## 10. The scope of a plugin inside its host app (D-84)
+
+`definePluginScopeDO` (`packages/adapter-cloudflare/src/plugin-scope.ts`) stands in front of a plugin's facet as the
+supervisor of §1 stands in front of an app's. **No deployed app defines it**: no release carries a plugin's code yet,
+and nothing installs one.
+
+- **It is a class of its own, and holds only what a plugin is lent.** There is no alarm, socket, broker, sweeper,
+  directory or egress gate in it, whatever the app turns on. The facet has no network, its env is two constants, and a
+  call carries no handle. So no clock runs a plugin's code, and what would need one (a schedule, a purge, a job that
+  continues) does not run.
+- **Which plugin a scope is for is a fact from its birth.** A provision records the plugin and its major
+  (`<app>@<major>`) and the tenant in the object's own table, once. The same again changes nothing. Another plugin,
+  another major or another tenant is refused. The facet's storage never holds the record.
+- **The caller names the plugin.** `forPlugin('<app>@<major>')` on the app's scope host is a view whose every call goes
+  to this class and names the plugin. The app's own scope class is never asked, and a name that is not the
+  scope's own is refused. An object no provision reached is refused too.
+- **It loads the plugin's code and no other.** A script publishes the plugins it carries on `globalThis`
+  (`PLATFORM_PLUGINS_KEY`): for each name a version, a digest, a protocol number and the facet's text. The isolate id
+  names the plugin, its version, the digest, the tenant and the app, so an update restarts the facet over the same rows.
+  Its events carry the plugin's version.
+- **Only data crosses** (`plugin-seam.ts`). The facet is asked over `fetch`, and answers text, which is read up to a limit
+  and parsed: no function or stub. Of an invocation's answer, what would ask the host or the platform for
+  work is left out.
+- **A call has a time** (`PLUGIN_CALL_MS`). Past it the facet is ended with every call inside it, and the same object
+  answers the next. The Worker Loader is also given a limit on processor time (`PLUGIN_CPU_MS`), which local workerd
+  does not hold, so it is not proven yet.
+- **The app's declarations stay the app's.** A provision or a reconcile seats none of the app's schedules, peers or
+  connection grants on a plugin's scope, and the app's executors get none of its events.
+- **Without the plugin's code the scope is shut and keeps its data.** So is one whose plugin was packaged for another
+  protocol: it is packaged again. `pluginStateLocal` says which. Its deletion still works, since it runs
+  no plugin code; an export and an erasure need the code.
+
+`scope-facets/plugin-scope.test.ts` holds these. `demos/todo/test/workerd-plugin-releases/` runs `demos/notes` in Todo's
+own script under the class, its facet from an older release and then from this one. Nothing here has run on the edge.
