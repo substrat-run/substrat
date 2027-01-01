@@ -179,6 +179,28 @@ describe('an install with no script on record, of an app with more scripts than 
     signIn.run(ref, t, 'INSERT INTO identity VALUES (?, ?, ?)', sid, `sub|${who}`, who);
     return who;
   };
+  const askedOf = () => new Set(calls.map((c) => c.split(' ')[0]));
+  const sql = (statement: string, ...p: unknown[]) =>
+    void (host as unknown as { directory: { prepare(sql: string): { run(...p: unknown[]): unknown } } }).directory.prepare(statement).run(...p);
+  /** `count` more versions of the app, each prod once since the install was made, copied from `from`; answers their own scripts, oldest first. */
+  const plant = (slug: string, from: string, count: number) => {
+    const { directory } = host as unknown as { directory: { prepare(sql: string): { get(...p: unknown[]): unknown; run(...p: unknown[]): unknown }; transaction(f: () => void): () => void } };
+    const version = directory.prepare('SELECT * FROM vertical_versions WHERE id = ?').get(from) as Record<string, unknown>;
+    const move = directory.prepare("SELECT * FROM vertical_channel_history WHERE version_id = ? AND channel = 'prod' ORDER BY id DESC LIMIT 1").get(from) as Record<string, unknown>;
+    const add = (table: string, row: Record<string, unknown>) =>
+      directory.prepare(`INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
+    const refs = Array.from({ length: count }, (_, i) => `planted-${n}-${String(i).padStart(4, '0')}`);
+    directory.transaction(() => {
+      refs.forEach((ref, i) => {
+        const id = ulid();
+        add('vertical_versions', { ...version, id, version: `1.1.${i}`, deployment_ref: ref });
+        add('vertical_channel_history', { ...move, id: ulid(), version_id: id, at: new Date().toISOString() });
+      });
+      // The version that is prod now was made so again after them.
+      add('vertical_channel_history', { ...move, id: ulid(), at: new Date().toISOString() });
+    })();
+    return refs;
+  };
   const leftIn = async (ref: string, sid: ScopeId) => [rowsOf(ref, sid), (await signIn.held(ref, t, sid)).people];
   const shred = (sid: ScopeId, who: string) => post(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`);
   /** The scheduled pass, over this person's owed rows alone. */
@@ -201,7 +223,11 @@ describe('an install with no script on record, of an app with more scripts than 
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: uploadsFail ? 503 : 200 })));
     dir = mkdtempSync(join(tmpdir(), 'cp-earlier-major-'));
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
-    app = createControlPlaneApi({
+    app = api();
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
+  });
+  const api = (opts: { otherScriptsPerRun?: number } = {}) => createControlPlaneApi({
+      ...opts,
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       provisionRetryDelaysMs: [1],
@@ -223,8 +249,6 @@ describe('an install with no script on record, of an app with more scripts than 
       platformBaseDomains: ['global.substrat.run'],
       scopeBackups: createR2BackupStore(fakeBucket().bucket),
     });
-    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
-  });
   afterEach(() => {
     failing.clear();
     unresolved.clear();
@@ -278,8 +302,8 @@ describe('an install with no script on record, of an app with more scripts than 
       const who = personIn(owns[0]!, sid);
       await ok(await shred(sid, who));
       expect(await leftIn(owns[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
-      // Every version that was prod since the install was made is asked, and none from before.
-      expect(new Set(calls.map((c) => c.split(' ')[0]))).toEqual(new Set([...owns, ...(at ? [await servingRef(slug)] : [])]));
+      // None that became prod once the app was served in place.
+      expect(askedOf()).toEqual(new Set(at ? [owns[0], await servingRef(slug)] : owns));
       await archive(sid);
       await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), 409);
       expect(rowsOf(owns[0]!, sid)).toEqual(['another']);
@@ -288,18 +312,95 @@ describe('an install with no script on record, of an app with more scripts than 
     });
 
     it('asks no own script of a version that was prod only before the install was made, nor one the retention removed', async () => {
-      const { slug, sid, scripts, owns, pushed } = await world(['1.0.0', '1.1.0', '1.2.0'], { unserved: true });
-      const { directory } = host as unknown as { directory: { prepare(sql: string): { run(...p: unknown[]): unknown } } };
-      directory.prepare('UPDATE vertical_channel_history SET at = ? WHERE version_id = ?').run('2020-01-01T00:00:00.000Z', pushed[0]);
-      directory.prepare('UPDATE vertical_channel_history SET at = ? WHERE version_id = ?').run('2020-01-02T00:00:00.000Z', pushed[1]);
-      const who = personIn(scripts[0]!, sid);
+      const { slug, sid, owns, pushed } = await world(['1.0.0', '1.1.0', '1.2.0'], { unserved: 'always' });
+      sql('UPDATE vertical_channel_history SET at = ? WHERE version_id = ?', '2020-01-01T00:00:00.000Z', pushed[0]);
+      sql('UPDATE vertical_channel_history SET at = ? WHERE version_id = ?', '2020-01-02T00:00:00.000Z', pushed[1]);
+      const who = personIn(owns[2]!, sid);
       await ok(await shred(sid, who));
-      const askedOf = () => new Set(calls.map((c) => c.split(' ')[0]));
-      expect(askedOf()).toEqual(new Set([owns[1], owns[2], scripts[0]]));
+      expect(askedOf()).toEqual(new Set([owns[1], owns[2]]));
       calls.length = 0;
       await host.admin.markVersionBundlePruned(staff, slug, pushed[1]!);
       await ok(await shred(sid, who));
-      expect(askedOf()).toEqual(new Set([owns[2], scripts[0]]));
+      expect(askedOf()).toEqual(new Set([owns[2]]));
+    });
+
+    it('asks no own script of any version for an install made once the app was served in place, and does not read which there are', async () => {
+      const { slug, scripts } = await world(['1.0.0', '1.1.0', '2.0.0']);
+      const sid = scopeId.parse(ulid());
+      await ok(await post('/scopes', { tenantId: t, scopeId: sid, vertical: slug }), 201);
+      await ok(await post(`/tenants/${t}/scopes/${sid}/activate`));
+      const who = personIn(scripts[1]!, sid);
+      const log = vi.spyOn(host.admin, 'auditLog');
+      const history = vi.spyOn(host.admin, 'listStoredChannelHistory');
+      calls.length = 0;
+      await ok(await shred(sid, who));
+      expect(askedOf()).toEqual(new Set(scripts));
+      expect([log.mock.calls.length, history.mock.calls.length]).toEqual([1, 0]);
+    });
+
+    it('asks the own script of every version since where the log no longer shows when the app was first served in place', async () => {
+      const { slug, sid, scripts, owns } = await world(['1.0.0', '1.1.0', '1.2.0'], { unserved: true });
+      sql("DELETE FROM _substrat_admin_log WHERE id = (SELECT min(id) FROM _substrat_admin_log WHERE action = 'setVerticalServing' AND after LIKE ?)", `%${slug}"%`);
+      const who = personIn(owns[0]!, sid);
+      await ok(await shred(sid, who));
+      expect(askedOf()).toEqual(new Set([...owns, scripts[0]]));
+    });
+
+    // 2,000 scripts, asked as production asks them: what is held here is the number of calls, so neither is made smaller.
+    it('of an app with 2,000 versions asks each once, 500 a try, and goes on where a try stopped; a reap asks them all at once', async () => {
+      const { slug, sid, pushed, own } = await world(['1.0.0'], { unserved: 'always' });
+      const refs = plant(slug, pushed[0]!, 2000);
+      const who = personIn(refs[1]!, sid);
+      personIn(refs[1700]!, sid);
+      stores.set(`${refs[1700]} ${sid}`, [who, 'another']);
+      const other = personIn(own, sid);
+      const perTry: number[] = [];
+      const reasons: string[] = [];
+      const tried = async (run: () => Promise<unknown>) => {
+        const from = calls.length;
+        await run();
+        perTry.push(calls.length - from);
+        reasons.push((await host.admin.owedErasures!(staff, t)).erasures.find((o) => o.subjectId === who)?.reason ?? 'done');
+      };
+      await tried(async () => expectOwed(await shred(sid, who), 503));
+      failing.set(refs[700]!, new ControlPlaneError(503, 'app unreachable'));
+      await tried(() => pass(who));
+      failing.clear();
+      for (let i = 0; i < 3; i++) await tried(() => pass(who));
+      expect(reasons).toEqual([
+        expect.stringMatching(/^503: asked to [0-9A-Z]+; 1501 more scripts of the app are still to be asked$/),
+        expect.stringMatching(/^502: asked to [0-9A-Z]+; script 'planted-\d+-0700' has not taken the person's mark \(not reached\)$/),
+        expect.stringMatching(/; 801 more scripts/),
+        expect.stringMatching(/; 301 more scripts/),
+        'done',
+      ]);
+      expect(Math.max(...perTry)).toBeLessThan(1600);
+      expect(refs.filter((ref) => ref !== refs[700] && calls.filter((c) => c === `${ref} tables`).length !== 1)).toEqual([]);
+      expect([rowsOf(refs[1]!, sid), rowsOf(refs[1700]!, sid), rowsOf(own, sid)]).toEqual([['another'], ['another'], [other, 'another']]);
+      await archive(sid);
+      calls.length = 0;
+      const directory = [vi.spyOn(host.admin, 'listScopeScriptCopies'), vi.spyOn(host.admin, 'getVersion'), vi.spyOn(host.admin, 'listScopes')];
+      await ok(await reap(sid));
+      expect(calls.length).toBeLessThan(6100);
+      expect(directory.reduce((sum, spy) => sum + spy.mock.calls.length, 0)).toBeLessThan(50);
+      expect([rowsOf(refs[1]!, sid), rowsOf(refs[1700]!, sid)]).toEqual([[], []]);
+    }, 60_000);
+
+    it('leaves the rest of a pass due once it has asked what one pass may, and the next pass takes them', async () => {
+      const { slug, sid, pushed, own } = await world(['1.0.0'], { unserved: 'always' });
+      plant(slug, pushed[0]!, 9);
+      const people = [personIn(own, sid), dataSubjectId.parse(ulid())];
+      failing.set(own, new ControlPlaneError(503, 'app unreachable'));
+      for (const who of people) await expectOwed(await shred(sid, who), 503);
+      failing.clear();
+      const few = api({ otherScriptsPerRun: 6 });
+      const passes: unknown[] = [];
+      for (let i = 0; i < 4; i++) {
+        passes.push(await few.retryOwedErasures({
+          actor: staff, due: (await host.admin.dueOwedErasures!(staff, '2999-01-01T00:00:00.000Z', 100)).filter((o) => people.some((who) => who === o.subjectId)),
+        }));
+      }
+      expect(passes).toEqual([{ erased: 0, settled: 0, owed: 1 }, { erased: 0, settled: 0, owed: 1 }, { erased: 1, settled: 0, owed: 1 }, { erased: 1, settled: 0, owed: 0 }]);
     });
 
     it.each(['_substrat_platform_requests', '_substrat_job_runs', '_substrat_job_steps', '_substrat_idempotency', '_substrat_attachments', '_substrat_source_uploads'])(
@@ -393,8 +494,14 @@ describe('an install with no script on record, of an app with more scripts than 
     it('is finished without an earlier script that the list of scripts no longer has', async () => {
       const { sid, scripts } = await world();
       const who = personIn(scripts[1]!, sid);
+      failing.set(scripts[0]!, new ControlPlaneError(503, 'app unreachable'));
+      await expectOwed(await shred(sid, who), 503);
       failing.set(scripts[0]!, new ControlPlaneError(502, NOT_FOUND));
       listed = async () => [scripts[1]!];
+      // The pass answers nobody, so its log names the script.
+      const logged = vi.spyOn(console, 'warn');
+      expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(logged.mock.calls).toContainEqual([expect.stringContaining('owed erasure'), expect.objectContaining({ scopeId: sid, scriptsGone: [scripts[0]] })]);
       const res = await shred(sid, who);
       await ok(res);
       expect(await res.json()).toMatchObject({ scriptsGone: [scripts[0]] });
