@@ -56,7 +56,7 @@ describe('a move whose source changes after its copy was read', () => {
   ];
   /** `found`: a scope with data in every script but the one it runs on. `listing`: its tables are asked for.
    *  What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
-  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; wiping?: () => void | Promise<void>; unmarked?: string } = {};
+  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; marks?: Record<string, string>; wiping?: () => void | Promise<void>; unmarked?: string } = {};
   /** The copies a reconcile reached, as `<script> <scope>`. */
   const reconciled: string[] = [];
   const deployment = (ref: string): VerticalClient =>
@@ -78,6 +78,7 @@ describe('a move whose source changes after its copy was read', () => {
       listScopeTables: async (sid: string) => {
         const during = sid === hooks.scope ? hooks.listing?.(ref) : undefined;
         if (during) await during;
+        if (sid === hooks.scope && hooks.marks?.[ref]) throw new ControlPlaneError(409, scopeNotHeldRefusal(sid));
         return [
           { name: 'books', rowCount: storeOf(ref, sid).ids.length, system: false },
           // What a store has with nothing of the app's in it: the platform's rows, and those behind an empty text index.
@@ -87,6 +88,11 @@ describe('a move whose source changes after its copy was read', () => {
             : []),
         ];
       },
+      /** `marks`: where the copy a script left of the scope went, by script. Such a store is not held, as a current one answers. */
+      readTombstoneTable: async (sid: string) => ({
+        table: '_substrat_meta', columns: ['key', 'value'],
+        rows: sid === hooks.scope && hooks.marks?.[ref] ? [['carried_away', JSON.stringify({ to: hooks.marks[ref], at: '2026-10-03T00:00:00.000Z' })]] : [],
+      }),
       loadMarker: async (sid: string) => {
         if (sid === hooks.scope) hooks.asked?.(ref);
         if (ref === hooks.unmarked) return 'unfenced';
@@ -330,6 +336,7 @@ describe('a move whose source changes after its copy was read', () => {
     delete hooks.listing;
     delete hooks.wiping;
     delete hooks.platformRows;
+    delete hooks.marks;
     delete hooks.unmarked;
   });
   afterAll(async () => {
@@ -1533,6 +1540,56 @@ describe('a move whose source changes after its copy was read', () => {
     ])('answers 503 for an earlier script that is not found while the list of scripts %s', async (_, list) => {
       const w = await world();
       expect(await notFound(w, list && (() => list(w)))).toEqual([503, expect.stringMatching(/could not say.*Send this again/)]);
+    });
+
+    it.each([
+      ['was built before the question', () => new ControlPlaneError(404, 'app tables failed: 404', undefined, { body: '404 Not Found' }), /was built before it could say/],
+      ['has no such read', () => new ControlPlaneError(501, 'not implemented'), /was built before it could say/],
+      ['refuses to say', () => new ControlPlaneError(403, 'forbidden'), /does not say/],
+    ])('is refused in words, and not told to send it again, while the earlier script %s', async (_, answer, says) => {
+      const w = await world();
+      hooks.listing = (ref) => { if (ref === w.earlier) throw answer(); };
+      const res = await w.adopt();
+      const text = await res.text();
+      expect([res.status, text]).toEqual([409, expect.stringMatching(says)]);
+      expect(text).toMatch(/sending this again does not change that.*Nothing was changed"/);
+      await asItWas(w);
+    });
+
+    it.each([
+      ['to another script', 'desk-elsewhere', "carried to 'desk-elsewhere'"],
+      ["into the scope's facet", 'scope-class:ScopeFacet', "moved into the scope's facet"],
+    ])('is refused while the copy in the earlier script was moved %s, naming where', async (_, to, says) => {
+      const w = await world();
+      hooks.marks = { [w.earlier]: to };
+      const res = await w.adopt();
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`the copy in '${w.earlier}' was ${says} and wiped`)]);
+      await asItWas(w);
+    });
+
+    it.each([['goes through', 200, true], ['is refused', 409, false]] as const)('%s where that copy was moved to the serving script (%i), its rows there: %s', async (_, status, there) => {
+      const w = await world();
+      hooks.marks = { [w.earlier]: w.current };
+      if (there) w.fill(w.current);
+      const res = await w.adopt();
+      expect(res.status, await res.clone().text()).toBe(status);
+      if (there) expect([await routed(w.sid), storeOf(w.current, w.sid).ids]).toEqual([w.current, OWN]);
+      else await asItWas(w);
+    });
+
+    it('goes through for an install nobody used: an open owner seat in the earlier script, and no rows anywhere', async () => {
+      alsoBound = [SIGN_IN_BINDING];
+      try {
+        const w = await world();
+        signIn.run(w.earlier, t, 'CREATE TABLE IF NOT EXISTS pending_owner (scope_id TEXT PRIMARY KEY, principal TEXT NOT NULL, claim_until INTEGER)');
+        signIn.run(w.earlier, t, 'INSERT INTO pending_owner VALUES (?, ?, NULL)', w.sid, 'owner');
+        signIn.run(w.earlier, t, 'INSERT INTO owner_of_record VALUES (?, ?)', w.sid, 'owner');
+        const res = await w.adopt();
+        expect(res.status, await res.clone().text()).toBe(200);
+        expect(await routed(w.sid)).toBe(w.current);
+      } finally {
+        alsoBound = [];
+      }
     });
 
     it.each([['has its rows in the earlier script', 409], ['has a script that cannot say', 503]] as const)('for the whole app, one that %s is named and the others are adopted', async (_, status) => {

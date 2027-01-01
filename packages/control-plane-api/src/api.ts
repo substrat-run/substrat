@@ -404,7 +404,7 @@ import { IssuerRewindOpened, endIssuerRewind, issuerRewindOverview, openIssuerRe
 import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
-import { COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isRouteMiss, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -3031,15 +3031,19 @@ const OVERTAKEN_REASON =
  */
 const CLASS_MOVE_MARK_PREFIX = 'scope-class:';
 
+/** The `to` a `carried_away` mark's stored value names; null for one that names none. */
+function carriedAwayTo(mark: string | null): string | null {
+  try {
+    const to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
+    return typeof to === 'string' ? to : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Where a copy's data went, by its `carried_away` mark's stored value: into the scope's facet, or another script. */
 function carriedAwayPhrase(mark: string | null): string {
-  let to: unknown;
-  try {
-    to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
-  } catch {
-    to = null;
-  }
-  return typeof to === 'string' && to.startsWith(CLASS_MOVE_MARK_PREFIX) ? "moved into the scope's facet" : 'carried to another script';
+  return carriedAwayTo(mark)?.startsWith(CLASS_MOVE_MARK_PREFIX) ? "moved into the scope's facet" : 'carried to another script';
 }
 
 const reapScopeBody = z
@@ -8706,45 +8710,60 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * Asked by an adopt before anything is written. A scope with no script on record resolves to the script its app is
    * served from now, and its rows may be in an earlier major's: adopted, it would be served without them. So every script
-   * the app is served from is asked, and one that cannot say, or is gone, is never read as empty. An app with no earlier major has one
-   * such script, and nothing is asked.
+   * the app is served from is asked for rows, and one with none for the mark of a copy whose data went elsewhere. One
+   * that cannot say, or is gone, is never read as empty. An app with no earlier major has one such script, and nothing is
+   * asked. Sign-in records are not asked for: an install nobody used yet has an open owner seat and no rows.
    */
   const refuseDataInEarlierMajor = async (
     c: ReqCtx, scope: Scope, serving: { ref: string; earlier?: readonly { ref: string }[] }, waits?: MoveWaits,
   ): Promise<void> => {
     if (!serving.earlier?.length || !options.resolveVerticalRef || (await routeOf(c, scope)) !== null) return;
+    const unrecorded = `the platform has no record of the script scope ${scope.id} runs on`;
+    const refused = (status: 409 | 503, says: string, why: string) => new DataNotWhereServed(
+      status, scope.id, `${unrecorded}, and ${says}. Nothing was changed${status === 503 ? '. Send this again' : ''}`,
+      `the platform has no record of the script it runs on, and ${why}, so it is as it was; ${status === 503 ? 'try again' : 'platform staff have to look at it first'}`,
+    );
     const holding: string[] = [];
+    const left: { ref: string; mark: string }[] = [];
     for (const ref of [...serving.earlier.map((m) => m.ref), serving.ref]) {
       try {
         const holder = await options.resolveVerticalRef(ref, scope);
-        if (!holder) throw new Error('no deployment resolves for it');
+        if (!holder) throw new ControlPlaneError(404, 'no deployment resolves for it');
         if (await storeHoldsOwnRows(holder, scope, (fn) => retryTransient(fn, waits))) holding.push(ref);
+        else {
+          const mark = await sealedMarkOf(holder, scope, waits);
+          if (mark !== null) left.push({ ref, mark });
+        }
       } catch (e) {
+        const script = `'${ref}', which app '${scope.vertical}' is served from,`;
         const { listNamespaceScripts: listScripts } = options;
         if (await noLongerThere(listScripts ? { listScripts } : {}, ref, e)) {
-          throw new DataNotWhereServed(
-            409, scope.id,
-            `the platform has no record of the script scope ${scope.id} runs on, and '${ref}', which app '${scope.vertical}' is on record as served from, is ` +
-              'gone: the dispatch namespace has no such script, so nobody can say whether it held rows of the scope, and sending this again does not change that. Nothing was changed',
-            'the platform has no record of the script it runs on, and a script of the app that may have held its data is gone, so it is as it was; platform staff have to look at it first',
-          );
+          throw refused(409, `${script} is gone: the dispatch namespace has no such script, so nobody can say whether it held rows of the scope, and sending this again does not change that`,
+            'a script of the app that may have held its data is gone');
         }
-        throw new DataNotWhereServed(
-          503, scope.id,
-          `the platform has no record of the script scope ${scope.id} runs on, and '${ref}', which app '${scope.vertical}' is served from, could not say ` +
-            `whether it holds rows of it (${e instanceof Error ? e.message : String(e)}). Nothing was changed. Send this again`,
-          'the platform has no record of the script it runs on, and a script of the app could not say whether it holds its data, so it is as it was; try again',
-        );
+        const said = e instanceof Error ? e.message : String(e);
+        // What `retryTransient` tries again is what may pass; any other answer is the same the next time.
+        if (!(e instanceof ControlPlaneError) || e.status === 0 || e.status === 408 || e.status === 429 || (e.status >= 500 && e.status !== 501)) {
+          throw refused(503, `${script} could not say whether it holds rows of it (${said})`, 'a script of the app could not say whether it holds its data');
+        }
+        const tooOld = e.status === 501 || isRouteMiss(e);
+        throw refused(409, `${script} ${tooOld ? 'was built before it could say' : 'does not say'} whether it holds rows of it (${said}), and sending this again does not change that. ` +
+          'A release onto that script, built with a current kernel, can say', 'a script of the app cannot say whether it holds its data');
       }
     }
-    if (!holding.some((ref) => ref !== serving.ref)) return;
-    throw new DataNotWhereServed(
-      409, scope.id,
-      `the platform has no record of the script scope ${scope.id} runs on, and its rows are in ${holding.map((ref) => `'${ref}'`).join(' and ')}. ` +
-        `App '${scope.vertical}' is served from '${serving.ref}' now, and adopted there the scope would be served without the rows an earlier major's ` +
-        `script holds. Nothing was changed`,
-      "the platform has no record of the script it runs on, and an earlier major's script holds its data, so it is as it was; platform staff have to look at it first",
-    );
+    if (holding.some((ref) => ref !== serving.ref)) {
+      throw refused(409, `its rows are in ${holding.map((ref) => `'${ref}'`).join(' and ')}. App '${scope.vertical}' is served from '${serving.ref}' now, and adopted there the ` +
+        "scope would be served without the rows an earlier major's script holds", "an earlier major's script holds its data");
+    }
+    // A copy whose data went to the script the scope is adopted onto, and is there, is what a move leaves.
+    const astray = left.filter(({ mark }) => !(holding.length > 0 && carriedAwayTo(mark) === serving.ref));
+    if (astray.length === 0) return;
+    const went = ({ ref, mark }: { ref: string; mark: string }): string => {
+      const to = carriedAwayTo(mark);
+      return `the copy in '${ref}' was ${to === null || to.startsWith(CLASS_MOVE_MARK_PREFIX) ? carriedAwayPhrase(mark) : `carried to '${to}'`} and wiped`;
+    };
+    throw refused(409, `${astray.map(went).join(', and ')}. Adopted onto '${serving.ref}', the scope may be served without its data`,
+      'a script of the app holds only the mark of a copy whose data went elsewhere');
   };
 
   const adoptScopeOntoServing = async (
@@ -10831,10 +10850,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * from part of one, reads as no mark, as before this check. Any other failure is thrown: the door
    * fails, and never reads it as a copy to skip.
    */
-  const sealedMarkOf = async (holder: VerticalClient, scope: Scope): Promise<string | null> => {
+  const sealedMarkOf = async (holder: VerticalClient, scope: Scope, waits?: MoveWaits): Promise<string | null> => {
     if (typeof holder.readTombstoneTable !== 'function') return null;
     try {
-      const page = await retryTransient(() => holder.readTombstoneTable(scope.id, { table: '_substrat_meta', limit: 100, offset: 0 }));
+      const page = await retryTransient(() => holder.readTombstoneTable(scope.id, { table: '_substrat_meta', limit: 100, offset: 0 }), waits);
       return metaValueIn(page.rows, page.columns, CARRIED_AWAY_KEY);
     } catch (e) {
       if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
