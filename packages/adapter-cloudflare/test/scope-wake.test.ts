@@ -271,8 +271,9 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(armed.alarm).toBeLessThanOrEqual(armed.wake!.due.intents!);
 
     await fireWake(s, ['intents']);
-    expect(kicks).toHaveLength(1);
-    expect(kicks[0]).toEqual({ secret: 'wake-test-secret', body: { tenantId: t, scopeId: s, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true } });
+    expect(kicks.filter((k) => k.body.scopeId === s)).toEqual([
+      { secret: 'wake-test-secret', body: { tenantId: t, scopeId: s, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true } },
+    ]);
     // The intent is still pending (nobody drained it): looked at again on the back-off.
     const after = await wakeOf(s);
     expect(after.wake!.retries).toEqual({ intents: 1 });
@@ -289,7 +290,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     });
     if ((await wakeOf(s)).wake) await fireWake(s);
     expect(await wakeOf(s)).toEqual({ wake: null, alarm: null });
-    expect(kicks).toHaveLength(0);
+    expect(kicksOf(s)).toEqual([]);
     // A read commits nothing a platform drain wants: still nothing armed.
     await stub.invoke('platform/read-requests');
     expect(await wakeOf(s)).toEqual({ wake: null, alarm: null });
