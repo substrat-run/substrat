@@ -465,6 +465,30 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(alarm).toBe(wakeDueAt(wake));
   });
 
+  it.each(['intents', 'events'] as const)('K-69: %s whose commit outlived its look across a restart get one from the next alarm', async (lost) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    const stub = await host.getScope(owner, t, s);
+    await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
+    await stub.invoke('test/emit-event', { subject: ulid() });
+    const other = lost === 'intents' ? 'events' : 'intents';
+    // What a restart between the commit and its look leaves: the work is there and the record does not know of it.
+    await runInDurableObject(stubOf(s), async (_i, state) => {
+      const w = state.storage.kv.get<ScopeWakeState>(SCOPE_WAKE_KEY)!;
+      state.storage.kv.put(SCOPE_WAKE_KEY, { ...w, due: { [other]: w.due[other] } });
+      await state.storage.sync();
+    });
+    await runInDurableObject(stubOf(s), (_i, state) => state.abort('restart')).catch(() => undefined);
+    const before = Date.now();
+    await fireWake(s);
+    expect(kicksOf(s)).toEqual([expect.objectContaining({ platformRequests: other === 'intents', events: other === 'events' })]);
+    const { wake, alarm } = await wakeOf(s);
+    const delay = lost === 'intents' ? SCOPE_WAKE_INTENTS_DELAY_MS : SCOPE_WAKE_EVENTS_DELAY_MS;
+    expect(wake!.due[lost]).toBeGreaterThanOrEqual(before + delay);
+    expect(wake!.due[lost]).toBeLessThanOrEqual(Date.now() + delay);
+    expect(alarm).toBe(wakeDueAt(wake));
+  });
+
   it('K-69: shipped events a redrain reopens set the lake look, and a redrain that reopens none sets nothing', async () => {
     const s = scopeId.parse(ulid());
     await provision(s);
@@ -715,7 +739,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     await stub.invoke('test/emit-event', { subject: ulid() });
     await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
     await fireWake(s);
-    expect(kicks.map((k) => k.body)).toEqual([{ tenantId: t, scopeId: s, platformRequests: true, events: true, source: 'scope', brokerEnvironments: true }]);
+    expect(kicksOf(s)).toEqual([{ tenantId: t, scopeId: s, platformRequests: true, events: true, source: 'scope', brokerEnvironments: true }]);
     const after = await wakeOf(s);
     expect(after.wake!.due).toEqual({});
     expect(after.wake!.eventsHeldUntil).toBeGreaterThan(Date.now());
