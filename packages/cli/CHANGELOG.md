@@ -1,5 +1,25 @@
 # @substrat-run/cli
 
+## 0.115.0
+
+### Minor Changes
+
+- e775f4e: An app whose worker entry is written by hand can ship both scope forms with `substrat.handWrittenEntry: { "scopes": "new-supervised" }`. `substrat push` and `substrat serve` refuse it unless the entry and the built worker carry both, and `supervisedScopesFrom(env)` gives a host the second class. An app that does not declare it pushes what it did.
+
+### Patch Changes
+
+- e775f4e: `substrat push` names the app and the setting to ask for when a platform does not open supervised scopes or brokers to it.
+- Updated dependencies [ac93a15]
+- Updated dependencies [181b19d]
+- Updated dependencies [61000f8]
+- Updated dependencies [340787a]
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [e775f4e]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [e8c3de6]
+- Updated dependencies [88ac57c]
+  - @substrat-run/contracts@0.300.0
+
 ## 0.114.2
 
 ### Patch Changes
