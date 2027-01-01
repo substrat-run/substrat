@@ -35,6 +35,9 @@ import { storeMarks } from './helpers/store-marks.js';
 
 const marked = storeMarks();
 
+/** No app provisioned through this field here has an earlier major, so there is no script to ask. `move-source-changed.test.ts` holds the question. */
+const askEarlierMajors = null;
+
 type Binding = { type: string; name: string; [k: string]: unknown };
 
 /** A vertical module whose scope host keeps nonces, as `wireNonceStoreOf` reads one. */
@@ -410,7 +413,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     const held = structuredClone(scripts.get(stem));
     const before = uploads.length;
     const result = await provisionSiblingScope(
-      { host, actor: staff, resolveVerticalForScope: async () => fakeVertical, patchScriptBindings: patcher },
+      { askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => fakeVertical, patchScriptBindings: patcher },
       { tenantId: t, parentScopeId: parent, scopeId: scopeId.parse(ulid()), slug: 'second', name: 'Second', owner, asker: { kind: 'pass' } },
     ).catch((e: Error) => ({ ok: false, error: e.message }));
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('naming no app') });

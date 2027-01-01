@@ -27,6 +27,9 @@ import {
   type VerticalClient,
 } from '../src/index.js';
 
+/** No app in this file publishes an earlier major, so there is no script to ask. `move-source-changed.test.ts` holds the question. */
+const askEarlierMajors = null;
+
 /**
  * #2556: the settle journals a handler's error in the drained scope's own platform-requests
  * journal, which the scope's vertical reads (#841). Three handlers meet text from beyond that
@@ -323,6 +326,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
       const settled = await drain(
         mine, manager, 'manager-console', request,
         provisionTenantHandler({
+          askEarlierMajors,
           host,
           actor: staff,
           resolveVerticalForScope: async () =>
@@ -345,7 +349,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
     it('a slug another tenant holds is refused without naming that tenant', async () => {
       const settled = await drain(
         mine, manager, 'manager-console', intent('provision-tenant', payloadFor('tenant-a')),
-        provisionTenantHandler({ host, actor: staff, resolveVerticalForScope: async () => undefined }),
+        provisionTenantHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => undefined }),
       );
       expect(settled).toMatchObject({ status: 'failed', lastError: "tenant slug 'tenant-a' is already taken (slugs are unique)" });
       expect(JSON.stringify(settled)).not.toContain(stranger);
@@ -356,7 +360,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
     const settled = await drain(
       mine, manager, 'manager-console',
       intent('set-entitlements', { tenantId: customer, authScopeId: authScope, plan: 'pro', entitlements: [{ key: 'flows', plan: 'pro' }] }),
-      setEntitlementsHandler({ host, actor: staff, resolveVerticalForScope: async () => undefined }),
+      setEntitlementsHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => undefined }),
     );
     expect(settled).toMatchObject({ status: 'failed', lastError: `no deployment is bound for scope ${authScope} of tenant ${customer}` });
     expect(settled.lastError).not.toContain('managed-product');
@@ -373,6 +377,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
     const settled = await drain(
       mine, manager, 'manager-console', request,
       setEntitlementsHandler({
+        askEarlierMajors,
         host,
         actor: staff,
         resolveVerticalForScope: async () =>
@@ -397,6 +402,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
     const payload = { tenantId: customer, authScopeId: authScope, plan: 'pro', entitlements: [{ key: 'flows', plan: 'pro' }] };
     const atResolve = (text: string) =>
       setEntitlementsHandler({
+        askEarlierMajors,
         host,
         actor: staff,
         resolveVerticalForScope: async () => {
@@ -405,6 +411,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
       });
     const atReconcile = (text: string) =>
       setEntitlementsHandler({
+        askEarlierMajors,
         host,
         actor: staff,
         resolveVerticalForScope: async () =>

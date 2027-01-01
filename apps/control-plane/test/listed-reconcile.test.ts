@@ -383,6 +383,7 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
         },
       },
     });
+  // No app in this file publishes an earlier major, so there is no script to ask.
   const deps = (host: CloudflareScopeHost) => ({ host, askEarlierMajors: null, actor: staff, resolveVerticalForScope: async () => deployment });
 
   let host: CloudflareScopeHost;

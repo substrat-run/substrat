@@ -24,6 +24,9 @@ import {
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
+/** No app in this file publishes an earlier major, so there is no script to ask. control-plane-api's `move-source-changed.test.ts` holds the question. */
+const askEarlierMajors = null;
+
 beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
 
 /**
@@ -200,6 +203,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
     const settled = await drain(
       mine, manager, managerVertical, request,
       provisionTenantHandler({
+        askEarlierMajors,
         host: host(),
         actor: staff,
         resolveVerticalForScope: async () =>
@@ -215,14 +219,14 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
 
     const taken = await drain(
       mine, manager, managerVertical, intent('provision-tenant', payloadFor(takenSlug)),
-      provisionTenantHandler({ host: host(), actor: staff, resolveVerticalForScope: async () => undefined }),
+      provisionTenantHandler({ askEarlierMajors, host: host(), actor: staff, resolveVerticalForScope: async () => undefined }),
     );
     expect(taken).toMatchObject({ status: 'failed', lastError: `tenant slug '${takenSlug}' is already taken (slugs are unique)` });
     expect(JSON.stringify(taken)).not.toContain(stranger);
   });
 
   it("both kinds act only on a tenant the manager provisioned (#2564): one sentence for any other, existing or not", async () => {
-    const unbound = { host: host(), actor: staff, resolveVerticalForScope: async () => undefined };
+    const unbound = { askEarlierMajors, host: host(), actor: staff, resolveVerticalForScope: async () => undefined };
     const provision = (id: string, scope = ulid()) =>
       drain(mine, manager, managerVertical, intent('provision-tenant', {
         tenant: { id, slug: `own-${id.toLowerCase()}`, name: 'Own' },
@@ -256,6 +260,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
     const settled = await drain(
       mine, manager, managerVertical, request,
       setEntitlementsHandler({
+        askEarlierMajors,
         host: host(),
         actor: staff,
         resolveVerticalForScope: async () =>
@@ -275,6 +280,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
     const payload = { tenantId: customer, authScopeId: authScope, plan: 'pro', entitlements: [{ key: 'flows', plan: 'pro' }] };
     const atResolve = (text: string) =>
       setEntitlementsHandler({
+        askEarlierMajors,
         host: host(),
         actor: staff,
         resolveVerticalForScope: async () => {
@@ -283,6 +289,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
       });
     const atReconcile = (text: string) =>
       setEntitlementsHandler({
+        askEarlierMajors,
         host: host(),
         actor: staff,
         resolveVerticalForScope: async () =>
