@@ -247,11 +247,12 @@ export function goneFrom({ listScripts }: Pick<ScopeScriptDeps, 'listScripts'>, 
 }
 
 /**
- * How many of an app's other scripts one run asks for its reaps: each with nothing of the scope is up to four calls, one
- * with a store of it up to seven, and a Worker invocation may make 10,000 for everything it does. A reap keeps no place
- * for a next one to go on from, though a store already removed is not asked that much again.
+ * How many of an app's other scripts one run asks for its reaps: each is up to seven calls where it
+ * holds a store and sign-in records, more where a script holds nothing but over 100 of the platform's own request rows
+ * (up to 16). At seven that is 7,000 before the directory's, and a Worker invocation may make 10,000 for everything it
+ * does. A reap keeps no place for a next one to go on from.
  */
-export const REAP_SCRIPTS_PER_RUN = 2_000;
+export const REAP_SCRIPTS_PER_RUN = 1_000;
 
 /** A scope has more scripts to ask than are left of a run. */
 export class TooManyScripts extends ControlPlaneError {

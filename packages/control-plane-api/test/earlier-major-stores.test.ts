@@ -414,7 +414,7 @@ describe('an install with no script on record, of an app with more scripts than 
     });
 
     // 2,000 scripts, asked as production asks them: what is held here is the number of calls, so neither is made smaller.
-    it('of an app with 2,000 versions asks 500 a try, past one that is silent, each try getting further, and ends once all answer; a reap asks them all at once', async () => {
+    it('of an app with 2,000 versions asks 500 a try, past one that is silent, each try getting further, and ends once all answer; a reap is refused whole, and asks 1,000 at once', async () => {
       const { slug, sid, pushed, own } = await world(['1.0.0'], { unserved: 'always' });
       const refs = plant(slug, pushed[0]!, 2000);
       const who = personIn(own, sid);
@@ -448,8 +448,13 @@ describe('an install with no script on record, of an app with more scripts than 
       await archive(sid);
       calls.length = 0;
       const directory = [vi.spyOn(host.admin, 'listScopeScriptCopies'), vi.spyOn(host.admin, 'getVersion'), vi.spyOn(host.admin, 'listScopes')];
+      await ok(await reap(sid), 409);
+      expect(calls).toEqual([]);
+      sql('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE deployment_ref IN (SELECT value FROM json_each(?))', '2026-12-31T00:00:00.000Z', JSON.stringify(refs.slice(100, 1101)));
       await ok(await reap(sid));
-      expect(calls.length).toBeLessThan(6100);
+      // One more than the script it runs on.
+      expect(new Set(calls.map((call) => call.split(' ')[0])).size).toBe(1_000);
+      expect(calls.length).toBeLessThan(3100);
       expect(calls.filter((call) => call.endsWith(' delete')).sort()).toEqual([own, refs[1], refs[1700]].map((ref) => `${ref} delete`).sort());
       expect(directory.reduce((sum, spy) => sum + spy.mock.calls.length, 0)).toBeLessThan(50);
       expect([rowsOf(refs[1]!, sid), rowsOf(refs[1700]!, sid)]).toEqual([[], []]);
@@ -619,7 +624,7 @@ describe('an install with no script on record, of an app with more scripts than 
     });
 
     it('gives a script 30 s, a try two minutes and a pass six', () => {
-      expect([OTHER_SCRIPT_DEADLINE_MS, OTHER_SCRIPTS_TRY_MS, OTHER_SCRIPTS_RUN_MS, REAP_SCRIPTS_PER_RUN]).toEqual([30_000, 120_000, 360_000, 2_000]);
+      expect([OTHER_SCRIPT_DEADLINE_MS, OTHER_SCRIPTS_TRY_MS, OTHER_SCRIPTS_RUN_MS, REAP_SCRIPTS_PER_RUN]).toEqual([30_000, 120_000, 360_000, 1_000]);
     });
 
     it('a mark still owed of an app with more scripts than one try asks is taken in parts', async () => {
@@ -860,7 +865,7 @@ describe('an install with no script on record, of an app with more scripts than 
       expect([await statusOf(sid), rowsOf(scripts[0]!, sid).length, rowsOf(scripts[1]!, sid).length]).toEqual(['archived', 1, 2]);
     });
 
-    it('with a copy, makes seven calls at most of a script whose store it removes (REAP_SCRIPTS_PER_RUN)', async () => {
+    it('with a copy, makes seven calls of a script whose store it removes, with one page of requests (REAP_SCRIPTS_PER_RUN)', async () => {
       const { sid, scripts } = await world();
       personIn(scripts[1]!, sid);
       personIn(scripts[0]!, sid);
