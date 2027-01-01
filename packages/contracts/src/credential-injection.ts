@@ -13,7 +13,8 @@ import { credentialBinding } from './credential-binding.js';
  * resolver says, and sends it. The value is never in the app's request, its response, a log line
  * or a meter point.
  *
- * What it covers is what §8.3 says: a credential sent as it is, as a bearer token or one header.
+ * What it covers is what §8.3 says: a credential sent as it is, as a bearer token or one header, alone or
+ * behind its login (`<login>:<secret>`).
  * A signed request, a JWT client assertion, mTLS or an OAuth refresh needs the platform to run the
  * scheme, and is not offered here.
  *
@@ -100,6 +101,39 @@ export const credentialInjectionScheme = z.discriminatedUnion('as', [bearerSchem
 export type CredentialInjectionScheme = z.infer<typeof credentialInjectionScheme>;
 
 /**
+ * A secret that rides beside a login, as `<login>:<secret>` in one header. `login` names the
+ * connector's own field holding the login, which is not secret (`verticalConnectorDeclaration` holds it to
+ * that). `plain` sends the pair as it is; `basic` sends HTTP Basic, `Basic ` and the pair's base64.
+ *
+ * A declaration only: the resolver joins the two stored values ({@link pairedCredential}) and answers the
+ * result as a `header` scheme, so the fence reads no scheme of its own for it.
+ */
+const pairScheme = z
+  .object({
+    as: z.literal('pair'),
+    name: injectableHeaderName,
+    login: z.string().max(64).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, 'a field key is an identifier'),
+    encoding: z.enum(['plain', 'basic']),
+  })
+  .strict();
+export type CredentialPairScheme = z.infer<typeof pairScheme>;
+
+/**
+ * The header value of a login and its secret, or why there is none, naming neither value. A login holding
+ * a colon is refused: the receiver splits at the first one and would read another login and another
+ * secret. So is a control character, which base64 would otherwise hide from the check on a header's value.
+ */
+export function pairedCredential(encoding: CredentialPairScheme['encoding'], login: string, secret: string): { ok: true; value: string } | { ok: false; problem: string } {
+  if (login.includes(':')) return { ok: false, problem: 'the login holds a colon, which ends the login in a login:secret pair' };
+  const pair = `${login}:${secret}`;
+  if (/[\u0000-\u001f\u007f]/.test(pair)) return { ok: false, problem: 'the login or the secret holds a control character' };
+  if (encoding === 'plain') return { ok: true, value: pair };
+  let bytes = '';
+  for (const b of new TextEncoder().encode(pair)) bytes += String.fromCharCode(b);
+  return { ok: true, value: `Basic ${btoa(bytes)}` };
+}
+
+/**
  * #4315 (`docs/rfc/source-item-presign.md` §17): a field the platform SIGNS with and sends on no request,
  * SigV4's access key id, secret and session token. Like any `injectAs`, it keeps the value from the
  * connector's code on every call (D-91); unlike a header scheme, the fence never injects it, since the
@@ -108,8 +142,8 @@ export type CredentialInjectionScheme = z.infer<typeof credentialInjectionScheme
  */
 export const platformSignedField = z.object({ as: z.literal('sigv4') }).strict();
 
-/** What a connector's field may declare as `injectAs`: a header scheme the fence injects, or a key the platform signs with. */
-export const connectorFieldInjection = z.discriminatedUnion('as', [bearerScheme, headerScheme, platformSignedField]);
+/** What a connector's field may declare as `injectAs`: a header scheme the fence injects, a pair the resolver joins into one, or a key the platform signs with. */
+export const connectorFieldInjection = z.discriminatedUnion('as', [bearerScheme, headerScheme, pairScheme, platformSignedField]);
 export type ConnectorFieldInjection = z.infer<typeof connectorFieldInjection>;
 
 /** The header a scheme writes, and its value. */

@@ -254,6 +254,46 @@ describe('resolveInjectedCredential', () => {
     expect(JSON.stringify(answer)).not.toContain(SECRET_VALUE);
   });
 
+  describe('for a secret sent behind a login', () => {
+    const paired = (encoding: 'plain' | 'basic') =>
+      verticalConnectorDeclaration.parse({
+        ...declaration,
+        fields: [
+          { key: 'user', label: 'User', secret: false },
+          { key: 'apiKey', label: 'API key', secret: true, sentTo: { hosts: ['api.box.example'] }, injectAs: { as: 'pair', name: 'authorization', login: 'user', encoding } },
+        ],
+      });
+    // Stored before any version declared the pair: the same two keys, as a person typed them.
+    const stored = (secret: Record<string, string>) => ({ id: CONNECTION, tenantId: TENANT, vertical: SLUG, provider: PROVIDER, secret, expiresAt: null }) as OpenConnection;
+
+    it.each([
+      ['plain', `office:${SECRET_VALUE}`],
+      ['basic', `Basic ${btoa(`office:${SECRET_VALUE}`)}`],
+    ] as const)('answers the %s pair as one header, which the fence already injects', async (encoding, value) => {
+      const { d } = deps({ connectors: [paired(encoding)], open: stored({ user: 'office', apiKey: SECRET_VALUE }) });
+      expect(await resolveInjectedCredential(d, caller(), ref())).toEqual({ ok: true, value, binding: { hosts: ['api.box.example'] }, scheme: { as: 'header', name: 'authorization' } });
+    });
+
+    it('joins a typed pair on its trial, from what was typed', async () => {
+      const box = webCryptoSecretBox('k', new Uint8Array(32).fill(7));
+      const { d, opened } = deps({ connectors: [paired('plain')] });
+      const token = await sealCredentialCandidate(box, { tenantId: tenantId.parse(TENANT), vertical: SLUG, provider: PROVIDER, secret: { user: 'typed', apiKey: SECRET_VALUE } }, NOW);
+      const answer = await resolveInjectedCredential({ ...d, candidate: (t) => openCredentialCandidate(box, t, NOW) }, { vertical: SLUG, tenantId: TENANT, candidate: token }, ref());
+      expect(answer).toMatchObject({ ok: true, value: `typed:${SECRET_VALUE}` });
+      expect(opened).toEqual([]);
+    });
+
+    it.each([
+      ['no login', { apiKey: SECRET_VALUE }, 404],
+      ['an empty login', { user: '', apiKey: SECRET_VALUE }, 404],
+      ['a login that would be split', { user: 'of:fice', apiKey: SECRET_VALUE }, 422],
+    ])('refuses a connection holding %s, and names no value', async (_name, secret, status) => {
+      const answer = await resolveInjectedCredential(deps({ connectors: [paired('basic')], open: stored(secret as Record<string, string>) }).d, caller(), ref());
+      expect(answer).toMatchObject({ ok: false, status });
+      expect(JSON.stringify(answer)).not.toMatch(new RegExp(`${SECRET_VALUE}|fice`));
+    });
+  });
+
   // #2614 (RFC §4): a call from an outside connector's release, for the one connection the control plane named.
   describe('for a call from an outside connector release', () => {
     const OUTSIDE = 'acme';

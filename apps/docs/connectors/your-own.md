@@ -119,12 +119,26 @@ A value that is never sent, such as a key that signs something locally, says `se
 
 A secret field can instead be added to your requests by the platform, so your app never sees its
 value: `injectAs: { as: 'bearer' }` for an `Authorization: Bearer` header, or
-`injectAs: { as: 'header', name: 'x-api-key' }` for the value alone in one header. The field is then
-missing from `ctx.secret`, and from what `probeCandidate` is handed, in every call. Your code names it in
+`injectAs: { as: 'header', name: 'x-api-key' }` for the value alone in one header. A secret that is sent
+behind a login, as `<login>:<secret>`, names the field the login is typed in:
+
+```ts
+{ key: 'user', label: 'User', secret: false },
+{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] },
+  injectAs: { as: 'pair', name: 'authorization', login: 'user', encoding: 'basic' } },
+```
+
+`encoding: 'basic'` sends HTTP Basic (`Basic ` and the pair in base64), and `'plain'` sends the pair as it
+is. The login is a field that is not secret, and a login with a colon in it is refused.
+
+A field with `injectAs` is missing from `ctx.secret`, and from what `probeCandidate` is handed, in every call. Your code names it in
 the request header `x-substrat-credential` instead, and the value goes only where the field's `sentTo`
 admits. While `probeCandidate` runs, leave `account` out of that reference: the trial is what finds it
 out. Nothing is stored before the trial passes. A push refuses `injectAs` on a field that is not secret,
 or on one sent nowhere.
+
+To move a connector you already have, keep the field keys as they are. The connections your customers made
+keep working, and nobody types anything in again.
 
 The header's value is JSON: the connector, the field and, for a connector with one connection per
 account, the account. `credentialRefHeader` from `@substrat-run/contracts` writes it and refuses one

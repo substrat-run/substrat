@@ -10,7 +10,7 @@ import { credentialBinding } from './credential-binding.js';
 import { recordedConnector } from './dev-recording.js';
 import { CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS } from './connector-call-limits.js';
 import { connectorWebhookDeclaration, connectorWebhookDelivery } from './connector-webhook.js';
-import { connectorFieldInjection, type CredentialInjectionScheme } from './credential-injection.js';
+import { connectorFieldInjection, type CredentialInjectionScheme, type CredentialPairScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
 import { sourceBindingLabel, sourceUploadCall, sourceUploadDeclaration } from './source-upload.js';
@@ -51,7 +51,7 @@ export const verticalConnectorProvider = connectionProvider.refine(
  *
  * `injectAs` (broker RFC §8.3, Track D, #3476) says how the platform adds the field's value to a
  * request when app code names it by reference (`x-substrat-credential`) instead of holding it: as a
- * bearer token, or alone in one named header, and takes it from the connector's code on every call
+ * bearer token, alone in one named header, or behind its login in one (`pair`), and takes it from the connector's code on every call
  * (D-91). Absent: the field is never injected, and the code is handed it. Only a secret
  * field that names at least one host may declare it (`credentialBindingProblems` refuses it at push
  * otherwise, a field sent nowhere included), so where an injected value may go is always the field's
@@ -81,7 +81,7 @@ export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
  * host or is bound to none (`hosts: []`), or declares no `injectAs` is never injected, whatever a
  * version stored before the push check holds.
  */
-export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' | 'sentTo' | 'injectAs'>): CredentialInjectionScheme | null {
+export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' | 'sentTo' | 'injectAs'>): CredentialInjectionScheme | CredentialPairScheme | null {
   // #4315: a key the platform signs with is never injected into a request.
   return field.secret && field.sentTo && field.sentTo.hosts.length > 0 && field.injectAs && field.injectAs.as !== 'sigv4' ? field.injectAs : null;
 }
@@ -219,6 +219,16 @@ export const verticalConnectorDeclaration = z
       if (f.injectAs?.as === 'sigv4' && !signedBy.has(f.key)) {
         ctx.addIssue({ code: 'custom', path: ['fields', i, 'injectAs'], message: `'${f.key}' is signed with by the platform (sigv4), and presign.signing names no such part` });
       }
+    }
+    for (const [i, f] of d.fields.entries()) {
+      if (f.injectAs?.as !== 'pair') continue;
+      const { login } = f.injectAs;
+      const refuse = (message: string) => ctx.addIssue({ code: 'custom', path: ['fields', i, 'injectAs', 'login'], message });
+      const field = d.fields.find((other) => other.key === login);
+      if (!field) refuse(`'${f.key}' is sent behind the login in '${login}', which is no field of this connector`);
+      // A second secret in the pair would be sent without its own sentTo being asked.
+      else if (field.secret) refuse(`'${login}' holds the login '${f.key}' is sent behind, so it is not secret`);
+      else if (field.optional && !f.optional) refuse(`'${login}' holds the login '${f.key}' is sent behind, so it cannot be optional where '${f.key}' is not`);
     }
     if (d.credential === 'injected') {
       for (const [i, f] of d.fields.entries()) {
