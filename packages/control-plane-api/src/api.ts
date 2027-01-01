@@ -8098,9 +8098,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (paused) return paused;
     // The provisioning sequence lives in one place — `provisionSiblingScope` — shared with the
     // platform-intent drain's `provision-sibling` handler (platform-intents.md B2).
+    // A signed-in builder is the owner it names (`ownerNamingRefusal`), so the scope's first row records that
+    // person, whose retry completes the install. A team credential's view names its person already.
+    const as = p.kind === 'builder' && host.attributed
+      ? host.attributed({ principal: principalIdSchema.parse(input.owner), tenantId })
+      : c.var.host;
     try {
       const result = await provisionSiblingScope(
-        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
+        { host: as, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
         {
           tenantId,
           parentScopeId: input.parentScopeId,
@@ -19120,8 +19125,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ? `no deployment is bound for app '${slug}'`
         : await diagnoseUnboundScope(c.var.admin, c.get('actor'), row));
     }
-    // A scope already in use is provisioned again only over its owner of record. A first install, and a
-    // retry of one, asks nothing.
+    // A scope already in use is provisioned again only over its owner of record. An unfinished install is
+    // completed only for its initiator.
     try {
       const established = await retryTransient(() =>
         establishedInstall(

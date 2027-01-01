@@ -252,7 +252,8 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
   it('finishes in place an install an earlier attempt left provisioning, and refuses a second once it is active', async () => {
     await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
     const stuck = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: tenant, scopeId: stuck, vertical: TODO, name: 'Desk', install: true } as never);
+    // As an attempt of this person's leaves it: its row names them.
+    await host.attributed({ principal: owner, tenantId: tenant }).provisionScope(staff, { tenantId: tenant, scopeId: stuck, vertical: TODO, name: 'Desk', install: true } as never);
 
     const res = await install({ vertical: TODO, config: { GREETING: 'hello' } });
     expect(res.status).toBe(201);

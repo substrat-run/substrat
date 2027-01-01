@@ -119,7 +119,7 @@ describe('a child scope follows its parent between majors (K-64)', () => {
     const id = scopeId.parse(ulid());
     const born = await provisionChildScope(
       { host, actor: staff, resolveVerticalForScope: async (s) => deployment(s.servingRef!) },
-      { tenantId: t, parentScopeId: parent, scopeId: id, slug: `r-${id.toLowerCase()}`, name: 'Record', owner: principalId.parse(ulid()), scopeType: 'record' },
+      { tenantId: t, parentScopeId: parent, scopeId: id, slug: `r-${id.toLowerCase()}`, name: 'Record', owner: principalId.parse(ulid()), scopeType: 'record', asker: { kind: 'pass' } },
     );
     expect(born).toMatchObject({ ok: true });
     storeOf((await scope(id)).servingRef!).set(id, data);
