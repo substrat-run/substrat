@@ -15,9 +15,9 @@ unchanged.
 
 Both halves are in `@substrat-run/adapter-cloudflare`: `defineScopeSupervisorDO` and
 `defineScopeFacet`. A generated entry exports the supervisor when its declaration opts in with
-`substrat.entry.scopes: "supervised"` (§6), and no deployed app declares it, so every scope
-runs as it did before (`defineScopeDO`, the scope as one object), and that path is untouched apart
-from one fence in its constructor (below). The uploader does not ship a supervised entry yet (§7).
+`substrat.entry.scopes` (§6). An app that declares nothing runs every scope
+as it did before (`defineScopeDO`, the scope as one object), and that path is untouched apart
+from one fence in its constructor (below). The uploader ships a supervised entry only behind `SCOPE_FACETS`, on in TEST and off in production (§7).
 The local suites are `packages/adapter-cloudflare/scope-facets/`, run by
 `vitest.scope-facets.config.ts`, and Todo's generated entry opted in, `demos/todo/test/workerd/`,
 run by `vitest.supervised.config.ts`.
@@ -233,7 +233,9 @@ only, so the two never trip each other.
 
 ## 6. Moving and rolling back
 
-No environment serves a scope through the supervisor, and no scope's data has been moved in one.
+In TEST a new scope of an app that declares it starts in a facet (`SCOPE_FACETS`, since 16 December); in
+production none does. Moving an existing scope's data is switched on in no environment, and none is recorded as
+moved in one.
 The first run of the order written here (steps 4 to 6, in workerd only,
 [spikes/scope-facet-move](../../spikes/scope-facet-move/README.md)) found the copy and the check
 sound, the read-only old object nonexistent, and the rollback landing in the scope's own object. The
@@ -295,16 +297,22 @@ switch says. Its own store holds it as the object form's does (a copy, a store c
 the served note is the object form's alone, and the sweeper keeps its roster and lifecycle gates. A move carries the alarm's record both ways, a
 first attempt it holds among it, and the side that serves makes it once.
 
-Before any scope moves into a facet in production, two things must hold:
+Two things had to hold before any scope moves into a facet in production, and both are built:
 
-- **The supervisor's alarm writes are bounded.** The supervisor sets its alarm before every call it
-  forwards and settles it after, two alarm writes a call. One idle visit of the sweeper is fourteen calls,
-  so 28 alarm writes beside the facet's own rows (which equal the object form's), about 20 000 a day per
-  idle facet scope without the net and about 2 000 with it, where the object form writes none; every
-  ordinary call pays the same two. The budget in `scope-facets/first-due.test.ts` holds today's figures.
-- **A move pins the supervisor's tenant.** Today only an invocation pins it, and until it is pinned the
-  supervisor refuses the facet's calls to the sweeper, so a scope that is idle when it moves runs no
-  purge, schedule, retry or first attempt until something calls it.
+- **The supervisor's alarm writes are bounded** (#5479). It used to set its alarm before every call it
+  forwarded and settle it after, two alarm writes a call. Now a call arms only when no alarm is due within the
+  pre-arm, a read on a warm facet arms nothing, and only the alarm's own run moves it later (§3). A sweeper's
+  visit writes it at most twice, whatever the number of its calls, and calls that follow one another inside
+  one pre-arm share the one write. Held by `scope-facets/alarm-writes.test.ts` and the budget in
+  `scope-facets/first-due.test.ts`.
+- **A move pins the supervisor's tenant.** The last step of a move's load names the tenant the move read from
+  the source's own receipt, and the supervisor pins it there, before the route points at the facet, only when
+  the facet's receipt agrees (§2). So a scope that is idle when it moves runs its purges, schedules, retries and
+  first attempts with nobody calling it. One moved before this was built is pinned by the sweeper's next pass.
+  Held by `scope-facets/move-pins-tenant.test.ts`.
+
+What neither says: this repository records no move run on the edge, and the switch that lets one run is set in
+no environment.
 
 In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
@@ -473,13 +481,28 @@ the record, and an erasure or a deletion wipes the copy and keeps the record, so
 start. From the seal on a withdrawal is refused `sealed`, and an erasure or a deletion moves the route back to
 the copy, which is the scope, before it runs. A wake never pauses while it holds the scope's calls. A try that
 fails waits out the move's backoff, and after `FACET_MOVE_MAX_COPIED_TRIES` failed tries that copied the
-rollback stops by itself (`stopped` on the record). The platform's single rollback call is refused while one is
+rollback stops by itself (`stopped` on the record, whose detail says the facet serves the scope, whole). The platform's single rollback call is refused while one is
 registered, and fences the facet when it claims. The record names the move it undoes (the class record's `since`
 and `under`): one whose move is no longer routed, and one found while the object form serves the scope again,
 is dropped by the next wake. A script built on an older adapter never reads the record, so the rollback does not
 run there and the facet goes on serving the scope; withdraw a registered rollback before promoting such a
-version. No wake runs the rollback without the supervisor class bound, and nothing registers one in any
-environment. Shown in local workerd (`rollback-wakes.test.ts`).
+version. No wake runs the rollback without the supervisor class bound. Staff register, read and withdraw one
+through the app's door (below). Shown in local workerd (`rollback-wakes.test.ts`).
+
+**The facet a rollback leaves.** It is a tombstone without the app's tables, and what its alarm was armed for went to the object
+form before the seal. So its next wake drops those records (the due alarm, the scope's wake, the alarm's prune, the
+handoff's retry, whose marks stay) and arms nothing, in a facet rolled back before this was so as well. A store whose
+migration failed is no tombstone, and keeps asking every quarter of an hour (`emptied-facet-wakes.test.ts`).
+
+**A write while a rollback by wakes runs.** The facet serves the scope through every wake, so a write lands
+there and the copy's capture carries it: into a later page, or into a round of changes. The seal is fenced on the
+revision the last round read, so a write past that refuses the seal and is copied first. During the hold at the
+seal a write waits at the supervisor's door and then runs in the object form. Each wake fences the facet under a
+new token, so a remembered route is refused once a wake and asked again. A call whose second ask waited at that
+door while the rollback sealed the facet is not run on the tombstone: the facet answers that it moved, and the
+call is refused `unavailable`, with nothing run, for its caller to send again. So a write answered as
+taken is kept, once, and one refused wrote nothing. Shown in local workerd (`rollback-wakes.test.ts`, writes one after another from the
+request to the route back; `fallback-fence.test.ts`, the seal between the second ask and the facet).
 
 **The platform's reach on a deployed app.** The uploader writes `SUBSTRAT_SCOPE_FACET_MOVE=on` only on a
 script that ships the facet and binds the supervisor class beside the object form, and only for an app
@@ -496,8 +519,16 @@ sign of writing and its silence no proof of quiet. A phase the reader does not k
 progress of another shape is left out, since every rollback reads the state first), `POST …/facet-move/withdraw` withdraws one before its
 seal, a move under way included (`withdrawFacetMove`; refused `sealed` from the seal on, since that move
 finishes and a rollback is the way back, and `withdrawn: false` once it has finished, and `in-flight` while a rollback holds the scope's transition claim,
-or a move holds it with nothing registered to withdraw), and `POST …/facet-rollback` rolls a moved scope back while the
-request waits. Only registering is refused for an app the setting does not name, before the app is asked;
+or a move holds it with nothing registered to withdraw), `POST …/facet-rollback` rolls a moved scope back while the
+request waits, and `POST …/facet-rollback/request` registers the same rollback for the scope's own wakes to run
+(above), for a scope too large for one call. That one is read as `rollback` in the same `GET` (its registration, and
+its `progress` as a move's reads, without the two times, which the facet holds), beside the scope in
+`GET /facet-moves/progress`, and withdrawn by `POST …/facet-rollback/withdraw` before the facet's seal (409 `sealed`
+after it, `held` while another transition holds the scope). Asked twice it is one rollback, answered as it stands. Both
+of its doors read the state first. A version of the app built before them names no `rollback` there, and is refused (409
+`rollback-by-wakes-unsupported`) and not asked; the app's door gives them paths of their own
+(`/internal/facet-rollback/request`, `/withdraw`), never a flag on the rollback that runs in the call, which an older
+version would ignore and run. Only registering a move is refused for an app the setting does not name, before the app is asked;
 reading, withdrawing and rolling back are not, so what was registered or moved can always be seen, stopped
 and undone, also after the app is taken out of the setting, the natural way to stop. Registering is also
 refused (409) while a release of a version without the supervisor class goes into the earlier major the
@@ -508,16 +539,23 @@ the supervisor class on the script, which the bundle declares and a version serv
 rollback nor the wakes that finish one read the switch, so one still runs after the app was served or
 re-pushed without it. A registration left on a scope is inert once the switch is gone, and a withdrawal
 clears it. A rollback first reads the scope's class: one its object still serves is not asked and leaves no
-admin-log row, and answers 409 `not-moved`, or `move-registered` while a registration is held.
+admin-log row, and answers 409 `not-moved`, or `move-registered` while a registration is held. A rollback by wakes
+asked while a move has not finished is refused the same way, and one asked between the move's seal and its record is
+answered `not-moved` by the scope itself.
 Each write is in the admin log twice (`requestScopeFacetMove`, `withdrawScopeFacetMove`,
-`rollBackScopeFacet`): an `asked` row before the app is reached, whose failed write stops the call, then
+`rollBackScopeFacet`, `requestScopeFacetRollback`, `withdrawScopeFacetRollback`): an `asked` row before the app is reached, whose failed write stops the call, then
 the scope's own answer, or `failed`/`failed-<status>` when the call threw, since a refusal or a timeout
 does not prove nothing changed. An `asked` row with no answer after it is a call whose outcome was not
 written; the applied answer still reaches the caller. Each call is bounded, so a stalled deployment
-answers 504 rather than holding the request: the read, the request and the withdrawal at
+answers 504 rather than holding the request: the read, the requests and the withdrawals at
 `AUDITED_CALL_DEADLINE_MS` (60 s), the rollback at `FACET_ROLLBACK_DEADLINE_MS` (15 minutes, the
-transition lease), since its copy runs inside the call and is as large as the move in was. The door's answers are held to one vocabulary,
+transition lease), since its copy runs inside the call and is as large as the move in was; one that does not fit is the scope's own
+wakes' to run. The door's answers are held to one vocabulary,
 `scope-facet-move.ts` in `@substrat-run/contracts`.
+
+**Trying it.** `examples/facet-move` is a small app to try a move, a rollback and a refused promote with in
+TEST before a real app is moved. Its `RUNBOOK.md` gives the steps, and says which of them local workerd has
+shown (`packages/adapter-cloudflare/facet-move-fixture/`) and which only TEST can. Nobody has run it there yet.
 
 **Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
 scopes in up to 20 named tenants (a preview or a fork is never moved): `request` registers each move,
@@ -853,7 +891,8 @@ serves and tries again from the start after its backoff. Shown in local workerd 
 
   `substrat push --check` asks no control plane, so it always refuses an entry that declares
   `scopes: "supervised"`. `substrat serve` does not refuse one, and binds what one needs itself
-  (below). The switches are turned on together, by a person, once the rest of this section is built.
+  (below). The switches are turned on together, by a person: in TEST they are, and production's waits on the
+  rest of this section.
 - **An entry written by hand.** An app that keeps its own `src/worker.ts` ships both scope forms with
 
   ```json

@@ -8,7 +8,8 @@
  *     caller in their selected site, whose permission check decides.
  *
  * Every other operation is bound to HTTP on its declaration (`spec/model.ts`), and the generated
- * entry mounts those after these routes: the app calls them through its generated client.
+ * entry mounts those after these routes: the app calls them through its generated client. The
+ * `/api/op/manyfold/*` paths of the earlier release are mounted here too (`old-paths.ts`).
  *
  * Written against the `Env` and `EntryRoutes` the generated entry exports, so this file is
  * compiled with the entry (`tsconfig.worker.json`) and left out of the node program.
@@ -17,6 +18,7 @@ import type { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from '@substrat-run/contracts';
 import { externalJson } from '@substrat-run/vertical-host';
+import { mountOldPaths } from './old-paths.js';
 import type { EntryRoutes, Env } from './worker.generated.js';
 
 const requestSiteBody = z.object({ slug: z.string().min(1), name: z.string().min(1) });
@@ -46,4 +48,6 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { stub, nodeFor }: Ent
     await directory.forgetSite(target);
     return externalJson(c, result, 202);
   });
+
+  mountOldPaths(app, stub);
 }

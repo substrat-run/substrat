@@ -196,7 +196,7 @@ export {
 } from './store-move-job.js';
 export { problemReasonOf, sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
 export {
-  ARCHIVE_SCRIPT_APPS_PER_PASS, ARCHIVE_SCRIPT_DELETES_PER_PASS, ARCHIVE_SCRIPT_GRACE_DAYS, ARCHIVE_SCRIPT_KEEP_PROMOTED, ARCHIVE_SCRIPT_PASS_SUBREQUESTS, ARCHIVE_SCRIPT_RETRY_DAYS,
+  ARCHIVE_SCRIPTS_READ_PER_APP, ARCHIVE_SCRIPT_APPS_PER_PASS, ARCHIVE_SCRIPT_DELETES_PER_PASS, ARCHIVE_SCRIPT_GRACE_DAYS, ARCHIVE_SCRIPT_KEEP_PROMOTED, ARCHIVE_SCRIPT_PASS_SUBREQUESTS, ARCHIVE_SCRIPT_RETRY_DAYS,
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
   type ArchiveScriptHolds, type ArchiveScriptPass,
 } from './archive-script-retention.js';
@@ -357,6 +357,7 @@ export {
   type OwnedReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
+export { readScopeVisits, SCOPE_VISIT_LATE_HOURS, SCOPE_VISITS_NAMED, type ScopeVisitLateWhy, type ScopeVisitsReading } from './scope-visits.js';
 export { oldSpellingRefusal, oldSpellingWarning, readOldSpellings, type OldSpellingsReading } from './old-spellings.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 export {
@@ -550,7 +551,8 @@ export {
   type OutsideBindTarget,
   type OutsideConnectorRunDeps,
 } from './outside-connector-bindings.js';
-export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, StoreAttachRefused, STORE_ATTACH_PROPS_UNREAD, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
+export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, StoreAttachRefused, STORE_ATTACH_PROPS_UNREAD, createWfpScriptBindingsReader, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
+export type { ReadScriptBindingsFn } from './uncarried-state.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
   BROKER_DELIVERY_STREAM_SCHEMA_ID,

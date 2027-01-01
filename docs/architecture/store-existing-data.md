@@ -193,6 +193,7 @@ reads the dispatch namespace's app store scripts, a few a pass, and deletes one 
 | No backup store to read backups from | Unknown holds. |
 | A backup, of a scope the directory still names, with no end or whose end has not passed | A restore lands its pages here. |
 | Nothing has held it for less than 30 days | K-84's window for a deleted app's backups and a Durable Object's point-in-time recovery, counted from the last pass that found nothing holding it after the last push, serve, or scope of the app coming or going. |
+| The script binds a class besides the platform's store object, or its bindings cannot be read | Nothing above answers for another class. One read a script, and only of one nothing else holds. |
 | Another holder holds the driver (a push, a serve, a rollout or a rebuild) or the app (a scope of it coming or going) | Judged again on a later pass. |
 
 The 30-day record is `store_script_quiet` in the directory, one row per script, written only in
