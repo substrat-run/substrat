@@ -245,6 +245,7 @@ import {
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
   PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURE_HAND_WRITTEN_SCOPES,
   PLATFORM_FEATURE_BROKER_FACET,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
@@ -4598,8 +4599,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     scope: selectsApp(options.scopeFacetApps, slug), broker: selectsApp(options.brokerFacetApps, slug),
   });
   const openFacetFeatures = (open: Facets): string[] =>
-    // A broker's facet ships only beside a scope's.
-    open.scope ? [PLATFORM_FEATURE_SCOPE_FACET, ...(open.broker ? [PLATFORM_FEATURE_BROKER_FACET] : [])] : [];
+    // A broker's facet ships only beside a scope's. An entry written by hand ships the same scope facet, so it is open to the same apps.
+    open.scope ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_HAND_WRITTEN_SCOPES, ...(open.broker ? [PLATFORM_FEATURE_BROKER_FACET] : [])] : [];
   app.use('*', async (c, next) => {
     await next();
     c.header(PLATFORM_FEATURES_HEADER, [
@@ -23673,8 +23674,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuseStatus(
         c,
         422,
-        `this release serves its scopes through the supervisor (substrat.entry.scopes), and this platform does not ship a supervised scope's facet for '${slug}': ` +
-          `remove substrat.entry.scopes, run \`substrat entry\`, and push again, or ask the platform's operator to open it for '${slug}' (${SCOPE_FACETS_SETTING})`,
+        `this release serves its scopes through the supervisor (substrat.entry.scopes, or substrat.handWrittenEntry), and this platform does not ship a supervised scope's facet for '${slug}': ` +
+          `remove substrat.entry.scopes and run \`substrat entry\`, or remove substrat.handWrittenEntry, and push again, or ask the platform's operator to open it for '${slug}' (${SCOPE_FACETS_SETTING})`,
       );
     }
     const facetSupply = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });

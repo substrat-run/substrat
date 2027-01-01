@@ -184,7 +184,7 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(body.reason).toBe(FACET_SCOPES_NEED_CLASS_REASON);
     expect(body.error).toContain('a version without the class cannot serve scopes that live in facets'.replace(/^a/, 'A'));
     expect(body.error).toContain('1 install of this app lives in a facet');
-    expect(body.error).toContain('keeps substrat.entry.scopes: "new-supervised"');
+    expect(body.error).toContain('keeps substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "new-supervised"');
     expect(body.error).toContain('moving it back out of its facet is done by platform staff');
     expect(puts.length).toBe(putsBefore);
     expect(await prodOf(w.slug)).toBe(w.withClass.id);

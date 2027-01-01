@@ -898,6 +898,54 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   `scopes: "supervised"`. `substrat serve` does not refuse one, and binds what one needs itself
   (below). The switches are turned on together, by a person: in TEST they are, and production's waits on the
   rest of this section.
+- **An entry written by hand.** An app that keeps its own `src/worker.ts` ships both scope forms with
+
+  ```json
+  "substrat": { "handWrittenEntry": { "scopes": "new-supervised" } }
+  ```
+
+  and three lines in the entry, its own data classes and everything else left as they are:
+
+  ```ts
+  export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });
+  export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: '<slug>' });
+  // and in every host the app builds
+  new CloudflareScopeHost({ scope: env.SCOPE, permissions, ...supervisedScopesFrom(env) });
+  ```
+
+  The push adds the binding, the class and the packaged facet from that declaration, and the switches
+  and doors above are the same. The plane says it takes this form under a feature of its own,
+  `hand-written-scopes`, since a platform that knows only `scope-facet` would build the release without
+  its second class and not say so.
+
+  A generated entry carries both forms because the emitter wrote it. Here the app's source is read
+  instead (`handWrittenScopesProblems`), by `substrat push`, `substrat serve` and the platform's build,
+  and refused, each part with its remedy, when:
+  - `ScopeDO` is anything but the line above over the `MODULES` and `permissions` that
+    `substrat.permissions` exports. The facet is packaged from those two alone, so operations of the
+    class's own, a `personProfiles` read, other options, other modules or a subclass would hold in the
+    object and not in a facet;
+  - `SupervisedScopeDO` is missing, or is not the platform's supervisor over this app's facet;
+  - any `CloudflareScopeHost` is built without `supervisedScopesFrom(X)` beside `scope: X.SCOPE`, one and
+    the same X, or with a spread after either that could replace it: it would address a moved scope's old
+    object, which refuses every call;
+  - the host class is used for anything but `new` or a type (extended, given another name, handed on by a
+    file of the app's), or the adapter is taken whole (`import *`, `export *`, `import()`): a host could
+    then be built where nothing reads it;
+  - a file loads something that is not followed: a path alias, a name that is not a string written there,
+    CommonJS;
+  - the deploy config does not bind `ScopeDO` as `SCOPE`, or binds the second class itself.
+
+  The built module must then export both classes. One spelling of each part is taken and relative
+  imports are followed, so a shape this cannot read is refused rather than trusted. What it cannot see:
+  a module whose behaviour the entry changes at run time (a setter it calls, a list it adds to), which
+  the facet's own copy never hears of; a call on `env.SCOPE` made without the host, which the object
+  refuses once its scope has moved; a host built inside a declared package, or in a file the app's
+  bundler puts in a declared package's place; and an `env` the app puts together itself without the
+  binding the push adds, which gives a host that knows one class.
+
+  No other key is taken. A broker's facet, a routes facet and the platform's host read the generated
+  entry's declaration, so this is a bridge: an app generates its entry before its routes move.
 - **Packaging.** What the upload would carry as `SCOPE_FACET` is built by the CLI's
   `bundleScopeFacet` (`packages/cli/src/scope-facet.ts`): `renderScopeFacet` from the model-emit
   the app pins, bundled with esbuild from the app's own directory, so the adapter, the
