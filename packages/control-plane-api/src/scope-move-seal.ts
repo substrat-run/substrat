@@ -201,7 +201,7 @@ export class TargetHoldsData extends InstallLeft {
  * left there, or the one a move that did not loaded. By the stamp of the load where both name one: a move whose load
  * never landed names a stamp the store does not hold. An entry of no move (a backfill's) names the script while it is open.
  */
-const accountedFor = (copies: Awaited<ReturnType<typeof listAllScopeScriptCopies>>, script: string, at: LoadMarker | 'unfenced'): boolean =>
+export const accountedFor = (copies: Awaited<ReturnType<typeof listAllScopeScriptCopies>>, script: string, at: LoadMarker | 'unfenced'): boolean =>
   copies.some((c) => {
     if (c.scriptRef !== script || c.state === 'stranded') return false;
     const other = copies.find((o) => o.moveId === c.moveId && o.role !== null && o.role !== c.role);
@@ -227,7 +227,8 @@ async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor
     await admin.recordOpsFailure({
       ...row, actor, stage, tenantId: null, status: 409, code: 'conflict',
       message: `scope ${scope.id} was to be moved onto '${script}', which holds data of it that no move on record left there. Nothing was moved, and no move ` +
-        'loads over it until someone has looked at both',
+        'loads over it until someone has looked at both. GET ' + `/tenants/${scope.tenantId}/scopes/${scope.id}/kept-copy?script=<it> shows both, ` +
+        'and POST …/kept-copy/resolve lets the copy there go',
     });
   } catch (err) {
     console.error('move: a target holds data no move accounts for, and staff could not be told; the next try tells them', { scopeId: scope.id, script, err });

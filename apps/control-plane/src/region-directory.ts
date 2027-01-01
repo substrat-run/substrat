@@ -1,5 +1,6 @@
 import { CredentialStoreUnavailable, regionCredential } from './region-credentials.js';
 import { pollRegionStatus } from './region-health.js';
+import { RegionRequestNotSent, sendToRegion } from './region-send.js';
 import { regionRunsOf, regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
 import { EncryptJWT } from 'jose';
 import {
@@ -24,6 +25,7 @@ export type PublicationFailure =
   | 'not built' // the directory could not be read together, so nothing was sent
   | 'inconsistent'
   | 'too large'
+  | 'not sent' // the request could not be built, so the region was asked nothing
   | 'unreachable'
   | 'timed out'
   | `refused with status ${number}`
@@ -202,8 +204,9 @@ export async function publishRegionDirectories(
       failure = 'not built';
       if (await paused()) continue;
       failure = 'unreachable';
-      const response = await send(`https://control.${baseDomain}${FLEET_DIRECTORY_PATH}`, {
-        method: 'PUT', redirect: 'error', body, signal: AbortSignal.timeout(10_000),
+      // A redirect is not followed: it answers as itself, which is not the 204 below.
+      const response = await sendToRegion(send, `https://control.${baseDomain}${FLEET_DIRECTORY_PATH}`, {
+        method: 'PUT', redirect: 'manual', body, signal: AbortSignal.timeout(10_000),
       }).catch((error: unknown) => {
         failure = (error as { name?: unknown } | null)?.name === 'TimeoutError' ? 'timed out' : 'unreachable';
         throw error;
@@ -221,7 +224,8 @@ export async function publishRegionDirectories(
     } catch (error) {
       // One unavailable region must not suppress the next. Never log the payload, the key or the error itself.
       console.error('Region directory publication failed', id, error instanceof InconsistentDirectory ? 'inconsistent'
-        : error instanceof CredentialStoreUnavailable ? 'credential store unavailable' : failure);
+        : error instanceof CredentialStoreUnavailable ? 'credential store unavailable'
+        : error instanceof RegionRequestNotSent ? 'not sent' : failure);
     }
   }
 }
