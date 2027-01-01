@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -128,6 +128,20 @@ describe('GET /unbound-installs', () => {
       expect(entries[1]!.bySlug).toEqual({ resolved: 'script', script: 'early-serving', exists: null });
     } finally {
       namespace = deployed;
+    }
+  });
+
+  it('answers not known for a provision record or an environment it cannot read', async () => {
+    const down = async () => { throw new Error('no answer'); };
+    const spies = [
+      vi.spyOn(host.admin, 'listOpsFailures').mockImplementation(down),
+      vi.spyOn(host.admin, 'listEnvironments').mockImplementation(down),
+    ];
+    try {
+      const entry = await of(staging);
+      expect([entry.kind, entry.environment, entry.provision]).toEqual(['not known', null, { recorded: null, lastOutcome: null, at: null }]);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
     }
   });
 

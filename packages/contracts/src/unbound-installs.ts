@@ -24,7 +24,8 @@ export type UnboundInstallsQuery = z.infer<typeof unboundInstallsQuery>;
  * The script the platform's own calls to the install reach, if it is there to answer.
  * `its own script`: the one on the install's record. `the app's serving script by name`: none is on record, and
  * the app's name resolves to one (its serving script, or its prod version's while it has none). The router
- * dispatches a request only to a script on record, so this says nothing of the install's own address.
+ * dispatches a request to a script on record, and with none falls back to a static `VERTICAL_<SLUG>` binding of
+ * its own, never to the app's name, so this says nothing of the install's own address.
  * `nothing`: the script is gone, or the app's name resolves to none. `not known`: a read failed, or this control
  * plane cannot tell; it is never answered as `nothing`.
  */
@@ -45,6 +46,9 @@ export type UnboundInstallBySlug = z.infer<typeof unboundInstallBySlug>;
  * row of the operation-failure ledger that names the scope. `recorded: false` does not say none ran: an install
  * with no version bound writes no receipt when it is installed, a failed first install names no scope, a refused
  * call (4xx) leaves no row, and the ledger is pruned. `recorded: null` is a read that failed.
+ *
+ * `failed` can be out of date: a reconcile that succeeds on an install reached by the app's name names no version
+ * and writes no receipt, so nothing supersedes the failure row.
  */
 export const unboundInstallProvision = z.object({
   recorded: z.boolean().nullable(),
