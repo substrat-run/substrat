@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Hono } from 'hono';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { UNSAFE_allowAllChecker, runPlatformSweep, ulid, webCryptoSecretBox, type ConnectionLandingOptionsInput, type ModuleRegistration } from '@substrat-run/kernel';
+import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import {
-  PLATFORM_SECRET_HEADER,
   buildPermissionRegistry,
   connectionId,
   connectorConnectionSweepResult,
@@ -25,7 +25,19 @@ import {
   type TenantId,
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
-import { ConnectionRelayError, connectorWebhookAddress, enterConnectorWebhook, receiveConnectorWebhook, relayConnectionBind, relayConnectionUpsert, verticalConnectorBinder, verticalConnectorSweeper, WebhookAdmission, type VerticalConnectorDeps } from '../src/index.js';
+import {
+  connectorWebhookAddress,
+  enterConnectorWebhook,
+  receiveConnectorWebhook,
+  relayConnectionUpsert,
+  submitConnectCredentialForm,
+  VerticalClient,
+  verticalConnectorBinder,
+  verticalConnectorSweeper,
+  WebhookAdmission,
+  type ConnectCredentialDeps,
+  type VerticalConnectorDeps,
+} from '../src/index.js';
 import { heldVersion } from './held-manifest.js';
 
 /**
@@ -34,7 +46,7 @@ import { heldVersion } from './held-manifest.js';
  * the workspace's `vertical-host` and `kernel` and not the ones npm serves, and driven the way the platform drives
  * them: the declarations a push carries, then a signed call through the control plane's own ingress, landing one row
  * through the app's own operation, and a wrong one refused with nothing run. The route a person's button calls is
- * driven too, against the real relays: it stores the connection, and the platform's own pass binds it.
+ * driven too: it asks the platform's form, which stores the connection, and the platform's own pass binds it.
  */
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, '..', '..', '..', 'examples', 'connector-callbacks');
@@ -171,14 +183,16 @@ describe('examples/connector-callbacks', () => {
   });
 
   /**
-   * The button's route, mounted as the worker mounts it, over the real host: its up-calls reach the real relays, and
+   * The button's route, mounted as the worker mounts it, over the real host: it writes a `connect-credential` request
+   * and answers the platform's form, which the control plane's own form handler stores. The app makes no up-call, and
    * nothing here binds for it. The landing is the module's own declaration, read off a published version as the pass reads it.
    */
-  describe('the route that stores the webhook connection', () => {
+  describe('the route that asks the platform to store the webhook connection', () => {
     const CONTROL_PLANE = 'https://control-plane.example.test';
-    const PLATFORM_SECRET = 'a-platform-secret-of-the-trial';
+    const PLATFORM_SECRET = 'a-platform-secret-of-the-trial-32b';
     let dir: string;
     let host: SqliteScopeHost;
+    let client: VerticalClient;
     let calls: ConnectorCallRequest[];
     const BOX_KEY = new Uint8Array(32).fill(7);
     let upCalls: string[];
@@ -192,29 +206,27 @@ describe('examples/connector-callbacks', () => {
       binders: {},
       binderFor: () => verticalConnectorBinder(connectorDeps(host, staff, t, calls)),
     });
-    /** The control plane at the other end of the app's `fetch`: its two connection relays, for a caller proven to be the scope. */
-    const controlPlane = async (input: string, init: { headers: Record<string, string>; body: string }): Promise<Response> => {
-      const path = input.slice(CONTROL_PLANE.length);
-      upCalls.push(path);
-      if (!input.startsWith(CONTROL_PLANE) || init.headers[PLATFORM_SECRET_HEADER] !== PLATFORM_SECRET) return new Response('unauthorized', { status: 401 });
-      const body: unknown = JSON.parse(init.body);
-      try {
-        if (path === '/internal/connections/upsert') return Response.json(await relayConnectionUpsert(host, staff, body, {
-          declarationOf: async () => ({ declaration: hookDeclaration() }),
-          webhookAddress: (id) => connectorWebhookAddress(connectorDeps(host, staff, t, calls), { boxKey: BOX_KEY, origin: CONTROL_PLANE }, id),
-        }));
-        if (path === '/internal/connections/bind') return Response.json(await relayConnectionBind(host, staff, body, { proven: true, landings: landings() }));
-      } catch (e) {
-        if (e instanceof ConnectionRelayError) return Response.json({ detail: e.message }, { status: e.status });
-        throw e;
-      }
-      return new Response('not found', { status: 404 });
-    };
-    const press = async (signingSecret: string) => {
+    /** The control plane's form, as its route runs it: the scope reached down through the platform surface, the value stored by the upsert core. */
+    const form = (): ConnectCredentialDeps => ({
+      host,
+      actor: staff,
+      clientFor: async () => client,
+      pasteable: () => false,
+      declarationOf: async () => ({ declaration: hookDeclaration() }),
+      upsert: (body) => relayConnectionUpsert(host, staff, body, { declarationOf: async () => ({ declaration: hookDeclaration() }) }),
+    });
+    /** The button, then the person typing the secret into the page it opens, then the page's "Keep its id". */
+    const press = async (signingSecret: string): Promise<string> => {
       const app = new Hono();
       mountRoutes(app, { stub: () => host.getScope(person, t, a), nodeFor: () => ({ tenantId: t, scopeId: a }) });
-      const res = await app.request('/api/callbacks/hook', { method: 'POST', body: JSON.stringify({ signingSecret }) }, { CONTROL_PLANE_URL: CONTROL_PLANE, PLATFORM_SECRET });
-      return { status: res.status, body: (await res.json()) as { step: string; connectionId: string; webhookAddress: string } };
+      const res = await app.request('/api/callbacks/hook', { method: 'POST' }, { CONTROL_PLANE_URL: CONTROL_PLANE });
+      const answer = (await res.json()) as { step: string; url: string };
+      expect({ status: res.status, step: answer.step }).toEqual({ status: 200, step: 'page' });
+      expect(answer.url.startsWith(CONTROL_PLANE)).toBe(true);
+      const requestId = decodeURIComponent(new URL(answer.url).pathname.split('/').at(-1)!);
+      expect(await submitConnectCredentialForm(form(), { tenantId: t, scopeId: a, requestId }, new Map([['signingSecret', signingSecret]]))).toMatchObject({ kind: 'stored' });
+      const kept = await (await host.getScope(person, t, a)).invoke<{ connectionId: string }>('callbacks/remember-connection', { provider: 'fixture.hook' });
+      return kept.connectionId;
     };
     /** The platform's pass, with an app-defined connection's sweeper and binder as the control plane gives them. */
     const pass = () =>
@@ -237,7 +249,11 @@ describe('examples/connector-callbacks', () => {
       dir = mkdtempSync(join(tmpdir(), 'connector-callbacks-route-'));
       calls = [];
       upCalls = [];
-      vi.stubGlobal('fetch', controlPlane);
+      // Any call the app makes out of its worker would land here; the form path makes none.
+      vi.stubGlobal('fetch', async (input: unknown) => {
+        upCalls.push(String(input));
+        return new Response('no up-call is expected', { status: 500 });
+      });
       host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
       host.registerModule(fixtureModule);
       await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
@@ -254,6 +270,18 @@ describe('examples/connector-callbacks', () => {
       }));
       await host.admin.admitVersion(staff, id);
       await host.admin.bindScopeVersion(staff, t, a, id);
+      // The platform's own way down into the app: the surface the control plane's form reaches the scope through.
+      const surface = new Hono<{ Bindings: { PLATFORM_SECRET: string } }>();
+      mountPlatformSurface<{ PLATFORM_SECRET: string }>(surface, {
+        platformSecret: (env) => env.PLATFORM_SECRET,
+        hostFor: () => host as unknown as VerticalScopeHost,
+        roles: [],
+        ownerRoleKey: 'operator',
+      });
+      client = new VerticalClient({
+        fetch: ((input: RequestInfo, init?: RequestInit) => surface.request(input, init, { PLATFORM_SECRET })) as typeof fetch,
+        platformSecret: PLATFORM_SECRET,
+      });
     });
     afterEach(async () => {
       vi.unstubAllGlobals();
@@ -261,14 +289,13 @@ describe('examples/connector-callbacks', () => {
       rmSync(dir, { recursive: true, force: true });
     });
 
-    it("stores the connection and keeps its id without asking for a bind, and lands a call once the platform's pass has bound it", async () => {
-      const pressed = await press(SIGNING);
-      expect(pressed).toEqual({ status: 200, body: { step: 'done', connectionId: expect.any(String), webhookAddress: expect.any(String) } });
-      const id = pressed.body.connectionId;
-      // The address the app shows is one the platform's own route takes, for this connection.
-      const call = { boxKey: BOX_KEY, address: pressed.body.webhookAddress.split('/').at(-1), source: 'a', now: Date.now() };
+    it("stores the connection through the platform's form with no up-call, keeps its id, and lands a call once the platform's pass has bound it", async () => {
+      const id = await press(SIGNING);
+      expect(upCalls).toEqual([]);
+      // The address the dashboard shows is one the platform's own route takes, for this connection.
+      const address = await connectorWebhookAddress(connectorDeps(host, staff, t, calls), { boxKey: BOX_KEY, origin: CONTROL_PLANE }, connectionId.parse(id));
+      const call = { boxKey: BOX_KEY, address: address!.split('/').at(-1), source: 'a', now: Date.now() };
       expect(await enterConnectorWebhook(new WebhookAdmission(), call)).toMatchObject({ connectionId: id });
-      expect(upCalls).toEqual(['/internal/connections/upsert']);
       expect((await read()).hook).toBe(id);
       expect(await host.admin.listConnections(staff, { tenantId: t })).toEqual([expect.objectContaining({ id, provider: 'fixture.hook', ownerScopeId: null, createdBy: person })]);
 
@@ -279,17 +306,17 @@ describe('examples/connector-callbacks', () => {
       expect((await read()).deliveries).toEqual([expect.objectContaining({ event: 'push' })]);
     });
 
-    it('a second press replaces the secret of the same connection, which stays bound', async () => {
-      const first = await press(SIGNING);
-      const id = first.body.connectionId;
+    it('a second form replaces the secret of the same connection, which stays bound', async () => {
+      const id = await press(SIGNING);
       await pass();
       const bound = await bindings(id);
       expect(bound).toEqual([expect.objectContaining({ scopeId: a, operation: 'callbacks/land', permission: 'callbacks:land' })]);
 
-      expect(await press('another-signing-secret-of-the-trial')).toEqual(first);
+      expect(await press('another-signing-secret-of-the-trial')).toBe(id);
       expect((await host.admin.listConnections(staff, { tenantId: t })).map((c) => c.id)).toEqual([id]);
       expect((await read()).hook).toBe(id);
       expect(await bindings(id)).toEqual(bound);
+      expect(upCalls).toEqual([]);
       // The new secret is the one in force, with no pass in between.
       expect(await receive(id, '{"n":1}', SIGNING)).toEqual({ status: 404, ran: undefined });
       expect(await receive(id, '{"n":1}', 'another-signing-secret-of-the-trial')).toEqual({ status: 200, ran: { landed: 1, failed: [] } });
