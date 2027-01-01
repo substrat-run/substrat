@@ -694,6 +694,16 @@ describe('the readiness report', () => {
       expect(reasonsFor(flipped.withdrawal, s), s).toEqual([R.noNonceStore, R.stillDual]);
     }
     for (const s of v.scripts) expect(reasonsFor(flipped.withdrawal, s), s).toEqual([]);
+    // Asked without the counts: none is read, none reads as zero, and every gate is blocked on it,
+    // though the admitted flip no longer judges them.
+    const read = vi.spyOn(observability as Required<ObservabilityReader>, 'wireCounts');
+    const uncounted = await report(app, { counts: false, keyDrop: { issuer: 'router', kid: kids.router[0], since: T0 } });
+    expect(read).not.toHaveBeenCalled();
+    expect(uncounted.first.counts).toEqual({ unread: R.countsNotAsked });
+    for (const gate of ['signedOnly', 'credentialWithdrawal', 'keyDrop', 'version2', 'mcpLineCaller'] as const) {
+      expect(uncounted.fleetWide((p) => p.blockers[gate]).filter((b) => b.reason === R.countsNotAsked), gate).toHaveLength(1);
+    }
+    read.mockRestore();
     expect(flipped.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).not.toContain(R.notSignedOnly);
     const pass = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
     for (const s of bare.scripts) expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.nonceStore]);

@@ -436,6 +436,7 @@ export interface WireReadinessReport {
 export const WIRE_READINESS_REASONS = {
   settingsSlow: 'its settings were not answered within the time a page gives one read',
   settingsUnread: 'its settings could not be read',
+  countsNotAsked: 'the cutover counts were not read: the request left them out, so no gate is clear',
   noNonceStore:
     'its record does not say its bundle carries the nonce store, so in signed-only it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces, or leave it in dual if it registers no host to keep them',
   notSignedOnly: 'the down-channel is not signed-only: WIRE_DOWN_CHANNEL does not ask for it, or no applied fleet walk has given it',
@@ -596,6 +597,8 @@ export async function wireReadinessReport(
     readonly bindings?: boolean;
     /** When the request began (epoch ms), which `bounds.pageMs` counts from; absent, now. */
     readonly startedAt?: number;
+    /** The caller left the cutover counts out (`counts: false`): `deps.counts` says so, and every gate is blocked on it. */
+    readonly countsLeftOut?: boolean;
   },
 ): Promise<WireReadinessReport> {
   const { admin, actor, settings } = deps;
@@ -620,7 +623,8 @@ export async function wireReadinessReport(
   // The window the counts were read over (`WIRE_CUTOVER_WINDOW_HOURS`); a refused setting holds the flip.
   const cutover = wireCutoverWindowOf(settings?.cutoverWindowHours);
   if (cutover.refused && !deps.downChannel?.admitted) signedOnly.push({ kind: 'settings', reason: cutover.refused });
-  if (!deps.downChannel?.admitted) for (const reason of wireCutoverHolds(counts)) signedOnly.push({ kind: 'counters', reason });
+  // Left out is blocked below whether or not a walk admitted the flip, and named once.
+  if (!deps.downChannel?.admitted && !input.countsLeftOut) for (const reason of wireCutoverHolds(counts)) signedOnly.push({ kind: 'counters', reason });
   /**
    * What blocks the withdrawal alone on the down-channel: the down-channel not flipped, fleet-wide; once
    * a walk flipped it, each script still `dual`, by name.
@@ -632,6 +636,13 @@ export async function wireReadinessReport(
   const version2: WireBlocker[] = [];
   /** What blocks the MCP line's caller row beyond version 2 itself: each entry built before it. */
   const mcpLineOnly: WireBlocker[] = [];
+  // An answer without the counts reads as ready for no gate (`withdrawal` and the MCP line take these up).
+  if (input.countsLeftOut) {
+    const blocker: WireBlocker = { kind: 'counters', reason: R.countsNotAsked };
+    signedOnly.push(blocker);
+    drop?.push(blocker);
+    version2.push(blocker);
+  }
   const settingsBlocker: WireBlocker | null = refused ? { kind: 'settings', reason: `the control plane’s wire settings are refused (${refused.withheld}): ${refused.reason}` } : null;
   if (settingsBlocker) {
     signedOnly.push(settingsBlocker);

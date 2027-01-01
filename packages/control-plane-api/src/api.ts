@@ -794,7 +794,7 @@ import {
 } from './wire-walk.js';
 import { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireFaults, WireFleetTooLarge, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
-import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage, type WireReadinessBounds } from './wire-readiness.js';
+import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_REASONS, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage, type WireReadinessBounds } from './wire-readiness.js';
 import {
   peerCallReport,
   readPeerCallsInParts,
@@ -29954,6 +29954,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           .strict()
           .optional(),
         bindings: z.boolean().optional(),
+        // `false` leaves the fleet cutover counts unread, the slow part of a page; every gate is then blocked.
+        counts: z.boolean().optional(),
         faults: z
           .object({ hours: z.number().int().min(1).max(WIRE_FAULT_WINDOW_HOURS_MAX).optional(), until: z.unknown().optional() })
           .strict()
@@ -29966,7 +29968,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const fleetScripts = () => fleetScriptNames(options, c.var.admin, actor);
     // The faults over a window of the caller's: one query, and none of the report's own.
     if (body.faults) {
-      if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop || body.bindings !== undefined) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
+      if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop || body.bindings !== undefined || body.counts !== undefined) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
       const window = wireFaultWindowOf(body.faults, new Date());
       if ('refused' in window) throw new ControlPlaneError(422, window.refused);
       return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours, fleetScripts) });
@@ -29984,7 +29986,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
-    const counts = await fleetWireCounts(options, hours, c.var.admin, actor);
+    const countsLeftOut = body.counts === false;
+    const counts = countsLeftOut ? { unread: WIRE_READINESS_REASONS.countsNotAsked } : await fleetWireCounts(options, hours, c.var.admin, actor);
     const report = await wireReadinessReport(
       {
         admin: c.var.admin,
@@ -30005,7 +30008,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(wireSettings ? { readBindings: (script: string, signal: AbortSignal) => wireSettings.read(script, signal) } : {}),
         ...(options.wireReadinessBounds ? { bounds: options.wireReadinessBounds } : {}),
       },
-      { cursor, from: body.cursor ?? null, startedAt, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}), ...(body.bindings ? { bindings: true } : {}) },
+      { cursor, from: body.cursor ?? null, startedAt, countsLeftOut, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}), ...(body.bindings ? { bindings: true } : {}) },
     );
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.

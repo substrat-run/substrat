@@ -245,6 +245,10 @@ most a setting or a vertical, never a key, a key id or a tenant.
   a store attach (409) and skipped by the version script re-upload, and its next push gives it the shared
   credentials back.
 
+- **Without the cutover counts (`counts: false`).** The counts are most of a first page's work. Left out,
+  `counts`, and the first page's `faults`, say they were not read (never zero) and every gate is blocked
+  on it, so this is for reading the scripts, never for judging a flip, a drop or a withdrawal.
+
 - **A page can hold fewer than `limit` scripts.** One that has run long ends early and answers `next`, so
   walk by `next` until it is `null`, as for a full page.
 
