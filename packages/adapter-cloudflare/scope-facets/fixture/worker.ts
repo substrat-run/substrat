@@ -494,6 +494,8 @@ export interface SignedRelayEnv extends FixtureEnv {
   /** A move under the signed relay: the supervisor class (`SignedMoveScopeDO`) and the object form (`SignedMoveObjectScopeDO`). */
   SIGNED_MOVE_SCOPE: DurableObjectNamespace;
   SIGNED_MOVE_OBJECT_SCOPE: DurableObjectNamespace;
+  /** The same app on a second script (`SignedNextScopeDO`). */
+  SIGNED_NEXT_SCOPE: DurableObjectNamespace;
 }
 
 /** The deployment's own dispatch name, which every admitted envelope's `aud` names. */
@@ -532,6 +534,10 @@ export class SignedMoveScopeDO extends ScopeDO {
     } as FixtureEnv);
   }
 }
+/** The app's sign-in store, beside its scopes and in no facet (`install-move.test.ts`). */
+export { IdentityDO } from '@substrat-run/vertical-auth';
+/** A second script of the same app, both supervised: what an install is moved to (`install-move.test.ts`). */
+export class SignedNextScopeDO extends SignedMoveScopeDO {}
 export class SignedMoveObjectScopeDO extends ObjectFormBase {
   constructor(ctx: DurableObjectState, env: SignedRelayEnv & { SIGNED_MOVE_SCOPE: DurableObjectNamespace }) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SIGNED_MOVE_SCOPE } as ScopeDoEnv);

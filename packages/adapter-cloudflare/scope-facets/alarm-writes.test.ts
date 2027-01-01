@@ -214,6 +214,7 @@ describe('the supervisor\'s alarm writes', () => {
       lifecycle: [],
       migrationFailure: [],
       peerDoorState: ['facets-fixture'],
+      refuseUnlessServed: [],
       scheduleLastRun: ['facets/touch'],
       scopeTypeHere: [],
       systemDoorState: [MODULES[0]!.manifest.id],
