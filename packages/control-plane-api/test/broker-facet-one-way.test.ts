@@ -86,6 +86,7 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
       fetchVerticalModules: async (ref: string) => sent.get(ref) ?? [],
       deleteVerticalScript: async (ref: string) => {
         deletes.push(ref);
+        return { deleted: true };
       },
       resolveVerticalRef: async () => deployment,
       resolveVerticalVersion: async () => deployment,
