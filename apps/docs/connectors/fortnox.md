@@ -606,7 +606,8 @@ Per bound scope, each sweep pass:
 1. **Mint** an access token (cached for the pass — one mint, not one per request).
 2. **`GET /3/financialyears`** and pick the year that **contains today**, or the latest one that has
    begun when the company has not opened the new one yet. A back-fill that names a period gets the
-   year that **overlaps** it.
+   year that **overlaps** it. While no year contains today, the pass's result and the connection's
+   page in the console say so, and which year is read meanwhile.
 3. **`GET /3/sie/4?financialyear=<id>`** — the whole year's bookkeeping in one request, instead of
    walking per-voucher REST endpoints.
 4. **Hash** the payload, without its `#GEN` line (the day of the export) and `#KSUMMA` lines.

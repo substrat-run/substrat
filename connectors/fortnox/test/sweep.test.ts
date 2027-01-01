@@ -2344,29 +2344,65 @@ describe('fortnox connector — inbound sync', () => {
     const months = () => landed.map((p) => [p.financialYear.id, p.balances.map((b) => `${b.month} ${b.amount.amount}`)]);
     const fileYears = () => filesLanded.map((f) => f.financialYear.id);
 
-    it('goes on summing the year that ended until the new one is opened, then lands the new one, empty', async () => {
+    const ENDED = { reading: { from: '2026-01-01', to: '2026-12-31' } };
+    const newYearFact = async () =>
+      (await fortnoxConnectionActivity(host, connId)).entries[0]!.facts.find((f) => f.label === 'New financial year')?.value;
+
+    it('catches up the year that ended by itself, says the new one is not open, then lands the new one, empty', async () => {
       open([Y2025, Y2026], { 2: books('2026-12-10') });
       await bind();
       await sweepAt(SWEPT);
-
-      // Nothing new: the same year through the same window, so the same id, and nothing lands.
-      expect(await sweepAt(NEW_YEAR)).toMatchObject({ unchanged: 1, synced: [] });
+      expect(await newYearFact()).toBeUndefined();
+      // Booked in January, while nothing was read.
       fortnox.setSie(2, books('2026-12-10', '2026-12-30'));
-      await sweepAt(NEW_YEAR + DAY);
-      open([Y2025, Y2026, Y2027], { 2: books('2026-12-10', '2026-12-30'), 3: books() });
-      await sweepAt(NEW_YEAR + 2 * DAY);
+      fortnox.calls.length = 0;
 
+      const first = await sweepAt(NEW_YEAR + DAY);
+
+      expect(first).toMatchObject({ synced: [{ financialYearId: 2 }], failed: [], yearNotOpen: [{ scopeId: s, ...ENDED }] });
+      expect(fortnox.calls).toEqual(['/3/financialyears', '/3/sie/4?financialyear=2']);
+      expect(await newYearFact()).toBe('not opened in Fortnox; reading 2026-01-01 to 2026-12-31');
+      // Landed once, under the year's own window: the next pass has nothing to land, and still says it.
+      expect(await sweepAt(NEW_YEAR + DAY + 3_600_000)).toMatchObject({ synced: [], unchanged: 1, yearNotOpen: [{ scopeId: s, ...ENDED }] });
+
+      open([Y2025, Y2026, Y2027], { 2: books('2026-12-10', '2026-12-30'), 3: books() });
+      expect((await sweepAt(NEW_YEAR + 2 * DAY)).yearNotOpen).toBeUndefined();
+      expect(await newYearFact()).toBeUndefined();
       expect(months()).toEqual([[2, ['2026-12 100']], [2, ['2026-12 200']], [3, []]]);
-      expect(fortnox.calls.filter((c) => c.includes('/sie/'))).toEqual(['/3/sie/4?financialyear=3']);
     });
 
-    it('goes on landing the files of the year that ended, and older ones, until the new one is opened', async () => {
+    it('catches up the files of the year that ended and an older one, in no more calls than any pass', async () => {
       open([Y2025, Y2026], { 1: books('2025-12-10'), 2: books('2026-12-10') });
       await bindFile(1);
+      await sweepAt(SWEPT);
+      fortnox.setSie(1, books('2025-12-10', '2025-12-30'));
+      fortnox.setSie(2, books('2026-12-10', '2026-12-30'));
+      fortnox.calls.length = 0;
 
-      await sweepAt(NEW_YEAR);
+      const first = await sweepAt(NEW_YEAR + DAY);
 
-      expect(fileYears()).toEqual([2, 1]);
+      expect(first).toMatchObject({ failed: [], yearNotOpen: [{ scopeId: s, ...ENDED }] });
+      // The most a file pass asks: the years, and two years that both moved, each read again to land.
+      expect(fortnox.calls).toEqual(['/3/financialyears', ...[2, 2, 1, 1].map((y) => `/3/sie/4?financialyear=${y}`)]);
+      await sweepAt(NEW_YEAR + DAY + 3_600_000);
+      expect(fileYears()).toEqual([2, 1, 2, 1]);
+    });
+
+    it.each([
+      ['the summary', () => bind(), () => landed],
+      ['the whole file', () => bindFile(), () => filesLanded],
+    ])('changes nothing for a company whose new year is open, as %s', async (_form, seat, landings) => {
+      open([Y2026, Y2027], { 2: books('2026-12-10'), 3: books('2027-01-01') });
+      await seat();
+      // What a pass read before: the year overlapping the clock's calendar year, through that window.
+      await sweepFortnoxLedger(host, connId, { ...options(), fetch: fortnox.fetch, period: { from: '2027-01-01', to: '2027-12-31' }, now: () => NEW_YEAR });
+      fortnox.calls.length = 0;
+
+      const now = await sweepAt(NEW_YEAR + DAY);
+
+      expect(now).toEqual({ found: 1, synced: [], invoices: [], unchanged: 1, failed: [], busy: [] });
+      expect(fortnox.calls).toEqual(['/3/financialyears', '/3/sie/4?financialyear=3']);
+      expect(landings()).toHaveLength(1);
     });
 
     it('lands a December voucher booked in January beside the new year, once a day, for a file binding that keeps a year', async () => {
@@ -2400,11 +2436,13 @@ describe('fortnox connector — inbound sync', () => {
     it('lands every month of a broken year, once, on both sides of the turn of the year', async () => {
       open([{ Id: 7, FromDate: '2026-07-01', ToDate: '2027-06-30' }], { 7: books('2026-11-15', '2027-02-15') });
       await bind();
+      // What the pass of 1 January landed before: the new calendar year's months alone.
+      await sweepFortnoxLedger(host, connId, { ...options(), fetch: fortnox.fetch, period: { from: '2027-01-01', to: '2027-12-31' } });
 
-      await sweepAt(SWEPT);
       await sweepAt(NEW_YEAR);
+      await sweepAt(NEW_YEAR + DAY);
 
-      expect(months()).toEqual([[7, ['2026-11 100', '2027-02 100']]]);
+      expect(months()).toEqual([[7, ['2027-02 100']], [7, ['2026-11 100', '2027-02 100']]]);
     });
 
     it('reads a first year begun mid-year under the id it has always had, before and after it begins', async () => {
@@ -2416,7 +2454,7 @@ describe('fortnox connector — inbound sync', () => {
       const early = await sweepAt(NEW_YEAR);
       const late = await sweepAt(Date.parse('2027-08-01T12:00:00.000Z'));
 
-      expect([early.unchanged, late.unchanged, early.noFinancialYear, fortnox.calls.filter((c) => c.includes('/sie/')).length]).toEqual([1, 1, undefined, 3]);
+      expect([early.unchanged, late.unchanged, early.yearNotOpen, fortnox.calls.filter((c) => c.includes('/sie/')).length]).toEqual([1, 1, [{ scopeId: s, reading: { from: '2027-04-24', to: '2027-12-31' } }], 3]);
       expect(months()).toEqual([[1, ['2027-04 100']]]);
     });
 
@@ -2427,11 +2465,11 @@ describe('fortnox connector — inbound sync', () => {
       open([], {});
       await seat();
 
-      expect(await sweepAt(NEW_YEAR)).toMatchObject({ unchanged: 1, failed: [], noFinancialYear: [s] });
+      expect(await sweepAt(NEW_YEAR)).toMatchObject({ unchanged: 1, failed: [], yearNotOpen: [{ scopeId: s, reading: null }] });
       const { period: _, ...config } = options();
-      expect(await pollFortnoxScope(host, connId, s, { ...config, fetch: fortnox.fetch, now: () => NEW_YEAR })).toEqual({ outcome: 'unchanged', pending: false, noFinancialYear: true, errors: [] });
+      expect(await pollFortnoxScope(host, connId, s, { ...config, fetch: fortnox.fetch, now: () => NEW_YEAR })).toEqual({ outcome: 'unchanged', pending: false, yearNotOpen: { reading: null }, errors: [] });
       // Over the contract each scope is its own call; the pass put back together still names it.
-      expect(await sweepFortnoxLedgerOverContract(host, connId, { ...config, fetch: fortnox.fetch, now: () => NEW_YEAR })).toMatchObject({ unchanged: 1, noFinancialYear: [s] });
+      expect(await sweepFortnoxLedgerOverContract(host, connId, { ...config, fetch: fortnox.fetch, now: () => NEW_YEAR })).toMatchObject({ unchanged: 1, yearNotOpen: [{ scopeId: s, reading: null }] });
     });
   });
 
