@@ -11,7 +11,7 @@ import { requestPublish, setListing } from '../src/listing.js';
 import { exchangeLoginCode } from '../src/login.js';
 import { promote } from '../src/promote.js';
 import { createPreview, deletePreview, listPreviews } from '../src/preview.js';
-import { asyncBuildAsked, HELD_INDEX_WORTH_BYTES, followSourceBuild, followTarget, nextVersion, uploadSource } from '../src/push.js';
+import { HELD_INDEX_WORTH_BYTES, followSourceBuild, followTarget, nextVersion, uploadSource } from '../src/push.js';
 import {
   adoptScopeServing,
   adoptVerticalServing,
@@ -772,17 +772,23 @@ describe('the source submission', () => {
         `  if this push stops before then, the build goes on: \`substrat push --follow '${status}'\` picks it up again`,
         'build b1 built; publishing its release',
       ]);
-
-      // Told to wait: no preference.
-      plane(json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm' }));
-      await uploadSource({ ...target, asyncBuild: false }, source());
-      expect(seen[0]!.headers).not.toHaveProperty('prefer');
     });
 
-    it('is the default, which SUBSTRAT_ASYNC_BUILD turns off and --async-build keeps', () => {
-      expect([{}, { SUBSTRAT_ASYNC_BUILD: '' }, { SUBSTRAT_ASYNC_BUILD: '1' }].map((env) => asyncBuildAsked([], env))).toEqual([true, true, true]);
-      expect(['0', 'false', ' No '].map((SUBSTRAT_ASYNC_BUILD) => asyncBuildAsked([], { SUBSTRAT_ASYNC_BUILD }))).toEqual([false, false, false]);
-      expect(asyncBuildAsked(['--async-build'], { SUBSTRAT_ASYNC_BUILD: '0' })).toBe(true);
+    it('says once that SUBSTRAT_ASYNC_BUILD=0 no longer holds the push open, and still asks for the accepted build', async () => {
+      process.env.SUBSTRAT_ASYNC_BUILD = '0';
+      try {
+        plane(accepted(), json({ state: 'published', buildId: 'b1', release }));
+        await settled(() => uploadSource(target, source()));
+      } finally {
+        delete process.env.SUBSTRAT_ASYNC_BUILD;
+      }
+      expect(out.filter((l) => l.includes('SUBSTRAT_ASYNC_BUILD'))).toEqual([expect.stringContaining('this CLI no longer does')]);
+      expect(seen[0]!.headers).toHaveProperty('prefer', 'respond-async');
+    });
+
+    it('says what the platform answered when a push is refused for waiting (426)', async () => {
+      plane(json({ type: 'about:blank', title: 'Upgrade Required', status: 426, detail: 'this push asked to wait on the platform build, which is no longer served' }, 426));
+      await expect(uploadSource(target, source())).rejects.toThrow(/no longer served/);
     });
 
     it('reads a platform that builds while it waits as it always has', async () => {

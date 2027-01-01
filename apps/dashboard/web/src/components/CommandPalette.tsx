@@ -163,7 +163,7 @@ export function CommandPalette({
                   ? 'Ask about your apps — “why is the deploy failing?”'
                   : 'Write to Substrat support'
             }
-            style={{ flex: 1, minWidth: 0, fontSize: 15 }}
+            style={{ flex: 1, minWidth: 0, fontSize: 'var(--palette-field-size)' }}
           />
           <div onClick={() => input.current?.focus()} style={{ flexShrink: 0 }}>
             <Segmented

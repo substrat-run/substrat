@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "builder": {
+      "table": "builders",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "sub": {
+            "type": "string"
+          },
+          "added_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "issuer",
+          "sub",
+          "added_at"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "offers": {
+    "@fixture/shelf@1": {
+      "operations": {
+        "list": {
+          "operation": "shelf/list",
+          "input": {
+            "type": "object",
+            "properties": {}
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "things": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "count"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "things"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "@substrat/studio.builder@1": {
+      "operations": {
+        "mayBuild": {
+          "operation": "studio/may-build",
+          "input": {
+            "type": "object",
+            "properties": {
+              "issuer": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sub": {
+                "type": "string",
+                "minLength": 1
+              },
+              "verifiedEmail": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "scopeId": {
+                "type": "string",
+                "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+              }
+            },
+            "required": [
+              "issuer",
+              "sub",
+              "verifiedEmail",
+              "scopeId"
+            ]
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "allowed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "allowed"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  }
+}

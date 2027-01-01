@@ -286,10 +286,10 @@ function keyOf(row: Record<string, unknown>, delivery: SenderDelivery): string |
 }
 
 /**
- * #3568: an intent row as the broker keeps it. A send-email intent that asked for its message to be
- * cleared once settled is handed off already cleared, and so is a mail-in address request's allowlist: no receiver reads an intent's body (the live
- * receiver reads the intent's state in its scope, the recorder keeps no body), and a broker keeps
- * what it holds for a day after delivery and two weeks as a dead letter, beyond the scope's clear.
+ * #3568: an intent row as the broker keeps it. A mail is handed off without its message and its
+ * recipient, and a mail-in address request without its allowlist: no receiver reads an intent's body
+ * (the live receiver reads the intent's state in its scope, the recorder keeps no body), and a broker
+ * keeps what it holds for a day after delivery and two weeks as a dead letter, beyond the scope's clear.
  */
 function intentForBroker(row: Record<string, unknown>, committedAt: string): Record<string, unknown> {
   if (typeof row.payload !== 'string') return row;
@@ -470,7 +470,7 @@ export interface DeadLetter {
 }
 
 /** What a failed attempt led to. */
-export type FailureOutcome = 'retry' | 'dead' | 'slow';
+export type FailureOutcome = 'retry' | 'dead' | 'slow' | 'wait';
 
 /** What `BrokerStore.held` probes per statement: under the Durable Object's 100 bound parameters. */
 const HELD_PROBE_CHUNK = 50;
@@ -493,7 +493,9 @@ export interface BrokerStats {
  * - `paused`: its receiver's breaker is open; after the pause one probe goes.
  * - `slowed`: its receiver asked to be sent less (429, `Retry-After`); nothing was spent.
  * - `ordering`: an earlier message with its key is still owed at this receiver (pending or dead).
- * - `retry`: it failed and waits out its backoff.
+ * - `retry`: it was tried and waits for its next attempt: a failure's backoff, or a receiver that keeps
+ *   it and asks for it again later (D-90: a queued peer call following its process). A wait records no
+ *   status and a slow-down records the receiver's, so a slowed delivery never counted stays `scheduled`.
  * - `scheduled`: never tried yet, and not yet due (a held message, or one just accepted).
  * - `due`: the next pass sends it.
  */
@@ -1096,13 +1098,24 @@ export class BrokerStore {
         'SELECT failures, open, pause_ms, blocked_until FROM broker_receivers WHERE receiver = ?',
         receiver,
       )[0] ?? { failures: 0, open: 0, pause_ms: null, blocked_until: null };
+      if (failure.kind === 'wait') {
+        // The receiver keeps it and knows where it stands: only this delivery waits. Nothing spent, no
+        // event (nothing failed), the receiver's pace and its run toward a pause untouched.
+        if (row) {
+          this.sql.run(
+            'UPDATE broker_deliveries SET attempt_started = 0, next_at = ?, last_error = ?, last_status = NULL WHERE message_id = ? AND receiver = ?',
+            now + Math.min(Math.max(failure.afterMs, this.timing.minSlowDownMs), this.timing.maxSlowDownMs), failure.error, id, receiver,
+          );
+        }
+        return 'wait';
+      }
       const status = failure.status ?? null;
       // A 429 explicitly declined the attempt. A Retry-After on another response still controls
       // the receiver's pace, but does not prove that the receiver never applied the message.
       const uncertain = row?.attempt_started === 1 && (failure.kind === 'retry' || (failure.kind === 'slow' && status !== 429));
       if (failure.kind === 'slow') {
         // Not a failure: nothing spent, the run toward a pause unchanged; the receiver waits.
-        const wait = Math.min(failure.afterMs ?? this.timing.slowDownMs, this.timing.maxSlowDownMs);
+        const wait = Math.min(Math.max(failure.afterMs ?? this.timing.slowDownMs, this.timing.minSlowDownMs), this.timing.maxSlowDownMs);
         const until = Math.max(r.blocked_until ?? 0, now + wait);
         this.saveReceiver(receiver, { ...r, blocked_until: until });
         if (!uncertain) {
@@ -1644,7 +1657,7 @@ export class BrokerStore {
         r.expires_at != null && r.expires_at <= now ? 'expired'
         : blocked ? (r.open ? 'paused' : 'slowed')
         : !r.head ? 'ordering'
-        : r.next_at != null && r.next_at > now ? (r.attempts > 0 ? 'retry' : 'scheduled')
+        : r.next_at != null && r.next_at > now ? (r.attempts > 0 || (r.last_error != null && r.last_status == null) ? 'retry' : 'scheduled')
         : 'due';
       return {
         messageId: r.message_id,
@@ -1753,7 +1766,7 @@ export async function runDeliveryPass(
         } catch (err) {
           const outcome = store.failed(d.message.id, d.receiver, classifyFailure(err), now());
           if (outcome === 'dead') deadLettered++;
-          else failed++;
+          else if (outcome !== 'wait') failed++;
           observer?.attempted(d, outcome, startedAt, now());
           continue;
         }

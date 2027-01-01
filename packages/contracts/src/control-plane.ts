@@ -161,6 +161,7 @@ export const adminAction = z.enum([
   'setTenantStatus',
   'setTenantName', // §4.1 — display rename only; the slug (in registry ids) never moves
   'setServingHold', // D-88 serving ceiling: a payer's apps held from serving, or released, team-wide
+  'setEgressPolicy', // D-91 answer 4: a tenant's own narrowing of the hosts one of its apps may call
   'setBackgroundPause', // D-88 hard cap at the allowance: a payer's background work paused, or resumed, team-wide
   // §4.8 — the terminal tenant reap: wipe every scope's storage (via reapScope) and clear
   // the tenant's PII/config directory rows, keeping the `tenants` row + admin log as a
@@ -305,6 +306,10 @@ export const adminAction = z.enum([
   // named in `caller` (who is also the row's `onBehalfOf`), so the control plane writes it
   // intent-first then outcome, like `transferOwner`.
   'manageScopeMember',
+  // Staff took a hosted issuer back to an earlier point of its own data, and ended what that brought back:
+  // changes in the issuer's own deployment, written intent-first then outcome (`issuer-rewind.ts`).
+  'rewindIssuer',
+  'endIssuerRewind',
   // #1720 — a tenant admin chooses or clears the instance one calling app reaches.
   'setPeerBinding',
   'bindConnectionScope',
@@ -355,6 +360,9 @@ export const adminAction = z.enum([
   'requestScopeFacetMove',
   'withdrawScopeFacetMove',
   'rollBackScopeFacet',
+  // Track B — staff registered a rollback that the moved scope's own wakes run, or withdrew one. As above.
+  'requestScopeFacetRollback',
+  'withdrawScopeFacetRollback',
   // #3474 — a person resent or discarded a message the app's delivery broker gave up on (K-74): the
   // tenant's admin from the dashboard, or staff from the console. Names the app instance it was asked
   // through, the message, the receiver when one was named, and how many deliveries moved. No content.
@@ -406,6 +414,10 @@ export const adminAction = z.enum([
   // Written to the tenant holding the scope before the install is made; names the scope, the plugin,
   // its version and scope, the digest of the review confirmed, and the login's issuer and subject.
   'confirmStudioInstall',
+  // D-77 — staff stopped the platform sending to a deployment region (no health poll, directory or send), or started it
+  // again. Platform rows; a pause names how many live scopes were placed there, which staff had to name to make it.
+  'pauseRegion',
+  'resumeRegion',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,
@@ -501,12 +513,20 @@ export const facetMoveAudit = z
   .object({
     tenantId,
     scopeId,
-    action: z.enum(['request', 'withdraw', 'rollback']),
+    action: z.enum(['request', 'withdraw', 'rollback', 'request-rollback', 'withdraw-rollback']),
     outcome: z.string().min(1).max(64),
     class: z.enum(['object', 'supervised']).optional(),
   })
   .strict();
 export type FacetMoveAudit = z.infer<typeof facetMoveAudit>;
+/** The admin-log action each staff move on a scope's place is kept under. */
+export const FACET_MOVE_ADMIN_ACTIONS = {
+  request: 'requestScopeFacetMove',
+  withdraw: 'withdrawScopeFacetMove',
+  rollback: 'rollBackScopeFacet',
+  'request-rollback': 'requestScopeFacetRollback',
+  'withdraw-rollback': 'withdrawScopeFacetRollback',
+} as const satisfies Record<FacetMoveAudit['action'], string>;
 
 export const orphanSweepAudit = z
   .object({
@@ -603,6 +623,16 @@ export const forkErasure = z.object({
 });
 export type ForkErasure = z.infer<typeof forkErasure>;
 
+/**
+ * #5537: a copy of an erased scope that was removed while the script holding its storage could not delete it, so
+ * some of it is left. `reason` says so in words, for the receipt and the status.
+ */
+export const strandedCopy = z.object({
+  scopeId,
+  reason: z.string().min(1),
+});
+export type StrandedCopy = z.infer<typeof strandedCopy>;
+
 export const subjectShredReceipt = z.object({
   subjectId: z.string().min(1),
   /** Outbox rows whose payload this call redacted. Zero on a re-run — the first one did it. */
@@ -670,8 +700,8 @@ export const subjectShredReceipt = z.object({
    */
   dependents: z.array(dependentErasure).default([]),
   /**
-   * K-63: apps further down the chain left out because the link to them is in the past (`dependentNotReached`): no
-   * door asked, nothing erased there. Absent when none was.
+   * K-63: apps further down the chain left out because the link to them is in the past or cannot be read
+   * (`dependentNotReached`): no door asked, nothing erased there. Absent when none was.
    */
   notReached: z.array(dependentNotReached).optional(),
   /**
@@ -692,6 +722,15 @@ export const subjectShredReceipt = z.object({
   forks: z.array(forkErasure).optional(),
   /** `forks` in words: what was not searched, and each fork still owed. Absent on a receipt minted before it. */
   forkNotes: z.array(z.string()).optional(),
+  /**
+   * #5537: copies of the scope (a `forkedFrom` any of their rows names leads to it) that were removed with some of
+   * their storage left, because the script holding it could not delete it (`strandedCopy`), whenever they were made
+   * and whatever was erased in them. The person may still be in them, and no erasure can reach them. Absent when
+   * there is none.
+   */
+  stranded: z.array(strandedCopy).optional(),
+  /** #5537: such copies could not all be read or followed back, so whether one holds the person is not known. */
+  strandedUnread: z.string().min(1).optional(),
 });
 export type SubjectShredReceipt = z.infer<typeof subjectShredReceipt>;
 
@@ -776,6 +815,53 @@ export const shredStatusUnreadNoteOf = (rows: number): string =>
  * route is staff's, and they are not for a tenant or builder door.
  */
 /**
+ * K-63: why a dependent app is named under `stillOwed.unconfirmed`, as a code. The two cases the status read tells apart:
+ * - `not-found`: an app further down the chain found nothing under the person's id, at its door or in its own data. The
+ *   app it takes its people from may know the person by an id of its own, which an erasure under this id cannot reach.
+ * - `own-data-unknown`: the app's own data is not known to be erased: no receipt of an erasure there since its newest door
+ *   row that erased the person, and no owed row, while its scope is still installed (as on an erasure from before
+ *   dependents' own data was erased).
+ * - `earlier-record-not-read`: as `not-found` now, but the records that would show an earlier erasure finding the person
+ *   there were not read in full (only their newest rows are read), so an earlier find may lie beyond them. The status's
+ *   `recordUnread` names that read.
+ */
+export const SHRED_UNCONFIRMED_REASONS = ['not-found', 'own-data-unknown', 'earlier-record-not-read'] as const;
+export const shredUnconfirmedReason = z.enum(SHRED_UNCONFIRMED_REASONS);
+export type ShredUnconfirmedReason = z.infer<typeof shredUnconfirmedReason>;
+
+/** What to do next about an app named under `unconfirmed`, by reason, in fixed words. */
+export const SHRED_UNCONFIRMED_NEXT: Readonly<Record<ShredUnconfirmedReason, string>> = {
+  'not-found':
+    'Do not wait for done: nothing retries this app, and the status names it until a newer erasure confirms the person there. ' +
+    'Check the id first: the app it takes its people from (via) may know the person by an id of its own, and an erasure under ' +
+    'this id does not reach that one.',
+  'own-data-unknown':
+    "Ask the erasure again at the scope this status is about: it erases the app's own data and records the receipt that " +
+    'confirms it. An app uninstalled since is no longer named.',
+  'earlier-record-not-read':
+    'Nothing was found there now, and an earlier find may lie beyond the records read (recordUnread). Check the person\'s ' +
+    "earlier erasure receipts at the app's scope, or the admin log for this person, for an erasure that found them there; " +
+    'this status names the app until a newer erasure confirms the person there.',
+};
+
+/** K-63: one app named under `unconfirmed`, with its slug, why, and what to do next. No personal data and no other app's error text. */
+export const shredUnconfirmedApp = z.object({
+  vertical: verticalSlug,
+  scopeId,
+  /** The app it takes its people from, when that is not the app the person was erased at (as on the dependent line). */
+  via: verticalSlug.optional(),
+  reason: shredUnconfirmedReason,
+  /** `SHRED_UNCONFIRMED_NEXT` for the reason. */
+  next: z.string().min(1),
+});
+export type ShredUnconfirmedApp = z.infer<typeof shredUnconfirmedApp>;
+
+/** The `unconfirmedApps` line of a dependent line, for `reason`. */
+export function shredUnconfirmedAppOf(line: { readonly vertical: string; readonly scopeId: string; readonly via?: string }, reason: ShredUnconfirmedReason): ShredUnconfirmedApp {
+  return shredUnconfirmedApp.parse({ vertical: line.vertical, scopeId: line.scopeId, ...(line.via === undefined ? {} : { via: line.via }), reason, next: SHRED_UNCONFIRMED_NEXT[reason] });
+}
+
+/**
  * What an erasure still owes beyond its own scope, for one person: each fork of the scope still owed it,
  * and each dependent app still owed it (the dependents' ledger is keyed by tenant and person, so a
  * dependent owed for this person by an erasure at another of the tenant's masters is named too).
@@ -799,10 +885,16 @@ export const subjectShredStillOwed = z.object({
    */
   unconfirmed: z.array(scopeId).optional(),
   /**
-   * K-63: the apps only a contradicted past link leads to (`dependentNotReached`), which the erasure did not reach and
-   * nothing retries. Judged by the tenant's installs as they stand when the status is read, not when the erasure ran; one
-   * where the person has been erased since (its key a tombstone) is not named. The status is never `done` while one is
-   * named. Absent when there is none.
+   * K-63: the same apps as `unconfirmed`, in the same order, each with its slug, the reason code and what to do next
+   * (`SHRED_UNCONFIRMED_NEXT`). Additive: `unconfirmed` stays as it was for a reader that knows only it. Absent when
+   * `unconfirmed` is, and on an answer from before it.
+   */
+  unconfirmedApps: z.array(shredUnconfirmedApp).optional(),
+  /**
+   * K-63: the apps only a past link that is contradicted or cannot be read leads to (`dependentNotReached`),
+   * which the erasure did not reach and nothing retries. Judged by the tenant's installs as they stand when the status is
+   * read, not when the erasure ran; one where the person has been erased since (its key a tombstone) is not named. The
+   * status is never `done` while one is named. Absent when there is none.
    */
   notReached: z.array(dependentNotReached).optional(),
   /** K-63: the installs could not be read, so the status cannot tell what was left out; never `done` while present. */
@@ -814,8 +906,67 @@ export const subjectShredStillOwed = z.object({
    * `done` while present. Absent when every read reached its time.
    */
   recordUnread: z.string().min(1).optional(),
+  /**
+   * #5537: the removed copies of the scope whose storage was left (`strandedCopy`), as on the receipt, which the
+   * erasure did not reach and nothing retries. Judged when the status is read. The status is never `done` while one
+   * is named, so an erasure that read `done` before reads not done once such a copy is found. Absent when there is none.
+   */
+  stranded: z.array(strandedCopy).optional(),
+  /**
+   * #5537: such copies could not all be read or followed back (a read failed, too many, an origin nothing records,
+   * a chain past the limit or the read budget), so the status cannot tell whether one holds the person; never `done`
+   * while present.
+   */
+  strandedUnread: z.string().min(1).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
+
+/** An `erased` status's note when something is still open: the opening (`shredStillOwedNoteOf`), then `SHRED_STATUS_ERASED_NOTE`. */
+export function shredErasedNoteOf(open: string): string {
+  return `${open} Here, ${SHRED_STATUS_ERASED_NOTE}.`;
+}
+
+/**
+ * The opening of a `done-here` status's `note`: that this scope is done, that the erasure is not finished, and what is
+ * still owed, not confirmed or not known, by app slug or count, each naming the `stillOwed` field that has the detail.
+ * Read before "Done here means …", so a reader of the note alone does not take `done-here` for finished.
+ */
+export function shredStillOwedNoteOf(s: SubjectShredStillOwed): string {
+  const slugs = (lines: readonly { vertical: string }[]) => [...new Set(lines.map((l) => l.vertical))].join(', ');
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const parts: string[] = [];
+  if (s.forks.length > 0) parts.push(`it is still owed at ${count(s.forks.length, 'fork', 'forks')} of this scope (forks)`);
+  const takes = new Set(s.dependents.map((d) => d.vertical)).size === 1 ? 'takes its' : 'take their';
+  if (s.dependents.length > 0) parts.push(`it is still owed at ${slugs(s.dependents)}, which ${takes} people from here (dependents)`);
+  if ((s.ownData ?? []).length > 0) parts.push(`it is still owed at ${count(s.ownData!.length, 'other scope', 'other scopes')} of the tenant (ownData)`);
+  const apps = s.unconfirmedApps ?? [];
+  const notFound = apps.filter((a) => a.reason === 'not-found');
+  const unknownOwn = apps.filter((a) => a.reason === 'own-data-unknown');
+  if (notFound.length > 0) parts.push(`it is not confirmed at ${slugs(notFound)}: nothing was found there under the person's id (unconfirmedApps)`);
+  if (unknownOwn.length > 0) parts.push(`it is not confirmed at ${slugs(unknownOwn)}: the app's own data is not known to be erased (unconfirmedApps)`);
+  const shallow = apps.filter((a) => a.reason === 'earlier-record-not-read');
+  if (shallow.length > 0) parts.push(`it is not confirmed at ${slugs(shallow)}: nothing was found there now, and an earlier find may lie beyond the records read (unconfirmedApps, recordUnread)`);
+  if (apps.length === 0 && (s.unconfirmed ?? []).length > 0) parts.push(`it is not confirmed at ${count(s.unconfirmed!.length, 'app', 'apps')} (unconfirmed)`);
+  if ((s.notReached ?? []).length > 0) parts.push(`it did not reach ${slugs(s.notReached!)}, and nothing retries them (notReached)`);
+  if (s.notReachedUnread !== undefined) parts.push("what it leaves out is not known: the tenant's installs could not be read (notReachedUnread)");
+  if (s.recordUnread !== undefined) parts.push('what is left open is not known in full: the record was not read back far enough (recordUnread)');
+  if ((s.stranded ?? []).length > 0) parts.push(`it may still be held by ${count(s.stranded!.length, 'removed copy', 'removed copies')} of this scope whose storage was left, which nothing retries (stranded)`);
+  if (s.strandedUnread !== undefined) parts.push('whether a removed copy of this scope still holds the person is not known (strandedUnread)');
+  return `This scope is done, but the erasure is not finished: ${parts.length > 0 ? parts.join('; ') : 'see stillOwed'}.`;
+}
+
+/**
+ * Whether an erasure's `stillOwed` leaves nothing open for the person, so its status may say `done`: the one place that
+ * decides it. Every field is judged, the schema's and any other the value carries, and a field is clear only when absent
+ * or an empty list, so a field added to `subjectShredStillOwed` keeps an erasure open with no change here.
+ */
+export function stillOwedIsClear(stillOwed: SubjectShredStillOwed): boolean {
+  const keys = new Set([...Object.keys(subjectShredStillOwed.shape), ...Object.keys(stillOwed)]);
+  return [...keys].every((key) => {
+    const value = (stillOwed as Record<string, unknown>)[key];
+    return value === undefined || (Array.isArray(value) && value.length === 0);
+  });
+}
 
 /** What the status says when the record has no receipt but the scope's key for the person is a tombstone. */
 export const SHRED_STATUS_ERASED_NOTE =
@@ -829,7 +980,21 @@ export const subjectShredStatus = z.discriminatedUnion('state', [
    * reached. `note` (`shredStatusNoteOf`): what done covers and that some records are kept, with why the file events
    * were not counted when they were not. Optional only so a status read before it parses.
    */
-  z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt, note: z.string().optional() }),
+  z.object({
+    state: z.literal('done'),
+    at: instant,
+    receipt: subjectShredReceipt,
+    note: z.string().optional(),
+    /**
+     * When the last part of the erasure finished: the newest of this scope's receipt (`at`), each fork's receipt, each
+     * dependent's door row that erased the person and each dependent's own-data receipt. `at` is when the erasure landed
+     * at this scope only; the forks and the dependents can finish much later. Read from rows already stored. Absent on an
+     * answer from before it, and when a fork's receipt was not within the rows read back, so it is never named too early.
+     * A door row names the tenant, not the master, so an erasure of the same person from another of the tenant's scopes
+     * can make it later than this erasure's own finish, never earlier.
+     */
+    finishedEverywhereAt: instant.optional(),
+  }),
   /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at, or not confirmed at. `note` as on `done`. */
   z.object({ state: z.literal('done-here'), at: instant, receipt: subjectShredReceipt, stillOwed: subjectShredStillOwed, note: z.string().optional() }),
   /** No receipt in the record, but the key is a tombstone: erased, receipt lost. `stillOwed` as on `done-here`. */
@@ -1282,7 +1447,7 @@ export const connectionBindingAudit = z.object({
   kind: z.enum(['ledger', 'supplier-invoice']).optional(),
   /** What a Fortnox ledger binding lands: the monthly sums, or the whole SIE file. */
   form: z.enum(['summary', 'sie']).optional(),
-  /** How many years before the current one a Fortnox `form: 'sie'` binding keeps. */
+  /** How many years before the current one a Fortnox ledger binding keeps. */
   years: z.union([z.literal('all'), z.number().int().nonnegative()]).optional(),
   /** How far back a Fortnox invoice binding's first pass reads: days, or `all`. */
   firstPass: z.union([z.literal('all'), z.number().int().positive()]).optional(),
@@ -1480,7 +1645,7 @@ export const ACCESS_LOG_METHODS = [
   'dueDependentErasures', 'dueOwedErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'fleetEntitlements',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
-  'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
+  'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'keptAddresses', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
   'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings', 'listFleetScopes', 'listSupportGrants',
@@ -1490,7 +1655,7 @@ export const ACCESS_LOG_METHODS = [
   'listRequestDays', 'listRequestMeterDays', 'listRequestRollupDays', 'listRoles',
   'listScopeObjectsDue', 'listScopeStorage', 'listScopeStorageAttempts', 'listScopeTables',
   'listScopes', 'listScopesReadable', 'listShreddedSubjects', 'listStaleScopeTakes',
-  'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
+  'listStaleScopes', 'listSweepRuns', 'listConnectorSweepStreaks', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
   'openAdminArchive', 'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'passReceiptPrior', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
@@ -1932,14 +2097,47 @@ export type IssueEntry = z.infer<typeof issueEntry>;
  * the pass died in (an isolate reset leaves no other trace), and the sweep backs that connection
  * off instead of running it again on the next pass. Staff's alone: the row carries no tenant, so a
  * tenant's read never meets it, and its readers are the sweep itself and the console.
+ *
+ * `connector-limit` is a notice, not a sweep, about a connection's daily sweep limits: `error` says
+ * that its scheduled syncs stopped and until when, or that it uses the part all connections share.
+ * `unit` is the connection id. It is no `connector` row's
+ * outcome, so it ends no attempt and no run of failures, and says nothing about the connection's
+ * health.
  */
-export const sweepRunKind = z.enum(['connector', 'schedule', 'freshness', 'vertical-events', 'platform-request', 'model-reconcile', 'connector-attempt']);
+export const sweepRunKind = z.enum(['connector', 'schedule', 'freshness', 'vertical-events', 'platform-request', 'model-reconcile', 'connector-attempt', 'connector-limit']);
 export type SweepRunKind = z.infer<typeof sweepRunKind>;
 /** `skipped` records a pass with nothing to poll; `unsupported` records a known binding
  * awaiting a connector capability, without counting it as a failed poll. `started` is the
- * `connector-attempt` row's only outcome (#3324): work begun, its outcome on the row after it. */
-export const sweepRunOutcome = z.enum(['ok', 'failed', 'skipped', 'unsupported', 'started']);
+ * `connector-attempt` row's only outcome (#3324): work begun, its outcome on the row after it.
+ * `partial` is a `platform-request` row's alone: the pass finished, and every scope it could not
+ * count has been missing for the same reason for a day or more. It is not a success. */
+export const sweepRunOutcome = z.enum(['ok', 'failed', 'skipped', 'unsupported', 'started', 'partial']);
 export type SweepRunOutcome = z.infer<typeof sweepRunOutcome>;
+/** A stored value read back. One only a newer build writes reads as `unknown`, so a build that is behind
+ * (a rolled-back one) still answers the page that holds it. Never written, and no filter takes it. */
+const orUnknown = <T extends z.ZodType<string>>(known: T) => z.union([known, z.string().min(1).transform(() => 'unknown' as const)]);
+
+/** Why a scope's queue is missing from a pass's totals. */
+export const missingScopeKind = z.enum(['drain-failed', 'migration-failed', 'no-deployment', 'row-unreadable']);
+export type MissingScopeKind = z.infer<typeof missingScopeKind>;
+
+/**
+ * A scope whose queue one pass could not count, on that pass's `platform-request` row. The reason is a
+ * kind and a status and nothing else: what an app answered is its own text, and never lands here.
+ */
+export const missingScope = z.object({
+  /** As the directory holds it: a row that does not read as a scope may not hold a scope id. */
+  scopeId: z.string(),
+  kind: orUnknown(missingScopeKind),
+  /** The HTTP status the drain was answered with, on a `drain-failed` that had one. */
+  status: z.number().int().optional(),
+  /** The first pass in the unbroken run that has missed it for this kind and status. */
+  since: instant,
+});
+export type MissingScope = z.infer<typeof missingScope>;
+
+/** How many missing scopes one row names. */
+export const MISSING_SCOPES_NAMED = 50;
 
 /**
  * One pass of the platform-intent drain, summed over every active scope it reached
@@ -1970,6 +2168,10 @@ export const platformRequestDrainTotals = z.object({
    * long as they do. Not in `drained`.
    */
   unsettleable: z.number().int().nonnegative().default(0),
+  /** The scopes not in these counts, longest missing first, at most `MISSING_SCOPES_NAMED`. Absent when none is. */
+  missing: z.array(missingScope).optional(),
+  /** How many more are missing than `missing` names. Absent when it names them all. */
+  missingUnnamed: z.number().int().nonnegative().optional(),
 });
 export type PlatformRequestDrainTotalsEntry = z.infer<typeof platformRequestDrainTotals>;
 
@@ -1992,9 +2194,9 @@ export type PlatformRequestDrainTotalsEntry = z.infer<typeof platformRequestDrai
  */
 export const sweepRunEntry = z.object({
   id: z.string().min(1), // ULID, stamped platform-side; sortable = chronological
-  kind: sweepRunKind,
+  kind: orUnknown(sweepRunKind),
   unit: z.string().min(1),
-  outcome: sweepRunOutcome,
+  outcome: orUnknown(sweepRunOutcome),
   tenantId: tenantId.nullable(),
   scopeId: scopeId.nullable(),
   vertical: z.string().nullable(),
@@ -2021,8 +2223,9 @@ export const sweepRunEntry = z.object({
   elapsedMs: z.number().int().nonnegative().nullable(),
   /**
    * The drain pass's totals (#1840), on a `platform-request` row; null on every other
-   * kind. Optional as well as nullable only so a row built before the column existed
-   * still parses — both adapters always read it back, as null where it is absent.
+   * kind, and on the row of a pass that threw before it counted anything. Optional as well as
+   * nullable only so a row built before the column existed still parses — both adapters always
+   * read it back, as null where it is absent.
    */
   platformRequests: platformRequestDrainTotals.nullable().optional(),
   at: instant,
@@ -2160,6 +2363,9 @@ export const sweepRunsPayload = z.object({
           // scope's verdict: a schedule or freshness row says how something went.
           if (e.outcome === 'started') {
             ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['outcome'], message: 'a scope-drained entry says how a run went, never that one started' });
+          }
+          if (e.outcome === 'partial') {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['outcome'], message: 'partial is the outcome of a pass over every scope, never of one run' });
           }
           if (e.kind === 'freshness') {
             if (!e.eventType) {
@@ -2345,6 +2551,8 @@ export const connectionRelayRequest = z.object({
    * (`/internal/connections/bind`).
    */
   owner: z.enum(['tenant', 'scope']).default('tenant'),
+  /** #4806: also answer the address the provider's webhook is pointed at ({@link connectionRelayResult}). */
+  webhookAddress: z.literal(true).optional(),
 });
 export type ConnectionRelayRequest = z.infer<typeof connectionRelayRequest>;
 
@@ -2691,6 +2899,14 @@ export const connectionRelayResult = z.object({
    * with 422 and writes nothing.
    */
   probe: connectionProbe.optional(),
+  /**
+   * The full address to point the provider's webhook at (#4806), when the request asked for it; null for a
+   * connection that takes no webhook now. Absent from a control plane that predates it, or when it could not
+   * be read: the credential is stored all the same. Ask when a person needs it rather than keep it, and
+   * never log it: whoever holds it gets past the first check, and has room of their own for calls to this
+   * connection that do not verify.
+   */
+  webhookAddress: z.string().url().nullable().optional(),
 });
 export type ConnectionRelayResult = z.infer<typeof connectionRelayResult>;
 
@@ -3328,7 +3544,11 @@ export type CostDimension = z.infer<typeof costDimension>;
  *   `tenant:<id>` for a tenant the directory holds: a tenant's directory object (`TenantDirectoryDO`,
  *   `idFromName('tenant:' + tenantId)`). Only the platform's code names objects in its own scripts,
  *   so the name is the platform's fact, never a vertical's. A platform object with any other name
- *   (`registry`, `control-plane`) stays `platform`: it serves every tenant.
+ *   (`registry`, `control-plane`) stays `platform`: it serves every tenant. In the builder's script,
+ *   two more of its objects serve one tenant each: a `BuilderAgent` by its name (`<id>`, or
+ *   `scope:<id>:<scope id>`), and a `Sandbox` or `BuildSandbox` by the tenant label of the container
+ *   that ran as it that day. Both tenants must be ones the directory holds. Any other builder object,
+ *   the studio's own scope among them, stays `platform`.
  * - `installation`: an object of a class that holds no scope (a SweeperDO, SubstratDeliveryBrokerDO,
  *   ConfigDO, IdentityDO) in a vertical's script, where the directory records the scopes of exactly
  *   one tenant in that script (`scopes`, and `_substrat_scope_objects` for a reaped one): that
@@ -3336,6 +3556,11 @@ export type CostDimension = z.infer<typeof costDimension>;
  *   twice) leaves the object `unmapped`, since which installation it serves is not guessed. A scope
  *   class's object stays `unmapped` until its id is recorded (`scope`).
  *
+ * - `test`: a script that belongs to the other environment of this account, told by the naming rule the
+ *   wrangler configs and the uploader already use: a platform worker named in `PLATFORM_SCRIPT_NAMES`
+ *   with the `-test` suffix, or a script the dispatch namespace `<namespace>-test` lists and this
+ *   environment's own directory and namespace do not. Never charged to a tenant. A script that fits
+ *   neither rule stays `unknown`.
  * - `bucket` (#3316): an R2 bucket the platform minted as one tenant's file store (#473): the tenant
  *   its ledger (`blob_stores`) records it for, or, for a tenant whose ledger is in its own directory
  *   object, the tenant id the platform wrote into the name it minted (`blobStoreBucketName`), only for
@@ -3345,7 +3570,7 @@ export type CostDimension = z.infer<typeof costDimension>;
  * `object`, `installation` and `bucket` name a tenant for the staff view only: they are in no tenant's
  * platform usage, allowance or charge (`UNBILLED_ATTRIBUTIONS`).
  */
-export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line', 'object', 'installation', 'bucket']);
+export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line', 'object', 'installation', 'bucket', 'test']);
 export type CostAttribution = z.infer<typeof costAttribution>;
 
 /**
@@ -3482,6 +3707,12 @@ export const cloudflareUsageDay = z.object({
    * list was, and for a backfilled day: a day without it says nothing of script count.
    */
   scripts: z.array(z.object({ script: z.string().min(1) })).optional(),
+  /**
+   * The scripts the other environment's dispatch namespace (`<namespace>-test`) lists, read with `scripts`.
+   * Only for attribution (`test`): a script named here and in neither this directory nor `scripts`.
+   * Absent when that list was not read; those scripts then stay `unknown`.
+   */
+  otherEnvironmentScripts: z.array(z.object({ script: z.string().min(1) })).optional(),
   /**
    * The scripts the platform's catalog holds live on the day (`wfp_catalog_script_days`): the versions'
    * archive scripts not marked pruned by then, and, for a day read within two days, the serving,
@@ -3683,11 +3914,11 @@ export const wireAuthRecord = z
     routerKids: z.array(z.string().min(1)),
     platformKids: z.array(z.string().min(1)),
     /**
-     * Why no lists were given: the rollout names no deployment yet (`unconfigured`), names others but
-     * not this one's vertical (`not-in-rollout`), could not be read (`rollout-refused`), or the lists
-     * it would have given were refused before injecting (`lists-refused`), or the fleet walk could not
-     * confirm what a script it found with no record carries, and so claims no lists for it
-     * (`unverified`, always beside `walkHold`). Null when lists were given.
+     * Why no lists were given: the control plane holds no list (`unconfigured`), or the lists were
+     * refused before injecting (`lists-refused`). `not-in-rollout` and `rollout-refused` are read in
+     * records written while the rollout setting existed, and no upload writes them now. Or the fleet
+     * walk could not confirm what a script it found with no record carries, and so claims no lists for
+     * it (`unverified`, always beside `walkHold`). Null when lists were given.
      */
     withheld: z.enum(['unconfigured', 'not-in-rollout', 'rollout-refused', 'lists-refused', 'unverified']).nullable(),
     /**

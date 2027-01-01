@@ -24,17 +24,29 @@ is deployed by a workflow.
   `callbacks/land` is the landing `fixture.hook` writes through, as the connection (its key, `callbacks:land`, is
   the connector's standing grant and no role's).
 - [`src/routes.ts`](src/routes.ts): the two calls only the worker can make. `POST /api/callbacks/hook {signingSecret}`
-  stores the scope's `fixture.hook` connection and binds it; `POST /api/callbacks/idp` asks the platform for the
+  stores the team's `fixture.hook` connection, keeps its id and answers the address a provider calls, which only the
+  platform can make and the app does not keep; `POST /api/callbacks/idp` asks the platform for the
   consent round's address.
 - [`public/index.html`](public/index.html): the buttons.
+
+## Who binds the connection
+
+The platform does, not the app. The module declares its landing with no `bind`, which means **every install**: the
+platform's next connector pass after the store binds the connection to each install of the app, granting it
+`callbacks:land` where it does not hold it yet. A bind asked for by the app is refused for such a landing. So after the first press, wait for that pass
+before sending a call: one sent earlier is verified and answered 200, lands nothing, and is not run again when the
+same signed body is repeated. A second press replaces the secret of the same connection; the binding stays, and the
+new secret is in force at once.
 
 ## What is held where
 
 `packages/control-plane-api/test/connector-callbacks-fixture.test.ts` copies the connectors and the module under that
 package and checks: the declarations a push carries, a call signed with the typed secret accepted through the
 control plane's own ingress and landed once (and once only when repeated), and a wrong or missing signature
-refused with one 404 and nothing run. **Not held by any local test:** the two routes in `src/routes.ts` (they need a
-control plane), the consent round, and `fixture.idp`'s `probe` (it needs a provider).
+refused with one 404 and nothing run. It also drives `POST /api/callbacks/hook` against the platform's real connection
+relays on the local host: the first press, the pass that binds, a landed call, and a second press with another
+secret. **Not held by any local test:** `POST /api/callbacks/idp`, the consent round, and `fixture.idp`'s `probe`
+(it needs a provider).
 
 ## Running it
 

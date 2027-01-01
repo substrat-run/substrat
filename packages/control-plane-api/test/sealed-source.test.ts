@@ -14,6 +14,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { CopyNotCarried } from '../src/vertical-client.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { heldManifest } from './held-manifest.js';
@@ -50,7 +51,13 @@ describe('a copy marked as carried away is refused as a source', () => {
   const markFails = new Map<string, number[]>();
   /** A scope whose export answers a status instead of its copy. */
   const exportFails = new Map<string, number>();
+  /** Scopes holding a value one end of a copy was built too early to carry: the app they run, or the one they go to. */
+  const uncarried = new Map<string, 'source' | 'dest'>();
+  const carryGate = (sc: string, end: 'source' | 'dest') => {
+    if (uncarried.get(sc) === end) throw new CopyNotCarried('push the app again', `the ${end} cannot carry it`);
+  };
   const exportGate = (sc: string) => {
+    carryGate(sc, 'source');
     const status = exportFails.get(sc);
     if (status === 409) throw new ControlPlaneError(409, `${BIND_EXPORT_BREAK_REFUSAL} (the export refused)`);
     if (status !== undefined) throw new ControlPlaneError(status, `the export answered ${status}`);
@@ -60,6 +67,9 @@ describe('a copy marked as carried away is refused as a source', () => {
   /** The stages a destination holds, by script, scope and stage id; and how many pages were staged. */
   const stages = new Map<string, ScopeDumpTable[][]>();
   let pagesStaged = 0;
+
+  /** Run once, as the next restore lands on a script. */
+  let landing: (() => Promise<void>) | undefined;
 
   const clientFor = (ref: string) =>
     ({
@@ -71,6 +81,10 @@ describe('a copy marked as carried away is refused as a source', () => {
         return { tables: tables.length };
       },
       restoreScope: async (_t: string, sc: string, tables: ScopeDumpTable[]) => {
+        carryGate(sc, 'dest');
+        const run = landing;
+        landing = undefined;
+        await run?.();
         served(ref, sc).set(sc, tables);
         return { tables: tables.length };
       },
@@ -98,6 +112,7 @@ describe('a copy marked as carried away is refused as a source', () => {
         stages.delete(`${ref}|${into}|${stageId}`);
       },
       wipeCarriedCopy: async () => 'unfenced',
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async () => undefined,
@@ -251,6 +266,7 @@ describe('a copy marked as carried away is refused as a source', () => {
       expect(body.installsNotMoved?.map((x) => x.scopeId)).toEqual([sealed.s]);
       expect(body.installsNotMoved?.[0]?.reason).toContain("moved into the scope's facet");
       expect(body.installsNotMoved?.[0]?.reason).toContain('its data is not lost');
+      expect(body.installsNotMoved?.[0]?.reason).toContain('shows that emptied copy');
       const rows = await host.admin.listOpsFailures(staff, { tenantId: w.t, operation: 'promote.serve' });
       expect(rows.filter((r) => r.stage === 'adopt-skipped').map((r) => r.scopeId)).toEqual([sealed.s]);
       expect((await host.admin.listChannels(staff, w.slug)).find((c) => c.channel === 'prod')?.versionId).toBe(v2.id);
@@ -259,7 +275,68 @@ describe('a copy marked as carried away is refused as a source', () => {
       expect(await host.admin.getScopeRecord(staff, w.t, plain.s)).toMatchObject({ servingRef: w.stable });
     });
 
-    // Only the marked-copy refusal is skipped: any other failure of an install's move still ends the
+    it.each(['source', 'dest'] as const)('a promote names an unpinned install its %s was built too early to carry, and moves the rest', async (end) => {
+      const w = await world();
+      const stuck = await w.install('plain', { legacy: true });
+      const plain = await w.install('plain', { legacy: true });
+      // The same migrations, so no safety copy is asked first.
+      const v2 = await w.push('0.2.0', 'g1');
+      uncarried.set(stuck.s, end);
+      const res = await w.promote(v2.id);
+      expect(res.status, await res.clone().text()).toBe(200);
+      const reason = `the ${end} cannot carry it. Nothing was changed, and its data is whole where it runs`;
+      expect(((await res.json()) as { installsNotMoved?: unknown }).installsNotMoved).toEqual([{ scopeId: stuck.s, intact: true, reason }]);
+      const rows = await host.admin.listOpsFailures(staff, { tenantId: w.t, operation: 'promote.serve' });
+      expect(rows.map((r) => [r.stage, r.scopeId, r.message])).toEqual([['adopt-skipped', stuck.s, `scope ${stuck.s} was not moved: ${reason}`]]);
+      const left = await host.admin.getScopeRecord(staff, w.t, stuck.s);
+      expect([left?.servingRef ?? null, left?.verticalVersionId]).toEqual([null, w.v1.id]);
+      expect(of(objects, stuck.ref).get(stuck.s)).toEqual(notes(`${stuck.s} rows`));
+      expect(await host.admin.getScopeRecord(staff, w.t, plain.s)).toMatchObject({ servingRef: w.stable });
+    });
+
+    // Promote B lands while promote A copies an install. A must not answer "promote again to retry": that would roll B back.
+    it('a promote overtaken by a later one leaves its installs to it, names them, and does not ask to be run again', async () => {
+      const w = await world();
+      const legacy = await w.install('plain', { legacy: true });
+      const pinned = await w.install('plain');
+      const a = await w.push('0.2.0', 'g1');
+      const b = await w.push('0.3.0', 'g1');
+      let later: Response | undefined;
+      landing = async () => void (later = await w.promote(b.id));
+      const res = await w.promote(a.id);
+      expect(later?.status, await later?.clone().text()).toBe(200);
+      expect(await later!.json()).not.toHaveProperty('installsNotMoved');
+      expect(res.status, await res.clone().text()).toBe(200);
+      const body = (await res.json()) as { installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean }[] };
+      expect(body.installsNotMoved?.map((x) => [x.scopeId, x.overtaken])).toEqual([[legacy.s, true], [pinned.s, true]]);
+      expect(body.installsNotMoved?.[0]?.reason).toContain('do not promote this version to retry');
+      // Everything stands as B left it.
+      expect(await host.admin.verticalServing(staff, w.slug)).toMatchObject({ ref: w.stable, versionId: b.id });
+      expect((await host.admin.listChannels(staff, w.slug)).find((c) => c.channel === 'prod')?.versionId).toBe(b.id);
+      for (const { s } of [legacy, pinned]) {
+        expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ servingRef: w.stable, verticalVersionId: b.id });
+      }
+    });
+
+    it('a promote overtaken before the later one reached an install does not bind it back to its own version', async () => {
+      const w = await world();
+      await w.install('plain', { legacy: true });
+      const pinned = await w.install('plain');
+      const a = await w.push('0.2.0', 'g1');
+      const b = await w.push('0.3.0', 'g1');
+      // B is served and has moved no install yet.
+      landing = async () => {
+        const { ref, doClasses, migrationTag } = (await host.admin.verticalServing(staff, w.slug))!;
+        await host.admin.setVerticalServing(staff, w.slug, { ref, doClasses, migrationTag, versionId: b.id });
+      };
+      const res = await w.promote(a.id);
+      expect(res.status, await res.clone().text()).toBe(200);
+      const body = (await res.json()) as { installsNotMoved?: { scopeId: string }[] };
+      expect(body.installsNotMoved?.map((x) => x.scopeId)).toContain(pinned.s);
+      expect((await host.admin.getScopeRecord(staff, w.t, pinned.s))?.verticalVersionId).toBe(w.v1.id);
+    });
+
+    // Only the marked-copy refusal, a copy one end cannot carry and a lost race are skipped: any other failure of an install's move still ends the
     // promote as before, and names nothing as not moved.
     it.each([412, 500])('a promote still fails when an unpinned install\'s move fails with %i for another reason', async (status) => {
       const w = await world();

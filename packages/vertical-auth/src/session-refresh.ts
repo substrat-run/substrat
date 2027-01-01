@@ -15,11 +15,23 @@ import type { IdentityStub } from './identity-do.js';
 
 export interface RefreshEntry {
   sub: string;
+  /** Empty once the issuer refused it: the session keeps none, and its row waits for a renewal another isolate may still store. */
   refreshToken: string;
 }
 
+/** What a {@link RefreshStore.put} is for, when it is not a sign-in's. */
+export interface RefreshPut {
+  /**
+   * The token is what the session's kept one was renewed to. It replaces a row and never makes one: a row that went
+   * while the issuer was asked (a logout, the person erased) stays gone. A store that does not know this keeps it.
+   */
+  renews?: boolean;
+  /** With `renews`: only where the row still holds this token, so what replaced it meanwhile stands. */
+  over?: string;
+}
+
 export interface RefreshStore {
-  put(sid: string, entry: RefreshEntry): Promise<void>;
+  put(sid: string, entry: RefreshEntry, how?: RefreshPut): Promise<void>;
   get(sid: string): Promise<RefreshEntry | null>;
   delete(sid: string): Promise<void>;
 }
@@ -67,7 +79,7 @@ export function sqlRefreshStore(sql: RegistrySql, options: SqlRefreshStoreOption
   const maxAgeMs = options.maxAgeMs ?? SESSION_REFRESH_MAX_AGE_MS;
   const batch = options.sweepBatch ?? SESSION_REFRESH_SWEEP_BATCH;
   return {
-    async put(sid, entry) {
+    async put(sid, entry, how) {
       const at = now();
       sql.exec(
         `DELETE FROM session_refresh WHERE sid IN
@@ -75,6 +87,13 @@ export function sqlRefreshStore(sql: RegistrySql, options: SqlRefreshStoreOption
         new Date(at.getTime() - maxAgeMs).toISOString(),
         batch,
       );
+      if (how?.renews) {
+        sql.exec(
+          `UPDATE session_refresh SET sub = ?, refresh_token = ?, updated_at = ? WHERE sid = ?${how.over === undefined ? '' : ' AND refresh_token = ?'}`,
+          entry.sub, entry.refreshToken, at.toISOString(), sid, ...(how.over === undefined ? [] : [how.over]),
+        );
+        return;
+      }
       sql.exec(
         `INSERT INTO session_refresh (sid, sub, refresh_token, updated_at) VALUES (?, ?, ?, ?)
          ON CONFLICT(sid) DO UPDATE SET sub = excluded.sub, refresh_token = excluded.refresh_token, updated_at = excluded.updated_at`,
@@ -94,12 +113,22 @@ export function sqlRefreshStore(sql: RegistrySql, options: SqlRefreshStoreOption
   };
 }
 
+/**
+ * Delete the refresh tokens kept for these logins, where a login is bound to nobody in this directory any more.
+ * For the identity DO's storage, which holds `identity` beside `session_refresh`.
+ */
+export function forgetUnboundRefresh(sql: RegistrySql, subs: readonly string[]): void {
+  for (const sub of subs) {
+    sql.exec('DELETE FROM session_refresh WHERE sub = ? AND NOT EXISTS (SELECT 1 FROM identity WHERE sub = ?)', sub, sub);
+  }
+}
+
 /** A {@link RefreshStore} over the tenant's identity DO, for a hosted worker. */
 export function identityRefreshStore(
   directory: Pick<IdentityStub, 'putSessionRefresh' | 'sessionRefresh' | 'deleteSessionRefresh'>,
 ): RefreshStore {
   return {
-    put: (sid, entry) => directory.putSessionRefresh(sid, entry),
+    put: (sid, entry, how) => directory.putSessionRefresh(sid, entry, how),
     get: (sid) => directory.sessionRefresh(sid),
     delete: (sid) => directory.deleteSessionRefresh(sid),
   };

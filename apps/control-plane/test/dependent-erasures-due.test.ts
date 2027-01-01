@@ -19,6 +19,8 @@ let t: TenantId;
 /** Two dependent scopes of one app, whose doors answer (`up`) or are down (`down`). */
 let up: ScopeId;
 let down: ScopeId;
+/** A third, whose door a test turns up or down. */
+let flip: ScopeId;
 /** Each door by its scope: both scopes are served by the one app's script, and the ask names the scope. */
 const doorOf = new Map<string, 'up' | 'down'>();
 const asked: string[] = [];
@@ -52,8 +54,8 @@ beforeAll(async () => {
     deploymentRef: `notes-${versionId.toLowerCase()}`, manifestJson: JSON.stringify({}),
   });
   await h.admin.setVerticalServing(actor, slug, { versionId, ref: `notes-${versionId.toLowerCase()}`, doClasses: [], migrationTag: 'v1' });
-  [up, down] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
-  for (const [s, door] of [[up, 'up'], [down, 'down']] as const) {
+  [up, down, flip] = [scopeId.parse(ulid()), scopeId.parse(ulid()), scopeId.parse(ulid())];
+  for (const [s, door] of [[up, 'up'], [down, 'down'], [flip, 'down']] as const) {
     await h.provisionScope(actor, { tenantId: t, scopeId: s, vertical: slug });
     await h.admin.activateScope(actor, t, s);
     doorOf.set(s, door);
@@ -116,6 +118,15 @@ async function rowsBy(run: () => Promise<unknown>): Promise<{ read: Record<strin
 }
 
 const doorsOf = async (tenant: TenantId) => (await host().admin.owedErasures!(actor, tenant)).dependents;
+const ownOf = async (subject: string) => (await host().admin.owedErasures!(actor, t)).erasures.find((e) => e.subjectId === subject);
+
+/** Move a subject's rows in either ledger to `ms` from now. */
+const dueIn = (subject: string, ms: { door?: number; own?: number }) =>
+  runInDurableObject(directory(), (_i, state) => {
+    const at = (d: number) => new Date(Date.now() + d).toISOString();
+    if (ms.door !== undefined) state.storage.sql.exec('UPDATE _substrat_dependent_erasures SET next_at = ? WHERE subject_id = ?', at(ms.door), subject);
+    if (ms.own !== undefined) state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', at(ms.own), subject);
+  });
 
 describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
   it('is armed by the directory one rung after a door is held, at the next try of one kept owed, and not for one that answered', async () => {
@@ -147,10 +158,13 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     const h = host();
     const subject = ulid();
     await h.admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: up }, { vertical: 'notes', scopeId: down }]);
-    // The dependent's own data at `up`, owed behind its door, due now.
+    // The dependent's own data at `up`, owed behind its door. Both held a rung on (the request asks itself
+    // first), so moved to due now, as a request that died before its outcomes were kept leaves them a rung later.
     await h.admin.holdOwedErasure!(actor, t, up, subject, null);
     await runInDurableObject(directory(), (_i, state) => {
-      state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', new Date(Date.now() - 1_000).toISOString(), subject);
+      const past = new Date(Date.now() - 1_000).toISOString();
+      state.storage.sql.exec('UPDATE _substrat_dependent_erasures SET next_at = ? WHERE subject_id = ?', past, subject);
+      state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', past, subject);
     });
     asked.length = 0;
 
@@ -166,6 +180,93 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     const { row, alarm } = await itemOf(t);
     expect(row?.nextAt).toBe(Math.min(...next));
     expect(alarm).toBe(Math.min(...next));
+  });
+
+  it('puts own data due 3 s before its door off to that door, counting no try, and takes it in the run the door answers in; with the door still down, nothing is due before the door', async () => {
+    for (const door of ['up', 'down'] as const) {
+      const subject = ulid();
+      doorOf.set(flip, 'down');
+      await host().admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: flip }]);
+      await host().admin.holdOwedErasure!(actor, t, flip, subject, null);
+      // The trial's case: the own data due, its door 3 s after it. The run finds the door owed: the own data is not tried,
+      // only put off to the door's next ask, and the item wakes for that, not a rung later.
+      await dueIn(subject, { own: -1_000, door: 3_000 });
+      const doorAt = (await doorsOf(t)).find((d) => d.subjectId === subject)!.nextAt;
+      asked.length = 0;
+      await fire(t);
+      expect(asked, door).toEqual([]);
+      expect(await ownOf(subject), door).toMatchObject({ attempts: 0, nextAt: doorAt, reason: expect.stringContaining('people door') });
+      expect((await itemOf(t)).row?.nextAt, door).toBe(Date.parse(doorAt));
+      // 3 s on, both are due, and the door is asked first.
+      await dueIn(subject, { door: -1_000, own: -1_000 });
+      doorOf.set(flip, door);
+      await fire(t);
+      expect(asked, door).toEqual([door]);
+      const own = await ownOf(subject);
+      if (door === 'up') {
+        // Its door answered, so the own data was tried in the same run, once.
+        expect(own === undefined || (own.attempts === 1 && !own.reason.includes('people door')), JSON.stringify(own)).toBe(true);
+      } else {
+        // The door is one try on, a rung away, and the own data is put off to it again, still with no try counted:
+        // nothing is due a second from now, and the item does not wake within a minute.
+        const [kept] = (await doorsOf(t)).filter((d) => d.subjectId === subject);
+        expect(kept).toMatchObject({ attempts: 1 });
+        expect(own).toMatchObject({ attempts: 0, nextAt: kept!.nextAt });
+        const soon = new Date(Date.now() + 1_000).toISOString();
+        expect((await host().admin.dueOwedErasures!(actor, soon, 100, t)).filter((e) => e.subjectId === subject)).toEqual([]);
+        expect((await host().admin.dueDependentErasures!(actor, soon, 100, t)).filter((d) => d.subjectId === subject)).toEqual([]);
+        expect(((await itemOf(t)).row?.nextAt ?? 0) - Date.now()).toBeGreaterThan(60_000);
+      }
+    }
+  });
+
+  it('does not wait for an app that is being moved: nothing is sent, each row stays owed, and it is asked once the move is over', async () => {
+    const subjects = [ulid(), ulid()];
+    doorOf.set(flip, 'up');
+    for (const subject of subjects) await host().admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: flip }]);
+    const due = async () => { for (const subject of subjects) await dueIn(subject, { door: -1_000 }); };
+    const kept = async () => (await doorsOf(t)).filter((d) => subjects.includes(d.subjectId));
+    // A door that was down above keeps the mark of its call for a while, which holds a move back.
+    const unmark = () => runInDurableObject(directory(), (_i, state) => void state.storage.sql.exec("DELETE FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = ''", flip));
+    await unmark();
+    expect(await runInDurableObject(directory(), (plane) => (plane as unknown as ControlPlaneDO).markScopeMove(t, flip, ulid()))).toHaveProperty('mark');
+    await due();
+    asked.length = 0;
+    const started = Date.now();
+    await fire(t);
+    // A request waits up to 5 s for a move; a run waits for neither row.
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(asked).toEqual([]);
+    expect(await kept()).toMatchObject(subjects.map(() => ({ attempts: 1 })));
+    expect((await kept()).map((d) => JSON.stringify(d))).toEqual(subjects.map(() => expect.stringContaining('is being moved')));
+
+    await unmark();
+    await due();
+    await fire(t);
+    expect(asked).toEqual(['up', 'up']);
+    expect(await kept()).toEqual([]);
+  });
+
+  it("leaves the own data due with its door when a run stops between the door's answer and the own data, and the next run tries it once", async () => {
+    const subject = ulid();
+    doorOf.set(flip, 'down');
+    await host().admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: flip }]);
+    await host().admin.holdOwedErasure!(actor, t, flip, subject, null);
+    await dueIn(subject, { own: -1_000, door: 3_000 });
+    await fire(t);
+    // Both due; the door answers, and the run stops before the own data.
+    await dueIn(subject, { door: -1_000, own: -1_000 });
+    await host().admin.recordDependentErasures!(actor, t, subject, [
+      { vertical: 'notes', scopeId: flip, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
+    ]);
+    const own = await ownOf(subject);
+    expect(own).toMatchObject({ attempts: 0 });
+    expect(Date.parse(own!.nextAt)).toBeLessThanOrEqual(Date.now());
+    asked.length = 0;
+    await fire(t);
+    expect(asked).toEqual([]);
+    const after = await ownOf(subject);
+    expect(after === undefined || (after.attempts === 1 && !after.reason.includes('people door')), JSON.stringify(after)).toBe(true);
   });
 
   it('backs off when a due row cannot be claimed, for either ledger, rather than waking again within a second', async () => {
@@ -225,6 +326,8 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     const before = Date.now();
     await fire(crowd, { CONTROL_PLANE: throwing('claimDependentErasure') });
     expect(((await itemOf(crowd)).row?.nextAt ?? 0) - before).toBeGreaterThanOrEqual(55_000);
+    // Its rows are still due and would fill the pass's batch in the next test, which then reaches only them.
+    await runInDurableObject(directory(), (_i, state) => void state.storage.sql.exec('DELETE FROM _substrat_dependent_erasures WHERE tenant_id = ?', crowd));
   });
 
   it('is armed by the pass for a door row it meets, which the pass still tries once; an idle tenant gets no item, and an empty run writes only its reads', async () => {

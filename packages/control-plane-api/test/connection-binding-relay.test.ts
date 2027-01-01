@@ -589,6 +589,19 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
       expect([row?.outcome, row?.error]).toEqual(['failed', failed.error]);
     });
 
+    it('answers a poll that waits for a person with what to do, tells it on the connection, and files no failure', async () => {
+      const { ofA } = await boundWorld();
+      const { bindings } = await syncA(syncing(recording({ outcome: 'failed', pending: false, errors: ['PLANTED provider words'], waitsForPerson: 'approval-needed' })));
+
+      const said = bindings.find((x) => x.connectionId === ofA)!;
+      expect(said).toMatchObject({ outcome: 'failed', error: expect.stringMatching(/^waits for a person to approve the access at the provider, since /) });
+      const stored = (await host.admin.listConnections(relayActor, { tenantId: t, ownerScopeId: a })).find((c) => c.id === ofA)!;
+      expect(stored).toMatchObject({ status: 'error', lastError: said.error });
+      const [run] = await host.admin.listSweepRuns(relayActor, { kind: 'connector', unit: ofA, scopeId: a, limit: 1 });
+      expect([run?.outcome, run?.error]).toEqual(['skipped', said.error]);
+      expect(await host.admin.listOpsFailures(relayActor, {})).toEqual([]);
+    });
+
     it('polls only the binding a connection id names, on its own minute, and refuses alike one the scope cannot poll (#4856)', async () => {
       const { tenants, ofA } = await boundWorld();
       const options = syncing(recording({ outcome: 'unchanged', pending: false, errors: [] }));

@@ -77,11 +77,13 @@ export {
   type ScopeClassRecord,
 } from './scope-facet-move.js';
 // Track B (#3466): the delivery broker as a facet behind its supervisor, switched — an upload carries
-// the facet only behind the control plane's `SCOPE_FACETS`, and the platform's supplied broker forwards
+// the facet only behind the control plane's `BROKER_FACETS`, and the platform's supplied broker forwards
 // to the supervisor a generated entry registers (`registerSupervisedDeliveryBroker`).
 export {
   defineDeliveryBrokerSupervisorDO,
   registerSupervisedDeliveryBroker,
+  chooseBrokerForm,
+  type SupervisedDeliveryBrokerOptions,
   brokerFacetEntrySource,
   brokerFacetCodeFrom,
   BROKER_FACET_EXPORT,
@@ -194,7 +196,7 @@ export {
   type RoutesLiveAsk,
   type RoutesLiveHandle,
 } from './routes-live.js';
-export type { DirectoryInventory } from './control-plane-do.js';
+export type { DirectoryArmedWork, DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {
   DirectoryRegistryDO,
@@ -248,8 +250,17 @@ export {
   CONNECTION_SWEEP_INTERVAL_MS,
   CONNECTION_SWEEP_OVERDUE_MS,
   CONNECTION_SWEEP_FIRST_SPREAD_MS,
+  CONNECTION_SWEEP_DAILY_ACTIVE_MS,
+  CONNECTION_SWEEP_DAILY_RUNS,
+  CONNECTION_SWEEP_RUN_CHARGE_MS,
+  CONNECTION_SWEEP_COMMON_NAME,
+  CONNECTION_SWEEP_GUARANTEED_MS,
+  CONNECTION_SWEEP_COMMON_MS,
+  type ConnectionSweepCommonAnswer,
   type ConnectionSweepCheck,
   type ConnectionSweepConfig,
+  type ConnectionSweepDay,
+  type ConnectionSweepLimit,
   type ConnectionSweepDo,
   type ConnectionSweepRef,
   type ConnectionSweepRun,
@@ -266,6 +277,7 @@ export {
   type TenantDueKind,
   type TenantDueRecheck,
   type TenantDueRow,
+  type TenantDueState,
   type TenantDueWorkDo,
 } from './tenant-due-work-do.js';
 // K-69's safety net (#3540): which tenants' due-work objects are overdue, read from one index.
@@ -399,3 +411,4 @@ export {
 export type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 
 export { signV4 } from './directory-object-export.js';
+export { SCOPE_WAKE_LAKE_HOLD_MS } from './scope-wake.js';

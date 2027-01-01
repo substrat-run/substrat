@@ -44,7 +44,7 @@ it('names each table read by reference with its rows at the instant, and writes 
   });
   expect(page.referenceTables).toEqual(expect.arrayContaining([{ table: '_substrat_access_log', kind: 'log', rows: held }]));
   expect(page.referenceTables!.map((t) => t.table).sort()).toEqual([
-    '_substrat_access_log', '_substrat_admin_log', '_substrat_ops_failures', '_substrat_sweep_runs', 'vertical_version_migrations',
+    '_substrat_access_log', '_substrat_admin_log', '_substrat_cost_days', '_substrat_ops_failures', '_substrat_sweep_runs', 'vertical_version_migrations',
   ]);
   for (const t of page.referenceTables!) expect(written[t.table], `${t.table} wrote rows on the first page: ${JSON.stringify(written)}`).toBeUndefined();
   expect(written['_directory_copy_tables'] ?? 0, JSON.stringify(written)).toBeLessThanOrEqual(120);
@@ -55,5 +55,5 @@ it('names them on a copy of ONE page too, whose first page is also its last and 
   const page = await runInDurableObject(stub, (instance) =>
     (instance as unknown as { exportDumpPage(c: null, o: object): Promise<DirectoryDumpPage> }).exportDumpPage(null, { byReference: 'on', maxBytes: 1e9 }));
   expect(page.next).toBeNull();
-  expect(page.referenceTables!.length).toBe(5);
+  expect(page.referenceTables!.length).toBe(6);
 });

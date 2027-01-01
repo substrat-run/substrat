@@ -1,10 +1,12 @@
 import {
+  CONNECT_LINK_SEND_KIND,
   EMAIL_DEAD_LETTERED,
   EMAIL_VALIDITY_MAX_MS,
   EMAIL_REFUSED,
   EMAIL_SENT,
   MAX_PENDING_PLATFORM_REQUESTS,
   PLATFORM_REQUEST_ENTITY_TYPE,
+  SEND_EMAIL_KIND,
   sendEmailRequest,
   type EmailOutcomeType,
   type EntityRef,
@@ -299,13 +301,58 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
  * A sender's refusal without what it quotes of the mail. The error stays on the row and in the
  * failure record, both read by people, and a provider may name the link it refused. A word goes when
  * the mail also holds it and it could be a code or a token: it has a digit, or is long. The addresses
- * stay, since the row shows them.
+ * stay here; the drain takes the recipient's out of every mail kind's error (`withoutRecipient`).
  */
 export function withoutMailText(error: string, mail: Pick<SendEmailRequest, 'to' | 'from' | 'subject' | 'html' | 'text'>): string {
   const words = (s: string) => s.match(/[A-Za-z0-9_-]{4,}/g) ?? [];
   const shown = new Set(words(`${mail.to} ${mail.from ?? ''}`));
   const said = new Set(words(`${mail.subject} ${mail.text} ${mail.html}`));
   return error.replace(/[A-Za-z0-9_-]{4,}/g, (w) => (said.has(w) && !shown.has(w) && (/\d/.test(w) || w.length >= 16) ? '[redacted]' : w));
+}
+
+/** Anything shaped like a mail address, plain or as a URL carries it. Bounded, since a sender's answer is any length. */
+const ADDRESS = /[\p{L}\p{N}._+%~!#$'*^{|}-]{1,64}(?:@|%40)(?:[\p{L}\p{N}-]{1,63}\.){1,8}\p{L}[\p{L}\p{N}-]{1,62}/giu;
+
+/**
+ * A mail intent's error without the recipient, in any case and also as a URL carries it, and without any
+ * other address but the sending one, which is the app's own. The part before the @ goes on its own only where
+ * it stands for the address: in quotes or brackets, or after the word that says so. The row keeps the address
+ * for a while beside the error; nothing else that reads the error has a use for it. Every other kind's error
+ * is left as it is.
+ *
+ * It never throws: a payload written past `requestEmail` can hold any string as its address, and the drain runs
+ * this on a request whose handler already answered, so a throw would leave that request, and every one behind
+ * it, pending. Where the address cannot be looked for, the error is withheld whole (`MAIL_ERROR_WITHHELD`).
+ */
+export function withoutRecipient(kind: string, payload: unknown, error: string): string {
+  if (kind !== SEND_EMAIL_KIND && kind !== CONNECT_LINK_SEND_KIND) return error;
+  try {
+    return withoutAddresses(payload, error);
+  } catch {
+    return MAIL_ERROR_WITHHELD;
+  }
+}
+
+/** A mail's error where the recipient could not be taken out of it. */
+export const MAIL_ERROR_WITHHELD = 'the reason is withheld: it may name the recipient, whose address is not one that can be looked for';
+
+/** Longer than any address that can be sent to. A pattern is never built from a longer one. */
+const MAX_ADDRESS_LENGTH = 320;
+
+function withoutAddresses(payload: unknown, error: string): string {
+  const { to, from } = typeof payload === 'object' && payload !== null ? (payload as { to?: unknown; from?: unknown }) : {};
+  const formsOf = (s: string) => [...new Set([s, encodeURIComponent(s)])].map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  let said = error;
+  if (typeof to === 'string' && to.length > MAX_ADDRESS_LENGTH) return MAIL_ERROR_WITHHELD;
+  if (typeof to === 'string' && to.includes('@')) {
+    const local = formsOf(to.slice(0, to.lastIndexOf('@')));
+    said = said
+      .replace(new RegExp(formsOf(to), 'gi'), '[recipient]')
+      .replace(new RegExp(`(["'\`<(\\[])(?:${local})(?=["'\`>)\\]])`, 'gi'), '$1[recipient]')
+      .replace(new RegExp(`\\b(mailbox|user|recipient|account)(:?\\s+)(?:${local})(?![\\w@%+-]|\\.\\w)`, 'gi'), '$1$2[recipient]');
+  }
+  const own = typeof from === 'string' ? from.toLowerCase() : null;
+  return said.replace(ADDRESS, (a) => (own !== null && a.toLowerCase().replace('%40', '@') === own ? a : '[address]'));
 }
 
 /** A terminal outcome and the event that says so. */

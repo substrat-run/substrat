@@ -263,6 +263,22 @@ describe('the owner hand-over route (#1665)', () => {
     ]);
   });
 
+  it.each<[string, string, number, string]>([
+    ['finds it closed already is done', 'has no open hand-over', 200, 'applied'],
+    ['finds one that can still finish is refused', 'the hand-over can still finish', 409, 'refused'],
+  ])('an abandon sent again because the scope was moved meanwhile, where the later copy %s', async (_name, says, status, phase) => {
+    const s = await newScope();
+    let sent = 0;
+    answer = async () => {
+      if (++sent > 1) throw new ControlPlaneError(409, `scope ${s} ${says} ${A} → ${B}`);
+      await host.admin.recordScopeScriptCopy(staff, t, s, 'elsewhere', ulid(), { role: 'destination' });
+      return { scopeId: s, from: A, owner: B, outcome: 'abandoned', fromRevoked: false };
+    };
+    expect((await send(route(s), asStaff, { from: A, to: B, abandon: true })).status).toBe(status);
+    expect(sent).toBe(2);
+    expect((await rows(s)).map((r) => r.phase)).toEqual(['intent', phase]);
+  });
+
   it("REFUSES an abandon on the tenant's own credential and a builder's — and the staff twin goes through", async () => {
     const s = await newScope();
     const abandon = { from: A, to: B, abandon: true };

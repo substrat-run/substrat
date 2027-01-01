@@ -67,6 +67,11 @@ export const PLATFORM_HOST_BUILDS: readonly PlatformHostBuild[] = [
   {"digest":"dcafcc5d8eda01985f965fd1cbb7e3a7caddc39edca7563d417dd67164ef40dd","version":"0.304.0","state":"trusted"},
   {"digest":"5ede8f7e0e0cf85057c352c916a64e3c333563f2981cbfb2a45b8e949efffb0f","version":"0.305.0","state":"trusted"},
   {"digest":"de33541ba5d12f4916350b25d889fda8e4a10792887060599b92f6c0959e4e19","version":"0.306.0","state":"trusted"},
+  {"digest":"cb103b56f839d4bf55d2eab9a990537dc1db556de6113bb9bbe5db3d82276a95","version":"0.307.0","state":"trusted"},
+  {"digest":"a197795d69c20046dfc163e7bd2c4a825b26f14c6b87bbd924c6e0b50497f79a","version":"0.308.0","state":"trusted"},
+  {"digest":"1fa98ba069a8986298daf6d47ef102dec948515bb13151ba2435998a856c7b0f","version":"0.309.0","state":"trusted"},
+  {"digest":"b00d8eee285b60599abed1cb81a14653ff33fcfe331c6c61879740b174d001bd","version":"0.310.0","state":"trusted"},
+  {"digest":"e212fd4a1dfe6697654ae016a83554a9829f01cba5add36dd4385d9ff3793baf","version":"0.311.0","state":"trusted"},
   // platform-host-builds: end
 ];
 

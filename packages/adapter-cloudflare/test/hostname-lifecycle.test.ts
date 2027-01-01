@@ -51,7 +51,8 @@ it('gates real directory resolution and router dispatch on lifecycle, restoring 
     expect(await response.text()).toBe(neutralBody);
     expect(fetch).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
-    expect(await host.admin.listHostnames(actor, { scopeId: scope })).toEqual(original);
+    // `include`: an archived scope's platform name is kept, and left out of the plain list.
+    expect(await host.admin.listHostnames(actor, { scopeId: scope, held: 'include' })).toEqual(original);
     await expect(host.getScope(principal, tenant, scope)).rejects.toThrow(/not active/);
   };
   const served = async () => {
@@ -73,6 +74,7 @@ it('gates real directory resolution and router dispatch on lifecycle, restoring 
   await served();
   await host.admin.archiveScope(actor, tenant, scope);
   await refused();
+  expect(await host.admin.listHostnames(actor, { scopeId: scope })).toEqual([]);
 });
 
 /**

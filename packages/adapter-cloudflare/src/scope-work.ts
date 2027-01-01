@@ -74,7 +74,7 @@ export const SCOPE_WORK_ORIGINS = {
   rewind: ['rewindToBookmark', 'rewindProbe'],
   drain: [
     'undrainedEvents', 'undrainedEventsRead', 'undrainedEventsReadIfHeld', 'markEventsDrained', 'pruneDrainedEvents',
-    'pruneDrainedEventsCompared', 'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
+    'pruneDrainedEventsReporting', 'acknowledgeOutboxPruneReport', 'pruneDrainedEventsCompared', 'takeOutboxPruneHandOff', 'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
   ],
   executor: [
     'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'claimExecutorAttempt', 'releaseExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',
@@ -89,7 +89,7 @@ export const SCOPE_WORK_ORIGINS = {
     'discardKeptCopy', 'wipeCarried', 'loadMarker', 'markCopy', 'clearCopyMark', 'isCopy', 'isCleanRoomCopy',
     'worldBuildOpenedAt', 'openWorldBuild', 'closeWorldBuild',
     'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'discardStagedDumpPlatform',
-    'keptCopyPlatform', 'releaseKeptCopyPlatform', 'wipeCarriedPlatform', 'loadMarkerPlatform',
+    'keptCopyPlatform', 'releaseKeptCopyPlatform', 'wipeCarriedPlatform', 'loadMarkerPlatform', 'moveSealPlatform',
   ],
   lifecycle: ['lifecycle', 'setLifecycle'],
   sweep: [

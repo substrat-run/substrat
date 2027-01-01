@@ -48,6 +48,12 @@ const unarm = (s: ScopeId) =>
 const deliveredTimes = (id: string) => script().delivered.filter((d) => d === id).length;
 const attempts = async (s: ScopeId, id: string) =>
   (await sql(s, `SELECT attempts, error FROM _substrat_deliveries WHERE consumer_module = 'executor:ticked-out' AND event_id = ?`, id))[0];
+/**
+ * Waits until the delivery's row says it was made. The executor notes the event before the drain writes that
+ * row, so `deliveredTimes` turns true first, and a step taken on it can start in between.
+ */
+const journaled = (s: ScopeId, id: string) =>
+  vi.waitFor(async () => expect(await attempts(s, id)).toMatchObject({ error: null }), { timeout: 5_000, interval: 50 });
 /** Clear the short wait an alarm's run leaves (`notBefore`, `untilPass`), as if it had lapsed. */
 const opened = async (s: ScopeId) => {
   const { notBefore: _n, untilPass: _u, ...rest } = (await held(s))!;
@@ -95,7 +101,8 @@ const handedOver = async () => {
   expect(await fire(s)).toBe(true);
   const ticks = await sql(s, `SELECT id FROM _substrat_outbox WHERE type = 'sched.ticked'`);
   expect(ticks).toHaveLength(1);
-  await vi.waitFor(() => expect(deliveredTimes(ticks[0]!['id'] as string)).toBe(1), { timeout: 5_000, interval: 50 });
+  await journaled(s, ticks[0]!['id'] as string);
+  expect(deliveredTimes(ticks[0]!['id'] as string)).toBe(1);
   await opened(s);
   await unarm(s);
   return s;
@@ -106,7 +113,8 @@ const age = (s: ScopeId, id: string, agoMs: number) =>
   sql(s, `UPDATE _substrat_outbox SET occurred_at = ? WHERE id = ?`, new Date(Date.now() - agoMs).toISOString(), id);
 /** The run a visit's hand-over armed has ended: no wait open on the facet's alarm, and none due at once. */
 const settled = async (s: ScopeId) => {
-  await vi.waitFor(async () => expect((await alarmOf(s)) ?? Infinity).toBeGreaterThan(Date.now() + 60_000), { timeout: 5_000, interval: 50 });
+  // The hourly wake standing: no alarm at all is also what a run in progress shows, so it is not taken for settled.
+  await vi.waitFor(async () => expect(await alarmOf(s)).toBeGreaterThan(Date.now() + 60_000), { timeout: 5_000, interval: 50 });
   await opened(s);
 };
 /** A sweeper of the script's own class under a name of its own, so its net and roster are this test's alone. */
@@ -155,7 +163,8 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     expect(handing.overdue).toBeUndefined();
     expect(await held(s)).toMatchObject({ retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
     // The supervisor's alarm, armed for the attempt, makes it.
-    await vi.waitFor(() => expect(deliveredTimes(lost)).toBe(1), { timeout: 5_000, interval: 50 });
+    await journaled(s, lost);
+    expect(deliveredTimes(lost)).toBe(1);
     expect(await attempts(s, lost)).toMatchObject({ attempts: 1, error: null });
     expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
     await fire(s);
@@ -200,7 +209,8 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     await netDue(net, s);
     // The visit found the attempt overdue with no alarm for it: said, and the scope is not marked.
     expect(await netPass()).toMatchObject({ skipped: 0, proven: 0, overdue: 1, overdueScopes: [s] });
-    await vi.waitFor(() => expect(deliveredTimes(lost)).toBe(1), { timeout: 5_000, interval: 50 });
+    await journaled(s, lost);
+    expect(deliveredTimes(lost)).toBe(1);
     await fire(s);
     expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
     expect(deliveredTimes(lost)).toBe(1);
@@ -236,13 +246,30 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     await runInDurableObject(supervisor(s), (_i, state) => state.abort('first-due test: a new version')).catch(() => undefined);
     await runInDurableObject(supervisor(s), (_i, state) => state.storage.setAlarm(Date.now()));
     expect((await netPass()).skipped ?? 0).toBe(0);
-    await vi.waitFor(() => expect(deliveredTimes(id)).toBe(1), { timeout: 5_000, interval: 50 });
+    await journaled(s, id);
+    expect(deliveredTimes(id)).toBe(1);
     expect(await facet(s).fixtureInstance()).not.toBe(before);
     expect(await attempts(s, id)).toMatchObject({ attempts: 2, error: null });
     await netPass();
     await fire(s);
     expect((await host.drainDue(tenant, s)).attempted).toBe(0);
     expect(deliveredTimes(id)).toBe(1);
+  });
+
+  it('a retry a call records is in its answer, so its wake is stored when the call answers, not only when the pre-arm runs', async () => {
+    const s = await handedOver();
+    const id = await lose(s, 2 * GRACE);
+    await facet(s).fixturePut(PURGE_ALARM_KEY, { ...(await held(s))!, retries: true } satisfies PurgeAlarmState);
+    await vi.waitFor(async () => expect(await alarmOf(s)).toBeNull(), { timeout: 8_000, interval: 50 }).catch(() => undefined);
+    await unarm(s);
+    const due = Date.now() + 2_500;
+    await (supervisor(s) as unknown as { recordExecutorAttempt(...a: unknown[]): Promise<number> }).recordExecutorAttempt(id, 'executor:ticked-out', 'provider is down', new Date(due).toISOString());
+    // The arm ran inside the call, where its switches are: the supervisor stored the retry's wake with the answer.
+    const want = await runInDurableObject(supervisor(s), (_i, state) =>
+      (state.storage.sql.exec(`SELECT value FROM _substrat_supervisor WHERE key = 'want_at'`).toArray()[0] as { value: string } | undefined)?.value ?? null,
+    );
+    expect(want).not.toBeNull();
+    expect(Number(want)).toBeLessThanOrEqual(due);
   });
 
   it('a sweeper older than the alarm\'s work argument takes none of it: the next pass makes the first attempt, once', async () => {

@@ -239,13 +239,14 @@ misstänk det som inte är modulkod: routerns hemlighet, en bindning, en plattfo
 symtomet på en saknad hemlighet är ett generellt nekande snarare än ett subtilt felbeteende. Ett
 undantag finns i modulkod, eftersom det är databasmotorn och inte adaptern: en Durable Objects
 SQLite är snävare än nodes. Den nekar en sammansatt `SELECT` med fler än 5 led, fler än 100 bundna
-parametrar, en sats över 100 000 byte, och ett `LIKE`- eller `GLOB`-mönster över 50 byte.
-Node-adaptern upprätthåller de tre första på `ctx.sql` med Durable Objects egna meddelanden, så en
-sats som byggts från modellen eller från en anropares obegränsade indata misslyckas i dina egna
-tester i stället för på den driftsatta värden. Gränsen för `LIKE`/`GLOB` är undantaget: nodes SQLite
-tillåter fortfarande 50 000, och bara det här kodförrådets egna sviter emulerar gränsen (en
-förladdning i testerna), så ett långt mönster som byggts från indata går fortfarande igenom en apps
-egna tester och misslyckas driftsatt. Värdena och hur de räknas finns i
+parametrar, en sats över 100 000 byte, en tabell eller ett resultat med fler än 100 kolumner, och ett
+`LIKE`- eller `GLOB`-mönster över 50 byte. Node-adaptern upprätthåller alla utom den sista på
+`ctx.sql` med Durable Objects egna meddelanden, så en sats som byggts från modellen eller från en
+anropares obegränsade indata misslyckas i dina egna tester i stället för på den driftsatta värden.
+Gränsen för `LIKE`/`GLOB` är undantaget: nodes SQLite tillåter fortfarande 50 000, så din testsvit
+måste be om den, med `@substrat-run/adapter-sqlite/testing` bland sina `setupFiles`. Ett projekt från
+`npm create substrat` har det från början. Utan det går ett långt mönster som byggts från indata
+igenom dina tester och misslyckas driftsatt. Värdena och hur de räknas finns i
 [SQL limits on `ctx.sql`](/concepts/scope-host#sql-limits-on-ctx-sql) (på engelska).
 
 ## Det som ärligt talat inte är löst

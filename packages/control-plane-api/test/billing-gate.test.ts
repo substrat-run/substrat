@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PAYMENT_METHOD_ENTITLEMENT, platformActorId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
+import { PAYMENT_METHOD_ENTITLEMENT, platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
@@ -28,6 +28,8 @@ describe('the change gate (D-88)', () => {
   const MANAGED_BY_CARD = tenantId.parse(ulid());
   /** Provisioned by MANAGED_BY_CARD, which holds no card: judged by the root, CARD. */
   const NESTED_BY_CARD = tenantId.parse(ulid());
+  /** The person a team's credential acts for: a new site's owner is the person asking for it. */
+  const PERSON = principalId.parse(ulid());
   // The first instant of the current month: inside the month the gate reads, whatever day this runs.
   const MONTH_START = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
 
@@ -35,7 +37,7 @@ describe('the change gate (D-88)', () => {
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
   const asStaff = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
-  const as = async (t: TenantId) => ({ [SERVICE_TOKEN_HEADER]: await mintTenantToken(secret, { tenantId: t }), 'content-type': 'application/json' });
+  const as = async (t: TenantId) => ({ [SERVICE_TOKEN_HEADER]: await mintTenantToken(secret, { tenantId: t, principal: PERSON }), 'content-type': 'application/json' });
   /** A CLI session for the team its header names, as `substrat push` signs in. */
   const slugs: Record<string, string> = { [OVER]: 'acme', [UNDER]: 'tenant-b', [CARD]: 'tenant-c' };
   const authenticateBuilder = (req: Request) => {
@@ -156,7 +158,7 @@ describe('the change gate (D-88)', () => {
 
   it.each([
     ['an install', (t: TenantId) => ({ path: '/scopes', body: { tenantId: t, scopeId: ulid(), vertical: 'acme/desk', install: true } })],
-    ['a new site', (t: TenantId) => ({ path: `/tenants/${t}/scopes`, body: { scopeId: ulid(), parentScopeId: ulid(), owner: 'owner', slug: 'site', name: 'Site' } })],
+    ['a new site', (t: TenantId) => ({ path: `/tenants/${t}/scopes`, body: { scopeId: ulid(), parentScopeId: ulid(), owner: PERSON, slug: 'site', name: 'Site' } })],
   ] as const)("refuses %s on a team's own credential, and lets a team under its allowance past it", async (_, door) => {
     const ask = async (t: TenantId) => {
       const { path, body } = door(t);

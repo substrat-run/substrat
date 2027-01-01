@@ -45,6 +45,8 @@ describe('the rebind review read (#2347)', () => {
   const clientFor = (ref: string) =>
     ({
       exportScopeStamped: async (sc: string) => ({ tables: ensure(ref).get(sc) ?? [], loadStamp: null, revision: null }),
+      listScopeTables: async () => [],
+      loadMarker: async () => 'unfenced',
       restoreScope: async (_t: string, sc: string, tables: ScopeDumpTable[]) => {
         ensure(ref).set(sc, tables);
         return { tables: tables.length };

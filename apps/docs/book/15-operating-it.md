@@ -239,12 +239,14 @@ grant that was never made. Both trust boundaries fail closed, which means the sy
 missing secret is a blanket refusal rather than a subtle misbehaviour. One exception sits in
 module code, because it is the database engine and not the adapter: a Durable Object's SQLite is
 tighter than node's. It refuses a compound `SELECT` of more than 5 terms, more than 100 bound
-parameters, a statement over 100 000 bytes, and a `LIKE` or `GLOB` pattern over 50 bytes. The
-node adapter enforces the first three on `ctx.sql` with the Durable Object's own messages, so
-a statement built from the model or from a caller's unbounded input fails in your own tests
-rather than on the deployed host. The `LIKE`/`GLOB` limit is the exception: node's SQLite still
-allows 50 000, and only this repository's own suites emulate the limit (a test preload), so a
-long pattern built from input still passes an app's own tests and fails deployed. The values and how they are counted are in
+parameters, a statement over 100 000 bytes, a table or a result set of more than 100 columns, and
+a `LIKE` or `GLOB` pattern over 50 bytes. The node adapter enforces all but the last on `ctx.sql`
+with the Durable Object's own messages, so a statement built from the model or from a caller's
+unbounded input fails in your own tests rather than on the deployed host. The `LIKE`/`GLOB` limit is
+the exception: node's SQLite still allows 50 000, so your suite has to ask for it, with
+`@substrat-run/adapter-sqlite/testing` among its `setupFiles`. A scaffolded project has that from the
+start. Without it, a long pattern built from input passes your tests and fails deployed. The values
+and how they are counted are in
 [SQL limits on `ctx.sql`](/concepts/scope-host#sql-limits-on-ctx-sql).
 
 ## What is honestly not solved

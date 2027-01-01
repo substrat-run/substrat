@@ -378,6 +378,8 @@ describe('subject erasure (#37)', () => {
       authenticate: UNSAFE_devPlatformActorAuth(),
       storeDrivers: [graphDriver],
       resolveVerticalRef: async () => ({
+        // Keeps nobody's sign-in records.
+        signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
         redactSubject: async () => ({
           events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [],
           vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] },
@@ -544,6 +546,8 @@ describe('subject erasure (#37)', () => {
         platformScopeStores: stores,
         storeDrivers: drivers as never,
         resolveVerticalRef: async () => ({
+          // Keeps nobody's sign-in records.
+          signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
           redactSubject: async () => redaction,
           deleteScope: async () => undefined,
           snapshotScope: async () => ({}),
@@ -810,6 +814,8 @@ describe('subject erasure (#37)', () => {
       resolveVerticalRef: async () => ({
         // The route redacts between reading its fence and claiming it: 1.1, declaring the store 1.0
         // did not, is published and released into major 1 here.
+        // Keeps nobody's sign-in records.
+        signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
         redactSubject: async () => {
           if (releaseOnRedact) {
             releaseOnRedact = false;

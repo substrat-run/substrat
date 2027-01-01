@@ -144,13 +144,17 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
     storeCalls?: 'person' | 'app';
     /** The route's own `onBehalf: 'app'`. */
     asApp?: true;
+    /** The app knows nobody by this login. */
+    unknown?: true;
     /** A bearer the caller presents, as an API or MCP client does. */
     bearer?: string;
   }) => {
     const door = workerDoor<Env>({
       directory: () =>
         ({
-          resolvePrincipal: async () => ada,
+          resolvePrincipal: async () => (call.unknown ? null : ada),
+          claimOwnerByAddress: async () => null,
+          openInviteFor: async () => null,
           sessionRefresh: async () => ({ sub: 'ada-sub', refreshToken: 'rt-1' }),
           putSessionRefresh: async () => {},
           deleteSessionRefresh: async () => {},
@@ -313,6 +317,11 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
       expect(minted).toEqual([]);
       expect(store).not.toHaveBeenCalled();
       expect(reached).toEqual([]);
+    });
+
+    it('a session that keeps one, of a person this app does not know, is refused before the token is asked for', async () => {
+      expect((await request({ operation: 'read', session: { refreshTokens: true }, unknown: true })).status).toBe(401);
+      expect([grants, minted, reached]).toEqual([[], [], []]);
     });
   });
 

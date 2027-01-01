@@ -1,30 +1,40 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Hono } from 'hono';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { UNSAFE_allowAllChecker, ulid, webCryptoSecretBox, type ModuleRegistration } from '@substrat-run/kernel';
+import { UNSAFE_allowAllChecker, runPlatformSweep, ulid, webCryptoSecretBox, type ConnectionLandingOptionsInput, type ModuleRegistration } from '@substrat-run/kernel';
 import {
+  PLATFORM_SECRET_HEADER,
+  buildPermissionRegistry,
   connectionId,
   connectorConnectionSweepResult,
   permissionKey,
   platformActorId,
+  principalId,
   scopeId,
   tenantId,
   verticalConnectorBindingKey,
   verticalConnectorDeclaration,
   type ConnectorCallRequest,
+  type PermissionsInput,
+  type PlatformActorId,
+  type RoleDefinition,
+  type TenantId,
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
-import { receiveConnectorWebhook, type VerticalConnectorDeps } from '../src/index.js';
+import { ConnectionRelayError, connectorWebhookAddress, enterConnectorWebhook, receiveConnectorWebhook, relayConnectionBind, relayConnectionUpsert, verticalConnectorBinder, verticalConnectorSweeper, WebhookAdmission, type VerticalConnectorDeps } from '../src/index.js';
+import { heldVersion } from './held-manifest.js';
 
 /**
  * `examples/connector-callbacks`: the app a person pushes to TEST to try D-100 (a provider's webhook, verified before the
  * app runs) and D-91 (a consent round). Its connectors and its module are copied under this package, so they resolve
  * the workspace's `vertical-host` and `kernel` and not the ones npm serves, and driven the way the platform drives
  * them: the declarations a push carries, then a signed call through the control plane's own ingress, landing one row
- * through the app's own operation, and a wrong one refused with nothing run.
+ * through the app's own operation, and a wrong one refused with nothing run. The route a person's button calls is
+ * driven too, against the real relays: it stores the connection, and the platform's own pass binds it.
  */
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, '..', '..', '..', 'examples', 'connector-callbacks');
@@ -46,20 +56,45 @@ interface Loaded {
 let copy: string;
 let loaded: Loaded;
 let fixtureModule: ModuleRegistration;
+let provision: { ROLES: RoleDefinition[]; permissions: PermissionsInput };
+let mountRoutes: (app: Hono, routes: { stub: () => Promise<unknown>; nodeFor: () => unknown }) => void;
 
 beforeAll(async () => {
   copy = mkdtempSync(join(here, 'callbacks-copy-'));
   for (const dir of ['spec', 'src']) {
     mkdirSync(join(copy, dir));
-    for (const file of dir === 'spec' ? ['model.ts'] : ['connectors.ts', 'module.ts']) cpSync(join(fixture, dir, file), join(copy, dir, file));
+    for (const file of dir === 'spec' ? ['model.ts'] : ['connectors.ts', 'module.ts', 'provision.ts', 'routes.ts']) cpSync(join(fixture, dir, file), join(copy, dir, file));
   }
   // connectors.ts reads its provider host from the package.json beside src/, the one the deployed worker bundles too.
   writeFileSync(join(copy, 'package.json'), JSON.stringify({ substrat: { outbound: ['idp.trial.test'] } }));
   loaded = (await import(pathToFileURL(join(copy, 'src', 'connectors.ts')).href)) as Loaded;
   fixtureModule = ((await import(pathToFileURL(join(copy, 'src', 'module.ts')).href)) as { fixtureModule: ModuleRegistration }).fixtureModule;
+  provision = (await import(pathToFileURL(join(copy, 'src', 'provision.ts')).href)) as typeof provision;
+  mountRoutes = ((await import(pathToFileURL(join(copy, 'src', 'routes.ts')).href)) as { mountRoutes: typeof mountRoutes }).mountRoutes;
 });
 afterAll(() => {
   rmSync(copy, { recursive: true, force: true });
+});
+
+const hookDeclaration = () => verticalConnectorDeclaration.parse(loaded.connectors.declarations().find((d) => d.provider === 'fixture.hook'));
+
+/** What the control plane runs the app's connector with, the app's own `handle` answering as its deployment would. */
+const connectorDeps = (host: SqliteScopeHost, actor: PlatformActorId, tenant: TenantId, calls: ConnectorCallRequest[]): VerticalConnectorDeps => ({
+  host,
+  actor,
+  now: () => NOW,
+  resolve: async ({ scopeId: scope }) => ({
+    declaration: hookDeclaration(),
+    target: { deploymentRef: 'ref-serving', slug: 'connector-callbacks', tenantId: tenant, scopeId: scope, hosts: [] },
+  }),
+  call: async (_target, request) => {
+    calls.push(request);
+    if (request.role !== 'webhook') return { status: 200, body: { ok: true, result: { scopes: [], more: false }, state: [], uses: [] } };
+    const out = await loaded.connectors.definition('fixture.hook')!.webhook!.handle({ bindings: request.bindings }, request.delivery);
+    // The shape the connector runtime gives a `webhook` answer (vertical-host's runConnectorCall).
+    const result = connectorConnectionSweepResult.parse({ scopes: out.scopes.map((s) => ({ scopeId: s.scopeId, land: s.land, state: [] })), more: false });
+    return { status: 200, body: { ok: true, result, state: [], uses: [] } };
+  },
 });
 
 describe('examples/connector-callbacks', () => {
@@ -84,25 +119,7 @@ describe('examples/connector-callbacks', () => {
     let id: string;
     let calls: ConnectorCallRequest[];
 
-    const deps = (): VerticalConnectorDeps => ({
-      host,
-      actor: staff,
-      now: () => NOW,
-      resolve: async ({ scopeId: scope }) => ({
-        declaration: verticalConnectorDeclaration.parse(loaded.connectors.declarations().find((d) => d.provider === 'fixture.hook')),
-        target: { deploymentRef: 'ref-serving', slug: 'connector-callbacks', tenantId: t, scopeId: scope, hosts: [] },
-      }),
-      // The app's own `handle`, as its deployment would run it for the platform's `webhook` call.
-      call: async (_target, request) => {
-        calls.push(request);
-        if (request.role !== 'webhook') return { status: 200, body: { ok: true, result: { scopes: [], more: false }, state: [], uses: [] } };
-        const out = await loaded.connectors.definition('fixture.hook')!.webhook!.handle({ bindings: request.bindings }, request.delivery);
-        // The shape the connector runtime gives a `webhook` answer (vertical-host's runConnectorCall).
-        const result = connectorConnectionSweepResult.parse({ scopes: out.scopes.map((s) => ({ scopeId: s.scopeId, land: s.land, state: [] })), more: false });
-        return { status: 200, body: { ok: true, result, state: [], uses: [] } };
-      },
-    });
-    const receive = async (body: string, headers: Headers) => receiveConnectorWebhook(deps(), { connectionId: id, body: enc.encode(body), headers });
+    const receive = async (body: string, headers: Headers) => receiveConnectorWebhook(connectorDeps(host, staff, t, calls), { connectionId: id, body: enc.encode(body), headers });
     const landed = async () => {
       const read = await (await host.getScope(staff as never, t, a)).invoke<{ deliveries: { id: string; event: string }[] }>('callbacks/read', {});
       return read.deliveries;
@@ -150,6 +167,132 @@ describe('examples/connector-callbacks', () => {
       expect(await receive('{"a":2}', new Headers({ 'x-github-event': 'push' }))).toMatchObject({ status: 404 });
       expect(calls).toHaveLength(before);
       expect(await landed()).toEqual(rows);
+    });
+  });
+
+  /**
+   * The button's route, mounted as the worker mounts it, over the real host: its up-calls reach the real relays, and
+   * nothing here binds for it. The landing is the module's own declaration, read off a published version as the pass reads it.
+   */
+  describe('the route that stores the webhook connection', () => {
+    const CONTROL_PLANE = 'https://control-plane.example.test';
+    const PLATFORM_SECRET = 'a-platform-secret-of-the-trial';
+    let dir: string;
+    let host: SqliteScopeHost;
+    let calls: ConnectorCallRequest[];
+    const BOX_KEY = new Uint8Array(32).fill(7);
+    let upCalls: string[];
+    const staff = platformActorId.parse(ulid());
+    const person = principalId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const a = scopeId.parse(ulid());
+
+    const landings = (): ConnectionLandingOptionsInput => ({
+      read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
+      binders: {},
+      binderFor: () => verticalConnectorBinder(connectorDeps(host, staff, t, calls)),
+    });
+    /** The control plane at the other end of the app's `fetch`: its two connection relays, for a caller proven to be the scope. */
+    const controlPlane = async (input: string, init: { headers: Record<string, string>; body: string }): Promise<Response> => {
+      const path = input.slice(CONTROL_PLANE.length);
+      upCalls.push(path);
+      if (!input.startsWith(CONTROL_PLANE) || init.headers[PLATFORM_SECRET_HEADER] !== PLATFORM_SECRET) return new Response('unauthorized', { status: 401 });
+      const body: unknown = JSON.parse(init.body);
+      try {
+        if (path === '/internal/connections/upsert') return Response.json(await relayConnectionUpsert(host, staff, body, {
+          declarationOf: async () => ({ declaration: hookDeclaration() }),
+          webhookAddress: (id) => connectorWebhookAddress(connectorDeps(host, staff, t, calls), { boxKey: BOX_KEY, origin: CONTROL_PLANE }, id),
+        }));
+        if (path === '/internal/connections/bind') return Response.json(await relayConnectionBind(host, staff, body, { proven: true, landings: landings() }));
+      } catch (e) {
+        if (e instanceof ConnectionRelayError) return Response.json({ detail: e.message }, { status: e.status });
+        throw e;
+      }
+      return new Response('not found', { status: 404 });
+    };
+    const press = async (signingSecret: string) => {
+      const app = new Hono();
+      mountRoutes(app, { stub: () => host.getScope(person, t, a), nodeFor: () => ({ tenantId: t, scopeId: a }) });
+      const res = await app.request('/api/callbacks/hook', { method: 'POST', body: JSON.stringify({ signingSecret }) }, { CONTROL_PLANE_URL: CONTROL_PLANE, PLATFORM_SECRET });
+      return { status: res.status, body: (await res.json()) as { step: string; connectionId: string; webhookAddress: string } };
+    };
+    /** The platform's pass, with an app-defined connection's sweeper and binder as the control plane gives them. */
+    const pass = () =>
+      runPlatformSweep(host, {
+        actor: staff,
+        fetch: async () => { throw new Error('the pass reaches no provider here'); },
+        sweepers: {},
+        sweeperFor: (c) => verticalConnectorSweeper(connectorDeps(host, staff, t, calls), c),
+        drainRetries: false,
+        connectionLandings: landings(),
+      });
+    const read = async () => (await host.getScope(person, t, a)).invoke<{ hook: string | null; deliveries: { event: string }[] }>('callbacks/read', {});
+    const bindings = async (id: string) => (await host.admin.listConnectorState(connectionId.parse(id), verticalConnectorBindingKey(a), { tenantId: t })).map((r) => r.value);
+    const receive = async (id: string, body: string, secret: string) => {
+      const ingress = await receiveConnectorWebhook(connectorDeps(host, staff, t, calls), { connectionId: id, body: enc.encode(body), headers: await delivery(body, secret) });
+      return { status: ingress.status, ran: await ingress.run?.() };
+    };
+
+    beforeEach(async () => {
+      dir = mkdtempSync(join(tmpdir(), 'connector-callbacks-route-'));
+      calls = [];
+      upCalls = [];
+      vi.stubGlobal('fetch', controlPlane);
+      host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
+      host.registerModule(fixtureModule);
+      await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+      await host.admin.grantEntitlement(staff, t, 'connector-callbacks');
+      await host.admin.registerVertical(staff, { slug: 'connector-callbacks', name: 'Connector callbacks', source: 'builtin' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: a, jurisdiction: 'eu', vertical: 'connector-callbacks' });
+      await host.admin.activateScope(staff, t, a);
+      for (const role of provision.ROLES) await host.admin.defineRole(staff, t, role);
+      await host.admin.assignRole(staff, { principalId: person, roleKey: 'operator', node: { tenantId: t, scopeId: a } });
+      const id = ulid();
+      await host.admin.publishVersion(staff, await heldVersion({
+        id, verticalSlug: 'connector-callbacks', version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+        manifestJson: JSON.stringify({ registry: buildPermissionRegistry(provision.permissions) }),
+      }));
+      await host.admin.admitVersion(staff, id);
+      await host.admin.bindScopeVersion(staff, t, a, id);
+    });
+    afterEach(async () => {
+      vi.unstubAllGlobals();
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("stores the connection and keeps its id without asking for a bind, and lands a call once the platform's pass has bound it", async () => {
+      const pressed = await press(SIGNING);
+      expect(pressed).toEqual({ status: 200, body: { step: 'done', connectionId: expect.any(String), webhookAddress: expect.any(String) } });
+      const id = pressed.body.connectionId;
+      // The address the app shows is one the platform's own route takes, for this connection.
+      const call = { boxKey: BOX_KEY, address: pressed.body.webhookAddress.split('/').at(-1), source: 'a', now: Date.now() };
+      expect(await enterConnectorWebhook(new WebhookAdmission(), call)).toMatchObject({ connectionId: id });
+      expect(upCalls).toEqual(['/internal/connections/upsert']);
+      expect((await read()).hook).toBe(id);
+      expect(await host.admin.listConnections(staff, { tenantId: t })).toEqual([expect.objectContaining({ id, provider: 'fixture.hook', ownerScopeId: null, createdBy: person })]);
+
+      // Until the pass, a call is verified and lands nowhere: the README and the page say to wait for it.
+      expect(await receive(id, '{"n":1}', SIGNING)).toEqual({ status: 200, ran: { landed: 0, failed: [] } });
+      expect((await pass()).connectionLandings).toEqual({ granted: 0, bound: 1, failed: 0 }); // the store already gave the connection its declared key here
+      expect(await receive(id, '{"n":2}', SIGNING)).toEqual({ status: 200, ran: { landed: 1, failed: [] } });
+      expect((await read()).deliveries).toEqual([expect.objectContaining({ event: 'push' })]);
+    });
+
+    it('a second press replaces the secret of the same connection, which stays bound', async () => {
+      const first = await press(SIGNING);
+      const id = first.body.connectionId;
+      await pass();
+      const bound = await bindings(id);
+      expect(bound).toEqual([expect.objectContaining({ scopeId: a, operation: 'callbacks/land', permission: 'callbacks:land' })]);
+
+      expect(await press('another-signing-secret-of-the-trial')).toEqual(first);
+      expect((await host.admin.listConnections(staff, { tenantId: t })).map((c) => c.id)).toEqual([id]);
+      expect((await read()).hook).toBe(id);
+      expect(await bindings(id)).toEqual(bound);
+      // The new secret is the one in force, with no pass in between.
+      expect(await receive(id, '{"n":1}', SIGNING)).toEqual({ status: 404, ran: undefined });
+      expect(await receive(id, '{"n":1}', 'another-signing-secret-of-the-trial')).toEqual({ status: 200, ran: { landed: 1, failed: [] } });
     });
   });
 });

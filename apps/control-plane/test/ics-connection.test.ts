@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { CloudflareScopeHost, type ConnectorDelegation } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
 import { migrationDigestOf, platformActorId, principalId, scopeId, tenantId, type ConnectionId } from '@substrat-run/contracts';
-import { globalFetch, runConnectorSweep, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { globalFetch, readSweepMarker, runConnectorSweep, setSweepFailing, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import worker from '../src/worker.js';
 import { connectionBindersFor, connectorSweepEveryMinutesFor, connectorSweepersFor } from '../src/connectors.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -294,7 +294,11 @@ describe('an iCal calendar, connected, tested and swept as a person does it (#35
     expect(stale.body).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/answered 404/) });
     // Pasting the new address rotates the same connection; its binding stays, and the calendar,
     // unchanged since the last pass, lands nothing again.
+    // A sweep waiting out its failures: storing the new address ends the wait at once.
+    const waiting = { id: connectionId, tenantId: t };
+    await setSweepFailing(directory(), waiting, { count: 3, at: new Date().toISOString(), notBefore: new Date(Date.now() + 3_600_000).toISOString(), against: 'x' });
     const rotated = await save(NEW_ADDRESS);
+    await vi.waitFor(async () => expect((await readSweepMarker(directory(), waiting)).marker?.failing).toBeUndefined());
     expect(rotated.body).toMatchObject({ created: false, connectionId });
     await sweep(connectionId);
     expect(asked.at(-1)!.url).toBe(NEW_ADDRESS);

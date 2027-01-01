@@ -2,6 +2,7 @@ import type { EntitlementView, RoleDefinition } from '@substrat-run/contracts';
 import {
   capabilityByIdQuery,
   createTupleEvaluator,
+  relationPrefixRange,
   shapeProtectedTypesQuery,
   REQUIREMENTS_OF_QUERY,
   anyRequirementQuery,
@@ -67,10 +68,10 @@ export function createLocalControlPlaneReader(sql: SqlStorage): ControlPlaneRead
       return sql
         .exec(
           `SELECT subject, relation, object, expires_at, revoked_at FROM _substrat_tenant_tuples
-           WHERE tenant_id = ? AND subject = ? AND relation LIKE ?`,
+           WHERE tenant_id = ? AND subject = ? AND relation >= ? AND relation < ?`,
           tenantId,
           subject,
-          `${relationPrefix}%`,
+          ...relationPrefixRange(relationPrefix),
         )
         .toArray() as unknown as TupleRow[];
     },
@@ -136,9 +137,9 @@ export const scopeTupleReader = (sql: SqlStorage): ScopeTupleReader => ({
     sql
       .exec(
         `SELECT ${TUPLE_COLUMNS} FROM _substrat_tuples
-         WHERE subject = ? AND relation LIKE ?`,
+         WHERE subject = ? AND relation >= ? AND relation < ?`,
         subject,
-        `${relationPrefix}%`,
+        ...relationPrefixRange(relationPrefix),
       )
       .toArray() as unknown as TupleRow[],
   grant: (subject, relation, object) =>

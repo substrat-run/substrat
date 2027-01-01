@@ -22,6 +22,7 @@ import {
   WIRE_CONFIRM_ROWS_MAX,
   WIRE_READINESS_ADVISORY,
   WIRE_READINESS_AS_OF,
+  WIRE_READINESS_BOUNDS,
   WIRE_READINESS_REASONS as R,
   wireConfirmation,
   wireKeyDropSince,
@@ -191,7 +192,7 @@ describe('the readiness report', () => {
       wireUpload,
     });
   /** The lists as given: the key in use and its standby for each issuer. */
-  const fleet = (router = keys.router.slice(0, 2), platform = keys.platform): WireUploadSettings => ({ rollout: 'fleet', routerKeys: router.join(','), platformKeys: platform.join(',') });
+  const fleet = (router = keys.router.slice(0, 2), platform = keys.platform): WireUploadSettings => ({ routerKeys: router.join(','), platformKeys: platform.join(',') });
 
   /** Moves the clock on, so a version pushed before it has run that long. */
   const hoursPass = (hours: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + hours * 3_600_000 + 1_000 });
@@ -204,6 +205,8 @@ describe('the readiness report', () => {
     await host.admin.bindScopeVersion(person, tenant, id, versionId);
     return id;
   };
+  /** The script whose signed lines the fixtures' counts carry: one of the fleet's own, set once a vertical is pushed. */
+  const signedBy = { ref: 'any' };
   const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string, worker = `export default {};${NONCE}`, everyMinutes?: number) => {
     const id = tenantId.parse(ulid());
     tenants.push(id);
@@ -244,6 +247,7 @@ describe('the readiness report', () => {
     const served = await release();
     const preview = await push();
     const s = served.verticalSlug;
+    signedBy.ref = stableDeploymentRefFor(s);
     return { slug: s, release, scripts: [stableDeploymentRefFor(s), deploymentRefFor(s, served.id), deploymentRefFor(s, preview.id)] };
   };
   const post = (app: ReturnType<typeof createControlPlaneApi>, path: string, body: unknown, headers: Record<string, string> = { [DEV_ACTOR_HEADER]: person }) =>
@@ -373,7 +377,8 @@ describe('the readiness report', () => {
     db.prepare('DELETE FROM vertical_wire_auth WHERE deployment_ref = ?').run(preview);
     db.close();
     const r = await report(app, { keyDrop: { issuer: 'router', kid: kids.router[2], since: new Date(Date.now() - 60_000).toISOString() } });
-    expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.confirmed])).toEqual([[serving, 'unknown', null], [served, 'unknown', null], [preview, 'unknown', null]]);
+    expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.confirmed, s.perDeployment])).toEqual([[serving, 'unknown', null, undefined], [served, 'unknown', null, undefined], [preview, 'unknown', null, undefined]]);
+    expect(r.pages.reduce((n, p) => n + p.perDeployment.unknown, 0)).toBe(3);
     for (const blockers of [r.signedOnly, r.keyDrop, r.withdrawal, r.version2]) {
       expect(reasonsFor(blockers, serving)).toEqual([R.held]);
       // A held record that says unverified reads as held: either way, unknown.
@@ -404,7 +409,13 @@ describe('the readiness report', () => {
     expectNothingSecret(r.pages);
     // #3374 (c), Q10: a script whose record holds per-deployment values makes its up-calls with them.
     await rewrite(await recordOf(v.slug, served), { perDeployment: { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) } });
-    expect(reasonsFor((await report(app)).withdrawal, served)).toEqual([]);
+    const own = await report(app);
+    expect(reasonsFor(own.withdrawal, served)).toEqual([]);
+    // K-58 step 7: each script says whether it holds values of its own, as a flag and a count per page, never the digest.
+    expect(own.scripts.map((s) => [s.deploymentRef, s.perDeployment])).toEqual([[serving, false], [served, true], [preview, false]]);
+    const sum = (k: 'holding' | 'shared' | 'unknown') => own.pages.reduce((n, p) => n + p.perDeployment[k], 0);
+    expect([sum('holding'), sum('shared'), sum('unknown')]).toEqual([1, 2, 0]);
+    expect(JSON.stringify(own.pages)).not.toContain('b'.repeat(64));
   });
 
   it('a record written before the last confirming walk began is unconfirmed, and blocks signed-only, a key drop and version 2', async () => {
@@ -533,40 +544,30 @@ describe('the readiness report', () => {
     expect(reasonsFor(unmarked.withdrawal, served)).toContain(R.noStreamMarker);
   });
 
-  it('a rollout that is not fleet-wide, or refused settings, block at the settings', async () => {
-    const v = await vertical(appWith({ rollout: 'off' }), 'ready-settings');
-    const off = await report(appWith({ rollout: 'off', routerKeys: keys.router.slice(0, 2).join(','), platformKeys: keys.platform.join(',') }));
-    expect(off.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toContain(R.rolloutNotFleet);
-    for (const s of v.scripts) expect(reasonsFor(off.signedOnly, s)[0], s).toBe(`${R.noLists} (unconfigured)`);
-    const canary = await report(appWith({ ...fleet(), rollout: `canary:${v.slug}` }));
-    expect(canary.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toContain(R.rolloutNotFleet);
-    const refused = await report(appWith({ rollout: 'fleet', routerKeys: 'not-a-key', platformKeys: keys.platform.join(',') }));
+  it('no list, or refused settings, block at the settings', async () => {
+    const v = await vertical(appWith({}), 'ready-settings');
+    const none = await report(appWith({}));
+    expect(none.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toContain(F.listsUnloaded);
+    for (const s of v.scripts) expect(reasonsFor(none.signedOnly, s)[0], s).toBe(`${R.noLists} (unconfigured)`);
+    const refused = await report(appWith({ routerKeys: 'not-a-key', platformKeys: keys.platform.join(',') }));
     const settings = refused.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'settings');
     expect(settings.map((b) => b.reason)).toEqual([expect.stringMatching(/^the control plane’s wire settings are refused \(lists-refused\): WIRE_ROUTER_PUBLIC_KEYS/)]);
     expect(refused.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.kind)).toContain('settings');
   });
 
   it('every script blocker of signed-only blocks the credential withdrawal too: a script that does not carry and verify signed calls still needs the credential', async () => {
-    // A canary: the vertical it names is given lists, the other is not.
     const lists = fleet();
-    const canaryOf = (slug: string): WireUploadSettings => ({ ...lists, rollout: `canary:${slug}` });
-    // A pushed vertical's slug is its tenant's slug and the manifest's name.
-    const inCanary = await vertical(appWith(canaryOf('ready-canary-a/crm')), 'ready-canary-a');
-    expect(inCanary.slug).toBe('ready-canary-a/crm');
-    const outside = await vertical(appWith(canaryOf(inCanary.slug)), 'ready-canary-b');
-    const canary = await report(appWith(canaryOf(inCanary.slug)));
-    for (const s of outside.scripts) {
-      expect(reasonsFor(canary.signedOnly, s), s).toEqual([`${R.noLists} (not-in-rollout)`]);
-      expect(reasonsFor(canary.withdrawal, s), s).toEqual([`${R.noLists} (not-in-rollout)`]);
-    }
-    for (const s of inCanary.scripts) expect(reasonsFor(canary.withdrawal, s), s).toEqual(reasonsFor(canary.signedOnly, s));
-    expect(canary.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual(expect.arrayContaining([R.rolloutNotFleet]));
-    // The rollout off: no deployment is given lists.
-    const off = await vertical(appWith({ ...lists, rollout: 'off' }), 'ready-off');
-    const offReport = await report(appWith({ ...lists, rollout: 'off' }));
+    // A script given lists: what blocks its withdrawal is what blocks its signed-only.
+    const given = await vertical(appWith(lists), 'ready-given');
+    const givenReport = await report(appWith(lists));
+    for (const s of given.scripts) expect(reasonsFor(givenReport.withdrawal, s), s).toEqual(reasonsFor(givenReport.signedOnly, s));
+    // No list: no deployment is given lists, and that holds the withdrawal fleet-wide too.
+    const off = await vertical(appWith({}), 'ready-off');
+    const offReport = await report(appWith({}));
     for (const s of off.scripts) expect(reasonsFor(offReport.withdrawal, s), s).toEqual([`${R.noLists} (unconfigured)`]);
+    expect(offReport.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual(expect.arrayContaining([F.listsUnloaded]));
     // Lists withheld because they were refused at upload.
-    const refusedLists: WireUploadSettings = { rollout: 'fleet', routerKeys: 'not-a-key', platformKeys: lists.platformKeys! };
+    const refusedLists: WireUploadSettings = { routerKeys: 'not-a-key', platformKeys: lists.platformKeys! };
     const withheld = await vertical(appWith(refusedLists), 'ready-withheld');
     const withheldReport = await report(appWith(refusedLists));
     for (const s of withheld.scripts) expect(reasonsFor(withheldReport.withdrawal, s), s).toEqual([`${R.noLists} (lists-refused)`]);
@@ -584,17 +585,17 @@ describe('the readiness report', () => {
     expect(unconfirmedReport.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.kind)).toContain('confirmation');
   });
 
-  it('refused settings are reported alone: the rollout state they hide is not', async () => {
+  it('refused settings are reported alone: the list state they hide is not', async () => {
     await vertical(appWith(fleet()), 'ready-refused-alone');
-    for (const settings of [{ ...fleet(), rollout: 'bogus' }, { ...fleet(), rollout: 'canary:a,b' }, { rollout: 'fleet', routerKeys: 'not-a-key', platformKeys: fleet().platformKeys! }]) {
+    for (const settings of [{ routerKeys: fleet().routerKeys! }, { routerKeys: 'not-a-key', platformKeys: fleet().platformKeys! }]) {
       const r = await report(appWith(settings));
       const reasons = r.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'settings').map((b) => b.reason);
-      expect(reasons, JSON.stringify(settings.rollout)).toEqual([expect.stringMatching(/^the control plane’s wire settings are refused/)]);
-      expect(reasons).not.toContain(R.rolloutNotFleet);
+      expect(reasons, JSON.stringify(settings)).toEqual([expect.stringMatching(/^the control plane’s wire settings are refused/)]);
+      expect(reasons).not.toContain(F.listsUnloaded);
     }
-    // Its twin: a readable rollout that is not fleet-wide is named as such.
-    const off = await report(appWith({ ...fleet(), rollout: 'off' }));
-    expect(off.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'settings').map((b) => b.reason)).toEqual([R.rolloutNotFleet]);
+    // Its twin: no list at all is named as such, and is not a refusal.
+    const none = await report(appWith({}));
+    expect(none.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'settings').map((b) => b.reason)).toEqual([F.listsUnloaded]);
   });
 
   it('says its answer is as of each record, not live, on every page', async () => {
@@ -693,6 +694,16 @@ describe('the readiness report', () => {
       expect(reasonsFor(flipped.withdrawal, s), s).toEqual([R.noNonceStore, R.stillDual]);
     }
     for (const s of v.scripts) expect(reasonsFor(flipped.withdrawal, s), s).toEqual([]);
+    // Asked without the counts: none is read, none reads as zero, and every gate is blocked on it,
+    // though the admitted flip no longer judges them.
+    const read = vi.spyOn(observability as Required<ObservabilityReader>, 'wireCounts');
+    const uncounted = await report(app, { counts: false, keyDrop: { issuer: 'router', kid: kids.router[0], since: T0 } });
+    expect(read).not.toHaveBeenCalled();
+    expect(uncounted.first.counts).toEqual({ unread: R.countsNotAsked });
+    for (const gate of ['signedOnly', 'credentialWithdrawal', 'keyDrop', 'version2', 'mcpLineCaller'] as const) {
+      expect(uncounted.fleetWide((p) => p.blockers[gate]).filter((b) => b.reason === R.countsNotAsked), gate).toHaveLength(1);
+    }
+    read.mockRestore();
     expect(flipped.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).not.toContain(R.notSignedOnly);
     const pass = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
     for (const s of bare.scripts) expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.nonceStore]);
@@ -716,7 +727,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => ({
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -764,7 +775,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => (read.fleet++, {
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -798,7 +809,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => ({
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -824,13 +835,13 @@ describe('the readiness report', () => {
     expect(await young()).toEqual(clear);
   });
 
-  it('the flip is held by the settings: the rollout not fleet-wide, a list with no standby key, or a setting it cannot read', async () => {
+  it('the flip is held by the settings: no list, a list with no standby key, or a setting it cannot read', async () => {
     const windows: number[] = [];
     const observability = {
       wireCounts: async ({ since, until }: { since: string; until: string }) => (windows.push(Date.parse(until) - Date.parse(since)), {
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -843,8 +854,8 @@ describe('the readiness report', () => {
     };
     expect(await held({ ...fleet(keys.router.slice(0, 1)), downChannel: 'signed-only' })).toEqual([F.noRouterStandby]);
     expect(await held({ ...fleet(), downChannel: 'signedonly' })).toEqual(['WIRE_DOWN_CHANNEL is `dual` or `signed-only`']);
-    // The canary's vertical is given lists, and the rollout still holds the flip.
-    expect(await held({ ...fleet(), rollout: `canary:${v.slug}`, downChannel: 'signed-only' })).toEqual([F.notFleet]);
+    // No list at all holds the flip.
+    expect(await held({ downChannel: 'signed-only' })).toEqual([F.listsUnloaded]);
     // A window it cannot read holds the flip, and the counts are read over the week meanwhile.
     windows.length = 0;
     expect(await held({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1h' })).toEqual(['WIRE_CUTOVER_WINDOW_HOURS is a whole number of hours from 1 to 168']);
@@ -972,9 +983,10 @@ describe('the readiness report', () => {
     expect(JSON.stringify(unread.pages)).not.toContain('upstream detail');
   });
 
-  it('the first page shows what the relay caller requirement covers, and the unproven relay calls per route and app', async () => {
+  it('the first page shows what the relay caller requirement covers, and the unproven relay calls per route and app of its own scripts', async () => {
     const window: string[] = [];
     let shape = { sampled: false, complete: true };
+    let own: string[] = [];
     const observability = {
       relayUnprovenCounts: async ({ since, until }: { since: string; until: string }) => {
         window.push(since, until);
@@ -983,17 +995,19 @@ describe('the readiness report', () => {
           until,
           ...shape,
           rows: [
-            { path: '/internal/email/send', vertical: 'app-b', count: 1 },
-            { path: '/internal/email/send', vertical: 'app-a', count: 2 },
-            { path: '/internal/email/send', vertical: null, count: 1 },
-            { path: '/internal/drain-scope', vertical: null, count: 5 },
+            { path: '/internal/email/send', vertical: 'app-b', deploymentRef: own[1], count: 1 },
+            { path: '/internal/email/send', vertical: 'app-a', deploymentRef: own[0], count: 2 },
+            { path: '/internal/email/send', vertical: null, deploymentRef: null, count: 1 },
+            { path: '/internal/drain-scope', vertical: null, deploymentRef: null, count: 5 },
+            // Another fleet's script, in the same account's log: counted apart, never under a route.
+            { path: '/internal/email/send', vertical: 'app-a', deploymentRef: 'not-this-fleet', count: 7 },
           ],
         };
       },
     } as unknown as ObservabilityReader;
     const relayCaller = { setting: { all: false, routes: ['/internal/email/send'], unknown: 1 }, covers: (path: string) => path === '/internal/email/send' };
     const app = appWith(fleet(), observability, undefined, { relayCaller });
-    await vertical(app, 'ready-relay-caller');
+    own = (await vertical(app, 'ready-relay-caller')).scripts as string[];
     const r = await report(app);
     expect(r.first.relayCaller).toEqual({
       setting: { all: false, routes: ['/internal/email/send'], unknown: 1 },
@@ -1003,6 +1017,7 @@ describe('the readiness report', () => {
         sampled: false,
         complete: true,
         notes: [R.relayUnprovenSpelling],
+        notThisFleet: 7,
         routes: [
           { path: '/internal/drain-scope', required: false, count: 5, apps: {}, unattributed: 5 },
           { path: '/internal/email/send', required: true, count: 4, apps: { 'app-a': 2, 'app-b': 1 }, unattributed: 1 },
@@ -1020,6 +1035,123 @@ describe('the readiness report', () => {
     // A plane that says nothing of its setting, and reads no counts: both shown as unread, the report still answers.
     const bare = await report(appWith(fleet()));
     expect(bare.first.relayCaller).toEqual({ setting: { unread: R.relayCallerSettingUnread }, unproven: { unread: R.relayUnprovenNoReader } });
+  });
+
+  it('K-78: asked for the bindings, says per script whether signals for reads are bound, by name, one settings read per script of the page', async () => {
+    const app = appWith(fleet());
+    const v = await vertical(app, 'ready-signals');
+    const [bound, unbound, unread] = v.scripts as [string, string, string];
+    // The uploader binds signals on every app, so each script starts bound: set the two cases the report must tell apart.
+    const without = (name: string) => (scripts.get(name) ?? []).filter((b) => b.name !== 'SUBSTRAT_READ_SIGNALS');
+    scripts.set(bound, [...without(bound), { type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' } as ScriptBinding]);
+    // The same name as another type is not the binding the uploader gives.
+    scripts.set(unbound, [...without(unbound), { type: 'secret_text', name: 'SUBSTRAT_READ_SIGNALS' } as ScriptBinding]);
+    const read = settingsApi.read.bind(settingsApi);
+    vi.spyOn(settingsApi, 'read').mockImplementation(async (script) => {
+      if (script === unread) throw new Error('the settings could not be read (503)');
+      return read(script);
+    });
+    // Unasked: no settings read, and nothing said about signals.
+    const before = settingsCalls;
+    const plain = await report(app);
+    expect(settingsCalls).toBe(before);
+    expect(plain.pages.map((p) => p.readSignals)).toEqual(plain.pages.map(() => undefined));
+    expect(plain.scripts.map((s) => s.readSignalsBound)).toEqual([undefined, undefined, undefined]);
+
+    const r = await report(app, { bindings: true });
+    expect(Object.fromEntries(r.scripts.map((s) => [s.deploymentRef, s.readSignalsBound ?? 'unknown']))).toEqual({ [bound]: true, [unbound]: false, [unread]: 'unknown' });
+    // One read per script of each page, so at most its limit, and none of a script's values in the answer.
+    expect(r.pages.map((p) => p.readSignals!.reads)).toEqual(r.pages.map((p) => p.scripts.length));
+    expect(settingsCalls - before).toBe(2);
+    const sum = r.pages.reduce((a, p) => ({ bound: a.bound + p.readSignals!.bound, unbound: a.unbound + p.readSignals!.unbound, unknown: a.unknown + p.readSignals!.unknown }), { bound: 0, unbound: 0, unknown: 0 });
+    expect(sum).toEqual({ bound: 1, unbound: 1, unknown: 1 });
+    expect(r.scripts.find((s) => s.deploymentRef === unread)!.readSignalsUnread).toBe(R.settingsUnread);
+    // Left out before any flip, the counts are still named as a blocker once, not once more as unread.
+    const uncounted = await report(app, { counts: false });
+    expect(uncounted.first.blockers.signedOnly.filter((b) => b.reason === R.countsNotAsked)).toHaveLength(1);
+    expect(JSON.stringify(r.pages)).not.toContain('"text"');
+    expectNothingSecret(r.pages);
+
+    // Asked of a control plane that reads no script settings: 501, never a page that reads as unbound.
+    const bare = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), humanStaffActor: async (q) => (q.headers.get(DEV_ACTOR_HEADER) === person ? person : null), wireUpload: fleet() });
+    const refused = await post(bare, '/wire-auth/readiness', { bindings: true });
+    expect(refused.status).toBe(501);
+    expect(await refused.text()).toContain('reads no script settings');
+    expect((await post(app, '/wire-auth/readiness', { faults: {}, bindings: true })).status).toBe(422);
+    expect((await post(app, '/wire-auth/readiness', { faults: {}, counts: false })).status).toBe(422);
+  });
+
+  it('reads a page’s settings several at once, never more than the bound, and answers in walk order', async () => {
+    expect(WIRE_READINESS_BOUNDS).toEqual({ reads: 5, readMs: 10_000, pageMs: 50_000 });
+    const app = appWith(fleet(), undefined, undefined, { wireReadinessBounds: { reads: 2 } });
+    const v = await vertical(app, 'ready-wide');
+    const order = (await report(app, { limit: 50 })).scripts.map((s) => s.deploymentRef);
+    expect(order).toHaveLength(v.scripts.length);
+    scripts.set(order[0]!, (scripts.get(order[0]!) ?? []).filter((b) => b.name !== 'SUBSTRAT_READ_SIGNALS'));
+    const read = settingsApi.read.bind(settingsApi);
+    let inFlight = 0;
+    let most = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(settingsApi, 'read').mockImplementation(async (script) => {
+      most = Math.max(most, ++inFlight);
+      // The first script's read answers only once the third's has started, so two are in flight on any
+      // machine and the answer is still in walk order. The second's lingers, so that a third started
+      // beside both would be counted; a slow machine can only miss that, never fail on it.
+      if (script === order[2]) release();
+      if (script === order[0]) await held;
+      if (script === order[1]) await new Promise((resolve) => setTimeout(resolve, 20));
+      inFlight--;
+      return read(script);
+    });
+    const r = await report(app, { limit: 50, bindings: true });
+    expect(most).toBe(2);
+    expect(r.scripts.map((s) => [s.deploymentRef, s.readSignalsBound])).toEqual(order.map((ref, i) => [ref, i > 0]));
+  });
+
+  it('lists a script whose settings do not answer in time as unknown, with why, and the page still answers', async () => {
+    const app = appWith(fleet(), undefined, undefined, { wireReadinessBounds: { readMs: 20 } });
+    const v = await vertical(app, 'ready-slow');
+    const slow = v.scripts[1]!;
+    const read = settingsApi.read.bind(settingsApi);
+    let aborted = false;
+    vi.spyOn(settingsApi, 'read').mockImplementation((script, signal) => {
+      if (script !== slow) return read(script);
+      signal!.addEventListener('abort', () => (aborted = true));
+      return new Promise<never>(() => {});
+    });
+    const r = await report(app, { limit: 50, bindings: true });
+    expect(r.scripts.find((s) => s.deploymentRef === slow)).toMatchObject({ readSignalsUnread: R.settingsSlow });
+    expect(r.scripts.find((s) => s.deploymentRef === slow)!.readSignalsBound).toBeUndefined();
+    expect(r.first.readSignals).toEqual({ bound: 2, unbound: 0, unknown: 1, reads: 3 });
+    expect(aborted).toBe(true);
+  });
+
+  it('ends a page past its time with a next page, and the pages still cover the fleet once, in order', async () => {
+    const app = appWith(fleet());
+    await vertical(app, 'ready-long');
+    const whole = await report(app, { limit: 50, bindings: true });
+    const short = await report(appWith(fleet(), undefined, undefined, { wireReadinessBounds: { reads: 1, pageMs: 0 } }), { limit: 50, bindings: true });
+    expect(short.pages.map((p) => p.scripts.length)).toEqual([1, 1, 1]);
+    expect(short.scripts).toEqual(whole.scripts);
+    // Past its time, a page still takes as many scripts as it reads at once.
+    const floor = await report(appWith(fleet(), undefined, undefined, { wireReadinessBounds: { reads: 2, pageMs: 0 } }), { limit: 50 });
+    expect(floor.pages.map((p) => p.scripts.length)).toEqual([2, 1]);
+  });
+
+  it('counts a page’s time from when the request began, the counts read included', async () => {
+    await vertical(appWith(fleet()), 'ready-late');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const observability = {
+      // The counts read takes two minutes of the page's time.
+      wireCounts: async ({ since, until }: { since: string; until: string }) => {
+        vi.setSystemTime(Date.now() + 120_000);
+        return { since, until, rows: [], sampled: false, complete: true };
+      },
+    } as unknown as ObservabilityReader;
+    const app = appWith({ ...fleet(), cutoverWindowHours: '1' }, observability, undefined, { wireReadinessBounds: { reads: 1, pageMs: 60_000 } });
+    const res = await post(app, '/wire-auth/readiness', { limit: 50 });
+    expect(((await res.json()) as WireReadinessReport).scripts).toHaveLength(1);
   });
 
   it('answers 501 on a host that keeps no capability records', async () => {

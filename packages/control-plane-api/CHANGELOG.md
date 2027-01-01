@@ -1,5 +1,328 @@
 # @substrat-run/control-plane-api
 
+## 0.311.0
+
+### Minor Changes
+
+- 3913966: A scope's move names the Durable Object classes that stay on the script it leaves, a push onto an existing preview names what its copy did not take, and a rebind of a scope with its data onto another app is refused while it would leave a class its request does not name (`leaveClasses`) or a database the app binds by id and the other app does not.
+- 0e8cacf: A promote's review and its answer (`warnings`) say when only one of the served and the incoming version keeps sign-in in `IdentityDO`, and what that means for the installs already there. It is a warning, and the promote goes on.
+- 4506f1f: Platform staff can look at what a move of a scope is refused for in its target script, data or sign-in records, and let it go. The discard takes the marker they were shown, is refused if anything changed since, and is recorded in the admin log with what was there, counted. Sign-in records that could not be removed are shown again.
+- d4ebb3a: A tenant's own egress policy per app: `HostAdmin.setEgressPolicy` and `egressPolicyOf`, audited and stored on the tenant's row, `GET` and `PUT /tenants/:tenantId/verticals/:slug/egress-policy`, and the policy on the directory's answer about a gated caller. Deleting an app removes every tenant's policy for it. It narrows the hosts an app declares, and holds only calls that leave through the egress gate.
+
+### Patch Changes
+
+- e8fe25b: A kept copy's script is reported gone only when the list of scripts no longer has it. One just uploaded, which may briefly not be found, is reported as not answering.
+- d9d02ec: A preview or a fork that moved leaves nobody's sign-in records behind even where the script it left was briefly away: the clean-up tries again.
+- e8fe25b: A team's last apps on one script, removed at the same time, take the team's sessions there with them. `HostAdmin.scopeReapClaimedAt` says when a removal claimed a scope.
+- Updated dependencies [4355319]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [3913966]
+- Updated dependencies [a102a0a]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [4506f1f]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/contracts@0.299.0
+  - @substrat-run/kernel@0.311.0
+  - @substrat-run/control-plane-client@0.34.0
+
+## 0.310.0
+
+### Minor Changes
+
+- 84a5792: An app's own connector can say how often its connection is swept: `sweepEveryMinutes`, from 15 to 1440.
+- 1bfa562: A moved scope is served only from the move's own copy, and only where that holds what the source confirmed: writes are refused while the route changes (503, `scope_moving`, send again), and the old copy takes none after it. The answer and the admin log name an end that could not be held (`sourceNotSealed`, `targetNotHeld`).
+- c4e0120: A move to another script takes the scope's rows in the app's `IdentityDO` along: who signs in, open invites, the owner's seat and its settings. Such an app is no longer refused for keeping them. A rebind onto another app takes the sign-in setting and names the others in `settingsLeftOut`.
+- 1bfa562: A rebind onto another app is refused before anything is copied where the install keeps files or a tenant database, and the review names them (`storesNotMoved`).
+- 43f73e0: For the teams a control plane names (`publishApprovalTeams`, none by default), an owner or admin of the team publishes the first version of an app made in the builder and every version that changes its permissions or data. The admin log records who approved it and why that was needed. What a schedule runs with counts as permissions. `builtForScope` is taken from staff alone when an app is registered over HTTP: the platform records it from a scope builder's own sign-in.
+- 9a46499: An archived app keeps its platform address: only its own team can bind the name again. `unbindHostname` now answers `removed`, `kept` or `absent`, and `listHostnames` leaves kept names out unless asked with `held`.
+- b570c6b: A settings delivery to an app, and a change to its people, waits a few seconds while the app is being moved to another script, and is then refused with a 409 to try again. Every settings delivery has a deadline of 45 seconds.
+- 0f35216: A staff read of one script's log that finds nothing says why, as far as it is known, in `x-substrat-logs-empty-reason`.
+- 08b7e0d: `POST /tenants/:tenantId/scopes/:scopeId/delete` deletes a fork after a copy, under a confirmed `plan` if one is sent: it is refused, with nothing deleted, when the plan moved or no whole copy can be made (marked `copyRefused`). `withoutCopy: { reason }` then deletes it without one, and the audit entry keeps the reason (`deleteSnapshot` takes it). The copy is kept for `FORK_DELETE_COPY_DAYS` (30), and no route restores a deleted fork's copy. `DELETE` on the scope is unchanged and takes no copy. A newer client against an older control plane is refused and deletes nothing.
+- 9819e8c: An uploaded bundle that binds the identity store has the platform's identity module in front of it. It reads and writes one scope's rows in that store for a call the platform signed, and only when they are what the caller expects. A move to another script calls it.
+- c4e0120: A change to the clients an auth server holds, and taking one back to an earlier point of its data, take turns with moving that auth server to another script. Each such call to an auth server ends after 60 seconds.
+- c4e0120: Moving an app to another script and delivering a setting to it take turns: `HostAdmin.markScopeMove`, and a bind that says its move is marked lands only while that mark stands.
+- c4e0120: Provisioning or reconciling an app takes turns with moving it to another script: either is refused with a 409 while the app is being moved, or when it was moved meanwhile.
+- bb6d267: The to-do list of an auth server's rewind says from when it is whole (`wholeFrom`) when the rewind is older than the window the platform keeps its admin log in.
+- 029464d: The address an app-defined connector's provider calls carries the platform's mark, so an invented one is refused before anything is looked up. Storing a credential answers the address when the request sets `webhookAddress: true`. `connectorWebhookPath` takes the mark as its second argument. An address an app puts together itself is answered 404: read it from the platform, do not build it. A source is limited at each connection, never across them.
+- bfc2646: Webhook calls to an app-defined connector that are refused for the caller's own fault are counted per caller and connection across the control plane's copies, through a rate-limit binding (`CONNECTOR_WEBHOOK_FAULTS`). A 429 on that route carries `Retry-After`.
+
+### Patch Changes
+
+- 52e90ac: A version's bind and a rebind of a scope with no script on record are refused while its data is in the script its app is served from, and an adopt onto that same script goes through.
+- 563c3e8: A move of a scope to another script asks the script what it holds of the scope before anything is written. Data that no move on record left there, or a script that cannot say, refuses the move with a 409 and changes nothing. A copy made again within a move replaces that move's own copy alone. A move that ended early can be sent again.
+- be46c90: Every call a host makes to a scope that is moving or has moved keeps the refusal's code and reason, and the copy a carry made is wiped only once its bind can no longer land.
+- a94594d: A member, role, role seat, entity grant, capability or owner change the platform makes while the scope is being moved to another script also reaches the copy the scope ends up on. A move that may have copied without it is refused and copies again when it is asked for again.
+- 27ce487: A removal in a scope's own store answers 503 and says to repeat it when where the scope runs cannot be read before it is sent again.
+- 96568a3: When an app changed after its archive or reap was confirmed, the refusal says an address is kept for its team, or is back after an unarchive, instead of calling it released or bound.
+- 386a14a: The clean-up after a move takes an app's old copy also when a person was erased in between.
+- 386a14a: Erasing a person clears their sign-in records in the app they are erased from.
+- 386a14a: A person's erasure revokes the links they made and any sign-in link to their seat, closes an owner seat they had not claimed, and deletes the refresh tokens kept for their sign-in. Removing a member deletes those tokens too, where the sign-in is bound nowhere else.
+- 386a14a: Erasing a person also clears their sign-in records in an app's earlier copies.
+- be49b7a: An install now takes as its owner only the person it is made for, unless staff make it. Running an install again for a scope in use whose app keeps no owner seat is now limited.
+- 92c4e5d: A kept copy runs no schedules. A mark left on the copy a scope is served from is taken off by the move, the clean-up pass and the reconcile.
+- 13e9fcc: A preview or a fork that moves to another version leaves its settings in the earlier version's script, and nobody who signed in there: put back, it asks people to sign in or be invited again.
+- ba25109: The log, metrics and object-namespace reads by script name answer for the environment's own services, and refuse any other name. The outside connectors' egress worker is a reserved platform script name.
+- 386a14a: Removing an app clears its sign-in records. A script that cannot answer is named in `signInRecordsLeft` and asked again.
+- 08b7e0d: An erasure owed at a removed or reaped scope is settled with a fuller reason.
+- 386a14a: A scope can be rewound while a person's erasure waits only for its sign-in records to be marked.
+- 795783f: The staff reads of peer calls and log counts count the environment's own lines, and count apart the lines that name no namespace (`unplaced`). An answer that holds fewer lines than the environment is counted to have written is not complete. The counts of calls up to the platform read the environment's own control plane.
+- e73cf16: The clean-up of a move that did not finish never wipes a script the scope resolves to, by its pin, its version or its app's slug.
+- 7334328: The clean-up after a move tells platform staff once when a script the scope left does not say what it holds of its sign-in records. A refused restore forward of a kept copy names the two ways on.
+- 07fc043: The counts of calls up to the platform read their totals last, so a line that arrives during the read never hides one that names no script or no app.
+- Updated dependencies [84a5792]
+- Updated dependencies [563c3e8]
+- Updated dependencies [1bfa562]
+- Updated dependencies [c4e0120]
+- Updated dependencies [1bfa562]
+- Updated dependencies [a94594d]
+- Updated dependencies [43f73e0]
+- Updated dependencies [a832c43]
+- Updated dependencies [9a46499]
+- Updated dependencies [0387215]
+- Updated dependencies [b570c6b]
+- Updated dependencies [386a14a]
+- Updated dependencies [08b7e0d]
+- Updated dependencies [b7b090e]
+- Updated dependencies [c4e0120]
+- Updated dependencies [ba25109]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [bb6d267]
+- Updated dependencies [029464d]
+  - @substrat-run/contracts@0.298.0
+  - @substrat-run/kernel@0.310.0
+  - @substrat-run/control-plane-client@0.33.0
+
+## 0.309.0
+
+### Minor Changes
+
+- 840f478: An app's own connector can say that a connection waits for a person (`ConnectorWaitsForPerson`): the connection says what to do and since when, and is swept once a day until it works again.
+- 93ba9b1: An app's own connector whose sweep fails before it began anything in its scope is run again in growing steps, up to six hours, as a sweep of the platform's own connectors is.
+- 7499e3b: The platform's staff can take an auth server back to an earlier point of its own data: `/tenants/:t/scopes/:s/issuer-rewind`. It has to be suspended, and is not unsuspended until every sign-in that came back has ended.
+- 000d1ab: A child scope always follows its parent onto another script (K-64): the `childScopesFollow` option and `childFollowsParent` on the provision-child drain are gone, and so is the control plane's `CHILD_SCOPES_FOLLOW`. A control plane that did not set them starts to place a new child on its parent's script, to move a parent's live children after it, and to refuse a child asked to move between majors alone.
+
+  `POST /tenants/:tenantId/scopes/:scopeId/adopt-major` refuses (409, nothing moved) while a child is provisioning or suspended, and names the child. It also refuses while the scope or a child that follows it lives in a facet, or is registered to move into one, and the newest major has no supervisor class: the refusal a promote and an environment's serve already give. A reaped or archived child holds nothing.
+
+- b1c6735: The connections view also shows a connection whose syncs keep failing (`syncFailing` on `GET /connections/health`), judged as `GET /failing-syncs` judges it; both read the sweep record through the new `HostAdmin.listConnectorSweepStreaks`, which judges at most 500 connections and says when there were more.
+- f86b15e: `WebhookAdmission` holds a source's verified webhook calls to a limit of their own (`perSourceVerifiedPerMinute`), so only calls that do not verify, or are being checked, use up `perSourcePerMinute`. `enterSource` replaces `admitSource`, and `receiveConnectorWebhook` takes the call's `place`. Refused calls no longer count against the connection's own limit.
+- 812b9cc: The cost report tells the other environment's scripts from "unknown": a `test` attribution for a platform worker with the `-test` suffix and for a script the `<namespace>-test` dispatch namespace lists and this one does not, and the residual is cut by script. A script that fits no rule stays `unknown`; totals are unchanged.
+- c633e88: `GET /platform/retention` also says how many days a team marked for deletion waits before the sweep reaps it (`deletedTenantDays`, `null` when no window is set); the console's team view and list say what a deleting team is waiting for.
+- dc5cf75: A staff read shows what a tenant's due-work object holds: `GET /tenant-due/evidence?tenant=<id>` adds, per named tenant, its rows by kind, how many are past their time, the oldest time and the alarm stored, or says the object is unread. It is a plain read: it sets, moves and deletes no alarm and runs nothing.
+
+  `GET /tenant-due/evidence?directory=1` adds the same for the directory object: the alarm stored and, per kind of work it arms for, whether it waits, how many, and its due time where one is kept (`no due time kept` where not). Also a plain read.
+
+- 46f0138: Staff can list the kept copies nobody has resolved yet (`GET /scope-copies/kept`), a page at a time, and resolving one settles its ledger entry. `listScopeScriptCopies` takes `afterCopy` to read the copy ledger across scopes.
+- 293b1a1: A team's connection whose sign-in at the provider has ended can be connected again from the dashboard: `POST /tenants/:t/connections/:id/reconnect` answers the round's URL, and the round renews that connection for the account it already holds or stores nothing. A renewal grants no key.
+- f019d66: Staff can pause and resume a deployment region: `HostAdmin.recordRegionPause`, the `pauseRegion` and `resumeRegion` admin actions, and the staff client's `pauseRegion` / `resumeRegion`.
+- d636999: A restore into an app on its own deployment names what the app would be left without: the refusal, the admin row and the answer list the tables, indexes, triggers and views the deployment held that the load does not put back. The control plane reads them there before the load (`restoreScope`'s new optional `servingObjects`). For a build that answers no record of its own, the answer is read from the deployment after the load. A deployment that cannot be read stops no restore; the answer then holds no record, and the admin row holds the reason.
+- 1d3906b: A confirmed retirement plan is refused if a scope's status changed and changed back since. `HostAdmin` has a new read, `scopeLifecycleRevisions`.
+- 96f0143: A request that reaches a copy of a scope no longer served is refused with reason `scope_moved`, and the routes the platform mounts name the scope in `x-substrat-scope-moved`, so the router sends it once more to where the scope is served. A queued call refused that way stays pending for a later pass.
+- 330e1b2: The message of every mail an app queues is cleared once its send is over, and the recipient and the refusal's reason 14 days later. Mail settled before this is counted, and cleared when the platform switches that on.
+- f4dc41d: A control plane can name the apps whose scope supervisors check a signed call themselves, one setting for relays and one for its own calls, off by default. An app whose release cannot take the check keeps the path it had, and the log says why. The setting for peer calls selects no app yet.
+- 8bd0a23: A webhook delivery that fails after the provider was answered is filed for staff, once per kind of failure. A control plane rolled back past this version forgets the delivery ids it remembered, once.
+
+### Patch Changes
+
+- d636999: A move to another script is refused, before anything is uploaded or copied, when the version a scope runs holds state the platform cannot move, or when that cannot be read. `adopt-serving` and `rebind-vertical` also refuse a scope whose parent or child scopes would stay behind. A promote goes through and names the installs it left in `installsNotMoved`, as adopting every install of an app now does. A preview's version bind still goes on, and its answer says in `leftBehind` what stayed.
+- ee56590: A next alarm is set also where an earlier one stands unfired: every alarm is set through one rule, a run that succeeds and ends with its own time standing as the alarm sets it again for after that time, and an alarm standing more than 30 seconds past is set again for now. The checks that ask whether an object is armed at all take an alarm standing more than 30 seconds past as none.
+- d636999: A promote that cannot move one install, because the app at one end was built before a copy could carry a value the install holds, names it in `installsNotMoved` with the reason and moves the rest.
+- 69961fe: With `brokerHandOffRequired`, a suspended or archived app whose version still needs the old delivery path is copied and moved onto the version its app serves now before it is active again. Where it cannot be moved, the unsuspend or unarchive is refused (`scope_needs_drain`) and the app stays as it was.
+- d667002: A shipped access-log batch is stored under a name of its own: its first and last id and a short digest of its ids. Two batches with the same first and last id are kept as two objects. Retention still dates objects stored under the earlier name.
+- b247e2c: Moving an install onto its app's serving script writes its route and its version in one step, so a failure between the two no longer leaves the old version on record. A move that a promote or a bind overtook is refused, and nothing is moved.
+- 1d8da41: `runOwnedReconcile` takes `cannotReconcile`, told of an install whose version seats a role its scope type does not declare.
+- 1d8da41: `recordOpsFailure` takes `once`: a row with no tenant is not written again while the ledger holds one with its operation, stage, code, scope, app and version. `problemReasonOf` is exported from `control-plane-api`.
+- 733834c: Archiving an install checks its contract bindings again in the archive's own transaction, so one made while the archive is under way refuses it (#4401).
+- c270919: A promote, and a listing, judge a version's stored bytes before anything moves.
+- bc702a3: A connection whose sweeps provably achieve nothing is retried once, then waited out in growing steps; a success, an OK connection test, or a changed release, binding, grant or credential ends the wait. A host can name providers whose sweeps are never waited out (`sweepNeverWaitedOut`).
+- b071968: `WebhookAdmission` holds a connection that takes webhooks for a minute (`targetForMs`), so a call that does not verify makes no recorded read of its own; a refusal's log text names the connection.
+- 76e9c05: The directory copy reads the cost days (`_substrat_cost_days`) by reference where `DIRECTORY_BACKUP_BY_REFERENCE` is on, instead of writing a second copy of each row inside the directory. A copy still reading them when a day's rows are replaced is refused, and a new one is taken. The staff readout gives the number of rows that left the log tables as a least number.
+- 6d461a0: A release into an earlier major of a version without the supervisor class and the registration of a scope's move into a facet no longer run at the same time on that major: the second is refused, with nothing uploaded or registered.
+- 5322f5e: A scope copy is not listed, downloaded or restored from the moment its end passes. The scheduled sweep deletes its bytes as before.
+- d636999: A scope's alarm that finds a due schedule held by another caller's run asks again after a minute, rather than a cadence on, so a run that ends without being recorded is made within about a minute of that claim ending, and one another caller ran meanwhile is next asked for at its due time, also while another module's schedules are switched off on the scope; a schedule refused at the door still waits its cadence. A host's schedule report counts those runs as `claimHeld`.
+- 25ffc4e: A keyed connector's stored-connection probe is handed `recordUse`, so a probe answered by a connector's own script can have its uses recorded against the connection it was for. A connector served in process never calls it.
+- 66a4ba3: A first-party connector's scope sweep may carry a `door` and a `credentialBinding`, both optional, so it can be placed on the connector's own script and land through the door the router signs for the call, as a `reconcile` is. A script's declaration may say `sweepDoor`. A sweep carrying neither, and a script saying nothing, parse and run as before. A keyed connector's sweep is handed the connection's own state beside its scope's.
+- 5c39fc9: A script read back is judged without the platform's identity module, which a later release adds to an upload.
+- 51b4a54: Running an install again for a scope in use now needs the app's owner of record, the install route takes only a scope recorded for that app, a rebind leaves data behind only for a scope still provisioning, and a refused reconcile says what to do.
+- 59d8973: A script a living scope was moved from is kept by every clean-up that deletes scripts, whichever app the scope belongs to now.
+- ad31b8b: A copy's log tables are counted against what the table still holds: a directory copy that carries fewer rows is refused, and a stored one says how many left while it was read (`left`).
+- d636999: A masked export gives a mail's addresses their fakes.
+- d636999: A masked export keeps ids as they are, the ids inside references included (an app that uses an address as an id shows it in a masked file), says that it is masked, and is refused when restored over a live app; a backup taken of a copy loaded from such a file is refused there too; the restore's admin row says what was loaded and whether it was masked. An install in another deployment of the platform is a live app: a masked file goes into a preview of it.
+- d636999: A masked export carries no stored idempotency results or job records, and empties the platform's other free-text cells (errors, a request's result, link labels, file names). Payload fields are masked by name only. The file is for looking, not for putting back.
+- d636999: In a masked tenant export (`GET /tenants/:tenantId/export`, staff), a connection's label, account reference and last error read `[masked]`.
+- e8185ac: A delegation that serves the MCP channel alone is no longer reported as an old spelling of a dependency, since it has no newer one. One on the peer channel still is.
+- 1585e10: A move onto a serving script copies again when the scope was written to while it was being moved, at most three times with a short wait before each, and is then refused with the scope served as it was. Every copy is a move of its own, with its own lease. A promote names each install it left, also one whose copy was written to before it was served or whose move took longer than a move may, and goes on; `intact` marks one that is served as it was. A move whose bind landed and whose answer was lost is answered as made. `settleScopeScriptCopy` takes `ifPending`.
+- d8b79cb: A move is refused when the store it writes to has changed since it was read.
+- a3b7eb6: A moved scope is reconciled at its new script.
+- e3824db: A deployment that names its own hostname domain (`platformHostnameDomain`) refuses to bind a platform hostname outside it, and a fork of a scope that still has such a name is given one under its own domain.
+- 5088364: An orphan-attachment visit that is refused says why as one of a fixed list (`OrphanRefusalReason`), and `visitOrphanAttachmentScope` answers what the visit came to
+- 4c8a112: A refused overage charge is logged by its status; the answer still gives the reason.
+- 9a32908: A promote overtaken by a later one no longer answers that it should be promoted again, which would have taken the app back. It names the installs it left to the later promote.
+- d636999: A promote's safety copy says when it cannot tell which views the app has: `leftOut` then ends with "any views the app has". An app on an older build that names its indexes and triggers alone, and does not let the platform read the rest, is the one case.
+- 6eb27f5: A sweep row may say `partial` and name the scopes its pass missed, and one whose outcome this build does not know reads as `unknown` instead of refusing the page.
+- 0a2c60b: A push that carries a module under a name the platform reserves is refused.
+- d636999: A restore of a backup with cells that hold no value names each table and column. Platform staff can load it with `substrat scope restore --accept-empty-cells <reason>` (`acceptEmptyCells` in `RestoreBody`): those cells become `NULL`, and the admin log records the reason and the columns. A column that must hold a value refuses the backup. In a scope store such a cell always refuses the backup.
+- d636999: `substrat promote --review-only` names the scopes that refuse the version's roles, with the refusal, before a promote is tried. The promote-impact read answers it only when asked (`?roles=1`).
+- b1a547b: A scope id is used once, and a create under an id that already has a scope goes on only for that same scope. Any other, and an id whose removed scope's copies are still held, is answered 409 (`scope_id_used`).
+- d636999: The delivery broker the platform supplies to a pushed vertical hands its alarm's info to the broker it forwards to, so that broker's next alarm is set after the time the running one is for.
+- 229670a: When the scheduled pass keeps the old copy of a moved scope because it changed after it was read, it files a failure row for staff, once per move.
+- b8e14ae: The platform sweep's errors carry the status and code of the failure beside its text. The failure mail names each failed unit by its id, status and code and by its app, module or operation where the platform declares the name, and the pass's log line holds the reason. An app's refusal is kept to 2000 characters, also where the control plane relays it as its own answer.
+- 83c417a: The control plane no longer reads `CONNECTION_TYPED_HOSTS`: a call always carries the address its connection's customer typed in, as it did with the setting unset. **A deployment that set it to `off`** deploys a router and an egress worker from the release of 2026-12-20 or later before this control plane. `VerticalConnectorDeps.typedHosts` is unchanged.
+- Updated dependencies [840f478]
+- Updated dependencies [93ba9b1]
+- Updated dependencies [ee56590]
+- Updated dependencies [d636999]
+- Updated dependencies [2f6fc25]
+- Updated dependencies [504fc4d]
+- Updated dependencies [1d8da41]
+- Updated dependencies [157b7f9]
+- Updated dependencies [733834c]
+- Updated dependencies [0af1012]
+- Updated dependencies [7499e3b]
+- Updated dependencies [b1c6735]
+- Updated dependencies [ad22f70]
+- Updated dependencies [8346f3e]
+- Updated dependencies [bc702a3]
+- Updated dependencies [76e9c05]
+- Updated dependencies [812b9cc]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [66a4ba3]
+- Updated dependencies [46f0138]
+- Updated dependencies [d636999]
+- Updated dependencies [179d6f6]
+- Updated dependencies [509b768]
+- Updated dependencies [ad31b8b]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [e8185ac]
+- Updated dependencies [1585e10]
+- Updated dependencies [a3b7eb6]
+- Updated dependencies [66dcf84]
+- Updated dependencies [5088364]
+- Updated dependencies [753904b]
+- Updated dependencies [d636999]
+- Updated dependencies [6eb27f5]
+- Updated dependencies [f019d66]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [1d3906b]
+- Updated dependencies [4061bd6]
+- Updated dependencies [96f0143]
+- Updated dependencies [330e1b2]
+- Updated dependencies [d636999]
+- Updated dependencies [f4dc41d]
+- Updated dependencies [d636999]
+- Updated dependencies [5703d7c]
+- Updated dependencies [b8e14ae]
+- Updated dependencies [8bd0a23]
+  - @substrat-run/contracts@0.297.0
+  - @substrat-run/kernel@0.309.0
+
+## 0.308.0
+
+### Minor Changes
+
+- b3ce7d0: A push token can no longer release a private app without the copies of other teams' installs: only a signed-in person acknowledges those (`--no-copy`). A release that changes the database says how many suspended and archived installs it did not copy. Other teams' active installs of a private app are copied before it too, are named in numbers only, and go without a copy only when acknowledged in those counts.
+- 0a1a47f: A dump carries the scope's views, filed under the first module table it carries, and says which kinds of object it looked for (`objectKinds`). A load drops every view before the tables and makes the dump's views again after everything else, refusing one that does not read; with `acceptSchemaLoss` it leaves such a view out and its admin row names it. A dump in which any module table does not say it looked for views is refused when the app's migrations its journal names make a view, unless a person passes `acceptSchemaLoss`. A move into a facet carries views, and refuses a view that does not read before it copies. A captured copy refuses a view made or dropped while it reads. The signed door holds a restore's `acceptSchemaLoss` to the signed body. `substrat scope restore` from a `.sqlite` says it looked for views only when the file holds one.
+- 688053b: A removed setting is now removed from the running app too. `/internal/configure` takes `remove`, a list of app setting names, and answers the ones it removed through the new `onUnconfigure` hook (the worker door wires it to the identity directory's new `removeScopeConfig`); a `substrat:` entry is never removed this way. The control plane's configure route passes `remove` on and answers `removed`, only what the app confirmed, and `TenantPlane.unconfigureInstance` is the dashboard's call. Removing a named environment's own setting takes it off the environment's running app as well: a key it carries from production gets production's value (`fromProduction`), any other key is removed, and the answer says `removedFromApp`. A repeated removal asks the app again; a serve or a save reads the settings again after its delivery and takes off one removed meanwhile, and a removal hands back a value set meanwhile.
+- a0ed486: A scope whose lake its broker owns can ask the control plane, over its app's door, for the outbox prune its alarm is about to run, and deletes under a grant that lasts that run alone. A push records whether a version's scopes ask.
+- 0a1a47f: A load (a restore, an import, a copy or a move) checks the dump before anything is dropped. A dump with no word about a module table's indexes and triggers, or one naming an index or trigger a load cannot put back, is refused with the names. A copy for trying (a fork, a preview, a snapshot) goes ahead past a trigger that writes, which a load does not put back, and names it: a fork in its answer and its import's admin row, a snapshot in its answer, a preview in its notes. A restore into a live primary scope and a dashboard import still refuse that. A file a person uploads (a dashboard import, or `POST /tenants/:t/scopes/:s/restore`) that names none of the app's indexes, triggers and views, as every export before they were carried and every masked one, loads as it did before, and the load's answer names what was not put back; an app on an older build cannot name them, and the dashboard says that it cannot. The admin row records the reason, and names them for a scope this host holds itself. Platform staff can load any governed restore anyway, a held backup's restore among them, with `acceptSchemaLoss: { reason }`, which the admin row records; a tenant's credential asking for it is refused with 403. A load's admin row names what the host that wrote it held of the scope that the dump does not. An app's object read for an older export pages by rowid, has a deadline, and throws on any failure but a refusal of the query.
+- 544152c: A staff read of counts from the log store, `GET /observability/log-counts`: a fixed list of counts (the read-signals lines, requests to the live feed's path by script, the deploy-build lines, the calls up to the platform by family), read in parts of at most a day. A part that fails is named and the rest are still read; a count that could not be read is null with its cause, never zero.
+- ef9bc49: Signals for reads are on by default (K-78). The control plane's `VERTICAL_READ_SIGNALS` now selects every app when it is unset, and `off` turns them off for every app at its next upload; `all` and a list of app IDs keep their meaning, and a value it cannot read still selects none. `readSignalsApps` reads it so, and `READ_SIGNALS_OFF` names the stop value. `substrat serve` serves every app with signals on unless started with `SUBSTRAT_READ_SIGNALS=off`. A platform worker's own scopes are still not bound, the node host's `readSignals` stays off by default, and a page still asks on its interval for every read no open socket has confirmed. Takes effect at each app's next upload.
+
+### Patch Changes
+
+- 0a1a47f: A copy of a scope carries bytes, infinite numbers and integers past 2^53: exports, backups, forks, moves and pulled files write them tagged, and a restore reads them back. An app built with an older kernel refuses such a copy and is named as the reason: push it again. A small integer in a column with no type may come back as a real, as before. A table whose INTEGER PRIMARY KEY is past 2^53 is refused by name. A masked export hands no bytes over. A restore refuses a file holding a value no column can hold, and changes nothing.
+- b3ce7d0: An app that was suspended or archived while its database was changed by a release is copied before it is active again. A copy that fails refuses the unsuspend or unarchive unless `acknowledge.withoutCopy` is given, and an archived app that no longer holds its data stays archived. Where nobody can say whether it does (the app refuses, is too old to say, does not answer, or has no deployment), it is unarchived only with `acknowledge.unverified`, and the audit row records why. A refusal lists every acknowledgement it asks for in `acknowledge`. The answer and the audit row name the copy. A subject's erasure from such an app copies it first and goes on if that fails. The read of a subject's data copies it first too, and is refused, to be tried again, if that fails; once a deletion has begun on its stores no copy is tried, and the audit row says so.
+- 0a1a47f: A promote's audit row names the safety copies it took, and its answer and `substrat promote` name the indexes and triggers a restore of a backup does not put back. A backup a restore would refuse does not count as a safety copy, and is not kept.
+- 0a1a47f: A masked dump carries none of the app's indexes, triggers and views, and says so by naming none. A dump from an app whose export predates carried objects gets them read back from the scope.
+- 99006fc: A staged load that has taken no part for 10 minutes, and that no move or rollback holds, may be replaced by a new load of the scope; a part, commit or discard of the replaced one is refused. A refused load names when the held one last took a part and from when it may be replaced.
+- 639a92a: A scope's calls to the control plane that nobody waits on are bounded at about a minute, by a timer cleared when the call ends: the wake's kick and the platform drain kick no longer hang on a control plane that never answers.
+- Updated dependencies [0a1a47f]
+- Updated dependencies [b3ce7d0]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [b3ce7d0]
+- Updated dependencies [92a68ef]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [a0ed486]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [8be06d9]
+- Updated dependencies [239ba7f]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [0a1a47f]
+  - @substrat-run/contracts@0.296.0
+  - @substrat-run/kernel@0.308.0
+  - @substrat-run/control-plane-client@0.32.0
+
+## 0.307.0
+
+### Minor Changes
+
+- b5f3381: The server half of an honest admin-log history: a page that reaches before a configured directory window says when the lake half was not read and why (`notRead`); `GET /admin-log` answers the window's rows that way when the lake fails, and the tenant export and `readAdminLogHistory` refuse, naming what has to change, rather than leave the earlier rows out. No console screen shows `notRead` yet.
+- 8dab69f: A team's month against its free allowance (`GET /tenants/:tenantId/billing/allowance`) is read without a switch: the `billingAllowance` option is gone. A plane that keeps no cost rollup or markup schedule still answers 501. A control plane that did not set `BILLING_ALLOWANCE` answers the read from this release on, and Billing shows each team its month against the free allowance. It is a read and a display: nothing is paused, refused or charged by it.
+- d54fb0e: Where the delivery broker carries a scope's queued peer calls, a call that starts a process in the other app is followed by the broker until the process ends, rather than by the drain. A receiver can now keep a message and ask for it again later (`DeliveryFailure`'s `waitMs`) without spending an attempt or slowing its other deliveries, and the control plane's answer to the broker can say that a started process is still running.
+- adc5505: Where the delivery broker carries a scope's queued peer calls, a call held by its team's pause or its tenant's hold now waits at the broker, without spending an attempt, until the pause ends (asked again no sooner than a minute later), and a queued call whose stored row cannot be read is refused by the broker's delivery as the drain refuses it. The control plane's answer to the broker can say when a pause ends. The hosted broker's override for peer delivery takes the stored row as read, decoded or not.
+- 25602b3: - adapter-cloudflare: `registerSupervisedDeliveryBroker(supervisor, { keepObjectBrokers: true })` runs each broker object in one form, chosen when it is constructed (`chooseBrokerForm`): one already holding rows stays the object broker, and every other runs through the supervisor.
+  - control-plane-api: the push refuses a two-class bundle whose adapter does not keep those brokers, and records `platformBrokerFacet`. A promote, a serve in place or an environment serve of a version without the broker facet, onto a script whose current version has it, is refused.
+  - contracts: `platformBrokerFacet` on the stored manifest, and `PLATFORM_BROKER_TWO_FORMS_KEY`.
+- 8393ef7: An erasure's `done-here` status opens its note with what is still open: that this scope is done, and what the erasure is still owed, not confirmed at or does not know, by app. "Done means" reads "Done here means" there. `stillOwed.unconfirmedApps` names each app under `unconfirmed` with its slug, a reason code (`not-found`, `earlier-record-not-read` or `own-data-unknown`) and what to do next; `unconfirmed` is unchanged. A dependent line's `ownData.allRounds` sums every round of the erasure beside the newest round's counts, an owed line's `ownData.erasedSoFar` gives the rounds landed so far, the status and the owed list show the newest answer, kind and reason together, and a `done` status says when the last part finished (`finishedEverywhereAt`); `at` is unchanged.
+- a95cbfe: The uploader binds `SUBSTRAT_INTENT_CAPS=broker` on every app's script but the issuer whose mail the broker carries; the `intentCapsBrokerApps` upload option, `intentCapsBrokerApps` and `INTENT_CAPS_SETTING` are gone, and so is the control plane's `VERTICAL_INTENT_CAPS_BROKER`.
+- 686437a: The intent-journal read takes an optional `before` (an id, exclusive) and returns the rows older than it, newest first, so a reader can page back past one window.
+- 0e6addb: contracts: `PLATFORM_LAKE_PRUNE_HANDOFF_MARK` and the stored manifest's `platformLakePruneHandOff`, which a push records for a bundle that can take its outbox prune from the pass.
+  kernel: `outboxPruneHandOffAnswer`, `lateDays` and `lapDays` on the alarm prune's answer, and the sweep hands `eventDrainDelegate` the prune's own `due`, judged once.
+  adapter-cloudflare: a scope takes its outbox prune from the pass (`takeOutboxPruneHandOff`) in its own prune hour, for the version the pass saw and with the pass's subscribers, under a lease its own clock caps; its alarm then deletes, re-checking all of it in the delete's transaction, and a plain prune takes the job back in its own. A facet, a copy carried to another script, a scope that is not active and one that has just loaded take none.
+  control-plane-api: `LAKE_PASS_NET=on:<apps>`, honoured beside `LAKE_PASS_NET_COMPARED_SINCE` a week back, and `VerticalClient.takeOutboxPruneHandOff`.
+  vertical-host: `/internal/prune-drained` hands the prune to the scope when the pass asks (`handOff`).
+  kernel, adapter-cloudflare, control-plane-api, vertical-host: the hand-over carries the pass's retention (`retentionDays`; a scope handed none deletes nothing), and what the alarm deleted is written beside the delete and answered by the scope's visits (`alarmPruned`: how many, up to when, at when, and `upTo`, the rows deleted in all). The host records it as its own `pruneEvents` admin row and only then acknowledges it (`/internal/prune-report-ack`); the scope removes just the part acknowledged, and a report whose acknowledgement was lost or never heard is answered, and so recorded, again: a repeat is possible and a loss is not. A scope whose alarm never deleted reads and writes nothing more than before.
+- 686437a: A version whose upload carries no kernel scope passes the delivery-broker gate: it has nothing to deliver. The platform decides it from every uploaded module (the spine's CREATE statement is the mark), records it with the version, and the fleet census gives such a version its own line. A version it cannot read is refused, and so is a kernel-free version over installs that run one.
+- 11c9349: The peer-call read takes a window wider than a day a day at a time, one after another, and adds the days into one answer. A day the log store does not answer is named with its cause, leaves the answer unclear, and names the window to continue from (`since`, `until`). The reader's log store failures now carry the store's own status and words, and its peer-call queries run three at a time.
+- 7b36667: kernel: a settle to `stranded` records the script's storage class (`strandedClass`), writes the entry under `STRANDED_MOVE_ID` for a script no move named, and no settle moves a stranded entry (`COPY_SETTLE_GUARD_SQL`); `forkedFromsOfRows` returns every `forkedFrom` a scope's admin rows name. contracts: a subject erasure's receipt and status name each removed copy of the scope whose storage was left (`stranded`), and say when such copies could not be read (`strandedUnread`, on both), and `stillOwedIsClear` decides from every field of `stillOwed` whether the status may say `done`. control-plane-api: a reap whose script cannot delete the scope leaves that script's entry stranded instead of done, once however often it is tried, and the erasure status is never `done` while it names such a copy or could not read them.
+- d57ed61: Every upload gives its deployment the wire key lists once the control plane holds both: the per-app `WIRE_KEYS_ROLLOUT` setting is gone, and a control plane holding no list gives none and records `unconfigured` without refusing.
+- 685964d: The wire cutover tally splits the requests accepted on the legacy credential by the endpoint class the entry judged each as (`legacyAcceptedByKind`: `route`, `call`, `unknown`), never by path. The cutover counts group by the line's `kind`, which every entry writes, in the same two queries.
+- fe50058: The wire readiness report says, for each script, whether its record holds values of its own in place of the shared credentials (`perDeployment`, a flag, never the digest), and counts them per page (`perDeployment.holding`, `shared`, `unknown`).
+- 8c0d419: The wire readiness report, asked with `bindings: true`, reads each of the page's scripts' settings (one call per script) and says whether signals for reads are bound on it (`readSignalsBound`, by the binding's name, never its value), with a count per page (`readSignals`).
+
+### Patch Changes
+
+- 3b355cc: `AdminLogPage` carries `notRead`, and `DirectoryHistoryNotRead` is exported from both entries, so the console and the dashboard can say an admin-log list is whole only from a date.
+- 7d695f3: The advice names `substrat.dependencies` in place of `substrat.calls` (D-89): the refusal of an undeclared peer call, and the words for a people master no call names. The control plane's warning on a delegation by app suggests the contract offer, in a form that parses.
+- 1fd5440: A connection pinned to an approved outside connector release is not rewritten while releases are not read (503), and its queued events wait instead of settling as an unknown kind.
+- 8393ef7: A dependent's own data put off because its people door is down counts no try and is due with the door's next try, so it is erased in the run the door answers in instead of a retry later (K-63).
+- 11c9349: A peer-call read continuation that starts before what the log store keeps is read from the oldest point kept, never clear, and says where it was cut (`clamped`). A log store error's words have an account id cut out before they reach the error or a read's parts.
+- c502ccb: A pinned outside connection holds the grants of its release: a connection made before its release was attached has its other keys on any scope taken back when it is pinned.
+- 5d9a47a: The wire readiness report's unproven relay calls count only the lines naming this environment's own scripts, as the wire faults and the cutover counts do; lines naming another script are counted apart in `notThisFleet`, and lines naming none stay unattributed.
+- fbbb258: The wire faults report counts only the scripts of the environment's own fleet; lines of any other service, or naming none, are counted apart as `notThisFleet`, and a fleet that cannot be listed leaves the faults unread.
+
+  The fleet-wide cutover counts, and the hold that no signed call was accepted, read the same scripts only; a fleet that cannot be listed leaves the counts unread, which hold the flip.
+
+  The readiness response's `counts.tally` now counts this fleet's scripts only, where it counted every service in the account's log.
+
+  The fleet is listed within a bound on the directory calls, the time and the scripts it spends; a fleet larger than one request lists leaves what is judged on it unread, with a reason of its own, and the flip stays held.
+
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [ab0b09f]
+- Updated dependencies [34f87ae]
+- Updated dependencies [7d695f3]
+- Updated dependencies [77b86f0]
+- Updated dependencies [1736fe1]
+- Updated dependencies [338a7dc]
+- Updated dependencies [6ddc333]
+- Updated dependencies [8393ef7]
+- Updated dependencies [be85fdd]
+- Updated dependencies [a95cbfe]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [8393ef7]
+- Updated dependencies [7b36667]
+- Updated dependencies [d57ed61]
+  - @substrat-run/kernel@0.307.0
+  - @substrat-run/contracts@0.295.0
+
 ## 0.306.0
 
 ### Minor Changes

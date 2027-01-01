@@ -1,5 +1,110 @@
 # @substrat-run/contracts
 
+## 0.299.0
+
+### Minor Changes
+
+- 4355319: A new sweep run kind, `connector-limit`: a notice that a connection's scheduled syncs stopped at a daily limit.
+- 0e8cacf: A promote's review and its answer (`warnings`) say when only one of the served and the incoming version keeps sign-in in `IdentityDO`, and what that means for the installs already there. It is a warning, and the promote goes on.
+- d4ebb3a: A tenant's own egress policy per app: `HostAdmin.setEgressPolicy` and `egressPolicyOf`, audited and stored on the tenant's row, `GET` and `PUT /tenants/:tenantId/verticals/:slug/egress-policy`, and the policy on the directory's answer about a gated caller. Deleting an app removes every tenant's policy for it. It narrows the hosts an app declares, and holds only calls that leave through the egress gate.
+
+### Patch Changes
+
+- 768d4c5: A sweep run of a kind this build does not know reads as `unknown`, as an unknown outcome does.
+
+## 0.298.0
+
+### Minor Changes
+
+- 84a5792: An app's own connector can say how often its connection is swept: `sweepEveryMinutes`, from 15 to 1440.
+- 1bfa562: A moved scope is served only from the move's own copy, and only where that holds what the source confirmed: writes are refused while the route changes (503, `scope_moving`, send again), and the old copy takes none after it. The answer and the admin log name an end that could not be held (`sourceNotSealed`, `targetNotHeld`).
+- 43f73e0: For the teams a control plane names (`publishApprovalTeams`, none by default), an owner or admin of the team publishes the first version of an app made in the builder and every version that changes its permissions or data. The admin log records who approved it and why that was needed. What a schedule runs with counts as permissions. `builtForScope` is taken from staff alone when an app is registered over HTTP: the platform records it from a scope builder's own sign-in.
+- b7b090e: A failed connector call may name the host a request was sent on to (`hop: { host }`, a host and nothing else), for the platform to judge and, if it admits it, call again with that host admitted. Optional: a failure without it parses and reads as before.
+- bb6d267: The to-do list of an auth server's rewind says from when it is whole (`wholeFrom`) when the rewind is older than the window the platform keeps its admin log in.
+- 029464d: The address an app-defined connector's provider calls carries the platform's mark, so an invented one is refused before anything is looked up. Storing a credential answers the address when the request sets `webhookAddress: true`. `connectorWebhookPath` takes the mark as its second argument. An address an app puts together itself is answered 404: read it from the platform, do not build it. A source is limited at each connection, never across them.
+
+### Patch Changes
+
+- 0387215: The cost rollup names the team each builder object serves: an agent by the name the platform gave it, a sandbox by its container's label that day. Neither is billed, so what a team is billed for does not change.
+- ba25109: The log, metrics and object-namespace reads by script name answer for the environment's own services, and refuse any other name. The outside connectors' egress worker is a reserved platform script name.
+
+## 0.297.0
+
+### Minor Changes
+
+- 840f478: An app's own connector can say that a connection waits for a person (`ConnectorWaitsForPerson`): the connection says what to do and since when, and is swept once a day until it works again.
+- 93ba9b1: An app's own connector whose sweep fails before it began anything in its scope is run again in growing steps, up to six hours, as a sweep of the platform's own connectors is.
+- 7499e3b: The platform's staff can take an auth server back to an earlier point of its own data: `/tenants/:t/scopes/:s/issuer-rewind`. It has to be suspended, and is not unsuspended until every sign-in that came back has ended.
+- b1c6735: The connections view also shows a connection whose syncs keep failing (`syncFailing` on `GET /connections/health`), judged as `GET /failing-syncs` judges it; both read the sweep record through the new `HostAdmin.listConnectorSweepStreaks`, which judges at most 500 connections and says when there were more.
+- 8346f3e: The connector call contract gains an optional `prepare` role, made in the platform's own process only: a connector finishes the credential a person entered before it is checked and stored. WooCommerce serves it.
+- 812b9cc: The cost report tells the other environment's scripts from "unknown": a `test` attribution for a platform worker with the `-test` suffix and for a script the `<namespace>-test` dispatch namespace lists and this one does not, and the residual is cut by script. A script that fits no rule stays `unknown`; totals are unchanged.
+- d636999: A dump names the triggers an app keeps on its views (`INSTEAD OF …`). A load does not put them back: like a trigger that writes, each is named by the refusal, by a copy's answer and by a promote's `leftOut`, and staff can load the dump past it with a reason. A restore or a move of such an app is refused until staff accept it.
+- 66a4ba3: A first-party connector's scope sweep may carry a `door` and a `credentialBinding`, both optional, so it can be placed on the connector's own script and land through the door the router signs for the call, as a `reconcile` is. A script's declaration may say `sweepDoor`. A sweep carrying neither, and a script saying nothing, parse and run as before. A keyed connector's sweep is handed the connection's own state beside its scope's.
+- 509b768: **Breaking for a self-hosted host with an `eventSink`.** The event drain now always seals personal data before it reaches the sink. `sealEventPayloads` is gone from `runPlatformSweep` and `drainScopeEvents`, with nothing in its place: leaving it unset used to ship those payloads in the clear.
+
+  - **Give the host a `secretBox`** (`webCryptoSecretBox(id, key)`) if it has none. Without one, a scope stops shipping at the first batch that carries personal data. Its events wait in the outbox, which grows meanwhile. None is lost, and they ship, sealed, once the key is there.
+  - **Your sink receives `{ __sealed: { keyId, ciphertext } }`** as the payload of an event with personal data. `HostAdmin.openSubjectPayloads` opens it, until the person is erased.
+  - `LakeSealAnswer` no longer has `seal: 'off'`.
+
+- d636999: A masked export keeps ids as they are, the ids inside references included (an app that uses an address as an id shows it in a masked file), says that it is masked, and is refused when restored over a live app; a backup taken of a copy loaded from such a file is refused there too; the restore's admin row says what was loaded and whether it was masked. An install in another deployment of the platform is a live app: a masked file goes into a preview of it.
+- 6eb27f5: A sweep row may say `partial` and name the scopes its pass missed, and one whose outcome this build does not know reads as `unknown` instead of refusing the page.
+- f019d66: Staff can pause and resume a deployment region: `HostAdmin.recordRegionPause`, the `pauseRegion` and `resumeRegion` admin actions, and the staff client's `pauseRegion` / `resumeRegion`.
+- 4061bd6: A moved scope's request is sent once more to where it is served. `SCOPE_MOVED_HEADER` is the response header a copy of a scope sets when it is no longer the one served and nothing of the request ran; the router asks the directory for the route again and, where another script now serves the scope, sends the request there once. `createFreshRouteResolver`, `freshRouteRead`, `freshPeerCallRead` and the peer resolver's `fresh` argument read a route or a peer call from the directory with the router's memory of it dropped, and `RouteMemoryCache.delete` forgets one entry.
+- 96f0143: A request that reaches a copy of a scope no longer served is refused with reason `scope_moved`, and the routes the platform mounts name the scope in `x-substrat-scope-moved`, so the router sends it once more to where the scope is served. A queued call refused that way stays pending for a later pass.
+- 330e1b2: The message of every mail an app queues is cleared once its send is over, and the recipient and the refusal's reason 14 days later. Mail settled before this is counted, and cleared when the platform switches that on.
+- d636999: Each install can limit how many new people its open sign-up admits a minute (#2773). `substrat.entry.signUp.rateSetting` names a `kind: 'count'` setting the provision module's `envSpec` declares; no value is no limit, `0` and any value that is not a whole number admit nobody, and the dashboard refuses a malformed one when it is saved. The count lives in the identity object's memory, and a newcomer past it is answered as when sign-up is closed. An app that sets `rateSetting` needs this release of `@substrat-run/vertical-auth` too: an identity object from an older one cannot count, so on an install with a limit a newcomer's sign-in fails.
+- f4dc41d: A control plane can name the apps whose scope supervisors check a signed call themselves, one setting for relays and one for its own calls, off by default. An app whose release cannot take the check keeps the path it had, and the log says why. The setting for peer calls selects no app yet.
+- 8bd0a23: A webhook delivery that fails after the provider was answered is filed for staff, once per kind of failure. A control plane rolled back past this version forgets the delivery ids it remembered, once.
+
+### Patch Changes
+
+- 76e9c05: The directory copy reads the cost days (`_substrat_cost_days`) by reference where `DIRECTORY_BACKUP_BY_REFERENCE` is on, instead of writing a second copy of each row inside the directory. A copy still reading them when a day's rows are replaced is refused, and a new one is taken. The staff readout gives the number of rows that left the log tables as a least number.
+- ad31b8b: A copy's log tables are counted against what the table still holds: a directory copy that carries fewer rows is refused, and a stored one says how many left while it was read (`left`).
+- d636999: A masked export carries no stored idempotency results or job records, and empties the platform's other free-text cells (errors, a request's result, link labels, file names). Payload fields are masked by name only. The file is for looking, not for putting back.
+- e8185ac: A delegation that serves the MCP channel alone is no longer reported as an old spelling of a dependency, since it has no newer one. One on the peer channel still is.
+- 753904b: A payment outcome's `observedAt` is described as what it is: when the connector looked. It does not order two deliveries; `status` does, since it only moves forward.
+- d636999: A promote's safety copy says when it cannot tell which views the app has: `leftOut` then ends with "any views the app has". An app on an older build that names its indexes and triggers alone, and does not let the platform read the rest, is the one case.
+- d636999: A restore of a backup with cells that hold no value names each table and column. Platform staff can load it with `substrat scope restore --accept-empty-cells <reason>` (`acceptEmptyCells` in `RestoreBody`): those cells become `NULL`, and the admin log records the reason and the columns. A column that must hold a value refuses the backup. In a scope store such a cell always refuses the backup.
+
+## 0.296.0
+
+### Minor Changes
+
+- 0a1a47f: A dump carries the scope's views, filed under the first module table it carries, and says which kinds of object it looked for (`objectKinds`). A load drops every view before the tables and makes the dump's views again after everything else, refusing one that does not read; with `acceptSchemaLoss` it leaves such a view out and its admin row names it. A dump in which any module table does not say it looked for views is refused when the app's migrations its journal names make a view, unless a person passes `acceptSchemaLoss`. A move into a facet carries views, and refuses a view that does not read before it copies. A captured copy refuses a view made or dropped while it reads. The signed door holds a restore's `acceptSchemaLoss` to the signed body. `substrat scope restore` from a `.sqlite` says it looked for views only when the file holds one.
+- a0ed486: A scope whose lake its broker owns can ask the control plane, over its app's door, for the outbox prune its alarm is about to run, and deletes under a grant that lasts that run alone. A push records whether a version's scopes ask.
+- 8be06d9: `substrat push` warns about an index or a trigger that a migration removes by rebuilding its table and does not make again. The push goes on.
+
+### Patch Changes
+
+- 0a1a47f: A copy of a scope carries bytes, infinite numbers and integers past 2^53: exports, backups, forks, moves and pulled files write them tagged, and a restore reads them back. An app built with an older kernel refuses such a copy and is named as the reason: push it again. A small integer in a column with no type may come back as a real, as before. A table whose INTEGER PRIMARY KEY is past 2^53 is refused by name. A masked export hands no bytes over. A restore refuses a file holding a value no column can hold, and changes nothing.
+- b3ce7d0: An app that was suspended or archived while its database was changed by a release is copied before it is active again. A copy that fails refuses the unsuspend or unarchive unless `acknowledge.withoutCopy` is given, and an archived app that no longer holds its data stays archived. Where nobody can say whether it does (the app refuses, is too old to say, does not answer, or has no deployment), it is unarchived only with `acknowledge.unverified`, and the audit row records why. A refusal lists every acknowledgement it asks for in `acknowledge`. The answer and the audit row name the copy. A subject's erasure from such an app copies it first and goes on if that fails. The read of a subject's data copies it first too, and is refused, to be tried again, if that fails; once a deletion has begun on its stores no copy is tried, and the audit row says so.
+- 0a1a47f: A promote's audit row names the safety copies it took, and its answer and `substrat promote` name the indexes and triggers a restore of a backup does not put back. A backup a restore would refuse does not count as a safety copy, and is not kept.
+
+## 0.295.0
+
+### Minor Changes
+
+- d54fb0e: Where the delivery broker carries a scope's queued peer calls, a call that starts a process in the other app is followed by the broker until the process ends, rather than by the drain. A receiver can now keep a message and ask for it again later (`DeliveryFailure`'s `waitMs`) without spending an attempt or slowing its other deliveries, and the control plane's answer to the broker can say that a started process is still running.
+- adc5505: Where the delivery broker carries a scope's queued peer calls, a call held by its team's pause or its tenant's hold now waits at the broker, without spending an attempt, until the pause ends (asked again no sooner than a minute later), and a queued call whose stored row cannot be read is refused by the broker's delivery as the drain refuses it. The control plane's answer to the broker can say when a pause ends. The hosted broker's override for peer delivery takes the stored row as read, decoded or not.
+- 25602b3: - adapter-cloudflare: `registerSupervisedDeliveryBroker(supervisor, { keepObjectBrokers: true })` runs each broker object in one form, chosen when it is constructed (`chooseBrokerForm`): one already holding rows stays the object broker, and every other runs through the supervisor.
+  - control-plane-api: the push refuses a two-class bundle whose adapter does not keep those brokers, and records `platformBrokerFacet`. A promote, a serve in place or an environment serve of a version without the broker facet, onto a script whose current version has it, is refused.
+  - contracts: `platformBrokerFacet` on the stored manifest, and `PLATFORM_BROKER_TWO_FORMS_KEY`.
+- 8393ef7: An erasure's `done-here` status opens its note with what is still open: that this scope is done, and what the erasure is still owed, not confirmed at or does not know, by app. "Done means" reads "Done here means" there. `stillOwed.unconfirmedApps` names each app under `unconfirmed` with its slug, a reason code (`not-found`, `earlier-record-not-read` or `own-data-unknown`) and what to do next; `unconfirmed` is unchanged. A dependent line's `ownData.allRounds` sums every round of the erasure beside the newest round's counts, an owed line's `ownData.erasedSoFar` gives the rounds landed so far, the status and the owed list show the newest answer, kind and reason together, and a `done` status says when the last part finished (`finishedEverywhereAt`); `at` is unchanged.
+- 686437a: The intent-journal read takes an optional `before` (an id, exclusive) and returns the rows older than it, newest first, so a reader can page back past one window.
+- 0e6addb: contracts: `PLATFORM_LAKE_PRUNE_HANDOFF_MARK` and the stored manifest's `platformLakePruneHandOff`, which a push records for a bundle that can take its outbox prune from the pass.
+  kernel: `outboxPruneHandOffAnswer`, `lateDays` and `lapDays` on the alarm prune's answer, and the sweep hands `eventDrainDelegate` the prune's own `due`, judged once.
+  adapter-cloudflare: a scope takes its outbox prune from the pass (`takeOutboxPruneHandOff`) in its own prune hour, for the version the pass saw and with the pass's subscribers, under a lease its own clock caps; its alarm then deletes, re-checking all of it in the delete's transaction, and a plain prune takes the job back in its own. A facet, a copy carried to another script, a scope that is not active and one that has just loaded take none.
+  control-plane-api: `LAKE_PASS_NET=on:<apps>`, honoured beside `LAKE_PASS_NET_COMPARED_SINCE` a week back, and `VerticalClient.takeOutboxPruneHandOff`.
+  vertical-host: `/internal/prune-drained` hands the prune to the scope when the pass asks (`handOff`).
+  kernel, adapter-cloudflare, control-plane-api, vertical-host: the hand-over carries the pass's retention (`retentionDays`; a scope handed none deletes nothing), and what the alarm deleted is written beside the delete and answered by the scope's visits (`alarmPruned`: how many, up to when, at when, and `upTo`, the rows deleted in all). The host records it as its own `pruneEvents` admin row and only then acknowledges it (`/internal/prune-report-ack`); the scope removes just the part acknowledged, and a report whose acknowledgement was lost or never heard is answered, and so recorded, again: a repeat is possible and a loss is not. A scope whose alarm never deleted reads and writes nothing more than before.
+- 686437a: A version whose upload carries no kernel scope passes the delivery-broker gate: it has nothing to deliver. The platform decides it from every uploaded module (the spine's CREATE statement is the mark), records it with the version, and the fleet census gives such a version its own line. A version it cannot read is refused, and so is a kernel-free version over installs that run one.
+- 7b36667: kernel: a settle to `stranded` records the script's storage class (`strandedClass`), writes the entry under `STRANDED_MOVE_ID` for a script no move named, and no settle moves a stranded entry (`COPY_SETTLE_GUARD_SQL`); `forkedFromsOfRows` returns every `forkedFrom` a scope's admin rows name. contracts: a subject erasure's receipt and status name each removed copy of the scope whose storage was left (`stranded`), and say when such copies could not be read (`strandedUnread`, on both), and `stillOwedIsClear` decides from every field of `stillOwed` whether the status may say `done`. control-plane-api: a reap whose script cannot delete the scope leaves that script's entry stranded instead of done, once however often it is tried, and the erasure status is never `done` while it names such a copy or could not read them.
+
+### Patch Changes
+
+- 7d695f3: The advice names `substrat.dependencies` in place of `substrat.calls` (D-89): the refusal of an undeclared peer call, and the words for a people master no call names. The control plane's warning on a delegation by app suggests the contract offer, in a form that parses.
+- d57ed61: Every upload gives its deployment the wire key lists once the control plane holds both: the per-app `WIRE_KEYS_ROLLOUT` setting is gone, and a control plane holding no list gives none and records `unconfigured` without refusing.
+
 ## 0.294.0
 
 ### Minor Changes

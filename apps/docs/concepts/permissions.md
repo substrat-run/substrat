@@ -116,7 +116,8 @@ Roles a host defines and seats itself are held to the same rule:
   the roles it stores and which of them are held there, and judges the release's roles the way
   each scope's reconcile would. If any scope would refuse them, the promote answers 409 and
   nothing is served, adopted or moved. Take those seats back, or ship a release that keeps the
-  role a person's, and promote again. A release with no system-held role is judged by no scope.
+  role a person's, and promote again. `substrat promote --review-only` names those scopes before you
+  try. A release with no system-held role is judged by no scope.
   A promote that would move more scopes than one promote reads is refused with a 503; the
   platform's staff can raise that limit, or promote with an acknowledgement that skips the read
   and is recorded in the promote's audit log.
@@ -869,6 +870,16 @@ connections: [
   Push an `on-request` landing with the `@substrat-run/cli` release that carries it: an older CLI
   builds the registry without the mode, and the platform cannot tell its push from an
   `every-install` landing.
+- **Which one to choose.** When each instance connects an account or a folder of its own, declare the
+  landing `on-request`, store the connection with `owner: 'scope'`, and ask for the bind yourself with
+  [`requestConnectionBind`](/reference/vertical-host#listbindings-request). When one connection of the
+  team serves every instance, leave `bind` and `owner` out and store it, nothing more: **never ask for a
+  bind of an `every-install` landing**. The next connector pass makes it, and a request for it is refused.
+  Until that pass has run the connection is stored and lands nothing, so tell the person it is on its
+  way. An instance can own a Fortnox, WooCommerce, Shopify or iCal connection, or one of
+  [your own connector](/connectors/your-own); every other provider's connection is the team's, and an
+  `on-request` landing for one is bound only in an instance that the person who connected it has shared
+  it with.
 - **Revoking the connection ends it.** The revoke takes the connection's keys and bindings
   together, and the pass never seats them again.
 - **Nothing lands silently.** A connection with no binding reads *nothing polls this connection*;

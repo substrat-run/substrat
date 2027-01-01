@@ -136,7 +136,7 @@ describe('GET /tenants/:tenantId/billing/allowance', () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-billing-allowance-'));
     host = new SqliteScopeHost({ dir });
-    app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service), billingAllowance: 'on' });
+    app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service) });
     for (const [id, slug] of [[A, 'acme'], [B, 'tenant-b']] as const) await host.admin.createTenant(staff, { id, slug, name: slug });
     await host.admin.createTenant(staff, { id: M, slug: 'tenant-m', name: 'Tenant M', provisionedByTenant: A });
     await host.admin.createTenant(staff, { id: N, slug: 'tenant-n', name: 'Tenant N', provisionedByTenant: M });
@@ -198,10 +198,19 @@ describe('GET /tenants/:tenantId/billing/allowance', () => {
     ['another tenant', () => app.request(`/tenants/${B}/billing/allowance`, { headers: asTenant }), 403],
     ['a month that has not begun', () => app.request(`/tenants/${A}/billing/allowance?month=2999-01`, { headers: asTenant }), 400],
     ['a malformed month', () => app.request(`/tenants/${A}/billing/allowance?month=2026-13`, { headers: asTenant }), 400],
-    ['a plane with the switch off', () => createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service) }).request(`/tenants/${A}/billing/allowance`, { headers: asTenant }), 501],
   ] as const)('refuses %s', async (_, request, status) => {
     const res = await request();
     expect(res.status).toBe(status);
+    expect(res.headers.get('content-type')).toContain('application/problem+json');
+  });
+
+  it('answers 501 as a problem document from a host that keeps no cost rollup', async () => {
+    const admin = new Proxy(host.admin, {
+      get: (target, key) => (key === 'listCostRollupDays' ? undefined : Reflect.get(target, key).bind?.(target) ?? Reflect.get(target, key)),
+    });
+    const bare = createControlPlaneApi({ host: Object.create(host, { admin: { value: admin } }), authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service) });
+    const res = await bare.request(`/tenants/${A}/billing/allowance?month=${MONTH}`, { headers: asTenant });
+    expect(res.status, await res.clone().text()).toBe(501);
     expect(res.headers.get('content-type')).toContain('application/problem+json');
   });
 });

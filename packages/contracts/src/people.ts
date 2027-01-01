@@ -187,6 +187,38 @@ export type PersonLogins = z.infer<typeof personLogins>;
  *   one's reason, in the platform's words.
  */
 /**
+ * K-63: every round of a dependent's own data in the erasure the line belongs to, summed over the app's receipts since
+ * that erasure began: its first try at the master, which can come well before its receipt when that try failed and the
+ * dependents were run meanwhile, or the app's first door line since the person's previous receipt at the master, where
+ * that is older (a first try that stopped before it left a record; the app's own data is erased only after its door's
+ * line). Where the status has no master receipt, since the newest door row. The line's own counts are the newest round's;
+ * these are all of them. Only receipts are summed: a try that failed before its receipt left no counts, and an erasure of
+ * the person asked at the app's scope directly in that time is a receipt there too, and counted. A door line names the
+ * tenant, not the master, so one written for the person from another of the tenant's scopes moves the start too.
+ * Present only when there was more than one round and the record was read back to the start.
+ */
+export const ownDataAllRounds = z.object({
+  rounds: z.number().int().min(2),
+  eventsRedacted: z.number().int().nonnegative(),
+  rowsErased: z.number().int().nonnegative(),
+  alsoErased: z.number().int().nonnegative(),
+});
+export type OwnDataAllRounds = z.infer<typeof ownDataAllRounds>;
+
+/**
+ * K-63: what the rounds of a dependent's own data that already landed erased, while the line is still owed (an app with
+ * no people door is erased at once, and its line stays owed for the round after its door first answers). Summed over the
+ * app's receipts since the erasure began, as `ownDataAllRounds`. Absent when no round has landed yet.
+ */
+export const ownDataErasedSoFar = z.object({
+  rounds: z.number().int().min(1),
+  eventsRedacted: z.number().int().nonnegative(),
+  rowsErased: z.number().int().nonnegative(),
+  alsoErased: z.number().int().nonnegative(),
+});
+export type OwnDataErasedSoFar = z.infer<typeof ownDataErasedSoFar>;
+
+/**
  * What became of the dependent app's OWN data about the person (K-63): the rows its running version
  * declares as the person's, its event payloads, its stores, its subject key and tombstone — the same
  * erasure the master's scope had, run at the dependent's scope after its door answered.
@@ -216,6 +248,8 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
      * there, and why its file events were not counted when they were not. Absent on a line written before it.
      */
     note: z.string().optional(),
+    /** The counts above are the newest round's; this is every round's, and any erasure asked at the app directly since (`ownDataAllRounds`). */
+    allRounds: ownDataAllRounds.optional(),
   }),
   z.object({
     outcome: z.literal('nothing-declared'),
@@ -225,6 +259,8 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
     alsoErased: z.number().int().positive().optional(),
     /** As on `erased`. */
     note: z.string().optional(),
+    /** As on `erased`. */
+    allRounds: ownDataAllRounds.optional(),
   }),
   z.object({
     outcome: z.literal('owed'),
@@ -236,6 +272,8 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
      * Absent on an answer from before it.
      */
     kind: z.enum(['door-missing', 'door-down', 'erasure']).optional(),
+    /** The rounds that landed so far, as numbers (`ownDataErasedSoFar`); the reason may say them in words too. */
+    erasedSoFar: ownDataErasedSoFar.optional(),
   }),
   /**
    * An app further down the chain (one with `via`) whose door knew no login and no seat under the person's id, and whose
@@ -252,12 +290,13 @@ export type DependentOwnData = z.infer<typeof dependentOwnData>;
 /**
  * K-63: an app the erasure did not reach because the link to it ran through the past: an uninstalled install's last
  * version, or every version of an app whose running one cannot be read, named this chain's app, while a live install of
- * the same app now names a different one. Named on the receipt so the walk leaves nothing out in silence.
+ * the same app now names a different one; or an uninstalled install's last version is gone, so whose people it took is
+ * not known. Named on the receipt so the walk leaves nothing out in silence.
  */
 export const dependentNotReached = z.object({
   vertical: verticalSlug,
   scopeId,
-  /** The app of the chain the past link named. */
+  /** The app it takes its people from, which only such a link connects to the chain. */
   via: verticalSlug,
   reason: z.string().min(1),
 });

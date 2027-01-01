@@ -21,6 +21,8 @@ import { HTTPException } from 'hono/http-exception';
 import {
   errorCodeOf,
   isScopeGateRefusal,
+  isScopeMovedRefusal,
+  SCOPE_MOVED_HEADER,
   NO_APPLICATION_DETAIL,
   PROBLEM_CATALOG,
   PROBLEM_CONTENT_TYPE,
@@ -31,7 +33,7 @@ import {
   type Problem,
 } from '@substrat-run/contracts';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { requestIdOf, INVOCATION_RECORD_KEY, invocationStampOf, type InvocationRecord } from './invocation-log.js';
+import { requestIdOf, INVOCATION_RECORD_KEY, invocationStampOf, markScopeMovedRefusal, type InvocationRecord } from './invocation-log.js';
 
 /** A classified failure: the status it deserves and the message to relay. */
 export interface ErrorClassification {
@@ -303,6 +305,19 @@ export function problemResponse(c: Context, err: unknown): Response {
   if (err instanceof HTTPException && err.res) return err.getResponse();
   const { status, body } = problemFor(err, c.req.path);
   return serveProblem(c, status, body);
+}
+
+/**
+ * A copy of the scope that is no longer the one served refused the call before any of it ran
+ * (`SCOPE_MOVED_REASON`): its 409, with `SCOPE_MOVED_HEADER` naming the scope, so the router sends the
+ * request to where the scope is served now. Only where the platform knows the request was ONE call into the
+ * store (a derived route, a peer or connector door): on a route the app wrote, something may have run before,
+ * and there the refusal goes the way every other error goes, with no header. Null for any other error.
+ */
+export function scopeMovedProblem(c: Context, err: unknown, scopeId: string): Response | null {
+  if (!isScopeMovedRefusal(err)) return null;
+  const { status, body } = problemFor(err, c.req.path);
+  return markScopeMovedRefusal(serveProblem(c, status, body, { [SCOPE_MOVED_HEADER]: scopeId }));
 }
 
 /** A problem document on the wire: the media type, the request id member, any extra headers. */

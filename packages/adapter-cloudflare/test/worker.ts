@@ -60,6 +60,7 @@ import {
   DECLARED_ROLES_FIXTURE,
   DECLARED_ENTITLEMENTS_FIXTURE,
 } from '@substrat-run/contract-tests';
+import { SCOPE_PROMPTS_BINDING } from '@substrat-run/contracts/wire-headers';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
@@ -72,7 +73,7 @@ import type { DriveHandler, LakeShipAsk, PeerDeliverHandler } from '@substrat-ru
 import type { ReadSignalLimits } from '@substrat-run/kernel';
 import { brokerIdsOf, brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
-import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
+import { CONNECTION_SWEEP_COMMON_NAME, defineConnectionSweepDO, type ConnectionSweepDo } from '../src/connection-sweep-do.js';
 import { defineTenantDueIndexDO, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '../src/tenant-due-index-do.js';
 import { defineTenantDueWorkDO } from '../src/tenant-due-work-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
@@ -82,6 +83,7 @@ import { DirectoryRegistryDO } from '../src/directory-objects.js';
 import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache } from '../src/route-resolver.js';
 import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
+import { moveWindowMod } from './move-window-module.js';
 import { erasureCursorMod } from './erasure-cursor-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
@@ -434,6 +436,10 @@ export const SpineDropScopeDO = defineScopeDO([spineDropMod], {});
 /** #113: a migration-free module set, so a wiped copy's writes reach `WriteRevision` (test/wiped-copy-module.ts). */
 export const WipedCopyScopeDO = defineScopeDO([wipedCopyMod], {});
 
+/** Two deployed scripts a scope is moved between (test/move-window-fixture.ts). Identical classes, as `PreviewV1ScopeDO`'s are. */
+export const MoveWindowAScopeDO = defineScopeDO([moveWindowMod], {});
+export const MoveWindowBScopeDO = defineScopeDO([moveWindowMod], {});
+
 /**
  * #2263: `peerMod` as a later version ships it — the caller narrowed, or dropped. A DO closes over
  * its code-time module set, so each version is its own class; peer-local.test.ts provisions it
@@ -533,11 +539,28 @@ interface PurgeDueEnv {
 }
 // #3540: `dueMod` too, for schedule-due.test.ts — a `due: 'event'` schedule beside the purges.
 const PurgeDueBase = defineScopeDO([...contractTestModules, dueMod], contractTestBareOps);
+/**
+ * outbox-prune-handoff.test.ts: while a suite sets this global, the scopes constructed over `PurgeDueScopeDO` have the broker bound and
+ * hand off (`SUBSTRAT_DELIVERY_HANDOFF=always`), so their prune keeps what the broker has not acknowledged. Read at construction only.
+ */
+export const PRUNE_BROKER_FLAG = Symbol.for('substrat.test.prune-broker');
+/**
+ * outbox-prune-ask.test.ts: while a suite sets this global to a function, the scopes constructed over `PurgeDueScopeDO` have the
+ * control plane's drain door bound, and every ask over it is answered by that function with the ask's JSON body. Read at construction only.
+ */
+export const PRUNE_ASK_DOOR = Symbol.for('substrat.test.prune-ask-door');
 export class PurgeDueScopeDO extends PurgeDueBase {
-  constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv) {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace }) {
+    const door = (globalThis as Record<symbol, unknown>)[PRUNE_ASK_DOOR] as ((body: unknown) => unknown) | undefined;
     // Metered too (#3316, K-69): purge-due.test.ts reads which trigger its scheduled points carry.
     super(ctx, {
       ...env,
+      ...(typeof door === 'function'
+        ? { SUBSTRAT_SCOPE_PROMPTS: { fetch: async (_url: string, init: RequestInit) => Response.json(door(JSON.parse(String(init.body)))) } }
+        : {}),
+      ...((globalThis as Record<symbol, unknown>)[PRUNE_BROKER_FLAG] === true
+        ? { SUBSTRAT_DELIVERY_BROKER: env.TEST_DELIVERY_BROKER, SUBSTRAT_DELIVERY_HANDOFF: 'always' as const }
+        : {}),
       SUBSTRAT_PURGE_DUE: 'event',
       SWEEPER: env.PURGE_DUE_SWEEPER,
       SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
@@ -681,6 +704,8 @@ export interface DeliveryBrokerTestState {
   rejections: number;
   /** Passes still to throw from inside (the broker's clock throws on its next read), so `runPass` fails as a whole. */
   passThrows?: number;
+  /** While set, the ids of each batch the broker took, in order: a batch handed off twice is here twice. */
+  accepted?: string[][];
 }
 export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
   ((globalThis as Record<symbol, DeliveryBrokerTestState>)[DELIVERY_BROKER_TEST] ??= {
@@ -727,7 +752,9 @@ export class TestDeliveryBrokerDO extends TestDeliveryBrokerBase {
       state.refused.push([...messages]);
       throw new Error('broker unreachable');
     }
-    return super.handOff(messages);
+    const answer = await super.handOff(messages);
+    state.accepted?.push(messages.map((m) => m.id));
+    return answer;
   }
   override async eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure> {
     const state = deliveryBrokerTest();
@@ -746,8 +773,8 @@ export class TestDeliveryBrokerDO extends TestDeliveryBrokerBase {
    * runtime's own alarm would fire in the background and race the suite's reads, so it does nothing.
    */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 /** A broker with no receiver, as A1 ships it: it holds what it accepts. */
@@ -886,7 +913,19 @@ export class RealRelayReceiverBrokerDO extends RealRelayReceiverBrokerBase {
 }
 /** The app slug the broker scopes hand off under. */
 export const DELIVERY_BROKER_APP = 'broker-vertical';
-const BrokerScopeBase = defineScopeDO([orderedSenderMod], contractTestBareOps);
+/** A plain write as an app makes one: a row in an indexed table of its own, and one event. */
+const noteOps: typeof contractTestBareOps = {
+  'note/init': ((ctx) => {
+    ctx.sql.exec('CREATE TABLE note (id TEXT PRIMARY KEY, list TEXT NOT NULL)');
+    ctx.sql.exec('CREATE INDEX note_list ON note (list)');
+  }) as (typeof contractTestBareOps)[string],
+  'note/add': ((ctx, input: { id: string }) => {
+    ctx.sql.exec('INSERT INTO note (id, list) VALUES (?, ?)', [input.id, 'l1']);
+    ctx.emit({ type: 'note.added', schemaVersion: 1, entity: { entityType: 'note', entityId: input.id }, piiClass: 'none', payload: { id: input.id } });
+  }) as (typeof contractTestBareOps)[string],
+  'note/list': ((ctx) => ctx.sql.query('SELECT id FROM note ORDER BY id LIMIT 20')) as (typeof contractTestBareOps)[string],
+};
+const BrokerScopeBase = defineScopeDO([orderedSenderMod], { ...contractTestBareOps, ...noteOps });
 /** Scopes with the broker bound, as an app's script binds `SUBSTRAT_DELIVERY_BROKER`. */
 export class BrokerScopeDO extends BrokerScopeBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace; HOLDING_DELIVERY_BROKER: DurableObjectNamespace }) {
@@ -977,8 +1016,8 @@ export class TelemetryDeliveryBrokerDO extends TelemetryDeliveryBrokerBase {
   }
   /** Driven by the suite (`drive`), as `TestDeliveryBrokerDO` is. */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 export class TelemetryBrokerScopeDO extends BrokerScopeBase {
@@ -1175,6 +1214,42 @@ export class ShadowWakeScopeDO extends ShadowWakeBase {
 }
 
 /**
+ * Two deployed scripts of one app, for moving a scope between them (moved-scope-reconcile.test.ts): the
+ * schedules on the scope's own alarm, the wake's ask of the control plane (recorded, answered `live`) and a
+ * delivery broker, as a hosted script has them. The classes are identical, as `PreviewV1ScopeDO`'s are.
+ */
+export const MOVED_ASKS = Symbol.for('substrat.test.moved-asks');
+export const movedAsks = (): { scopeId: string }[] => ((globalThis as Record<symbol, { scopeId: string }[]>)[MOVED_ASKS] ??= []);
+type MovedEnv = ScopeDoEnv & CadenceDueEnv & { MOVED_FROM_SCOPE: DurableObjectNamespace; MOVED_TO_SCOPE: DurableObjectNamespace; SHADOW_DELIVERY_BROKER: DurableObjectNamespace };
+const movedScriptEnv = (env: MovedEnv, own: DurableObjectNamespace) => ({
+  ...env,
+  CADENCE_DUE_SCOPE: own,
+  SUBSTRAT_PURGE_DUE: 'event',
+  SUBSTRAT_CADENCE_DUE: 'alarm',
+  SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm',
+  SWEEPER: env.CADENCE_DUE_SWEEPER,
+  SUBSTRAT_DELIVERY_BROKER: env.SHADOW_DELIVERY_BROKER,
+  SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP,
+  [SCOPE_PROMPTS_BINDING]: {
+    fetch: async (_url: string, init: { body: string }) => {
+      movedAsks().push(JSON.parse(init.body) as { scopeId: string });
+      return Response.json({ wake: { platformRequests: 'scope', events: 'scope', broker: 'live' } });
+    },
+  },
+}) as unknown as ScopeDoEnv;
+const MovedBase = defineScopeDO([scheduleMod, dueMod], {});
+export class MovedFromScopeDO extends MovedBase {
+  constructor(ctx: DurableObjectState, env: MovedEnv) {
+    super(ctx, movedScriptEnv(env, env.MOVED_FROM_SCOPE));
+  }
+}
+export class MovedToScopeDO extends MovedBase {
+  constructor(ctx: DurableObjectState, env: MovedEnv) {
+    super(ctx, movedScriptEnv(env, env.MOVED_TO_SCOPE));
+  }
+}
+
+/**
  * #3471 (A5): the class the uploader supplies, forwarding to the broker this bundle's `defineScopeDO`
  * registered. Its control plane is an origin the suite answers itself (`fetch` is spied on), so
  * the live receiver's real ask is what a test sees.
@@ -1186,8 +1261,8 @@ export class SuppliedDeliveryBrokerDO extends SubstratDeliveryBrokerDO {
   }
   /** The suite runs the forwarded alarm itself (`drive`); one armed by a handoff would race it. */
   override async alarm(): Promise<void> {}
-  async drive(): Promise<void> {
-    await super.alarm();
+  async drive(info?: AlarmInvocationInfo): Promise<void> {
+    await super.alarm(info);
   }
 }
 export class SuppliedBrokerScopeDO extends BrokerScopeBase {
@@ -1750,15 +1825,22 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
 
 /**
  * A coalescer whose pass records what it was asked for and then throws, until the log says
- * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost.
+ * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost. Once the log says
+ * `gone:<scope>` it stores a key of its own and answers that the producer is gone; once it says `held:<scope>`,
+ * and until `back:<scope>`, it rests for a day.
  */
 /** Set to make `KickThrowDO`'s `onError` hook throw too. */
 export const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
 export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
-  run: async (env, producer, wants) => {
+  run: async (env, producer, wants, _returns, storage) => {
     const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
     await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
+    if ((await log.lines()).includes(`gone:${producer.scopeId}`)) {
+      await storage.put('own', 1);
+      return { gone: true };
+    }
+    if ((await log.lines()).includes(`held:${producer.scopeId}`) && !(await log.lines()).includes(`back:${producer.scopeId}`)) return { rest: { ms: 86_400_000, wants: ['waiting'] } };
     if (!(await log.lines()).includes(`heal:${producer.scopeId}`)) throw new Error('the pass failed');
     await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
   },
@@ -2018,6 +2100,10 @@ const connectionSweepRun = async (env: KickEnv, connection: { id: string }) => {
   const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
   await log.record(`run:${connection.id}`);
   const answer = (await log.lines()).filter((l) => l.startsWith(`answer:${connection.id}=`)).at(-1)?.split('=')[1];
+  if (answer === 'hold') {
+    // Held until the test releases it, so nothing depends on timing.
+    while (!(await log.lines()).includes(`release:${connection.id}`)) await new Promise((r) => setTimeout(r, 5));
+  }
   if (answer === 'throw') throw new Error('the sweep failed');
   if (answer === 'gone') return { gone: true };
   if (answer?.startsWith('notBefore:')) return { notBefore: Number(answer.slice('notBefore:'.length)) };
@@ -2040,6 +2126,90 @@ export const ConnectionSweepUnownedDO = defineConnectionSweepDO<KickEnv>({
   run: connectionSweepRun,
   firstDelayMs: () => 60_000,
 });
+
+/**
+ * The same, with small daily limits: two runs, or ten minutes active with each run charged four. What
+ * it was told at a limit goes into the log; `answer:<id>=hold` above holds a run open.
+ */
+export const ConnectionSweepLimitedDO = defineConnectionSweepDO<KickEnv>({
+  owned: () => true,
+  run: connectionSweepRun,
+  intervalMs: 10 * 60_000,
+  firstDelayMs: () => 60_000,
+  // An alarm due within five minutes counts as overdue: the runtime keeps no alarm in the past to plant.
+  overdueAfterMs: -5 * 60_000,
+  dailyRuns: 2,
+  dailyActiveMs: () => 10 * 60_000,
+  runChargeMs: 4 * 60_000,
+  onError: () => undefined,
+  onLimit: async (env, connection, limit) => {
+    const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
+    // Once, when the test asks: a record that cannot be written.
+    if ((await log.lines()).includes(`limitfails:${connection.id}`) && !(await log.lines()).includes(`limitfailed:${connection.id}`)) {
+      await log.record(`limitfailed:${connection.id}`);
+      throw new Error('the record could not be written');
+    }
+    await log.record(`limit:${connection.id}=${limit.resumesAt}`);
+    await heldOpen(env, 'limit', connection.id);
+  },
+  index: (env) => {
+    const index = dueIndexOf(env as unknown as DueIndexEnv);
+    return {
+      noteConnection: async (...args: Parameters<TenantDueIndexDo['noteConnection']>) => {
+        await heldOpen(env, 'note', args[0].id);
+        return index!.noteConnection(...args);
+      },
+    };
+  },
+});
+
+/**
+ * A common part: three minutes guaranteed, five shared, each run charged four. `commondown` in the
+ * log, until `commonup`, makes the count unreadable.
+ */
+export const ConnectionSweepSharedDO = defineConnectionSweepDO<KickEnv>({
+  owned: () => true,
+  run: connectionSweepRun,
+  intervalMs: 10 * 60_000,
+  firstDelayMs: () => 60_000,
+  dailyRuns: 100,
+  dailyActiveMs: () => 60 * 60_000,
+  runChargeMs: 4 * 60_000,
+  onError: () => undefined,
+  onLimit: async (env, connection, limit) => {
+    await (kickLog(env) as unknown as { record(l: string): Promise<void> }).record(`limit:${connection.id}=${limit.commonSpent ? 'common' : 'own'}`);
+  },
+  common: {
+    count: (env) => {
+      const shared = env as unknown as { CONNECTION_SWEEP_SHARED: DurableObjectNamespace };
+      const stub = shared.CONNECTION_SWEEP_SHARED.get(shared.CONNECTION_SWEEP_SHARED.idFromName(CONNECTION_SWEEP_COMMON_NAME)) as unknown as ConnectionSweepDo;
+      return {
+        takeCommon: async (...args) => {
+          const lines = await (kickLog(env) as unknown as { lines(): Promise<string[]> }).lines();
+          if (lines.lastIndexOf('commondown') > lines.lastIndexOf('commonup')) throw new Error('the count cannot be read');
+          return stub.takeCommon(...args);
+        },
+        settleCommon: (...args) => stub.settleCommon(...args),
+      };
+    },
+    guaranteedMs: 3 * 60_000,
+    commonMs: 5 * 60_000,
+    onDraw: async (env, connection) => {
+      await (kickLog(env) as unknown as { record(l: string): Promise<void> }).record(`drew:${connection.id}`);
+      await heldOpen(env, 'draw', connection.id);
+    },
+  },
+});
+
+/** Wait while the log says `<what>hold:<id>` and not yet `<what>release:<id>`. */
+async function heldOpen(env: KickEnv, what: 'limit' | 'note' | 'draw', id: string): Promise<void> {
+  const log = kickLog(env) as unknown as { lines(): Promise<string[]> };
+  for (;;) {
+    const lines = await log.lines();
+    if (!lines.includes(`${what}hold:${id}`) || lines.includes(`${what}release:${id}`)) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
 
 /** K-69's safety net (#3540): the tenant due index, and due-work objects that note into it. */
 export const TenantDueIndexTestDO = defineTenantDueIndexDO();

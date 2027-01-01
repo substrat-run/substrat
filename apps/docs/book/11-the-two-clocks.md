@@ -194,8 +194,8 @@ from the outbox only 90 days later (chapter 13). An active scope whose deploymen
 to hold it is judged against the directory rather than read as "nothing to ship", which is what
 it silently looked like before.
 
-**11. Access-log drain and prune.** Ship staff access rows to durable storage, stamp them
-drained, then prune what was shipped. The pass's own bookkeeping reads write **one** access row
+**11. Access-log drain and prune.** Ship staff access rows to durable storage, then delete
+what was shipped. The pass's own bookkeeping reads write **one** access row
 per pass, not one per read: one per read was enough rows to put this drain past its limit at
 about two hundred scopes. The sink must be **durable before it resolves** —
 everything downstream treats a resolved ship as proof the evidence survives outside the

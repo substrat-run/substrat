@@ -27,6 +27,8 @@
  *   meridian   0.261 77 MB, 0.262 (refused) 77 MB (190-200 ms)          -> zod 4.6: 47 MB (100-106 ms)
  *   control plane, TEST deploy refused after 0.262: 96 MB, two zods (210 ms) -> zod 4.6, one zod: 44 MB (95-118 ms)
  *   router     12 MB -> 8 MB
+ *   control plane, 39.5 MB and 16,400 schemas -> 32.5 MB and 9,700 once contracts' build made each schema
+ *              expression it repeats one instance (packages/contracts/scripts/share-schemas.mjs, #4442)
  * The budgets sit between: the bundles that met the limit fail by a wide margin, the fixed ones have room.
  *
  *   pnpm lint:worker-startup
@@ -59,12 +61,16 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
  */
 export const WORKERS = [
   { dir: 'apps/dashboard', assets: 'web/dist', budgetMB: 60 },
-  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 60, scriptBudgetMB: 8 },
+  // Held near what it is (32.5 MB of heap, 6.5 MB of script), not at the limit
+  // it would be refused at: the rise since #5020 was about 0.6 MB per 100 merges and no single merge,
+  // so only a budget a few MB above the value shows it. Raising either takes a line saying what the growth bought.
+  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 35, scriptBudgetMB: 7, countSchemas: true },
   // Small, and on every request's path: a budget well under the others, so the router taking
   // in the schemas the control plane builds shows here rather than in its next deploy.
   { dir: 'apps/router', assets: null, budgetMB: 30 },
 ];
 const RUNS = 3;
+const SCHEMA_CHILD = join(ROOT, 'tools', 'worker-startup-schemas-child.mjs');
 
 /** The bundle `wrangler deploy` would upload for the worker in `dir`, written under `out`. */
 function bundleOf({ dir, assets }, out) {
@@ -99,13 +105,15 @@ export function scriptText(source) {
 const SCRIPT_ADVICE =
   'The script is kept minified (`"minify": true` in its wrangler config) and free of characters above\n' +
   'U+00FF, either of which about doubles it. Write such a character in a regular expression as\n' +
-  '`\\uXXXX`, or find what made the bundle grow.';
+  '`\\uXXXX`, or find what made the bundle grow. Raising a budget needs a line beside it in `WORKERS`\n' +
+  'saying what the growth bought.';
 
 const ADVICE =
   'Cloudflare refuses a Worker whose startup takes too much CPU (validation 10021), and what the\n' +
   'module scope allocates is most of what it does. Build what is large on first use instead of at\n' +
   'import (a memoized function, a schema behind a getter), or find what added a second copy of a\n' +
-  'library (`grep "^// .*node_modules" <bundle>.js` lists the bundled modules).';
+  'library (`grep "^// .*node_modules" <bundle>.js` lists the bundled modules). Raising a budget needs a\n' +
+  'line beside it in `WORKERS` saying what the growth bought.';
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -137,6 +145,11 @@ async function main() {
       const said = `${worker.dir}: module scope leaves ${mb.toFixed(1)} MB on the heap (budget ${worker.budgetMB} MB)`;
       console.log(`worker-startup: ${said}`);
       if (mb > worker.budgetMB) over.push(said);
+      // Printed, never judged: the schemas the module scope leaves alive, which is most of that heap.
+      if (worker.countSchemas) {
+        const count = await measureStartupHeapMB(bundle, { childPath: SCHEMA_CHILD, timeoutMs: 120_000 }).catch(() => null);
+        console.log(`worker-startup: ${worker.dir}: ${count === null ? 'zod schemas not counted' : `${count} zod schemas alive after startup (not a budget)`}`);
+      }
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }

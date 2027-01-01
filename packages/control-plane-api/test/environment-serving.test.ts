@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { SIGN_IN_RECORDS_MOVE_ID, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type AppEnvironmentView, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import {
@@ -52,22 +52,36 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     if (!stores.has(ref)) stores.set(ref, new Map());
     return stores.get(ref)!;
   };
+  /** Run once, as a scope is read for a move; and the loads that landed on a copy, which its marker counts. */
+  let reading: (() => void) | undefined;
+  const loads = new Map<string, number>();
+  /** The stamp the last load left in each script's copy. */
+  const stamps = new Map<string, string | null>();
   const deployment = (ref: string): VerticalClient =>
     ({
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
-      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      exportScopeStamped: async (sid: string) => {
+        const run = reading;
+        reading = undefined;
+        run?.();
+        return { tables: storeOf(ref).get(sid) ?? [], loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: String(loads.get(sid) ?? 0) };
+      },
       databaseSize: async () => 1024,
       ...NO_SERVICE_ACCOUNTS,
-      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
+      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { loadStamp?: string; expect?: { revision: string | null } }) => {
+        if (opts?.expect && opts.expect.revision !== String(loads.get(sid) ?? 0)) throw new ControlPlaneError(412, 'scope store changed since it was read; nothing was loaded');
         storeOf(ref).set(sid, tables);
+        stamps.set(`${ref} ${sid}`, opts?.loadStamp ?? null);
         return { tables: tables.length };
       },
       configureInstance: async () => undefined,
-      loadMarker: async () => 'unfenced',
+      listScopeTables: async () => [],
+      loadMarker: async (sid: string) => ({ loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: String(loads.get(sid) ?? 0) }),
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
         storeOf(ref).set(newScopeId, storeOf(ref).get(sourceScopeId) ?? []);
+        return { tables: 1 };
       },
       deleteScope: async ({ scopeId: sid }: { scopeId: string }) => {
         if (stranding.has(ref)) throw new ControlPlaneError(501, 'deleteScope predates this script');
@@ -79,17 +93,17 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
   ];
 
   const call = (path: string, init: RequestInit = {}) => app.request(path, { headers, ...init });
-  const push = async (version: string, migration = 'g1'): Promise<{ id: string; verticalSlug: string }> => {
+  const push = async (version: string, migration = 'g1', name = 'desk', own: readonly string[] = []): Promise<{ id: string; verticalSlug: string }> => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
-      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
-      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', ...own],
+      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }, ...own.map((cls) => ({ type: 'durable_object_namespace', name: 'OWN', class_name: cls }))],
       digests: { manifest: `m-${version}`, permission: 'p1', migration },
       registry: { permissions: [], roles: [], entityGrants: [] },
     })));
     fd.set('tenant', 'acme');
     fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
-    const res = await app.request('/verticals/desk/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
+    const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     return (await res.json()) as { id: string; verticalSlug: string };
   };
@@ -161,6 +175,15 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect((await serve(v2.id)).status).toBe(409);
     expect(puts.length).toBe(pushed);
     await host.admin.releaseEnvironmentServe(staff, input, held);
+    // Nor while its preview is back at an earlier point and staff have not ended that (K-87).
+    const at = { id: 'p1', takenAt: new Date().toISOString() };
+    const back = { change: 'rewind' as const, tenantId: t, scopeId: stage, operationId: ulid(), point: at, undo: at, note: '' };
+    await host.admin.recordIssuerRewind(staff, { ...back, phase: 'intent' });
+    const closed = await serve(v2.id);
+    expect(closed.status).toBe(409);
+    expect(await closed.text()).toContain('nothing was moved');
+    expect(puts.length).toBe(pushed);
+    await host.admin.recordIssuerRewind(staff, { ...back, phase: 'refused', error: 'it did not go back' });
 
     // The first serve: a fresh script with its full class set, and the data moved onto it once.
     const first = await serve(v2.id);
@@ -204,12 +227,42 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect((await call(`${base}/environments/staging?deleteData=true`, { method: 'DELETE' })).status).toBe(409);
     expect(storeOf(ref).get(stage)).toEqual(rows('a', 'b', 'c'));
     await host.admin.releaseEnvironmentServe(staff, input, held);
+    // Sign-in records a removed scope left on the script go with it.
+    const removed = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: removed, vertical: slug });
+    await host.admin.archiveScope(staff, t, removed);
+    await host.admin.reapScope(staff, t, removed, { force: true });
+    await host.admin.settleScopeScriptCopy(staff, t, removed, ref, SIGN_IN_RECORDS_MOVE_ID, 'eligible');
     const deleted = await call(`${base}/environments/staging?deleteData=true`, { method: 'DELETE' });
     expect(await deleted.json()).toMatchObject({ removed: true, deleted: stage, scriptDeleted: ref });
     expect(storeOf(ref).has(stage)).toBe(false);
     expect(await host.admin.getScopeRecord(staff, t, stage)).toBeUndefined();
     // Its own script, once, with its classes: never production's, never a version's archive script.
     expect(deletes).toEqual([`${ref}?force=true`]);
+    expect(await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: removed })).toMatchObject([{ state: 'done' }]);
+  });
+
+  it('refuses a move whose script changed while the data was read, routes nothing, and the next serve moves it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const v1 = await push('4.5.0');
+    const slug = v1.verticalSlug;
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const late: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: late, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'late') });
+    await host.admin.activateScope(staff, t, late);
+    await host.admin.bindScopeVersion(staff, t, late, v1.id);
+    storeOf(await archiveOf(slug, v1.id)).set(late, rows('a'));
+    expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'late' }) })).status).toBe(201);
+    const serve = () => app.request(`${base}/environments/late/serve`, { method: 'POST', headers: asBuilder(t), body: JSON.stringify({ versionId: v1.id }) });
+
+    reading = () => void loads.set(late, 1);
+    const refused = await serve();
+    expect(refused.status, await refused.clone().text()).toBe(412);
+    expect(await refused.json()).toMatchObject({ detail: expect.stringContaining('changed while its data was being moved') });
+    expect((await host.admin.getScopeRecord(staff, t, late))!.servingRef ?? null).toBeNull();
+
+    expect((await serve()).status).toBe(200);
+    expect(storeOf((await host.admin.getScopeRecord(staff, t, late))!.servingRef!).get(late)).toEqual(rows('a'));
   });
 
   it('keeps the script when the reap leaves storage stranded on it, and still takes the name off (D-83, #3530)', async () => {
@@ -315,7 +368,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(bound.map((r) => r.after)).toEqual([expect.objectContaining({ versionId: v2.id, acknowledged: { migrationChange: true, review } })]);
   });
 
-  it('serves a listed app\'s newer major from a fresh script, keeps the one it left until its rollback point is gone, then deletes it (D-83 with K-65)', async () => {
+  it('serves a listed app\'s newer major from a fresh script, keeps the one it left while a living scope was moved from it, and deletes one nothing names (D-83 with K-65)', async () => {
     let deleteFails = false;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
       if (init?.method === 'PUT' && init.body instanceof FormData) {
@@ -365,11 +418,30 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect((await call(`${base}/environments/major?deleteData=true`, { method: 'DELETE' })).status).toBe(409);
     expect(storeOf(ref6).get(env)).toEqual(rows('a'));
 
-    // Once the rollback point is gone and the move's copy on it is swept, the next serve deletes it.
+    // The rollback point goes, and the move's copy on it is swept.
     expect((await call(`/tenants/${t}/scopes/${snapshot.id}`, { method: 'DELETE' })).status).toBe(200);
     for (const copy of await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: env })) {
       if (copy.scriptRef === ref5 && copy.state !== 'done') await host.admin.settleScopeScriptCopy(staff, t, env, ref5, copy.moveId, 'done');
     }
+    // Not while the scope that was moved from it lives, whatever the ledger says of its copy there.
+    await serve(v62.id);
+    expect(await host.admin.getScopeRecord(staff, t, env)).toMatchObject({ servingRef: ref6, verticalVersionId: v62.id });
+    expect(deletes.filter((d) => d.startsWith(ref5))).toEqual([]);
+    expect((await named()).earlierMajors).toEqual([expect.objectContaining({ ref: ref5 })]);
+    // A script the ledger names for no living scope goes. No flow drops an entry, so the test does.
+    const directory = (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
+    directory.prepare('DELETE FROM scope_script_copies WHERE scope_id = ? AND script_ref = ?').run(env, ref5);
+    // One that is another app's by now is in no list of this app's scopes: the scripts are asked for by name.
+    const away = (scriptRef: string) => {
+      const at = { tenantId: t, scopeId: scopeId.parse(ulid()) };
+      return { copies: [{ ...at, scriptRef, state: 'done' as const }], scopes: [{ id: at.scopeId, tenantId: t, status: 'active' as const, servingRef: 'elsewhere', vertical: 'other' }], environmentRefs: [] };
+    };
+    const holds = vi.spyOn(host.admin, 'scriptHolds').mockImplementation(async (_actor, input) => away(input.refs.find((r) => r === ref5) ?? 'none'));
+    await serve(v62.id);
+    expect((await named()).earlierMajors).toEqual([expect.objectContaining({ ref: ref5 })]);
+    expect((await call(`${base}/environments/major?deleteData=true`, { method: 'DELETE' })).status).toBe(409);
+    expect(await host.admin.getScopeRecord(staff, t, env)).toMatchObject({ status: 'active' });
+    holds.mockRestore();
     // A delete the namespace fails never fails the serve (the review on #4036): served, and the script kept for the next one.
     deleteFails = true;
     await serve(v62.id);
@@ -380,6 +452,47 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(deletes.filter((d) => d.startsWith(ref5))).toEqual([`${ref5}?force=true`]);
     expect((await named()).earlierMajors).toEqual([]);
     expect(deletes).not.toContain(`${ref6}?force=true`);
+
+    // Asked again after the reap: a scope moved off the script meanwhile keeps it, and the name still goes.
+    vi.spyOn(host.admin, 'scriptHolds').mockResolvedValueOnce({ copies: [], scopes: [], environmentRefs: [] })
+      .mockImplementationOnce(async (_actor, input) => away(input.refs.find((r) => r === ref6) ?? 'none'));
+    const gone = await call(`${base}/environments/major?deleteData=true`, { method: 'DELETE' });
+    expect([gone.status, await gone.json()]).toEqual([200, expect.objectContaining({ removed: true, scriptKept: expect.stringContaining('was moved from it') })]);
+    expect(deletes).not.toContain(`${ref6}?force=true`);
+    vi.restoreAllMocks();
+  });
+
+  it('serves a newer major to an environment whose script was given a class an earlier version declared, and names it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const v1 = await push('1.0.0', 'g1', 'ledger');
+    const slug = v1.verticalSlug;
+    await host.admin.setVerticalListed(staff, slug, true);
+    const [v11, v12, v2] = [await push('1.1.0', 'g1', 'ledger', ['NotesDO']), await push('1.2.0', 'g1', 'ledger'), await push('2.0.0', 'g1', 'ledger')];
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const env: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: env, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'next') });
+    await host.admin.activateScope(staff, t, env);
+    await host.admin.bindScopeVersion(staff, t, env, v1.id);
+    storeOf(await archiveOf(slug, v1.id)).set(env, rows('a'));
+    expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'next' }) })).status).toBe(201);
+    /** Served over `from`, whose classes it changes, under the review of that change. */
+    const serve = async (versionId: string, from?: string) => {
+      const review = from && ((await (await call(`${base}/versions/${versionId}/migrations?base=${from}`)).json()) as { review: unknown }).review;
+      const res = await app.request(`${base}/environments/next/serve`, {
+        method: 'POST', headers: asBuilder(t), body: JSON.stringify({ versionId, ...(review ? { acknowledge: { migrationChange: true, review } } : {}) }),
+      });
+      expect(res.status, await res.clone().text()).toBe(200);
+      return (await res.json()) as Record<string, unknown>;
+    };
+    // 1.1.0 gives its script the class and 1.2.0 declares it no longer: served in place, so nothing is left.
+    await serve(v1.id);
+    await serve(v11.id, v1.id);
+    expect(await serve(v12.id, v11.id)).not.toHaveProperty('classesLeft');
+    const script = (await host.admin.getScopeRecord(staff, t, env))!.servingRef!;
+    const next = await serve(v2.id);
+    expect(next).toMatchObject({ classesLeft: { vertical: slug, script, classes: ['NotesDO'] } });
+    expect(next.notes).toContain(`Left behind: what NotesDO holds, which an earlier version declared, stays on the script it left (${script}).`);
+    expect(await host.admin.getScopeRecord(staff, t, env)).toMatchObject({ verticalVersionId: v2.id });
   });
 
   it('refuses a serve for a name that is no environment, before anything is uploaded', async () => {

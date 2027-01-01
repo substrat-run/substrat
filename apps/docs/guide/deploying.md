@@ -189,22 +189,20 @@ deliberately won't let you bind for yourself:
 
 - `sendsEmail` — set it (`"sendsEmail": true`) if your app sends transactional mail
   (password resets, verification, invites). You get **no** `send_email` binding: a dispatch
-  script can't hold one, and the sandbox refuses it. Instead the platform sends on your behalf
-  through a relay, and your code just uses the ordinary `EmailTransport` seam. The declaration is a **request**;
-  it does nothing until a staff member grants the `emailSender` capability in the console.
-  Mail goes out from the platform's address unless you ask otherwise: construct the
-  `PlatformRelayEmailTransport` with `sender: 'from'` and the message is sent as its own
-  `from.email`, through the tenant's connected mailbox that covers it, with any attachments named
-  by id (`{ attachmentId }`). An address none of the tenant's connections covers is refused, never
-  sent as the platform instead. Send from your worker, not from inside a Durable Object: sending
-  as a tenant address needs the platform to know which app is calling.
+  script can't hold one, and the sandbox refuses it. Instead your operation asks, and the platform
+  sends on your behalf. The declaration is a **request**: nothing is sent until the team that owns
+  the app turns on **Send email** in the dashboard, under **Settings → Permissions**.
 
-  **Mail that an operation sends belongs in the operation.** The relay call above happens
-  outside your transaction: if the operation fails after it, the mail has still gone, and a
-  send that fails is not retried. Call `requestEmail(ctx, { to, subject, html, text, from?,
-  fromName?, attachments?, about?, subjectId? })` from `@substrat-run/kernel` inside the operation instead.
-  It writes the send into the same transaction, so a failed operation sends nothing. Once the
-  operation commits, the platform sends the mail through the same two routes as the relay. It
+  **Send from an operation.** Call `requestEmail(ctx, { to, subject, html, text, from?,
+  fromName?, attachments?, about?, subjectId? })` from `@substrat-run/kernel` inside it.
+  It writes the send into the same transaction, so a failed operation sends nothing.
+
+  Mail goes out from the platform's address unless you name a `from`. Then it is sent as that
+  address, through the tenant's connected mailbox that covers it, with any attachments named
+  by id (`{ attachmentId }`). An address none of the tenant's connections covers is refused, never
+  sent as the platform instead.
+
+  Once the operation commits, the platform sends the mail. It
   retries a throttled or failing provider (waiting as long as the provider's `Retry-After` asks)
   and then reports the result as an event your module can consume:
 
@@ -215,19 +213,23 @@ deliberately won't let you bind for yourself:
   Each event names the `request` id that `requestEmail` returned. It is written on the `about`
   entity when you name one, so that entity's history shows the mail. If the recipient is a
   person in your data, pass their `subjectId`. The queued send holds their address and the
-  message, and erasing that subject cancels a send that has not gone yet and removes both. The direct relay stays for
-  code that has no operation around it, such as the auth-server's sign-in mail.
+  message, and erasing that subject cancels a send that has not gone yet and removes both.
 
-  If the mail carries something that works as a key, such as a confirmation link, a password
-  reset or a sign-in link, pass `clearOnSettle: true`. Once the send is over (sent, refused or
-  given up), the platform removes the subject and both bodies from the queued send, in the same
-  step that records the result. The record of who was written to, when, and how it ended stays.
-  Say how long the link or code works with `expiresAt` (a time at most 48 hours ahead). The mail then waits
+  Once the send is over (sent, refused or given up), the platform removes the subject, both bodies and the
+  attachments from the queued send, in the same step that records the result. This happens to every mail.
+  The recipient's address and the reason a mail was refused stay for at least 14 days, until the scope is
+  next visited, and are then removed too. When it was sent, how it ended and what it was `about` stay. If
+  your app needs the text or the address for longer, keep them in a table of your own. An app gets this when
+  it is built with the platform release that carries it. Copies already taken, such as backups and exports, keep
+  what they hold.
+
+  If the mail carries something that works as a key, such as a confirmation link, a password reset or a
+  sign-in link, say how long it works with `expiresAt` (a time at most 48 hours ahead). The mail then waits
   for the platform's daily mail quota for as long as it is valid, and is not sent once it has passed. Without
   it a mail the quota refuses is tried for about three hours and then given up. With it, the link or code stays in
   the waiting request until the mail is sent or its time passes, and is removed then. Set it only once the platform
   you run on has it: an older platform refuses the mail for good.
-  Add `clearAlso: ['fromName']` (or `'attachments'`, `'about'`) to remove those too. Until the
+  Pass `clearOnSettle: true` with `clearAlso: ['fromName']` (or `'about'`) to remove those at once too. Until the
   send is over the message is kept, because the platform reads it to send, so a backup taken in
   that window still holds it.
 
@@ -239,7 +241,7 @@ deliberately won't let you bind for yourself:
 - `provisions` — the apps your manager app creates tenants of (the tenant-provisioner
   request), turned on the same way (`setVerticalTenantProvisioner`).
 - `usesModels` — set it (`"usesModels": true`) if your app answers with a language model.
-  This is the one request answered with a **binding** rather than a relay: the platform appends
+  This is the one request answered with a **binding**: the platform appends
   `env.AI` — its own model runtime, on its own AI account — to your script. You still hold no
   credential, and you still cannot bind `ai` yourself; the allowlist refuses that, and the
   platform adds the binding after checking what *you* declared. Two switches have to agree for it
@@ -469,6 +471,41 @@ left in the old script is deleted by the platform's scheduled sweep, the same fo
 `substrat scope rebind` onto another lineage. If you want a way back, snapshot or back up the
 scope **before** the move; the old copy is not kept as one.
 
+A move to another script carries the scope's own database, and the scope's rows in the app's
+`IdentityDO`: who signs in, open invites, the owner's seat and the settings delivered to it. Where the
+version a scope runs declares any other Durable Object class of its own, or its manifest cannot be read,
+the move is refused with **409** and the scope stays where it is. It is also refused while another site of
+the same team runs in the same script, and where the script it leaves or the one it goes to was uploaded
+before the platform could move these rows: push the app again, and move it then. So there is no moving back
+to such an older script. A `scope rebind` onto another app takes the sign-in setting
+along, and its answer names the other settings, which are set again there. It is refused while the version the
+scope runs binds a D1 database by id in its `wrangler` config and the other app's served version does not bind
+that same id. That is asked of a rebind that takes the scope's data along; one that leaves it behind
+(`--abandon-data`, for a scope that never came up) is not asked. Within the same app nothing changes.
+
+A script keeps every class it was ever given, with what the class holds, also after a later version of the app
+stops declaring it. A move within the app, such as an update to a new major, goes on and leaves that behind: the
+answer names the class and the script it stays on (`classesLeft`), and so does the move's row in the admin log.
+Platform staff and the app's publisher read the names; a team that only installed the app reads that something of
+the app's own stayed behind (`{ "withheld": true }`). Where no record says which classes the script was given,
+`classes` is `null`: something may have stayed, and the platform cannot say what.
+
+A rebind onto another app is refused with **409** until its request names each such class in `leaveClasses`. The
+CLI has no flag for it, so send it to the API: `POST /tenants/:tenantId/scopes/:scopeId/rebind-vertical`.
+
+```json
+{ "vertical": "acme/helpdesk-two", "leaveClasses": ["NotesDO"] }
+```
+
+Only a class the running version no longer declares can be named there. A name that is not such a class is
+refused, and so is the rebind when the platform has no record of the script's classes. What a class left behind
+holds stays only as long as that script does.
+
+A preview's version bind carries the database alone, and so does a push onto
+an existing preview, whose answer names what stayed. `adopt-serving` and `scope rebind` also refuse a scope whose
+parent or child scopes would stay behind. A promote still goes through, and lists the installs it left
+where they were in `installsNotMoved`.
+
 ### A rebind answers one review {#a-rebind-answers-one-review}
 
 `substrat scope rebind <scopeId> --to <vertical>` moves a scope onto another app's serving
@@ -503,6 +540,10 @@ differ, and the token to acknowledge with, but not the SQL.
 The dashboard's and the console's Move dialogs read the same review before they ask, show the
 migrations, and send each install's token with the acknowledgement. When a version changes under
 them, they read it again and ask again from scratch.
+
+A team's own list of [outside hosts](/platform/dashboard) is kept per app, and a rebind does not take
+it along: the list that counts is the team's for the app it moved onto, if it has one. These lists are
+saved and not in effect today, so none of them restricts a scope yet.
 
 The compatibility rule is the promote's: `--ack-migrations` without a token is refused when the
 digests differ, and the refusal says to upgrade to a CLI release whose `substrat scope rebind`
@@ -635,6 +676,15 @@ of either that changes the database is refused until a person acknowledges how m
 many teams, go without a copy (`--no-copy <installs>:<teams>`). The refusal gives counts only and names
 no team, and it asks again if either count has grown.
 
+If other teams have installs of your private app, those that run the version you replace are copied
+too, after your own. The release tells you how many, and never which. If they are too many to copy in
+one release, or you release without a copy, they are acknowledged in the same counts.
+
+**A release does not copy suspended and archived installs.** It says how many there are: your own by
+status, and those of other teams as one number. Each is copied before it is made active again. An app
+built with `@substrat-run/adapter-cloudflare` 0.308.0 or later migrates such an install only after that.
+One built with an older version may migrate it sooner, without a copy.
+
 A copy is a backup of the install's data, kept for 30 days. It holds what was there when it was
 taken, and it does not hold attachments. What people write between the copy and the migration is
 covered by the [rewind](/concepts/deploying#backup-restore-and-backout). An install whose data must
@@ -654,6 +704,12 @@ review shows always agree. A CLI whose digest covers the SQL and its declaration
 unaffected; one from before the SQL was hashed is refused at push, and the refusal says to upgrade
 it. Versions stored before the control plane derived the digest are derived the same way when they
 are next read, so a promote compares derived digests on both sides.
+
+When only one of the two versions keeps sign-in in `IdentityDO` and the app has installs, the review
+and the promote's answer (`warnings`) say so, and the promote goes on. A store the app's script never
+had starts empty, so nobody who signed in before is known in it. Saving **Identity** in the dashboard
+gives an install its sign-in settings in that store. It does not bring back the owner or anyone else
+who had access.
 
 A version whose manifest carries no migrations gives the platform nothing to compare: one pushed
 before manifests carried them, or one whose SQL is over what a manifest carries, which

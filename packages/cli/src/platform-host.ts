@@ -16,7 +16,6 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
 import {
   PLATFORM_HOST_DATA_MODULE,
   PLATFORM_HOST_MODULE,
@@ -25,6 +24,7 @@ import {
   type PlatformHostBuildState,
 } from '@substrat-run/contracts';
 import { emitEntry, versionAt } from './entry.js';
+import { resolveFromApp } from './push.js';
 import { workspaceRootOf } from './source-snapshot.js';
 
 export interface PlatformHostRelease {
@@ -207,29 +207,6 @@ async function declaresCheckout(dir: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** The file `specifier` names when imported from `dir` under the `node` and `import` conditions, or null. */
-async function resolveFromApp(dir: string, specifier: string): Promise<string | null> {
-  let found: string | null = null;
-  await build({
-    stdin: { contents: '', resolveDir: dir, loader: 'js' },
-    platform: 'node',
-    format: 'esm',
-    write: false,
-    nodePaths: [],
-    logLevel: 'silent',
-    plugins: [{
-      name: 'substrat-resolve-from-app',
-      setup(b) {
-        b.onStart(async () => {
-          const r = await b.resolve(specifier, { kind: 'import-statement', resolveDir: dir });
-          found = r.errors.length === 0 && r.path !== '' && !r.external ? r.path : null;
-        });
-      },
-    }],
-  });
-  return found;
 }
 
 /** The line `substrat push` prints for the host it packaged. */

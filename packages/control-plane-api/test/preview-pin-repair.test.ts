@@ -102,6 +102,7 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
         if (wipeAnswerLost) throw new ControlPlaneError(502, "reading the vertical's answer to wipe-carried failed (reset)");
         return 'unfenced';
       },
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       // A deployment built before the fenced wipe holds no kept copies.
       keptCopy: async () => null,
@@ -294,7 +295,9 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
     expect(await sinceStart(a.scopeId, 'setScopeServingRef')).toBe(clearsBefore + 1);
     const clear = (await host.admin.auditLog(staff, { scopeId: scopeId.parse(a.scopeId), action: 'setScopeServingRef' })).at(-1)!;
     expect(clear.before).toEqual({ servingRef: SERVING });
-    expect(clear.after).toEqual({ servingRef: null });
+    // Neither script here can be held still for a move, nothing on record says which classes the one it left was
+    // given beside the version's own, and the row says both.
+    expect(clear.after).toEqual({ servingRef: null, sourceNotSealed: true, targetNotHeld: true, classesLeft: { vertical: slug, script: SERVING, classes: null } });
     expect(clear.actor).toBe(staff);
   });
 
@@ -358,6 +361,9 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
 
   it('a pin that fails to clear after the bind is retried from the still-serving script', async () => {
     const stuck = await legacyPreview('legacy-stuck', v1, 'stuck-row');
+    const usual = app;
+    // The clear's answer may be a lost one, so its copy is wiped once the clear can no longer land.
+    app = createControlPlaneApi({ ...baseOptions(), authenticate: UNSAFE_devPlatformActorAuth(), moveSealTimes: { sealMs: 600, flipMs: 300 } });
     const clear = vi.spyOn(host.admin, 'setScopeServingRef').mockRejectedValueOnce(new Error('pin clear unavailable'));
     try {
       const out = await pass();
@@ -366,6 +372,7 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
       // #1722: the bind landed but the route did not move, so the copy the route reaches stays.
       expect(rowsOf(SERVING, stuck.scopeId)).toEqual([['stuck-row']]);
     } finally {
+      app = usual;
       clear.mockRestore();
     }
     storeOf(SERVING).set(stuck.scopeId, table('stuck-row', 'after-failed-clear'));
@@ -603,6 +610,7 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
         ...baseOptions(),
         authenticate: UNSAFE_devPlatformActorAuth(),
         resolveVerticalRef: async (ref: string) => (ref === GONE ? gone : deployment(ref)),
+        listNamespaceScripts: async () => [SERVING],
       });
       const sid = (await legacyPreview('kept-gone', v1, 'row')).scopeId;
       const discard = { script: GONE, action: 'discard', acknowledge: { discard: true } };

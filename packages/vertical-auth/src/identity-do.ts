@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { SignUpRate } from './sign-up-rate.js';
 import {
   SITE_REGISTRY_DDL,
   recordSite as recordSiteRow,
@@ -61,7 +62,7 @@ import {
 export type { InviteRow, MemberBinding } from './member-directory.js';
 import { PEOPLE_DDL, migratePeople, sqlPeopleStore, type CallLoginCopy, type LoginCopy } from './people.js';
 import type { PersonErasure, PersonProfile } from '@substrat-run/contracts';
-import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry } from './session-refresh.js';
+import { forgetUnboundRefresh, SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry, type RefreshPut } from './session-refresh.js';
 import { ENDED_SESSION_DDL, sqlEndedSessions } from './ended-sessions.js';
 import type { LogoutToken, SessionRef } from '@substrat-run/oidc-rp';
 
@@ -70,6 +71,9 @@ import type { LogoutToken, SessionRef } from '@substrat-run/oidc-rp';
  * the configured OIDC issuer; this DO maps verified subjects to scope principals
  * and retains ownership, invites, sites, and the relying party's session secret.
  */
+/** An app setting's own name, the only kind of delivered setting the platform removes. */
+const REMOVABLE_SETTING = /^[A-Z][A-Z0-9_]*$/;
+
 const SCHEMA_STATEMENTS: string[] = [
   // The PROVIDER-AGNOSTIC identity directory (`identity`: a verified `sub` → the Substrat
   // PrincipalId it maps to, per scope — K-22, the same login is a different principal in each
@@ -113,6 +117,9 @@ const SCHEMA_STATEMENTS: string[] = [
 export type IdentityDoEnv = Record<string, never>;
 
 export class IdentityDO extends DurableObject<IdentityDoEnv> {
+  /** Open sign-up's per-minute count (#2773): in this object's memory, forgotten on an eviction. */
+  private readonly signUpRate = new SignUpRate();
+
   constructor(ctx: DurableObjectState, env: IdentityDoEnv) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -136,6 +143,18 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
         'INSERT OR REPLACE INTO scope_config (scope_id, key, value) VALUES (?, ?, ?)',
         scopeId, key, value,
       );
+    }
+  }
+
+  /**
+   * Remove settings the platform delivered to one scope (the dashboard's Env tab removing a value), so
+   * `getScopeConfig` no longer carries them and the app reads each as unset. Only an app setting's own
+   * name is removed: a `substrat:` entry, or any key that is not one, is left as it is, whoever asks.
+   */
+  async removeScopeConfig(scopeId: string, keys: string[]): Promise<void> {
+    for (const key of keys) {
+      if (!REMOVABLE_SETTING.test(key)) continue;
+      this.ctx.storage.sql.exec('DELETE FROM scope_config WHERE scope_id = ? AND key = ?', scopeId, key);
     }
   }
 
@@ -336,6 +355,14 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     bindPersonaRow(this.registrySql, scopeId, sub, principal);
   }
 
+  /**
+   * Take one of this scope's per-minute newcomer admissions (#2773), asked before anything is written
+   * for them. False once the install's `limit` is spent, and always for a limit of 0.
+   */
+  async takeSignUp(scopeId: string, limit: number): Promise<boolean> {
+    return this.signUpRate.take(scopeId, limit, Date.now());
+  }
+
   /** Bind a newcomer an open sign-up admitted (#3378), first write wins: the principal `sub` is bound to now. */
   async bindNewcomer(scopeId: string, sub: string, principal: string): Promise<string> {
     return bindNewcomerRow(this.registrySql, scopeId, sub, principal);
@@ -454,13 +481,17 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
    * binding was there. `unbindMember` in `places.ts` pairs it with telling the identity pool.
    */
   async unbind(scopeId: string, sub: string): Promise<boolean> {
-    return unbindSubjectRow(this.registrySql, scopeId, sub);
+    const had = unbindSubjectRow(this.registrySql, scopeId, sub);
+    if (had) forgetUnboundRefresh(this.registrySql, [sub]);
+    return had;
   }
 
   /** Remove all of a principal's bindings in this scope, returning their subjects so the
    * caller can report each absent place. A removal cannot miss a login behind a scan cap. */
   async unbindPrincipal(scopeId: string, principal: string): Promise<string[]> {
-    return unbindPrincipalRow(this.registrySql, scopeId, principal);
+    const subs = unbindPrincipalRow(this.registrySql, scopeId, principal);
+    forgetUnboundRefresh(this.registrySql, subs);
+    return subs;
   }
 
   /** The subjects bound in this scope, at most `limit` — the whole set a places repair sends. */
@@ -514,7 +545,15 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
 
   /** `PeopleStore.forget` (K-63): a person's login and seat rows, removed when their master erased them. */
   async forgetPerson(scopeId: string, principal: string): Promise<PersonErasure> {
-    return sqlPeopleStore(this.registrySql).forget(scopeId, principal);
+    // The logins the copies of the master's answers know them by, read before those rows go.
+    const logins = [...this.registrySql.exec(
+      `SELECT sub FROM person_login WHERE scope_id = ? AND principal = ?
+       UNION SELECT sub FROM person_call_login WHERE scope_id = ? AND principal = ?`,
+      scopeId, principal, scopeId, principal,
+    )].map((r) => r.sub as string);
+    const removed = await sqlPeopleStore(this.registrySql).forget(scopeId, principal);
+    forgetUnboundRefresh(this.registrySql, logins);
+    return removed;
   }
 
   /** `PeopleStore.markErased` (K-63): the master erased this person; a late admission write is refused. */
@@ -546,8 +585,8 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
   }
 
   /** `RefreshStore.put`: keep, or replace with a rotated one, a session's refresh token. */
-  async putSessionRefresh(sid: string, entry: RefreshEntry): Promise<void> {
-    return sqlRefreshStore(this.registrySql).put(sid, entry);
+  async putSessionRefresh(sid: string, entry: RefreshEntry, how?: RefreshPut): Promise<void> {
+    return sqlRefreshStore(this.registrySql).put(sid, entry, how);
   }
 
   /** `RefreshStore.delete`: forget a session's refresh token, at logout or when it is refused. */
@@ -570,6 +609,7 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
 export type IdentityStub = {
   setScopeConfig(scopeId: string, entries: Array<{ key: string; value: string }>): Promise<void>;
   getScopeConfig(scopeId: string): Promise<Record<string, string>>;
+  removeScopeConfig(scopeId: string, keys: string[]): Promise<void>;
   deleteScopeConfig(scopeId: string): Promise<void>;
   authWiring(scopeId: string, session?: SessionRef): Promise<{ config: Record<string, string>; sessionSecret: string; endedBy: string[] }>;
   recordSite(scopeId: string, slug: string, name: string): Promise<void>;
@@ -593,6 +633,7 @@ export type IdentityStub = {
   boundPrincipal(scopeId: string, sub: string): Promise<string | null>;
   bindPersona(scopeId: string, sub: string, principal: string): Promise<void>;
   bindNewcomer(scopeId: string, sub: string, principal: string): Promise<string>;
+  takeSignUp(scopeId: string, limit: number): Promise<boolean>;
   ownerClaimTarget(scopeId: string): Promise<string | null>;
   recordOwnerClaim(scopeId: string, principal: string, link: OwnerClaimLinkRow): Promise<{ previous: string | null } | null>;
   ownerClaimMatches(scopeId: string, tokenHash: string): Promise<boolean>;
@@ -628,7 +669,7 @@ export type IdentityStub = {
   personProfile(scopeId: string, principal: string): Promise<PersonProfile | null>;
   savePersonProfile(scopeId: string, principal: string, profile: PersonProfile | null): Promise<void>;
   sessionRefresh(sid: string): Promise<RefreshEntry | null>;
-  putSessionRefresh(sid: string, entry: RefreshEntry): Promise<void>;
+  putSessionRefresh(sid: string, entry: RefreshEntry, how?: RefreshPut): Promise<void>;
   deleteSessionRefresh(sid: string): Promise<void>;
   recordLogout(token: LogoutToken): Promise<void>;
   sessionEndedBy(session: SessionRef): Promise<string[]>;

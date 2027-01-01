@@ -373,6 +373,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['tenants', 'serving_checked_at TEXT'],
   ['tenants', 'serving_notice TEXT'],
   ['tenants', 'background_paused_until TEXT'],
+  ['tenants', 'egress_policies TEXT'],
   ['hostnames', 'custom_hostname_id TEXT'],
   ['hostnames', 'validation_records TEXT'],
   ['_substrat_tenant_tuples', 'revoked_at TEXT'],
@@ -435,6 +436,8 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['peer_bindings', 'contracts TEXT'],
   // K-63: the tenant bound the target as the caller's people master.
   ['peer_bindings', 'people INTEGER'],
+  // #5537: the storage class of the script a stranded copy is in.
+  ['scope_script_copies', 'stranded_class TEXT'],
 ];
 /** Added by `buildDirectorySchema` after #1764's held-back statements, which create the first table. */
 const COLUMNS_ADDED_AFTER_HELD: readonly (readonly [string, string])[] = [

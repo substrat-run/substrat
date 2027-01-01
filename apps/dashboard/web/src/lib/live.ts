@@ -14,7 +14,7 @@ import type { DashboardClient, reads } from './api.generated';
 export { act, useLive } from '@substrat-run/app-client/react';
 export { reads } from './api.generated';
 
-/** As often as `useAutoRefresh` asks for the lists that are not read this way yet. */
+/** The clock of a read this file names no other clock for. */
 const POLL_EVERY_MS = 30_000;
 /**
  * The clock of a read is what asking costs, not how much the page wants it fresh (#4454). Every ask is a
@@ -25,7 +25,7 @@ const POLL_EVERY_MS = 30_000;
  *
  * - Telemetry (traffic, health, metrics): two minutes. The worker answers these from a one-minute cache,
  *   so asking more often than that would not be fresher, only louder.
- * - The failure record: five minutes. Hundreds of rows, and nobody waits for them by the second.
+ * - The failure record and the findings inbox: five minutes. Hundreds of rows, and nobody waits for them by the second.
  * - A window that has ended (`until` named): an hour. Its answer cannot change, so the clock only keeps a
  *   long-open tab from showing a window the control plane has since dropped.
  * - Usage and billing (`readMeteredUsage`, `readPlatformUsage`): ten minutes. They are figures per closed day,
@@ -49,6 +49,8 @@ const EVERY_MS: Partial<Record<keyof typeof reads, number>> = {
   readPlatformUsage: USAGE_EVERY_MS,
   listDeploymentIssues: SELDOM_EVERY_MS,
   listDeploymentFailures: SELDOM_EVERY_MS,
+  listFindings: SELDOM_EVERY_MS,
+  listFindingRules: SELDOM_EVERY_MS,
 };
 
 const everyOf = (read: ReadOf<unknown>): number => {

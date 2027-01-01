@@ -125,14 +125,21 @@ export const repositoryAssociationRequest = repositoryAssociation.extend({ repla
 export type RepositoryAssociationRequest = z.infer<typeof repositoryAssociationRequest>;
 
 /**
+ * Whether the app was made or worked on in the builder, answered only when asked for. For a hosted
+ * project it is that project's own fact. With no project, or a `github` one, it is given only as `true`:
+ * a project of the app's that was worked on there has been removed.
+ */
+const madeInBuilder = z.boolean().optional();
+
+/**
  * Which repository a vertical's project builds from. `none`: the vertical has no project yet, and a
  * submitted source's first build would create a hosted one. `github`: the team's own repository.
  * `artifacts`: a hosted repository, which a connected GitHub repository does not replace.
  */
 export const projectRepositoryStatus = z.discriminatedUnion('state', [
-  z.object({ state: z.literal('none') }),
-  z.object({ state: z.literal('github'), projectId: z.string().min(1), owner: z.string(), repo: z.string(), branch: z.string(), directory: z.string() }),
-  z.object({ state: z.literal('artifacts'), projectId: z.string().min(1), branch: z.string() }),
+  z.object({ state: z.literal('none'), madeInBuilder }),
+  z.object({ state: z.literal('github'), projectId: z.string().min(1), owner: z.string(), repo: z.string(), branch: z.string(), directory: z.string(), madeInBuilder }),
+  z.object({ state: z.literal('artifacts'), projectId: z.string().min(1), branch: z.string(), madeInBuilder }),
 ]);
 export type ProjectRepositoryStatus = z.infer<typeof projectRepositoryStatus>;
 
@@ -216,9 +223,15 @@ export const SOURCE_REQUEST_BYTES_MAX = SOURCE_BYTES_MAX + 8 * 1024 * 1024;
 export const SOURCE_STREAM_TYPE = 'application/x-substrat-source';
 export const SOURCE_STREAM_END = 0x00;
 
+/** The indexes and triggers the app's migrations lose. For a warning only, so a list that is no list is read as none. */
+const lostObjects = z
+  .array(z.object({ key: z.string(), type: z.enum(['index', 'trigger']), unique: z.boolean(), name: z.string(), table: z.string() }))
+  .optional()
+  .catch(undefined);
+
 /** What a build's data-loss replay (#2321) came to, as a release reports it. */
 export const sourceDataLossCheck = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('passed'), authored: z.number().int().nonnegative() }),
+  z.object({ status: z.literal('passed'), authored: z.number().int().nonnegative(), lostObjects }),
   z.object({ status: z.literal('skipped'), why: z.string() }),
   z.object({
     status: z.literal('incomplete'),
@@ -228,6 +241,7 @@ export const sourceDataLossCheck = z.discriminatedUnion('status', [
     message: z.string(),
     /** Migrations passed over, the ones after them judged. A builder older than this names none. */
     skipped: z.array(z.object({ key: z.string(), message: z.string() })).optional(),
+    lostObjects,
   }),
 ]);
 
@@ -467,7 +481,8 @@ export type PlatformSwitch = (typeof PLATFORM_SWITCHES)[number];
 
 /**
  * Sent by the control plane with every request to the build service: which of `PLATFORM_SWITCHES` are
- * `on` in the control plane's own environment, comma-separated, empty when none is. The build service
+ * on in the control plane's own environment for the app the request builds, comma-separated, empty when none
+ * is (`SCOPE_FACETS` may name apps there). The build service
  * refuses a request whose switches it does not share before anything is built, naming the setting
  * (`platformSwitchesDisagreement`). Absent, a control plane from before it, nothing is compared.
  */
@@ -620,7 +635,11 @@ export interface SourceBuildService {
    * association, the `github` project created for it when there was none. An existing project is
    * never re-pointed. Optional: a control plane given a service without it answers 501.
    */
-  repository?(tenantId: string, slug: string, association?: RepositoryAssociationRequest): Promise<RepositoryAssociationResult>;
+  repository?(
+    tenantId: string, slug: string, association?: RepositoryAssociationRequest,
+    /** `madeInBuilder` asks for that field of the status, which costs the builder a read of the project's chats. */
+    asks?: { madeInBuilder?: boolean },
+  ): Promise<RepositoryAssociationResult>;
   /**
    * The studio workspace kept for one scope (D-94), which is deleted when the scope is reaped. Both
    * refuse while a turn or a build runs in it, for the caller to repeat, and a workspace that holds

@@ -72,7 +72,7 @@ export const COMMANDS: Readonly<Record<string, { flags: readonly string[]; envir
   scope: {
     environment: true,
     flags: env(
-      'json', 'abandon-data', 'ack-export-break', 'ack-migrations', 'canonical', 'full', 'snapshot', 'system-held',
+      'json', 'abandon-data', 'accept-empty-cells', 'accept-schema-loss', 'ack-export-break', 'ack-migrations', 'canonical', 'full', 'snapshot', 'system-held',
       'domain', 'file', 'out', 'principal', 'review', 'role', 'surface', 'to', 'version', 'vertical',
     ),
   },

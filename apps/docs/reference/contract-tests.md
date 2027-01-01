@@ -102,9 +102,10 @@ Every adapter suite takes the same `(adapterName, makeFixture)` pair, except
 which is not an adapter suite at all — a store driver runs it against its runner, and the
 package holds it on the trivial driver in its own `test/`; the one thing that varies is which
 checker the fixture is built with, and the table says which and why. Every
-suite above is one an *adapter* runs. One more, `entityCheckConformanceSuite`, holds an
-**app or published module** to its declarations rather than an adapter to the contract, and has
-[its own section](#the-entity-check-kit) below. The complete adapter wiring — every suite,
+suite above is one an *adapter* runs. Two more hold an **app** rather than an adapter, and each has
+its own section below: `entityCheckConformanceSuite` holds an app or published module to
+[its declared entity checks](#the-entity-check-kit), and `paymentLandingConformanceSuite` holds an app
+that takes payments to [filing them by `checkoutId`](#the-payment-landing-suite). The complete adapter wiring — every suite,
 with the reason beside each — is
 [`packages/adapter-sqlite/test/contract.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/contract.test.ts),
 except six suites each mounted in a file of its own, with a Cloudflare twin of the same
@@ -217,6 +218,10 @@ adapter gets it wrong:
   cases: a dump missing kernel-spine tables, a child table sorting before its parent,
   a target already holding FK-related rows, and scope-level grants that must be re-pointed
   at the destination;
+- a dump names each module table's indexes, triggers and views and says which of those kinds it
+  looked for, and a copy, import or restore keeps them; a load that cannot keep them is refused
+  before anything is dropped, naming what the scope has that would be gone, unless a person gives
+  a reason (`schemaCarryContractSuite` and `moduleObjectsContractSuite` hold the rest of it);
 - `bindScopeVersion` snapshots a migration-changing rebind **and only that** — the
   digest is the gate;
 - the GC sweep reaps exactly the expired forks, and `gcSnapshots: false` skips it.
@@ -457,6 +462,42 @@ wrote down:
 And three guards keep the receipt honest: an `alsoGrant` or `coEntities` entry naming an
 operation the kit does not drive fails (a stale note reads as coverage), and a suite that
 generated no pair at all fails — silence must not read as success.
+
+## The payment landing suite
+
+A payment connector lands an outcome **at least once**, so an app may be told of the same payment
+twice. An app that lands checkouts runs this over its own landing operation:
+
+```ts
+import { paymentLandingConformanceSuite } from '@substrat-run/contract-tests';
+
+paymentLandingConformanceSuite('shop', async () => ({
+  openOrder: async () => ({ reference: await newOrder(), amount: '10.00', currency: 'SEK' }),
+  land: (change) => connection.invoke('shop/record-payment', change),
+  checkouts: (reference) => rowsOf(reference), // every row, not made unique on the way
+  isPaid: async (reference) => (await orderOf(reference)).paidAt !== null,
+  effects: (reference) => releasesOf(reference), // what must not happen twice
+}));
+```
+
+| Case | Lands | Holds |
+|---|---|---|
+| The same payment twice | `paid`, then `paid` again with a later `observedAt` | one row, and the payment's effect once |
+| An older status late | `processing`, `paid`, then `processing` again | still paid, nothing more set off |
+| Two checkouts, one order | `failed` for the first, `paid` for the second, then `failed` and a late `processing` for the first | a row each, the first still failed, and the order paid |
+
+The second landing is never an exact copy: the connector reads the provider again each time, so
+`observedAt` moves, and `paidAt` with it when there was nothing to charge. An app that compares the
+whole message, or goes by a time alone, fails here.
+A landing that throws on a repeat fails too, since the connector would send it again.
+
+The contract asks for a row for every checkout that lands, also one that failed.
+
+It does not check that the app refuses a test payment (`live`), or an amount that is not the order's.
+Compare amounts as decimals (`compareDecimal`), never as text: a provider's carries its currency's
+decimals, so an order of `10` is paid with `10.00`.
+[`packages/adapter-sqlite/test/payment-landing.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/payment-landing.test.ts)
+runs it over a small shop, whose landing operation is the shape to copy.
 
 ## `connectorTestFetch` — the third party, in memory
 

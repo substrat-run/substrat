@@ -4,9 +4,11 @@
  * deployment is handed, and answer the control plane's status and body as they came. This is a test
  * fixture, not a pattern to copy.
  *
- * `POST /api/callbacks/hook` stores this scope's `fixture.hook` connection with the signing secret the
- * person typed into the page (it is sent once, to the platform, and never stored here or echoed), and binds it
- * to this scope: a deployed webhook takes the provider's calls for it once `CONNECTOR_WEBHOOKS` is on.
+ * `POST /api/callbacks/hook` stores the team's `fixture.hook` connection with the signing secret the person typed
+ * into the page (it is sent once, to the platform, and never stored here or echoed), and keeps its id. It does not
+ * bind it: the module declares the landing for every install (`src/module.ts` leaves `bind` out), so the platform's
+ * next connector pass binds it, and an app that asks for the bind itself is refused. Once it is bound, and `CONNECTOR_WEBHOOKS` is on, the provider's calls land here. A second press replaces the secret of the
+ * same connection, which stays bound.
  * `POST /api/callbacks/idp` asks the platform for the consent round of `fixture.idp` and answers the address to
  * send the browser to (a one-time signed state, shown once); it works once `APP_CONNECTOR_OAUTH` is on and
  * the platform holds the app's OAuth client.
@@ -61,14 +63,15 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { stub, nodeFor }: Ent
       label: 'connector-callbacks fixture',
       secret: { signingSecret },
       externalAccountRef: 'fixture-hook',
+      // Only the platform can make the address a provider calls, and it answers it to a request that asks.
+      webhookAddress: true,
       createdBy: principal,
     });
-    const connectionId = (made.body as { connectionId?: unknown } | null)?.connectionId;
+    const { connectionId, webhookAddress } = (made.body ?? {}) as { connectionId?: unknown; webhookAddress?: unknown };
     if (made.status !== 200 || typeof connectionId !== 'string') return c.json({ step: 'store', status: made.status, body: made.body }, made.status === 200 ? 502 : (made.status as 400));
-    const bound = await post(cp, '/internal/connections/bind', { tenantId: node.tenantId, scopeId: node.scopeId, connectionId, boundBy: principal });
-    if (bound.status !== 200) return c.json({ step: 'bind', connectionId, status: bound.status, body: bound.body }, bound.status as 400);
     await scope.invoke('callbacks/remember-connection', { provider: 'fixture.hook', connectionId });
-    return c.json({ step: 'done', connectionId });
+    // Shown once to the person who asked, and kept nowhere. Null where the platform takes no webhook.
+    return c.json({ step: 'done', connectionId, webhookAddress: typeof webhookAddress === 'string' ? webhookAddress : null });
   });
 
   app.post('/api/callbacks/idp', async (c) => {

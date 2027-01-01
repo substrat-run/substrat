@@ -1,6 +1,6 @@
 import { connectionProbe } from '@substrat-run/contracts';
 import { describe, expect, it } from 'vitest';
-import { probeIcsSecret, runIcsCall } from '../src/index.js';
+import { icsCallOptionsOf, probeIcsSecret, runIcsCall } from '../src/index.js';
 import { ADDRESS, boundFetch, feedServer, fixture, scopeWorld } from './world.js';
 
 const TOKEN = 'private-0f1e2d3c4b5a69788796a5b4c3d2e1f0';
@@ -40,6 +40,9 @@ describe('probeIcsSecret', () => {
     server.answer(503);
     expect(await probe()).toMatchObject({ ok: false, refused: false, error: "the calendar's server answered 503" });
     expect(await probe('ftp://calendar.google.com/x')).toMatchObject({ ok: false, refused: true });
+    // The egress of the script stopped a hop to another host: the calendar reads in process, so it is not a refusal.
+    const egressRefused = (async () => ({ ok: false, status: 403, text: async () => '', json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0), body: null, headers: { get: (n: string) => (n.toLowerCase() === 'x-substrat-egress' ? 'refused' : null) } })) as never;
+    expect(await probeIcsSecret({ url: ADDRESS }, { fetch: boundFetch(egressRefused, { url: ADDRESS }) })).toMatchObject({ ok: false, refused: false, error: expect.stringContaining('another host') });
   });
 });
 
@@ -66,5 +69,10 @@ describe('runIcsCall', () => {
     await expect(runIcsCall(sweep, { fetch })).rejects.toThrow(/sweep is not served/);
     await expect(runIcsCall({ role: 'probe-candidate', provider: 'shopify', secret: { url: ADDRESS } }, { fetch })).rejects.toThrow(/serves ics/);
     await expect(runIcsCall({ role: 'probe-candidate', provider: 'ics', secret: { url: ADDRESS }, config: { host: 'x' } }, { fetch })).rejects.toThrow(/unknown iCal configuration/);
+    // The one option a call configures is how many changes a pass lands, which a platform repeating a pass in chunks sets.
+    expect(icsCallOptionsOf({ landingsPerPass: '50' })).toEqual({ landingsPerPass: 50 });
+    expect(icsCallOptionsOf({ landingBytesPerPass: '262144' })).toEqual({ landingBytesPerPass: 262144 });
+    expect(() => icsCallOptionsOf({ landingBytesPerPass: '0' })).toThrow(/landingBytesPerPass/);
+    for (const bad of ['0', '501', '1.5', 'many']) expect(() => icsCallOptionsOf({ landingsPerPass: bad })).toThrow(/landingsPerPass/);
   });
 });

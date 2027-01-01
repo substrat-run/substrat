@@ -96,6 +96,8 @@
       // K-69, step 4.2: a connection's own sweep object, owned and handed back.
       { "name": "CONNECTION_SWEEP_TEST", "class_name": "ConnectionSweepTestDO" },
       { "name": "CONNECTION_SWEEP_UNOWNED", "class_name": "ConnectionSweepUnownedDO" },
+      { "name": "CONNECTION_SWEEP_LIMITED", "class_name": "ConnectionSweepLimitedDO" },
+      { "name": "CONNECTION_SWEEP_SHARED", "class_name": "ConnectionSweepSharedDO" },
       // K-69's safety net (#3540): the tenant due index, and due-work objects noting into it.
       { "name": "TENANT_DUE_INDEX_TEST", "class_name": "TenantDueIndexTestDO" },
       { "name": "TENANT_DUE_INDEXED_WORK", "class_name": "TenantDueIndexedWorkDO" },
@@ -149,6 +151,12 @@
       { "name": "CADENCE_DUE_SWEEPER", "class_name": "CadenceDueSweeperDO" },
       // K-69, K-74: the same, with executor first attempts on the alarm too — cadence-due.test.ts.
       { "name": "FIRST_DUE_SCOPE", "class_name": "FirstDueScopeDO" },
+      // Two scripts of one app, for moving a scope between them — moved-scope-reconcile.test.ts.
+      { "name": "MOVED_FROM_SCOPE", "class_name": "MovedFromScopeDO" },
+      { "name": "MOVED_TO_SCOPE", "class_name": "MovedToScopeDO" },
+      // One class per script a scope is moved between — test/move-window-fixture.ts.
+      { "name": "MOVE_WINDOW_A_SCOPE", "class_name": "MoveWindowAScopeDO" },
+      { "name": "MOVE_WINDOW_B_SCOPE", "class_name": "MoveWindowBScopeDO" },
       // #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts.
       { "name": "SCOPE_TYPES_SCOPE", "class_name": "ScopeTypesScopeDO" },
       // K-74: scopes that hand off to a delivery broker, the brokers, and scopes with none bound —
@@ -317,7 +325,7 @@
     },
     {
       "tag": "v28",
-      "new_sqlite_classes": ["ConnectionSweepTestDO", "ConnectionSweepUnownedDO"]
+      "new_sqlite_classes": ["ConnectionSweepTestDO", "ConnectionSweepUnownedDO", "ConnectionSweepLimitedDO", "ConnectionSweepSharedDO"]
     },
     {
       "tag": "v29",
@@ -452,6 +460,14 @@
     {
       "tag": "v61",
       "new_sqlite_classes": ["SleepNetSweeperDO"]
+    },
+    {
+      "tag": "v62",
+      "new_sqlite_classes": ["MovedFromScopeDO", "MovedToScopeDO"]
+    },
+    {
+      "tag": "v63",
+      "new_sqlite_classes": ["MoveWindowAScopeDO", "MoveWindowBScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

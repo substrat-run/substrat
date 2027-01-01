@@ -311,6 +311,20 @@ describe('transferScope (#2450)', () => {
       expect(ended).toHaveLength(1);
     });
 
+    it('a first page the source refuses, or whose answer is lost, ends the capture it may have opened', async () => {
+      for (const status of [409, 504]) {
+        const { source, ended } = capturingSource({ pages: 2, batches: [] });
+        const asked: unknown[] = [];
+        source.exportScopePage = async (_id, _cursor, opts) => {
+          asked.push(opts?.capture);
+          throw new ControlPlaneError(status, 'refused');
+        };
+        await expect(beginTransfer({ source, dest: stagingDest().dest }, { from, to })).rejects.toMatchObject({ status });
+        expect(ended).toEqual(asked);
+        expect(asked).toHaveLength(1);
+      }
+    });
+
     it('a one-page copy whose catch-up throws in its first request gives up its stage and capture', async () => {
       const { source, ended } = capturingSource({ pages: 1, batches: [{ tables: [], final: true }], fails: 0 });
       const { dest, staged, discarded } = stagingDest();

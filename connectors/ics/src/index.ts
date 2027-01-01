@@ -12,6 +12,7 @@ export { googleCalendarIdOf, icsFeedUrl, IcsFeedUrlError, icsServiceOf, withoutA
 export { icsContentLine, IcsParseError, icsText, parseIcs, type IcsComponent, type IcsProperty } from './ics.js';
 export { IcsZones, icsDurationMs, icsWhen, type CalendarTime, type IcsWhen } from './time.js';
 export { runIcsCall, icsCallOptionsOf, type IcsCallDeps, type IcsScopeDoor } from './call.js';
+export { ICS_SCRIPT_ROLES, ICS_SCRIPT_SWEEP, serveIcsCall, type IcsScriptAnswer } from './remote.js';
 
 /**
  * The iCal connector (#3562) — one calendar, read from its **secret iCal address**, landed in a
@@ -104,6 +105,8 @@ export interface IcsRowFailure {
   error: string;
   firstFailedAt: string;
   failedAt: string;
+  /** The pass that last tried it, where the platform repeats a pass in calls (`passId`): once a pass. */
+  pass?: string;
 }
 
 /** Where one scope's sweep stands. */
@@ -133,6 +136,11 @@ export interface IcsSyncResult {
   /** Events the feed carries that cannot be read as events (no UID, no start). */
   unreadable: number;
   unreadZones: string[];
+  /**
+   * What identifies the feed this pass read (its etag, else a digest of its text), only where the call asks
+   * ({@link IcsConnectorOptions.reportVersion}): a platform that repeats a pass in chunks stops when it moves.
+   */
+  version?: string;
 }
 
 export interface IcsConnectorOptions {
@@ -141,6 +149,19 @@ export interface IcsConnectorOptions {
   now?: () => number;
   /** {@link ICS_LANDINGS_PER_PASS} by default. */
   landingsPerPass?: number;
+  /**
+   * The most bytes of changes one pass lands (their JSON), besides {@link landingsPerPass}: event texts can be long, and
+   * a platform that lands through a door lives by that door's time. Unset, a pass is bounded by count alone.
+   */
+  landingBytesPerPass?: number;
+  /**
+   * Set where a platform repeats one pass in calls (the connector's script): the pass's id. An event the app refused at
+   * this fingerprint in this pass is not tried again in it, so its attempts are spent one a pass as they are in
+   * process, and a call's budget counts what was tried, not only what landed.
+   */
+  passId?: string;
+  /** Answer {@link IcsSyncResult.version}. Set by the connector's script, never by the configuration. */
+  reportVersion?: boolean;
   /** {@link ICS_MAX_FEED_BYTES} by default. */
   maxFeedBytes?: number;
 }
@@ -180,6 +201,11 @@ async function fetchFeed(fetch: FetchLike, feed: IcsFeedUrl, validators: { etag:
   if (validators?.lastModified) headers['if-modified-since'] = validators.lastModified;
   const res = await fetch(feed.url, { method: 'GET', headers });
   if (res.status === 304 && validators !== null) return { notModified: true };
+  // The platform's egress stopped a hop to another host than the one the address names (a calendar that moved).
+  // That is this call's reach, not the address being reset: it still reads in process, where redirects are followed.
+  if (res.status === 403 && header(res, 'x-substrat-egress') === 'refused') {
+    throw new IcsFeedError('the calendar sent the request on to another host, which is not reached from here; the address itself is not refused', res.status);
+  }
   if ([401, 403, 404, 410].includes(res.status)) throw new IcsFeedRefusal(res.status);
   if (!res.ok) throw new IcsFeedError(`the calendar's server answered ${res.status}`, res.status);
   const length = Number(header(res, 'content-length'));
@@ -215,6 +241,18 @@ function feedOf(secret: Readonly<Record<string, string>>): IcsFeedUrl {
 }
 
 const encoder = new TextEncoder();
+/**
+ * What identifies the feed this pass read: its etag, else a digest of what the events say, never of the raw text.
+ * A feed that stamps each download (DTSTAMP, a generated header) differs byte for byte on every read, which would
+ * read as "the feed moved" and end a pass after two chunks; the events' own fingerprints are what a landing is by.
+ */
+async function feedVersion(etag: string | null, events: readonly IcsEventUpsert[]): Promise<string> {
+  if (etag !== null) return `etag:${etag}`;
+  const lines = (await Promise.all(events.map(async (e) => `${e.eventId}:${await fingerprint(e)}`))).sort();
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(lines.join('\n'))));
+  return `sha256:${[...digest.slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
 async function fingerprint(change: IcsEventUpsert): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(change))));
   return [...digest.slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -320,9 +358,23 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
   let removed = 0;
   let more = false;
   let stop: unknown;
+  let bytes = 0;
+  let tried = 0;
+  const byteBudget = options.landingBytesPerPass ?? Infinity;
+  /** What counts against the budget: what landed, or, where a pass is repeated in calls, everything tried. */
+  const spent = (): number => (options.passId === undefined ? upserts + removed : tried);
+  /** Whether one more change fits the pass: by count, and by bytes once something has been tried. */
+  const fits = (change: IcsEventChange): boolean => {
+    if (spent() >= budget) return false;
+    if (spent() > 0 && bytes + JSON.stringify(change).length > byteBudget) return false;
+    return true;
+  };
+  /** The app refused this change at this fingerprint earlier in this same pass. */
+  const refusedThisPass = (id: string, fp: string): boolean => options.passId !== undefined && failing.get(id)?.fingerprint === fp && failing.get(id)?.pass === options.passId;
 
   /** Land one change. False when the app refused this record; a failure that is not the record's own throws. */
   const land = async (change: IcsEventChange, fp: string): Promise<boolean> => {
+    tried++;
     try {
       await ctx.land(change);
       failing.delete(change.eventId);
@@ -339,6 +391,7 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
         error: said,
         firstFailedAt: held?.fingerprint === fp ? held.firstFailedAt : at,
         failedAt: at,
+        ...(options.passId === undefined ? {} : { pass: options.passId }),
       });
       return false;
     }
@@ -350,10 +403,12 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
       if (seen.get(event.eventId) === fp) continue;
       const held = failing.get(event.eventId);
       if (held?.fingerprint === fp && held.attempts >= ICS_ROW_ATTEMPTS) continue;
-      if (upserts + removed >= budget) {
+      if (refusedThisPass(event.eventId, fp)) continue;
+      if (!fits(event)) {
         more = true;
         break;
       }
+      bytes += byteBudget === Infinity ? 0 : JSON.stringify(event).length;
       if (await land(event, fp)) {
         seen.set(event.eventId, fp);
         upserts++;
@@ -362,11 +417,13 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
     const inFeed = new Set(events.map((e) => e.eventId));
     for (const eventId of more ? [] : seen.ids()) {
       if (inFeed.has(eventId)) continue;
-      if (upserts + removed >= budget) {
+      if (refusedThisPass(eventId, 'removed')) continue;
+      const change: IcsEventChange = { change: 'removed', connectionId: key.connectionId, calendarId: key.calendarId, eventId, observedAt: now() };
+      if (!fits(change)) {
         more = true;
         break;
       }
-      const change: IcsEventChange = { change: 'removed', connectionId: key.connectionId, calendarId: key.calendarId, eventId, observedAt: now() };
+      bytes += byteBudget === Infinity ? 0 : JSON.stringify(change).length;
       if (await land(change, 'removed')) {
         seen.delete(eventId);
         removed++;
@@ -406,6 +463,7 @@ export async function syncIcsScope(ctx: ScopedConnectionContext, options: IcsCal
     skipped: synced.failing.filter((f) => f.attempts >= ICS_ROW_ATTEMPTS).length,
     unreadable: unreadable.length,
     unreadZones: synced.unreadZones,
+    ...(options.reportVersion ? { version: await feedVersion(fetched.etag, events) } : {}),
   };
 }
 

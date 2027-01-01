@@ -28,6 +28,7 @@ describe('delivery policy (K-74, A4)', () => {
       pauseMs: 30_000,
       maxPauseMs: 600_000,
       slowDownMs: 5_000,
+      minSlowDownMs: 1_000,
       maxSlowDownMs: 3_600_000,
       deadLetterRetentionMs: 14 * DAY,
       deliveredRetentionMs: DAY,
@@ -56,6 +57,11 @@ describe('delivery policy (K-74, A4)', () => {
     // A throw that cannot even be turned into text is still read, and its status still counts.
     const unreadable = Object.assign(Object.create(null) as object, { status: 503 });
     expect(classifyFailure(unreadable)).toEqual({ kind: 'retry', error: 'delivery failed (the error could not be read)', status: 503 });
+  });
+
+  it('reads a receiver that keeps a message and asks again later as a wait, whatever else it carries', () => {
+    expect(classifyFailure(new DeliveryFailure('following', { waitMs: 30_000 }))).toEqual({ kind: 'wait', error: 'following', afterMs: 30_000 });
+    expect(classifyFailure(new DeliveryFailure('following', { waitMs: 30_000, status: 503 }))).toMatchObject({ kind: 'wait', afterMs: 30_000 });
   });
 
   it('grows the backoff to its cap, and jitter only ever shortens a wait', () => {

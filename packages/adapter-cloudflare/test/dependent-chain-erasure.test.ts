@@ -34,6 +34,8 @@ const down = new Set<string>();
 const knowsNoOne = new Set<string>();
 
 const deployment = {
+  // An app that keeps nobody's sign-in.
+  signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
   erasePerson: async (input: { scopeId: string; principal: string }) => {
     asks.push(`${input.scopeId}:${input.principal}`);
     if (down.has(input.scopeId)) throw new ControlPlaneError(503, 'the deployment is down');

@@ -222,7 +222,7 @@ describe('attachment surface (cloudflare host)', () => {
   // code and a vertical answered it 400. `list` writes too here: the wiped grants deny the read,
   // and recording that denial is the refused write. A module set with migrations never gets this
   // far — its first call fails closed re-applying them — hence the migration-free class.
-  it('a wiped carried copy refuses an attachment write as invoke does: conflict, its own sentence', async () => {
+  it('a wiped carried copy refuses an attachment write as invoke does: conflict, the moved sentence', async () => {
     const bucket = fakeBucket();
     const host = new CloudflareScopeHost({
       scope: env.WIPED_COPY_SCOPE,
@@ -263,12 +263,13 @@ describe('attachment surface (cloudflare host)', () => {
         (e: unknown) => ({ code: errorCodeOf(e), message: (e as Error).message }),
       );
     const invoked = await refusalOf((async () => (await host.getScope(editor, t, s)).invoke('wiped/touch', { docId: 'd1' }))());
-    expect(invoked).toEqual({ code: 'conflict', message: expect.stringMatching(/carried to another script and wiped/) });
+    // Refused when the door opens, before anything of the call ran: the reason the router reads.
+    expect(invoked).toEqual({ code: 'conflict', message: expect.stringMatching(/no longer the one served/) });
     expect(await refusalOf(put('after'))).toEqual(invoked);
     expect(await refusalOf((async () => (await host.attachments(editor, t, s)).list(d1))())).toEqual(invoked);
-    // A remove finds no record — it went with the wipe — so it writes nothing and answers null.
-    expect(await (await host.attachments(editor, t, s)).remove(rec.id)).toBeNull();
-    // The refused upload's bytes were deleted again; only the pre-wipe object remains.
+    // A remove is refused the same way, when the door opens: it writes nothing.
+    expect(await refusalOf((async () => (await host.attachments(editor, t, s)).remove(rec.id))())).toEqual(invoked);
+    // The refused upload stored no bytes; only the pre-wipe object remains.
     expect([...bucket.objs.keys()]).toEqual([`scope/${s}/att/${rec.id}`]);
   });
 

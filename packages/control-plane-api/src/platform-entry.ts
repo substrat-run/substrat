@@ -31,10 +31,17 @@
  */
 import {
   PLATFORM_BROKER_BINDING,
+  kernelScopeOf,
+  type PlatformActorId,
+  type Scope,
+  type ScopeStatus,
   PLATFORM_BROKER_CLASS,
   PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_TWO_FORMS_KEY,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
+  PLATFORM_LAKE_PRUNE_ASK_MARK,
+  PLATFORM_LAKE_PRUNE_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_FACET_EGRESS_ENTRYPOINT,
   PLATFORM_HOST_DATA_MODULE,
@@ -61,7 +68,9 @@ import {
   type PlatformHostBuild,
   type PlatformHostBuildState,
 } from '@substrat-run/contracts';
+import type { HostAdmin } from '@substrat-run/kernel';
 import type { VerticalBundle } from './deploy.js';
+import { runningVersionOf } from './platform-scope-stores.js';
 import {
   PLATFORM_ENTRY_ALS_FALLBACK,
   PLATFORM_ENTRY_ALS_IMPORT,
@@ -70,6 +79,9 @@ import {
   PLATFORM_ENTRY_SOURCE,
   PLATFORM_FACET_EGRESS_MODULE,
   PLATFORM_FACET_EGRESS_SOURCE,
+  PLATFORM_IDENTITY_BINDING,
+  PLATFORM_IDENTITY_CLASS,
+  PLATFORM_IDENTITY_SOURCE,
   PLATFORM_SWEEPER_MODULE,
   PLATFORM_SWEEPER_SOURCE,
   PLATFORM_BROKER_MODULE,
@@ -90,6 +102,12 @@ export {
   PLATFORM_SWEEPER_MODULE,
 };
 
+/**
+ * The identity store's module, in front of a bundle that binds the store. Known by name one release before
+ * the first upload carried it: a release that does not know the name counts the module as the app's own.
+ */
+export const PLATFORM_IDENTITY_MODULE = 'substrat-platform-identity.js';
+
 /** The modules the uploader adds to a bundle; an archive script read back carries them too. */
 export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_ENTRY_MODULE,
@@ -98,7 +116,34 @@ export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_PASS_BOX_MODULE,
   PLATFORM_ROUTES_MODULE,
   PLATFORM_FACET_EGRESS_MODULE,
+  PLATFORM_IDENTITY_MODULE,
 ]);
+
+/** A module's name as a path from the script root, lower-cased: `./x.js`, `a/../X.js` and `x.js` are one name. */
+const modulePathOf = (name: string): string => {
+  const path: string[] = [];
+  for (const part of name.replaceAll('\\', '/').split('/')) {
+    if (part === '..') path.pop();
+    else if (part !== '' && part !== '.') path.push(part);
+  }
+  return path.join('/').toLowerCase();
+};
+
+/** The first of these names that is reserved for a module the platform adds, however it is spelled. */
+export const reservedModuleName = (names: Iterable<string>): string | undefined => {
+  for (const name of names) if (PLATFORM_MODULES.has(modulePathOf(name))) return name;
+  return undefined;
+};
+
+/**
+ * A module of the app's own under a reserved name, in a bundle read back from its script. The uploader adds
+ * its modules under the exact names and only where the platform's entry wraps the bundle, so a reserved name
+ * spelled another way is the app's own, and so is any reserved name in a bundle the entry does not wrap.
+ */
+export const ownReservedModule = (bundle: Pick<VerticalBundle, 'entry' | 'modules'>): string | undefined => {
+  const wrapped = platformEntrySkipReason(bundle) === undefined;
+  return bundle.modules.find((m) => reservedModuleName([m.name]) !== undefined && !(wrapped && PLATFORM_MODULES.has(m.name)))?.name;
+};
 
 /** The line `invocationLog` writes, as it appears in any build: `substrat:"invocation"`. */
 const WRITES_THE_LINE = /substrat['"]?\s*:\s*["']invocation["']/;
@@ -134,6 +179,10 @@ export function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<
 /**
  * Why a bundle is uploaded without the platform's entry, or `undefined` when it gets one.
  * Exported for the upload's own tests and for anyone asking why a script is not wrapped.
+ *
+ * Asked again of every bundle read back from its script, where the answer must be the one its upload got:
+ * `ownReservedModule` takes the platform's modules in a bundle this skips for the app's own. A change that
+ * skips a bundle wrapped before it stops every stored version of that shape from being uploaded again.
  */
 export function platformEntrySkipReason(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): string | undefined {
   if (bundle.entry === PLATFORM_ENTRY_MODULE) {
@@ -306,27 +355,236 @@ export function platformBrokerSweepHandOffDecision(
 }
 
 /**
+ * Whether an upload carries a kernel scope, read from EVERY module the app uploads (the platform's own wrapper excluded) and from
+ * nothing the app declares about itself. See `kernelScopeOf` in contracts: `true`, `false`, or `unknown`, which refuses.
+ */
+export function platformKernelScopeDecision(bundle: Pick<VerticalBundle, 'modules'>): ReturnType<typeof kernelScopeOf> {
+  return kernelScopeOf(bundle.modules, PLATFORM_MODULES);
+}
+
+/** What {@link kernelScopeRunning} reads of the host. */
+export interface InstallsReader {
+  listScopes(actor: PlatformActorId, filter?: { vertical?: string; status?: ScopeStatus[]; limit?: number }): Promise<readonly Pick<Scope, 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>[]>;
+  versionManifest(actor: PlatformActorId, verticalSlug: string, versionId: string): Promise<string | null>;
+  getVersion(actor: PlatformActorId, versionId: string, verticalSlug?: string): Promise<{ deploymentRef: string | null; verticalSlug?: string } | undefined>;
+}
+
+/** The most installs one check lists; a list that reaches it was cut, and is refused, never passed (accepted: an app with that many installs is refused by design). */
+export const INSTALLS_READ = 200;
+/** The most distinct unrecorded versions one check reads a stored bundle of; more is in doubt, and refused. */
+export const BUNDLES_READ = 10;
+/** Every status a scope can still hold rows in: all but the reaped tombstone. */
+export const SCOPE_STATUSES_WITH_ROWS: ScopeStatus[] = ['provisioning', 'active', 'suspended', 'archiving', 'archived'];
+
+/** Whether a version's manifest records `platformKernelScope: false`, the platform's own mark of a version with none. */
+async function recordedKernelFree(admin: InstallsReader, actor: PlatformActorId, slug: string, versionId: string): Promise<boolean> {
+  const json = await admin.versionManifest(actor, slug, versionId);
+  const manifest: unknown = json === null ? null : JSON.parse(json);
+  return manifest !== null && typeof manifest === 'object' && Reflect.get(manifest, 'platformKernelScope') === false;
+}
+
+/**
+ * Why `versionId` is not KNOWN to carry no kernel scope, or `undefined` when it is: recorded `platformKernelScope: false`, or a
+ * stored bundle {@link kernelScopeOf} reads as having none (an app that never had a scope, pushed before the key existed, is not
+ * locked out). A missing or unreadable bundle is in doubt.
+ */
+async function notKnownKernelFree(
+  admin: InstallsReader,
+  actor: PlatformActorId,
+  slug: string,
+  versionId: string,
+  fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
+): Promise<string | undefined> {
+  if (await recordedKernelFree(admin, actor, slug, versionId)) return undefined;
+  const ref = (await admin.getVersion(actor, versionId, slug))?.deploymentRef;
+  if (!ref || !fetchModules) return `version ${versionId} has no stored bundle the platform can read`;
+  let verdict: ReturnType<typeof kernelScopeOf>;
+  try {
+    verdict = kernelScopeOf(await fetchModules(ref), PLATFORM_MODULES);
+  } catch {
+    return `the stored bundle of version ${versionId} could not be read`;
+  }
+  return verdict.kernelScope === false ? undefined : `version ${versionId}, which installs run, carries a kernel scope or could not be told apart from one`;
+}
+
+/**
+ * K-74: why a version with no kernel scope may not replace what installs of `slug` run, or `undefined` when it may. Such a version
+ * leaves a kernel scope's undelivered rows, and the drain's work for them, with nowhere to go, and the plane cannot see those rows
+ * from here. So it is refused while any install RUNS a version not KNOWN to have none ({@link notKnownKernelFree}). Every scope
+ * counts, copies and previews included (a copy's records still need the old path), in every status but `reaped`. An install on no
+ * version, more than {@link BUNDLES_READ} unrecorded versions, and a list cut at {@link INSTALLS_READ} are all in doubt: refused.
+ */
+export async function kernelScopeRunning(
+  admin: MoveGateAdmin,
+  actor: PlatformActorId,
+  slug: string,
+  fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
+): Promise<string | undefined> {
+  const installs = await admin.listScopes(actor, { vertical: slug, status: SCOPE_STATUSES_WITH_ROWS, limit: INSTALLS_READ });
+  if (installs.length >= INSTALLS_READ) return `it has ${INSTALLS_READ} or more installs, more than the platform lists at once`;
+  const running = await runningVersionsOf(admin, actor, installs.map((sc) => ({ ...sc, vertical: slug })));
+  return versionsNotKnownKernelFree(admin, actor, slug, running, fetchModules);
+}
+
+/**
+ * Why the versions the given scopes run are not ALL known to carry no kernel scope, or `undefined`: a scope on no version, more than
+ * {@link BUNDLES_READ} unrecorded versions, a missing or unreadable bundle, or a version with the scope are in doubt.
+ */
+export async function versionsNotKnownKernelFree(
+  admin: InstallsReader,
+  actor: PlatformActorId,
+  slug: string,
+  versionIds: readonly (string | null)[],
+  fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
+): Promise<string | undefined> {
+  if (versionIds.some((id) => !id)) return 'an install runs no recorded version';
+  const unrecorded: string[] = [];
+  for (const id of new Set(versionIds as string[])) {
+    if (!(await recordedKernelFree(admin, actor, slug, id))) unrecorded.push(id);
+  }
+  if (unrecorded.length > BUNDLES_READ) return `installs run ${unrecorded.length} versions with no record of a kernel scope, more than the platform reads the bundles of`;
+  for (const id of unrecorded) {
+    const why = await notKnownKernelFree(admin, actor, slug, id, fetchModules);
+    if (why) return why;
+  }
+  return undefined;
+}
+
+/** What {@link kernelFreeMoveRefusal} reads of the host. */
+export type MoveGateAdmin = InstallsReader & Pick<HostAdmin, 'verticalServing' | 'listEnvironments'>;
+
+/**
+ * The version each scope RUNS, in order: the serving pointer's (or an earlier major's) for a scope on a serving script, the bound one
+ * for a scope on none, and for a scope on a named environment's own script the environment's (or its earlier major's), read once
+ * per tenant and app. A script none of those names is `null`, which a reader treats as in doubt. The pointer is read once.
+ */
+export async function runningVersionsOf(
+  admin: Pick<MoveGateAdmin, 'verticalServing' | 'listEnvironments'>,
+  actor: PlatformActorId,
+  scopes: readonly Pick<Scope, 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>[],
+): Promise<(string | null)[]> {
+  const pointers = new Map<string, ReturnType<HostAdmin['verticalServing']>>();
+  const once = { verticalServing: (a: PlatformActorId, v: string) => pointers.get(v) ?? (pointers.set(v, admin.verticalServing(a, v)), pointers.get(v)!) } as Pick<HostAdmin, 'verticalServing'>;
+  const envs = new Map<string, ReturnType<HostAdmin['listEnvironments']>>();
+  const out: (string | null)[] = [];
+  for (const sc of scopes) {
+    let id = (await runningVersionOf(once, actor, sc)).versionId;
+    if (id === null && sc.servingRef && sc.vertical && sc.tenantId) {
+      const key = `${sc.tenantId}/${sc.vertical}`;
+      if (!envs.has(key)) envs.set(key, admin.listEnvironments(actor, sc.tenantId, sc.vertical));
+      for (const e of await envs.get(key)!) {
+        id = e.serving?.ref === sc.servingRef ? e.serving.versionId : (e.earlierMajors?.find((m) => m.ref === sc.servingRef)?.versionId ?? id);
+        if (id !== null) break;
+      }
+    }
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * K-74, the one check, asked BEFORE anything moves wherever code comes to run under scopes: a promote, a serve in place, an
+ * environment's serve, a move onto a serving script (adopt-serving, adopt-major, a move to another app) and a pin. A scope on a
+ * serving script runs what that script serves, and a serve re-uploads it before any bind, so a check at the bind is too late.
+ * (The adapter's own rebind at a promote runs only for a version with no archive script, which is never recorded kernel-free, and a
+ * provisioning path binds a scope that holds no data yet.)
+ *
+ * Refused when the target version is recorded as carrying no kernel scope and any of `scopes` RUNS a version not known to have
+ * none: what runs is the serving pointer's version, or an earlier major's, for a scope with a serving reference
+ * (`runningVersionOf`), and the bound version otherwise. A target not so recorded, and a scope already running the target, are
+ * never refused here. `target.slug` is the target's app; a scope's own version is read under the scope's app.
+ */
+export async function kernelFreeMoveRefusal(
+  admin: MoveGateAdmin,
+  actor: PlatformActorId,
+  target: { slug: string; versionId: string },
+  scopes: readonly Pick<Scope, 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>[],
+  fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
+): Promise<string | undefined> {
+  if (!(await recordedKernelFree(admin, actor, target.slug, target.versionId))) return undefined;
+  const byApp = new Map<string, (string | null)[]>();
+  const named = scopes.filter((sc) => sc.vertical);
+  const runs = await runningVersionsOf(admin, actor, named);
+  named.forEach((sc, i) => {
+    if (runs[i] === target.versionId) return;
+    byApp.set(sc.vertical!, [...(byApp.get(sc.vertical!) ?? []), runs[i]!]);
+  });
+  for (const [app, ids] of byApp) {
+    const why = await versionsNotKnownKernelFree(admin, actor, app, ids, fetchModules);
+    if (why) {
+      return `this version carries no kernel scope, but installs of this app may run one (${why}): their undelivered messages would have nowhere to go. Nothing was uploaded and nothing moved. Keep the kernel scope in this version, or retire those installs first`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * K-69 (#3540): whether a version's scopes can take the outbox prune over from the pass, decided once at
+ * push and recorded with the version (`platformLakePruneHandOff`), as the sweeper's report hand-off is.
+ * Only a version supplied the broker can (a scope's lake is the broker's only then), and only one whose
+ * scope object carries {@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}. Never a refusal: such a version's scopes
+ * stay in the pass's visits.
+ */
+export function platformLakePruneHandOffDecision(
+  broker: { supply: boolean },
+  bundle: Pick<VerticalBundle, 'modules'>,
+): { supply: boolean } {
+  if (!broker.supply) return { supply: false };
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_LAKE_PRUNE_HANDOFF_MARK)) return { supply: true };
+  return { supply: false };
+}
+
+/**
+ * K-74: whether a version's scopes ask for their own outbox prune ({@link PLATFORM_LAKE_PRUNE_ASK_MARK}), decided once at
+ * push and recorded (`platformLakePruneAsk`). Only a version supplied the broker can. Never a refusal.
+ */
+export function platformLakePruneAskDecision(
+  broker: { supply: boolean },
+  bundle: Pick<VerticalBundle, 'modules'>,
+): { supply: boolean } {
+  if (!broker.supply) return { supply: false };
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_LAKE_PRUNE_ASK_MARK)) return { supply: true };
+  return { supply: false };
+}
+
+/**
  * K-74, H (#3473): where the plane requires it (`brokerHandOffRequired`), the refusal of a version
  * whose scopes would still need the drain, or undefined. The drain can be retired only once no
  * version needs it; a push of one would otherwise put its scopes back on the drain, and the census
  * (`brokerRetirementVerdict`) would never stay ready. Read from the two decisions above, so a version
  * is refused exactly where it would have been recorded without the broker or without the hand-off.
- * An issuer (`provides: ['oidc-issuer']`) runs no kernel scope and is never refused here. A version
- * accepted before the setting is never refused at a later upload: only a push asks.
+ * An issuer (`provides: ['oidc-issuer']`) runs no kernel scope and is never refused here, and neither is
+ * an upload with no kernel scope at all ({@link platformKernelScopeDecision}): it has nothing to deliver.
+ * That exemption covers this gate only. An upload the platform cannot tell is refused, in doubt.
+ * A version accepted before the setting is never refused at a later upload: only a push asks.
  */
 export function brokerHandOffRefusal(
   required: boolean,
-  declared: { provides?: readonly string[] },
+  declared: { provides?: readonly string[]; bindings?: DeployManifest['bindings'] },
   broker: { supply: boolean },
   handOff: { supply: boolean },
+  kernel: ReturnType<typeof kernelScopeOf> = { kernelScope: true },
 ): string | undefined {
   if (!required || declared.provides?.includes('oidc-issuer')) return undefined;
+  if (kernel.kernelScope === false) return undefined;
+  if (kernel.kernelScope === 'unknown') {
+    return (
+      'this platform could not tell whether this version carries a kernel scope, so it cannot tell whether it needs the ' +
+      `platform's delivery broker (${kernel.why}). A binary module (wasm, bytes) is the usual cause: ship it as text if you can, otherwise this version is refused by design, and staff decide`
+    );
+  }
   if (!broker.supply) {
+    const own = declared.bindings?.some((b) => b.name === PLATFORM_BROKER_BINDING || (b.type === 'durable_object_namespace' && b.class_name === PLATFORM_BROKER_CLASS));
+    if (own) {
+      return (
+        "this version cannot take the platform's delivery broker: its worker binds a broker of its own. This platform no " +
+        'longer accepts a version whose messages need the old delivery path. Remove the broker binding of your own, and push again'
+      );
+    }
     return (
       "this version cannot take the platform's delivery broker: its @substrat-run/adapter-cloudflare predates the " +
-      'broker, or its worker binds a broker of its own. This platform no longer accepts a version whose messages need ' +
-      'the old delivery path. Update @substrat-run/adapter-cloudflare to 0.255.0 or later, remove any broker binding ' +
-      'of your own, and push again'
+      'broker. This platform no longer accepts a version whose messages need the old delivery path. ' +
+      'Update @substrat-run/adapter-cloudflare to 0.255.0 or later, and push again'
     );
   }
   if (!handOff.supply) {
@@ -337,6 +595,25 @@ export function brokerHandOffRefusal(
     );
   }
   return undefined;
+}
+
+/**
+ * K-74, H (#3473): whether a version already pushed still needs the drain, read from what its push recorded: the
+ * question {@link brokerHandOffRefusal} asks of a new one, and `brokerRetirementVerdict` of a running one. A version
+ * recorded as carrying no kernel scope has nothing to deliver. One whose manifest is missing or does not parse needs it, in doubt.
+ * The caller leaves an issuer's app out.
+ */
+export async function versionNeedsDrain(admin: Pick<InstallsReader, 'versionManifest'>, actor: PlatformActorId, slug: string, versionId: string): Promise<boolean> {
+  const json = await admin.versionManifest(actor, slug, versionId);
+  let manifest: unknown = null;
+  try {
+    manifest = JSON.parse(json ?? 'null');
+  } catch {
+    // In doubt, as a missing one.
+  }
+  if (manifest === null || typeof manifest !== 'object') return true;
+  const recorded = (key: string): unknown => Reflect.get(manifest, key);
+  return recorded('platformKernelScope') !== false && !(recorded('platformBroker') === true && recorded('platformBrokerSweepHandOff') === true);
 }
 
 /** The kernel's launcher key (`CONTAINER_PASSES_KEY`): a bundle whose scope host reads it carries it. */
@@ -433,6 +710,8 @@ export function platformBrokerFacetDecision(
   bundle: Pick<VerticalBundle, 'modules'>,
   broker: { supply: boolean },
   facet: { supply: boolean },
+  /** The release runs both scope classes (`doClasses` names {@link SUPERVISED_SCOPE_CLASS}): `scopes: "new-supervised"`. */
+  twoClasses = false,
 ): { supply: boolean } | { refuse: string } {
   if (!bundle.modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE)) return { supply: false };
   const refuse = (why: string) => ({ refuse: `cannot serve this version's supervised broker: ${why}` });
@@ -443,8 +722,41 @@ export function platformBrokerFacetDecision(
         'its worker binds a broker of its own, or its @substrat-run/adapter-cloudflare predates the broker',
     );
   }
-  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_BROKER_FACET_KEY)) return { supply: true };
-  return refuse('its @substrat-run/adapter-cloudflare predates reading the broker facet the platform entry hands over: update it');
+  const texts = [...ownScripts(bundle)];
+  if (!texts.some((text) => text.includes(PLATFORM_BROKER_FACET_KEY))) {
+    return refuse('its @substrat-run/adapter-cloudflare predates reading the broker facet the platform entry hands over: update it');
+  }
+  // Both scope classes: the app's brokers that already hold rows must stay objects, which only an adapter
+  // that marks it does (`registerSupervisedDeliveryBroker` with `keepObjectBrokers`).
+  if (twoClasses && !texts.some((text) => text.includes(PLATFORM_BROKER_TWO_FORMS_KEY))) {
+    return refuse(
+      'it runs both scope classes, so the brokers that already hold rows must stay objects, and its entry or its ' +
+        '@substrat-run/adapter-cloudflare does not keep them: update both and render the entry again',
+    );
+  }
+  return { supply: true };
+}
+
+/**
+ * #3466 (scope-facets.md §8): the upload of a version that ships no broker facet onto a script whose
+ * current version recorded one (`platformBrokerFacet`). That script's brokers run behind the supervisor,
+ * and the broker class as an object refuses every one of them (`assertBrokerNotSupervised`): moving a
+ * broker out of its facet is not built. Exact by induction: a script takes such a version only from one
+ * that already ships the facet, so the version it runs now says whether any supervisor served there.
+ * Null where nothing runs on the script yet (a fresh script, a new major's), or the upload ships it.
+ */
+export function brokerFacetDropRefusal(
+  current: { readonly versionId: string; readonly recorded: boolean } | null,
+  next: { readonly versionId: string; readonly supply: boolean },
+  ref: string,
+): string | null {
+  if (!current?.recorded || next.supply) return null;
+  return (
+    `cannot upload version ${next.versionId} to '${ref}': version ${current.versionId}, which it runs now, serves its delivery ` +
+    `brokers through the supervisor, and version ${next.versionId} ships no broker facet. Its broker class as an object would ` +
+    'refuse every broker the supervisor served, and moving a broker out of its facet is not built: pushing a version that ' +
+    'serves its broker through the supervisor is a one-way step for the app. Serve a version that keeps substrat.entry.broker: "supervised"'
+  );
 }
 
 /** sha256 of `bytes`, lowercase hex: how a platform host build is named (`PLATFORM_HOST_BUILDS`). */
@@ -602,6 +914,15 @@ export function platformEntryFlags(declared: readonly string[] | undefined): { f
 }
 
 /**
+ * The name a bundle binds vertical-auth's identity store under, or undefined when it binds none of its own.
+ * Read from the declared bindings, so every upload of a version gives the same answer. A class that only
+ * shares the name is let through: the module's method finds none of the store's tables and says so.
+ */
+export function identityStoreBinding(bindings: VerticalBundle['bindings'] | undefined): string | undefined {
+  return bindings?.find((b) => b.type === 'durable_object_namespace' && b['class_name'] === PLATFORM_IDENTITY_CLASS && b['script_name'] === undefined)?.name;
+}
+
+/**
  * The bundle as uploaded: the platform's entry module added (or refreshed) and named as
  * the script's main module, importing the vertical's own entry — and, when the version's
  * recorded decision says so (`supplySweeper`), the platform's sweeper beside it: its module,
@@ -642,7 +963,14 @@ export function withPlatformEntry<
   const { flags, asyncLocalStorage } = platformEntryFlags(bundle.compatibilityFlags);
   // Module names are paths from the script root, where the platform entry sits too.
   // 25d A: with a routes facet, the platform's routes module stands between the entry and the app's.
-  let source = PLATFORM_ENTRY_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER).join(`./${routes ? PLATFORM_ROUTES_MODULE : bundle.entry}`);
+  // The identity store's module stands in front of whichever of the two that is.
+  const app = `./${routes ? PLATFORM_ROUTES_MODULE : bundle.entry}`;
+  const identityBinding = identityStoreBinding(bundle.bindings);
+  const identitySource =
+    identityBinding === undefined
+      ? undefined
+      : PLATFORM_IDENTITY_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER).join(app).split(PLATFORM_IDENTITY_BINDING).join(JSON.stringify(identityBinding));
+  let source = PLATFORM_ENTRY_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER).join(identitySource === undefined ? app : `./${PLATFORM_IDENTITY_MODULE}`);
   if (!asyncLocalStorage) source = source.split(PLATFORM_ENTRY_ALS_IMPORT).join(PLATFORM_ENTRY_ALS_FALLBACK);
   if (supply) source += `export { ${PLATFORM_SWEEPER_CLASS} } from "./${PLATFORM_SWEEPER_MODULE}";\n`;
   if (broker) source += `export { ${PLATFORM_BROKER_CLASS} } from "./${PLATFORM_BROKER_MODULE}";\n`;
@@ -694,6 +1022,7 @@ export function withPlatformEntry<
       ...(passes ? [{ name: PLATFORM_PASS_BOX_MODULE, content: encode(PLATFORM_PASS_BOX_SOURCE), contentType: kind }] : []),
       ...(passes && !ownPasses ? [{ name: PLATFORM_PASSES_MODULE, content: encode('export {};\n'), contentType: kind }] : []),
       ...(routesSource !== undefined ? [{ name: PLATFORM_ROUTES_MODULE, content: encode(routesSource), contentType: kind }] : []),
+      ...(identitySource !== undefined ? [{ name: PLATFORM_IDENTITY_MODULE, content: encode(identitySource), contentType: kind }] : []),
       ...(facet ? [{ name: PLATFORM_FACET_EGRESS_MODULE, content: encode(PLATFORM_FACET_EGRESS_SOURCE), contentType: kind }] : []),
       // A facet, or a platform host's data, is the vertical's own module, kept in the archive script; it is
       // always a Text module, whatever type a copy read back from the archive came with.

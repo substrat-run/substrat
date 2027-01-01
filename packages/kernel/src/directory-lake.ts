@@ -835,6 +835,40 @@ export function readDirectoryLakeCensus(
 }
 
 /**
+ * An admin row that is not pruned while the platform still judges by it: the rows of an auth server's
+ * rewind that is not ended or refused. The doors that stop a promote, an unsuspend or an unarchive of
+ * it read these rows (`issuer-rewind.ts` in control-plane-api), so a rewind left open longer than the
+ * window must stay in the log until it is ended. Written over the table aliased `a`; the other rewind rows are found
+ * through `_substrat_admin_log_operation` and `_substrat_admin_log_action`, and a row of any other
+ * action costs one comparison.
+ *
+ * - an intent goes once an end names it (`rewindIds`) or a refusal of the same operation exists;
+ * - an outcome row of a rewind goes once its intent has gone, so a rewind is never left as an intent
+ *   with nothing after it;
+ * - an end goes once no intent of the rewinds it names is left, so an intent is never left looking
+ *   open for want of its end.
+ *
+ * Both rows of a pair thus go in two passes, the end last.
+ */
+const ADMIN_ROW_MAY_GO = `(
+  a.action NOT IN ('rewindIssuer', 'endIssuerRewind')
+  OR (a.action = 'rewindIssuer' AND json_extract(a.after, '$.phase') = 'intent' AND (
+    EXISTS (SELECT 1 FROM _substrat_admin_log e, json_each(e.after, '$.rewindIds') j
+             WHERE e.action = 'endIssuerRewind' AND json_extract(e.after, '$.phase') = 'applied' AND j.value = json_extract(a.after, '$.operationId'))
+    OR EXISTS (SELECT 1 FROM _substrat_admin_log r
+                WHERE r.action = 'rewindIssuer' AND json_extract(r.after, '$.operationId') = json_extract(a.after, '$.operationId')
+                  AND json_extract(r.after, '$.phase') = 'refused')))
+  OR (a.action = 'rewindIssuer' AND json_extract(a.after, '$.phase') <> 'intent' AND NOT EXISTS (
+    SELECT 1 FROM _substrat_admin_log i
+     WHERE i.action = 'rewindIssuer' AND json_extract(i.after, '$.operationId') = json_extract(a.after, '$.operationId')
+       AND json_extract(i.after, '$.phase') = 'intent'))
+  OR (a.action = 'endIssuerRewind' AND NOT EXISTS (
+    SELECT 1 FROM json_each(a.after, '$.rewindIds') j, _substrat_admin_log i
+     WHERE i.action = 'rewindIssuer' AND json_extract(i.after, '$.operationId') = j.value
+       AND json_extract(i.after, '$.phase') = 'intent'))
+)`;
+
+/**
  * K-70's window, applied: delete up to `limit` of a data set's rows older than `before`, oldest
  * first, **only rows the lake already holds.** That is provable for a data set, not per row:
  *
@@ -879,9 +913,9 @@ export function pruneDirectoryLakeWindow(
     if (options.cursor !== undefined) writePruneCursor(sql, dataset, options.cursor);
     if (verified.some((n) => !Number.isSafeInteger(n) || n < 1)) throw new Error('directory lake: a verified row is a rowid');
     if (verified.length === 0) return { pruned: 0, refused: null };
-    const where = `${quoteIdent(at)} < ? AND rowid IN (SELECT value FROM json_each(?))`;
+    const where = `a.${quoteIdent(at)} < ? AND a.rowid IN (SELECT value FROM json_each(?)) AND ${ADMIN_ROW_MAY_GO}`;
     const params = [verdict.cut, JSON.stringify(verified)];
-    const doomed = sql(`SELECT rowid AS rid FROM ${table} WHERE ${where} ORDER BY rowid LIMIT ?`, [...params, limit]) as { rid: number }[];
+    const doomed = sql(`SELECT a.rowid AS rid FROM ${table} a WHERE ${where} ORDER BY a.rowid LIMIT ?`, [...params, limit]) as { rid: number }[];
     if (doomed.length === 0) return { pruned: 0, refused: null };
     sql(`DELETE FROM ${table} WHERE rowid IN (SELECT value FROM json_each(?))`, [JSON.stringify(doomed.map((d) => d.rid))]);
     return { pruned: doomed.length, refused: null };
