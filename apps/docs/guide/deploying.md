@@ -509,8 +509,8 @@ where they were in `installsNotMoved`.
 Where the platform has no record of the script a scope runs on, and the app still serves an earlier major,
 `adopt-serving` asks each script the app is served from whether it holds the scope's rows. It is refused with
 **409** while an earlier major's script holds any, and the answer names the script: moved, the scope would be
-served without them. A script that cannot say is a **503**, and the call may be sent again. Nothing is written
-in either case. With `--vertical`, and in a promote, the other installs still move.
+served without them. A script that no longer exists is a **409** too. One that cannot say is a **503**, and the call
+may be sent again. Nothing is written in any of these cases. With `--vertical`, and in a promote, the other installs still move.
 
 ### A rebind answers one review {#a-rebind-answers-one-review}
 

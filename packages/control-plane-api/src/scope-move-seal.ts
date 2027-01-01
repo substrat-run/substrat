@@ -196,7 +196,7 @@ export class TargetHoldsData extends InstallLeft {
   }
 }
 
-/** An install with no script on record that was not adopted: an earlier major's script holds its rows (409), or a script could not say (503). Nothing was written. */
+/** An install with no script on record that was not adopted: an earlier major's script holds its rows or a script is gone (409), or one could not say (503). Nothing was written. */
 export class DataNotWhereServed extends InstallLeft {
   constructor(status: 409 | 503, readonly scopeId: ScopeId, message: string, why: string) {
     super(status, message, why);

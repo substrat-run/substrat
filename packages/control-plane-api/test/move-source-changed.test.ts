@@ -1484,7 +1484,8 @@ describe('a move whose source changes after its copy was read', () => {
       const text = await res.text();
       expect(res.status, text).toBe(409);
       expect(text).toContain(both ? `its rows are in '${w.earlier}' and '${w.current}'` : `its rows are in '${w.earlier}'. `);
-      expect(text).toContain(`/scopes/${w.sid}/kept-copy?script=`);
+      expect(text).toContain('Nothing was changed');
+      expect(text).not.toContain('kept-copy');
       expect([storeOf(w.earlier, w.sid).ids, storeOf(w.current, w.sid).ids]).toEqual([OWN, both ? OWN : []]);
       await asItWas(w);
     });
@@ -1508,6 +1509,30 @@ describe('a move whose source changes after its copy was read', () => {
       await asItWas(w);
       delete hooks.listing;
       expect((await w.adopt()).status).toBe(200);
+    });
+
+    /** As the runtime answers a call of a script it does not find, on a control plane that reads the namespace's list so. */
+    const notFound = async (w: World, listNamespaceScripts?: () => Promise<readonly string[]>) => {
+      hooks.listing = (ref) => { if (ref === w.earlier) throw new ControlPlaneError(502, 'app is not reachable: Worker not found.'); };
+      const plane = createControlPlaneApi({ ...options, ...(listNamespaceScripts ? { listNamespaceScripts } : {}) });
+      const res = await plane.request(`/tenants/${t}/scopes/${w.sid}/adopt-serving`, { method: 'POST', headers, body: '{}' });
+      await asItWas(w);
+      return [res.status, await res.text()];
+    };
+
+    it('is refused in words once the list of scripts says that the earlier script is gone', async () => {
+      const w = await world();
+      expect(await notFound(w, async () => [w.current])).toEqual([409, expect.stringMatching(new RegExp(`'${w.earlier}'.* is gone: .*Nothing was changed`))]);
+    });
+
+    it.each<[string, ((w: World) => Promise<readonly string[]>) | undefined]>([
+      ['is not there to read', undefined],
+      ['cannot be read', async () => { throw new Error('the list did not answer'); }],
+      ['is empty', async () => []],
+      ['still has it', async (w) => [w.earlier, w.current]],
+    ])('answers 503 for an earlier script that is not found while the list of scripts %s', async (_, list) => {
+      const w = await world();
+      expect(await notFound(w, list && (() => list(w)))).toEqual([503, expect.stringMatching(/could not say.*Send this again/)]);
     });
 
     it.each([['has its rows in the earlier script', 409], ['has a script that cannot say', 503]] as const)('for the whole app, one that %s is named and the others are adopted', async (_, status) => {

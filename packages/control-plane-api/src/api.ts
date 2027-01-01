@@ -8706,7 +8706,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * Asked by an adopt before anything is written. A scope with no script on record resolves to the script its app is
    * served from now, and its rows may be in an earlier major's: adopted, it would be served without them. So every script
-   * the app is served from is asked, and one that cannot say is never read as empty. An app with no earlier major has one
+   * the app is served from is asked, and one that cannot say, or is gone, is never read as empty. An app with no earlier major has one
    * such script, and nothing is asked.
    */
   const refuseDataInEarlierMajor = async (
@@ -8720,10 +8720,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (!holder) throw new Error('no deployment resolves for it');
         if (await storeHoldsOwnRows(holder, scope, (fn) => retryTransient(fn, waits))) holding.push(ref);
       } catch (e) {
+        const { listNamespaceScripts: listScripts } = options;
+        if (await noLongerThere(listScripts ? { listScripts } : {}, ref, e)) {
+          throw new DataNotWhereServed(
+            409, scope.id,
+            `the platform has no record of the script scope ${scope.id} runs on, and '${ref}', which app '${scope.vertical}' is on record as served from, is ` +
+              'gone: the dispatch namespace has no such script, so nobody can say whether it held rows of the scope, and sending this again does not change that. Nothing was changed',
+            'the platform has no record of the script it runs on, and a script of the app that may have held its data is gone, so it is as it was; platform staff have to look at it first',
+          );
+        }
         throw new DataNotWhereServed(
           503, scope.id,
           `the platform has no record of the script scope ${scope.id} runs on, and '${ref}', which app '${scope.vertical}' is served from, could not say ` +
-            `whether it holds rows of it (${e instanceof Error ? e.message : String(e)}). Nothing was moved, and it stays as it was. Send this again`,
+            `whether it holds rows of it (${e instanceof Error ? e.message : String(e)}). Nothing was changed. Send this again`,
           'the platform has no record of the script it runs on, and a script of the app could not say whether it holds its data, so it is as it was; try again',
         );
       }
@@ -8733,7 +8742,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       409, scope.id,
       `the platform has no record of the script scope ${scope.id} runs on, and its rows are in ${holding.map((ref) => `'${ref}'`).join(' and ')}. ` +
         `App '${scope.vertical}' is served from '${serving.ref}' now, and adopted there the scope would be served without the rows an earlier major's ` +
-        `script holds. Nothing was moved, and it stays as it was. Platform staff look at each script with GET /tenants/${scope.tenantId}/scopes/${scope.id}/kept-copy?script=<it>`,
+        `script holds. Nothing was changed`,
       "the platform has no record of the script it runs on, and an earlier major's script holds its data, so it is as it was; platform staff have to look at it first",
     );
   };
