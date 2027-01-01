@@ -30,8 +30,8 @@ export const INSTANCE_STEPS = [
   { key: 'tenant', label: 'Create tenant' },
   { key: 'scope', label: 'Record the scope' },
   { key: 'instance', label: 'Provision instance in the vertical' },
-  { key: 'activateScope', label: 'Activate the scope' },
   { key: 'bindVersion', label: 'Pin the scope to the prod version' },
+  { key: 'activateScope', label: 'Activate the scope' },
   { key: 'hostname', label: 'Bind the hostname' },
   { key: 'activate', label: 'Activate' },
 ] as const;
@@ -113,12 +113,11 @@ export async function createInstance(
   await step('instance', () =>
     api.provisionInstance(verticalSlug, { tenantId, scopeId, owner, slug, name }),
   );
-  await step('activateScope', () => api.activateScope(tenantId, scopeId));
-
   // Pin the scope to the vertical's prod version, so the router dispatches on it
   // (orchestration.md §5.4). A vertical with no promoted version — a static-binding
   // one, or one not yet promoted — has nothing to pin; the scope then serves via the
   // router's static-binding fallback, so this is a no-op rather than an error.
+  // Before the scope comes up: one that is up is bound only once its script is on record.
   await step('bindVersion', async () => {
     // One max page IS the full set: a vertical has a single channel (prod — dev/staging
     // retired, #509), nowhere near LIST_PAGE_MAX — no walk loop needed
@@ -127,6 +126,7 @@ export async function createInstance(
     const prod = channels.find((c) => c.channel === 'prod');
     if (prod) await api.bindScopeVersion(tenantId, scopeId, prod.versionId);
   });
+  await step('activateScope', () => api.activateScope(tenantId, scopeId));
 
   if (!hostname) return { tenantId, scopeId, url: null };
 
