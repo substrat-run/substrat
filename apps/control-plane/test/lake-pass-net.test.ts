@@ -441,7 +441,8 @@ it('under `on`, a behind scope whose visit pruned and left no backlog leaves the
   for (const how of ['fail', 'none', 'batch'] as const) expect(await visit(how)).toEqual({ how, visited: 1, kept: [scopes.handOut] });
 });
 
-it('under `on`, a behind or missed-hour visit that leaves a prune lap open keeps the scope called by every pass until the lap closes', async () => {
+it('under `on`, a behind or missed-hour visit that leaves a prune lap open, does not say, or whose kick was lost keeps the scope called until one settles it', { timeout: 15_000 }, async () => {
+  // 32 passes: each start with each answer, twice kept and twice after it is settled.
   // A prune stops at the rows it examines with fewer than its limit deleted, and the visit took back any hand-over.
   const kind = outboxPruneHour(scopes.handOut) < 23 ? 'handOut' : 'handIn';
   const hour = outboxPruneHour(scopes[kind]);
@@ -451,14 +452,24 @@ it('under `on`, a behind or missed-hour visit that leaves a prune lap open keeps
   const visited = async () => (await pass(onSettings())).prunes.get(scopes[kind])?.length ?? 0;
   try {
     for (const start of [{ scopes: [scopes[kind]], hours: EVERY_HOUR }, { hours: BUT(hour) }]) {
-      await keepBehind(start);
-      compareAnswer = { pruned: 3, alarm: { state: 'ran', lapDays: 0 } };
-      expect([await visited(), await visited()]).toEqual([1, 1]);
-      compareAnswer = undefined;
-      expect([await visited(), await visited()]).toEqual([1, 0]);
+      for (const [label, answer, lost] of [
+        ['lap open', { pruned: 3, alarm: { state: 'ran', lapDays: 0 } }, false],
+        ['no alarm answer', { pruned: 3 }, false],
+        ['an unreadable one', { pruned: 3, alarm: 'garbled' }, false],
+        ['kick lost', undefined, true],
+      ] as const) {
+        await keepBehind(start);
+        compareAnswer = answer;
+        kickLostFor = lost ? scopes[kind] : undefined;
+        expect([await visited(), await visited()], label).toEqual([1, 1]);
+        compareAnswer = undefined;
+        kickLostFor = undefined;
+        expect([await visited(), await visited()], label).toEqual([1, 0]);
+      }
     }
   } finally {
     compareAnswer = undefined;
+    kickLostFor = undefined;
     vi.mocked(Date.now).mockRestore();
   }
 });
