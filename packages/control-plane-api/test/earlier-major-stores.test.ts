@@ -1,0 +1,351 @@
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { ControlPlaneError, createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { SCOPE_STORE_BINDING, heldManifest } from './held-manifest.js';
+import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
+import { expectOwed } from './helpers/owed.js';
+import { fakeBucket } from './fake-r2-bucket.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+
+/**
+ * An install with no script on record: its erasure and its reap ask every script the app is served from, the
+ * earlier majors' as well as the newest. Apps are pushed, promoted and listed through the routes; only what an
+ * app itself writes is put in its stores directly.
+ */
+describe('an install with no script on record, of an app that serves earlier majors', () => {
+  const staff = platformActorId.parse(ulid());
+  const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const t = tenantId.parse(ulid());
+  const NOT_FOUND = 'app is not reachable: Worker not found.';
+
+  /** The rows of each script's store, by whom they are about, as `<script> <scope>`. */
+  const stores = new Map<string, string[]>();
+  const rowsOf = (ref: string, sid: string) => stores.get(`${ref} ${sid}`) ?? [];
+  const signIn = new SignInStores();
+  /** What a script answers instead of doing what it is asked. */
+  const failing = new Map<string, ControlPlaneError>();
+  const unresolved = new Set<string>();
+  const calls: string[] = [];
+  /** The dispatch namespace's own list of scripts, where the control plane has one. */
+  let listed: (() => Promise<string[]>) | undefined;
+
+  const deployment = (ref: string): VerticalClient => {
+    const asked = (what: string) => {
+      calls.push(`${ref} ${what}`);
+      const error = failing.get(ref);
+      if (error) throw error;
+    };
+    return {
+      ...NO_SERVICE_ACCOUNTS,
+      scriptRef: ref,
+      signInRecords: (async (...args: Parameters<VerticalClient['signInRecords']>) => {
+        asked(`sign-in ${args[0]}`);
+        return signIn.of(ref).signInRecords(...args);
+      }) as VerticalClient['signInRecords'],
+      keptCopy: async () => null,
+      listScopeTables: async (sid: string) => {
+        asked('tables');
+        return [{ name: '_substrat_migrations', rowCount: 1, system: true }, { name: 'books', rowCount: rowsOf(ref, sid).length, system: false }];
+      },
+      loadMarker: async () => ({ loadStamp: null, revision: '1' }),
+      exportScope: async (sid: string): Promise<ScopeDumpTable[]> => [
+        { name: 'books', ddl: 'CREATE TABLE books (who TEXT)', columns: ['who'], rows: rowsOf(ref, sid).map((who) => [who]) },
+      ],
+      redactSubject: async (sid: string, subject: string) => {
+        asked('redact');
+        const before = rowsOf(ref, sid);
+        stores.set(`${ref} ${sid}`, before.filter((who) => who !== subject));
+        return { events: before.filter((who) => who === subject).length, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } };
+      },
+      deleteScope: async ({ scopeId: sid }: { scopeId: string }) => {
+        asked('delete');
+        stores.delete(`${ref} ${sid}`);
+      },
+    } as unknown as VerticalClient;
+  };
+
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const post = (path: string, body: unknown = {}) => app.request(path, { method: 'POST', headers, body: JSON.stringify(body) });
+  const ok = async (res: Response, status = 200) => expect(res.status, await res.clone().text()).toBe(status);
+  const servingRef = async (slug: string) => (await host.admin.verticalServing(staff, slug))!.ref;
+
+  let n = 0;
+  /**
+   * An app served from a script of its own for each of `versions`' majors, and an install recorded before the
+   * first. `scripts` are those, oldest first.
+   */
+  const world = async (versions = ['1.0.0', '2.0.0'], { bare = false } = {}) => {
+    const name = `desk-${++n}`;
+    const pushed: string[] = [];
+    let slug = '';
+    for (const version of versions) {
+      const form = new FormData();
+      form.set('manifest', JSON.stringify(await heldManifest({
+        version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO', SIGN_IN_BINDING.class_name],
+        bindings: [SCOPE_STORE_BINDING, SIGN_IN_BINDING],
+        digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
+        registry: { permissions: [], roles: [], entityGrants: [] },
+      })));
+      form.set('tenant', 'acme');
+      form.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+      const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: form });
+      await ok(res, 201);
+      const version_ = (await res.json()) as { id: string; verticalSlug: string };
+      pushed.push(version_.id);
+      slug = version_.verticalSlug;
+    }
+    const sid = scopeId.parse(ulid());
+    if (bare) await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: name });
+    else await ok(await post('/scopes', { tenantId: t, scopeId: sid, vertical: slug }), 201);
+    const scripts: string[] = [];
+    for (const versionId of pushed) {
+      await ok(await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId }));
+      if (scripts.length === 0) await ok(await post(`/verticals/${encodeURIComponent(slug)}/listing`, { listed: true }));
+      scripts.push(await servingRef(slug));
+    }
+    await ok(await post(`/tenants/${t}/scopes/${sid}/activate`));
+    expect(new Set(scripts).size).toBe(versions.length);
+    const record = (await host.admin.getScopeRecord(staff, t, sid))!;
+    expect([record.servingRef ?? null, record.verticalVersionId ?? null]).toEqual([null, null]);
+    calls.length = 0;
+    return { slug, sid, scripts };
+  };
+  /** A person with a row and a login in `ref`, beside another who stays. */
+  const personIn = (ref: string, sid: ScopeId) => {
+    const who = dataSubjectId.parse(ulid());
+    stores.set(`${ref} ${sid}`, [who, 'another']);
+    signIn.fill(ref, t, sid);
+    signIn.run(ref, t, 'INSERT INTO identity VALUES (?, ?, ?)', sid, `sub|${who}`, who);
+    return who;
+  };
+  const leftIn = async (ref: string, sid: ScopeId) => [rowsOf(ref, sid), (await signIn.held(ref, t, sid)).people];
+  const shred = (sid: ScopeId, who: string) => post(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`);
+  /** The scheduled pass, over this person's owed rows alone. */
+  const pass = async (who: string) => app.retryOwedErasures({
+    actor: staff, due: (await host.admin.dueOwedErasures!(staff, '2999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === who),
+  });
+  const archive = async (sid: ScopeId) => ok(await post(`/tenants/${t}/scopes/${sid}/archive`));
+  const reap = (sid: ScopeId) => post(`/tenants/${t}/scopes/${sid}/reap`, { backup: false });
+  const statusOf = async (sid: ScopeId) => (await host.admin.getScopeRecord(staff, t, sid))!.status;
+  /** The app's record of its earlier majors is no longer one that can be read; answers how to put it back. */
+  const unreadable = (slug: string) => {
+    const { directory } = host as unknown as { directory: { prepare(sql: string): { run(...p: unknown[]): unknown; get(...p: unknown[]): unknown } } };
+    const { was } = directory.prepare('SELECT earlier_majors AS was FROM verticals WHERE slug = ?').get(slug) as { was: string };
+    const set = (value: string) => directory.prepare('UPDATE verticals SET earlier_majors = ? WHERE slug = ?').run(value, slug);
+    set('[{"major":');
+    return () => set(was);
+  };
+
+  beforeAll(async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    dir = mkdtempSync(join(tmpdir(), 'cp-earlier-major-'));
+    host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      provisionRetryDelaysMs: [1],
+      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      fetchVerticalModules: async () => [
+        { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
+      ],
+      resolveVerticalRef: async (ref: string) => (unresolved.has(ref) ? undefined : deployment(ref)),
+      // As the control plane's own: the script the app is served from now.
+      resolveVertical: async (slug: string) => {
+        const serving = await host.admin.verticalServing(staff, slug).catch(() => null);
+        return serving ? deployment(serving.ref) : undefined;
+      },
+      listNamespaceScripts: async () => (listed ? listed() : Promise.reject(new Error('no list'))),
+      platformBaseDomains: ['global.substrat.run'],
+      scopeBackups: createR2BackupStore(fakeBucket().bucket),
+    });
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
+  });
+  afterEach(() => {
+    failing.clear();
+    unresolved.clear();
+    listed = undefined;
+    vi.restoreAllMocks();
+  });
+  afterAll(async () => {
+    vi.unstubAllGlobals();
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe('an erasure', () => {
+    it("takes the person's rows and sign-in records from every major served, the sign-in first", async () => {
+      const { sid, scripts } = await world(['1.0.0', '2.0.0', '3.0.0']);
+      const who = personIn(scripts[0]!, sid);
+      stores.set(`${scripts[1]} ${sid}`, [who]);
+      await ok(await shred(sid, who));
+      expect(await leftIn(scripts[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
+      expect(rowsOf(scripts[1]!, sid)).toEqual([]);
+      expect(calls.filter((c) => c.startsWith(`${scripts[0]} `))).toEqual(['read', 'append'].map((op) => `${scripts[0]} sign-in ${op}`).concat(`${scripts[0]} redact`));
+      expect(calls).toContain(`${scripts[2]} redact`);
+    });
+
+    it("reaches them for an install that names its app without the team's prefix", async () => {
+      const { sid, scripts } = await world(undefined, { bare: true });
+      const who = personIn(scripts[0]!, sid);
+      await ok(await shred(sid, who));
+      expect(await leftIn(scripts[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
+    });
+
+    it.each<[string, number, (script: string) => void]>([
+      ['does not answer', 503, (script) => void failing.set(script, new ControlPlaneError(503, 'app unreachable'))],
+      ['cannot be reached', 502, (script) => void unresolved.add(script)],
+      ['is not found, and is still on the list of scripts', 502, (script) => {
+        failing.set(script, new ControlPlaneError(502, NOT_FOUND));
+        listed = async () => [script];
+      }],
+      ['is not found, and the list of scripts cannot be read', 502, (script) => void failing.set(script, new ControlPlaneError(502, NOT_FOUND))],
+    ])('stays owed while an earlier script %s, and the scheduled pass finishes it', async (_, status, breaks) => {
+      const { sid, scripts } = await world();
+      const who = personIn(scripts[0]!, sid);
+      breaks(scripts[0]!);
+      await expectOwed(await shred(sid, who), status);
+      expect(await pass(who)).toEqual({ erased: 0, settled: 0, owed: 1 });
+      failing.clear();
+      unresolved.clear();
+      expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(await leftIn(scripts[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
+    });
+
+    it('stays owed while an earlier script has not taken the mark alone, and is finished once it has', async () => {
+      const { sid, scripts } = await world();
+      const who = personIn(scripts[0]!, sid);
+      signIn.before = (ref) => { if (ref === scripts[0]) throw new ControlPlaneError(503, 'app unreachable'); };
+      try {
+        await expectOwed(await shred(sid, who), 502);
+        calls.length = 0;
+        expect(await pass(who)).toEqual({ erased: 0, settled: 0, owed: 1 });
+        // The mark is asked for again, and nothing else of the erasure is run until it is taken.
+        expect(calls).toContain(`${scripts[0]} sign-in read`);
+        expect(calls.filter((c) => c.endsWith(' redact'))).toEqual([]);
+      } finally {
+        signIn.before = undefined;
+      }
+      expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(await leftIn(scripts[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
+    });
+
+    it('is finished without an earlier script that the list of scripts no longer has', async () => {
+      const { sid, scripts } = await world();
+      const who = personIn(scripts[1]!, sid);
+      failing.set(scripts[0]!, new ControlPlaneError(502, NOT_FOUND));
+      listed = async () => [scripts[1]!];
+      await ok(await shred(sid, who));
+      expect(await leftIn(scripts[1]!, sid)).toEqual([['another'], ['member', 'owner']]);
+    });
+
+    it('stays owed while the record of the earlier majors cannot be read', async () => {
+      const { slug, sid, scripts } = await world();
+      const who = personIn(scripts[0]!, sid);
+      const putBack = unreadable(slug);
+      await expectOwed(await shred(sid, who), 503);
+      putBack();
+      expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(await leftIn(scripts[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
+    });
+  });
+
+  describe('a reap', () => {
+    it("removes the install's data and sign-in records from every major served", async () => {
+      const { sid, scripts } = await world();
+      for (const ref of scripts) personIn(ref, sid);
+      await archive(sid);
+      await ok(await reap(sid));
+      for (const ref of scripts) expect(await leftIn(ref, sid)).toEqual([[], []]);
+      expect(await statusOf(sid)).toBe('reaped');
+    });
+
+    it('does not end while an earlier script does not answer, and ends when it does', async () => {
+      const { sid, scripts } = await world();
+      personIn(scripts[0]!, sid);
+      await archive(sid);
+      failing.set(scripts[0]!, new ControlPlaneError(503, 'app unreachable'));
+      await ok(await reap(sid), 503);
+      expect(await statusOf(sid)).toBe('archived');
+      failing.clear();
+      await ok(await reap(sid));
+      expect(await leftIn(scripts[0]!, sid)).toEqual([[], []]);
+    });
+
+    it.each<[string, number, (w: { slug: string; scripts: string[] }) => void]>([
+      ['the record of the earlier majors cannot be read', 503, ({ slug }) => void unreadable(slug)],
+      ['an earlier script cannot be reached', 502, ({ scripts }) => void unresolved.add(scripts[0]!)],
+    ])('wipes no script while %s', async (_, status, breaks) => {
+      const w = await world();
+      for (const ref of w.scripts) personIn(ref, w.sid);
+      await archive(w.sid);
+      breaks(w);
+      await ok(await reap(w.sid), status);
+      expect([await statusOf(w.sid), ...w.scripts.map((ref) => rowsOf(ref, w.sid).length)]).toEqual(['archived', 2, 2]);
+    });
+
+    it('is refused with a copy that would not hold the rows of an earlier script, and wipes them only without one', async () => {
+      const { sid, scripts } = await world();
+      personIn(scripts[0]!, sid);
+      await archive(sid);
+      const withCopy = () => post(`/tenants/${t}/scopes/${sid}/reap`);
+      const refused = await withCopy();
+      expect([refused.status, await refused.json()]).toEqual([409, expect.objectContaining({ reason: 'kept_copy', detail: expect.stringContaining(`'${scripts[0]}'`) })]);
+      failing.set(scripts[0]!, new ControlPlaneError(503, 'app unreachable'));
+      await ok(await withCopy(), 503);
+      failing.clear();
+      expect([await statusOf(sid), rowsOf(scripts[0]!, sid).length]).toEqual(['archived', 2]);
+      await ok(await reap(sid));
+      expect(rowsOf(scripts[0]!, sid)).toEqual([]);
+    });
+
+    it('takes its copy and ends where no earlier script holds a row of it', async () => {
+      const { sid, scripts } = await world();
+      personIn(scripts[1]!, sid);
+      await archive(sid);
+      const res = await post(`/tenants/${t}/scopes/${sid}/reap`);
+      await ok(res);
+      expect(await statusOf(sid)).toBe('reaped');
+    });
+
+    it('records an earlier script that predates the delete as holding storage, and ends', async () => {
+      const { sid, scripts } = await world();
+      await archive(sid);
+      failing.set(scripts[0]!, new ControlPlaneError(501, 'no such verb'));
+      const res = await reap(sid);
+      await ok(res);
+      expect(await res.json()).toMatchObject({ storageStranded: true });
+      expect(await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).toMatchObject([{ scriptRef: scripts[0], state: 'stranded' }]);
+    });
+
+    it('ends without an earlier script that the list of scripts no longer has', async () => {
+      const { sid, scripts } = await world();
+      await archive(sid);
+      failing.set(scripts[0]!, new ControlPlaneError(502, NOT_FOUND));
+      listed = async () => [scripts[1]!];
+      await ok(await reap(sid));
+      expect(await statusOf(sid)).toBe('reaped');
+    });
+  });
+
+  it('asks one script alone where its app serves one major, and reads the registry once to know', async () => {
+    const { sid, scripts } = await world(['1.0.0']);
+    const [script] = scripts;
+    const who = personIn(script!, sid);
+    const registry = vi.spyOn(host.admin, 'listVerticals');
+    await ok(await shred(sid, who));
+    expect(calls).toEqual(['sign-in read', 'sign-in append', 'redact'].map((op) => `${script} ${op}`));
+    expect(registry).toHaveBeenCalledTimes(1);
+    await archive(sid);
+    calls.length = 0;
+    await ok(await reap(sid));
+    expect(calls).toEqual(['delete', 'sign-in read', 'sign-in clear'].map((op) => `${script} ${op}`));
+  });
+});

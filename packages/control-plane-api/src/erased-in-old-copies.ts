@@ -14,6 +14,8 @@ import type { VerticalClient } from './vertical-client.js';
 export interface SignInMarks {
   admin: HostAdmin;
   actor: PlatformActorId;
+  /** Whether a script that failed is gone, and its sign-in records with it: nothing is then left there to mark. */
+  gone?: (ref: string, e: unknown) => Promise<boolean>;
 }
 
 /** Each script that may keep the scope's sign-in records, by name, with the client that reaches it, if one does. */
@@ -38,6 +40,7 @@ export async function unmarkedSignIn(
     await markIn(deps, scope, ref, holder, principal);
     return undefined;
   } catch (err) {
+    if (await deps.gone?.(ref, err)) return undefined;
     return `'${ref}' (${err instanceof SignInRecordsRefused ? err.why : 'not reached'})`;
   }
 }
