@@ -260,6 +260,7 @@ export {
   contractTestBareOps,
   contractTestInitialModules,
   contractTestModules,
+  mailWaitMod,
   liveMod,
   liveModManifest,
   permMod,

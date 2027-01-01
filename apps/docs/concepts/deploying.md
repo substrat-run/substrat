@@ -447,7 +447,8 @@ environment-wide runbook — one tenant's rewind is a clean, self-contained blas
   existing hosted scope, replacing its data — a pulled `.sqlite`, a local adapter-sqlite scope
   file, or a dump. This is the deliberate recovery when a time-boxed rewind is not the right tool.
   **A request that has run does not run again:** if it was waiting when the backup was taken and has
-  run since, the restore keeps its outcome. The exception is a request the scope no longer knows,
+  run since, the restore keeps its outcome, and the app gets the event that announces it once more,
+  since the restore put the app's own records back to before it. The exception is a request the scope no longer knows,
   which is so when you restore an older backup first and a newer one after it, or after a rewind.
   Such a request runs again: a mail or a connector call can be sent a second time, and an app's
   features, connections or archive state can go back to an older setting, so check them. A mail is

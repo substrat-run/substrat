@@ -16085,7 +16085,7 @@ function scopeClass(
             directory,
             stageId,
           );
-          keepIntentOutcomes(this.switchSql(), outcomes);
+          keepIntentOutcomes(this.switchSql(), outcomes, { now: new Date().toISOString(), mintEventId: (ms) => this.mintEventId(ms), version: this.env.SUBSTRAT_VERSION_ID ?? null });
           this.forgetIntentsAsked();
           return closed;
         } finally {

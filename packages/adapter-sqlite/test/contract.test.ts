@@ -115,6 +115,7 @@ import {
   restoreErasureContractSuite,
   restoredIntentsContractSuite,
   contractTestBareOps,
+  mailWaitMod,
   subjectAccessContractSuite,
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
@@ -1408,6 +1409,7 @@ entityTrashContractSuite(
 restoredIntentsContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-restored-intents-'));
   const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  host.registerModule(mailWaitMod);
   for (const [name, op] of Object.entries(contractTestBareOps)) host.defineOperation(name, op);
   return {
     host,

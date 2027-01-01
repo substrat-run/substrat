@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  EMAIL_SENT,
   PEER_INVOKE_KIND,
   SEND_EMAIL_KIND,
   platformActorId,
@@ -72,6 +73,33 @@ export function restoredIntentsContractSuite(adapterName: string, makeFixture: (
       // And again from the same backup: the restored store knows the outcomes too.
       await host.restoreScope(staff, t, s, backup);
       expect(await rows(s)).toEqual(before);
+    });
+
+    it.each([null, { entityType: 'invoice', entityId: 'i1' }])('announces the kept outcome once more, to a consumer whose rows the restore put back (about: %j)', async (about) => {
+      const s = await scope();
+      await host.admin.grantEntitlement(staff, t, 'mail-wait');
+      const request = await invoke<PlatformRequestId>(s, 'mail-wait/send', { ...mail, ...(about ? { about } : {}) });
+      const backup = await host.admin.exportScope(staff, t, s);
+      const entity = about ?? { entityType: 'platform-request', entityId: request };
+      await host.settlePlatformRequest(t, s, request, {
+        status: 'done',
+        event: { type: EMAIL_SENT, entity, payload: { request, about, sender: 'platform', messageId: 'msg-1', attempts: 1, code: null, status: null } },
+      });
+      const events = () => invoke<{ id: string; entity_id: string; payload: string }[]>(s, 'platform/outcome-events');
+      const [first] = await events();
+      expect(await invoke(s, 'mail-wait/sent')).toEqual([{ request, sent: 1 }]);
+
+      // Twice: the second restore finds the event the first one wrote.
+      for (let i = 0; i < 2; i++) {
+        await host.restoreScope(staff, t, s, backup);
+        await invoke(s, 'platform/read-requests');
+        expect(await invoke(s, 'mail-wait/sent')).toEqual([{ request, sent: 1 }]);
+        expect(await events()).toEqual([first]);
+      }
+      // A backup taken after the outcome brings the event itself, and nothing is added to it.
+      await host.restoreScope(staff, t, s, await host.admin.exportScope(staff, t, s));
+      expect(await events()).toEqual([first]);
+      expect(await invoke(s, 'mail-wait/sent')).toEqual([{ request, sent: 1 }]);
     });
 
     it('a request the store does not know waits again, and a copy into another scope settles it as not carried', async () => {

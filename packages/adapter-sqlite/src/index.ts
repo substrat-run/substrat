@@ -6325,7 +6325,7 @@ export class SqliteScopeHost implements ScopeHost {
       // #1686: nothing the source queued runs in a copy; a return leaves it all queued. BEFORE
       // the extraction queue below, which is this scope's own work, not the source's.
       settleCopiedWork(switchSql, scopeId, dump.scopeId, this.clock());
-      keepIntentOutcomes(switchSql, outcomes);
+      keepIntentOutcomes(switchSql, outcomes, { now: this.clock(), mintEventId: (ms) => rt.mintEventId(ms), version: this.versionId });
       reconcileAttachmentText(spineSql(db), ulid, this.clock());
       // Re-point scope-level grants at the scope they now live in. They are written as
       // `object = scope:<scopeId>`, so a fork, a restore into a different scope, or #286's
