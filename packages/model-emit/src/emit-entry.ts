@@ -318,7 +318,7 @@ const RESERVED = new Set([
   'mountRoutes', 'mcpAppRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
   'connectors', 'declareConnectorEvents',
-  'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
+  'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom', 'supervisedScopesFrom',
   'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
   'registerSupervisedDeliveryBroker', 'defineRoutesDoor', 'defineRoutesLiveDoor', 'localRoutesFacet',
   'registerRoutesDoor', 'routesFacetHooksFrom', 'routesScopeTarget', 'RoutesDoorCalls', 'pinnedNodeFor',

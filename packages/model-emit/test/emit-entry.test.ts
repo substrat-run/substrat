@@ -327,6 +327,7 @@ describe('renderEntry', () => {
       /a supervised scope cannot read the profile copy/,
     ],
     ['an operations bag named scopeFacetCodeFrom', { operations: [{ from: './a.js', names: ['scopeFacetCodeFrom'] }] }, /"scopeFacetCodeFrom" is a name/],
+    ['an operations bag named supervisedScopesFrom', { operations: [{ from: './a.js', names: ['supervisedScopesFrom'] }] }, /"supervisedScopesFrom" is a name/],
     ['an operations bag named SupervisedScopeDO', { operations: [{ from: './a.js', names: ['SupervisedScopeDO'] }] }, /"SupervisedScopeDO" is a name/],
     ['an operations bag named DeliveryBrokerDO', { operations: [{ from: './a.js', names: ['DeliveryBrokerDO'] }] }, /"DeliveryBrokerDO" is a name/],
   ])('refuses %s', (_case, patch, message) => {
