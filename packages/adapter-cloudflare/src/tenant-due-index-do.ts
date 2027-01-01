@@ -8,6 +8,17 @@ import {
   type TenantDueEvidenceQuery,
   type TenantDueEvidenceRecorded,
 } from './tenant-due-evidence.js';
+import {
+  beginScopeDuePass,
+  completeScopeDue,
+  countScopeDueWrite,
+  endScopeDuePass,
+  markScopeDueIncomplete,
+  scopeDueDayLimits,
+  scopeDueWritesUsed,
+  type ScopeDueDayLimits,
+  type ScopeDuePassAnswer,
+} from './scope-due-day.js';
 import type { ConnectionSweepRef } from './connection-sweep-do.js';
 
 /**
@@ -205,9 +216,18 @@ export interface TenantDueIndexDo {
   overdueConnections(query: TenantDueOverdueQuery): Promise<ConnectionDueOverduePage>;
   /**
    * #3540: a scope's drain object noting when the oldest intent its drain left pending was requested, or
-   * `null` once none is, which removes the row. The newer stamp wins.
+   * `null` once none is, which removes the row. The newer stamp wins. A note or clear that changes the row is counted
+   * in the day's writes (`scope-due-day.ts`). With none left both are `refused` and nothing changes: a refused note
+   * leaves the index incomplete; a refused clear leaves its row, which only has the scope asked once more.
+   * `uncounted`: a clear made while the setting is off, which is neither counted nor refused.
    */
-  noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null, readOldestAt?: number): Promise<'kept' | 'cleared' | 'stale'>;
+  noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null, readOldestAt?: number, uncounted?: boolean): Promise<'kept' | 'cleared' | 'stale' | 'refused'>;
+  /** #3540: a pass asks whether it may leave scopes to the net, reserving the calls it may make (`scope-due-day.ts`). */
+  beginScopeDuePass(pass: { at: number; calls: number }): Promise<ScopeDuePassAnswer>;
+  /** #3540: that pass's end: its reservation is corrected to the calls it made, on the same day (`at`). */
+  endScopeDuePass(pass: { at: number; reserved: number; made: number }): Promise<void>;
+  /** #3540: a whole walk that claimed an incomplete index had every scope noted. False: a note was refused since, or a later walk claimed it. */
+  completeScopeDue(claim: number): Promise<boolean>;
   /** #3540: the scopes whose oldest pending intent was requested more than the overdue bound ago, oldest first, at most `limit`. */
   overdueScopes(query: { now: number; overdueAfterMs?: number; limit?: number }): Promise<ScopeDueOverduePage>;
 }
@@ -220,7 +240,9 @@ function parseCursor(after: string): [number, string] {
   return [earliestAt, after.slice(at + 1)];
 }
 
-export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env: Env) => DurableObject<Env> & TenantDueIndexDo {
+/** `limits`: the intent drain net's daily limits, each with its default (`scope-due-day.ts`). */
+export function defineTenantDueIndexDO<Env>(limits?: ScopeDueDayLimits): new (ctx: DurableObjectState, env: Env) => DurableObject<Env> & TenantDueIndexDo {
+  const dayLimits = scopeDueDayLimits(limits);
   return class TenantDueIndexDO extends DurableObject<Env> {
     constructor(ctx: DurableObjectState, env: Env) {
       super(ctx, env);
@@ -236,32 +258,62 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
       for (const ddl of SCOPE_DUE_DDL) ctx.storage.sql.exec(ddl);
     }
 
-    async noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null, readOldestAt?: number): Promise<'kept' | 'cleared' | 'stale'> {
+    async noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null, readOldestAt?: number, uncounted?: boolean): Promise<'kept' | 'cleared' | 'stale' | 'refused'> {
       const { tenantId, scopeId, script } = ref ?? ({} as ScopeDueNoteRef);
       if (![tenantId, scopeId].every(isRefPart) || typeof script !== 'string' || script.length > 400 ||
         !Number.isSafeInteger(stamp) || (oldestAt !== null && !Number.isSafeInteger(oldestAt)) ||
         (readOldestAt !== undefined && (oldestAt !== null || !Number.isSafeInteger(readOldestAt)))) {
         throw new Error(`not a scope due note: ${JSON.stringify({ ref, stamp, oldestAt, readOldestAt })}`.slice(0, 500));
       }
-      if (oldestAt === null) {
-        // A clear decided from a read (`readOldestAt`, the row's `oldest_at` as read; `script`, the row's
-        // script as read) removes a row of the same stamp only if it still holds what was read: a newer note
-        // in the same millisecond, which a note writes over the row at an equal stamp, stays. A clear without
-        // it removes any row up to its stamp.
-        if (readOldestAt === undefined) this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND stamp <= ?`, scopeId, stamp);
-        else this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND (stamp < ? OR (stamp = ? AND oldest_at = ? AND script = ?))`, scopeId, stamp, stamp, readOldestAt, script);
-        // No row left is cleared, whether this removed it or an earlier clear did; a row left is a later note's.
-        const left = this.ctx.storage.sql.exec(`SELECT 1 FROM scope_due WHERE scope_id = ?`, scopeId).toArray().length;
-        return left === 0 ? 'cleared' : 'stale';
-      }
-      const changed = this.ctx.storage.sql.exec(
-        `INSERT INTO scope_due (scope_id, tenant_id, script, oldest_at, stamp) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (scope_id) DO UPDATE SET tenant_id = excluded.tenant_id, script = excluded.script,
-           oldest_at = excluded.oldest_at, stamp = excluded.stamp
-         WHERE excluded.stamp >= scope_due.stamp`,
-        scopeId, tenantId, script, oldestAt, stamp,
-      ).rowsWritten;
-      return changed > 0 ? 'kept' : 'stale';
+      if (uncounted === true && oldestAt !== null) throw new Error('only a clear goes uncounted');
+      const sql = this.ctx.storage.sql;
+      const at = Date.now();
+      const counted = uncounted !== true;
+      // One transaction: a row changes only together with the day's count of it.
+      return this.ctx.storage.transactionSync(() => {
+        const rowOf = () => sql.exec<{ stamp: number }>(`SELECT stamp FROM scope_due WHERE scope_id = ?`, scopeId).toArray()[0];
+        if (counted && scopeDueWritesUsed(sql, at, dayLimits.scopeDueWritesPerDay)) {
+          // What would have changed nothing anyway is answered as on any day.
+          const row = rowOf();
+          if (oldestAt === null && !row) return 'cleared';
+          if (row && row.stamp > stamp) return 'stale';
+          if (oldestAt !== null) markScopeDueIncomplete(sql, at);
+          return 'refused';
+        }
+        if (oldestAt === null) {
+          // A clear decided from a read (`readOldestAt`, the row's `oldest_at` as read; `script`, the row's
+          // script as read) removes a row of the same stamp only if it still holds what was read: a newer note
+          // in the same millisecond, which a note writes over the row at an equal stamp, stays. A clear without
+          // it removes any row up to its stamp.
+          const cleared = readOldestAt === undefined
+            ? sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND stamp <= ?`, scopeId, stamp).rowsWritten
+            : sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND (stamp < ? OR (stamp = ? AND oldest_at = ? AND script = ?))`, scopeId, stamp, stamp, readOldestAt, script).rowsWritten;
+          if (cleared > 0 && counted) countScopeDueWrite(sql, at);
+          // No row left is cleared, whether this removed it or an earlier clear did; a row left is a later note's.
+          return rowOf() ? 'stale' : 'cleared';
+        }
+        const changed = sql.exec(
+          `INSERT INTO scope_due (scope_id, tenant_id, script, oldest_at, stamp) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (scope_id) DO UPDATE SET tenant_id = excluded.tenant_id, script = excluded.script,
+             oldest_at = excluded.oldest_at, stamp = excluded.stamp
+           WHERE excluded.stamp >= scope_due.stamp`,
+          scopeId, tenantId, script, oldestAt, stamp,
+        ).rowsWritten;
+        if (changed > 0) countScopeDueWrite(sql, at);
+        return changed > 0 ? 'kept' : 'stale';
+      });
+    }
+
+    async beginScopeDuePass(pass: { at: number; calls: number }): Promise<ScopeDuePassAnswer> {
+      return this.ctx.storage.transactionSync(() => beginScopeDuePass(this.ctx.storage.sql, pass, dayLimits));
+    }
+
+    async endScopeDuePass(pass: { at: number; reserved: number; made: number }): Promise<void> {
+      this.ctx.storage.transactionSync(() => endScopeDuePass(this.ctx.storage.sql, pass));
+    }
+
+    async completeScopeDue(claim: number): Promise<boolean> {
+      return this.ctx.storage.transactionSync(() => completeScopeDue(this.ctx.storage.sql, claim));
     }
 
     async overdueScopes(query: { now: number; overdueAfterMs?: number; limit?: number }): Promise<ScopeDueOverduePage> {

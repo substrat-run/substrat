@@ -124,11 +124,12 @@ export interface ScopeDueRef {
 
 /**
  * The index's side of a note: `null` removes the scope's row. `stale`: the row carries a later stamp
- * than this note, which wins.
+ * than this note, which wins. `refused`: the day's writes are used (`scope-due-day.ts` in adapter-cloudflare), and the
+ * row is as it was.
  */
 export interface ScopeDueIndex {
   /** `readOldestAt`, a clear's only: the oldest of the row it was decided from, which a row of its stamp must still hold. */
-  noteScope(ref: ScopeDueRef, stamp: number, oldestAt: number | null, readOldestAt?: number): Promise<'kept' | 'cleared' | 'stale'>;
+  noteScope(ref: ScopeDueRef, stamp: number, oldestAt: number | null, readOldestAt?: number, uncounted?: boolean): Promise<'kept' | 'cleared' | 'stale' | 'refused'>;
 }
 
 /** How long a note waits for the index's answer before it counts as lost, and is sent again on the next drain. */
@@ -186,30 +187,37 @@ const chains = new WeakMap<object, Promise<unknown>>();
  * the row a clear was decided from, sent in place of the clock, so the index keeps a note written after
  * that read; such a clear answered `stale` leaves what this object remembers, which is that newer note.
  * `decidedOldestAt`, beside `decidedAt`: that row's oldest, so a note in the same millisecond that holds
- * another oldest stays too.
+ * another oldest stays too. A note the index refused (`refused`) is not remembered, so the next drain sends it again;
+ * an earlier note it still holds stays remembered. `uncounted`: a clear made
+ * while the setting is off, outside the day's count.
  */
 export function noteScopeDue(
   store: ScopeDueStore,
   index: ScopeDueIndex,
   ref: ScopeDueRef,
   oldestAt: number | null,
-  opts?: { now?: () => number; force?: boolean; timeoutMs?: number; decidedAt?: number; decidedOldestAt?: number },
-): Promise<'unchanged' | 'noted' | 'cleared' | 'stale'> {
+  opts?: { now?: () => number; force?: boolean; timeoutMs?: number; decidedAt?: number; decidedOldestAt?: number; uncounted?: boolean },
+): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'refused'> {
   const now = opts?.now ?? Date.now;
   const timeoutMs = opts?.timeoutMs ?? SCOPE_DUE_NOTE_TIMEOUT_MS;
-  const run = async (): Promise<'unchanged' | 'noted' | 'cleared' | 'stale'> => {
+  const run = async (): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'refused'> => {
     const kept = await store.get<Noted>(SCOPE_DUE_NOTED_KEY);
     const same = oldestAt === null ? kept === undefined : kept?.oldestAt === oldestAt && kept.script === ref.script;
     if (same && opts?.force !== true) return 'unchanged';
     let timer: ReturnType<typeof setTimeout> | undefined;
     const answer = await Promise.race([
       opts?.decidedAt !== undefined && opts.decidedOldestAt !== undefined && oldestAt === null
-        ? index.noteScope(ref, opts.decidedAt, null, opts.decidedOldestAt)
-        : index.noteScope(ref, opts?.decidedAt ?? now(), oldestAt),
+        ? index.noteScope(ref, opts.decidedAt, null, opts.decidedOldestAt, opts.uncounted)
+        : index.noteScope(ref, opts?.decidedAt ?? now(), oldestAt, undefined, opts?.uncounted),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`the index did not answer within ${timeoutMs} ms`)), timeoutMs);
       }),
     ]).finally(() => clearTimeout(timer));
+    if (answer === 'refused') {
+      // A forced note can be what is remembered already. Not remembered either: the next drain sends it again.
+      if (same && oldestAt !== null) await store.delete(SCOPE_DUE_NOTED_KEY);
+      return 'refused';
+    }
     if (answer === 'stale') {
       if (opts?.decidedAt !== undefined) return 'stale';
       await store.delete(SCOPE_DUE_NOTED_KEY);

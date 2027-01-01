@@ -395,6 +395,31 @@ over every site, which is what retirement is judged on) and the named tenants. T
 answers 501 on a control plane with no index. It is a read: retiring the reserve is a person's call
 on it.
 
+**What the intent drain's net costs a day (#3540).** The same table keeps, under the source
+`intent-drain-net-day`, two counts per UTC day for the apps `INTENT_DRAIN_NET` names, read at the same
+route (`scope-due-day.ts`). Each has a daily limit, an option of `defineTenantDueIndexDO` with a default
+of 10 000:
+
+- `calls`: one per scope the pass asks for its intents on the net's account, which is the overdue rows
+  and the daily canary. A pass reserves every row it read and a whole canary batch before it asks any,
+  and corrects that to what it asked at its end, on the day it began. A pass that is killed therefore
+  counts too much, never too little. It may begin while the day is under the limit, so a day ends at most
+  one pass's reservation over it, overlapping passes included. At the limit, or when the day cannot be
+  read or recorded, the pass walks every scope. What one drain then does in its scope (running and
+  settling its intents) and a drain after the scope's schedules are not in the count.
+- `indexWrites`: one per note or clear that changed a scope's row, added in that row's own transaction,
+  whichever object sent it. It is never over its limit: past it both are refused and no row changes.
+
+A refused clear only has its scope asked again. A refused note leaves a scope with work that no row
+lists, so from the first one the index is **incomplete**: every pass walks every scope (`fellBack:
+incomplete`), also after the day has turned. The mark is a row of the same table, so a restart of the
+object does not lift it. Only a whole walk does: it claims the mark before it starts, has every active
+scope of the named apps with work pending noted again, and ends the mark if no note was refused and no
+other walk began meanwhile. A scope whose intents that walk could not tell is noted as due since ever, so
+the next passes ask it until it answers; with more than 50 of those the passes go on walking. Each walk
+of an incomplete index logs what it did as `renoted`. With the setting unset nothing is counted, and the
+clears of what it left behind go on uncounted.
+
 **Copy cleanup is every tenant's alarm's (K-69, #3540).** A copy-ledger write in the directory hands the
 tenant's copies to its due-work object, and the alarm wipes each eligible source and claims each expired
 move. The pass sweeps no copies: it only checks that each tenant with a copy due within the horizon has

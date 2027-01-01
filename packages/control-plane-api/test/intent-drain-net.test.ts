@@ -92,7 +92,7 @@ function journal() {
 }
 
 /** The drain object's storage and the index, counting every write either is asked for. */
-function world(opts?: { indexFails?: number; answer?: 'stale'; hang?: boolean }) {
+function world(opts?: { indexFails?: number; answer?: 'stale' | 'refused'; hang?: boolean }) {
   const kept = new Map<string, unknown>();
   const counts = { storageWrites: 0, indexCalls: 0 };
   const rows = new Map<string, { oldestAt: number; script: string }>();
@@ -116,7 +116,7 @@ function world(opts?: { indexFails?: number; answer?: 'stale'; hang?: boolean })
         fails -= 1;
         throw new Error('the answer was lost');
       }
-      if (opts?.answer === 'stale') return 'stale';
+      if (opts?.answer) return opts.answer;
       if (oldestAt === null) {
         rows.delete(ref.scopeId);
         return 'cleared';
@@ -243,6 +243,23 @@ describe('the drain object’s note', () => {
     const hung = world({ hang: true });
     await expect(noteScopeDue(hung.store, hung.index, r, at, { timeoutMs: 5 })).rejects.toThrow('did not answer within 5 ms');
     expect(hung.kept.has(SCOPE_DUE_NOTED_KEY)).toBe(false);
+  });
+
+  it('does not remember a note the index refused, and sends it again; what the index still holds stays remembered', async () => {
+    const r = ref();
+    const at = Date.parse('2026-12-26T08:00:00.000Z');
+    const full = world({ answer: 'refused' });
+    expect(await noteScopeDue(full.store, full.index, r, at)).toBe('refused');
+    expect(full.kept.has(SCOPE_DUE_NOTED_KEY)).toBe(false);
+    expect(await noteScopeDue(full.store, full.index, r, at)).toBe('refused');
+    expect(full.counts.indexCalls).toBe(2);
+    // An earlier note the index holds: a later one and a clear are refused, and it is still what the index holds.
+    full.kept.set(SCOPE_DUE_NOTED_KEY, { oldestAt: at, script: r.script });
+    for (const due of [at + 1, null]) expect(await noteScopeDue(full.store, full.index, r, due)).toBe('refused');
+    expect(full.kept.get(SCOPE_DUE_NOTED_KEY)).toEqual({ oldestAt: at, script: r.script });
+    // That same note, forced and refused, is not remembered either.
+    expect(await noteScopeDue(full.store, full.index, r, at, { force: true })).toBe('refused');
+    expect(full.kept.has(SCOPE_DUE_NOTED_KEY)).toBe(false);
   });
 
   it('sends a clear decided from a read under that read’s stamp and oldest, and one a newer note holds against leaves the newer note remembered', async () => {

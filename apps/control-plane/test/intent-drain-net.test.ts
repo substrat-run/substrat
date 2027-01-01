@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { CloudflareScopeHost, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '@substrat-run/adapter-cloudflare';
+import { CloudflareScopeHost, SCOPE_DUE_DAY_SOURCE, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { scopeScriptKey } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
@@ -109,6 +109,10 @@ describe('INTENT_DRAIN_NET=compare in the scheduled pass', () => {
     expect(await compared()).toBe(0);
 
     const off = await plant();
+    // With the setting off the clears are not counted in the day's index writes.
+    const today = new Date().toISOString().slice(0, 10);
+    const counted = async () => (await index().evidence({ since: today })).totals[SCOPE_DUE_DAY_SOURCE];
+    const before = await counted();
     log = vi.spyOn(console, 'log');
     await worker.scheduled({} as ScheduledController, env as never);
     expect(await off()).toBe(5);
@@ -116,6 +120,7 @@ describe('INTENT_DRAIN_NET=compare in the scheduled pass', () => {
     vi.restoreAllMocks();
     await worker.scheduled({} as ScheduledController, env as never);
     expect(await off()).toBe(0);
+    expect(await counted()).toEqual(before);
   });
 
   it('drops the row of an archived scope, of a moved one and of an app no longer selected, and with the setting off any row left', async () => {

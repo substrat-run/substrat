@@ -1,6 +1,8 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { CloudflareScopeHost, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '@substrat-run/adapter-cloudflare';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  CloudflareScopeHost, kickCoalescerName, SCOPE_DUE_CALLS_PER_DAY, SCOPE_DUE_DAY_SOURCE, SCOPE_DUE_WRITES_PER_DAY, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo,
+} from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { scopeScriptKey } from '@substrat-run/control-plane-api';
 import { outboxPruneHour, ulid } from '@substrat-run/kernel';
@@ -102,7 +104,7 @@ async function writtenIn(stub: DurableObjectStub, key: string, run: () => Promis
 }
 
 /** One pass with `settings`; the intents calls each of this file's scopes was sent, and the net's line. */
-async function pass(settings: Record<string, unknown>, pending: (s: string) => unknown[] = () => []) {
+async function pass(settings: Record<string, unknown>, pending: (s: string) => unknown[] = () => [], dead?: string) {
   const asked = new Map<string, number>();
   const b = {
     ...env,
@@ -117,6 +119,7 @@ async function pass(settings: Record<string, unknown>, pending: (s: string) => u
           if (url.pathname === '/internal/platform-requests') {
             const s = url.searchParams.get('scopeId') ?? '';
             asked.set(s, (asked.get(s) ?? 0) + 1);
+            if (s === dead) return new Response('down', { status: 503 });
             const requests = pending(s);
             return Response.json({ requests, next: null, pending: requests.length });
           }
@@ -144,7 +147,7 @@ async function pass(settings: Record<string, unknown>, pending: (s: string) => u
 }
 
 describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
-  it("an idle pass asks none of the app's scopes for intents, where compare asks every one, and writes the same rows", async () => {
+  it("an idle pass asks none of the app's scopes for intents, where compare asks every one, and writes two rows more for the day's count", async () => {
     const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
     const idx = indexes.get(indexes.idFromName(TENANT_DUE_INDEX_NAME));
     const measure = async (setting: string) => {
@@ -158,18 +161,21 @@ describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
       return { ...result, directoryRows, indexRows };
     };
     // A first pass takes the day's once-a-day work (meter days, stale scopes); the two measured after it are like for like.
+    // And an `on` pass the day's first count of the net's calls, which writes one row more than each after it.
     await pass({ INTENT_DRAIN_NET: `compare:${app}` });
+    await pass({ INTENT_DRAIN_NET: `on:${app}` });
     const compare = await measure(`compare:${app}`);
     const on = await measure(`on:${app}`);
     expect({ compare: compare.mine, on: on.mine }).toEqual({ compare: MANY, on: 0 });
     // An app it does not name is walked as before.
     expect(on.asked(unselected)).toBe(1);
     expect(on.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: MANY })]);
-    // Rows written per idle pass, per table, the same both ways: the walk's reads were already one access row a pass
-    // (K-73), and an idle scope notes nothing. What `on` takes away is the call into the app's deployment per scope.
+    // Rows written per idle pass, per table: the walk's reads were already one access row a pass (K-73), and an idle scope
+    // notes nothing. What `on` takes away is the call into the app's deployment per scope. It adds two rows in the index:
+    // the calls it reserves, and the correction to what it made (`intent-net-day.ts`).
     const rows = { directory: { _substrat_access_log: 3, _substrat_cost_day_reads: 6, _substrat_sweep_runs: 6 }, index: { tenant_due_evidence: 2 } };
     expect({ directory: compare.directoryRows, index: compare.indexRows }, 'compare').toEqual(rows);
-    expect({ directory: on.directoryRows, index: on.indexRows }, 'on').toEqual(rows);
+    expect({ directory: on.directoryRows, index: on.indexRows }, 'on').toEqual({ ...rows, index: { tenant_due_evidence: 4 } });
   });
 
   it('a scope with an old intent whose note was lost is not asked by the pass; a note, as its own wake leaves one, has it asked', async () => {
@@ -288,3 +294,111 @@ it("with the lake's net on for the app, the canary takes a left scope in its own
   expect((await pass({ INTENT_DRAIN_NET: `on:${app}` })).asked(made.inHour)).toBe(0);
 });
 
+
+/**
+ * The day's limits (`intent-net-day.ts`, `scope-due-day.ts` in adapter-cloudflare), on days of their own ahead of the real
+ * clock. What a day has used is planted in its count, so the limits are the ones that ship. Last in the file: its days
+ * leave gauge attempts in the future.
+ */
+describe('the net at its daily limits', () => {
+  const on = { INTENT_DRAIN_NET: `on:${app}` };
+  const DAY = 24 * HOUR;
+  const first = Math.ceil(Date.now() / DAY) * DAY + 40 * DAY;
+  afterAll(() => void vi.useRealTimers());
+
+  /** Stand at `at`, with every scope measured just before, so none is the canary's. */
+  async function standAt(at: number) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at);
+    const mine = await hostOf().admin.listScopes(staff, { tenantId: tenant, status: 'active' });
+    await gaugeTried(mine.map((s) => s.id), new Date(at - 60_000).toISOString());
+  }
+  const used = (counts: Record<string, number>) => index().record({ at: Date.now(), source: SCOPE_DUE_DAY_SOURCE, counts });
+  const counted = async (at: number) => (await index().evidence({ since: new Date(at).toISOString().slice(0, 10) })).totals[SCOPE_DUE_DAY_SOURCE] ?? {};
+  /** A note from the scope's own drain object and its storage, as its own drain sends one. */
+  const noteOf = (s: { id: ScopeId; script: string }, oldestAt: number | null) => {
+    const ns = (env as unknown as { PLATFORM_DRAIN_KICK: DurableObjectNamespace }).PLATFORM_DRAIN_KICK;
+    const stub = ns.get(ns.idFromName(kickCoalescerName(tenant, s.id))) as unknown as { forwardScopeDue(ref: object, oldestAt: number | null): Promise<string> };
+    return stub.forwardScopeDue({ tenantId: tenant, scopeId: s.id, script: s.script }, oldestAt);
+  };
+  const fellBack = (p: Awaited<ReturnType<typeof pass>>) => p.errorLine.map((l) => l.fellBack);
+  const renoted = (p: Awaited<ReturnType<typeof pass>>) => p.line.flatMap((l) => (l.renoted ? [l.renoted] : []));
+
+  // Four real passes over the file's scopes: over the 2 s budget, and it is the one path that can lose work.
+  it("a scope whose note was refused is drained by the walk that day and the next, and the net is trusted again only after it was noted", async () => {
+    await standAt(first + 12 * HOUR);
+    for (const s of scopes) await noteOf(s, null);
+    const refused = scopes[2]!;
+    // Its work is due and can be done; another's cannot be settled by any drain, so it is pending after every walk.
+    const stuck = scopes[7]!;
+    const pending = (s: string) => (s === refused.id ? [oldIntent()] : s === stuck.id ? [{ undecodable: true, id: 'not-an-id', kind: null, status: 'pending', attempts: '0', requestedAt: null, decodeError: 'no id' }] : []);
+    await used({ indexWrites: SCOPE_DUE_WRITES_PER_DAY });
+    for (const s of [refused, stuck]) expect(await noteOf(s, Date.now() - 2 * HOUR)).toBe('refused');
+    expect((await index().overdueScopes({ now: Date.now() })).scopes.filter((s) => s.tenantId === tenant)).toEqual([]);
+    // That day: every pass walks, and no walk can end it, since nothing can be noted.
+    for (let i = 0; i < 2; i++) {
+      const walked = await pass(on, pending);
+      expect({ asked: walked.asked(refused.id), mine: walked.mine, fellBack: fellBack(walked), renoted: renoted(walked) })
+        .toEqual({ asked: 1, mine: MANY, fellBack: ['incomplete'], renoted: [] });
+    }
+    // The next day has writes again. Its first pass still walks and drains both, and only then notes what is still pending.
+    await standAt(first + DAY + HOUR);
+    const again = await pass(on, pending);
+    expect({ asked: again.asked(refused.id), mine: again.mine, fellBack: fellBack(again) }).toEqual({ asked: 1, mine: MANY, fellBack: ['incomplete'] });
+    expect(renoted(again)).toEqual([{ complete: true, noted: 1, unknown: 0, unreadable: 0 }]);
+    // Trusted: the pass asks the one scope the index now lists, and leaves the rest. None of the walks was counted as the net's.
+    const trusted = await pass(on, pending);
+    expect({ asked: trusted.asked(stuck.id), mine: trusted.mine, fellBack: fellBack(trusted) }).toEqual({ asked: 1, mine: 1, fellBack: [] });
+    expect(await counted(Date.now())).toEqual({ calls: 1, indexWrites: 1 });
+    await noteOf(stuck, null);
+  }, 30_000);
+
+  it('a scope the walk gets no answer from is noted as due since ever, so the passes after it ask it until it answers', async () => {
+    await standAt(first + 2 * DAY + HOUR);
+    const dead = scopes[3]!;
+    await used({ indexWrites: SCOPE_DUE_WRITES_PER_DAY });
+    expect(await noteOf(scopes[4]!, Date.now())).toBe('refused');
+    await standAt(first + 3 * DAY + HOUR);
+    expect(renoted(await pass(on, undefined, dead.id))).toEqual([{ complete: true, noted: 1, unknown: 1, unreadable: 0 }]);
+    for (const down of [dead.id, undefined]) {
+      const next = await pass(on, undefined, down);
+      expect({ asked: next.asked(dead.id), mine: next.mine }).toEqual({ asked: 1, mine: 1 });
+    }
+    // It answered with nothing pending: its row is cleared, and it is left like the rest.
+    expect((await pass(on)).mine).toBe(0);
+  }, 30_000);
+
+  it('at the calls limit, and when the day cannot be counted, the pass walks every scope and says why', async () => {
+    await standAt(first + 4 * DAY + HOUR);
+    await used({ calls: SCOPE_DUE_CALLS_PER_DAY - 1 });
+    expect((await pass(on)).mine).toBe(0);
+    await used({ calls: 1 });
+    const limited = await pass(on);
+    expect({ mine: limited.mine, fellBack: fellBack(limited) }).toEqual({ mine: MANY, fellBack: ['calls-limit'] });
+    expect(limited.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: 0, fellBack: 'calls-limit' })]);
+    const uncountable = {
+      idFromName: (n: string) => indexes.idFromName(n),
+      get: (id: DurableObjectId) => new Proxy(indexes.get(id) as unknown as Record<string, unknown>, {
+        get: (t, k) => (k === 'beginScopeDuePass' ? async () => { throw new Error('storage full'); } : Reflect.get(t, k)),
+      }),
+    };
+    await standAt(first + 5 * DAY + HOUR);
+    const unread = await pass({ ...on, TENANT_DUE_INDEX: uncountable });
+    expect({ mine: unread.mine, fellBack: fellBack(unread) }).toEqual({ mine: MANY, fellBack: ['uncounted'] });
+  }, 30_000);
+
+  it("counts the overdue row and the canary's scope it asked, on the day the pass began though it ended on the next", async () => {
+    const began = first + 7 * DAY - 60_000;
+    await standAt(began);
+    await ageGaugeAttempt(scopes[5]!.id, new Date(began - 2 * DAY).toISOString());
+    await noteOf(scopes[6]!, began - 2 * HOUR);
+    const writes = (await counted(began)).indexWrites;
+    const run = await pass(on, (s) => {
+      vi.setSystemTime(began + 5 * 60_000);
+      return s === scopes[6]!.id ? [oldIntent()] : [];
+    });
+    expect(run.mine).toBe(2);
+    expect(await counted(began)).toEqual({ calls: 2, indexWrites: writes });
+    expect((await counted(began + 5 * 60_000)).calls).toBeUndefined();
+  });
+});
