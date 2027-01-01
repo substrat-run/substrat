@@ -27,7 +27,7 @@ import { DELAR, fragaFor, nastaDel, skissEfter, titelAv, type Del } from './guid
 import { DEFAULT_LIMITS, type StartLimits } from './limits.js';
 import { startManifest, START_PERM } from './manifest.js';
 import { startMigrations } from './migrations.js';
-import { agarVy, skiss as skissSchema, startOperations, utkastVy, type Skiss } from './operations.js';
+import { INGEN_DIALOG, agarVy, skiss as skissSchema, startOperations, utkastVy, type Skiss } from './operations.js';
 
 // ============================================================================
 // Start's HANDLERS. Every operation's first line is its permission check; data
@@ -196,7 +196,7 @@ function andringarAv(andring: z.infer<(typeof startOperations)['start/redigera-u
  */
 async function egenDialog(ctx: OperationContext, dialogId: string, nyckel: string): Promise<DialogRow> {
   const row = dialogRow(ctx, dialogId);
-  if (!row || row.status === 'utgangen' || (await sha256(nyckel)) !== row.nyckel_hash) throw notFound('dialog');
+  if (!row || row.status === 'utgangen' || (await sha256(nyckel)) !== row.nyckel_hash) throw substratError('not_found', INGEN_DIALOG);
   return row;
 }
 

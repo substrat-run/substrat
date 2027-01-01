@@ -130,6 +130,12 @@
     return data;
   }
 
+  /**
+   * Whether the cookie opens no dialog: the scope says so, or the key is malformed and never will.
+   * A hostname that is not serving is a 404 too, and says nothing about the dialog.
+   */
+  const noDialog = (e) => e.status === 400 || (e.status === 404 && e.message === 'dialog not found');
+
   /** A read that failed for now: the text, and a button that runs `again`. */
   function tryAgain(text, again) {
     const go = el('button', 'btn btn-primary', T.retry);
@@ -258,6 +264,7 @@
     let state = null; // { dialog, turer, utkast }
     let busy = false;
     let refocus = false; // after a send, the next field gets the focus back
+    let unsure = null; // the answer whose send failed: it may be stored all the same
     let carry = ''; // what was typed while a reply was pending, for the field render() builds next
 
     function fail(e) {
@@ -268,6 +275,29 @@
     function setBusy(b) {
       busy = b;
       root.querySelectorAll('[data-send]').forEach((x) => (x.disabled = b));
+    }
+
+    /**
+     * Sends an answer to a dialog that holds `known` of the visitor's. The server stores an answer
+     * before the reply is written, so a send that failed may be stored: the next one reads the dialog
+     * first, and sends nothing when it is. What was added meanwhile goes back in the field.
+     */
+    async function answer(text, known) {
+      if (unsure !== null) {
+        const now = await api('GET', '/api/start/dialog');
+        const sent = unsure;
+        unsure = null;
+        if (now.turer.filter((t) => t.sida === 'besokare').length > known) {
+          carry = text.startsWith(sent) ? text.slice(sent.length).trim() : text;
+          return now;
+        }
+      }
+      try {
+        return await api('POST', '/api/start/dialog/svar', { text });
+      } catch (e) {
+        unsure = text;
+        throw e;
+      }
     }
 
     /**
@@ -341,11 +371,15 @@
                 ts.reset();
               }
             }
-            state = await api('POST', '/api/start/dialog/svar', { text });
+            state = await answer(text, 0);
             refocus = true;
             render();
           } catch (e) {
-            if (e.status === 404) started = false; // forgotten in another tab: the next try starts anew
+            if (started && noDialog(e)) {
+              // Forgotten in another tab: the next try starts anew.
+              started = false;
+              unsure = null;
+            }
             fail(e);
           } finally {
             setBusy(false);
@@ -402,11 +436,11 @@
             fit();
             reveal(true);
             try {
-              state = await api('POST', '/api/start/dialog/svar', { text });
+              state = await answer(text, turer.filter((t) => t.sida === 'besokare').length);
               refocus = true;
               // The field stays open while the reply is pending; render() builds a new one, so
               // anything typed meanwhile moves into it.
-              carry = ta.value;
+              carry = [carry, ta.value].filter((x) => x.trim()).join('\n\n');
               render();
             } catch (e) {
               // What they wrote goes back in the field, so nothing is lost, ahead of anything they
@@ -495,7 +529,7 @@
           blank();
         } catch (e) {
           // Already gone (another tab forgot it, or it expired): what the visitor asked for holds.
-          if (e.status === 404) blank();
+          if (noDialog(e)) blank();
           else fail(e);
         } finally {
           yes.disabled = false;
@@ -509,6 +543,7 @@
       // layout was taller, so without the scroll the page would land somewhere below it.
       function blank() {
         state = null;
+        unsure = null;
         card.replaceChildren();
         intro();
         const note = el('p', 'forgot-note', T.forgotten);
@@ -561,7 +596,7 @@
     }
 
     /**
-     * Only a 404 says there is no dialog. Any other failure may hide one, and starting a new dialog
+     * The start view only when the cookie opens no dialog. Any other failure may hide one, and starting a new dialog
      * replaces the cookie that is the only way back to it, so the page offers the read again and
      * nothing to write in.
      */
@@ -569,7 +604,7 @@
       try {
         state = await api('GET', '/api/start/dialog');
       } catch (e) {
-        if (e.status === 404) return intro();
+        if (noDialog(e)) return intro();
         console.error(e);
         root.dataset.state = 'intro';
         const box = el('div', 'intro unread');
@@ -624,7 +659,7 @@
 
   // ── The pages a link opens ───────────────────────────────────────────────
 
-  /** What no retry changes: the link is cut short, is another person's, or names nothing. */
+  /** What no retry changes: the link is cut short, is another person's draft, or names nothing. */
   const GONE = [400, 403, 404];
 
   /** Shows the draft `read` answers, or says why not: gone, not signed in, or try again. */
