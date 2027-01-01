@@ -5,9 +5,15 @@
  * `callbacks/land` is what the webhook connector lands a verified delivery through: the manifest declares it
  * as the landing of `fixture.hook`, and the connection holds `callbacks:land` as a standing grant of the
  * connector, never a person. It writes by the delivery's id, so a delivery the platform repeats lands once.
+ *
+ * The connections are asked for by writing, never by calling up (K-58 step 6, #3374 decision (b)).
+ * `callbacks/request-hook` writes a `connect-credential` intent, whose form takes the signing secret from the
+ * browser and stores the team's `fixture.hook` connection; `callbacks/remember-connection` then keeps the id
+ * that request settled with. `callbacks/request-round` writes a `connect-provider` intent, whose page starts
+ * the consent round of `fixture.idp`.
  */
-import { listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, permissionKey } from '@substrat-run/contracts';
-import { assertAllowed, operationsFor, type ModuleRegistration, type OperationContext, type SqlMigration } from '@substrat-run/kernel';
+import { CONNECT_CREDENTIAL_KIND, isPlatformRequest, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, permissionKey } from '@substrat-run/contracts';
+import { assertAllowed, operationsFor, requestConnect, requestConnectCredential, type ModuleRegistration, type OperationContext, type SqlMigration } from '@substrat-run/kernel';
 import { fixtureEntities, fixtureOperations } from '../spec/model.js';
 
 export const FIXTURE_PERM = {
@@ -68,22 +74,43 @@ const bound = operationsFor(fixtureOperations)({
     return { hook: connectionOf(ctx, 'fixture.hook'), deliveries };
   },
 
+  'callbacks/request-hook': async (ctx, input) => {
+    assertAllowed(await ctx.check(FIXTURE_PERM.connect));
+    // A namespaced provider: the form asks for what its serving declaration names, and grants what it declares.
+    const requestId = requestConnectCredential(ctx, {
+      provider: 'fixture.hook',
+      label: 'connector-callbacks fixture',
+      externalAccountRef: 'fixture-hook',
+      ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}),
+    });
+    return { requestId };
+  },
+
+  'callbacks/request-round': async (ctx, input) => {
+    assertAllowed(await ctx.check(FIXTURE_PERM.connect));
+    const requestId = requestConnect(ctx, { provider: 'fixture.idp', ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}) });
+    return { requestId };
+  },
+
   'callbacks/remember-connection': async (ctx, input) => {
     assertAllowed(await ctx.check(FIXTURE_PERM.connect));
-    ctx.sql.exec('INSERT INTO callbacks_connections (provider, connection_id) VALUES (?, ?) ON CONFLICT (provider) DO UPDATE SET connection_id = excluded.connection_id', [input.provider, input.connectionId]);
+    // The newest form request for this provider that the platform settled with a stored connection.
+    const stored = ctx
+      .platformRequests({ kind: CONNECT_CREDENTIAL_KIND, limit: 20 })
+      .filter(isPlatformRequest)
+      .filter((r) => (r.payload as { provider?: unknown } | null)?.provider === input.provider)
+      .map((r) => (r.result as { connectionId?: unknown } | null)?.connectionId)
+      .find((id): id is string => typeof id === 'string');
+    if (stored === undefined) throw new Error("no connection stored yet: store one through the platform's form first");
+    ctx.sql.exec('INSERT INTO callbacks_connections (provider, connection_id) VALUES (?, ?) ON CONFLICT (provider) DO UPDATE SET connection_id = excluded.connection_id', [input.provider, stored]);
     ctx.emit({
       type: 'callbacks.connection-kept',
       schemaVersion: 1,
       entity: { entityType: 'kept', entityId: input.provider },
       piiClass: 'none',
-      payload: { provider: input.provider, connectionId: input.connectionId },
+      payload: { provider: input.provider, connectionId: stored },
     });
-    return { provider: input.provider, connectionId: input.connectionId, principal: ctx.principal };
-  },
-
-  'callbacks/authorize-relay': async (ctx) => {
-    assertAllowed(await ctx.check(FIXTURE_PERM.connect));
-    return { principal: ctx.principal };
+    return { provider: input.provider, connectionId: stored, principal: ctx.principal };
   },
 
   'callbacks/land': async (ctx, input) => {
