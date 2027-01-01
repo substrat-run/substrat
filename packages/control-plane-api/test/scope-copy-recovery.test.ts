@@ -1030,7 +1030,9 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     it('a store that is filled while the bind is under way is not left behind', async () => {
       const { sid } = await provisioning();
       storesOf(SERVING).set(sid, onlyWoke());
-      hooks.listed = async () => { delete hooks.listed; queueMicrotask(() => storesOf(SERVING).set(sid, { tables: notes('late'), loadStamp: ulid(), revision: '2' })); };
+      // After the first look has read it, and before the one right ahead of the write.
+      let looks = 0;
+      hooks.listed = async () => { if (++looks === 2) storesOf(SERVING).set(sid, { tables: notes('late'), loadStamp: ulid(), revision: '2' }); };
       const res = await bindV1(sid);
       expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('has data in the script app')]);
       expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ verticalVersionId: null });
