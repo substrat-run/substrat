@@ -13,6 +13,21 @@ const OTHER_SCRIPTS_AT_LEAST = 10;
 /** How many a try may ask in a run of `perRun` that has asked `asked`. */
 export const scriptsForTry = (perRun: number, asked: number): number => Math.max(perRun - asked, Math.min(perRun, OTHER_SCRIPTS_AT_LEAST));
 
+/**
+ * How many other scripts one reap asks, of all it takes away together. Each is up to four calls, and a reap keeps no
+ * place for a next one to go on from: one with more is refused before it takes anything away.
+ */
+export const OTHER_SCRIPTS_PER_REAP = 2_000;
+
+/** How long another script has to answer one call. One that does not is silent, and is asked nothing more in that run. */
+export const OTHER_SCRIPT_DEADLINE_MS = 30_000;
+
+/** How long one try of an erasure asks the scripts of earlier versions, of which it always asks one. */
+export const OTHER_SCRIPTS_TRY_MS = 120_000;
+
+/** How long all the tries of one request or scheduled pass do. A scheduled run has 15 minutes for everything it does. */
+export const OTHER_SCRIPTS_RUN_MS = 360_000;
+
 /** Admin log rows read at a time. */
 const LOG_PAGE = 200;
 
@@ -73,6 +88,7 @@ export class ScriptsInParts {
   private parted: boolean;
   private all: string[] = [];
   private last: string | null;
+  private now: string[] = [];
   private readonly moves = new Map<string, string>();
 
   constructor(private readonly before: AskedSoFar, private readonly most: number) {
@@ -90,10 +106,26 @@ export class ScriptsInParts {
     this.left = due.length - now.length;
     this.parted ||= this.left > 0;
     this.last = now.at(-1)?.move ?? to;
+    this.now = now.map((o) => o.move);
     // Asked again from there on: one that is still silent says so below.
     if (again !== null && (to === null || to < again) && now.length > 0) this.again = null;
     for (const { ref, move } of now) this.moves.set(ref, move);
     return now.map((o) => o.ref);
+  }
+
+  /** Whether `ref` is the script of an earlier version, which this try may leave for the next. */
+  isOwn(ref: string): boolean {
+    return this.moves.has(ref);
+  }
+
+  /** The time is up before `ref`: it and all after it are the next try's. Each before it was asked. */
+  later(ref: string): void {
+    const from = this.moves.get(ref);
+    if (from === undefined) return;
+    this.left += this.now.filter((move) => move >= from).length;
+    this.now = this.now.filter((move) => move < from);
+    this.last = this.now.at(-1) ?? this.before.to;
+    this.parted = true;
   }
 
   /** Whether `ref` is one of a list too long for one try. */

@@ -1,8 +1,8 @@
 import type { PlatformActorId, Scope, ScopeId, Vertical } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, isLiveCopyState, metaValueIn, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
-import { holdsToHandOut } from './left-copy.js';
-import { firstServedAt, sixAtOnce, type OwnScript, type ScriptsInParts } from './other-scripts.js';
+import { holdsToHandOut, NoAnswerInTime, withinMs } from './left-copy.js';
+import { firstServedAt, OTHER_SCRIPT_DEADLINE_MS, sixAtOnce, type OwnScript, type ScriptsInParts } from './other-scripts.js';
 import { landedByLedger, listingOnce, mayPredateServing, noLongerThere, wipedByLedger, type ScopeCopyCleanup } from './scope-copy-cleanup.js';
 import { isRouteMiss, isScopeNotHeld, type VerticalClient } from './vertical-client.js';
 
@@ -16,6 +16,8 @@ export interface ScopeScriptDeps {
   /** Absent where no script is reached by name. */
   resolveRef?: ScopeCopyCleanup['resolveRef'];
   listScripts?: ScopeCopyCleanup['listScripts'];
+  /** How long one of these scripts has for a call: `OTHER_SCRIPT_DEADLINE_MS` unless a test needs less. */
+  deadlineMs?: number;
 }
 
 /** What is known of where a scope's stores are. */
@@ -55,6 +57,40 @@ export class OtherScriptSilent extends ControlPlaneError {
   }
 }
 
+/** What is asked of such a script, with where each call takes its deadline. `signInRecords` has one of its own. */
+const TIMED: Readonly<Record<string, number | undefined>> = {
+  listScopeTables: 1, readScopeTable: 2, readTombstoneTable: 2, redactSubject: 2, deleteScope: 1, signInRecords: undefined,
+};
+
+/**
+ * `script`, each of whose calls is ended after `ms`. One that never answers is then silent, as one that fails is, and
+ * every later call fails at once: a script that hangs costs its run one wait.
+ */
+export function inTime(ref: string, script: VerticalClient, ms: number): VerticalClient {
+  let hung = false;
+  return new Proxy(script, {
+    get(target, name) {
+      const ask: unknown = Reflect.get(target, name, target);
+      if (typeof ask !== 'function') return ask;
+      if (typeof name !== 'string' || !(name in TIMED)) return ask.bind(target) as unknown;
+      return async (...args: unknown[]) => {
+        const silent = () => new OtherScriptSilent(ref, 504, 'gave no answer in time');
+        if (hung) throw silent();
+        const at = TIMED[name];
+        if (at !== undefined) args[at] = { deadlineMs: ms };
+        try {
+          return await withinMs(ms, async () => ask.apply(target, args) as unknown);
+        } catch (e) {
+          // The call's own deadline, which ends the request, answers 504.
+          if (!(e instanceof NoAnswerInTime) && !(e instanceof ControlPlaneError && e.status === 504)) throw e;
+          hung = true;
+          throw silent();
+        }
+      };
+    },
+  });
+}
+
 /** The script each failure came from, where several are asked at once. */
 const failedAt = new WeakMap<object, string>();
 /** The script `e` came from: one that was asked under {@link asking}. */
@@ -85,7 +121,7 @@ export async function asking<T>(ref: string, ask: () => Promise<T>): Promise<T> 
  * that could not be read (`earlierMajorsOf`), which is not "none".
  */
 export async function earlierMajorScriptsOf(
-  { admin, actor, resolveRef }: ScopeScriptDeps, scope: Scope, { route, copies, own, part }: KnownCopies = { route: null, copies: [] },
+  { admin, actor, resolveRef, deadlineMs = OTHER_SCRIPT_DEADLINE_MS }: ScopeScriptDeps, scope: Scope, { route, copies, own, part }: KnownCopies = { route: null, copies: [] },
 ): Promise<Map<string, VerticalClient>> {
   const scripts = new Map<string, VerticalClient>();
   if (!scope.vertical) return scripts;
@@ -112,7 +148,7 @@ export async function earlierMajorScriptsOf(
   for (const ref of refs) {
     const script = await resolveRef?.(ref, { tenantId: scope.tenantId, id: scope.id });
     if (!script) throw new OtherScriptSilent(ref, 502, 'cannot be reached');
-    scripts.set(ref, script);
+    scripts.set(ref, inTime(ref, script, deadlineMs));
   }
   return scripts;
 }

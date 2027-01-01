@@ -45,10 +45,23 @@ export async function unmarkedSignIn(
   }
 }
 
-/** Tell each of `stores` that `principal` is erased. Every one is asked, and `EraseMarkOwed` is thrown while one has not taken it. */
-export async function markErasedSignIns(deps: SignInMarks, scope: Scope, principal: string, stores: SignInStores): Promise<void> {
+/**
+ * Tell each of `stores` that `principal` is erased. Every one is asked, and `EraseMarkOwed` is thrown while one has not
+ * taken it. Once `timeUp`, no more are, and the error says how many are left: `silent`, what it named the last time,
+ * says which did not answer then, and those are asked last.
+ */
+export async function markErasedSignIns(
+  deps: SignInMarks, scope: Scope, principal: string, stores: SignInStores, { timeUp = () => false, silent = '' }: { timeUp?: () => boolean; silent?: string } = {},
+): Promise<void> {
   const unmarked: string[] = [];
-  for (const [ref, holder] of stores) {
+  const named = ([ref]: readonly [string, unknown]) => silent.includes(`'${ref}' (`);
+  const all = [...stores];
+  const order = [...all.filter((store) => !named(store)), ...all.filter(named)];
+  for (const [i, [ref, holder]] of order.entries()) {
+    if (i > 0 && timeUp()) {
+      unmarked.push(`${order.length - i} more (not asked yet)`);
+      break;
+    }
     const missed = await unmarkedSignIn(deps, scope, principal, ref, holder);
     if (missed) unmarked.push(missed);
   }

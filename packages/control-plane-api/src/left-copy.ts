@@ -110,11 +110,14 @@ export async function holdsToHandOut(holder: Pick<VerticalClient, 'listScopeTabl
   return counts.some((table) => table.name === REQUESTS_TABLE && table.rows > 0) && holdsRequestsOfTheApp(holder, scopeId, retry);
 }
 
+/** What `withinMs` throws once the time is up. */
+export class NoAnswerInTime extends Error {}
+
 /** What `ask` answers, or a failure once `ms` have passed. With none left it is not asked. */
 export async function withinMs<T>(ms: number, ask: () => Promise<T>): Promise<T> {
   if (ms <= 0) throw new Error('no time left to ask');
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => void (timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms)));
+  const late = new Promise<never>((_, reject) => void (timer = setTimeout(() => reject(new NoAnswerInTime(`no answer within ${ms} ms`)), ms)));
   return Promise.race([ask(), late]).finally(() => clearTimeout(timer));
 }
 
