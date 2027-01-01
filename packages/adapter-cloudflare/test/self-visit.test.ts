@@ -215,13 +215,25 @@ describe('a scope no sweeper visits (K-69)', () => {
     await soon(async () => expect(await ticks(s)).toBe(2));
   });
 
-  it('an alarm that arms itself for now and does no work is slowed down, whatever arms it', async () => {
+  it.each([
+    ['whatever arms it', false],
+    ['with a closed live socket whose client never answers still listed', true],
+  ])('an alarm that arms itself for now and does no work is slowed down, %s', async (_what, socket) => {
     const s = await settled();
+    const clients: WebSocket[] = [];
     const runs = await countAlarms(s);
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     await runInDurableObject(scopeDo(s), async (i, state) => {
       const at = i as unknown as { runSelfVisit(): Promise<void>; armAlarmBy(at: number): Promise<void> };
       at.runSelfVisit = () => at.armAlarmBy(Date.now());
+      if (socket) {
+        const pair = new WebSocketPair();
+        state.acceptWebSocket(pair[1]);
+        pair[0].accept();
+        const past = new Date(Date.now() - HOUR).toISOString();
+        pair[1].serializeAttachment({ principal: owner, tenantId: tenant, scopeId: s, since: past, expiresAt: past });
+        clients.push(pair[0]);
+      }
       await state.storage.setAlarm(Date.now());
     });
     await soon(() => expect(runs.n).toBeGreaterThanOrEqual(20));
@@ -229,6 +241,7 @@ describe('a scope no sweeper visits (K-69)', () => {
     expect(runs.n).toBeLessThanOrEqual(23);
     expect(errors.mock.calls.filter(([m]) => String(m).includes('again and again'))).toHaveLength(1);
     errors.mockRestore();
+    expect(clients).toHaveLength(socket ? 1 : 0); // held until here, so the client is not collected
     await runInDurableObject(scopeDo(s), (i) => void delete (i as unknown as { runSelfVisit?: unknown }).runSelfVisit);
   });
 

@@ -7667,9 +7667,10 @@ function scopeClass(
         }
         if (!s) continue;
         if (s.expiresAt !== undefined && s.expiresAt <= now) {
+          // Work done: expiries close together are no alarm that spins (`slowIdleAlarm`). Only a close that
+          // is new: a closed socket stays listed until its client answers, and every run meets it again.
+          if (ws.readyState === WebSocket.OPEN) this.#alarmWorked = true;
           closeSessionEnded(ws);
-          // Work done: expiries close together are no alarm that spins (`slowIdleAlarm`).
-          this.#alarmWorked = true;
           continue;
         }
         live.push(s);
