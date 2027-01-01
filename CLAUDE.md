@@ -747,7 +747,9 @@ runtime's `fetch` is handed on as **`globalFetch` from `@substrat-run/kernel`** 
 place the `FetchLike` cast lives — never as the bare global, in any spelling. workerd
 throws `Illegal invocation` when a connector calls the bare global as `input.fetch(…)`,
 and neither Node nor the workers vitest pool does, so no suite can catch it; the Fortnox
-consent callback shipped green and failed every hosted round that way, #1291),
+consent callback shipped green and failed every hosted round that way, #1291. It also refuses
+`redirect: 'error'` in Worker source, which workerd throws on before sending and a fake `fetch` accepts:
+use `'manual'` and refuse the redirect by its status),
 `lint:alarm-info` (`tools/alarm-info.mjs`, fixtures via `pnpm test:alarm-info`: an `alarm` method, or the
 private `#alarm` a handler hands its body to, that hands the wake on, by `super.alarm(…)` or by forwarding
 `'alarm'` to an inner object, takes the `AlarmInvocationInfo` and passes it. The kernel's `runAlarm` sets a
