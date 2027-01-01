@@ -1,4 +1,5 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -235,6 +236,12 @@ describe('an outside connection bound and swept through its release (#2614)', ()
     expect(landed).toHaveLength(1);
     await host.admin.putConnectorState(row.id, verticalConnectorStateKey(a, 'also'), null, { tenantId: tenant });
     await host.admin.putConnectorState(row.id, verticalConnectorStateKey(a, 'kept'), null, { tenantId: tenant });
+
+    // An unbind drops that scope's notice of state near full, and leaves another scope's: nothing calls it again to.
+    await host.admin.putConnectorState(row.id, CONNECTOR_STATE_USAGE_KEY, { gone: { limit: 'keys', percent: 95 }, [a]: { limit: 'bytes', percent: 81 } }, { tenantId: tenant });
+    await outsideConnectorBinder(deps()).unbind(host, row, 'gone');
+    expect(await host.admin.getConnectorState(row.id, CONNECTOR_STATE_USAGE_KEY, { tenantId: tenant })).toEqual({ [a]: { limit: 'bytes', percent: 81 } });
+    await host.admin.putConnectorState(row.id, CONNECTOR_STATE_USAGE_KEY, null, { tenantId: tenant });
 
     // A revoked release is not called at all: the connection's pass fails.
     await revokeOutsideConnectorRelease({ admin: host.admin, actor: person, provider: PROVIDER, digest, reason: 'withdrawn', emergency: true, sleep: async () => {} });

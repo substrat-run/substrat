@@ -297,6 +297,22 @@ describe('vertical-defined connectors — the platform side', () => {
       expect(await lastErrorOf(row.id)).toEqual(line);
     });
 
+    it('judges the state after the landings as it is stored then, not as the sweep read it, so a write made meanwhile counts', async () => {
+      declaration = declare({ sweepsConnection: true });
+      await bind(a);
+      await host.admin.putConnectorState(row.id, verticalConnectorStateKey(null, 'kept'), 'x'.repeat(300 * 1024));
+      answer = async () => {
+        // A call outside the sweep's lease (Test connection) writes the connection's state while the sweep's call is out.
+        await host.admin.putConnectorState(row.id, verticalConnectorStateKey(null, 'probe'), 'p'.repeat(150 * 1024));
+        return ok({ result: { scopes: [{ scopeId: a, land: [], state: [] }], more: false }, state: [{ key: 'file:next', value: 'y'.repeat(150 * 1024) }] });
+      };
+
+      const result = await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
+
+      expect(result.failed).toEqual([{ scopeId: '*', error: expect.stringMatching(/^the app's connector stopped: it would keep 6\d\d KiB of state for this connection, over the 512 KiB it may keep\./) }]);
+      expect(await stateAt(null, 'file:next')).toBeUndefined();
+    });
+
     it("says which state was sent over a limit in a whole-connection answer: a scope's is the connection's own, and so is the call's", async () => {
       declaration = declare({ sweepsConnection: true });
       await bind(a);
@@ -891,6 +907,13 @@ describe('vertical-defined connectors — the platform side', () => {
 
     answer = async () => ok({ result: { landed: 0, more: false }, state: Array.from({ length: 300 }, (_, i) => ({ key: `seen:${i}`, value: null })) });
     await sweep();
+    expect(connectorStateNoticeOf(await usage())).toBeNull();
+
+    // An app unbound while its state is near full: nothing calls it again, so the unbind drops its notice.
+    answer = keep(1900);
+    await sweep();
+    expect(connectorStateNoticeOf(await usage())).toEqual({ limit: 'keys', percent: 95, owner: 'app' });
+    await verticalConnectorInspector(deps(), PROVIDER, { tenantId: t, vertical: SLUG, scopeId: a }).unbindScope(host, row, a);
     expect(connectorStateNoticeOf(await usage())).toBeNull();
   });
 

@@ -251,6 +251,8 @@ export async function bindOutsideConnectorScope(deps: OutsideConnectorRunDeps, h
 /** Drop a binding: a null under the key reads as unbound to every reader of it. What the scope landed stays. */
 export async function unbindOutside(host: ScopeHost, connection: Pick<Connection, 'id' | 'tenantId'>, scopeId: string): Promise<void> {
   await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), null, { tenantId: connection.tenantId });
+  // Nothing calls an unbound scope again, so no call would take its notice away.
+  await noteStateUsage(host, connection, scopeId, { limit: 'keys', percent: 0 });
 }
 
 /**

@@ -263,9 +263,17 @@ credential to the request outside your code, so a connector can use a credential
 
 State comes in with each call and goes back with the answer. It is written **only when the call
 succeeds**, so a cursor never moves past work that did not land. It is capped at 512 KiB and 2,000
-keys, on each call's writes and on the total kept, and a key is at most 1,024 bytes in UTF-8, what an object key may have, so a provider's path can be the key. A call that
-would cross a cap writes no state, lands nothing it answered, and fails, so delete keys you no
-longer need. A document box of a few hundred items fits; a whole drive does not.
+keys, on each call's writes and on the total kept, and a key is at most 1,024 bytes in UTF-8, what an
+object key may have, so a provider's path can be the key. A call that would cross a cap writes no
+state and fails, so delete keys you no longer need. A sweep per app lands as it runs, before the
+platform sees its state: what it landed stays, its cursor did not move, and the next sweep lands the
+same inputs again, so land through an operation that takes an input twice without harm. A
+whole-connection sweep lands nothing from an answer whose state would cross a cap. A document box of
+a few hundred items fits; a whole drive does not.
+
+Your app's own version reads the state it is sent with the packages it was built with. Once a key over
+200 characters is kept, a version built with packages from before the 1,024-byte limit refuses every
+call of that connection, so do not go back to such a version while keys that long are kept.
 
 The team sees which cap stopped the connection as its last error on the Integrations page: the
 longest name, the number of entries or the size, against its cap, and whether it is the connection's

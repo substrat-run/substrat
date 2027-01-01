@@ -942,7 +942,9 @@ async function sweepWholeConnection(
     let fullAfter: string | null = null;
     if (writes.size > 0) {
       const batch = [...writes].map(([key, value]) => ({ key, value }));
-      const after = stateOver(state, batch, 'connection');
+      // The stored state, read again: a call outside this lease (a probe, Test connection) may have
+      // written the connection's state while this one was out, and the copy in hand would not see it.
+      const after = await stateAfter(deps.host, connection, null, batch);
       const over = after.over;
       const fence = { key: `${SWEEP_LEASE_PREFIX}${CONNECTION_LEASE}`, expected: held.mine };
       const error = over
@@ -1489,6 +1491,8 @@ function unbindVerticalBinding(deps: VerticalConnectorDeps) {
       );
     }
     await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), null, { tenantId: connection.tenantId });
+    // Nothing calls an unbound scope again, so no call would take its notice away.
+    await noteStateUsage(host, connection, scopeId, { limit: 'keys', percent: 0 });
   };
 }
 
