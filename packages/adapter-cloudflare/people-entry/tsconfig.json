@@ -1,6 +1,7 @@
 {
   // The project the type-aware lint reads this suite through (tools/floating-promises.mjs, #2131):
-  // tsgolint types a file by its NEAREST tsconfig.json.
+  // tsgolint types a file by its NEAREST tsconfig.json. `**/*` skips the dot-directory the entry is
+  // rendered into, so it is named, as in `store-entry/tsconfig.json`.
   "extends": "../tsconfig.test.json",
-  "include": ["**/*"]
+  "include": ["**/*", "fixture/.workerd-uploaded/*.ts"]
 }
