@@ -14426,7 +14426,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ReapBackupRefused(
         'kept_copy',
         `scope ${scope.id} has data in '${ref}', which serves an earlier major of its app, and a backup does not hold it. ${copyRefusal[of].not} ` +
-          `Ask staff to keep it first, or ${copyRefusal[of].without} to lose it`,
+          `Ask staff to keep it first. To go on without it, ${copyRefusal[of].without}: that deletes the data in '${ref}' too, and no copy of it is left`,
       );
     }
   };

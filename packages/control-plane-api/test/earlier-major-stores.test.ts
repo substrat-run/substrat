@@ -349,7 +349,7 @@ describe('an install with no script on record, of an app that serves earlier maj
       await archive(sid);
       const withCopy = () => post(`/tenants/${t}/scopes/${sid}/reap`);
       const refused = await withCopy();
-      expect([refused.status, await refused.json()]).toEqual([409, expect.objectContaining({ reason: 'kept_copy', detail: expect.stringContaining(`'${scripts[0]}'`) })]);
+      expect([refused.status, await refused.json()]).toEqual([409, expect.objectContaining({ reason: 'kept_copy', detail: expect.stringContaining(`backup=false: that deletes the data in '${scripts[0]}' too, and no copy of it is left`) })]);
       failing.set(scripts[0]!, new ControlPlaneError(503, 'app unreachable'));
       await ok(await withCopy(), 503);
       failing.clear();
