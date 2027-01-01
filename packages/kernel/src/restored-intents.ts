@@ -64,7 +64,9 @@ export function keptIntentOutcomes(sql: SwitchSql, dumped: { columns: readonly s
 /**
  * Write them over the rows the load brought, and announce each again: the load took the first event with the rest
  * of the outbox, and put the module's own rows back to before it. The event is a new one, with a new id, so a
- * consumer that took the first takes this one too, once, as the settle of a second run would have had it.
+ * consumer that took the first takes this one too, as the settle of a second run would have had it. Once per
+ * restore: a second restore announces it a second time, to rows that are back to before it again. What a consumer
+ * asks the platform for on it is asked for again each time, under a new id.
  */
 export function keepIntentOutcomes(sql: SwitchSql, kept: readonly KeptIntentOutcome[], stamp: Omit<OutcomeEventStamp, 'tenantId' | 'scopeId'>): void {
   for (const { id, settled, announced } of kept) {

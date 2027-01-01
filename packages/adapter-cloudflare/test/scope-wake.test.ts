@@ -576,9 +576,12 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect((await wakeOf(s)).wake?.due.intents).toBeLessThanOrEqual(Date.now() + SCOPE_WAKE_INTENTS_DELAY_MS);
   });
 
-  it('K-69: a carry onto this script sets no look before the platform serves the scope here, and then sets it', async () => {
+  it('K-69: a carry onto this script sets no look before the platform serves the scope here, and then sets it, for an intent this store holds as run too', async () => {
     const { s, dump } = await askedAndIdle('intents');
+    // What the store holds is from before the scope was carried away, so it keeps no outcome.
+    await drained(s);
     await host.restoreScopeLocal(s, dump, { tenantId: t, sourceScopeId: s, loadStamp: ulid() });
+    expect(await host.listPlatformRequests(t, s)).toHaveLength(1);
     expect(wakeDueAt((await wakeOf(s)).wake)).toBeNull();
     expect(await host.noteServedLocal(t, s)).toMatchObject({ noted: true });
     expect((await wakeOf(s)).wake?.due.intents).toEqual(expect.any(Number));
