@@ -137,12 +137,12 @@ async function pass(settings: Record<string, unknown>, pending: (s: string) => u
   vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => void errors.push(args));
   await worker.scheduled({} as ScheduledController, b as never);
   vi.restoreAllMocks();
-  const lines = (from: unknown[]) => from.flatMap((args) => {
+  const lines = (from: unknown[], of = 'intent-drain-net') => from.flatMap((args) => {
     const first = (args as unknown[])[0];
-    return typeof first === 'string' && first.includes('"intent-drain-net"') ? [JSON.parse(first) as Record<string, unknown>] : [];
+    return typeof first === 'string' && first.includes(`"${of}"`) ? [JSON.parse(first) as Record<string, unknown>] : [];
   });
   return {
-    asked: (s: string) => asked.get(s) ?? 0, mine: scopes.reduce((n, s) => n + (asked.get(s.id) ?? 0), 0), line: lines(logged), errorLine: lines(errors),
+    asked: (s: string) => asked.get(s) ?? 0, mine: scopes.reduce((n, s) => n + (asked.get(s.id) ?? 0), 0), line: lines(logged), errorLine: lines(errors), unwoken: lines(logged, 'intent-net-unwoken'),
   };
 }
 
@@ -199,6 +199,25 @@ describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
     const found = await pass({ INTENT_DRAIN_NET: `on:${app}` }, pending);
     expect(found.asked(lost.id)).toBe(1);
     expect(found.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: MANY - 1 })]);
+  });
+
+  it('a request no wake asked about is named with its scope past five minutes, for a named app alone', async () => {
+    const [lost, soon] = [scopes[2]!, scopes[3]!];
+    const made = (minutes: number) => ({ ...oldIntent(), requestedAt: new Date(Date.now() - minutes * 60_000).toISOString() });
+    const [at6, at4] = [made(6), made(4)];
+    const pending = (s: string) => (s === lost.id ? [at6] : s === soon.id ? [at4] : s === unselected ? [oldIntent()] : []);
+    const kept = async () => (await index().evidence({ since: new Date().toISOString().slice(0, 10) })).totals['intent-net-unwoken'];
+    const before = await kept();
+    const compared = await pass({ INTENT_DRAIN_NET: `compare:${app}` }, pending);
+    const named = { scopeId: lost.id, tenantId: tenant, requests: 1, oldestAt: at6.requestedAt };
+    expect(compared.unwoken).toEqual([{ substrat: 'intent-net-unwoken', overMs: 300_000, apps: { [app]: { read: MANY, scopes: 1, requests: 1, young: 1, named: [named] } } }]);
+    // What the comparison makes of the same pass: nothing, since neither is an hour old.
+    expect(compared.line).toEqual([expect.objectContaining({ missed: 0 })]);
+    expect(await kept()).toEqual({ scopes: (before?.scopes ?? 0) + 1, requests: (before?.requests ?? 0) + 1 });
+    // Nothing found: the line says so, and the index is not written. Off: no line.
+    expect((await pass({ INTENT_DRAIN_NET: `on:${app}` })).unwoken).toEqual([expect.objectContaining({ apps: { [app]: { read: 0, scopes: 0, requests: 0, young: 0, named: [] } } })]);
+    expect(await kept()).toEqual({ scopes: (before?.scopes ?? 0) + 1, requests: (before?.requests ?? 0) + 1 });
+    expect((await pass({})).unwoken).toEqual([]);
   });
 
   it('the daily canary: a scope whose version never notes is drained at its gauge time and counted missed; the rest stay left', async () => {

@@ -321,6 +321,11 @@ export interface PlatformDrainReport {
    */
   unwoken?: number;
   /**
+   * #3540, with `PlatformDrainOptions.unwokenPast`: of `unwoken`, those requested before it, and when the
+   * oldest was. Absent when none were.
+   */
+  unwokenPast?: { count: number; oldestAt: string };
+  /**
    * #3461: intents older than the hold that the scope's own wake had been told of, and that were
    * still pending: the wake missed them, so the pass ran them. What check mode is watching for.
    */
@@ -560,6 +565,8 @@ export interface PlatformDrainOptions {
    * {@link PLATFORM_REQUEST_HOLD_CEILING} is never held.
    */
   scopeWokeAt?: () => Promise<string | null>;
+  /** #3540: count the `unwoken` intents requested before this ISO instant apart (`unwokenPast`). */
+  unwokenPast?: string;
   /**
    * The handler for a kind `handlers` has no entry for (a vertical-defined provider's
    * `connector:<namespace>.<name>`). Asked only when the record has none; absent, or answering
@@ -1102,7 +1109,7 @@ export async function drainScopePlatformRequests(
       // holds; only the first round is counted, since a later one lists the same rows again.
       const brokerHold = opts?.issuerMailBroker && issuerMailAfter === undefined ? undefined : opts?.brokerHoldFrom;
       const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
-        ? await holdOf(page.pending, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore)
+        ? await holdOf(page.pending, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore, opts?.unwokenPast)
         : null;
       const heldDue = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
       // D-90 (§5): a young queued peer call the broker owns is its peer receiver's, retries included.
@@ -1130,6 +1137,11 @@ export async function drainScopePlatformRequests(
         if (hold.leftToBroker > 0) report.leftToBroker = (report.leftToBroker ?? 0) + hold.leftToBroker;
         if (hold.brokerOverdue > 0) report.brokerOverdue = (report.brokerOverdue ?? 0) + hold.brokerOverdue;
         if (hold.unwoken) report.unwoken = (report.unwoken ?? 0) + hold.unwoken;
+        if (hold.unwokenPast.length > 0) {
+          const oldestAt = hold.unwokenPast.reduce((a, b) => (b < a ? b : a));
+          const before = report.unwokenPast;
+          report.unwokenPast = { count: (before?.count ?? 0) + hold.unwokenPast.length, oldestAt: before && before.oldestAt < oldestAt ? before.oldestAt : oldestAt };
+        }
         if (hold.overdue) report.overdue = (report.overdue ?? 0) + hold.overdue;
         if (hold.crowded) report.crowded = (report.crowded ?? 0) + hold.crowded;
       }
@@ -1181,9 +1193,10 @@ async function holdOf(
   scopeWokeAt: PlatformDrainOptions['scopeWokeAt'],
   issuerMailAfter?: string,
   brokerOverdueBefore?: string,
+  unwokenPast?: string,
 ) {
   const decoded = untried.filter((e): e is PlatformRequest => !isUndecodablePlatformRequest(e) && e.decodeError === undefined);
-  const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, brokerOverdue: 0, unwoken: 0, overdue: 0, crowded: 0 };
+  const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, brokerOverdue: 0, unwoken: 0, unwokenPast: [] as string[], overdue: 0, crowded: 0 };
   if (decoded.length === 0) return out;
   // A reader that fails counts as "never asked" for K-69 only.
   const heldByBroker = (e: PlatformRequest) =>
@@ -1202,7 +1215,10 @@ async function holdOf(
         if (brokerOverdueBefore !== undefined && e.requestedAt < brokerOverdueBefore) out.brokerOverdue++;
       }
     } else if (holdFrom !== undefined) {
-      if (wokeAt !== undefined && (wokeAt === null || e.requestedAt > wokeAt)) out.unwoken++;
+      if (wokeAt !== undefined && (wokeAt === null || e.requestedAt > wokeAt)) {
+        out.unwoken++;
+        if (unwokenPast !== undefined && e.requestedAt < unwokenPast) out.unwokenPast.push(e.requestedAt);
+      }
       else if (e.requestedAt < holdFrom) out.overdue++;
       else if (crowded) out.crowded++;
       else {
