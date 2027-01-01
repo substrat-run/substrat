@@ -1,4 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
+import { readGatedCaller } from '../src/gated-caller.js';
 import { beforeAll, expect, it } from 'vitest';
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldVersion } from '@substrat-run/contract-tests';
@@ -326,15 +327,34 @@ it("the directory confirms a gated call's caller by its own rows: tenant, app, s
   }
   const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
   const ask = (scope: string, as = tenant as string) => dir.gatedCaller(as, scope, 'acme/crm');
-  expect(await ask(install)).toEqual({ state: 'ok', primary: true });
-  expect(await ask(preview)).toEqual({ state: 'ok', primary: false });
-  expect(await ask(fork)).toEqual({ state: 'ok', primary: false });
+  expect(await ask(install)).toEqual({ state: 'ok', primary: true, egressPolicy: null });
+  expect(await ask(preview)).toEqual({ state: 'ok', primary: false, egressPolicy: null });
+  expect(await ask(fork)).toEqual({ state: 'ok', primary: false, egressPolicy: null });
   // Another app's scope, another tenant's, a tenant naming a scope it does not hold, and no scope at all.
   expect(await ask(otherApp)).toEqual({ state: 'unknown', primary: false });
   expect(await ask(foreign)).toEqual({ state: 'unknown', primary: false });
-  expect(await ask(foreign, other)).toEqual({ state: 'ok', primary: true });
+  expect(await ask(foreign, other)).toEqual({ state: 'ok', primary: true, egressPolicy: null });
   expect(await ask(install, other)).toEqual({ state: 'unknown', primary: false });
   expect(await ask(scopeId.parse(ulid()))).toEqual({ state: 'unknown', primary: false });
+  // D-91's answer 4: the tenant's policy for the app rides on the answer for each of its scopes of the app, and no other tenant's.
+  const policy = { deny: ['api.example.com'] };
+  await host.admin.registerVertical(actor, { slug: 'acme/crm', name: 'CRM', source: 'cli' });
+  await host.admin.setEgressPolicy!(actor, tenant, 'acme/crm', policy);
+  for (const [scope, primary] of [[install, true], [preview, false], [fork, false]] as const) {
+    expect(await ask(scope)).toEqual({ state: 'ok', primary, egressPolicy: policy });
+  }
+  expect(await ask(foreign, other)).toEqual({ state: 'ok', primary: true, egressPolicy: null });
+  expect(await ask(foreign)).toEqual({ state: 'unknown', primary: false });
+  // What the policy costs a call: nothing. One statement answers both, over the scope's row and its tenant's,
+  // and a tenant with a policy reads as many rows as one without.
+  const cost = (as: string, scope: string) => runInDurableObject(dir, (_i, state) => {
+    const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+    const sql = { exec: (q: string, ...p: unknown[]) => { const c = state.storage.sql.exec(q, ...p); cursors.push(c); return c; } } as unknown as SqlStorage;
+    expect(readGatedCaller(sql, { tenantId: as, scopeId: scope, app: 'acme/crm' }).state).toBe('ok');
+    return { statements: cursors.length, rows: cursors.reduce((n, c) => n + c.rowsRead, 0) };
+  });
+  expect(await cost(tenant, install)).toEqual({ statements: 1, rows: 2 });
+  expect(await cost(other, foreign)).toEqual({ statements: 1, rows: 2 });
   await host.admin.suspendScope(actor, tenant, install);
   expect(await ask(install)).toEqual({ state: 'inactive', primary: false });
 });

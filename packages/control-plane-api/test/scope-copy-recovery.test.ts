@@ -1133,6 +1133,20 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(provisioned).not.toHaveBeenCalled();
       provisioned.mockRestore();
     });
+
+    it('its own store is not taken for the copy of a move that ended on it, once it has left and is asked back', async () => {
+      const { sid } = await unrouted();
+      const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new Error('the platform went away'));
+      await post(sid, 'adopt-serving', {}).finally(() => bind.mockRestore());
+      const own = storeOf(SERVING, sid).tables;
+      const serve = (ref: string) => host.admin.setVerticalServing(staff, slug, { ref, versionId: versions.v2, doClasses: [], migrationTag: ulid() });
+      await serve(`${slug}-next`);
+      expect((await bindV1(sid)).status).toBe(200);
+      await serve(SERVING);
+      storesOf(refOf.get(versions.v1)!).set(sid, { tables: notes('on v1'), loadStamp: ulid(), revision: '1' });
+      expect((await post(sid, 'adopt-serving', {})).status).toBe(409);
+      expect(storeOf(SERVING, sid).tables).toEqual(own);
+    });
   });
 
   it('a script without the delete verb strands its bytes: 200 and storageStranded, by either reap route', async () => {
@@ -1645,6 +1659,11 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
 
     it('resolving the kept copy lifts the refusal, even where its ledger entry was left at kept; a store that cannot answer refuses', async () => {
       const { sid, from } = await keptElsewhere();
+      const shownBefore = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
+        method: 'POST', headers: asStaff,
+        body: JSON.stringify({ script: from, action: 'discard', acknowledge: { discard: true }, expect: { loadStamp: 'another', revision: '1' } }),
+      });
+      expect([shownBefore.status, (await listedKept(sid)).length]).toEqual([412, 1]);
       const settle = vi.spyOn(host.admin, 'settleScopeScriptCopy').mockRejectedValueOnce(new Error('the directory did not answer'));
       const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
         method: 'POST', headers: asStaff, body: JSON.stringify({ script: from, action: 'discard', acknowledge: { discard: true } }),

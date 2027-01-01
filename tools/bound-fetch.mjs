@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 /**
- * The runtime's `fetch` is never handed on bare.
+ * The runtime's `fetch` is never handed on bare, and never asked for `redirect: 'error'`.
+ *
+ * workerd has no `error` redirect mode: `fetch` throws `TypeError: Invalid redirect value`
+ * before anything is sent, and a fake `fetch` in a test accepts the value. `'manual'` hands
+ * a redirect back unfollowed, for the caller to refuse by its status.
  *
  * workerd checks the receiver: `const o = { fetch: globalThis.fetch }; o.fetch(url)`
  * throws `TypeError: Illegal invocation` before a byte leaves the runtime. Node's
@@ -58,6 +62,12 @@ const handsFetchOn = (line) => {
   return [...stripped.matchAll(FETCH_MEMBER)].some((m) => m.groups.after === undefined);
 };
 
+/** Code that runs in Node, where `'error'` is a valid mode: the CLI, and the router's operator-run adoption script. */
+const NODE_ONLY = ['packages/cli/', 'apps/router/adopt/'];
+
+/** `redirect: 'error'` in any quoting. A type such as `redirect?: 'manual' | 'error'` does not match. */
+const asksRedirectError = (line) => !COMMENT_LINE.test(line) && /\bredirect\s*:\s*(['"`])error\1/.test(line);
+
 /**
  * The predicate, judged against every shape it exists to tell apart — on every run,
  * before the tree is read. A text rule drifts silently when a regex is "tidied", and a
@@ -81,7 +91,17 @@ const SELF_CHECK = [
   [' * The real globalThis.fetch in Node is assignable to it.', false],
   ['// egress: globalThis.fetch,', false],
 ];
-const drift = SELF_CHECK.filter(([line, want]) => handsFetchOn(line) !== want);
+const REDIRECT_CHECK = [
+  ["method: 'PUT', redirect: 'error', body,", true],
+  ['fetch(url, { redirect: "error" })', true],
+  ["redirect: 'manual',", false],
+  ["redirect?: 'manual' | 'error';", false],
+  ["// redirect: 'error' is refused by workerd", false],
+];
+const drift = [
+  ...SELF_CHECK.filter(([line, want]) => handsFetchOn(line) !== want),
+  ...REDIRECT_CHECK.filter(([line, want]) => asksRedirectError(line) !== want),
+];
 if (drift.length > 0) {
   console.error('bound-fetch: the rule no longer tells its own cases apart — fix the predicate before trusting a run:');
   for (const [line, want] of drift) console.error(`  expected ${want ? 'REFUSED' : 'allowed'}: ${line}`);
@@ -89,12 +109,15 @@ if (drift.length > 0) {
 }
 
 const offenders = [];
+const redirects = [];
 for (const root of ROOTS) {
   for (const file of walk(root)) {
     readFileSync(file, 'utf8')
       .split('\n')
       .forEach((line, i) => {
-        if (handsFetchOn(line)) offenders.push(`${relative(process.cwd(), file)}:${i + 1}: ${line.trim().slice(0, 160)}`);
+        const found = `${relative(process.cwd(), file)}:${i + 1}: ${line.trim().slice(0, 160)}`;
+        if (handsFetchOn(line)) offenders.push(found);
+        if (asksRedirectError(line) && !NODE_ONLY.some((dir) => found.startsWith(dir))) redirects.push(found);
       });
   }
 }
@@ -102,6 +125,10 @@ for (const root of ROOTS) {
 if (offenders.length > 0) {
   console.error('bound-fetch: the runtime fetch is handed on bare — use `globalFetch` from @substrat-run/kernel:');
   for (const o of offenders) console.error(`  ${o}`);
-  process.exit(1);
 }
+if (redirects.length > 0) {
+  console.error("bound-fetch: workerd refuses `redirect: 'error'` — use 'manual' and refuse the redirect by its status:");
+  for (const r of redirects) console.error(`  ${r}`);
+}
+if (offenders.length > 0 || redirects.length > 0) process.exit(1);
 console.log('bound-fetch: ok');
