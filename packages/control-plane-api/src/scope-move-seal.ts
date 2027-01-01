@@ -1,7 +1,7 @@
 import type { PlatformActorId, Scope, ScopeId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { MOVE_FLIP_MS, MOVE_SEAL_MS, type HostAdmin, type LoadMarker, type MoveUnheld } from '@substrat-run/kernel';
-import { listAllScopeScriptCopies, retryScopeScriptCopy } from './scope-copy-cleanup.js';
+import { carriedAwayTo, CLASS_MOVE_MARK_PREFIX, listAllScopeScriptCopies, retryScopeScriptCopy } from './scope-copy-cleanup.js';
 import { storeHoldsData } from './scope-held.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -235,6 +235,38 @@ async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor
 }
 
 /**
+ * A script whose own record says a facet holds the scope, and which answers from the scope's object: the version it runs has
+ * no supervisor class. The record outlives every load (scope-facets.md §6), so the scope is loaded there only by a
+ * version that follows it. A script that serves both classes sends this read on to the facet and answers no such mark,
+ * except while a rollback is between its seal and its route. One that predates the read (404, 501) holds no record.
+ */
+async function refuseHeldInFacet(scope: Scope, script: string, holder: VerticalClient, retry: Retry): Promise<void> {
+  // A client assembled from part of one has no such read, as `sealedMarkOf` allows for.
+  if (typeof holder.readTombstoneTable !== 'function') return;
+  let to: string | null;
+  try {
+    to = await retry(() => carriedAwayTo(holder, scope.id));
+  } catch (e) {
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return;
+    throw new InstallLeft(
+      409,
+      `'${script}' could not say whether a facet holds scope ${scope.id} there (${e instanceof Error ? e.message : String(e)}), so nothing was loaded ` +
+        'there and nothing was moved or bound. Send this again',
+      'the script it goes to could not say whether a facet holds it there, so it is served as it was; promote this version again',
+    );
+  }
+  if (!to?.startsWith(CLASS_MOVE_MARK_PREFIX)) return;
+  throw new InstallLeft(
+    409,
+    `'${script}' keeps scope ${scope.id} in a facet, and the version it runs does not serve it from there, so nothing was loaded there and nothing ` +
+      'was moved or bound. Serve a version with the supervisor class (SupervisedScopeDO) on that script, or let a move of the scope between ' +
+      'its two classes there end, then move the scope again',
+    'the script it goes to keeps it in a facet, and the version there has no supervisor class (SupervisedScopeDO), so it is served as it was; ' +
+      'promote a version that has the class',
+  );
+}
+
+/**
  * Asked by every move that loads a scope into a script, before it writes anything. The load replaces what the script
  * holds of the scope, so that has to be nothing, or a copy the ledger accounts for, as the move that left it read it
  * (`refuseOverChangedCopy`). Anything else is refused and left as it is, and so is a script that cannot say.
@@ -246,6 +278,7 @@ export async function judgeMoveTarget(
   input: { admin: HostAdmin; actor: PlatformActorId; retry: Retry }, scope: Scope, script: string, holder: VerticalClient,
 ): Promise<LoadMarker | undefined> {
   const { admin, actor, retry } = input;
+  await refuseHeldInFacet(scope, script, holder, retry);
   const left = await refuseOverChangedCopy(input, scope, script, holder);
   if (left) return left;
   let at: LoadMarker | 'unfenced';
