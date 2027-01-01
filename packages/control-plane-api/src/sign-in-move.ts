@@ -32,7 +32,7 @@ type SignInAdmin = Pick<HostAdmin,
 const SIGN_IN_SETTING = 'substrat:auth';
 const SETTINGS_TABLE = 'scope_config';
 const ERASED_TABLE = 'person_erased';
-const LOGINS_TABLE = 'identity';
+export const LOGINS_TABLE = 'identity';
 
 export interface SignInMoveInput {
   admin: HostAdmin;

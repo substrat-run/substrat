@@ -5559,7 +5559,7 @@ export interface HostAdmin {
    * Hold a subject erasure as owed BEFORE anything is erased (`owed-erasure.ts`), and answer the row
    * as it stands: a new one, or the one already owed for the same tenant, scope and subject, with
    * its attempts and first ask kept. `actors` are the keyed store actor ids the request's sign-ins
-   * gave, or null. Not audited: the erasure's receipt, or the owed try `recordOwedErasure` writes,
+   * gave, or null; `found`, those an erasure that named none has found, are kept with the row's. Not audited: the erasure's receipt, or the owed try `recordOwedErasure` writes,
    * is. Optional so a host without the ledger still compiles; the route then answers as it did.
    */
   holdOwedErasure?(
@@ -5568,6 +5568,7 @@ export interface HostAdmin {
     scopeId: ScopeId,
     subjectId: string,
     actors: readonly string[] | null,
+    found?: readonly string[],
   ): Promise<DueOwedErasure>;
   /**
    * Record one try at an owed erasure, in one transaction with its admin row: `done` and `refused`

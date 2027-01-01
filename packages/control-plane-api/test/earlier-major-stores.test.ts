@@ -1,11 +1,11 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { scopeNotHeldRefusal, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { dataSubjectId, platformActorId, scopeId, storePersonActors, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { ControlPlaneError, createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { SCOPE_STORE_BINDING, heldManifest } from './held-manifest.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
@@ -13,6 +13,7 @@ import { OTHER_SCRIPT_DEADLINE_MS, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS } 
 import { REAP_SCRIPTS_PER_RUN } from '../src/scope-scripts.js';
 import { expectOwed } from './helpers/owed.js';
 import { fakeBucket } from './fake-r2-bucket.js';
+import { fakeStoreDriver, platformOver } from './helpers/store-fakes.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
@@ -81,6 +82,10 @@ describe('an install with no script on record, of an app with more scripts than 
         await asked(`sign-in ${args[0]}`);
         return signIn.of(ref).signInRecords(...args);
       }) as VerticalClient['signInRecords'],
+      personLogins: async ({ scopeId: sid, principal }: { scopeId: string; principal: string }) => {
+        await asked('logins');
+        return signIn.run(ref, t, 'SELECT sub FROM identity WHERE scope_id = ? AND principal = ? ORDER BY sub', sid, principal).map((r) => String(r['sub']));
+      },
       keptCopy: async () => null,
       listScopeTables: async (sid: string) => {
         await asked('tables');
@@ -1167,6 +1172,191 @@ describe('an install with no script on record, of an app with more scripts than 
       await archive(sid);
       await ok(await post(`/tenants/${t}/scopes/${sid}/reap`));
       expect(await leftIn(scripts[0]!, sid)).toEqual([[], []]);
+    });
+  });
+
+  describe("an erasure of an app with a scope store takes the person's store actors", () => {
+    const KEY = 'store-actor-key-0123456789abcdef0123456789abcdef';
+    const ISSUER = 'https://issuer.example';
+    let driver: ReturnType<typeof fakeStoreDriver>;
+    let before: typeof app;
+    beforeEach(() => {
+      before = app;
+      driver = fakeStoreDriver();
+      app = api({
+        storeDrivers: [{ driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, dumpPageMaxBytes: 900_000 }],
+        platformScopeStores: platformOver(driver), storeActorKeys: async () => [KEY],
+      });
+      // The pure host records no sign-in (the hosted directory does).
+      Object.assign(host.admin, { scopeSignIn: async () => ({ issuer: ISSUER, clientId: 'app' }) });
+    });
+    afterEach(() => {
+      app = before;
+      signIn.before = undefined;
+      delete (host.admin as { scopeSignIn?: unknown }).scopeSignIn;
+    });
+    /** On record as running in the newest script, since a store is asked for nobody where the version is not known. */
+    const withStore = async (versions?: string[], opts: Parameters<typeof world>[1] = {}) => {
+      const made = await world(versions, { ...opts, adopted: true });
+      sql(`UPDATE vertical_versions SET manifest_json = json_set(manifest_json, '$.scopeStores', json('[{"binding":"GRAPH","driver":"graph"}]')) WHERE vertical_slug = ?`, made.slug);
+      sql("INSERT INTO vertical_scope_stores (vertical_slug, binding, driver, first_version_id) VALUES (?, 'GRAPH', 'graph', ?)", made.slug, made.pushed[0]);
+      return made;
+    };
+    /** The actors each erasure of the store was asked for. */
+    const erased = () => driver.calls.filter((c) => c.operation === 'substrat.erase').map((c) => ((c.input as { actors?: string[] }).actors ?? []));
+    const actorsOf = (...subs: string[]) => Promise.all(subs.map((sub) => storePersonActors([KEY], ISSUER, sub))).then((a) => a.flat());
+
+    /** What the owed row has found so far. */
+    const foundOn = (sid: ScopeId) => {
+      const { directory } = host as unknown as { directory: { prepare(sql: string): { get(...p: unknown[]): unknown } } };
+      const row = directory.prepare('SELECT actors FROM _substrat_owed_erasures WHERE scope_id = ?').get(sid) as { actors: string | null } | undefined;
+      return row?.actors ? (JSON.parse(row.actors) as { found?: string[] }).found ?? [] : [];
+    };
+    /** The person signs in to `ref` with `sub`. */
+    const login = (ref: string, sid: ScopeId, who: string, sub: string) => {
+      stores.set(`${ref} ${sid}`, [who, 'another']);
+      if (signIn.run(ref, t, 'SELECT 1 FROM identity WHERE scope_id = ?', sid).length === 0) signIn.fill(ref, t, sid);
+      signIn.run(ref, t, 'INSERT INTO identity VALUES (?, ?, ?)', sid, sub, who);
+    };
+    const down = (...refs: string[]) => refs.forEach((ref) => failing.set(ref, new ControlPlaneError(503, 'app unreachable')));
+
+    it('at one try where every script answers', async () => {
+      const { sid, scripts } = await withStore();
+      const who = dataSubjectId.parse(ulid());
+      login(scripts[1]!, sid, who, 'live');
+      await ok(await shred(sid, who));
+      expect(erased()).toEqual([await actorsOf('live')]);
+    });
+
+    it('found before another script was silent, by the time the erasure is done', async () => {
+      const { sid, scripts } = await withStore();
+      const who = dataSubjectId.parse(ulid());
+      login(scripts[1]!, sid, who, 'live');
+      down(scripts[0]!);
+      await expectOwed(await shred(sid, who), 503);
+      expect((await signIn.held(scripts[1]!, t, sid)).people).not.toContain(who);
+      failing.clear();
+      await expect(pass(who)).resolves.toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(erased().at(-1)).toEqual(await actorsOf('live'));
+    });
+
+    it('at the first try, past a script that is silent, and those of its own logins once it answers', async () => {
+      const { sid, scripts } = await withStore();
+      const who = dataSubjectId.parse(ulid());
+      login(scripts[1]!, sid, who, 'live');
+      login(scripts[0]!, sid, who, 'old');
+      const [live, old] = [await actorsOf('live'), await actorsOf('old')];
+      const atMark: unknown[] = [];
+      signIn.before = (ref, op) => void (op === 'append' && atMark.push([ref, foundOn(sid)]));
+      down(scripts[0]!);
+      await expectOwed(await shred(sid, who), 503);
+      expect(erased()).toEqual([live]);
+      await expect(pass(who)).resolves.toEqual({ erased: 0, settled: 0, owed: 1 });
+      failing.clear();
+      await expect(pass(who)).resolves.toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(erased()).toEqual([live, live, [...live, ...old]]);
+      // Each was on the owed row before the mark that removed its login.
+      expect(atMark).toEqual([[scripts[1], live], [scripts[1], live], [scripts[1], live], [scripts[0], [...live, ...old]]]);
+      expect(foundOn(sid)).toEqual([]);
+    });
+
+    it('of a script that could not be asked for its logins, which the erasure waits for, and no script after it holds up what is found', async () => {
+      const { sid, scripts } = await withStore(['1.0.0', '2.0.0', '3.0.0']);
+      const who = dataSubjectId.parse(ulid());
+      for (const [i, ref] of scripts.entries()) login(ref, sid, who, `s${i}`);
+      for (const ref of scripts.slice(0, 2)) silent.add(`${ref} sign-in read`);
+      await expectOwed(await shred(sid, who), 502);
+      expect(erased()).toEqual([await actorsOf('s2')]);
+      silent.delete(`${scripts[0]} sign-in read`);
+      for (let i = 0; i < 2; i++) await expect(pass(who)).resolves.toEqual({ erased: 0, settled: 0, owed: 1 });
+      expect(new Set(erased().at(-1))).toEqual(new Set(await actorsOf('s0', 's2')));
+      silent.clear();
+      await expect(pass(who)).resolves.toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(new Set(erased().at(-1))).toEqual(new Set(await actorsOf('s0', 's1', 's2')));
+    });
+
+    it('of an app with 600 versions, one silent, for no call more to any of them', async () => {
+      const { slug, sid, pushed, scripts } = await withStore(['1.0.0'], { unserved: true });
+      // The log no longer shows when the app was first served in place, so every version's own script is asked.
+      sql("DELETE FROM _substrat_admin_log WHERE id = (SELECT min(id) FROM _substrat_admin_log WHERE action = 'setVerticalServing' AND after LIKE ?)", `%${slug}"%`);
+      const refs = plant(slug, pushed[0]!, 600);
+      const who = dataSubjectId.parse(ulid());
+      login(scripts[0]!, sid, who, 'live');
+      for (const i of [3, 300, 550]) login(refs[i]!, sid, who, `v${i}`);
+      down(refs[300]!);
+      const holds = vi.spyOn(host.admin, 'holdOwedErasure');
+      await expectOwed(await shred(sid, who), 503);
+      expect(new Set(erased().flat())).toEqual(new Set(await actorsOf('live', 'v3')));
+      expect(calls.filter((c) => c.endsWith('logins'))).toEqual([`${scripts[0]} logins`]);
+      expect(Math.max(...refs.map((ref) => calls.filter((c) => c === `${ref} sign-in read`).length))).toBe(1);
+      // The request's own, one for each of the two found, and the last read before the stores.
+      expect(holds).toHaveBeenCalledTimes(4);
+      await pass(who);
+      expect(new Set(erased().at(-1))).toEqual(new Set(await actorsOf('live', 'v3', 'v550')));
+      failing.clear();
+      for (let i = 0; i < 4 && foundOn(sid).length > 0; i++) await pass(who);
+      expect(new Set(erased().at(-1))).toEqual(new Set(await actorsOf('live', 'v3', 'v300', 'v550')));
+      expect(foundOn(sid)).toEqual([]);
+    }, 30_000);
+
+    it('that the request names, and asks no script for others', async () => {
+      const { sid, scripts } = await withStore();
+      const who = dataSubjectId.parse(ulid());
+      for (const [i, ref] of scripts.entries()) login(ref, sid, who, `s${i}`);
+      down(scripts[0]!);
+      await expectOwed(await post(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { signIns: [{ issuer: ISSUER, sub: 'named' }] }), 503);
+      failing.clear();
+      await expect(pass(who)).resolves.toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(new Set(erased().flat())).toEqual(new Set(await actorsOf('named')));
+      expect(calls.filter((c) => c.endsWith('logins'))).toEqual([]);
+    });
+
+    it('that an earlier try found, beside those a later request names', async () => {
+      const { sid, scripts } = await withStore();
+      const who = dataSubjectId.parse(ulid());
+      login(scripts[1]!, sid, who, 'live');
+      down(scripts[0]!);
+      await expectOwed(await shred(sid, who), 503);
+      await expectOwed(await post(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { signIns: [{ issuer: ISSUER, sub: 'named' }] }), 503);
+      failing.clear();
+      await expect(pass(who)).resolves.toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(new Set(erased().at(-1))).toEqual(new Set(await actorsOf('live', 'named')));
+    });
+
+    it('that another try of it found meanwhile', async () => {
+      const { sid, scripts } = await withStore();
+      const who = dataSubjectId.parse(ulid());
+      const [other] = await actorsOf('other');
+      signIn.before = (ref, op) => {
+        if (ref === scripts[1] && op === 'read') void host.admin.holdOwedErasure!(staff, t, sid, who, null, [other!]);
+      };
+      login(scripts[1]!, sid, who, 'live');
+      await ok(await shred(sid, who));
+      expect(new Set(erased().flat())).toEqual(new Set([...(await actorsOf('live')), other]));
+    });
+
+    it('and leaves the logins where they are while what was found cannot be kept', async () => {
+      const { sid, scripts } = await withStore();
+      const who = dataSubjectId.parse(ulid());
+      login(scripts[1]!, sid, who, 'live');
+      const hold = host.admin.holdOwedErasure!.bind(host.admin);
+      vi.spyOn(host.admin, 'holdOwedErasure').mockImplementation(async (...args) => {
+        if (args[5]?.length) throw new Error('directory away');
+        return hold(...args);
+      });
+      expect((await shred(sid, who)).status).toBe(202);
+      expect((await signIn.held(scripts[1]!, t, sid)).people).toContain(who);
+      expect(calls.filter((c) => c.endsWith('redact'))).toEqual([]);
+    });
+
+    it('however many, no more at a time than a store takes', async () => {
+      const { sid, scripts } = await withStore();
+      const who = dataSubjectId.parse(ulid());
+      const subs = Array.from({ length: 70 }, (_, i) => `many-${i}`);
+      for (const sub of subs) login(scripts[0]!, sid, who, sub);
+      await ok(await shred(sid, who));
+      expect(erased().map((some) => some.length)).toEqual([64, 6]);
+      expect(new Set(erased().flat())).toEqual(new Set(await actorsOf(...subs)));
     });
   });
 

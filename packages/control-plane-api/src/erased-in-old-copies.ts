@@ -7,7 +7,7 @@ import type { PlatformActorId, Scope } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { isNamelessSnapshot } from './scope-copy-cleanup.js';
-import { NAMING_TABLES, onlyErasuresBetween, scriptKeepsNoSignInStore } from './sign-in-move.js';
+import { LOGINS_TABLE, NAMING_TABLES, onlyErasuresBetween, scriptKeepsNoSignInStore } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -16,6 +16,8 @@ export interface SignInMarks {
   actor: PlatformActorId;
   /** Whether a script that failed is gone, and its sign-in records with it: nothing is then left there to mark. */
   gone?: (ref: string, e: unknown) => Promise<boolean>;
+  /** Told the logins a script binds to the person, before its mark removes them. A throw leaves the mark not taken. */
+  logins?: (subs: readonly string[]) => Promise<void>;
 }
 
 /** Each script that may keep the scope's sign-in records, by name, with the client that reaches it, if one does. */
@@ -69,7 +71,7 @@ export async function markErasedSignIns(
 }
 
 async function markIn(
-  { admin, actor }: SignInMarks, scope: Scope, ref: string, holder: Pick<VerticalClient, 'signInRecords'>, principal: string,
+  { admin, actor, logins }: SignInMarks, scope: Scope, ref: string, holder: Pick<VerticalClient, 'signInRecords'>, principal: string,
 ): Promise<void> {
   const { tenantId, id: scopeId } = scope;
   let before: SignInRecords;
@@ -83,6 +85,8 @@ async function markIn(
   }
   // Nothing about anybody is there, and a mark on its own would read to the copy sweep as a change.
   if (before.empty) return;
+  const subs = (before.rows[LOGINS_TABLE] ?? []).filter((row) => row['principal'] === principal).map((row) => String(row['sub']));
+  if (subs.length > 0) await logins?.(subs);
   try {
     await holder.signInRecords('append', tenantId, scopeId, { erased: [principal] });
   } catch (e) {

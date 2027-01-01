@@ -17156,8 +17156,8 @@ export class SqliteScopeHost implements ScopeHost {
       },
       claimDependentErasure: async (_actor, tenantId, subjectId, scopeId, readNextAt, until) =>
         this.directory.prepare(DEPENDENT_ERASURE_CLAIM_SQL).get(until, tenantId, subjectId, scopeId, readNextAt) !== undefined,
-      holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors) =>
-        this.directory.transaction(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, new Date().toISOString()))(),
+      holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors, found) =>
+        this.directory.transaction(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, new Date().toISOString(), found))(),
       recordOwedErasure: async (actor, tenantId, scopeId, subjectId, attempt) => {
         const now = new Date().toISOString();
         return this.directory.transaction(() => {
