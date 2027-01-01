@@ -18,6 +18,9 @@
       "routesFacet": true,
       "platformHost": true
     },
+    "outbound": [
+      "raw.githubusercontent.com"
+    ],
     "runtimeNeeds": {
       "entry": "src/worker.generated.ts",
       "stores": [

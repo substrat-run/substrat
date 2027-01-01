@@ -97,6 +97,8 @@ interface Run {
   directory?: Record<string, Scope>;
   directoryDown?: boolean;
   upload: unknown;
+  /** The app's module, in place of `APP`: it is handed `tries` as that one is. */
+  app?: string;
   /** The tenant and scope the platform pins for the facet. */
   pin: { tenant: string; scope: string };
   /** An app that is not isolated holds the gate binding itself, as app code in a script does today. */
@@ -124,7 +126,7 @@ export default class Host extends WorkerEntrypoint<EgressEnv & { LOADER: WorkerL
     const app = this.env.LOADER.load({
       compatibilityDate: '2026-07-01',
       mainModule: 'app.js',
-      modules: { 'app.js': APP },
+      modules: { 'app.js': run.app ?? APP },
       env: run.holdsGate ? { SUBSTRAT_EGRESS_GATE: exports.EgressGate({ props: UPLOAD }) } : {},
       globalOutbound: exit,
     } as never).getEntrypoint();
