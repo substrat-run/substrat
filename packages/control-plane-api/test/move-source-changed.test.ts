@@ -152,6 +152,7 @@ describe('a move whose source changes after its copy was read', () => {
         stores.set(`${ref} ${sid}`, { ids: [], loadStamp: null, revision: now.revision + 1 });
         return { discarded: true };
       },
+      readTombstoneTable: async () => ({ columns: [], rows: [] }),
       deleteScope: async ({ scopeId: sid }: { scopeId: string }) => void stores.delete(`${ref} ${sid}`),
     }) as unknown as VerticalClient;
 
@@ -576,7 +577,7 @@ describe('a move whose source changes after its copy was read', () => {
   });
 
   describe('an install is moved by one move at a time, and one way', () => {
-    const ALREADY = /already being moved.*nothing was changed.*again after \d\d:\d\d UTC/;
+    const ALREADY = /already being moved.*nothing was changed.*again in a few minutes, at the latest after \d\d:\d\d UTC/;
     const BACK = /one way at a time, never back.*Nothing was changed.*write to us/;
     const COPIES = { 'a preview': { kind: 'preview' }, 'a fork': {} } as const;
     const ledger = (sid: ScopeId) => host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
@@ -597,6 +598,8 @@ describe('a move whose source changes after its copy was read', () => {
     /** Another move of the scope, as its request left the ledger: open for `leaseMs`. */
     const another = async (sid: ScopeId, script: string, leaseMs: number) =>
       void await host.admin.recordScopeScriptCopy(staff, t, sid, script, ulid(), { role: 'source', leaseMs });
+
+    const left = async (sid: ScopeId, script: string) => (await ledger(sid)).find((c) => c.scriptRef === script && c.role === 'source')!;
 
     const INSTALLS: typeof PATHS = [
       ...PATHS.filter(([name]) => !name.includes('environment') && !name.startsWith('a promote')),
@@ -652,6 +655,29 @@ describe('a move whose source changes after its copy was read', () => {
         expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(BACK)]);
         expect([await record(sid), await ledger(sid), [...stores].filter(([key]) => key.endsWith(` ${sid}`))]).toEqual(before);
       }
+    });
+
+    // What became of the copy the move left, by the time the install is to go back, and the entry it has then: [its state, whether it names a marker].
+    it.each([
+      ['was cleaned up', 'done', true],
+      ['is in a script from before the marker', 'retained', false],
+      ['was kept, and then let go by staff', 'done', true],
+    ] as const)('nor where the copy it left there %s', async (what, state, marked) => {
+      const { sid, v1, v2, one, two } = await world();
+      if (!marked) storeOf(one, sid).loadStamp = null;
+      const kept = what.startsWith('was kept');
+      // A script from before the marker refuses the fenced wipe. A write that is there before the wipe keeps the copy.
+      if (marked) hooks.wiping = once(() => void (kept && write(one, sid, 'late')));
+      await ok(bind(sid, v2));
+      if (kept) {
+        expect((await left(sid, one)).state).toBe('kept');
+        await ok(post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { script: one, action: 'discard', acknowledge: { discard: true } }));
+      }
+      const entry = await left(sid, one);
+      expect([entry.state, entry.loadStamp !== null]).toEqual([state, marked]);
+      const res = await bind(sid, v1);
+      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(BACK)]);
+      expect([await routed(sid), storeOf(two, sid).ids]).toEqual([two, ['first']]);
     });
 
     it('nor is an install still being set up, which is moved without its data', async () => {

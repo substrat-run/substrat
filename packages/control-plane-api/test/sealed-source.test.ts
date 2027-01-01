@@ -307,7 +307,7 @@ describe('a copy marked as carried away is refused as a source', () => {
       expect(later?.status, await later?.clone().text()).toBe(200);
       // B leaves the one A is moving where it is, and says when to promote B again.
       expect(await later!.json()).toMatchObject({
-        installsNotMoved: [{ scopeId: legacy.s, intact: true, reason: expect.stringMatching(/already being moved.*after \d\d:\d\d UTC, promote this version again/) }],
+        installsNotMoved: [{ scopeId: legacy.s, intact: true, reason: expect.stringMatching(/already being moved.*promote this version again in a few minutes, at the latest after \d\d:\d\d UTC/) }],
       });
       expect(res.status, await res.clone().text()).toBe(200);
       const body = (await res.json()) as { installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean }[] };

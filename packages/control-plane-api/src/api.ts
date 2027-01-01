@@ -2301,9 +2301,9 @@ async function beginInstallMove(
   const at = new Date(Date.parse(recorded.movingUntil) + 60_000).toISOString().slice(11, 16);
   throw new InstallLeft(
     409,
-    `This app is already being moved, so this second move was not started and nothing was changed by it. Wait for the first one to finish. ` +
-      `If it does not, try again after ${at} UTC`,
-    `it was already being moved, so it was left to that move; if it still runs the version before this one after ${at} UTC, promote this version again`,
+    `This app is already being moved, so this second move was not started and nothing was changed by it. ` +
+      `Try again in a few minutes, at the latest after ${at} UTC`,
+    `it was already being moved, so it was left to that move; if it still runs the version before this one, promote this version again in a few minutes, at the latest after ${at} UTC`,
   );
 }
 
@@ -18810,7 +18810,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Best effort: the list above and the reap ask the store either way.
     const settleLedger = async (): Promise<void> => {
       try {
-        for (const copy of owed) await c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done');
+        // With its marker, which is what says that the move that left it landed.
+        for (const copy of owed) {
+          await c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done', { loadStamp: copy.loadStamp, revision: copy.revision });
+        }
       } catch (err) {
         console.error('kept copy: resolved, but its ledger entry could not be settled', { scopeId, err });
       }
