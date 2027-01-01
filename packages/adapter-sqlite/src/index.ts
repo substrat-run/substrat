@@ -19680,6 +19680,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'tenants', 'background_paused_until', 'background_paused_until TEXT');
     // D-91: the tenant's own egress policy per app (kernel `egress-policy.ts`). NULL narrows nothing.
     this.ensureColumn(this.directory, 'tenants', 'egress_policies', 'egress_policies TEXT');
+    // #3540: why a scope's last storage reading failed, as a code (kernel `ScopeVisitFailure`). NULL: it did not, or from before.
+    this.ensureColumn(this.directory, '_substrat_scope_storage_attempts', 'error_code', 'error_code TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');

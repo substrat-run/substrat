@@ -50,7 +50,8 @@ export const SCOPE_STORAGE_DDL = `
     scope_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
     attempted_at TEXT NOT NULL,
-    error TEXT
+    error TEXT,
+    error_code TEXT
   );
   CREATE TABLE IF NOT EXISTS _substrat_scope_store_storage (
     scope_id TEXT NOT NULL,
@@ -120,6 +121,35 @@ export const STORAGE_GAUGE_PRUNE_BATCH = 500;
 export const STORAGE_HISTORY_LIMIT_MAX = 10_000;
 export const STORAGE_HISTORY_LIMIT_DEFAULT = 1_000;
 
+/**
+ * Why a scope could not be visited (#3540), as a code: `no-deployment` (its app resolves to none), `script-gone` (the
+ * deployment's script is not there), `unreachable` (the call got no answer), `timed-out`, `refused` (the app answered
+ * no), `too-old` (the app was built before the platform could ask), and `threw` for any other fault.
+ */
+export const SCOPE_VISIT_FAILURES = ['no-deployment', 'script-gone', 'unreachable', 'timed-out', 'refused', 'too-old', 'threw'] as const;
+export type ScopeVisitFailure = (typeof SCOPE_VISIT_FAILURES)[number];
+
+/** A visit that failed for a reason its caller knows and the error's status does not say. */
+export class ScopeVisitFailed extends Error {
+  constructor(readonly visitFailure: ScopeVisitFailure, message: string) {
+    super(message);
+  }
+}
+
+/** The code of a failed visit. Read off what the error carries, never `instanceof`: the kernel may be bundled twice. */
+export function scopeVisitFailureOf(err: unknown): ScopeVisitFailure {
+  const e = (typeof err === 'object' && err !== null ? err : {}) as { visitFailure?: unknown; unsupported?: unknown; notHeld?: unknown; status?: unknown; message?: unknown };
+  const named = SCOPE_VISIT_FAILURES.find((code) => code === e.visitFailure);
+  if (named) return named;
+  if (e.unsupported === true || e.status === 501) return 'too-old';
+  if (e.notHeld === true) return 'refused';
+  // The dispatch's own sentence for a script that is not in its namespace, behind the client's 502.
+  if ((e.status === undefined || e.status === 502) && typeof e.message === 'string' && e.message.includes('Worker not found')) return 'script-gone';
+  if (e.status === 504) return 'timed-out';
+  if (e.status === 502) return 'unreachable';
+  return typeof e.status === 'number' && e.status >= 400 && e.status < 500 ? 'refused' : 'threw';
+}
+
 /** What the storage phase hands `recordScopeStorage`: one attempt to read a scope's size. */
 export interface ScopeStorageReadingInput {
   tenantId: TenantId;
@@ -127,6 +157,8 @@ export interface ScopeStorageReadingInput {
   /** The size read, or null when there is none: a failed read (`error` says why), or a scope the reader declined. */
   bytes: number | null;
   error?: string;
+  /** #3540: why it failed, or why a declined scope was not reached. */
+  code?: ScopeVisitFailure;
   /** When the read was made. Its UTC date is the sample's day. */
   readAt: string;
   /**
@@ -148,6 +180,8 @@ export interface ScopeStorageAttempt {
   scopeId: ScopeId;
   attemptedAt: string;
   error: string | null;
+  /** #3540: why the scope could not be read; null where it was, and on an attempt from before this was kept. */
+  code: ScopeVisitFailure | null;
 }
 
 /**
@@ -195,12 +229,12 @@ export function recordScopeStorageRows(sql: RedactionSql, readings: readonly Sco
     const readAt = new Date(r.readAt).toISOString();
     const ok = r.bytes !== null && Number.isInteger(r.bytes) && r.bytes >= 0;
     sql(
-      `INSERT INTO _substrat_scope_storage_attempts (scope_id, tenant_id, attempted_at, error)
-       SELECT scope_id, tenant_id, ?, ? FROM scopes
+      `INSERT INTO _substrat_scope_storage_attempts (scope_id, tenant_id, attempted_at, error, error_code)
+       SELECT scope_id, tenant_id, ?, ?, ? FROM scopes
         WHERE scope_id = ? AND tenant_id = ? AND ${holdsStoreSql()}
-       ON CONFLICT (scope_id) DO UPDATE SET attempted_at = excluded.attempted_at, error = excluded.error
+       ON CONFLICT (scope_id) DO UPDATE SET attempted_at = excluded.attempted_at, error = excluded.error, error_code = excluded.error_code
         WHERE excluded.attempted_at >= _substrat_scope_storage_attempts.attempted_at`,
-      [readAt, r.error ?? null, r.scopeId, r.tenantId],
+      [readAt, r.error ?? null, r.code ?? null, r.scopeId, r.tenantId],
     );
     if (!ok) continue;
     recorded += sql(
@@ -372,18 +406,19 @@ export function readBoundedTenantStorageGauge(
  */
 export function listScopeStorageAttemptRows(sql: RedactionSql, tenantId?: TenantId): ScopeStorageAttempt[] {
   const rows = sql(
-    `SELECT a.tenant_id, a.scope_id, a.attempted_at, a.error
+    `SELECT a.tenant_id, a.scope_id, a.attempted_at, a.error, a.error_code
        FROM _substrat_scope_storage_attempts a
        JOIN scopes s ON s.scope_id = a.scope_id AND s.tenant_id = a.tenant_id
       WHERE ${holdsStoreSql('s.')}${tenantId ? ' AND s.tenant_id = ?' : ''}
       ORDER BY a.scope_id`,
     tenantId ? [tenantId] : [],
-  ) as { tenant_id: string; scope_id: string; attempted_at: string; error: string | null }[];
+  ) as { tenant_id: string; scope_id: string; attempted_at: string; error: string | null; error_code: string | null }[];
   return rows.map((r) => ({
     tenantId: r.tenant_id as TenantId,
     scopeId: r.scope_id as ScopeId,
     attemptedAt: r.attempted_at,
     error: r.error,
+    code: SCOPE_VISIT_FAILURES.find((code) => code === r.error_code) ?? null,
   }));
 }
 

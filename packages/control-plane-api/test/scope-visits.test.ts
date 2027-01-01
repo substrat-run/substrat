@@ -17,14 +17,14 @@ describe('readScopeVisits', () => {
   const ago = (hours: number) => new Date(now - hours * HOUR).toISOString();
 
   it('lists a scope by its last answered reading, says why, and never takes an attempt that got none for a visit', async () => {
-    type Case = { name: string; created?: number; vertical?: string | null; read?: number; tried?: number; error?: string; why?: string };
+    type Case = { name: string; created?: number; vertical?: string | null; read?: number; tried?: number; error?: string; code?: string; why?: string };
     const cases: Case[] = [
       { name: 'visited a day ago', read: 24, tried: 24 },
       { name: 'at 30 hours to the minute', read: 30, tried: 30 },
       { name: 'missed its hour', read: 31, tried: 31, why: 'not-tried' },
       { name: 'never tried', why: 'not-tried' },
-      { name: 'its drain reached no deployment', read: 50, tried: 2, why: 'no-answer' },
-      { name: 'its read failed', read: 40, tried: 2, error: 'down', why: 'failed' },
+      { name: 'its drain reached no deployment', read: 50, tried: 2, code: 'no-deployment', why: 'no-answer' },
+      { name: 'its read failed', read: 40, tried: 2, error: 'down', code: 'unreachable', why: 'failed' },
       { name: 'its size was read and only a store failed', read: 2, tried: 2, error: 'store' },
       { name: 'made yesterday evening', created: 20 },
       { name: 'of no app', vertical: null },
@@ -33,11 +33,14 @@ describe('readScopeVisits', () => {
     const admin = {
       listScopes: async () => rows.map((r) => ({ id: r.id, tenantId: T, vertical: r.vertical === undefined ? 'acme/todo' : r.vertical, createdAt: ago(r.created ?? 500) }) as unknown as Scope),
       listScopeStorage: async () => rows.flatMap((r) => (r.read === undefined ? [] : [{ tenantId: T, scopeId: r.id, day: ago(r.read).slice(0, 10), bytes: 1, readAt: ago(r.read) }])),
-      listScopeStorageAttempts: async () => rows.flatMap((r) => (r.tried === undefined ? [] : [{ tenantId: T, scopeId: r.id, attemptedAt: ago(r.tried), error: r.error ?? null }])),
+      listScopeStorageAttempts: async () => rows.flatMap((r) => (r.tried === undefined ? [] : [{ tenantId: T, scopeId: r.id, attemptedAt: ago(r.tried), error: r.error ?? null, code: r.code ?? null }])),
     } as unknown as HostAdmin;
     const reading = (await readScopeVisits(admin, staff, now))!;
     const named = Object.fromEntries(reading.named.map((n) => [rows.find((r) => r.id === n.scopeId)!.name, n.why]));
     expect(named).toEqual(Object.fromEntries(cases.flatMap((c) => (c.why ? [[c.name, c.why]] : []))));
+    // The code is the attempt's; the app's own words are not repeated.
+    expect(reading.named.map((n) => n.code)).toEqual([null, 'no-deployment', 'unreachable', null]);
+    expect(JSON.stringify(reading)).not.toContain('down');
     // Longest since a visit first, a scope never visited before them all.
     expect(reading.named.map((n) => n.lastVisitAt)).toEqual([null, ago(50), ago(40), ago(31)]);
     expect(reading).toMatchObject({ scopes: 7, late: 4, why: { 'not-tried': 2, 'no-answer': 1, failed: 1 }, namedTruncated: false });

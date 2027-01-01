@@ -149,6 +149,7 @@ import {
   runCrossVerticalFrom,
   HOME_SCOPE_TYPE,
   isPrimaryScope,
+  ScopeVisitFailed,
   StorageReadUnsupported,
   takeScopeStorageReading,
   emptyOrphanAttachmentReport,
@@ -5768,7 +5769,7 @@ function deploymentSizeReaderFor<C>(
   return async (scope) => {
     if (!scope.vertical) return null;
     const client = await resolve(scope);
-    if (!client) throw new Error(`no deployment resolves for app '${scope.vertical}'`);
+    if (!client) throw new ScopeVisitFailed('no-deployment', `no deployment resolves for app '${scope.vertical}'`);
     try {
       return await read(client, scope.id);
     } catch (err) {
