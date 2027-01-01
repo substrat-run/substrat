@@ -27,6 +27,7 @@
  *   meridian   0.261 77 MB, 0.262 (refused) 77 MB (190-200 ms)          -> zod 4.6: 47 MB (100-106 ms)
  *   control plane, TEST deploy refused after 0.262: 96 MB, two zods (210 ms) -> zod 4.6, one zod: 44 MB (95-118 ms)
  *   router     12 MB -> 8 MB
+ *   Tock on the platform's host (0.288 host build, minified) 21.5 MB, its script 5.0 MB
  *   control plane, 39.5 MB and 16,400 schemas -> 32.5 MB and 9,700 once contracts' build made each schema
  *              expression it repeats one instance (packages/contracts/scripts/share-schemas.mjs, #4442)
  * The budgets sit between: the bundles that met the limit fail by a wide margin, the fixed ones have room.
@@ -45,7 +46,7 @@
  * Needs the build: the bundles read the workspace packages' `dist`.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -68,13 +69,26 @@ export const WORKERS = [
   // Small, and on every request's path: a budget well under the others, so the router taking
   // in the schemas the control plane builds shows here rather than in its next deploy.
   { dir: 'apps/router', assets: null, budgetMB: 30 },
+  // A release on the platform's own host (RFC §6.4): the published host, minified, beside the app's data,
+  // as `substrat push` ships it. The host builds the app at module scope, so this is Tock's startup too.
+  // 21.5 MB, its script 5.0 MB, when the row was added.
+  { dir: 'demos/tock', platformHost: true, budgetMB: 40, scriptBudgetMB: 8 },
 ];
 const RUNS = 3;
 const SCHEMA_CHILD = join(ROOT, 'tools', 'worker-startup-schemas-child.mjs');
 
-/** The bundle `wrangler deploy` would upload for the worker in `dir`, written under `out`. */
-function bundleOf({ dir, assets }, out) {
+/**
+ * The bundle `wrangler deploy` would upload for the worker in `dir`, written under `out`; for a release on
+ * the platform's host, the host and its data module, as the CLI ships them (`platformHostRelease`).
+ */
+async function bundleOf({ dir, assets, platformHost }, out) {
   const at = join(ROOT, dir);
+  if (platformHost) {
+    const { platformHostRelease } = await import('../packages/cli/dist/platform-host.js');
+    const { modules } = await platformHostRelease(at);
+    for (const m of modules) writeFileSync(join(out, m.name), m.content);
+    return join(out, modules.find((m) => m.type === 'application/javascript+module').name);
+  }
   // The assets are uploaded beside the worker, never into it, but wrangler refuses a config
   // whose assets directory does not exist. An empty one bundles the same worker.
   if (assets) mkdirSync(join(at, assets), { recursive: true });
@@ -135,7 +149,7 @@ async function main() {
   for (const worker of WORKERS) {
     const scratch = mkdtempSync(join(tmpdir(), 'worker-startup-'));
     try {
-      const bundle = bundleOf(worker, scratch);
+      const bundle = await bundleOf(worker, scratch);
       const mb = await startupHeapMB(bundle);
       const script = scriptText(readFileSync(bundle, 'utf8'));
       const budget = worker.scriptBudgetMB;
