@@ -5,14 +5,16 @@
  * scope, so it keeps its record and keeps asking.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID } from '../../contract-tests/dist/schedule-due-module.js';
+import { HOLD_END_SLACK_MS } from '../src/call-door.js';
 import { DELIVERY_HANDOFF_KEY } from '../src/delivery-handoff.js';
 import { MIGRATION_PROOF_KEY } from '../src/migration-proof.js';
 import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
 import { PURGE_ALARM_KEY } from '../src/scope-do.js';
+import { FACET_MOVE_CALL_HOLD_MS } from '../src/scope-facet-move.js';
 import { SCOPE_WAKE_KEY } from '../src/scope-wake.js';
 import { PIN_OWNER_ROLE, PIN_ROLES } from './fixture/pin-module.js';
 import { pinHost, type PinEnv } from './fixture/worker.js';
@@ -57,7 +59,10 @@ it('a facet a rollback emptied drops what its alarm was armed for and asks for n
   await facet(s).fixturePut(OUTBOX_PRUNE_ALARM_KEY, { armedFor: past });
   await facet(s).fixturePut(DELIVERY_HANDOFF_KEY, { tenantId: t, scopeId: s, marks: { event: 'm' }, retries: 3, due: past });
   await wake(s);
-  expect(await alarmOf(s)).toBeNull();
+  // One that fired while the rollback held the calls stands once more, for that hold's end, and clears itself there.
+  const held = await alarmOf(s);
+  if (held !== null) expect(held - Date.now()).toBeLessThanOrEqual(FACET_MOVE_CALL_HOLD_MS + HOLD_END_SLACK_MS);
+  await vi.waitFor(async () => expect(await alarmOf(s)).toBeNull(), { timeout: 5_000, interval: 50 });
   for (const key of [PURGE_ALARM_KEY, SCOPE_WAKE_KEY, OUTBOX_PRUNE_ALARM_KEY]) expect(await facet(s).fixtureGet(key)).toBeNull();
   // The handoff keeps what the broker acknowledged, and only its retry goes.
   expect(await facet(s).fixtureGet(DELIVERY_HANDOFF_KEY)).toEqual({ tenantId: t, scopeId: s, marks: { event: 'm' } });
