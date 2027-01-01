@@ -282,6 +282,13 @@ export {
 } from './tenant-due-work-do.js';
 // K-69's safety net (#3540): which tenants' due-work objects are overdue, read from one index.
 export {
+  SCOPE_DUE_CALLS_PER_DAY,
+  SCOPE_DUE_DAY_SOURCE,
+  SCOPE_DUE_WRITES_PER_DAY,
+  type ScopeDueDayLimits,
+  type ScopeDuePassAnswer,
+} from './scope-due-day.js';
+export {
   defineTenantDueIndexDO,
   TENANT_DUE_INDEX_LAG_CAP,
   TENANT_DUE_INDEX_NAME,
