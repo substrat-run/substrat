@@ -29,6 +29,13 @@ move and the way back have been tried in TEST. A backup is taken right before a 
 moved back for as long as the app's release carries both forms, so dropping the object form from a release is
 a separate yes.
 
+**Archived scopes, copies kept as scopes and previews are not moved with the rest.** They stay in the object
+form, and each needs an answer before that form is removed from the app's release: it is moved on its own
+(an archived one may be brought back first), its data is restored into a new scope, which starts in a facet,
+or it is deleted by someone who may delete it. While one has no answer, the app keeps the object form.
+Removing the form never decides it. A stored backup belongs to no form: it can be restored into a new scope in
+a facet, before the removal and after it.
+
 **An app with a hand-written entry may cross as it is.** It declares that its entry carries both forms (#5836)
 and keeps its entry and its own data classes. This is a bridge. Such an app still goes over to a generated
 entry ([D-76](./D-076-a-generator-writes-typed-typescript-and-the-platform-refuses-a-release-whose-re-emitted-surface-differs-by-a-byte.md))
