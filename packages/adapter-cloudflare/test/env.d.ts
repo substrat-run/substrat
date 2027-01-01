@@ -136,6 +136,9 @@ declare namespace Cloudflare {
     CADENCE_DUE_SWEEPER: DurableObjectNamespace;
     /** K-69, K-74: `FirstDueScopeDO`, executor first attempts on the alarm — cadence-due.test.ts. */
     FIRST_DUE_SCOPE: DurableObjectNamespace;
+    /** K-69: `SelfDueScopeDO` and `SelfDuePlainScopeDO`, no sweeper bound — self-visit.test.ts. */
+    SELF_DUE_SCOPE: DurableObjectNamespace;
+    SELF_DUE_PLAIN_SCOPE: DurableObjectNamespace;
     /** Two scripts of one app a scope is moved between — moved-scope-reconcile.test.ts. */
     MOVED_FROM_SCOPE: DurableObjectNamespace;
     MOVED_TO_SCOPE: DurableObjectNamespace;

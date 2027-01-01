@@ -312,6 +312,15 @@ export function platformSweeperDecision(
   return { supply: true };
 }
 
+/** K-69: whether a sweeper passes the scopes of a stored version: the platform's, or one the app brought. */
+export function hasSweeper(stored: {
+  platformSweeper?: boolean | undefined;
+  sweeperClasses?: readonly string[] | undefined;
+  bindings: readonly { readonly name: string }[];
+}): boolean {
+  return stored.platformSweeper === true || (stored.sweeperClasses?.length ?? 0) > 0 || stored.bindings.some((b) => b.name === PLATFORM_SWEEPER_BINDING);
+}
+
 /**
  * Whether the platform supplies a version's delivery broker (K-74, A5, #3471) — decided once, by the
  * push route, and recorded with the version (`platformBroker`), as the sweeper's decision is. Never

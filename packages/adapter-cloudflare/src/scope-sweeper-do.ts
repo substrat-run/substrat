@@ -1150,6 +1150,8 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 export interface ScopeAlarmWork {
   readonly retries?: boolean;
   readonly freshness?: boolean;
+  /** K-69: with no sweeper bound, the scope's visit to itself (`scope-self-visit.ts`), made by its supervisor. Alone. */
+  readonly visit?: boolean;
 }
 
 export async function runScopeDueWork(

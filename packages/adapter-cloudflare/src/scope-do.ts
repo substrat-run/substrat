@@ -102,7 +102,6 @@ import {
   type ScopeDumpObject,
   REDRAIN_BATCH,
   storeOperationKeyOf,
-  SCOPE_DUE_HOST_KEY,
   FRESHNESS_HEARTBEAT_MINUTES,
   scopeQueryParams,
   type ScopeQueryParams,
@@ -920,6 +919,7 @@ import { SCOPE_PROMPTS_BINDING } from '@substrat-run/contracts/wire-headers';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { rewindCrossesMove, rewindMovedRefusalText } from './rewind-moved.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopeAlarmWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
+import { registeredDueHost, runScopeSelfVisit, SELF_VISIT_KEY, SELF_VISIT_WAIT_MS, selfDueOf } from './scope-self-visit.js';
 import {
   OUTBOX_PRUNE_ALARM_KEY,
   OUTBOX_PRUNE_ASK_LEASE_MS,
@@ -7829,6 +7829,8 @@ function scopeClass(
           await this.retryHandoff();
           // A held scope with a migration pending does nothing of the two below (`heldBehind`): what they were armed
           // for stays recorded, and `setLifecycle` arms the alarm again when the scope is active.
+          // K-69: and first what a pass would have handed this alarm, where no sweeper visits the scope.
+          await this.runSelfVisit();
           await this.runPurgeAlarm();
           // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
           await this.runOutboxPruneAlarm();
@@ -8100,6 +8102,7 @@ function scopeClass(
         ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
         ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
         sweeper: env.SWEEPER !== undefined,
+        ...(selfDueOf(env) ? { selfDue: true } : {}),
         wake: scopePromptOf(env) !== null,
       };
     }
@@ -8197,15 +8200,27 @@ function scopeClass(
       return this.dueByEventSwitched() && this.purgeSchedules.size > 0;
     }
 
-    /** #3540: the switch is `event` and a sweeper is bound for the alarm to ask. */
+    /** #3540: the switch is `event` and a sweeper is bound for the alarm to ask; or the scope visits itself. */
     private dueByEventSwitched(): boolean {
       const switches = this.platformSwitches();
-      return switches.purgeDue === PURGE_DUE_BY_EVENT && switches.sweeper;
+      return (switches.purgeDue === PURGE_DUE_BY_EVENT && switches.sweeper) || this.visitsItself();
+    }
+
+    /**
+     * K-69: whether no sweeper visits this scope and its own alarm has all of its recurring work
+     * (`scope-self-visit.ts`). Then there is no pass for a due switch to divide that work with, so each
+     * counts as on.
+     */
+    private visitsItself(): boolean {
+      return this.platformSwitches().selfDue === true;
     }
 
     /** K-69 (#3540): whether the alarm runs this scope's ordinary schedules too (`SUBSTRAT_CADENCE_DUE`). */
     private cadenceDueByAlarm(): boolean {
-      return this.cadenceSchedules.size > 0 && this.platformSwitches().cadenceDue === CADENCE_DUE_BY_ALARM && this.dueByEventSwitched();
+      return (
+        this.cadenceSchedules.size > 0 &&
+        ((this.platformSwitches().cadenceDue === CADENCE_DUE_BY_ALARM && this.dueByEventSwitched()) || this.visitsItself())
+      );
     }
 
     /**
@@ -8218,7 +8233,8 @@ function scopeClass(
 
     /** #3540: whether this scope's alarm has any due work to run: what a commit can make due, or a cadence. */
     private dueAlarmApplies(): boolean {
-      return this.commitMakesDue() || this.cadenceDueByAlarm();
+      // K-69: a scope that visits itself may have only executor retries, which its host registers and it cannot see.
+      return this.commitMakesDue() || this.cadenceDueByAlarm() || this.visitsItself();
     }
 
     /**
@@ -8297,9 +8313,9 @@ function scopeClass(
       return state?.retries === true && this.alarmTakesPassWork(state);
     }
 
-    /** K-69, K-74: `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` on this script. */
+    /** K-69, K-74: `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` on this script, or no sweeper to make them instead. */
     private executorFirstDueSwitched(): boolean {
-      return this.platformSwitches().executorFirstDue === EXECUTOR_FIRST_DUE_BY_ALARM;
+      return this.platformSwitches().executorFirstDue === EXECUTOR_FIRST_DUE_BY_ALARM || this.visitsItself();
     }
 
     /**
@@ -8410,10 +8426,8 @@ function scopeClass(
     private alarmTakesPassWork(state: PurgeAlarmState | null): boolean {
       return (
         state?.passDefers === true &&
-        this.cadenceDueByAlarm() &&
-        (runtime === 'facet'
-          ? this.platformSwitches().sweeper && this.executorFirstDueSwitched()
-          : typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function') &&
+        (this.cadenceDueByAlarm() || this.visitsItself()) &&
+        (runtime === 'facet' ? (this.platformSwitches().sweeper || this.visitsItself()) && this.executorFirstDueSwitched() : registeredDueHost() !== null) &&
         // K-69: the scope's own roster gate, so a pass keeps the retries, first attempts and checks it holds.
         !this.ownPathHeld()
       );
@@ -8467,7 +8481,7 @@ function scopeClass(
      * the commit: the heartbeat records the verdict within the hour anyway.
      */
     private async noteFreshnessDue(): Promise<void> {
-      if (!this.cadenceDueByAlarm()) return;
+      if (!this.cadenceDueByAlarm() && !this.visitsItself()) return;
       try {
         const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
         const windows = this.freshnessOnAlarm(held);
@@ -8617,14 +8631,14 @@ function scopeClass(
      *   work with no sweeper asked;
      * - the sweeper says its pass leaves that work to the scope (`leavesDueWorkToScopes`). It may be
      *   older than this scope (the platform supplies one), and an older pass may run the work itself,
-     *   which together with the alarm would run it twice.
+     *   which together with the alarm would run it twice. With no sweeper bound, no pass runs it at all.
      *
      * Otherwise the pass's word stays the only one, as before. A pass that comes later finds the alarm
      * armed and leaves the work to it. Never fails the projection it follows: the pass arms it as before
      * (the safety net).
      */
     private async armDueAtProjection(tenantId: string): Promise<void> {
-      if (runtime === 'facet' || typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] !== 'function') return;
+      if (runtime === 'facet' || registeredDueHost() === null) return;
       const scope = scopeIdOf.safeParse(this.ctx.id.name);
       if (!scope.success) return;
       try {
@@ -8651,7 +8665,11 @@ function scopeClass(
     async noteServed(tenantId: string, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean; keptCopy?: true }> {
       if (await this.isReaped()) return { noted: false };
       const kept = this.hasTable('_substrat_meta') && this.metaValue(KEPT_DIVERGENT_KEY) !== null ? { keptCopy: true as const } : {};
-      if (runtime === 'facet') return { noted: false, ...kept };
+      if (runtime === 'facet') {
+        // K-69: the facet keeps no served note, and with no sweeper to visit it, it visits itself.
+        await this.askSelfVisit(Date.now());
+        return { noted: false, ...kept };
+      }
       if ((await this.scopeClassHere()) === 'supervised') return { noted: false };
       const tenant = tenantIdOf.parse(tenantId);
       await this.ensureMigrations('skip');
@@ -8671,8 +8689,73 @@ function scopeClass(
         }
       }
       await this.armDueAtProjection(tenant);
+      // K-69: and the executors and freshness windows of the version noted, where no pass hands those over.
+      await this.askSelfVisit(Date.now());
       await this.wakeForWaitingWork(tenant);
       return { noted: true, ...kept };
+    }
+
+    /** K-69: owe this scope a visit to itself at `at` (`runSelfVisit`), the earliest ask winning. Nothing where a sweeper visits it. */
+    private async askSelfVisit(at: number): Promise<void> {
+      if (!this.visitsItself() || this.isCopyRead()) return;
+      const asked = this.ctx.storage.kv.get<number>(SELF_VISIT_KEY);
+      if (asked === undefined || asked > at) this.ctx.storage.kv.put(SELF_VISIT_KEY, at);
+      await this.armAlarmBy(at);
+    }
+
+    /**
+     * K-69: the scope's visit to itself, where no sweeper makes one (`scope-self-visit.ts`): it takes its due
+     * work onto its alarm as a pass's words would, and its host then hands it the retries, the first
+     * attempts and the freshness checks. Owed when something asked (`askSelfVisit`), and whenever the
+     * alarm's record is gone, which only a fault or a hold since lifted leaves behind. Before
+     * `runPurgeAlarm`, so what it takes over that is due runs on this same wake.
+     *
+     * Held, it stays owed and arms nothing: the lifecycle that holds it arms the alarm when it is lifted
+     * (`setLifecycle`). Failed, it is asked again after the recovery wait. Never throws.
+     */
+    private async runSelfVisit(): Promise<void> {
+      try {
+        if (!this.visitsItself()) return;
+        const { kv } = this.ctx.storage;
+        const asked = kv.get<number>(SELF_VISIT_KEY);
+        const now = Date.now();
+        if (asked === undefined) {
+          if ((await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))?.passDefers === true) return;
+        } else if (asked > now) {
+          await this.armAlarmBy(asked);
+          return;
+        }
+        const scope = scopeIdOf.safeParse(this.ctx.id.name);
+        const tenant = this.hasTable('_substrat_meta') ? this.provisionedFor() : null;
+        if (!scope.success || tenant === null || this.isCopyRead() || this.ownPathHeld()) {
+          if (asked !== undefined) kv.delete(SELF_VISIT_KEY);
+          return;
+        }
+        if (await this.heldBehind()) return;
+        await this.armPurgeAlarm(tenant as TenantId, scope.data, true, true, this.cadenceDueAtNow(now, true) ?? undefined);
+        const notBefore = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))?.notBefore ?? 0;
+        // A wait open on the alarm refuses every handover, so the visit waits for its end too.
+        if (notBefore > now) return await this.reaskSelfVisit(asked, notBefore);
+        const held = runtime === 'facet' ? 'held' in (await this.sweepVia(tenant as TenantId, scope.data, true, { visit: true })) : await this.visitWithHost(tenant as TenantId, scope.data);
+        // Asked again while it ran (a later version noted, a switch moved back on): that ask stands.
+        if (!held && kv.get<number>(SELF_VISIT_KEY) === asked && asked !== undefined) kv.delete(SELF_VISIT_KEY);
+      } catch (err) {
+        console.error('substrat: the scope could not visit itself; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
+        await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+      }
+    }
+
+    private async reaskSelfVisit(asked: number | undefined, at: number): Promise<void> {
+      if (this.ctx.storage.kv.get<number>(SELF_VISIT_KEY) === asked) this.ctx.storage.kv.put(SELF_VISIT_KEY, at);
+      await this.armAlarmBy(at);
+    }
+
+    /** {@link runSelfVisit} as an object, with the app's own host; whether the scope's lifecycle held it. */
+    private async visitWithHost(tenantId: TenantId, scopeId: ScopeId): Promise<boolean> {
+      const host = this.dueRunHost();
+      if (!host) throw new Error('scope: the app\'s host could not be built');
+      const kick = () => this.ctx.waitUntil(kickPlatformDrain(this.env, tenantId, scopeId).catch(() => {}));
+      return 'held' in (await runScopeSelfVisit(host, tenantId, scopeId, kick));
     }
 
     /**
@@ -8734,6 +8817,7 @@ function scopeClass(
 
     /** Whether this scope's sweeper leaves its due work to the scope's alarm. False for a sweeper that cannot say. */
     private async sweeperLeavesDueWork(): Promise<boolean> {
+      if (this.visitsItself()) return true;
       if (this.#sweeperLeavesDue !== undefined) return this.#sweeperLeavesDue;
       const sweeper = this.env.SWEEPER;
       if (!sweeper) return false;
@@ -8759,10 +8843,10 @@ function scopeClass(
       // #3466: a facet's env is empty, so a host built from it reaches nothing: its supervisor asks
       // the sweeper instead (`sweepVia`).
       if (runtime === 'facet') return null;
-      const hostFor = (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)];
-      if (typeof hostFor !== 'function') return null;
+      const hostFor = registeredDueHost();
+      if (!hostFor) return null;
       try {
-        return (hostFor as (env: ScopeDoEnv) => ScopeSweepHost)(this.env);
+        return hostFor(this.env);
       } catch (err) {
         console.error('substrat: the due alarm could not build its host; asking the sweeper instead', err);
         return null;
@@ -8886,8 +8970,14 @@ function scopeClass(
               ...(retries ? { retries: true } : {}),
               ...(freshness !== null ? { freshness: true } : {}),
             });
-            if (!('ran' in answer && answer.retriesTaken === true)) retriesKept = false;
-            if (!('ran' in answer && answer.freshnessTaken === true)) freshnessKept = false;
+            // K-69: with no sweeper the supervisor took the ask itself, and no pass is there to take anything back.
+            if (!this.visitsItself()) {
+              if (!('ran' in answer && answer.retriesTaken === true)) retriesKept = false;
+              if (!('ran' in answer && answer.freshnessTaken === true)) freshnessKept = false;
+            }
+          } else if (runtime !== 'facet' && this.visitsItself()) {
+            // K-69: no sweeper to ask and no pass to take anything back, so nothing leaves the record.
+            throw new Error('scope: the app\'s host could not be built, and no sweeper is bound');
           } else {
             // The sweeper's call drains no retry and judges no freshness: the next pass does both,
             // once the record says so.
@@ -8955,11 +9045,15 @@ function scopeClass(
         // D-85: while a job run is due, a failed or held ask waits a job's deferral, not a schedule's
         // cadence, and a scope whose only due work is its runs does not wait forever.
         if (schedules && jobRunDueAt(doSpineSql(this.sql), this.declaredJobs) !== null) minutes.push(JOB_DEFER_MS / 60_000);
-        const cadence = after + Math.min(...minutes) * 60_000;
+        // K-69: with no pass to end the wait, it is an hour at most, since executor retries wait behind it too.
+        const wait = Math.min(Math.min(...minutes) * 60_000, this.visitsItself() ? SELF_VISIT_WAIT_MS : Number.POSITIVE_INFINITY);
+        const cadence = after + wait;
         if ('held' in answer) {
           // Not re-armed, and no commit re-arms it within the cadence: a held scope does not ask on
           // every write. The pass arms it again once the scope's schedules run.
           await this.ctx.storage.put(PURGE_ALARM_KEY, keep(cadence, true));
+          // K-69: with no pass, the scope asks once the wait is over.
+          if (this.visitsItself()) await this.armAlarmBy(cadence);
           return;
         }
         let floor: number;
@@ -11201,6 +11295,10 @@ function scopeClass(
           switchSystemSchedules(this.switchSql(), { moduleId, scopeId, to, at, tenantHeld, fence }),
         ),
       );
+      // K-69: a module switched off armed nothing, and a pass noticed when it came back. Never fails the switch.
+      if (to === 'on') {
+        await this.askSelfVisit(Date.now()).catch((err: unknown) => console.error('substrat: the scope could not ask to visit itself after a switch', err));
+      }
       // #1819: the instance that applied it, which the rewind hold's release rule reads.
       return { ...outcome, instance: this.instanceId };
     }

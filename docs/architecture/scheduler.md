@@ -539,6 +539,18 @@ one summary row with their number in the first one's record (`rowsHeld` on the l
 writes about one row per scope, at most 21 a pass, and none more while it lasts; a healthy fleet writes none. The pure host has no
 sweeper and no counterpart.
 
+**With no sweeper bound** (K-69). A scope whose script binds no `SWEEPER`, and whose bundle registers the app's
+host, does all of its recurring work from its own alarm, and no due switch is read: there is no pass to divide
+the work with. What only a pass did, the scope does for itself (`scope-self-visit.ts`): once the platform notes
+it (a provision, a seat, a reconcile, so after each promote), its alarm visits it once and takes over the
+executor retries, the first attempts and the freshness checks of the version noted. A module switched back on
+asks for the same visit, and work that was held or refused is asked for again within the hour. A facet's
+supervisor makes the visit and the runs, with the app's host, where it asked the sweeper. The scope files no
+pulse, so the dashboard judges such a version's schedules by their own runs and never calls its sweeper silent.
+A sweeper's `startJobs` hook has no counterpart. An app built on a release before this, pushed without a
+sweeper, would run nothing: the sweeper leaves an app only once it is pushed on one that has it, which its
+bundle says (`PLATFORM_SELF_VISIT_MARK`).
+
 **Binding the net.** The uploader binds both switches per app from two control-plane settings:
 `VERTICAL_EXECUTOR_FIRST_DUE` (`all`, or app IDs) and `VERTICAL_SWEEP_NET` (`compare:` or `on:`, then `all` or
 app IDs). A setting reaches an app's scripts at its next upload or in-place serve (a push, a promote, a

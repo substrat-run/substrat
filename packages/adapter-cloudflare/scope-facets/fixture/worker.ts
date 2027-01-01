@@ -640,6 +640,8 @@ export interface FirstDueFacetScript {
   routed?: boolean;
   /** The sweeper is older than the alarm's work argument (`ScopeAlarmWork`): it runs none of it and says it took none. */
   olderSweeper?: boolean;
+  /** K-69: the script binds no sweeper, so each scope visits itself. */
+  noSweeper?: boolean;
   failures: number;
   drainFails: number;
   delivered: string[];
@@ -697,8 +699,9 @@ export function firstDueFacetHost(scope: DurableObjectNamespace, supervisedScope
  * call: a spread would copy their values once.
  */
 const withFirstDueSwitches = <T extends object>(env: FirstDueFacetEnv, extra: T = {} as T): FirstDueFacetEnv & T => {
-  const out = { ...env, SUBSTRAT_VERTICAL: FIRST_DUE_APP, SUBSTRAT_PURGE_DUE: 'event', SUBSTRAT_CADENCE_DUE: 'alarm', SWEEPER: env.FIRST_DUE_FACET_SWEEPER, ...extra };
+  const out = { ...env, SUBSTRAT_VERTICAL: FIRST_DUE_APP, SUBSTRAT_PURGE_DUE: 'event', SUBSTRAT_CADENCE_DUE: 'alarm', ...extra };
   Object.defineProperties(out, {
+    SWEEPER: { get: () => (firstDueFacetScript().noSweeper === true ? undefined : env.FIRST_DUE_FACET_SWEEPER), enumerable: true },
     SUBSTRAT_EXECUTOR_FIRST_DUE: { get: firstDueSwitch, enumerable: true },
     SUBSTRAT_VERSION_ID: { get: () => firstDueFacetScript().version ?? undefined, enumerable: true },
   });

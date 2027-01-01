@@ -763,6 +763,7 @@ import {
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
   platformHostDecision,
+  hasSweeper,
   platformSweeperDecision,
   ownReservedModule,
   reservedModuleName,
@@ -20042,7 +20043,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const parsed = json ? storedDeployManifest.parse(JSON.parse(json)) : null;
     // #1232: freshness rides the same read — the manifest is already in hand, and a
     // sibling route would cost a second full parse for a field sitting beside this one.
-    return c.json({ schedules: parsed?.schedules ?? null, freshness: parsed?.freshness ?? null });
+    // K-69: and whether a sweeper passes its scopes. With none, each scope runs its own work and writes no
+    // pulse, so a quiet sweep record says nothing of it.
+    return c.json({ schedules: parsed?.schedules ?? null, freshness: parsed?.freshness ?? null, ...(parsed ? { sweeper: hasSweeper(parsed) } : {}) });
   });
 
   /**

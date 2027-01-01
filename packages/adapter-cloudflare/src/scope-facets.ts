@@ -229,6 +229,12 @@ export interface ScopePlatformSwitches {
   readonly readSignals?: boolean;
   /** `SWEEPER` is bound: the due alarm has a sweeper to ask. */
   readonly sweeper: boolean;
+  /**
+   * K-69: no sweeper is bound and the bundle registers the app's own host, so the scope's alarm has all of
+   * its recurring work and the scope visits itself (`scope-self-visit.ts`). It stands for the three due
+   * switches above, which say what a sweeper leaves to the alarm.
+   */
+  readonly selfDue?: boolean;
   /** The scope may ask for its own drains (K-69): the drain door is bound (K-58), or both halves of the older ask are set. */
   readonly wake: boolean;
   /**

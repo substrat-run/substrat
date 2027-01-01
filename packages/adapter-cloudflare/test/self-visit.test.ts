@@ -1,0 +1,176 @@
+/**
+ * K-69 (#3540): a scope of a script that binds no sweeper does all of its recurring work from its own
+ * alarm, with none of the due switches set (`SelfDueScopeDO`, test/worker.ts): nothing but the scope
+ * itself hands that alarm the executor retries, the first attempts and the work a hold had kept.
+ */
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { scheduleMod } from '@substrat-run/contract-tests';
+import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { SELF_VISIT_KEY, SELF_VISIT_WAIT_MS } from '../src/scope-self-visit.js';
+import { CADENCE_EXECUTOR_TEST, cadenceDueHost, FIRST_DUE_GRACE_MS, selfDuePlainHost, type CadenceExecutorTestState } from './worker.js';
+import { warmDurableObject } from './do-warmup.js';
+
+const SCHED = scheduleMod.manifest.id;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const tenant = tenantId.parse(ulid());
+const owner = principalId.parse(ulid());
+const slot = globalThis as unknown as Record<symbol, unknown>;
+const KEY = Symbol.for(SCOPE_DUE_HOST_KEY);
+const executor = () => (slot[CADENCE_EXECUTOR_TEST] ??= { failures: 0, delivered: [] }) as CadenceExecutorTestState;
+const delivered = (id: string) => executor().delivered.filter((d) => d === id).length;
+
+const host = cadenceDueHost(env.SELF_DUE_SCOPE);
+const scopeDo = (s: ScopeId) => env.SELF_DUE_SCOPE.get(env.SELF_DUE_SCOPE.idFromName(s));
+const sql = (s: ScopeId, q: string, ...params: unknown[]) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.sql.exec(q, ...params).toArray());
+const held = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY));
+const alarmAt = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.getAlarm());
+const owed = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.kv.get<number>(SELF_VISIT_KEY));
+const ticks = async (s: ScopeId) => Number((await sql(s, 'SELECT COUNT(*) AS n FROM sched_ticks'))[0]!['n']);
+const soon = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 5_000, interval: 50 });
+const switchTo = (s: ScopeId, to: 'on' | 'off') =>
+  (scopeDo(s) as unknown as { switchSystemSchedules(m: string, s: string, to: 'on' | 'off', at: string): Promise<unknown> }).switchSystemSchedules(SCHED, s, to, new Date().toISOString());
+
+/** A scope the platform provisioned and, unless a test says not, noted as served here. */
+const provisioned = async (note = true, on = host) => {
+  const s = scopeId.parse(ulid());
+  await on.provisionScopeLocal({
+    tenantId: tenant,
+    scopeId: s,
+    owner,
+    roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
+    ownerRoleKey: 'boss',
+  });
+  if (note) expect(await on.noteServedLocal(tenant, s)).toEqual({ noted: true });
+  return s;
+};
+/** One that visited itself and ran its tick, its alarm standing for the next hour. */
+const settled = async () => {
+  const s = await provisioned();
+  await soon(async () => {
+    expect(await ticks(s)).toBe(1);
+    expect(await owed(s)).toBeUndefined();
+    expect(await alarmAt(s)).toBeGreaterThan(Date.now() + HOUR / 2);
+  });
+  return s;
+};
+/** Run the alarm now, with the short wait its last run left behind lapsed. */
+const fire = async (s: ScopeId) => {
+  await runInDurableObject(scopeDo(s), async (_i, state) => {
+    const { notBefore: _n, untilPass: _u, ...rest } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+    await state.storage.put(PURGE_ALARM_KEY, rest satisfies PurgeAlarmState);
+    await state.storage.setAlarm(Date.now() + 365 * DAY);
+  });
+  return runDurableObjectAlarm(scopeDo(s));
+};
+/** A `sched.ticked` event whose own tail never ran, `agoMs` old. */
+const lose = async (s: ScopeId, agoMs: number) => {
+  const copy: Record<string, unknown> = { ...(await sql(s, `SELECT * FROM _substrat_outbox WHERE type = 'sched.ticked' ORDER BY id LIMIT 1`))[0]!, id: ulid(), occurred_at: new Date(Date.now() - agoMs).toISOString() };
+  const cols = Object.keys(copy);
+  await sql(s, `INSERT INTO _substrat_outbox (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...cols.map((c) => copy[c]));
+  return copy['id'] as string;
+};
+
+beforeAll(async () => {
+  await warmDurableObject(() => runInDurableObject(scopeDo(scopeId.parse(ulid())), (_i, state) => state.storage.getAlarm()));
+  slot[KEY] = (e: typeof env) => cadenceDueHost(e.SELF_DUE_SCOPE);
+});
+afterEach(() => {
+  executor().failures = 0;
+});
+afterAll(() => {
+  delete slot[KEY];
+});
+
+describe('a scope no sweeper visits (K-69)', () => {
+  it('once the platform notes it, runs its schedules and holds its retries and first attempts, with no pass', async () => {
+    const s = await settled();
+    expect(await held(s)).toMatchObject({ tenantId: tenant, scopeId: s, schedules: true, passDefers: true, retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
+    // The hour after, by its alarm alone.
+    await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - HOUR).toISOString());
+    expect(await fire(s)).toBe(true);
+    expect(await ticks(s)).toBe(2);
+    expect(await alarmAt(s)).toBeGreaterThan(Date.now() + HOUR / 2);
+  });
+
+  it('makes a first attempt its tail missed, and its retry, once each', async () => {
+    const s = await settled();
+    executor().failures = 1;
+    const id = await lose(s, 2 * FIRST_DUE_GRACE_MS);
+    await fire(s);
+    expect(delivered(id)).toBe(0);
+    await sql(s, `UPDATE _substrat_deliveries SET next_attempt_at = ? WHERE event_id = ?`, new Date(Date.now() - 1_000).toISOString(), id);
+    await fire(s);
+    expect(delivered(id)).toBe(1);
+    await fire(s);
+    expect(delivered(id)).toBe(1);
+  });
+
+  it('a module switched off runs nothing, and its schedules run once it is back on, without a pass to notice', async () => {
+    const s = await settled();
+    await switchTo(s, 'off');
+    await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - 2 * HOUR).toISOString());
+    await fire(s);
+    expect(await ticks(s)).toBe(1);
+    await switchTo(s, 'on');
+    await soon(async () => expect(await ticks(s)).toBe(2));
+  });
+
+  it('a run it could not make is asked again within the hour', async () => {
+    const s = await settled();
+    await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - DAY).toISOString());
+    const hostFor = slot[KEY];
+    slot[KEY] = () => {
+      throw new Error('a binding is missing');
+    };
+    try {
+      await fire(s);
+    } finally {
+      slot[KEY] = hostFor;
+    }
+    // Nothing left the record: with no pass, nobody would take the retries back.
+    expect(await held(s)).toMatchObject({ retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
+    expect(await alarmAt(s)).toBeLessThanOrEqual(Date.now() + SELF_VISIT_WAIT_MS);
+    await fire(s);
+    expect(await ticks(s)).toBe(2);
+  });
+
+  it('a record lost to a fault is made again on the next wake', async () => {
+    const s = await settled();
+    await runInDurableObject(scopeDo(s), async (_i, state) => {
+      await state.storage.delete(PURGE_ALARM_KEY);
+      await state.storage.setAlarm(Date.now() + 365 * DAY);
+    });
+    await runDurableObjectAlarm(scopeDo(s));
+    expect(await held(s)).toMatchObject({ passDefers: true, retries: true });
+  });
+
+  it('runs nothing until the platform notes it', async () => {
+    const s = await provisioned(false);
+    await runInDurableObject(scopeDo(s), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));
+    await runDurableObjectAlarm(scopeDo(s));
+    expect(await ticks(s)).toBe(0);
+    expect(await held(s)).toBeUndefined();
+  });
+
+  it('an app with an executor and no schedule has its retries on the alarm too', async () => {
+    const plain = selfDuePlainHost(env.SELF_DUE_PLAIN_SCOPE);
+    const hostFor = slot[KEY];
+    slot[KEY] = (e: typeof env) => selfDuePlainHost(e.SELF_DUE_PLAIN_SCOPE);
+    try {
+      const s = await provisioned(true, plain);
+      const at = env.SELF_DUE_PLAIN_SCOPE.get(env.SELF_DUE_PLAIN_SCOPE.idFromName(s));
+      await soon(async () =>
+        expect(await runInDurableObject(at, (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))).toMatchObject({
+          retries: true,
+          firstAttempts: { 'executor:placed-out': 'test.order-placed' },
+        }),
+      );
+    } finally {
+      slot[KEY] = hostFor;
+    }
+  });
+});

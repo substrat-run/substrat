@@ -151,7 +151,39 @@ afterAll(() => {
   delete (globalThis as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)];
 });
 afterEach(() => {
-  for (const key of ['firstDue', 'version', 'net', 'pulse', 'routed', 'olderSweeper'] as const) delete script()[key];
+  for (const key of ['firstDue', 'version', 'net', 'pulse', 'routed', 'olderSweeper', 'noSweeper'] as const) delete script()[key];
+});
+
+describe('a facet no sweeper visits (K-69)', () => {
+  it('visits itself through its supervisor once noted: its schedule, and the first attempt its tail missed, with no pass', async () => {
+    Object.assign(script(), { noSweeper: true, firstDue: null, failures: 0, drainFails: 0, delivered: [] });
+    const key = Symbol.for(SCOPE_DUE_HOST_KEY);
+    const slot = globalThis as Record<symbol, unknown>;
+    const hostFor = slot[key];
+    slot[key] = (env: FirstDueFacetEnv) => firstDueFacetHost(env.FIRST_DUE_FACET_SCOPE);
+    try {
+      const s = scopeId.parse(ulid());
+      await host.provisionScopeLocal({
+        tenantId: tenant,
+        scopeId: s,
+        owner,
+        roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
+        ownerRoleKey: 'boss',
+      });
+      expect(await host.noteServedLocal(tenant, s)).toEqual({ noted: false });
+      const ticks = () => sql(s, `SELECT id FROM _substrat_outbox WHERE type = 'sched.ticked'`);
+      await vi.waitFor(async () => expect(await ticks()).toHaveLength(1), { timeout: 5_000, interval: 50 });
+      await vi.waitFor(async () => expect(await held(s)).toMatchObject({ passDefers: true, retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } }), { timeout: 5_000, interval: 50 });
+      await settled(s);
+      const lost = await lose(s, 2 * GRACE);
+      await fire(s);
+      expect(deliveredTimes(lost)).toBe(1);
+      expect(await held(s)).toMatchObject({ retries: true });
+      expect(await ticks()).toHaveLength(2);
+    } finally {
+      slot[key] = hostFor;
+    }
+  });
 });
 
 describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)", () => {
