@@ -101,12 +101,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function installed(): Promise<{ t: TenantId; s: ScopeId }> {
+async function installed(activate = true): Promise<{ t: TenantId; s: ScopeId }> {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   await host().admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
   await host().provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, kind: 'served' } as never);
-  await host().admin.activateScope(staff, t, s);
+  if (activate) await host().admin.activateScope(staff, t, s);
   return { t, s };
 }
 
@@ -189,4 +189,14 @@ it('an active scope keeps asking for a request that fails, and its drain object 
   // Two seconds after the commit, then one, two and four minutes on; the last look finds nothing.
   expect(asks.map((at) => Math.round(at / MINUTE))).toEqual([0, 1, 3, 7]);
   expect({ tries: tries.length, left: request, alarms: alarms.size }).toEqual({ tries: 4, left: undefined, alarms: 0 });
+});
+
+it('a scope still being provisioned keeps asking, since its activation kicks nothing, and its request runs after it', async () => {
+  const { t, s } = await installed(false);
+  leavesARequest(t, s);
+  await passes(t, s, 5 * MINUTE);
+  expect({ asks: asks.length, tries }).toEqual({ asks: 3, tries: [] });
+  await admin().activateScope(staff, t, s);
+  await passes(t, s, 5 * MINUTE);
+  expect({ asks: asks.length, tries: tries.length, left: request }).toEqual({ asks: 4, tries: 1, left: undefined });
 });

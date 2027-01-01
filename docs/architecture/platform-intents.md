@@ -740,7 +740,8 @@ The scope's own wake is answered `pass` for its intents while it is held, so it 
 asking every fifteen minutes. An ask reads only the scope's record, which says `active` under a suspended
 tenant, so there the first ask is answered `scope` and the second `pass`, once the drain between them has
 read the tenant. What waits is then the drain object's: the run after the return comes back by itself for
-an intent it left pending, at the steps below and for as long as one is pending.
+an intent it left pending, at the steps below and for as long as one is pending. A scope still being
+provisioned is held too, but its activation kicks nothing, so it goes on asking.
 
 **What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
 `Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object

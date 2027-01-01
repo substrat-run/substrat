@@ -798,8 +798,8 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
         deadline: Date.now() + PLATFORM_DRAIN_KICK_BUDGET_MS,
         // A5: a broker's kick among those this pass covers drains the scope unheld.
         byBroker,
-        // Nobody else runs a returned scope's intents where no broker does, so those returns always run them.
-        onlyIfRetired: byBroker && returns >= BROKER_INTENT_RETURNS_MS.length,
+        // A returned scope was told to stop asking, so its returns always run what is left, a broker's or not.
+        onlyIfRetired: !returned && returns >= BROKER_INTENT_RETURNS_MS.length,
         // D-90 (§5): but for the queued peer calls the broker's peer receiver owns, unless handed back.
         peerReturned: peerCallsReturnedIn(wants),
         brokerSeed: wants?.has(BROKER_SEED_KICK) === true,
@@ -7470,7 +7470,9 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
       };
       // The last drain found the scope held where its own record says active: its tenant is. The same answer, heard
       // on the scope's second ask, since no ask reads the tenant. This kick ends the rest, so it is looked at again now.
-      if (answer.drain === 'rested') wake.platformRequests = 'pass';
+      // A scope still being provisioned rests too, and is told nothing: its activation kicks nothing, so its own asks
+      // are what runs its requests.
+      if (answer.drain === 'rested' && modeRec?.status === 'active') wake.platformRequests = 'pass';
       // K-74: the drain object has the ask stored, so the broker may count the intent handed over.
       if (kick.broker && (KICK_TAKEN as readonly (string | undefined)[]).includes(answer.drain)) answer.brokerKept = true;
       if (named) answer.namedDrain = await queue(named, ['intents']);
