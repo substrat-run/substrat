@@ -2,6 +2,7 @@ import { EncryptJWT, jwtDecrypt } from 'jose';
 import {
   FLEET_HEALTH_PATH, fleetDirectoryHealth, fleetHealthKey, fleetRegionBuild, type FleetRegionBuild, type FleetRegionHealth, type FleetRegistry,
 } from '@substrat-run/contracts';
+import { RegionRequestNotSent, sendToRegion } from './region-send.js';
 
 type Destination = Pick<FleetRegistry['regions'][number], 'id' | 'baseDomain' | 'platformSecretRef'>;
 
@@ -21,8 +22,9 @@ export async function pollRegionStatus(
     const nonce = crypto.randomUUID();
     const body = await new EncryptJWT().setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
       .setAudience(id).setSubject('probe').setJti(nonce).setIssuedAt().setExpirationTime('30s').encrypt(key);
-    const response = await send(`https://control.${baseDomain}${FLEET_HEALTH_PATH}`, {
-      method: 'POST', redirect: 'error', body, signal: AbortSignal.timeout(5_000),
+    // A redirect is not followed: it answers as itself, which is not the 200 below.
+    const response = await sendToRegion(send, `https://control.${baseDomain}${FLEET_HEALTH_PATH}`, {
+      method: 'POST', redirect: 'manual', body, signal: AbortSignal.timeout(5_000),
     });
     if (response.status !== 200 || !response.body) {
       await response.body?.cancel();
@@ -46,7 +48,9 @@ export async function pollRegionStatus(
     if (payload.jti !== nonce) return { state: 'unreachable', build: null };
     const build = fleetRegionBuild.safeParse(payload.build);
     return { state: fleetDirectoryHealth.parse(payload.state), build: build.success ? build.data : null };
-  } catch {
+  } catch (error) {
+    // Nothing was asked, so the region was not found unreachable.
+    if (error instanceof RegionRequestNotSent) throw error;
     return { state: 'unreachable', build: null };
   }
 }

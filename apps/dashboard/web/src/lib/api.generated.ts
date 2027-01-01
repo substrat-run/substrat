@@ -597,6 +597,13 @@ export interface DashboardClient {
   appEdges(input: { scopeId: string }): Promise<{ tenantId: string; checkedAt: string; edges: ({ tenantId: string; consumer: { scopeId: string; vertical: string }; producer: { vertical: string; scopeId: string | null }; state: string; reason: string | null; watermark: { cursor: string; updatedAt: string | null } | null; oldestPending: { id: string; occurredAt: string } | null; lagMs: number | null; unexported: { type: string; schemaVersion: number }[]; lastDelivered: { at: string } | null; lastProblem: { at: string; outcome: string; error: string | null } | null })[]; unavailable: string | null; history: { available: boolean; reason: string | null } }>;
 
   /**
+   * Read this team's own list of the outside hosts one app may call, the hosts the app declares, and whether the list is in effect
+   *
+   * `GET /apps/{scopeId}/egress-policy` — `dashboard/app-egress-policy`
+   */
+  appEgressPolicy(input: { scopeId: string }): Promise<{ vertical: string; policy: { deny?: string[]; allow?: string[] } | null; unreadable: boolean; declared: string[] | null; inEffect: string; mayManage: boolean }>;
+
+  /**
    * Read email sending permission for a vertical owned by this team
    *
    * `GET /apps/{scopeId}/email-sender` — `dashboard/app-email-sender`
@@ -1812,6 +1819,13 @@ export interface DashboardClient {
   setAppConnectionUploadMode(input: { scopeId: string; provider: string; connectionId: string; mode: "read" | "read-write" }): Promise<{ mode: string; conditionalCreate: boolean; folder: string; holderOnly: boolean; mayAllowUploads: boolean; setAt: string | null; changed: boolean }>;
 
   /**
+   * Set or clear this team's own list of the outside hosts one app may call; it narrows what the app declares and never widens it
+   *
+   * `PUT /apps/{scopeId}/egress-policy` — `dashboard/set-app-egress-policy`
+   */
+  setAppEgressPolicy(input: { scopeId: string; policy: { deny?: string[]; allow?: string[] } | null }): Promise<{ vertical: string; policy: { deny?: string[]; allow?: string[] } | null; unreadable: boolean; declared: string[] | null; inEffect: string; mayManage: boolean }>;
+
+  /**
    * Enable or disable email sending across all installations of this team’s vertical
    *
    * `POST /apps/{scopeId}/email-sender` — `dashboard/set-app-email-sender`
@@ -1992,6 +2006,8 @@ const read = <M extends keyof DashboardClient>(operation: string, method: M, how
 export const reads = {
   /** The event edges into and out of this app */
   appEdges: read("dashboard/app-edges", "appEdges"),
+  /** Read this team's own list of the outside hosts one app may call, the hosts the app declares, and whether the list is in effect */
+  appEgressPolicy: read("dashboard/app-egress-policy", "appEgressPolicy"),
   /** Read email sending permission for a vertical owned by this team */
   appEmailSender: read("dashboard/app-email-sender", "appEmailSender"),
   /** Log-line facet counts for one of this team's installed apps: request lines and ctx.log lines */
@@ -2313,6 +2329,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/members/${encodeURIComponent(String(input.principal))}/role`, "POST", omit(input, ["scopeId","principal"]), undefined),
     appEdges: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/edges`, "GET", undefined, omit(input, ["scopeId"])),
+    appEgressPolicy: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/egress-policy`, "GET", undefined, omit(input, ["scopeId"])),
     appEmailSender: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/email-sender`, "GET", undefined, omit(input, ["scopeId"])),
     appInviteMember: (input: Args) =>
@@ -2659,6 +2677,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/auth`, "PUT", omit(input, ["scopeId"]), undefined),
     setAppConnectionUploadMode: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}/upload-mode`, "PUT", omit(input, ["scopeId","provider","connectionId"]), undefined),
+    setAppEgressPolicy: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/egress-policy`, "PUT", omit(input, ["scopeId"]), undefined),
     setAppEmailSender: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/email-sender`, "POST", omit(input, ["scopeId"]), undefined),
     setAppEnv: (input: Args) =>

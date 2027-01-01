@@ -25,6 +25,8 @@ import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
 import type { DueOwedErasure, OwedErasureAttempt } from './owed-erasure.js';
 import type {
+  EgressTenantPolicy,
+  EgressPolicyAnswer,
   OnBehalfOf,
   ExportReadInput,
   ExportedBatch,
@@ -3141,8 +3143,11 @@ export interface HostAdmin {
    * scripts are NOT reaped here — they become orphans for the cleanup script (#248),
    * so a mistaken delete never destroys a deployment that scopes may still need
    * while the refusal above is being raced. Staff-only, audited.
+   *
+   * D-91: a refusal that waits on another tenant's own row names no tenant, since the app's owner may read
+   * it. `nameTenant` puts the tenant's id in it, for a caller that answers staff.
    */
-  deleteVertical(actor: PlatformActorId, slug: string): Promise<void>;
+  deleteVertical(actor: PlatformActorId, slug: string, opts?: { nameTenant?: boolean }): Promise<void>;
   /**
    * Every period of a slug's ownership (#2501), oldest first: opened by `registerVertical`, closed
    * by `deleteVertical`, each in that write's transaction. Served for a deleted slug too, which is
@@ -4416,6 +4421,17 @@ export interface HostAdmin {
    * tenant: `not_found`.
    */
   setBackgroundPause?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
+  /**
+   * D-91's answer 4: set the tenant's own egress policy for the app registered as `vertical`, or take it
+   * away (null, or a policy that narrows nothing). It narrows the hosts the app's version declares and
+   * never widens them. Audited with the policy before and after; a write that changes nothing writes no row.
+   * Judged and written in one transaction on the tenant's own row. Optional: a host without it stores
+   * none. Unknown tenant, or an app that is not registered: `not_found`; stored policies that cannot be
+   * read, or a reaped tenant: `conflict`.
+   */
+  setEgressPolicy?(actor: PlatformActorId, tenantId: TenantId, vertical: string, policy: EgressTenantPolicy | null): Promise<{ changed: boolean; before: EgressPolicyAnswer }>;
+  /** The tenant's own egress policy for the app, null for none, `'unreadable'` when what is stored is not one. Unknown tenant: null. */
+  egressPolicyOf?(actor: PlatformActorId, tenantId: TenantId, vertical: string): Promise<EgressPolicyAnswer>;
   /** The background pause on a tenant's own row (`setBackgroundPause`): when it lapses, or null for none. Unknown tenant: null. */
   backgroundPauseOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
@@ -7397,6 +7413,12 @@ export interface KeptCopyResolution {
   revisionBefore: string | null;
   /** The write revision of the store the resolution changed, after it. */
   revisionAfter: string | null;
+  /** What was there, counted, of a copy that was let go without being marked as kept. */
+  tables?: readonly { name: string; rows: number }[];
+  /** How many rows of sign-in records went with it, where it had some. */
+  signInRecords?: number;
+  /** Of such a copy: a row is written before the wipe, and one of how it ended after. `started` alone is an answer that was lost. */
+  outcome?: 'started' | 'discarded' | 'not-discarded';
 }
 
 /** What a `deleteSnapshot` may say about itself (#5537). */
