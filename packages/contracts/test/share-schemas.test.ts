@@ -21,6 +21,7 @@ describe('the build makes a repeated schema expression one instance', () => {
 
   // Each line is written twice, so anything that could be shared would be.
   it.each([
+    ['another root than z', `other.string().min(1)`],
     ['a name', `z.lazy(() => 1).and(limit)`],
     ['a name as an argument', `z.array(limit)`],
     ['a name inside an object', `z.object({ p: limit })`],
@@ -45,8 +46,17 @@ describe('the build makes a repeated schema expression one instance', () => {
     expect(share(files({ 'a.js': source })).files).toEqual(files({ 'a.js': source }));
   });
 
-  it.each(['z.registry()', 'z.object({}).parse({})', `z.string().register({}, { id: 'x' })`])('refuses a call it does not know: %s', (text) => {
-    expect(() => share(files({ 'a.js': `import { z } from 'zod';\nexport const a = [${text}];\n` }))).toThrow(/\.(registry|parse|register)\(\)` is not among/);
+  it.each(['z.registry()', 'z.object({}).parse({})'])('refuses a call it does not know: %s', (text) => {
+    expect(() => share(files({ 'a.js': `import { z } from 'zod';\nexport const a = [${text}];\n` }))).toThrow(/\.(registry|parse)\(\)` is not among/);
+  });
+
+  it('refuses a nested register, whatever it registers into, and leaves a declaration that ends in one', () => {
+    for (const registry of ['z.globalRegistry', 'registry', '{}']) {
+      const nested = `import { z } from 'zod';\nexport const a = z.object({ x: z.string().register(${registry}, { id: 'A' }) });\n`;
+      expect(() => share(files({ 'a.js': nested }))).toThrow(/`\.register\(\)` inside another expression/);
+    }
+    const own = `import { z } from 'zod';\nexport const a = z.object({ x: z.string() }).register(z.globalRegistry, { id: 'A' });\n`;
+    expect(share(files({ 'a.js': own })).files).toEqual(files({ 'a.js': own }));
   });
 
   it('answers as a clean build does, whatever an earlier one left behind', () => {

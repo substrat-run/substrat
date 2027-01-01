@@ -74,6 +74,10 @@ function chainsIn(node) {
 }
 const chainsAt = (node) => {
   if (typeof node?.type !== 'string' || /Function|Method|Class/.test(node.type)) return [];
+  // Whatever it is handed: it records the instance it is called on, which may be one other places read.
+  if (node.type === 'CallExpression' && node.callee.property?.name === 'register') {
+    throw new Error('share-schemas: `.register()` inside another expression would register a schema other places may share. Register it in a declaration of its own.');
+  }
   return isSchemaChain(node) ? [node] : chainsIn(node);
 };
 
