@@ -898,10 +898,12 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     });
     // Review r1: the bind confirms the carry's source `retained`, and only the tail promotes it,
     // after checking the destination was not overtaken. A sweep in between must not wipe it.
+    /** Whether the bind onto `v` landed: a move reads its destination's mark before it loads too. */
+    const boundTo = async (sid: ScopeId, v: 'v1' | 'v2') => (await dir.admin.getScopeRecord(staff, t, sid))?.verticalVersionId === version[v];
     it('a sweep between the bind and the overtaken-destination check leaves the source alone', async () => {
       const p = await fresh('sweep-before-check', 'kept');
       const held = holdFirst((ref, sid) => ref === refOf.get(version.v2) && sid === p.scopeId);
-      hooks.read = held.hook;
+      hooks.read = async (ref, sid) => { if (await boundTo(p.scopeId, 'v2')) await held.hook(ref, sid); };
       const moving = push('sweep-before-check', 'v2');
       await held.reached;
       const source = (await dir.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: p.scopeId }))
@@ -2217,7 +2219,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     const tombstoneBeforeCheck = (sid: ScopeId, then?: () => void) => {
       let reached = false;
       hooks.read = async (ref, s) => {
-        if (reached || ref !== refOf.get(version.v1) || s !== sid) return;
+        if (reached || ref !== refOf.get(version.v1) || s !== sid || !(await boundTo(sid, 'v1'))) return;
         reached = true;
         await hostFor('v1').restoreScopeLocal(sid, carriedAwayDump({ to: refOf.get(version.v2)!, at: new Date().toISOString() }));
         then?.();

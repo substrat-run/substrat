@@ -166,6 +166,8 @@ export const CLASS_MOVE_MARK_PREFIX = 'scope-class:';
 
 /** Where the tombstone of the scope's store in this script says its data went: a script or a class. Null where there is none, or it does not say. */
 export async function carriedAwayTo(holder: VerticalClient, scopeId: ScopeId): Promise<string | null> {
+  // A client assembled from part of one has no such read, as `sealedMarkOf` allows for.
+  if (typeof holder.readTombstoneTable !== 'function') return null;
   const meta = await holder.readTombstoneTable(scopeId, { table: '_substrat_meta', limit: 100, offset: 0 });
   const mark = metaValueIn(meta.rows, meta.columns, CARRIED_AWAY_KEY);
   try {

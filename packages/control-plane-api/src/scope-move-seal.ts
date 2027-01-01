@@ -242,8 +242,6 @@ async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor
  * except while a rollback is between its seal and its route. One that predates the read (404, 501) holds no record.
  */
 async function refuseHeldInFacet(scope: Scope, script: string, holder: VerticalClient, retry: Retry): Promise<void> {
-  // A client assembled from part of one has no such read, as `sealedMarkOf` allows for.
-  if (typeof holder.readTombstoneTable !== 'function') return;
   let to: string | null;
   try {
     to = await retry(() => carriedAwayTo(holder, scope.id));

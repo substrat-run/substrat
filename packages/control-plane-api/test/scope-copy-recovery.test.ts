@@ -177,6 +177,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     storesOf(refOf.get(versions.v1)!).set(sid, { tables: notes('kept'), loadStamp: ulid(), revision: '1' });
     return sid;
   };
+  /** Whether the bind onto v2 landed: a move reads its destination's mark before it loads too. */
+  const onV2 = async (sid: ScopeId) => (await host.admin.getScopeRecord(staff, t, sid))?.verticalVersionId === versions.v2;
   const shred = (sid: ScopeId, subject: string) =>
     app.request(`/tenants/${t}/scopes/${sid}/subjects/${subject}/shred`, { method: 'POST', headers: asStaff });
   const reap = (tag: string) => app.request(`/verticals/${slug}/previews/${tag}`, { method: 'DELETE', headers: asStaff });
@@ -655,7 +657,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     hooks.read = async (ref, s) => {
-      if (ref !== refOf.get(versions.v2) || s !== sid) return;
+      if (ref !== refOf.get(versions.v2) || s !== sid || !(await onV2(sid))) return;
       reached();
       await held;
     };
@@ -677,7 +679,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     let overtaken = false;
     // The carry's destination is wiped under it (a rollback overtook it) at the tail's check: a re-carry follows.
     hooks.read = async (ref, s) => {
-      if (ref !== to || s !== sid || overtaken) return;
+      if (ref !== to || s !== sid || overtaken || !(await onV2(sid))) return;
       overtaken = true;
       storesOf(to).set(sid, { tables: carriedAwayDump({ to: from, at: new Date().toISOString() }), loadStamp: ulid(), revision: null });
       // An erasure lands while the re-carry's dump is being read.
@@ -712,7 +714,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     const entries = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((e) => e.scriptRef === to);
     let known: string[] | undefined;
     hooks.read = async (ref, s) => {
-      if (ref !== to || s !== sid || known) return;
+      if (ref !== to || s !== sid || known || !(await onV2(sid))) return;
       known = (await entries()).map((e) => e.moveId);
       storesOf(to).set(sid, { tables: carriedAwayDump({ to: from, at: new Date().toISOString() }), loadStamp: ulid(), revision: null });
       hooks.exported = async (ref2, s2) => {
