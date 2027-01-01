@@ -41,7 +41,7 @@ import {
   type SourceReadSettleBody,
 } from '@substrat-run/contracts';
 import { SCOPE_QUERY_ROW_MAX, dumpObjectsOf, namesSpineTable, type DumpObjectRow } from '@substrat-run/contracts';
-import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, facetRollbackRequested, facetRollbackWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -3883,10 +3883,10 @@ export class VerticalClient {
   /**
    * Track B (scope-facets.md §6): where one scope's move into a facet stands, read from the scope's own
    * object. A deployment built before the route answers 501 or 404, which throws; an answer of another
-   * shape is a wire disagreement and throws too, so no wrong state is counted. Each of the four calls
+   * shape is a wire disagreement and throws too, so no wrong state is counted. Each of the calls
    * below is bounded (a 504 past it), so one stalled deployment does not hold a staff wave or a
-   * progress page for ever: the state read, the request and the withdrawal by `AUDITED_CALL_DEADLINE_MS`,
-   * the rollback, which copies, by `FACET_ROLLBACK_DEADLINE_MS`. A write that times out may still have
+   * progress page for ever: the state read, the requests and the withdrawals by `AUDITED_CALL_DEADLINE_MS`,
+   * the rollback in the call, which copies, by `FACET_ROLLBACK_DEADLINE_MS`. A write that times out may still have
    * changed the scope.
    */
   async facetMoveState(scopeId: ScopeId): Promise<FacetMoveStateWire> {
@@ -3925,6 +3925,27 @@ export class VerticalClient {
       'facet rollback',
       facetRolledBack,
       await this.postInternal<unknown>('/internal/facet-rollback', { tenantId, scopeId }, 'facet rollback', deadlineMs),
+    );
+  }
+
+  /**
+   * Register a rollback the moved scope's own wakes run, for one too large for the call above. Idempotent. On a
+   * path of its own, so a deployment built before it answers 404 and is never taken to have registered one.
+   */
+  async requestFacetRollback(scopeId: ScopeId): Promise<FacetRollbackRequested> {
+    return this.facetMoveAnswer(
+      'facet rollback request',
+      facetRollbackRequested,
+      await this.postInternal<unknown>('/internal/facet-rollback/request', { scopeId }, 'facet rollback request', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /** Withdraw a rollback by the scope's own wakes, under way included, before the facet's seal. Idempotent. */
+  async withdrawFacetRollback(scopeId: ScopeId): Promise<FacetRollbackWithdrawn> {
+    return this.facetMoveAnswer(
+      'facet rollback withdraw',
+      facetRollbackWithdrawn,
+      await this.postInternal<unknown>('/internal/facet-rollback/withdraw', { scopeId }, 'facet rollback withdraw', AUDITED_CALL_DEADLINE_MS),
     );
   }
 

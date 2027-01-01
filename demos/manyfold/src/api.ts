@@ -14,13 +14,14 @@
 import { apiCatalogFrom, buildOpenApiDocument } from '@substrat-run/contracts';
 import { manyfoldOperations } from '../spec/model.js';
 import { manyfoldManifest } from './manifest.js';
+import { oldPathDocs } from './old-paths.js';
 
 // `request-site` and `archive-site` declare no `http`: the app reaches them through `/api/sites`
 // (`entry-routes.ts`), which answers 202 for a platform intent. Left in, the document would
 // describe a path nothing serves.
 const { 'manyfold/request-site': _request, 'manyfold/archive-site': _archive, ...served } = manyfoldOperations;
 
-export const API = apiCatalogFrom(served, {
+const PROSE = {
   'manyfold/create-entry': { tag: 'Authoring', description: 'Requires `content:author`. `body` is validated against the content type’s own field schema.' },
   'manyfold/save-draft': { tag: 'Authoring', description: 'Requires `content:author`. Only `draft` or `unpublished` entries take new revisions.' },
   'manyfold/restore-revision': { tag: 'Authoring', description: 'Requires `content:author`.' },
@@ -40,15 +41,32 @@ export const API = apiCatalogFrom(served, {
   'manyfold/list-delivery': { tag: 'Delivery', description: 'Requires `content:read`.' },
   'manyfold/whoami': { tag: 'Read', description: 'Requires `content:read`. The kernel still enforces the real permission on every operation regardless.' },
   'manyfold/timeline': { tag: 'Read', description: 'Requires `content:read`.' },
+};
+
+export const API = apiCatalogFrom(served, PROSE);
+
+/** The same operations at the paths served before they were bound to REST routes (`old-paths.ts`). */
+const OLD_API = apiCatalogFrom(oldPathDocs, {
+  ...PROSE,
+  'manyfold/request-site': { tag: 'Sites', description: 'Requires `content:manage-sites`. Enqueues a platform intent the control plane drains.' },
+  'manyfold/archive-site': { tag: 'Sites', description: 'Requires `content:manage-sites`. Enqueues a platform intent the control plane drains.' },
 });
 
-/** The OpenAPI 3.1 document — deterministic, versioned by the module manifest. */
-export const API_DOCUMENT = buildOpenApiDocument(
-  {
-    title: 'Manyfold CMS API',
-    version: manyfoldManifest.version,
-    description:
-      'The Manyfold demo vertical — a multi-scope headless CMS (draft→review→publish lifecycle, append-only revisions, freeze-on-publish, data-defined content types) on the Substrat kernel. Every operation checks a permission for the calling principal.',
-  },
-  API,
-);
+const INFO = {
+  title: 'Manyfold CMS API',
+  version: manyfoldManifest.version,
+  description:
+    'The Manyfold demo vertical — a multi-scope headless CMS (draft→review→publish lifecycle, append-only revisions, freeze-on-publish, data-defined content types) on the Substrat kernel. Every operation checks a permission for the calling principal.',
+};
+
+const current = buildOpenApiDocument(INFO, API);
+
+/**
+ * The OpenAPI 3.1 document — deterministic, versioned by the module manifest. An old path and its
+ * REST path are one operation, so the two carry the same `operationId`: a client generated from
+ * either release names its methods alike.
+ */
+export const API_DOCUMENT = {
+  ...current,
+  paths: { ...(current.paths as object), ...(buildOpenApiDocument(INFO, OLD_API).paths as object) },
+};

@@ -196,7 +196,7 @@ export {
 } from './store-move-job.js';
 export { problemReasonOf, sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
 export {
-  ARCHIVE_SCRIPT_APPS_PER_PASS, ARCHIVE_SCRIPT_DELETES_PER_PASS, ARCHIVE_SCRIPT_GRACE_DAYS, ARCHIVE_SCRIPT_KEEP_PROMOTED, ARCHIVE_SCRIPT_PASS_SUBREQUESTS, ARCHIVE_SCRIPT_RETRY_DAYS,
+  ARCHIVE_SCRIPTS_READ_PER_APP, ARCHIVE_SCRIPT_APPS_PER_PASS, ARCHIVE_SCRIPT_DELETES_PER_PASS, ARCHIVE_SCRIPT_GRACE_DAYS, ARCHIVE_SCRIPT_KEEP_PROMOTED, ARCHIVE_SCRIPT_PASS_SUBREQUESTS, ARCHIVE_SCRIPT_RETRY_DAYS,
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
   type ArchiveScriptHolds, type ArchiveScriptPass,
 } from './archive-script-retention.js';
@@ -550,7 +550,8 @@ export {
   type OutsideBindTarget,
   type OutsideConnectorRunDeps,
 } from './outside-connector-bindings.js';
-export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, StoreAttachRefused, STORE_ATTACH_PROPS_UNREAD, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
+export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, StoreAttachRefused, STORE_ATTACH_PROPS_UNREAD, createWfpScriptBindingsReader, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
+export type { ReadScriptBindingsFn } from './uncarried-state.js';
 export { brokerSafeDeleter } from './broker-script-hold.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
@@ -564,6 +565,7 @@ export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-per
 export { READ_SIGNALS_OFF, READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
 export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
+export { BROKER_FACETS_SETTING, facetApps, SCOPE_FACETS_SETTING, selectsApp } from './scope-facets-setting.js';
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
 export {
   SUPERVISOR_SIGNED_PATH_NAMES,

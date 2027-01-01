@@ -13,6 +13,7 @@ import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vert
 // The route table's source, as text: which host a route serves with is not visible from outside it.
 import source from '../../vertical-host/src/index.ts?raw';
 import hostSource from '../src/host.ts?raw';
+import scopeSource from '../src/scope-do.ts?raw';
 import { PLATFORM_READ_TWINS, PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
 
 /** The routes whose callee is the app's own code and which reach no scope method, with their caller. */
@@ -29,6 +30,16 @@ const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
  */
 const ANSWERED_BY_THE_BROKER: Readonly<Record<string, string>> = {
   '/internal/broker/move': "staff's calls on where the delivery broker lives; the broker's own object answers them",
+};
+
+/**
+ * The routes that reach a scope's object form alone, with the host method each calls and the scope method that one
+ * asks. No supervisor stands before an object form, so none can hold the call; a facet refuses the method by name.
+ */
+const ANSWERED_BY_THE_OBJECT_FORM: Readonly<Record<string, readonly [host: string, scope: string]>> = {
+  // The control plane's staff door for a rollback the scope's own wakes run.
+  '/internal/facet-rollback/request': ['requestFacetRollbackLocal', 'requestFacetRollback'],
+  '/internal/facet-rollback/withdraw': ['withdrawFacetRollbackLocal', 'withdrawFacetRollback'],
 };
 
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
@@ -56,7 +67,7 @@ function internalRoutes(supplied = false): string[] {
 describe('the control plane routes the supervisor holds', () => {
   const routes = internalRoutes(true);
   const held = new Set(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS));
-  const named = new Set([...Object.keys(ANSWERED_BY_THE_APP), ...Object.keys(ANSWERED_BY_THE_BROKER)]);
+  const named = new Set([ANSWERED_BY_THE_APP, ANSWERED_BY_THE_BROKER, ANSWERED_BY_THE_OBJECT_FORM].flatMap((r) => Object.keys(r)));
 
   it('holds or names every route, and counts the rest', () => {
     const rest = routes.filter((r) => !held.has(r) && !named.has(r));
@@ -86,6 +97,18 @@ describe('the control plane routes the supervisor holds', () => {
       const at = [...(source as string).replaceAll('`${STAFF_READ_PATH}:name`', "'/internal/staff-read/:name'").matchAll(new RegExp(`app\\.(?:get|post)\\('${r.replace(/[/-]/g, '\\$&')}', async \\(c\\) =>([\\s\\S]*?)(?=\\n  app\\.|\\n  //)`, 'g'))];
       expect(at.length, r).toBeGreaterThan(0);
       for (const m of at) expect(m[0], r).toContain('signedHostFor(c)');
+    }
+  });
+
+  it('reaches only the object form from a route it names as answered there', () => {
+    /** A method's body: from its signature to the first line that closes it at the same indent. */
+    const bodyOf = (text: string, indent: string, name: string) =>
+      text.match(new RegExp(`\\n${indent}async ${name}\\([^\\n]*\\{\\n([\\s\\S]*?)\\n${indent}\\}`))?.[1] ?? '';
+    for (const [route, [host, scope]] of Object.entries(ANSWERED_BY_THE_OBJECT_FORM)) {
+      const block = (source as string).split(/\n  app\.(?=get|post)/).find((b) => b.startsWith(`post('${route}'`)) ?? '';
+      expect(block, route).toContain(`facetMoveHost(c.env, '${host}')`);
+      expect(bodyOf(hostSource as string, '  ', host).trim(), host).toMatch(new RegExp(`^return this\\.objectFormStub\\(scopeId\\)\\.${scope}\\([^;]*;$`));
+      expect(bodyOf(scopeSource as string, '    ', scope).trim().split('\n')[0], scope).toBe(`this.assertObjectForm('${scope}');`);
     }
   });
 

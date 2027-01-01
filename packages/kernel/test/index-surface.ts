@@ -329,6 +329,8 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_STEP_RECORD_SQL',
   'JOB_THEN_JOINED',
   'JOB_THEN_PAYLOAD_INVALID',
+  // #5796: how many platform addresses a team's archived apps keep.
+  'KEPT_ADDRESS_LIMIT',
   'KEPT_COPY_REFUSAL',
   'KEPT_DIVERGENT_KEY',
   // A6 (#3472): the lake's subscription on the delivery broker, which both adapters' brokers register.
@@ -1271,6 +1273,8 @@ export const INDEX_VALUE_EXPORTS = [
   'handoffQueries',
   // An archived app's kept platform address: one rule both adapters' directories judge by.
   'heldHostnameSql',
+  // #5796: a team's limit on those addresses, judged by both adapters inside the archive.
+  'heldHostnamesToRelease',
   // #3360: the keys a person could pass a check for, one helper so both adapters answer `heldPermissions` alike.
   'heldKeysOf',
   'heldPurgePass',
@@ -1382,6 +1386,9 @@ export const INDEX_VALUE_EXPORTS = [
   'judgeMoveSeal',
   'judgeReadAnswers',
   'judgedBindingsOf',
+  // #5796: what a team keeps, and the admin row of an address its limit released; both adapters.
+  'keptAddressesIn',
+  'keptLimitRelease',
   'kernelJobFor',
   'keysStillNeeded',
   // #2498: a sized stream as the runtime's fetch and R2 take it; the R2 store and the vertical client use it.

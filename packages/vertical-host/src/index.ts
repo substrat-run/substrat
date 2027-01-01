@@ -300,6 +300,10 @@ import {
   type FacetMoveRequested,
   type FacetMoveStateWire,
   type FacetMoveWithdrawn,
+  facetRollbackRequested,
+  facetRollbackWithdrawn,
+  type FacetRollbackRequested,
+  type FacetRollbackWithdrawn,
   signedPlatformProofOf,
   signedRelayProofOf,
   supervisorSignedRelayOn,
@@ -796,6 +800,9 @@ export interface VerticalScopeHost {
   facetMoveStateLocal?(scopeId: ScopeId, opts?: { wakeRoute?: boolean }): Promise<FacetMoveStateWire>;
   withdrawFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveWithdrawn>;
   rollbackScopeFromFacetLocal?(scopeId: ScopeId, opts?: { tenantId?: TenantId }): Promise<{ class: 'object'; attempt: number; pages: number; batches: number }>;
+  /** The same rollback registered for the scope's own wakes to run, for a scope too large for one call, and withdrawn. */
+  requestFacetRollbackLocal?(scopeId: ScopeId): Promise<FacetRollbackRequested>;
+  withdrawFacetRollbackLocal?(scopeId: ScopeId): Promise<FacetRollbackWithdrawn>;
   /**
    * One orphan-attachment pass over a scope this deployment holds (#2314). OPTIONAL for the reason
    * `databaseSizeLocal` is: a host built before it satisfies this interface without it, and the
@@ -3120,9 +3127,11 @@ export function mountPlatformSurface<Env extends object>(
   // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, as the
   // platform runs it on a deployed app. A registration is run by the scope's own wake (K-69), where the
   // uploader set the move switch beside the supervisor class; a withdrawal stops one before its seal; a
-  // rollback runs here and now. Each answers the scope's own word, parsed by the shared vocabulary.
+  // rollback runs here and now, or, registered for the scope's own wakes, over as many as it needs. The
+  // registered one has paths of its own, never a flag on `/internal/facet-rollback`: a deployment built
+  // before it would ignore the flag and roll the scope back in the call. Each answers the scope's own word, parsed by the shared vocabulary.
   // Behind the one gate above, as every route here is.
-  const facetMoveHost = <K extends 'requestFacetMoveLocal' | 'facetMoveStateLocal' | 'withdrawFacetMoveLocal' | 'rollbackScopeFromFacetLocal'>(
+  const facetMoveHost = <K extends 'requestFacetMoveLocal' | 'facetMoveStateLocal' | 'withdrawFacetMoveLocal' | 'rollbackScopeFromFacetLocal' | 'requestFacetRollbackLocal' | 'withdrawFacetRollbackLocal'>(
     env: Env,
     method: K,
   ): NonNullable<VerticalScopeHost[K]> | null => {
@@ -3163,6 +3172,18 @@ export function mountPlatformSurface<Env extends object>(
     if (!rollback) return refuseStatus(c, 501, noFacetMoves);
     const out = await rollback(body.scopeId, { tenantId: body.tenantId });
     return c.json(facetMoveAnswer(facetRolledBack, { class: out.class, attempt: out.attempt, pages: out.pages, batches: out.batches }));
+  });
+  app.post('/internal/facet-rollback/request', async (c) => {
+    const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());
+    const request = facetMoveHost(c.env, 'requestFacetRollbackLocal');
+    if (!request) return refuseStatus(c, 501, noFacetMoves);
+    return c.json(facetMoveAnswer(facetRollbackRequested, await request(body.scopeId)));
+  });
+  app.post('/internal/facet-rollback/withdraw', async (c) => {
+    const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());
+    const withdraw = facetMoveHost(c.env, 'withdrawFacetRollbackLocal');
+    if (!withdraw) return refuseStatus(c, 501, noFacetMoves);
+    return c.json(facetMoveAnswer(facetRollbackWithdrawn, await withdraw(body.scopeId)));
   });
 
   // #2501: what one scope's attachment rows sum to, for the storage gauge. Metadata only, like the

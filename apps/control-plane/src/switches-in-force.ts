@@ -1,11 +1,12 @@
 /**
  * What the control plane's own switches say here, readable without reading a secret back: for each kind of due work who owns
  * it and why, and for each setting the target document waits on whether it is on. Never a raw value: only a state from the
- * setting's own reader, and for a list the number of entries. Staff read it with the old build paths (`/api/old-build-paths`).
+ * setting's own reader, and for a list the number of entries, or for the two facet settings which apps they open. Staff read it with the old build paths (`/api/old-build-paths`).
  */
 import { reconcileOwnedByTenant, type TenantDueKind } from '@substrat-run/adapter-cloudflare';
 import {
   executorFirstDueApps,
+  facetApps,
   intentDrainNetOf,
   lakePassNetOf,
   scopeFacetMoveApps,
@@ -127,6 +128,8 @@ export interface SwitchInForce {
   readonly mode?: string;
   /** For a list: `all`, or how many apps it names, never which. */
   readonly apps?: 'all' | number;
+  /** For `SCOPE_FACETS` and `BROKER_FACETS` only, where they name apps: which. Opened one app at a time, so staff have to be able to read them. */
+  readonly opens?: readonly string[];
   /** For a delivery broker list: `all`, or how many entries it holds, tenant ids and `<tenant>:<app>` pairs together, never which. For a list of teams: how many. */
   readonly entries?: 'all' | number;
   /** For a set of data sets: how many it names, never which. */
@@ -147,6 +150,13 @@ function ofSelection(setting: string, selection: AppSelection): SwitchInForce {
   if (selection.state === 'none') return { setting, state: 'off' };
   if (selection.state === 'refused') return { setting, state: 'unrecognised' };
   return { setting, state: 'selected', apps: appsOf(selection.apps) };
+}
+
+/** The apps a facet setting opens, by name. An app that already runs a facet keeps pushing it whatever this says. */
+function ofFacets(setting: string, value: string | undefined): SwitchInForce {
+  const selection = facetApps(value);
+  const row = ofSelection(setting, selection);
+  return selection.state === 'selected' && selection.apps !== 'all' ? { ...row, opens: [...selection.apps].sort() } : row;
 }
 
 function ofTeams(setting: string, selection: TeamSelection): SwitchInForce {
@@ -171,6 +181,8 @@ export interface SwitchesEnv {
   LAKE_PASS_NET?: string;
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   SCOPE_FACET_MOVE_APPS?: string;
+  SCOPE_FACETS?: string;
+  BROKER_FACETS?: string;
   SUPERVISOR_SIGNED_RELAY_APPS?: string;
   SUPERVISOR_SIGNED_PEER_APPS?: string;
   SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
@@ -280,6 +292,8 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofSelection('VERTICAL_EXECUTOR_FIRST_DUE', executorFirstDueApps(env.VERTICAL_EXECUTOR_FIRST_DUE)),
     lakeRow,
     ofSelection('SCOPE_FACET_MOVE_APPS', scopeFacetMoveApps(env.SCOPE_FACET_MOVE_APPS)),
+    ofFacets('SCOPE_FACETS', env.SCOPE_FACETS),
+    ofFacets('BROKER_FACETS', env.BROKER_FACETS),
     ofBrokerList('DELIVERY_BROKER_LAKE', env.DELIVERY_BROKER_LAKE),
     ofBrokerList('DELIVERY_BROKER_LAKE_ENVIRONMENTS', env.DELIVERY_BROKER_LAKE_ENVIRONMENTS),
     ofBrokerList('DELIVERY_DRAIN_RETIRED', env.DELIVERY_DRAIN_RETIRED),
