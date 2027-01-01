@@ -24,7 +24,8 @@ pnpm run push      # renders the entry, then `substrat push` to the plane you ar
 
 `substrat push` asks the control plane for the `scope-facet`, `routes-facet` and `platform-host` features
 and refuses unless it lists each; those are the control plane's `SCOPE_FACETS`, `ROUTES_FACETS` and
-`PLATFORM_HOST`. `substrat push --check` refuses by itself, since nothing offline can say a plane takes
+`PLATFORM_HOST`. A push sends the source and the platform builds it, so the builder needs the same three
+switches, or it refuses the build. `substrat push --check` refuses by itself, since nothing offline can say a plane takes
 them. Never push to production.
 
 ## What to look at

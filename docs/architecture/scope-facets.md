@@ -1803,9 +1803,9 @@ from the routes facet, the other reads the scope's mail-in address through `door
 workerd with the published 0.304.0 host, a trusted build. Before a TEST trial, these are still needed:
 
 - An app on the host, pushed: the fixture above.
-- The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
-  `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which is on in TEST. For a source push, the builder's
-  `ROUTES_FACETS` and `PLATFORM_HOST` too. The control plane names the switches that are on with every request to the
+- The switches, all off today: `ROUTES_FACETS` and `PLATFORM_HOST` on the control plane, beside its
+  `SCOPE_FACETS`, which is on in TEST, and the same on the builder, since `substrat push` sends the source and the
+  builder builds it. The control plane names the switches that are on with every request to the
   builder (`PLATFORM_SWITCHES_HEADER`), and the builder, when its own differ, refuses the build of an app that declares
   what the differing switch decides, and no other: `SCOPE_FACETS` for supervised scopes and a supervised broker,
   `ROUTES_FACETS` for the routes facet, `PLATFORM_HOST` for the platform's host. The operator's instruction is in
